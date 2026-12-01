@@ -51,6 +51,7 @@ pub struct McpBridgedTool {
     pub present_required_fields: Vec<String>,
     pub declares_tool_summary: bool,
     pub requires_string_intent_i: bool,
+    pub requires_string_description: bool,
     pub has_root_combinator: bool,
 }
 
@@ -226,6 +227,7 @@ pub struct ExtractedSchemaMeta {
     pub present_required_fields: Vec<String>,
     pub declares_tool_summary: bool,
     pub requires_string_intent_i: bool,
+    pub requires_string_description: bool,
     pub has_root_combinator: bool,
     pub prop_names_joined: String,
 }
@@ -370,6 +372,12 @@ pub fn extract_schema_metadata(parameters_json: Option<&str>) -> ExtractedSchema
             .is_some_and(|prop_i| {
                 schema_property_is_string(prop_i) && !schema_property_allows_null(prop_i)
             });
+    let requires_string_description = required_fields.iter().any(|r| r == "description")
+        && props_opt
+            .and_then(|props| props.get("description"))
+            .is_some_and(|prop_d| {
+                schema_property_is_string(prop_d) && !schema_property_allows_null(prop_d)
+            });
 
     let mut declares_tool_summary = false;
     let mut prop_names = Vec::new();
@@ -387,6 +395,7 @@ pub fn extract_schema_metadata(parameters_json: Option<&str>) -> ExtractedSchema
         present_required_fields,
         declares_tool_summary,
         requires_string_intent_i,
+        requires_string_description,
         has_root_combinator,
         prop_names_joined: prop_names.join(" "),
     }

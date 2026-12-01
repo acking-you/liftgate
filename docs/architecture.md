@@ -170,8 +170,20 @@ working directory.
 | Path | Owns |
 | --- | --- |
 | `crates/liftgate-codemode-js` | zero-dependency Code Mode JavaScript healer (template literals, V4A patches) and the bare-V8 `btoa`/`atob` polyfill |
+| `crates/liftgate-prompt-compact` | structural prompt and XML skills/docs catalog compaction |
+| `crates/liftgate-ts-sdk-compact` | lossless TypeScript tool declaration compaction |
+| `crates/liftgate-v4a` | validation and repair shared by native and streamed patch tools |
+| `crates/liftgate-desktop-catalog` | immutable Claude Desktop slot plans, picker metadata and gateway profile generation |
+| `crates/liftgate-acp-banners` | streaming ACP banner classification for direct and suspended turns |
+| `crates/liftgate-process-group` | shared child-process supervision on Unix and Windows |
+| `crates/liftgate-http-transport` | bounded HTTP and SSE transport shared by the native provider codecs |
+| `crates/liftgate-tool-parser` | streaming `<agy_tool_call>` parser and V4A `apply_patch` validator, unified-diff converter and repairer |
 | `crates/liftgate-types` | protocol, wire, provider and config types (`ProviderCapabilities`, `OptimizationPolicy`, route specs): no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (`mcp_lg_*`) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
+| `crates/liftgate-tool-failures` | tool-output failure classification, stable diagnostic categories, and bounded owner-only `tool-failures.jsonl` ledger |
+| `crates/liftgate-usage-ledger` | per-model quarter-hour token usage ledger (`usage-ledger.json`) and historical USD price book (`model-pricing.json`) |
+| `crates/liftgate-context-capture` | bounded full-context and failed-turn payload store (`context-captures/`) |
+| `crates/liftgate-media-retention` | outbound multimodal retention pass keeping the 10 most recent media parts without mutating stored/hashed history |
 | `crates/liftgate-provider-registry` | `providers.json`, the `0600` credential vault, request routing, session pins and continuation / thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
 | `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer`, the stateful session pool and the `codex app-server` / `grok` ACP dialects |
 | `crates/liftgate-provider-quota` | plan quota of stateful providers through their official CLIs (`agy -p /usage`, `codex app-server` `account/rateLimits/read`, `grok` `_x.ai/billing`): zero-sized `QuotaSource` drivers dispatched by a one-byte enum, bounded supervised probes, pure parsers and a single-flight TTL cache |
@@ -181,23 +193,32 @@ working directory.
 | `crates/liftgate-auto-update-tui` | the Ratatui Auto-Update Manager screen |
 | `crates/liftgate-server` | HTTP/SSE routes, provider-aware turn runners (`provider_runtime.rs`), ACP transport, `SessionPool`, `web_fetch`, telemetry (tool I/O ring buffer, session tool catalog, full-context capture, per-provider usage) |
 | `crates/liftgate-core` | shared control plane: daemon lifecycle, embedded `web/dist`, gateway client, `lg provider`, `agy` & proxy manager, zero-side-effect CLI/GUI launchers, terminal spawner, non-destructive `config` sync, verified self-upgrade |
-| `crates/liftgate` | the `liftgate` / `lg` CLI and interactive `ratatui` TUI binaries |
+| `crates/liftgate-tui` | shared CLI command dispatcher, interactive `ratatui` cockpit TUI, and live `lg top` view |
+| `crates/liftgate` | thin `[[bin]]` entrypoints `liftgate` and `lg` delegating to `liftgate-tui` |
 | `web/` | the dashboard (Bun, Vite, React 19, Tailwind CSS v4, Radix Dialog), embedded into release builds via `crates/liftgate-core/build.rs` |
 | `run-gateway.{sh,ps1,cmd}` | build and run the gateway |
 
 Dependencies point one way:
 
 ```text
-liftgate                   -> liftgate-core, liftgate-auto-update-tui
+liftgate                   -> liftgate-tui -> liftgate-core, liftgate-auto-update-tui
 liftgate-auto-update-tui   -> liftgate-auto-update
 liftgate-core              -> liftgate-server, liftgate-harness, liftgate-auto-update
 liftgate-auto-update       -> liftgate-harness
 liftgate-server            -> liftgate-provider-registry, liftgate-provider-http,
                               liftgate-provider-quota, liftgate-provider-stateful,
-                              liftgate-tool-virtualizer
-liftgate-provider-http     -> liftgate-provider-stateful (process supervision)
+                              liftgate-tool-virtualizer, liftgate-tool-failures,
+                              liftgate-usage-ledger, liftgate-context-capture,
+                              liftgate-media-retention
+liftgate-provider-http     -> liftgate-http-transport, liftgate-provider-stateful
+liftgate-http-transport, liftgate-provider-stateful -> liftgate-process-group
+liftgate-core, liftgate-server -> liftgate-desktop-catalog -> liftgate-types
+liftgate-server -> liftgate-acp-banners
+liftgate-tool-parser -> liftgate-v4a
+liftgate-prompt-compact -> liftgate-ts-sdk-compact
 liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, JSON-RPC)
-all of the above           -> liftgate-types -> liftgate-codemode-js
+all of the above           -> liftgate-types -> liftgate-tool-parser,
+                              liftgate-prompt-compact, liftgate-codemode-js
 ```
 
 Leaf crates compile in parallel; heavy dependencies (`axum`, `clap`,

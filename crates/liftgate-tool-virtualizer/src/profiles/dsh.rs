@@ -2,7 +2,7 @@
 //!
 //! Models DeepSeek Harness's plugin-modular tool catalog (`packages/*/tool-*`) and PTC runtime:
 //! - Tier 0: `@deepseek-ai/dsh-tool-registry-ptc` `run_code` (`{ code, description }`,
-//!   `await tools.<name>(args)`, `inspect(...values)`);
+//!   `await tools.<name>(args)`, `return` / `console.log(...)`);
 //! - Tier 1: Core coding & delegation tools (`bash` / `pwsh`, `read` / `read_image`, `edit` /
 //!   `apply_patch` / `str_replace_editor`, `write`, `grep` / `glob` / `lsp`, `subagent` /
 //!   `wait_agent`, `todo_write` / `ask_user_question` / `exit_plan_mode` / `skill`, `web_search` /

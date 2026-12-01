@@ -1,0 +1,576 @@
+use super::*;
+
+/// Model descriptor carried by a provider profile with authentic context window limits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderModelEntry {
+    pub id: String,
+    pub display_name: String,
+    pub context_window_tokens: u64,
+    pub auto_compact_token_limit: u64,
+    #[serde(default = "default_max_output_tokens")]
+    pub max_output_tokens: u64,
+    #[serde(default = "default_true")]
+    pub supports_reasoning: bool,
+    #[serde(default = "default_true")]
+    pub supports_vision: bool,
+    /// Context window advertised to launched harnesses (`lg cx` / `cc` / `oc` / `omp` / `cd`);
+    /// `None` derives it from the public window (see [`harness_context_limits`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_context_window_tokens: Option<u64>,
+    /// Harness auto-compact threshold; `None` derives it from the harness window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_auto_compact_token_limit: Option<u64>,
+}
+
+impl ProviderModelEntry {
+    /// `(context_window, auto_compact_token_limit)` advertised to launched harnesses.
+    #[must_use]
+    pub fn harness_limits(&self) -> (u64, u64) {
+        harness_context_limits(
+            self.context_window_tokens,
+            self.auto_compact_token_limit,
+            self.harness_context_window_tokens,
+            self.harness_auto_compact_token_limit,
+        )
+    }
+}
+
+/// Public windows at or above this size are capped for harnesses by default.
+pub const HARNESS_LONG_CONTEXT_THRESHOLD: u64 = 1_000_000;
+
+/// Default harness window for long-context (1M+) models, leaving room for auto-compact.
+pub const HARNESS_LONG_CONTEXT_WINDOW: u64 = 500_000;
+
+/// Default harness auto-compact threshold for long-context (1M+) models.
+pub const HARNESS_LONG_CONTEXT_COMPACT_LIMIT: u64 = 425_000;
+
+/// Derives the harness-facing `(window, auto_compact)` from a model's public limits and
+/// optional user overrides. Without overrides, 1M+ windows default to 500K / 425K so harness
+/// auto-compact triggers long before the provider's hard limit; smaller windows pass through.
+/// Overrides never exceed the public window, and the compact limit never exceeds the window.
+#[must_use]
+pub fn harness_context_limits(
+    public_window: u64,
+    public_compact: u64,
+    window_override: Option<u64>,
+    compact_override: Option<u64>,
+) -> (u64, u64) {
+    let window_override = window_override.filter(|w| *w > 0);
+    let long_context = public_window >= HARNESS_LONG_CONTEXT_THRESHOLD;
+    let window = match window_override {
+        Some(w) if public_window > 0 => w.min(public_window),
+        Some(w) => w,
+        None if long_context => HARNESS_LONG_CONTEXT_WINDOW,
+        None => public_window,
+    };
+    let default_compact = if window_override.is_some() {
+        window.saturating_mul(85) / 100
+    } else if long_context {
+        HARNESS_LONG_CONTEXT_COMPACT_LIMIT
+    } else if public_compact > 0 {
+        public_compact
+    } else {
+        window.saturating_mul(85) / 100
+    };
+    let compact = compact_override
+        .filter(|c| *c > 0)
+        .unwrap_or(default_compact)
+        .min(window);
+    (window, compact)
+}
+
+pub(super) const fn default_max_output_tokens() -> u64 {
+    32_768
+}
+
+/// Returns the built-in curated model catalog for `driver`.
+#[must_use]
+pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderModelEntry> {
+    match driver {
+        ProviderDriverKind::AgyAcp => vec![
+            ProviderModelEntry {
+                id: "gemini-4-carbon-high".to_owned(),
+                display_name: "Gemini 4 Carbon (High)".to_owned(),
+                context_window_tokens: 500_000,
+                auto_compact_token_limit: 425_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-4-neon-high".to_owned(),
+                display_name: "Gemini 4 Neon (High)".to_owned(),
+                context_window_tokens: 500_000,
+                auto_compact_token_limit: 425_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-4-hydrogen-low".to_owned(),
+                display_name: "Gemini 4 Hydrogen (Low)".to_owned(),
+                context_window_tokens: 500_000,
+                auto_compact_token_limit: 425_000,
+                max_output_tokens: 32_768,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "claude-opus-5-5-high".to_owned(),
+                display_name: "Claude Opus 5.5 (High)".to_owned(),
+                context_window_tokens: 200_000,
+                auto_compact_token_limit: 170_000,
+                max_output_tokens: 32_768,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "claude-sonnet-5-5-high".to_owned(),
+                display_name: "Claude Sonnet 5.5 (High)".to_owned(),
+                context_window_tokens: 200_000,
+                auto_compact_token_limit: 170_000,
+                max_output_tokens: 32_768,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+        ],
+        ProviderDriverKind::OpenAiResponses => vec![
+            ProviderModelEntry {
+                id: "gpt-6.2-astra".to_owned(),
+                display_name: "GPT-6.2 Astra".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-6.2-sol".to_owned(),
+                display_name: "GPT-6.2 Sol".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-6.1-terra".to_owned(),
+                display_name: "GPT-6.1 Terra".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-6-luna".to_owned(),
+                display_name: "GPT-6 Luna".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-5.5".to_owned(),
+                display_name: "GPT-5.5".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-5.4".to_owned(),
+                display_name: "GPT-5.4".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-5.4-mini".to_owned(),
+                display_name: "GPT-5.4 Mini".to_owned(),
+                context_window_tokens: 400_000,
+                auto_compact_token_limit: 272_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-5.3-codex".to_owned(),
+                display_name: "GPT-5.3 Codex".to_owned(),
+                context_window_tokens: 400_000,
+                auto_compact_token_limit: 272_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-5-mini".to_owned(),
+                display_name: "GPT-5 Mini".to_owned(),
+                context_window_tokens: 400_000,
+                auto_compact_token_limit: 272_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "o4-mini".to_owned(),
+                display_name: "o4-mini".to_owned(),
+                context_window_tokens: 200_000,
+                auto_compact_token_limit: 170_000,
+                max_output_tokens: 100_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+        ],
+        ProviderDriverKind::AnthropicMessages => vec![
+            ProviderModelEntry {
+                id: "claude-opus-5-5".to_owned(),
+                display_name: "Claude Opus 5.5".to_owned(),
+                context_window_tokens: 1_000_000,
+                auto_compact_token_limit: 850_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "claude-sonnet-5-5".to_owned(),
+                display_name: "Claude Sonnet 5.5".to_owned(),
+                context_window_tokens: 1_000_000,
+                auto_compact_token_limit: 850_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "claude-haiku-5-5".to_owned(),
+                display_name: "Claude Haiku 5.5".to_owned(),
+                context_window_tokens: 1_000_000,
+                auto_compact_token_limit: 850_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "claude-fable-5-2".to_owned(),
+                display_name: "Claude Fable 5.2".to_owned(),
+                context_window_tokens: 1_000_000,
+                auto_compact_token_limit: 850_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "claude-opus-4-6".to_owned(),
+                display_name: "Claude Opus 4.6".to_owned(),
+                context_window_tokens: 1_000_000,
+                auto_compact_token_limit: 850_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "claude-sonnet-4-6".to_owned(),
+                display_name: "Claude Sonnet 4.6".to_owned(),
+                context_window_tokens: 1_000_000,
+                auto_compact_token_limit: 850_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "claude-haiku-4-5".to_owned(),
+                display_name: "Claude Haiku 4.5".to_owned(),
+                context_window_tokens: 200_000,
+                auto_compact_token_limit: 170_000,
+                max_output_tokens: 64_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+        ],
+        ProviderDriverKind::GoogleGemini => vec![
+            ProviderModelEntry {
+                id: "gemini-4-carbon".to_owned(),
+                display_name: "Gemini 4 Carbon".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 32_768,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-4-argon".to_owned(),
+                display_name: "Gemini 4 Argon".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 32_768,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-4-neon".to_owned(),
+                display_name: "Gemini 4 Neon".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-4-hydrogen".to_owned(),
+                display_name: "Gemini 4 Hydrogen".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-3.8-flash".to_owned(),
+                display_name: "Gemini 3.8 Flash".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-3.5-flash-lite".to_owned(),
+                display_name: "Gemini 3.5 Flash-Lite".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-3.1-pro-preview".to_owned(),
+                display_name: "Gemini 3.1 Pro Preview".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-3-flash-preview".to_owned(),
+                display_name: "Gemini 3 Flash Preview".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-2.5-pro".to_owned(),
+                display_name: "Gemini 2.5 Pro".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-2.5-flash".to_owned(),
+                display_name: "Gemini 2.5 Flash".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gemini-2.5-flash-lite".to_owned(),
+                display_name: "Gemini 2.5 Flash-Lite".to_owned(),
+                context_window_tokens: 1_048_576,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+        ],
+        ProviderDriverKind::CodexAppServer => vec![
+            ProviderModelEntry {
+                id: "gpt-6.2-astra".to_owned(),
+                display_name: "GPT-6.2 Astra (App-Server)".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-6.2-sol".to_owned(),
+                display_name: "GPT-6.2 Sol (App-Server)".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-6-luna".to_owned(),
+                display_name: "GPT-6 Luna (App-Server)".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-5.3-codex".to_owned(),
+                display_name: "GPT-5.3 Codex (App-Server)".to_owned(),
+                context_window_tokens: 400_000,
+                auto_compact_token_limit: 272_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "gpt-5.4".to_owned(),
+                display_name: "GPT-5.4 (App-Server)".to_owned(),
+                context_window_tokens: 1_050_000,
+                auto_compact_token_limit: 890_000,
+                max_output_tokens: 128_000,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+        ],
+        ProviderDriverKind::GrokAcp => vec![
+            ProviderModelEntry {
+                id: "grok-4.7".to_owned(),
+                display_name: "Grok 4.7 (ACP)".to_owned(),
+                context_window_tokens: 500_000,
+                auto_compact_token_limit: 425_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "grok-4.7-build-fast".to_owned(),
+                display_name: "Grok 4.7 Fast (ACP)".to_owned(),
+                context_window_tokens: 500_000,
+                auto_compact_token_limit: 425_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "grok-4.6".to_owned(),
+                display_name: "Grok 4.6 (ACP)".to_owned(),
+                context_window_tokens: 500_000,
+                auto_compact_token_limit: 425_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "grok-4.5".to_owned(),
+                display_name: "Grok 4.5 (ACP)".to_owned(),
+                context_window_tokens: 500_000,
+                auto_compact_token_limit: 425_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+            ProviderModelEntry {
+                id: "grok-4.3".to_owned(),
+                display_name: "Grok 4.3 (ACP)".to_owned(),
+                context_window_tokens: 1_000_000,
+                auto_compact_token_limit: 850_000,
+                max_output_tokens: 65_536,
+                supports_reasoning: true,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            },
+        ],
+    }
+}

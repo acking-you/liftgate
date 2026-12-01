@@ -184,6 +184,9 @@ pub fn reports_command_launch_or_rejection(text: &str) -> Option<ToolCallErrorKi
     {
         return Some(ToolCallErrorKind::SandboxRejected);
     }
+    if prefix.contains("[sandbox: file access denied") {
+        return Some(ToolCallErrorKind::SandboxRejected);
+    }
     None
 }
 
@@ -235,9 +238,13 @@ pub fn reports_silent_orchestrator_subprocess_error(text: &str) -> bool {
 pub fn looks_like_exception(text: &str) -> bool {
     let head = clip_utf8(text, 2_000);
     head.contains("Traceback (most recent call last)")
+        || head.contains("ToolCallError:")
         || head.lines().take(6).any(|line| {
             let line = line.trim_start();
-            line.contains("Error:") || line.contains("Exception:") || line.starts_with("Uncaught ")
+            line.contains("Error:")
+                || line.contains("Exception:")
+                || line.starts_with("Uncaught ")
+                || line.starts_with("ToolCallError")
         })
 }
 
@@ -338,6 +345,16 @@ fn classify_signature(
     for (pattern, signature) in [
         ("unknown field `toolSummary`", "unknown_tool_summary"),
         ("Buffer is not defined", "node_buffer_undefined"),
+        ("ToolCallError", "dsh_tool_call_error"),
+        ("Could not find the exact text", "edit_target_mismatch"),
+        ("oldText not found", "edit_target_mismatch"),
+        ("old_string not found", "edit_target_mismatch"),
+        (
+            "Found multiple matches for old_string",
+            "edit_ambiguous_target",
+        ),
+        ("matches multiple locations", "edit_ambiguous_target"),
+        ("unseen_lines", "omp_unseen_lines"),
         ("ReferenceError:", "reference_error"),
         ("SyntaxError:", "syntax_error"),
         ("IndentationError:", "indentation_error"),
@@ -847,5 +864,32 @@ mod tests {
         assert!(!fs::read_to_string(&path)?.contains("test-password"));
         fs::remove_dir_all(&dir)?;
         Ok(())
+    }
+
+    #[test]
+    fn classifies_dsh_sandbox_denial_tool_call_error_and_edit_mismatch() {
+        let (status, kind) = classify_client_tool_output(
+            "[sandbox: file access denied under workspace-write mode]\n[exit code: 1]",
+            false,
+            false,
+        );
+        assert_eq!(status, ToolCallStatus::Error);
+        assert_eq!(kind, Some(ToolCallErrorKind::SandboxRejected));
+
+        let dsh_sig = fingerprint_tool_failure(
+            "run_code",
+            ToolCallErrorKind::ScriptException,
+            false,
+            "ToolCallError: bash failed with exit code 1",
+        );
+        assert_eq!(dsh_sig.signature, "dsh_tool_call_error");
+
+        let edit_sig = fingerprint_tool_failure(
+            "edit",
+            ToolCallErrorKind::ToolError,
+            false,
+            "Could not find the exact text in src/main.rs.",
+        );
+        assert_eq!(edit_sig.signature, "edit_target_mismatch");
     }
 }

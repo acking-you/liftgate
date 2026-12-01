@@ -1,0 +1,696 @@
+use super::*;
+
+pub(super) struct ToolCallEntry {
+    pub(super) key: String,
+    pub(super) record: ToolCallRecord,
+    pub(super) wire_arguments: String,
+    pub(super) client_arguments: Option<String>,
+    pub(super) output_blocks: Vec<ToolOutputBlock>,
+    pub(super) forwarded_output: Option<String>,
+    pub(super) forwarded_output_bytes: Option<usize>,
+    pub(super) input_truncated: bool,
+    pub(super) output_truncated: bool,
+    pub(super) forwarded_output_truncated: bool,
+    retained_bytes: usize,
+}
+
+/// Copy of `value` cut to [`MAX_LABEL_BYTES`] on a char boundary, marked with `…` when cut.
+pub(super) fn capped_label(value: &str) -> String {
+    if value.len() <= MAX_LABEL_BYTES {
+        return value.to_owned();
+    }
+    let end = value.floor_char_boundary(MAX_LABEL_BYTES.saturating_sub('…'.len_utf8()));
+    let mut out = String::with_capacity(MAX_LABEL_BYTES);
+    out.push_str(value.get(..end).unwrap_or_default());
+    out.push('…');
+    out
+}
+
+/// [`capped_label`] for owned values, reusing the allocation when nothing is cut.
+fn cap_label(value: String) -> String {
+    if value.len() <= MAX_LABEL_BYTES {
+        value
+    } else {
+        capped_label(&value)
+    }
+}
+
+/// Lookup key for a call id: prefix-stripped and bounded exactly like stored keys.
+pub(super) fn call_key(call_id: &str) -> &str {
+    let key = strip_call_prefix(call_id);
+    key.get(..key.floor_char_boundary(MAX_LABEL_BYTES))
+        .unwrap_or(key)
+}
+
+impl ToolCallEntry {
+    fn measure(&mut self) {
+        let record = &self.record;
+        let labels = [
+            self.key.as_str(),
+            record.call_id.as_str(),
+            record.task_id.as_str(),
+            record.session_id.as_deref().unwrap_or_default(),
+            record.model_id.as_str(),
+            record.harness_profile.as_str(),
+            record.orchestrator_mode.as_deref().unwrap_or_default(),
+            record.wire_tool_name.as_str(),
+            record.client_tool_name.as_deref().unwrap_or_default(),
+            record.code_language.as_deref().unwrap_or_default(),
+        ]
+        .iter()
+        .map(|label| label.len())
+        .fold(0_usize, usize::saturating_add);
+        let blocks: usize = self
+            .output_blocks
+            .iter()
+            .map(|b| match b {
+                ToolOutputBlock::Text { text, .. } => text.len(),
+                ToolOutputBlock::Image {
+                    mime_type, data, ..
+                } => mime_type
+                    .len()
+                    .saturating_add(16)
+                    .saturating_add(data.as_deref().map_or(0, str::len)),
+            })
+            .sum();
+        self.retained_bytes = RECORD_OVERHEAD_BYTES
+            .saturating_add(self.wire_arguments.len())
+            .saturating_add(self.client_arguments.as_deref().map_or(0, str::len))
+            .saturating_add(self.forwarded_output.as_deref().map_or(0, str::len))
+            .saturating_add(self.record.input_preview.len())
+            .saturating_add(self.record.output_preview.len())
+            .saturating_add(labels)
+            .saturating_add(blocks);
+    }
+}
+
+/// Bounded FIFO store of tool calls keyed by their prefix-stripped call id.
+pub struct ToolCallStore {
+    /// Random per buffer, so clients can tell a restarted gateway from a quiet one.
+    pub(super) store_id: String,
+    limits: ToolCallLimits,
+    entries: VecDeque<ToolCallEntry>,
+    by_key: HashMap<String, u64>,
+    next_seq: u64,
+    pub(super) revision: u64,
+    pub(super) stored_bytes: usize,
+    pub(super) pending: usize,
+    total_recorded: u64,
+    pub(super) total_evicted: u64,
+    failure_ledger: ToolFailureLedger,
+    failure_seq: u64,
+    latest_failure_flush: Option<(u64, PendingLedgerFlush)>,
+}
+
+impl ToolCallStore {
+    #[must_use]
+    pub fn new(limits: ToolCallLimits) -> Self {
+        Self::with_failure_ledger(limits, None, ToolFailureLedgerLimits::default())
+    }
+
+    /// Builds a [`ToolCallStore`] backed by an optional durable `tool-failures.jsonl` ledger.
+    #[must_use]
+    pub fn with_failure_ledger(
+        limits: ToolCallLimits,
+        failure_path: Option<PathBuf>,
+        failure_limits: ToolFailureLedgerLimits,
+    ) -> Self {
+        Self {
+            store_id: uuid::Uuid::new_v4().simple().to_string(),
+            limits,
+            entries: VecDeque::new(),
+            by_key: HashMap::new(),
+            next_seq: 1,
+            revision: 0,
+            stored_bytes: 0,
+            pending: 0,
+            total_recorded: 0,
+            total_evicted: 0,
+            failure_ledger: ToolFailureLedger::open(failure_path, failure_limits),
+            failure_seq: 0,
+            latest_failure_flush: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_enabled(&self) -> bool {
+        self.limits.max_records > 0
+    }
+
+    #[must_use]
+    pub const fn pending_count(&self) -> usize {
+        self.pending
+    }
+
+    #[must_use]
+    pub fn summary(&self) -> ToolCallTelemetrySummary {
+        ToolCallTelemetrySummary {
+            store_id: self.store_id.clone(),
+            revision: self.revision,
+            oldest_seq: self.entries.front().map_or(self.next_seq, |e| e.record.seq),
+            max_records: self.limits.max_records,
+            max_field_bytes: self.limits.max_field_bytes,
+            max_total_bytes: self.limits.max_total_bytes,
+            stored_records: self.entries.len(),
+            stored_bytes: self.stored_bytes,
+            total_recorded: self.total_recorded,
+            total_evicted: self.total_evicted,
+            persisted_failures: self.failure_ledger.len(),
+            top_failure_patterns: self.failure_ledger.top_patterns(),
+        }
+    }
+
+    /// Takes any queued failure-ledger disk flush produced by recent completions.
+    pub fn take_pending_failure_flush(&mut self) -> Option<(u64, PendingLedgerFlush)> {
+        self.latest_failure_flush.take()
+    }
+
+    /// Retained durable failure records, newest first.
+    #[must_use]
+    pub fn persisted_failures(&self, limit: usize) -> Vec<ToolFailureEntry> {
+        self.failure_ledger.entries_newest_first(limit)
+    }
+
+    /// Clears the durable failure ledger and returns an atomic truncation flush if disk-backed.
+    pub fn clear_persisted_failures(&mut self) -> Option<(u64, PendingLedgerFlush)> {
+        self.revision = self.revision.saturating_add(1);
+        self.latest_failure_flush = None;
+        self.failure_ledger.clear().map(|flush| {
+            self.failure_seq = self.failure_seq.saturating_add(1);
+            (self.failure_seq, flush)
+        })
+    }
+
+    /// Records changed after `since` (every retained record when `None`), oldest first.
+    #[must_use]
+    pub fn list(&self, since: Option<u64>) -> ToolCallsResponse {
+        let floor = since.unwrap_or(0);
+        ToolCallsResponse {
+            summary: self.summary(),
+            records: self
+                .entries
+                .iter()
+                .filter(|e| e.record.revision > floor)
+                .map(|e| e.record.clone())
+                .collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn detail(&self, call_id: &str) -> Option<ToolCallDetail> {
+        let entry = self.entry(call_key(call_id))?;
+        Some(Self::entry_detail(entry))
+    }
+
+    /// Number of errored or preflight-rejected calls among those emitted by `task_id` plus the
+    /// calls answered by `result_call_ids` (no payload copies).
+    #[must_use]
+    pub(crate) fn error_count_for_task(&self, selection: &TurnCallSelection<'_>) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.record.status,
+                    ToolCallStatus::Error | ToolCallStatus::PreflightRejected
+                ) && selection.matches(e)
+            })
+            .count()
+    }
+
+    /// Calls emitted by `task_id` plus the calls answered by `result_call_ids`, oldest first,
+    /// bounded to `max_entries` and `byte_budget` retained bytes. The flag is `true` when calls
+    /// were left out to stay within the bounds.
+    #[must_use]
+    pub(crate) fn details_for_task(
+        &self,
+        selection: &TurnCallSelection<'_>,
+        max_entries: usize,
+        byte_budget: usize,
+    ) -> (Vec<ToolCallDetail>, bool) {
+        let mut out = Vec::new();
+        let mut used = 0_usize;
+        let mut truncated = false;
+        for entry in self.entries.iter().filter(|e| selection.matches(e)) {
+            let next = used.saturating_add(entry.retained_bytes);
+            if out.len() >= max_entries || next > byte_budget {
+                truncated = true;
+                continue;
+            }
+            used = next;
+            out.push(Self::entry_detail(entry));
+        }
+        (out, truncated)
+    }
+
+    fn entry_detail(entry: &ToolCallEntry) -> ToolCallDetail {
+        ToolCallDetail {
+            record: entry.record.clone(),
+            wire_arguments: entry.wire_arguments.clone(),
+            client_arguments: entry.client_arguments.clone(),
+            output_blocks: entry.output_blocks.clone(),
+            forwarded_output: entry.forwarded_output.clone(),
+            forwarded_output_bytes: entry.forwarded_output_bytes,
+            input_truncated: entry.input_truncated,
+            output_truncated: entry.output_truncated,
+            forwarded_output_truncated: entry.forwarded_output_truncated,
+        }
+    }
+
+    fn position_of(&self, seq: u64) -> Option<usize> {
+        let front = self.entries.front()?.record.seq;
+        let offset = seq.checked_sub(front)?;
+        usize::try_from(offset).ok()
+    }
+
+    pub(super) fn entry(&self, key: &str) -> Option<&ToolCallEntry> {
+        let seq = *self.by_key.get(key)?;
+        self.entries.get(self.position_of(seq)?)
+    }
+
+    fn entry_mut(&mut self, key: &str) -> Option<&mut ToolCallEntry> {
+        let seq = *self.by_key.get(key)?;
+        let pos = self.position_of(seq)?;
+        self.entries.get_mut(pos)
+    }
+
+    pub(super) fn bump(&mut self) -> u64 {
+        self.revision = self.revision.saturating_add(1);
+        self.revision
+    }
+
+    fn clip(&self, raw: &str, label: &str) -> (String, bool) {
+        if raw.len() <= self.limits.max_field_bytes {
+            (raw.to_owned(), false)
+        } else {
+            (
+                truncate_head_tail_lines(raw, self.limits.max_field_bytes, label),
+                true,
+            )
+        }
+    }
+
+    fn clip_forwarded(
+        max_field: usize,
+        readable_text: &str,
+        forwarded: Option<&str>,
+        spilled: bool,
+    ) -> (Option<String>, Option<usize>, bool) {
+        let Some(fwd) = forwarded else {
+            return (None, None, false);
+        };
+        if !spilled && fwd == readable_text {
+            return (None, None, false);
+        }
+        let bytes = fwd.len();
+        if bytes <= max_field {
+            (Some(fwd.to_owned()), Some(bytes), false)
+        } else {
+            (
+                Some(truncate_head_tail_lines(
+                    fwd,
+                    max_field,
+                    "forwarded tool call output",
+                )),
+                Some(bytes),
+                true,
+            )
+        }
+    }
+
+    /// Records a call the model just emitted; it stays `pending` until [`Self::complete`].
+    pub fn begin(
+        &mut self,
+        ctx: &ToolCallTaskContext,
+        step_index: u32,
+        start: ToolCallStart,
+        now_ms: u64,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        let ToolCallStart {
+            call_id,
+            route,
+            wire_tool_name,
+            client_tool_name,
+            is_orchestrator,
+            code_language,
+            wire_arguments,
+            client_arguments,
+            v4a_auto_repaired,
+        } = start;
+        let key = call_key(&call_id).to_owned();
+        let input_bytes = client_arguments.as_deref().unwrap_or(&wire_arguments).len();
+        let input_preview = preview(client_arguments.as_deref().unwrap_or(&wire_arguments));
+        let (wire_stored, wire_cut) = self.clip(&wire_arguments, "tool call arguments");
+        let (client_stored, client_cut) = match client_arguments.as_deref() {
+            Some(args) => {
+                let (stored, cut) = self.clip(args, "forwarded tool call arguments");
+                (Some(stored), cut)
+            }
+            None => (None, false),
+        };
+        let seq = self.next_seq;
+        self.next_seq = self.next_seq.saturating_add(1);
+        let revision = self.bump();
+        let mut entry = ToolCallEntry {
+            key: key.clone(),
+            record: ToolCallRecord {
+                call_id: cap_label(call_id),
+                seq,
+                revision,
+                task_id: capped_label(&ctx.task_id),
+                provider_id: if ctx.provider_id.is_empty() {
+                    "agy".to_owned()
+                } else {
+                    capped_label(&ctx.provider_id)
+                },
+                session_id: ctx.session_id.as_deref().map(capped_label),
+                turn_index: ctx.turn_index,
+                step_index,
+                harness_profile: ctx.harness_profile.to_owned(),
+                orchestrator_mode: ctx.orchestrator_mode.map(str::to_owned),
+                model_id: capped_label(&ctx.model_id),
+                route,
+                wire_tool_name: cap_label(wire_tool_name),
+                client_tool_name: client_tool_name.map(cap_label),
+                is_orchestrator,
+                code_language: code_language.map(cap_label),
+                status: ToolCallStatus::Pending,
+                error_kind: None,
+                error_fingerprint: None,
+                v4a_auto_repaired,
+                output_sanitized: false,
+                output_spilled: false,
+                started_at_unix_ms: now_ms,
+                duration_ms: None,
+                input_bytes,
+                output_bytes: 0,
+                input_tokens_est: estimate_tokens(input_bytes),
+                output_tokens_est: 0,
+                input_preview,
+                output_preview: String::new(),
+            },
+            wire_arguments: wire_stored,
+            client_arguments: client_stored,
+            output_blocks: Vec::new(),
+            forwarded_output: None,
+            forwarded_output_bytes: None,
+            input_truncated: wire_cut || client_cut,
+            output_truncated: false,
+            forwarded_output_truncated: false,
+            retained_bytes: 0,
+        };
+        entry.measure();
+        self.stored_bytes = self.stored_bytes.saturating_add(entry.retained_bytes);
+        self.pending = self.pending.saturating_add(1);
+        self.total_recorded = self.total_recorded.saturating_add(1);
+        if let Some(old_seq) = self.by_key.insert(key, seq)
+            && let Some(pos) = self.position_of(old_seq)
+            && let Some(old) = self.entries.get_mut(pos)
+            && old.record.status == ToolCallStatus::Pending
+        {
+            // A reused call id supersedes the earlier pending record.
+            old.record.status = ToolCallStatus::Abandoned;
+            self.pending = self.pending.saturating_sub(1);
+        }
+        self.entries.push_back(entry);
+        self.evict_over_budget();
+    }
+
+    /// Completes the call identified by `call_id` (any `call_` / `toolu_` prefix). Completing an
+    /// already finished call replaces its output, so a richer completion can refine a raw one.
+    pub fn complete(&mut self, call_id: &str, outcome: ToolCallOutcome, now_ms: u64) -> bool {
+        let key = call_key(call_id).to_owned();
+        let max_field = self.limits.max_field_bytes;
+        let revision = self.revision.saturating_add(1);
+        let Some(pos) = self.by_key.get(&key).and_then(|seq| self.position_of(*seq)) else {
+            return false;
+        };
+        let Some(entry) = self.entries.get_mut(pos) else {
+            return false;
+        };
+        let was_pending = entry.record.status == ToolCallStatus::Pending;
+        let ToolCallOutcome {
+            mut status,
+            mut error_kind,
+            text,
+            raw_bytes,
+            sanitized,
+            spilled,
+            forwarded_output,
+            images,
+        } = outcome;
+        let (fwd_stored, fwd_bytes, fwd_cut) =
+            Self::clip_forwarded(max_field, &text, forwarded_output.as_deref(), spilled);
+        let (stored_text, cut) = if text.len() <= max_field {
+            (text, false)
+        } else {
+            (
+                truncate_head_tail_lines(&text, max_field, "tool call output"),
+                true,
+            )
+        };
+        if status == ToolCallStatus::Ok
+            && entry.record.is_orchestrator
+            && reports_silent_orchestrator_subprocess_error(&stored_text)
+        {
+            status = ToolCallStatus::Error;
+            error_kind = Some(ToolCallErrorKind::SubprocessError);
+        }
+        if error_kind == Some(ToolCallErrorKind::ToolError)
+            && entry.record.is_orchestrator
+            && looks_like_exception(&stored_text)
+        {
+            error_kind = Some(ToolCallErrorKind::ScriptException);
+        }
+        let image_bytes: usize = images.iter().map(|img| img.base64_bytes).sum();
+        let output_bytes = raw_bytes.saturating_add(image_bytes);
+        entry.record.status = status;
+        entry.record.error_kind = error_kind;
+        entry.record.output_sanitized = sanitized;
+        entry.record.output_spilled |= spilled;
+        if was_pending || entry.record.duration_ms.is_none() {
+            entry.record.duration_ms = Some(now_ms.saturating_sub(entry.record.started_at_unix_ms));
+        }
+        entry.record.output_bytes = output_bytes;
+        entry.record.output_tokens_est = estimate_tokens(output_bytes);
+        entry.record.output_preview = preview(&stored_text);
+        entry.record.revision = revision;
+        entry.output_truncated = cut;
+        if fwd_stored.is_some() {
+            entry.forwarded_output = fwd_stored;
+            entry.forwarded_output_bytes = fwd_bytes;
+            entry.forwarded_output_truncated = fwd_cut;
+        }
+        let flush = if matches!(
+            status,
+            ToolCallStatus::Error | ToolCallStatus::PreflightRejected
+        ) {
+            let record = &entry.record;
+            let (signature, flush) = self.failure_ledger.record(ToolFailureInput {
+                recorded_at_unix_ms: now_ms,
+                call_id: &record.call_id,
+                task_id: &record.task_id,
+                provider_id: &record.provider_id,
+                model_id: &record.model_id,
+                harness_profile: &record.harness_profile,
+                orchestrator_mode: record.orchestrator_mode.as_deref(),
+                route: record.route,
+                wire_tool_name: &record.wire_tool_name,
+                client_tool_name: record.client_tool_name.as_deref(),
+                status,
+                error_kind: error_kind.unwrap_or(ToolCallErrorKind::ToolError),
+                v4a_auto_repaired: record.v4a_auto_repaired,
+                output_text: &stored_text,
+            });
+            entry.record.error_fingerprint = Some(signature.fingerprint);
+            flush
+        } else {
+            entry.record.error_fingerprint = None;
+            None
+        };
+        let mut blocks = Vec::with_capacity(1 + images.len());
+        if !stored_text.is_empty() || images.is_empty() {
+            blocks.push(ToolOutputBlock::Text {
+                bytes: raw_bytes,
+                text: stored_text,
+            });
+        }
+        blocks.extend(images.into_iter().map(|img| ToolOutputBlock::Image {
+            mime_type: img.mime_type,
+            base64_bytes: img.base64_bytes,
+            width: img.width,
+            height: img.height,
+            data: img.data,
+        }));
+        entry.output_blocks = blocks;
+        let before = entry.retained_bytes;
+        entry.measure();
+        let after = entry.retained_bytes;
+        self.revision = revision;
+        self.stored_bytes = self
+            .stored_bytes
+            .saturating_sub(before)
+            .saturating_add(after);
+        if was_pending {
+            self.pending = self.pending.saturating_sub(1);
+        }
+        if let Some(flush) = flush {
+            self.failure_seq = self.failure_seq.saturating_add(1);
+            self.latest_failure_flush = Some((self.failure_seq, flush));
+        }
+        self.evict_over_budget();
+        true
+    }
+
+    /// `Some(true)` while the call awaits its result, `Some(false)` once finished, `None` if unknown.
+    #[must_use]
+    pub fn is_pending(&self, call_id: &str) -> Option<bool> {
+        self.entry(call_key(call_id))
+            .map(|e| e.record.status == ToolCallStatus::Pending)
+    }
+
+    /// Flags a finished call whose output the gateway spilled before replying to the model.
+    pub fn mark_spilled(&mut self, call_id: &str) -> bool {
+        self.record_forwarded_output(call_id, None, true)
+    }
+
+    /// Attaches the gateway-shaped reply text (and spill state) to a call already completed from
+    /// incoming messages.
+    pub fn record_forwarded_output(
+        &mut self,
+        call_id: &str,
+        forwarded: Option<&str>,
+        spilled: bool,
+    ) -> bool {
+        let key = call_key(call_id).to_owned();
+        let max_field = self.limits.max_field_bytes;
+        let revision = self.revision.saturating_add(1);
+        let Some(entry) = self.entry_mut(&key) else {
+            return false;
+        };
+        let primary_text = entry
+            .output_blocks
+            .iter()
+            .find_map(|b| match b {
+                ToolOutputBlock::Text { text, .. } => Some(text.as_str()),
+                ToolOutputBlock::Image { .. } => None,
+            })
+            .unwrap_or_default();
+        let (fwd_stored, fwd_bytes, fwd_cut) =
+            Self::clip_forwarded(max_field, primary_text, forwarded, spilled);
+        let spill_added = spilled && !entry.record.output_spilled;
+        let fwd_changed = fwd_stored.is_some() && entry.forwarded_output != fwd_stored;
+        if !spill_added && !fwd_changed {
+            return false;
+        }
+        entry.record.output_spilled |= spilled;
+        if fwd_stored.is_some() {
+            entry.forwarded_output = fwd_stored;
+            entry.forwarded_output_bytes = fwd_bytes;
+            entry.forwarded_output_truncated = fwd_cut;
+        }
+        entry.record.revision = revision;
+        let before = entry.retained_bytes;
+        entry.measure();
+        let after = entry.retained_bytes;
+        self.revision = revision;
+        self.stored_bytes = self
+            .stored_bytes
+            .saturating_sub(before)
+            .saturating_add(after);
+        self.evict_over_budget();
+        true
+    }
+
+    /// Records a call that started and finished inside the gateway.
+    pub fn record_local(
+        &mut self,
+        ctx: &ToolCallTaskContext,
+        step_index: u32,
+        start: ToolCallStart,
+        outcome: ToolCallOutcome,
+        started_ms: u64,
+        now_ms: u64,
+    ) {
+        let call_id = start.call_id.clone();
+        self.begin(ctx, step_index, start, started_ms);
+        let _ = self.complete(&call_id, outcome, now_ms);
+    }
+
+    /// Marks still-pending calls as abandoned (their result will never arrive).
+    pub fn abandon(&mut self, call_ids: &[String]) {
+        for call_id in call_ids {
+            let key = call_key(call_id).to_owned();
+            let revision = self.revision.saturating_add(1);
+            let Some(entry) = self.entry_mut(&key) else {
+                continue;
+            };
+            if entry.record.status != ToolCallStatus::Pending {
+                continue;
+            }
+            entry.record.status = ToolCallStatus::Abandoned;
+            entry.record.revision = revision;
+            self.revision = revision;
+            self.pending = self.pending.saturating_sub(1);
+        }
+    }
+
+    /// Abandons calls that stayed pending longer than [`PENDING_TOOL_CALL_TTL_MS`].
+    pub fn sweep_stale(&mut self, now_ms: u64) {
+        if self.pending == 0 {
+            return;
+        }
+        let cutoff = now_ms.saturating_sub(PENDING_TOOL_CALL_TTL_MS);
+        let stale: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|e| {
+                e.record.status == ToolCallStatus::Pending && e.record.started_at_unix_ms < cutoff
+            })
+            .map(|e| e.key.clone())
+            .collect();
+        if !stale.is_empty() {
+            self.abandon(&stale);
+        }
+    }
+
+    /// Completes pending calls whose results arrived in `messages`.
+    pub fn complete_from_messages(&mut self, messages: &[CanonicalMessage], now_ms: u64) -> usize {
+        if self.pending == 0 {
+            return 0;
+        }
+        let mut completed = 0usize;
+        for observed in trailing_tool_results(messages) {
+            if self.is_pending(observed.call_id) != Some(true) {
+                continue;
+            }
+            let mut outcome = ToolCallOutcome::from_client(observed.output, observed.is_error);
+            outcome.images = observed.images;
+            if self.complete(observed.call_id, outcome, now_ms) {
+                completed = completed.saturating_add(1);
+            }
+        }
+        completed
+    }
+
+    fn evict_over_budget(&mut self) {
+        while self.entries.len() > self.limits.max_records
+            || (self.stored_bytes > self.limits.max_total_bytes && self.entries.len() > 1)
+        {
+            let Some(old) = self.entries.pop_front() else {
+                break;
+            };
+            self.stored_bytes = self.stored_bytes.saturating_sub(old.retained_bytes);
+            if old.record.status == ToolCallStatus::Pending {
+                self.pending = self.pending.saturating_sub(1);
+            }
+            if self.by_key.get(&old.key) == Some(&old.record.seq) {
+                let _ = self.by_key.remove(&old.key);
+            }
+            self.total_evicted = self.total_evicted.saturating_add(1);
+            self.revision = self.revision.saturating_add(1);
+        }
+    }
+}

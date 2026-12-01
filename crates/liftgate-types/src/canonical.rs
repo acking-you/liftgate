@@ -461,20 +461,26 @@ impl NormalizedTurnRequest {
         if crate::harness_prompt::distilled_harness_system_prompt(harness).is_none() {
             return std::borrow::Cow::Borrowed(slice);
         }
-        if !self
+        let has_dev_slots = self
             .developer_slots
             .iter()
-            .any(|slot| slot.msg_index >= range_start)
-        {
+            .any(|slot| slot.msg_index >= range_start);
+        let has_reminder_skills = crate::harness_prompt::slice_has_system_reminder_skills(slice);
+        if !has_dev_slots && !has_reminder_skills {
             return std::borrow::Cow::Borrowed(slice);
         }
         let mut rendered = slice.to_vec();
-        crate::harness_prompt::apply_developer_slots_to_slice(
-            harness,
-            &self.developer_slots,
-            range_start,
-            &mut rendered,
-        );
+        if has_dev_slots {
+            crate::harness_prompt::apply_developer_slots_to_slice(
+                harness,
+                &self.developer_slots,
+                range_start,
+                &mut rendered,
+            );
+        }
+        if has_reminder_skills {
+            crate::harness_prompt::compact_system_reminder_skills_in_slice(&mut rendered);
+        }
         std::borrow::Cow::Owned(rendered)
     }
 
@@ -575,12 +581,13 @@ pub fn detect_auxiliary_task(
                     || sys.contains("Generate a short, descriptive title")))
             || trimmed_user.contains("Write the title in the predominant language of the session")
             || sys.contains("Write the title in the predominant language of the session")
-            || trimmed_user
-                .contains("Write the title in the predominant language of the description")
-            || sys.contains("Write the title in the predominant language of the description")
             || (client_tools.is_empty()
-                && (sys.contains("You write short session titles.")
-                    || trimmed_user.starts_with("You are coming up with a succinct title")))
+                && !has_active_app_connector_or_tool_history
+                && (sys.starts_with("You write short session titles.")
+                    || (trimmed_user.starts_with("You are coming up with a succinct title")
+                        && trimmed_user.contains(
+                            "Write the title in the predominant language of the description",
+                        ))))
             || sys.contains("isNewTopic")
             || sys.contains("You name conversations so the user can find them later")
             || sys.contains("You name coding-agent sessions.")
@@ -588,6 +595,11 @@ pub fn detect_auxiliary_task(
             || sys.contains("Name the plan in the next user message:")
             || sys.contains("NEVER echo header names or assignment structure.")
             || sys.contains("You are a title generator")
+            || sys.contains("Create a concise title for an AI coding-assistant session")
+            || sys.contains("Generate a short title for this conversation")
+            || trimmed_user
+                .starts_with("Generate the session title from this JSON array of human messages:")
+            || trimmed_user.starts_with("Generate a short title for this conversation")
             || (trimmed_user.starts_with("<session>")
                 && trimmed_user.contains("</session>")
                 && trimmed_user.contains("title")))
@@ -633,7 +645,8 @@ pub fn detect_auxiliary_task(
         && (trimmed_user.starts_with("Compress into one routing hint of at most 12 words:")
             || sys.starts_with("From provided diff, generate concise git commit message.")
             || sys.starts_with("You are a precise long-term memory extractor.")
-            || sys.starts_with("Summarize memories in 1-3 concise sentences."))
+            || sys.starts_with("Summarize memories in 1-3 concise sentences.")
+            || sys.starts_with("Generate a concise commit message"))
     {
         return Some(AuxiliaryTaskKind::AwayRecapOrSuggestion);
     }
@@ -641,17 +654,53 @@ pub fn detect_auxiliary_task(
     None
 }
 
+/// Returns `true` when `text` is a synthetic harness wrapper (`<developer_instructions>`,
+/// `<system-reminder>`, or DeepSeek Harness's per-step sampled clock block) rather than
+/// human-authored conversational input.
+#[must_use]
+pub fn is_ephemeral_harness_context_text(text: &str) -> bool {
+    let tr = text.trim();
+    if tr.is_empty() {
+        return true;
+    }
+    if (tr.starts_with("<developer_instructions>") && tr.ends_with("</developer_instructions>"))
+        || (tr.starts_with("<system-reminder>") && tr.ends_with("</system-reminder>"))
+    {
+        return true;
+    }
+    is_dsh_sampled_time_block(tr)
+}
+
+/// Returns `true` when every non-empty line in `text` belongs to DeepSeek Harness's per-step
+/// timestamp / timezone / elapsed-time preamble.
+#[must_use]
+pub fn is_dsh_sampled_time_block(text: &str) -> bool {
+    let mut saw_sampled_line = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("Time sampled while preparing turn ") {
+            saw_sampled_line = true;
+        } else if line.starts_with("Browser time zone for this request:")
+            || line.starts_with("Elapsed since the preceding model-visible message:")
+        {
+            // Companion line in the same sampled-time message.
+        } else {
+            return false;
+        }
+    }
+    saw_sampled_line
+}
+
 fn count_conversational_messages(messages: &[CanonicalMessage]) -> usize {
     messages
         .iter()
         .filter(|m| {
-            !m.parts.iter().all(|p| {
-                matches!(p, CanonicalPart::Text(t) if {
-                    let tr = t.trim();
-                    tr.starts_with("<developer_instructions>")
-                        && tr.ends_with("</developer_instructions>")
-                })
-            })
+            !m.parts.iter().all(
+                |p| matches!(p, CanonicalPart::Text(t) if is_ephemeral_harness_context_text(t)),
+            )
         })
         .count()
 }
@@ -716,23 +765,34 @@ pub fn extract_search_query_hint(messages: &[CanonicalMessage]) -> Option<String
 }
 
 fn last_user_plain_text(messages: &[CanonicalMessage]) -> Option<String> {
-    let msg = messages
-        .iter()
-        .rev()
-        .find(|m| m.role == CanonicalRole::User)?;
-    let joined: Vec<&str> = msg
-        .parts
-        .iter()
-        .filter_map(|p| match p {
-            CanonicalPart::Text(t) if !t.trim().is_empty() => Some(t.as_str()),
-            _ => None,
-        })
-        .collect();
-    if joined.is_empty() {
-        None
-    } else {
-        Some(joined.join("\n"))
+    for skip_ephemeral in [true, false] {
+        for msg in messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == CanonicalRole::User)
+        {
+            let parts: Vec<&str> = msg
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    CanonicalPart::Text(t)
+                        if !t.trim().is_empty()
+                            && (!skip_ephemeral || !is_ephemeral_harness_context_text(t)) =>
+                    {
+                        Some(t.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !parts.is_empty() {
+                return Some(parts.join("\n"));
+            }
+            if !skip_ephemeral {
+                break;
+            }
+        }
     }
+    None
 }
 
 /// Extracts unique `[title](https://...)` markdown hyperlinks and their character offsets from `text`.
@@ -848,12 +908,27 @@ pub(crate) fn missing_hosted_web_tools(
     search: bool,
     fetch: bool,
 ) -> (bool, bool) {
-    use crate::harness_prompt::DetectedHarness::{Omp, OpenCode};
-    if eligible && matches!(harness, Some(Omp | OpenCode)) {
-        let (caller_search, caller_fetch) = declared_web_tools(tools);
-        (!search && !caller_search, !fetch && !caller_fetch)
-    } else {
-        (false, false)
+    use crate::harness_prompt::DetectedHarness::{
+        ClaudeCode, Codex, Dsh, Generic, Omp, OpenCode, Pi,
+    };
+    if !eligible {
+        return (false, false);
+    }
+    let (caller_search, caller_fetch) = declared_web_tools(tools);
+    match harness {
+        Some(Omp | OpenCode | Pi) => (!search && !caller_search, !fetch && !caller_fetch),
+        Some(Dsh) => {
+            // DSH PTC already exposes `tools.web_fetch` inside `run_code`, while `web_search`
+            // is omitted unless a search provider is configured in DSH.
+            let has_ptc_web_fetch = tools
+                .iter()
+                .any(crate::session_key::is_dsh_run_code_orchestrator_tool);
+            (
+                !search && !caller_search,
+                !fetch && !caller_fetch && !has_ptc_web_fetch,
+            )
+        }
+        Some(Codex | ClaudeCode | Generic) | None => (false, false),
     }
 }
 
@@ -877,248 +952,4 @@ pub fn declared_web_tools(tools: &[CanonicalToolSpec]) -> (bool, bool) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_auto_mode_and_utility_requests_without_false_positives() {
-        let user_auto = vec![CanonicalMessage {
-            role: CanonicalRole::User,
-            parts: vec![CanonicalPart::Text(
-                "Err on the side of blocking. Stage 1 does NOT apply user intent...\n<block>no</block>"
-                    .to_owned(),
-            )],
-        }];
-        assert_eq!(
-            detect_auxiliary_task(None, &user_auto, &[], false, false),
-            Some(AuxiliaryTaskKind::AutoModeClassifier)
-        );
-
-        let web_sub = vec![CanonicalMessage {
-            role: CanonicalRole::User,
-            parts: vec![CanonicalPart::Text(
-                "Perform a web search for the query: Singapore weather today".to_owned(),
-            )],
-        }];
-        assert_eq!(
-            detect_auxiliary_task(None, &web_sub, &[], true, false),
-            Some(AuxiliaryTaskKind::WebSearchSubrequest)
-        );
-
-        let recap = vec![
-            CanonicalMessage {
-                role: CanonicalRole::User,
-                parts: vec![CanonicalPart::Text("Refactor src/main.rs".to_owned())],
-            },
-            CanonicalMessage {
-                role: CanonicalRole::Assistant,
-                parts: vec![CanonicalPart::Text("Working on it.".to_owned())],
-            },
-            CanonicalMessage {
-                role: CanonicalRole::User,
-                parts: vec![CanonicalPart::Text(
-                    "The user stepped away and is coming back. Recap in under 40 words.".to_owned(),
-                )],
-            },
-        ];
-        assert_eq!(
-            detect_auxiliary_task(None, &recap, &[], false, false),
-            Some(AuxiliaryTaskKind::AwayRecapOrSuggestion)
-        );
-
-        // Normal coding chat without tools must NOT be misclassified
-        let normal_chat = vec![CanonicalMessage {
-            role: CanonicalRole::User,
-            parts: vec![CanonicalPart::Text(
-                "Explain how Stage 1 and Stage 2 compilers bootstrap in Rust.".to_owned(),
-            )],
-        }];
-        assert_eq!(
-            detect_auxiliary_task(None, &normal_chat, &[], false, false),
-            None
-        );
-
-        // OpenCode v2 `PROMPT_TITLE` and `PROMPT_SUMMARY` route to ephemeral fast lanes
-        let oc_title_msg = vec![CanonicalMessage {
-            role: CanonicalRole::User,
-            parts: vec![CanonicalPart::Text(
-                "debug 500 errors in production".to_owned(),
-            )],
-        }];
-        assert_eq!(
-            detect_auxiliary_task(
-                Some(
-                    "You name conversations so the user can find them later in a list of past sessions."
-                ),
-                &oc_title_msg,
-                &[],
-                false,
-                false,
-            ),
-            Some(AuxiliaryTaskKind::SessionTitleOrTopic)
-        );
-        assert_eq!(
-            detect_auxiliary_task(
-                Some(
-                    "Summarize what was done in this conversation. Write like a pull request description."
-                ),
-                &oc_title_msg,
-                &[],
-                false,
-                false,
-            ),
-            Some(AuxiliaryTaskKind::AwayRecapOrSuggestion)
-        );
-    }
-
-    #[test]
-    fn extracts_markdown_links_and_offsets_accurately() {
-        let sample = "Weather via [MSS Portal](https://www.weather.gov.sg/forecast/) and ![img](https://ignore.example/a.png) plus [TimeAndDate](https://www.timeanddate.com/weather/singapore).";
-        let links = extract_markdown_links(sample);
-        assert_eq!(links.len(), 2);
-        assert_eq!(links[0].title, "MSS Portal");
-        assert_eq!(links[0].url, "https://www.weather.gov.sg/forecast/");
-        assert_eq!(links[1].title, "TimeAndDate");
-        assert_eq!(
-            links[1].url,
-            "https://www.timeanddate.com/weather/singapore"
-        );
-    }
-
-    #[test]
-    fn detects_omp_forked_titles_widgets_and_recaps() {
-        let dummy_tool = CanonicalToolSpec {
-            name: "eval".to_owned(),
-            description: Some("Persistent kernel".to_owned()),
-            kind: CanonicalToolKind::Function {
-                parameters_json: "{}".to_owned(),
-            },
-        };
-        let forked_msgs = vec![
-            CanonicalMessage {
-                role: CanonicalRole::User,
-                parts: vec![CanonicalPart::Text("Refactor router".to_owned())],
-            },
-            CanonicalMessage {
-                role: CanonicalRole::Assistant,
-                parts: vec![CanonicalPart::Text("Working on it.".to_owned())],
-            },
-            CanonicalMessage {
-                role: CanonicalRole::User,
-                parts: vec![CanonicalPart::Text(
-                    "<title-request>\nSession UI request, not from the user. Output title JSON.\n</title-request>"
-                        .to_owned(),
-                )],
-            },
-        ];
-        assert_eq!(
-            detect_auxiliary_task(
-                Some("You name coding-agent sessions."),
-                &forked_msgs,
-                &[dummy_tool],
-                false,
-                false,
-            ),
-            Some(AuxiliaryTaskKind::SessionTitleOrTopic)
-        );
-
-        let widget_msgs = vec![CanonicalMessage {
-            role: CanonicalRole::User,
-            parts: vec![CanonicalPart::Text("cargo test --workspace".to_owned())],
-        }];
-        assert_eq!(
-            detect_auxiliary_task(
-                Some("You design the live status widget of a coding agent's background job."),
-                &widget_msgs,
-                &[],
-                false,
-                false,
-            ),
-            Some(AuxiliaryTaskKind::AwayRecapOrSuggestion)
-        );
-    }
-
-    #[test]
-    fn web_tool_injection_splits_search_and_fetch_and_honors_tool_choice_none_and_passthrough() {
-        use serde_json::json;
-
-        // OpenCode declares `webfetch` (`has_fetch == true`) without a search tool: only search
-        // is injected, while `enable_native_web_fetch` remains false.
-        let opencode_req: crate::openai::CreateResponseRequest = serde_json::from_value(json!({
-            "model": "gpt-5.4",
-            "input": [{"role": "user", "content": "latest release"}],
-            "tools": [
-                {"type": "function", "name": "bash", "parameters": {"type": "object", "properties": {"command": {"type": "string"}, "workdir": {"type": "string"}}}},
-                {"type": "function", "name": "read", "parameters": {"type": "object", "properties": {"filePath": {"type": "string"}}}},
-                {"type": "function", "name": "edit", "parameters": {"type": "object", "properties": {"filePath": {"type": "string"}, "oldString": {"type": "string"}, "newString": {"type": "string"}}}},
-                {"type": "function", "name": "webfetch", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}}}
-            ]
-        }))
-        .expect("valid OpenCode request");
-        let mut norm = crate::openai::normalize_responses_request_with_options(&opencode_req, true)
-            .expect("normalized");
-        assert_eq!(
-            norm.detected_harness,
-            Some(crate::harness_prompt::DetectedHarness::OpenCode)
-        );
-        assert!(norm.enable_native_web_search);
-        assert!(norm.gateway_web_search_injected);
-        assert!(!norm.enable_native_web_fetch);
-        assert!(!norm.gateway_web_fetch_injected);
-
-        // Passthrough clears only gateway-injected flags while keeping caller-requested ones.
-        norm.enable_native_web_fetch = true; // simulate caller-requested fetch
-        norm.clear_injected_web_tools();
-        assert!(!norm.enable_native_web_search);
-        assert!(!norm.gateway_web_search_injected);
-        assert!(norm.enable_native_web_fetch);
-
-        // `tool_choice: "none"` prevents web tool injection even on Oh My Pi.
-        let omp_none_req: crate::anthropic::AnthropicMessagesRequest =
-            serde_json::from_value(json!({
-                "model": "claude-opus-4-6",
-                "max_tokens": 1024,
-                "tool_choice": {"type": "none"},
-                "messages": [{"role": "user", "content": "hello"}],
-                "tools": [
-                    {"name": "eval", "description": "omp://eval", "input_schema": {"type": "object", "properties": {"code": {"type": "string"}, "lang": {"type": "string"}}}},
-                    {"name": "wait", "input_schema": {"type": "object", "properties": {"jobs": {"type": "array"}}}}
-                ]
-            }))
-            .expect("valid OMP request");
-        let omp_norm =
-            crate::anthropic::normalize_anthropic_request_with_options(omp_none_req, true)
-                .expect("normalized");
-        assert_eq!(
-            omp_norm.detected_harness,
-            Some(crate::harness_prompt::DetectedHarness::Omp)
-        );
-        assert!(!omp_norm.enable_native_web_search);
-        assert!(!omp_norm.enable_native_web_fetch);
-        assert!(!omp_norm.gateway_web_search_injected);
-        assert!(!omp_norm.gateway_web_fetch_injected);
-    }
-
-    #[test]
-    fn detects_claude_desktop_6x_session_title_and_branch_prompt() {
-        let msgs = vec![CanonicalMessage {
-            role: CanonicalRole::User,
-            parts: vec![CanonicalPart::Text(
-                "You are coming up with a succinct title and git branch name for a coding session based on the provided description.\n<description>fix login</description>\nWrite the title in the predominant language of the description."
-                    .to_owned(),
-            )],
-        }];
-        assert_eq!(
-            detect_auxiliary_task(
-                Some(
-                    "You write short session titles. Reply with only the tagged fields the prompt asks for."
-                ),
-                &msgs,
-                &[],
-                false,
-                false,
-            ),
-            Some(AuxiliaryTaskKind::SessionTitleOrTopic)
-        );
-    }
-}
+mod tests;

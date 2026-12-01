@@ -1,0 +1,18 @@
+[package]
+name = "liftgate-http-transport"
+description = "Bounded HTTP and SSE transport for native provider codecs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-process-group.workspace = true
+liftgate-types.workspace = true
+bytes.workspace = true
+thiserror.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+uuid.workspace = true

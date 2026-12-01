@@ -1,0 +1,10 @@
+[package]
+name = "liftgate-ts-sdk-compact"
+description = "Lossless compaction of generated TypeScript tool declarations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]

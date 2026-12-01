@@ -4,15 +4,29 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.10] - 2026-12-02
+
 ### Changed
 
-- The READMEs, usage, provider and remote gateway guides (English and Chinese) cover Pi (`lg pi`) and DeepSeek Harness (`lg dsh`): the "Works with" table, launcher notes, `lg doctor` coverage, `-P` examples, `lg remote` launchers, `lg config pi|dsh --global` key storage, and manual remote configs for `~/.pi/agent/` and a DSH Cordis patch.
-- Claude Desktop (`lg cd` and `/claude-desktop/v1/models`) now groups effort-suffixed models (`-low`/`-medium`/`-high`/`-xhigh`) into single picker entries with automatically derived `maxEffort` so Claude Desktop's native Thinking/Effort slider dynamically selects the matching upstream tier (including `thinking: { "type": "disabled" }` choosing the `-low` variant on effort-suffixed catalogs without enabling extended thinking on native Anthropic/Gemini providers).
+- Extracted shared Desktop model selection, HTTP/SSE transport, process supervision, ACP banner filtering, V4A patch handling and TypeScript tool declaration compaction into workspace crates. The existing public entry points remain available.
 
 ### Fixed
 
-- Updated `lg cd` 3P profile generation to Claude Desktop 6.x's current gateway schema (`inferenceProvider`, `inferenceCredentialKind`, `inferenceGatewayBaseUrl`, `inferenceGatewayApiKey`, `inferenceGatewayAuthScheme`, `defaultModelEffort`, `modelDiscoveryEnabled: false`) with session-scoped versioned canonical slot plans (`/claude-desktop/s/<plan>`) and monotonic bare-route slot pinning so non-Anthropic models (Gemini, GPT, Grok, etc.) are no longer stripped by Claude Desktop's `inferenceModels` validator, silently reverted to `1p` mode, or reassigned across background catalog refreshes.
-- Fixed `detect_auxiliary_task` to recognize Claude Desktop 6.x session title and git branch prompts (`You write short session titles.` / `Write the title in the predominant language of the description`) so title generation routes to the configured `title_model` instead of the full session model.
+- `lg cd` writes a Claude Desktop 6.x gateway profile, groups model variants under one Effort selector, and pins picker slots across catalog refreshes. Existing encoded Desktop routes remain supported.
+- Claude Desktop title requests use the configured title model. Turning thinking off selects the low model tier when available and preserves the caller's choice on native providers.
+
+## [0.3.9] - 2026-12-02
+
+### Changed
+
+- The READMEs, usage, provider and remote gateway guides (English and Chinese) cover Pi (`lg pi`) and DeepSeek Harness (`lg dsh`): the "Works with" table, launcher notes, `lg doctor` coverage, `-P` examples, `lg remote` launchers, `lg config pi|dsh --global` key storage, and manual remote configs for `~/.pi/agent/` and a DSH Cordis patch.
+- DeepSeek Harness (`lg dsh`) and Pi (`lg pi`) match the full prompt and Code Mode optimization stack of Codex, Claude Code, OpenCode, and Oh My Pi: DSH PTC prompts distill prose while losslessly compacting `ToolArgsMap` / `ToolOutputMap` TypeScript declarations, `<system-reminder>` `<available_skills>` catalogs compact on outbound delivery without mutating session hashes, per-step `Time sampled...` clock preambles are normalized for warm `SessionPool` reuse and dashboard previews, DSH session-title requests route to the configured title model, missing hosted `web_search` / `web_fetch` tools auto-inject when undeclared, `run_code` / `bash` backfill required `description` from `toolSummary` and heal fenced or `mcp_lg_`-prefixed TypeScript, and `tool-failures.jsonl` classifies DSH sandbox denials (`[sandbox: file access denied`), `ToolCallError`, and Pi/DSH `edit` mismatches.
+- Pi `<skills>` extraction deduplicates nested `<available_skills>` blocks, factors shared parent skill directories (`r0 = ...`), and retains a compact `<docs>` root pointer.
+- Extracted five single-responsibility workspace crates (`liftgate-prompt-compact`, `liftgate-tool-parser`, `liftgate-usage-ledger`, `liftgate-context-capture`, and `liftgate-tui`) with compatible re-exports so `liftgate` and `lg` compile the Ratatui TUI once and leaf subsystems pipeline in parallel.
+
+### Fixed
+
+- Google Gemini API (`google_gemini` `:streamGenerateContent`) multi-turn and thinking TTFT hangs: custom tool (`exec`, `apply_patch`) history calls preserve their declared `functionCall.args` schema property (`code` / `patch`) alongside `thoughtSignature` instead of rewriting to `input`, `generationConfig.thinkingConfig` always enables `includeThoughts: true` on Gemini 2.5/3/4 chat models and maps `ReasoningEffort` to `thinkingLevel` (`LOW` / `MEDIUM` / `HIGH`) or `thinkingBudget`, non-`agy` providers strip Antigravity effort/window suffixes (`-low` / `-medium` / `-high` / `-xhigh`, `[1m]`) while forwarding the suffix effort, and `curl` HTTPS SSE uses HTTP/2 ALPN with `Expect:` suppression and TCP keepalive.
 
 ## [0.3.8] - 2026-12-02
 

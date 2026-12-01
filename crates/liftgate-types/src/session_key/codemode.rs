@@ -59,8 +59,8 @@ pub enum McpOrchestratorContract<'a> {
         /// `true` when `codemode.mode == "only"` hid direct workspace tools (`read`/`bash`/`edit`/`write`).
         only_mode: bool,
     },
-    /// DeepSeek Harness (`@deepseek-ai/dsh`) PTC `run_code` TypeScript REPL (`await tools.<name>(args)`,
-    /// `inspect(...values)`, persistent top-level bindings).
+    /// DeepSeek Harness (`@deepseek-ai/dsh`) PTC `run_code` async TypeScript orchestrator
+    /// (`{ code, description }`, `await tools.<name>(args)`, `return` / `console.log(...)`).
     DshRunCode {
         /// Sanitized MCP tool name mounted on `lg` (e.g. `"run_code"` -> `mcp_lg_run_code`).
         mcp_name: &'a str,
@@ -380,16 +380,21 @@ pub fn is_pi_codemode_orchestrator_tool(tool: &CanonicalToolSpec) -> bool {
 }
 
 /// Returns `true` when `tool` is DeepSeek Harness (`@deepseek-ai/dsh`)'s PTC `run_code`
-/// TypeScript orchestrator (`{ code, description }`, `await tools.<name>(args)`, `inspect(...)`).
+/// TypeScript orchestrator (`{ code, description }`, `await tools.<name>(args)`, `return` / `console.log`).
 #[must_use]
 pub fn is_dsh_run_code_orchestrator_tool(tool: &CanonicalToolSpec) -> bool {
     if tool.name != "run_code" {
         return false;
     }
     let desc_matches = tool.description.as_deref().is_some_and(|desc| {
-        desc.contains("inspect(")
-            || desc.contains("await tools.")
+        desc.contains("await tools.")
+            || desc.contains("erasable syntax")
+            || desc.contains("erasable TypeScript")
             || desc.contains("TypeScript program against the available tools")
+            || desc.contains("BODY of an async function")
+            || desc.contains("ToolArgsMap")
+            || desc.contains("ToolCallError")
+            || desc.contains("inspect(")
             || desc.contains("TypeScript REPL statements")
     });
     match &tool.kind {
@@ -397,19 +402,19 @@ pub fn is_dsh_run_code_orchestrator_tool(tool: &CanonicalToolSpec) -> bool {
             desc_matches
                 || format_json
                     .as_deref()
-                    .is_some_and(|fmt| fmt.contains("inspect(") || fmt.contains("tools."))
+                    .is_some_and(|fmt| fmt.contains("tools.") || fmt.contains("inspect("))
         }
         CanonicalToolKind::Function { parameters_json } => {
-            desc_matches
-                && parameters_json.contains("\"code\"")
-                && serde_json::from_str::<serde_json::Value>(parameters_json)
-                    .ok()
-                    .and_then(|val| {
-                        val.get("properties")
-                            .and_then(serde_json::Value::as_object)
-                            .map(|props| props.contains_key("code"))
-                    })
-                    .unwrap_or(false)
+            if !desc_matches || !parameters_json.contains("\"code\"") {
+                return false;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(parameters_json) else {
+                return false;
+            };
+            let Some(props) = val.get("properties").and_then(serde_json::Value::as_object) else {
+                return false;
+            };
+            props.contains_key("code")
         }
     }
 }

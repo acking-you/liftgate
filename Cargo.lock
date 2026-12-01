@@ -143,6 +143,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base64"
+version = "0.22.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -756,7 +762,267 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "liftgate"
-version = "0.3.8"
+version = "0.3.10"
+dependencies = [
+ "liftgate-tui",
+ "tokio",
+]
+
+[[package]]
+name = "liftgate-acp-banners"
+version = "0.3.10"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
+name = "liftgate-auto-update"
+version = "0.3.10"
+dependencies = [
+ "liftgate-harness",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-auto-update-tui"
+version = "0.3.10"
+dependencies = [
+ "crossterm",
+ "liftgate-auto-update",
+ "liftgate-types",
+ "ratatui",
+ "tokio",
+]
+
+[[package]]
+name = "liftgate-codemode-js"
+version = "0.3.10"
+
+[[package]]
+name = "liftgate-context-capture"
+version = "0.3.10"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-core"
+version = "0.3.10"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "dunce",
+ "flate2",
+ "libc",
+ "liftgate-auto-update",
+ "liftgate-desktop-catalog",
+ "liftgate-harness",
+ "liftgate-server",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
+ "windows-sys",
+ "zip",
+]
+
+[[package]]
+name = "liftgate-desktop-catalog"
+version = "0.3.10"
+dependencies = [
+ "base64",
+ "liftgate-types",
+ "serde_json",
+]
+
+[[package]]
+name = "liftgate-harness"
+version = "0.3.10"
+dependencies = [
+ "dunce",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-http-transport"
+version = "0.3.10"
+dependencies = [
+ "bytes",
+ "liftgate-process-group",
+ "liftgate-types",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-media-retention"
+version = "0.3.10"
+dependencies = [
+ "liftgate-types",
+]
+
+[[package]]
+name = "liftgate-process-group"
+version = "0.3.10"
+dependencies = [
+ "libc",
+ "thiserror",
+ "tokio",
+ "windows-sys",
+]
+
+[[package]]
+name = "liftgate-prompt-compact"
+version = "0.3.10"
+dependencies = [
+ "liftgate-ts-sdk-compact",
+]
+
+[[package]]
+name = "liftgate-provider-http"
+version = "0.3.10"
+dependencies = [
+ "bytes",
+ "liftgate-http-transport",
+ "liftgate-provider-stateful",
+ "liftgate-types",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "liftgate-provider-quota"
+version = "0.3.10"
+dependencies = [
+ "liftgate-provider-stateful",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
+name = "liftgate-provider-registry"
+version = "0.3.10"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-provider-stateful"
+version = "0.3.10"
+dependencies = [
+ "bytes",
+ "liftgate-process-group",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+]
+
+[[package]]
+name = "liftgate-server"
+version = "0.3.10"
+dependencies = [
+ "axum",
+ "bytes",
+ "dunce",
+ "http-body-util",
+ "libc",
+ "liftgate-acp-banners",
+ "liftgate-context-capture",
+ "liftgate-desktop-catalog",
+ "liftgate-media-retention",
+ "liftgate-provider-http",
+ "liftgate-provider-quota",
+ "liftgate-provider-registry",
+ "liftgate-provider-stateful",
+ "liftgate-tool-failures",
+ "liftgate-tool-virtualizer",
+ "liftgate-types",
+ "liftgate-usage-ledger",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower",
+ "tracing",
+ "uuid",
+ "windows-sys",
+]
+
+[[package]]
+name = "liftgate-tool-failures"
+version = "0.3.10"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-tool-parser"
+version = "0.3.10"
+dependencies = [
+ "liftgate-codemode-js",
+ "liftgate-v4a",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "liftgate-tool-virtualizer"
+version = "0.3.10"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "liftgate-ts-sdk-compact"
+version = "0.3.10"
+
+[[package]]
+name = "liftgate-tui"
+version = "0.3.10"
 dependencies = [
  "clap",
  "clap_complete",
@@ -777,191 +1043,34 @@ dependencies = [
 ]
 
 [[package]]
-name = "liftgate-auto-update"
-version = "0.3.8"
-dependencies = [
- "liftgate-harness",
- "liftgate-types",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "liftgate-auto-update-tui"
-version = "0.3.8"
-dependencies = [
- "crossterm",
- "liftgate-auto-update",
- "liftgate-types",
- "ratatui",
- "tokio",
-]
-
-[[package]]
-name = "liftgate-codemode-js"
-version = "0.3.8"
-
-[[package]]
-name = "liftgate-core"
-version = "0.3.8"
-dependencies = [
- "clap",
- "clap_complete",
- "dunce",
- "flate2",
- "libc",
- "liftgate-auto-update",
- "liftgate-harness",
- "liftgate-server",
- "liftgate-types",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
- "windows-sys",
- "zip",
-]
-
-[[package]]
-name = "liftgate-harness"
-version = "0.3.8"
-dependencies = [
- "dunce",
- "liftgate-types",
- "serde",
- "serde_json",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "liftgate-media-retention"
-version = "0.3.8"
-dependencies = [
- "liftgate-types",
-]
-
-[[package]]
-name = "liftgate-provider-http"
-version = "0.3.8"
-dependencies = [
- "bytes",
- "liftgate-provider-stateful",
- "liftgate-types",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-util",
- "uuid",
-]
-
-[[package]]
-name = "liftgate-provider-quota"
-version = "0.3.8"
-dependencies = [
- "liftgate-provider-stateful",
- "liftgate-types",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
-]
-
-[[package]]
-name = "liftgate-provider-registry"
-version = "0.3.8"
-dependencies = [
- "liftgate-types",
- "serde",
- "serde_json",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "liftgate-provider-stateful"
-version = "0.3.8"
-dependencies = [
- "bytes",
- "libc",
- "liftgate-types",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "windows-sys",
-]
-
-[[package]]
-name = "liftgate-server"
-version = "0.3.8"
-dependencies = [
- "axum",
- "bytes",
- "dunce",
- "http-body-util",
- "libc",
- "liftgate-media-retention",
- "liftgate-provider-http",
- "liftgate-provider-quota",
- "liftgate-provider-registry",
- "liftgate-provider-stateful",
- "liftgate-tool-failures",
- "liftgate-tool-virtualizer",
- "liftgate-types",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tokio-stream",
- "tokio-util",
- "tower",
- "tracing",
- "uuid",
- "windows-sys",
-]
-
-[[package]]
-name = "liftgate-tool-failures"
-version = "0.3.8"
-dependencies = [
- "liftgate-types",
- "serde",
- "serde_json",
- "thiserror",
- "uuid",
-]
-
-[[package]]
-name = "liftgate-tool-virtualizer"
-version = "0.3.8"
-dependencies = [
- "liftgate-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "liftgate-types"
-version = "0.3.8"
+version = "0.3.10"
 dependencies = [
  "liftgate-codemode-js",
+ "liftgate-prompt-compact",
+ "liftgate-tool-parser",
  "serde",
  "serde_json",
  "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "liftgate-usage-ledger"
+version = "0.3.10"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-v4a"
+version = "0.3.10"
+dependencies = [
+ "serde_json",
  "thiserror",
 ]
 

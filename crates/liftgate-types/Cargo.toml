@@ -12,6 +12,8 @@ test-support = []
 
 [dependencies]
 liftgate-codemode-js = { workspace = true }
+liftgate-prompt-compact = { workspace = true }
+liftgate-tool-parser = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

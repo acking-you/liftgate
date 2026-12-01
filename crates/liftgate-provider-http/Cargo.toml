@@ -11,15 +11,12 @@ repository.workspace = true
 default = []
 
 [dependencies]
+liftgate-http-transport.workspace = true
 liftgate-provider-stateful = { workspace = true }
 liftgate-types = { workspace = true }
 bytes = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt", "sync", "time"] }
-tokio-util = { workspace = true, features = ["codec", "rt"] }
-uuid = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
