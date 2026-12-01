@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::ValidationError;
 
 /// Reasoning / thinking intensity requested by the API caller.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
     Low,
@@ -553,6 +553,12 @@ pub fn detect_auxiliary_task(
                     || sys.contains("Generate a short, descriptive title")))
             || trimmed_user.contains("Write the title in the predominant language of the session")
             || sys.contains("Write the title in the predominant language of the session")
+            || trimmed_user
+                .contains("Write the title in the predominant language of the description")
+            || sys.contains("Write the title in the predominant language of the description")
+            || (client_tools.is_empty()
+                && (sys.contains("You write short session titles.")
+                    || trimmed_user.starts_with("You are coming up with a succinct title")))
             || sys.contains("isNewTopic")
             || sys.contains("You name conversations so the user can find them later")
             || sys.contains("You name coding-agent sessions.")
@@ -1069,5 +1075,28 @@ mod tests {
         assert!(!omp_norm.enable_native_web_fetch);
         assert!(!omp_norm.gateway_web_search_injected);
         assert!(!omp_norm.gateway_web_fetch_injected);
+    }
+
+    #[test]
+    fn detects_claude_desktop_6x_session_title_and_branch_prompt() {
+        let msgs = vec![CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text(
+                "You are coming up with a succinct title and git branch name for a coding session based on the provided description.\n<description>fix login</description>\nWrite the title in the predominant language of the description."
+                    .to_owned(),
+            )],
+        }];
+        assert_eq!(
+            detect_auxiliary_task(
+                Some(
+                    "You write short session titles. Reply with only the tagged fields the prompt asks for."
+                ),
+                &msgs,
+                &[],
+                false,
+                false,
+            ),
+            Some(AuxiliaryTaskKind::SessionTitleOrTopic)
+        );
     }
 }

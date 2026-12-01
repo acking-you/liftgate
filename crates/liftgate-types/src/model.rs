@@ -367,18 +367,317 @@ fn apply_effort_to_base(
         .and_then(|hit| ModelId::try_new(&hit.model_id).ok())
 }
 
-/// Strips a trailing Antigravity effort suffix (`-xhigh`, `-high`, `-medium`, `-low`).
+/// Splits a trailing Antigravity/effort suffix (`-xhigh`, `-high`, `-medium`, `-low`)
+/// from a model identifier, returning `(base_id, detected_effort)`.
 #[must_use]
-pub fn strip_known_effort_suffix(model: &str) -> &str {
-    for suffix in ["-xhigh", "-high", "-medium", "-low"] {
+pub fn split_known_effort_suffix(model: &str) -> (&str, Option<ReasoningEffort>) {
+    for (suffix, effort) in [
+        ("-xhigh", ReasoningEffort::XHigh),
+        ("-high", ReasoningEffort::High),
+        ("-medium", ReasoningEffort::Medium),
+        ("-low", ReasoningEffort::Low),
+    ] {
         if let Some(split_at) = model.len().checked_sub(suffix.len())
+            && split_at > 0
             && let Some((head, tail)) = model.split_at_checked(split_at)
             && tail.eq_ignore_ascii_case(suffix)
         {
-            return head;
+            return (head, Some(effort));
         }
     }
-    model
+    (model, None)
+}
+
+/// Strips a trailing Antigravity effort suffix (`-xhigh`, `-high`, `-medium`, `-low`).
+#[must_use]
+pub fn strip_known_effort_suffix(model: &str) -> &str {
+    split_known_effort_suffix(model).0
+}
+
+/// Strips a trailing effort parenthetical (e.g. ` (High)`, ` (XHigh)`, ` (Low)`)
+/// from a model display name so grouped families show a clean base title.
+#[must_use]
+pub fn strip_known_effort_display_suffix(display_name: &str) -> &str {
+    let trimmed = display_name.trim();
+    for suffix in [
+        " (Extra High)",
+        " (XHigh)",
+        " (Extra)",
+        " (High)",
+        " (Medium)",
+        " (Low)",
+        " (Minimal)",
+    ] {
+        if let Some(split_at) = trimmed.len().checked_sub(suffix.len())
+            && split_at > 0
+            && let Some((head, tail)) = trimmed.split_at_checked(split_at)
+            && tail.eq_ignore_ascii_case(suffix)
+        {
+            return head.trim_end();
+        }
+    }
+    trimmed
+}
+
+/// Canonical Claude Desktop 6.x catalog model IDs that pass the 3P `inferenceModels` validator
+/// and expose native Effort/Thinking controls across Chat, Code, and Cowork surfaces.
+pub const CLAUDE_DESKTOP_EFFORT_SLOTS: &[&str] = &[
+    "claude-fable-5-2",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "claude-opus-5",
+    "claude-sonnet-5",
+    "claude-fable-5-1",
+    "claude-fable-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
+    "claude-sonnet-4-6",
+];
+
+const _: () = {
+    assert!(
+        !CLAUDE_DESKTOP_EFFORT_SLOTS.is_empty(),
+        "Claude Desktop canonical slot pool must not be empty"
+    );
+};
+
+/// Input descriptor for planning grouped Claude Desktop 3P model entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaudeDesktopModelInput {
+    pub id: String,
+    pub display_name: String,
+    pub context_window: u64,
+}
+
+/// A grouped model family ready for Claude Desktop 3P `inferenceModels` and `/claude-desktop/v1/models`.
+///
+/// Effort-suffixed variants (e.g. `gemini-4-neon-low`, `-medium`, `-high`, `-xhigh`) are collapsed
+/// into one picker item whose native Claude Desktop Effort slider dynamically drives
+/// `output_config.effort` on the gateway.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaudeDesktopModelFamily {
+    /// Canonical Claude Desktop 3P `inferenceModels[].name` slot ID (or legacy fallback route).
+    pub slot_id: String,
+    /// Upstream base model ID with trailing effort suffix removed (e.g. `gemini-4-neon`).
+    pub upstream_base_id: String,
+    /// Clean human-readable label for `labelOverride` / `display_name` (e.g. `Gemini 4 Neon`).
+    pub display_name: String,
+    /// Highest reasoning effort supported across discovered variants (`None` if single-tier).
+    pub max_effort: Option<ReasoningEffort>,
+    /// Claude family tier inferred from `slot_id` (`"opus"`, `"sonnet"`, or `"haiku"`).
+    pub anthropic_family_tier: Option<&'static str>,
+    /// Effective harness context window (for advertising `supports1m` / `prefer1m`).
+    pub context_window: u64,
+}
+
+/// Returns `true` when `model_id` is a native Anthropic model identifier (no Liftgate route
+/// marker and no non-Anthropic vendor tokens) accepted verbatim by Claude Desktop 6.x.
+#[must_use]
+pub fn is_native_anthropic_claude_model_id(model_id: &str) -> bool {
+    if !is_claude_desktop_safe_model_id(model_id) {
+        return false;
+    }
+    let lower = model_id.trim().to_ascii_lowercase();
+    if lower.contains(CLAUDE_DESKTOP_ROUTE_MARKER) {
+        return false;
+    }
+    ![
+        "gemini", "gpt", "grok", "qwen", "deepseek", "llama", "mistral", "glm",
+    ]
+    .iter()
+    .any(|vendor| lower.contains(vendor))
+}
+
+/// Infers Claude Desktop's `anthropicFamilyTier` (`"opus"`, `"sonnet"`, `"haiku"`) from a slot ID.
+#[must_use]
+pub fn claude_desktop_family_tier(slot_id: &str) -> Option<&'static str> {
+    let lower = slot_id.trim().to_ascii_lowercase();
+    let tail = lower
+        .strip_prefix("anthropic/claude-")
+        .or_else(|| lower.strip_prefix("claude-"))?;
+    if tail.starts_with("opus-") {
+        Some("opus")
+    } else if tail.starts_with("sonnet-") {
+        Some("sonnet")
+    } else if tail.starts_with("haiku-") {
+        Some("haiku")
+    } else {
+        None
+    }
+}
+
+/// Groups discovered provider models by effort family and deterministically assigns canonical
+/// Claude Desktop 6.x catalog slot IDs.
+///
+/// Slot assignment is independent of input order and caller `primary_model`, so the launcher
+/// (`lg cd`), `/claude-desktop/v1/models`, and `/claude-desktop/v1/messages` always agree on
+/// the exact slot-to-upstream mapping (including over `--remote`). The returned vector preserves
+/// the catalog's natural first-seen family order for UI display.
+#[must_use]
+pub fn plan_claude_desktop_models(
+    models: &[ClaudeDesktopModelInput],
+) -> Vec<ClaudeDesktopModelFamily> {
+    struct DraftFamily {
+        upstream_base_id: String,
+        display_name: String,
+        display_from_stripped_effort: bool,
+        max_effort: Option<ReasoningEffort>,
+        context_window: u64,
+        slot_id: Option<String>,
+    }
+
+    let mut drafts: Vec<DraftFamily> = Vec::new();
+    for model in models {
+        let trimmed_id = model.id.trim();
+        if trimmed_id.is_empty() {
+            continue;
+        }
+        let (base_id, detected_effort) = split_known_effort_suffix(trimmed_id);
+        let raw_display = model.display_name.trim();
+        let cleaned_display = if raw_display.is_empty() {
+            base_id
+        } else {
+            strip_known_effort_display_suffix(raw_display)
+        };
+        let display_stripped = !raw_display.is_empty() && cleaned_display.len() < raw_display.len();
+
+        if let Some(existing) = drafts
+            .iter_mut()
+            .find(|d| d.upstream_base_id.eq_ignore_ascii_case(base_id))
+        {
+            if let Some(eff) = detected_effort {
+                existing.max_effort = Some(match existing.max_effort {
+                    Some(prev) if prev >= eff => prev,
+                    _ => eff,
+                });
+            }
+            existing.context_window = existing.context_window.max(model.context_window);
+            if !existing.display_from_stripped_effort && display_stripped {
+                existing.display_name = cleaned_display.to_owned();
+                existing.display_from_stripped_effort = true;
+            }
+        } else {
+            drafts.push(DraftFamily {
+                upstream_base_id: base_id.to_owned(),
+                display_name: cleaned_display.to_owned(),
+                display_from_stripped_effort: display_stripped,
+                max_effort: detected_effort,
+                context_window: model.context_window,
+                slot_id: None,
+            });
+        }
+    }
+
+    let mut claimed_slots: Vec<String> = Vec::with_capacity(drafts.len());
+
+    // Pass 1: native Anthropic families keep their own exact canonical ID.
+    for draft in &mut drafts {
+        if is_native_anthropic_claude_model_id(&draft.upstream_base_id) {
+            let canonical = CLAUDE_DESKTOP_EFFORT_SLOTS
+                .iter()
+                .find(|s| s.eq_ignore_ascii_case(&draft.upstream_base_id))
+                .map_or_else(
+                    || draft.upstream_base_id.to_ascii_lowercase(),
+                    |s| (*s).to_owned(),
+                );
+            if !claimed_slots
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(&canonical))
+            {
+                claimed_slots.push(canonical.clone());
+                draft.slot_id = Some(canonical);
+            }
+        }
+    }
+
+    // Pass 2: assign remaining families deterministically (effort-bearing families first,
+    // then lexicographically by base ID) so slot mapping is invariant to input ordering.
+    let mut unassigned_indices: Vec<usize> = drafts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, d)| d.slot_id.is_none().then_some(i))
+        .collect();
+    unassigned_indices.sort_by(|&a, &b| {
+        let da = drafts.get(a);
+        let db = drafts.get(b);
+        match (da, db) {
+            (Some(da), Some(db)) => da
+                .max_effort
+                .is_none()
+                .cmp(&db.max_effort.is_none())
+                .then_with(|| {
+                    da.upstream_base_id
+                        .to_ascii_lowercase()
+                        .cmp(&db.upstream_base_id.to_ascii_lowercase())
+                }),
+            _ => std::cmp::Ordering::Equal,
+        }
+    });
+
+    for idx in unassigned_indices {
+        let Some(draft) = drafts.get_mut(idx) else {
+            continue;
+        };
+        let next_slot = CLAUDE_DESKTOP_EFFORT_SLOTS
+            .iter()
+            .find(|slot| !claimed_slots.iter().any(|c| c.eq_ignore_ascii_case(slot)))
+            .map(|s| (*s).to_owned());
+        let chosen = if let Some(slot) = next_slot {
+            claimed_slots.push(slot.clone());
+            slot
+        } else {
+            encode_claude_desktop_route_id(&draft.upstream_base_id)
+        };
+        draft.slot_id = Some(chosen);
+    }
+
+    drafts
+        .into_iter()
+        .map(|draft| {
+            let slot_id = draft
+                .slot_id
+                .unwrap_or_else(|| encode_claude_desktop_route_id(&draft.upstream_base_id));
+            let anthropic_family_tier = claude_desktop_family_tier(&slot_id);
+            ClaudeDesktopModelFamily {
+                slot_id,
+                upstream_base_id: draft.upstream_base_id,
+                display_name: draft.display_name,
+                max_effort: draft.max_effort,
+                anthropic_family_tier,
+                context_window: draft.context_window,
+            }
+        })
+        .collect()
+}
+
+/// Resolves a Claude Desktop 3P canonical slot ID (with or without a `[1m]`/`[500k]` tag)
+/// back to its upstream base model ID using the deterministic slot plan for `available`.
+///
+/// Legacy `-lg--` route IDs return `None` here so they continue through
+/// [`decode_claude_desktop_route_id`].
+#[must_use]
+pub fn resolve_claude_desktop_slot_model(
+    requested: &str,
+    available: &[AvailableModel],
+) -> Option<String> {
+    let clean = strip_context_window_tag(requested.trim());
+    if clean.is_empty() || decode_claude_desktop_route_id(clean).is_some() {
+        return None;
+    }
+    let inputs: Vec<ClaudeDesktopModelInput> = available
+        .iter()
+        .map(|m| ClaudeDesktopModelInput {
+            id: m.model_id.clone(),
+            display_name: m.name.clone(),
+            context_window: context_limits(&m.model_id).0,
+        })
+        .collect();
+    plan_claude_desktop_models(&inputs)
+        .into_iter()
+        .find(|f| f.slot_id.eq_ignore_ascii_case(clean))
+        .map(|f| f.upstream_base_id)
 }
 
 fn strip_context_window_tag(model: &str) -> &str {
@@ -828,5 +1127,184 @@ mod tests {
         );
         let neon_low_route = encode_claude_desktop_route_id("gemini-4-neon-low");
         assert!(neon_low_route.starts_with("claude-haiku-5-5-lg--"));
+    }
+
+    #[test]
+    fn plans_grouped_effort_families_and_deterministic_claude_desktop_slots() {
+        let full_catalog = vec![
+            ClaudeDesktopModelInput {
+                id: "gemini-4-neon-high".to_owned(),
+                display_name: "Gemini 4 Neon (High)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gemini-4-neon-xhigh".to_owned(),
+                display_name: "Gemini 4 Neon (XHigh)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gemini-4-neon-medium".to_owned(),
+                display_name: "Gemini 4 Neon (Medium)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gemini-4-neon-low".to_owned(),
+                display_name: "Gemini 4 Neon (Low)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gemini-4-carbon-high".to_owned(),
+                display_name: "Gemini 4 Carbon (High)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gemini-4-carbon-low".to_owned(),
+                display_name: "Gemini 4 Carbon (Low)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gemini-4-hydrogen-low".to_owned(),
+                display_name: "Gemini 4 Hydrogen (Low)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gemini-4-hydrogen-xhigh".to_owned(),
+                display_name: "Gemini 4 Hydrogen (XHigh)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gemini-pro-orchestrator-neon".to_owned(),
+                display_name: "Orchestrator (Neon)".to_owned(),
+                context_window: 500_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "claude-opus-5-5-low".to_owned(),
+                display_name: "Claude Opus 5.5 (Low)".to_owned(),
+                context_window: 200_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "claude-opus-5-5-high".to_owned(),
+                display_name: "Claude Opus 5.5 (High)".to_owned(),
+                context_window: 200_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "claude-sonnet-5-5-high".to_owned(),
+                display_name: "Claude Sonnet 5.5 (High)".to_owned(),
+                context_window: 200_000,
+            },
+        ];
+
+        let planned = plan_claude_desktop_models(&full_catalog);
+        assert_eq!(planned.len(), 6, "20 variants collapse into 6 families");
+
+        // All slot IDs satisfy Claude Desktop 6.x validation (no non-Anthropic vendor strings).
+        let mut unique_slots = std::collections::BTreeSet::new();
+        for family in &planned {
+            assert!(is_claude_desktop_safe_model_id(&family.slot_id));
+            assert!(is_native_anthropic_claude_model_id(&family.slot_id));
+            assert!(
+                unique_slots.insert(family.slot_id.clone()),
+                "duplicate slot {}",
+                family.slot_id
+            );
+        }
+
+        let neon = planned
+            .iter()
+            .find(|f| f.upstream_base_id == "gemini-4-neon")
+            .expect("neon family");
+        assert_eq!(neon.display_name, "Gemini 4 Neon");
+        assert_eq!(neon.max_effort, Some(ReasoningEffort::XHigh));
+        assert_eq!(neon.context_window, 500_000);
+
+        let carbon = planned
+            .iter()
+            .find(|f| f.upstream_base_id == "gemini-4-carbon")
+            .expect("carbon family");
+        assert_eq!(carbon.display_name, "Gemini 4 Carbon");
+        assert_eq!(carbon.max_effort, Some(ReasoningEffort::High));
+
+        let orch = planned
+            .iter()
+            .find(|f| f.upstream_base_id == "gemini-pro-orchestrator-neon")
+            .expect("orchestrator family");
+        assert_eq!(orch.display_name, "Orchestrator (Neon)");
+        assert_eq!(orch.max_effort, None);
+
+        let opus = planned
+            .iter()
+            .find(|f| f.upstream_base_id == "claude-opus-5-5")
+            .expect("opus family");
+        assert_eq!(opus.slot_id, "claude-opus-5-5");
+        assert_eq!(opus.display_name, "Claude Opus 5.5");
+        assert_eq!(opus.max_effort, Some(ReasoningEffort::High));
+        assert_eq!(opus.anthropic_family_tier, Some("opus"));
+
+        // Slot mapping must be invariant to input catalog shuffling.
+        let mut reversed = full_catalog.clone();
+        reversed.reverse();
+        let planned_rev = plan_claude_desktop_models(&reversed);
+        for orig in &planned {
+            let other = planned_rev
+                .iter()
+                .find(|f| f.upstream_base_id == orig.upstream_base_id)
+                .expect("same family in reversed plan");
+            assert_eq!(
+                orig.slot_id, other.slot_id,
+                "slot for {} must not depend on input order",
+                orig.upstream_base_id
+            );
+        }
+
+        // Slot resolution unwraps both bare and [1m]-tagged slot IDs, while ignoring legacy
+        // `-lg--` route IDs and unassigned Anthropic auxiliary IDs.
+        let available: Vec<AvailableModel> = full_catalog
+            .iter()
+            .map(|m| AvailableModel {
+                model_id: m.id.clone(),
+                name: m.display_name.clone(),
+            })
+            .collect();
+        assert_eq!(
+            resolve_claude_desktop_slot_model(&neon.slot_id, &available).as_deref(),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            resolve_claude_desktop_slot_model(&format!("{}[1m]", neon.slot_id), &available)
+                .as_deref(),
+            Some("gemini-4-neon")
+        );
+        assert_eq!(
+            resolve_claude_desktop_slot_model("claude-haiku-4-5-20251001", &available),
+            None
+        );
+        assert_eq!(
+            resolve_claude_desktop_slot_model(
+                &encode_claude_desktop_route_id("gemini-4-neon-xhigh"),
+                &available
+            ),
+            None
+        );
+
+        // Overflow beyond the 12 canonical slots falls back cleanly to `-lg--` route encoding.
+        let large_catalog: Vec<ClaudeDesktopModelInput> = (0..15)
+            .map(|i| ClaudeDesktopModelInput {
+                id: format!("custom-model-{i:02}-high"),
+                display_name: format!("Custom Model {i:02} (High)"),
+                context_window: 200_000,
+            })
+            .collect();
+        let overflow_plan = plan_claude_desktop_models(&large_catalog);
+        assert_eq!(overflow_plan.len(), 15);
+        for item in &overflow_plan {
+            assert!(is_claude_desktop_safe_model_id(&item.slot_id));
+        }
+        assert!(
+            overflow_plan
+                .iter()
+                .filter(|f| f.slot_id.contains(CLAUDE_DESKTOP_ROUTE_MARKER))
+                .count()
+                == 3
+        );
     }
 }

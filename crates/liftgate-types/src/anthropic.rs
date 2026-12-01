@@ -730,6 +730,9 @@ pub fn normalize_anthropic_request_with_policy(
                     .or_else(|| cfg.budget_tokens.map(ReasoningEffort::from_budget_tokens));
                 (true, effort)
             }
+            Some(cfg) if cfg.thinking_type == "disabled" => {
+                (false, explicit_effort.or(Some(ReasoningEffort::Low)))
+            }
             _ => (false, explicit_effort),
         }
     };
@@ -1646,5 +1649,37 @@ mod tests {
         )
         .expect("norm cc pass");
         assert_eq!(cc_pass.client_tools.len(), 3);
+    }
+
+    #[test]
+    fn disabled_thinking_defaults_to_low_effort_unless_explicit_effort_given() {
+        let disabled_req: AnthropicMessagesRequest = serde_json::from_value(json!({
+            "model": "gemini-4-neon",
+            "max_tokens": 512,
+            "thinking": { "type": "disabled" },
+            "messages": [{ "role": "user", "content": "quick answer" }]
+        }))
+        .expect("parse disabled thinking req");
+        let norm = normalize_anthropic_request(disabled_req).expect("normalize");
+        assert!(!norm.include_thinking);
+        assert_eq!(
+            norm.reasoning_effort,
+            Some(crate::canonical::ReasoningEffort::Low)
+        );
+
+        let disabled_with_explicit: AnthropicMessagesRequest = serde_json::from_value(json!({
+            "model": "gemini-4-neon",
+            "max_tokens": 512,
+            "thinking": { "type": "disabled" },
+            "output_config": { "effort": "medium" },
+            "messages": [{ "role": "user", "content": "quick answer" }]
+        }))
+        .expect("parse disabled thinking + explicit effort");
+        let norm_explicit = normalize_anthropic_request(disabled_with_explicit).expect("normalize");
+        assert!(!norm_explicit.include_thinking);
+        assert_eq!(
+            norm_explicit.reasoning_effort,
+            Some(crate::canonical::ReasoningEffort::Medium)
+        );
     }
 }
