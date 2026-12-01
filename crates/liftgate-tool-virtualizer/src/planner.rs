@@ -675,6 +675,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
                     present_required_fields: c.schema_meta.present_required_fields,
                     declares_tool_summary: c.schema_meta.declares_tool_summary,
                     requires_string_intent_i: c.schema_meta.requires_string_intent_i,
+                    requires_string_description: c.schema_meta.requires_string_description,
                     has_root_combinator: c.schema_meta.has_root_combinator,
                 },
             );
@@ -880,6 +881,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
                     present_required_fields: c.schema_meta.present_required_fields.clone(),
                     declares_tool_summary: c.schema_meta.declares_tool_summary,
                     requires_string_intent_i: c.schema_meta.requires_string_intent_i,
+                    requires_string_description: c.schema_meta.requires_string_description,
                     has_root_combinator: c.schema_meta.has_root_combinator,
                 },
             );

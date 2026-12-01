@@ -39,12 +39,12 @@ use liftgate_types::{
     acp::{AcpUsage, AvailableModel},
     canonical::{
         AuxiliaryTaskKind, CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolKind,
-        CanonicalToolSpec, NormalizedTurnRequest,
+        CanonicalToolSpec, NormalizedTurnRequest, ReasoningEffort,
     },
     config::{ModelId, ProxyUrl},
     error::ProtocolError,
     harness_prompt::detect_harness_by_tools,
-    model::resolve_model_id,
+    model::{resolve_model_id, strip_model_effort_and_window_tags},
     provider::{
         ApiKeySource, OptimizationMode, PromptCacheSemantics, ProviderDriverKind, ProviderFamily,
         ProviderId, ProviderModelEntry, ProviderProfileConfig, ProviderRegistryConfig,
@@ -897,15 +897,19 @@ fn collect_all_session_lookup_keys(
     out
 }
 
-fn resolve_non_agy_model(profile: &ProviderProfileConfig, req: &NormalizedTurnRequest) -> ModelId {
+fn resolve_non_agy_model_and_effort(
+    profile: &ProviderProfileConfig,
+    live_catalog: Option<Vec<ProviderModelEntry>>,
+    req: &NormalizedTurnRequest,
+) -> (ModelId, Option<ReasoningEffort>) {
     if let Some(aux) = req.auxiliary_task {
         if matches!(aux, AuxiliaryTaskKind::SessionTitleOrTopic)
             && let Some(ref tm) = profile.title_model
         {
-            return tm.clone();
+            return (tm.clone(), req.reasoning_effort);
         }
         if let Some(ref fm) = profile.fast_model {
-            return fm.clone();
+            return (fm.clone(), req.reasoning_effort);
         }
     }
     if let Some(raw_req) = req
@@ -914,29 +918,34 @@ fn resolve_non_agy_model(profile: &ProviderProfileConfig, req: &NormalizedTurnRe
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let (clean_base, suffix_effort) = strip_model_effort_and_window_tags(raw_req);
+        let effective_effort = req.reasoning_effort.or(suffix_effort);
         let catalog: Vec<AvailableModel> = profile
-            .effective_models()
+            .merged_models(live_catalog.as_deref())
             .into_iter()
             .map(|m| AvailableModel {
                 model_id: m.id,
                 name: m.display_name,
             })
             .collect();
-        if catalog
-            .iter()
-            .any(|m| m.model_id.eq_ignore_ascii_case(raw_req))
-        {
-            return resolve_model_id(
-                Some(raw_req),
-                req.reasoning_effort,
-                &catalog,
-                &profile.default_model,
+        if catalog.iter().any(|m| {
+            m.model_id.eq_ignore_ascii_case(raw_req)
+                || (!clean_base.is_empty() && m.model_id.eq_ignore_ascii_case(clean_base))
+        }) {
+            return (
+                resolve_model_id(
+                    Some(raw_req),
+                    effective_effort,
+                    &catalog,
+                    &profile.default_model,
+                ),
+                effective_effort,
             );
         }
         // When a harness built on another vendor sends a foreign default slug (e.g. `claude-sonnet-*`
         // sent to OpenAI, or `gpt-*` sent to Anthropic), map cleanly to this provider's default model;
         // otherwise honor custom same-family model IDs verbatim!
-        let lower = raw_req.to_ascii_lowercase();
+        let lower = clean_base.to_ascii_lowercase();
         let foreign_slug = match profile.driver {
             ProviderDriverKind::OpenAiResponses | ProviderDriverKind::CodexAppServer => {
                 lower.starts_with("claude-")
@@ -967,13 +976,19 @@ fn resolve_non_agy_model(profile: &ProviderProfileConfig, req: &NormalizedTurnRe
             ProviderDriverKind::AgyAcp => false,
         };
         if foreign_slug {
-            return profile.default_model.clone();
+            return (profile.default_model.clone(), effective_effort);
+        }
+        if !clean_base.is_empty()
+            && let Ok(stripped_id) = ModelId::try_new(clean_base)
+        {
+            return (stripped_id, effective_effort);
         }
         if let Ok(custom_id) = ModelId::try_new(raw_req) {
-            return custom_id;
+            return (custom_id, effective_effort);
         }
+        return (profile.default_model.clone(), effective_effort);
     }
-    profile.default_model.clone()
+    (profile.default_model.clone(), req.reasoning_effort)
 }
 
 fn estimate_raw_tool_bytes(tools: &[CanonicalToolSpec]) -> usize {
@@ -1374,7 +1389,11 @@ async fn execute_stateless_http_turn(
         ));
     }
 
-    let resolved_model = resolve_non_agy_model(&resolved.profile, &req);
+    let live_catalog = telemetry
+        .provider_registry()
+        .catalog_for(&resolved.profile.id);
+    let (resolved_model, resolved_effort) =
+        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog, &req);
     let requested_label = req
         .requested_model
         .clone()
@@ -1688,7 +1707,7 @@ async fn execute_stateless_http_turn(
                 proxy: resolved.effective_proxy.clone(),
                 force_direct_proxy: resolved.profile.force_direct_proxy,
                 model: resolved_model_for_worker.as_str().to_owned(),
-                effort: req.reasoning_effort,
+                effort: resolved_effort,
                 max_output_tokens: None,
                 system_blocks: sys_blocks.clone(),
                 messages: working_messages.clone(),
@@ -2069,7 +2088,11 @@ async fn execute_stateless_http_turn(
                                 wire_tool_name: wire_name,
                                 client_tool_name: Some(client_name.clone()),
                                 is_orchestrator: is_orch,
-                                code_language: is_orch.then(|| "js".to_owned()),
+                                code_language: is_orch
+                                    .then(|| {
+                                        crate::tool_calls::script_language(is_custom, &arguments)
+                                    })
+                                    .flatten(),
                                 wire_arguments: raw_args,
                                 client_arguments: Some(arguments.clone()),
                                 v4a_auto_repaired: patch_repaired,
@@ -2238,7 +2261,7 @@ async fn execute_stateless_http_turn(
             previous_response_id: req.previous_response_id.as_deref(),
             prefix_hash_hex: None,
             base_state_hash_hex: &base_hash,
-            reasoning_effort: req.reasoning_effort,
+            reasoning_effort: resolved_effort,
             web_cfg,
             acp_system_append: bridge_rules.as_deref(),
             tools_delta_xml: None,
@@ -2353,7 +2376,11 @@ fn execute_stateful_dialect_turn(
         args.push("cli_auth_credentials_store=\"ephemeral\"".to_owned());
     }
 
-    let resolved_model = resolve_non_agy_model(&resolved.profile, &req);
+    let live_catalog = telemetry
+        .provider_registry()
+        .catalog_for(&resolved.profile.id);
+    let (resolved_model, resolved_effort) =
+        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog, &req);
     let requested_label = req
         .requested_model
         .clone()
@@ -2724,7 +2751,7 @@ fn execute_stateful_dialect_turn(
         let conv_msgs_for_run = conv_msgs.clone();
         let provider_id_for_run = provider_id_str.clone();
         let model_str_for_run = resolved_model_worker.as_str().to_owned();
-        let effort_for_run = req.reasoning_effort;
+        let effort_for_run = resolved_effort;
         let mut custom_names_for_run = custom_tool_names.clone();
         for (alias, original) in &codex_aliases {
             if custom_tool_names.contains(original) {
@@ -3270,7 +3297,7 @@ fn execute_stateful_dialect_turn(
             previous_response_id: req.previous_response_id.as_deref(),
             prefix_hash_hex: None,
             base_state_hash_hex: &base_hash,
-            reasoning_effort: req.reasoning_effort,
+            reasoning_effort: resolved_effort,
             web_cfg,
             acp_system_append: None,
             tools_delta_xml: None,
@@ -3849,4 +3876,42 @@ where
         delta_start: 0,
         idle_ms: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use liftgate_types::openai::normalize_responses_request;
+
+    #[test]
+    fn non_agy_model_resolution_strips_effort_and_window_tags() {
+        let gemini = ProviderProfileConfig::builtin(
+            ProviderId::try_new("gemini").expect("valid id"),
+            ProviderDriverKind::GoogleGemini,
+        );
+        let raw_req = serde_json::from_value(json!({
+            "model": "gemini-4-carbon-low[1m]",
+            "input": "hello"
+        }))
+        .expect("valid request");
+        let mut req = normalize_responses_request(&raw_req).expect("normalized");
+
+        let (model, effort) = resolve_non_agy_model_and_effort(&gemini, None, &req);
+        assert_eq!(model.as_str(), "gemini-4-carbon");
+        assert_eq!(effort, Some(ReasoningEffort::Low));
+
+        // Explicit request effort takes precedence over model suffix effort.
+        req.requested_model = Some("gemini-4-carbon-low".to_owned());
+        req.reasoning_effort = Some(ReasoningEffort::High);
+        let (model_hi, effort_hi) = resolve_non_agy_model_and_effort(&gemini, None, &req);
+        assert_eq!(model_hi.as_str(), "gemini-4-carbon");
+        assert_eq!(effort_hi, Some(ReasoningEffort::High));
+
+        // Foreign vendor slug falls back to the provider default while keeping suffix effort.
+        req.requested_model = Some("claude-opus-5-5-medium".to_owned());
+        req.reasoning_effort = None;
+        let (fallback_model, fallback_eff) = resolve_non_agy_model_and_effort(&gemini, None, &req);
+        assert_eq!(fallback_model, gemini.default_model);
+        assert_eq!(fallback_eff, Some(ReasoningEffort::Medium));
+    }
 }

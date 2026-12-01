@@ -1163,7 +1163,7 @@ fn build_anthropic_messages_request(
                     is_custom,
                 } => {
                     let parsed_input = if *is_custom {
-                        json!({ "input": arguments })
+                        resolve_custom_tool_history_args(name, arguments, &input.tools)
                     } else {
                         serde_json::from_str::<Value>(arguments)
                             .ok()
@@ -1912,7 +1912,7 @@ fn build_google_gemini_request(
                     is_custom,
                 } => {
                     let args_obj = if *is_custom {
-                        json!({ "input": arguments })
+                        resolve_custom_tool_history_args(name, arguments, &input.tools)
                     } else {
                         serde_json::from_str::<Value>(arguments)
                             .ok()
@@ -2025,11 +2025,8 @@ fn build_google_gemini_request(
     if let Some(max_tok) = input.max_output_tokens {
         gen_cfg.insert("maxOutputTokens".to_owned(), Value::Number(max_tok.into()));
     }
-    if input.effort.is_some() {
-        gen_cfg.insert(
-            "thinkingConfig".to_owned(),
-            json!({ "includeThoughts": true }),
-        );
+    if let Some(thinking_cfg) = build_gemini_thinking_config(model_clean, input.effort) {
+        gen_cfg.insert("thinkingConfig".to_owned(), thinking_cfg);
     }
     if !gen_cfg.is_empty() {
         body.insert("generationConfig".to_owned(), Value::Object(gen_cfg));
@@ -2067,6 +2064,106 @@ fn build_google_gemini_request(
             cache_breakpoints_aligned: 0,
         },
     ))
+}
+
+fn resolve_custom_tool_history_args(
+    name: &str,
+    arguments: &str,
+    wire_tools: &[NativeWireTool],
+) -> Value {
+    if let Ok(parsed) = serde_json::from_str::<Value>(arguments)
+        && parsed.is_object()
+    {
+        return parsed;
+    }
+    if let Some(wt) = wire_tools.iter().find(|t| t.name == name) {
+        if let Some(req_arr) = wt.input_schema.get("required").and_then(Value::as_array) {
+            let non_summary: Vec<&str> = req_arr
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|&k| k != "toolSummary")
+                .collect();
+            if let &[single_key] = non_summary.as_slice() {
+                return json!({ single_key: arguments });
+            }
+        }
+        if let Some(props) = wt.input_schema.get("properties").and_then(Value::as_object) {
+            let non_summary: Vec<&str> = props
+                .keys()
+                .map(String::as_str)
+                .filter(|&k| k != "toolSummary")
+                .collect();
+            if let &[single_key] = non_summary.as_slice() {
+                return json!({ single_key: arguments });
+            }
+        }
+    }
+    let fallback_key = if name == "apply_patch" {
+        "patch"
+    } else if matches!(name, "exec" | "execute" | "codemode") || name.ends_with(".exec") {
+        "code"
+    } else {
+        "input"
+    };
+    json!({ fallback_key: arguments })
+}
+
+/// Builds Google Gemini `generationConfig.thinkingConfig` for thinking-capable models.
+///
+/// Always sets `"includeThoughts": true` on Gemini 2.5+ / 3+ / 4+ chat models even when `effort`
+/// is `None` so `:streamGenerateContent?alt=sse` flushes `HTTP 200 OK` and streams thought chunks
+/// immediately instead of buffering the entire reasoning chain silently before first byte.
+#[must_use]
+pub fn build_gemini_thinking_config(
+    model_clean: &str,
+    effort: Option<ReasoningEffort>,
+) -> Option<Value> {
+    let lower = model_clean.trim().to_ascii_lowercase();
+    let slug = lower.strip_prefix("models/").unwrap_or(&lower);
+    if slug.contains("-image")
+        || slug.contains("-tts")
+        || slug.contains("embedding")
+        || slug.starts_with("imagen")
+        || slug.starts_with("veo")
+        || slug.starts_with("aqa")
+    {
+        return None;
+    }
+    let after_gemini = slug.strip_prefix("gemini-")?;
+    if after_gemini.starts_with("2.5-") || after_gemini == "2.5" {
+        let mut cfg = Map::new();
+        cfg.insert("includeThoughts".to_owned(), Value::Bool(true));
+        if let Some(eff) = effort {
+            let budget: u64 = match eff {
+                ReasoningEffort::Low => 2_048,
+                ReasoningEffort::Medium => 8_192,
+                ReasoningEffort::High | ReasoningEffort::XHigh => 24_576,
+            };
+            cfg.insert("thinkingBudget".to_owned(), Value::Number(budget.into()));
+        }
+        return Some(Value::Object(cfg));
+    }
+    let major_digits: String = after_gemini
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let major = major_digits.parse::<u32>().ok()?;
+    if major < 3 {
+        return None;
+    }
+    let mut cfg = Map::new();
+    cfg.insert("includeThoughts".to_owned(), Value::Bool(true));
+    if let Some(eff) = effort {
+        let is_legacy_3_pro = after_gemini.starts_with("3-pro");
+        let level = match eff {
+            ReasoningEffort::Low => "LOW",
+            ReasoningEffort::Medium if is_legacy_3_pro => "HIGH",
+            ReasoningEffort::Medium => "MEDIUM",
+            ReasoningEffort::High | ReasoningEffort::XHigh => "HIGH",
+        };
+        cfg.insert("thinkingLevel".to_owned(), Value::String(level.to_owned()));
+    }
+    Some(Value::Object(cfg))
 }
 
 async fn decode_gemini_sse(

@@ -439,20 +439,26 @@ impl NormalizedTurnRequest {
         if crate::harness_prompt::distilled_harness_system_prompt(harness).is_none() {
             return std::borrow::Cow::Borrowed(slice);
         }
-        if !self
+        let has_dev_slots = self
             .developer_slots
             .iter()
-            .any(|slot| slot.msg_index >= range_start)
-        {
+            .any(|slot| slot.msg_index >= range_start);
+        let has_reminder_skills = crate::harness_prompt::slice_has_system_reminder_skills(slice);
+        if !has_dev_slots && !has_reminder_skills {
             return std::borrow::Cow::Borrowed(slice);
         }
         let mut rendered = slice.to_vec();
-        crate::harness_prompt::apply_developer_slots_to_slice(
-            harness,
-            &self.developer_slots,
-            range_start,
-            &mut rendered,
-        );
+        if has_dev_slots {
+            crate::harness_prompt::apply_developer_slots_to_slice(
+                harness,
+                &self.developer_slots,
+                range_start,
+                &mut rendered,
+            );
+        }
+        if has_reminder_skills {
+            crate::harness_prompt::compact_system_reminder_skills_in_slice(&mut rendered);
+        }
         std::borrow::Cow::Owned(rendered)
     }
 
@@ -560,6 +566,11 @@ pub fn detect_auxiliary_task(
             || sys.contains("Name the plan in the next user message:")
             || sys.contains("NEVER echo header names or assignment structure.")
             || sys.contains("You are a title generator")
+            || sys.contains("Create a concise title for an AI coding-assistant session")
+            || sys.contains("Generate a short title for this conversation")
+            || trimmed_user
+                .starts_with("Generate the session title from this JSON array of human messages:")
+            || trimmed_user.starts_with("Generate a short title for this conversation")
             || (trimmed_user.starts_with("<session>")
                 && trimmed_user.contains("</session>")
                 && trimmed_user.contains("title")))
@@ -605,7 +616,8 @@ pub fn detect_auxiliary_task(
         && (trimmed_user.starts_with("Compress into one routing hint of at most 12 words:")
             || sys.starts_with("From provided diff, generate concise git commit message.")
             || sys.starts_with("You are a precise long-term memory extractor.")
-            || sys.starts_with("Summarize memories in 1-3 concise sentences."))
+            || sys.starts_with("Summarize memories in 1-3 concise sentences.")
+            || sys.starts_with("Generate a concise commit message"))
     {
         return Some(AuxiliaryTaskKind::AwayRecapOrSuggestion);
     }
@@ -613,17 +625,53 @@ pub fn detect_auxiliary_task(
     None
 }
 
+/// Returns `true` when `text` is a synthetic harness wrapper (`<developer_instructions>`,
+/// `<system-reminder>`, or DeepSeek Harness's per-step sampled clock block) rather than
+/// human-authored conversational input.
+#[must_use]
+pub fn is_ephemeral_harness_context_text(text: &str) -> bool {
+    let tr = text.trim();
+    if tr.is_empty() {
+        return true;
+    }
+    if (tr.starts_with("<developer_instructions>") && tr.ends_with("</developer_instructions>"))
+        || (tr.starts_with("<system-reminder>") && tr.ends_with("</system-reminder>"))
+    {
+        return true;
+    }
+    is_dsh_sampled_time_block(tr)
+}
+
+/// Returns `true` when every non-empty line in `text` belongs to DeepSeek Harness's per-step
+/// timestamp / timezone / elapsed-time preamble.
+#[must_use]
+pub fn is_dsh_sampled_time_block(text: &str) -> bool {
+    let mut saw_sampled_line = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("Time sampled while preparing turn ") {
+            saw_sampled_line = true;
+        } else if line.starts_with("Browser time zone for this request:")
+            || line.starts_with("Elapsed since the preceding model-visible message:")
+        {
+            // Companion line in the same sampled-time message.
+        } else {
+            return false;
+        }
+    }
+    saw_sampled_line
+}
+
 fn count_conversational_messages(messages: &[CanonicalMessage]) -> usize {
     messages
         .iter()
         .filter(|m| {
-            !m.parts.iter().all(|p| {
-                matches!(p, CanonicalPart::Text(t) if {
-                    let tr = t.trim();
-                    tr.starts_with("<developer_instructions>")
-                        && tr.ends_with("</developer_instructions>")
-                })
-            })
+            !m.parts.iter().all(
+                |p| matches!(p, CanonicalPart::Text(t) if is_ephemeral_harness_context_text(t)),
+            )
         })
         .count()
 }
@@ -688,11 +736,28 @@ pub fn extract_search_query_hint(messages: &[CanonicalMessage]) -> Option<String
 }
 
 fn last_user_plain_text(messages: &[CanonicalMessage]) -> Option<String> {
-    let msg = messages
+    for msg in messages
+        .iter()
+        .rev()
+        .filter(|m| m.role == CanonicalRole::User)
+    {
+        let non_ephemeral: Vec<&str> = msg
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                CanonicalPart::Text(t) if !is_ephemeral_harness_context_text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !non_ephemeral.is_empty() {
+            return Some(non_ephemeral.join("\n"));
+        }
+    }
+    let fallback_msg = messages
         .iter()
         .rev()
         .find(|m| m.role == CanonicalRole::User)?;
-    let joined: Vec<&str> = msg
+    let joined: Vec<&str> = fallback_msg
         .parts
         .iter()
         .filter_map(|p| match p {
@@ -820,12 +885,27 @@ pub(crate) fn missing_hosted_web_tools(
     search: bool,
     fetch: bool,
 ) -> (bool, bool) {
-    use crate::harness_prompt::DetectedHarness::{Omp, OpenCode};
-    if eligible && matches!(harness, Some(Omp | OpenCode)) {
-        let (caller_search, caller_fetch) = declared_web_tools(tools);
-        (!search && !caller_search, !fetch && !caller_fetch)
-    } else {
-        (false, false)
+    use crate::harness_prompt::DetectedHarness::{
+        ClaudeCode, Codex, Dsh, Generic, Omp, OpenCode, Pi,
+    };
+    if !eligible {
+        return (false, false);
+    }
+    let (caller_search, caller_fetch) = declared_web_tools(tools);
+    match harness {
+        Some(Omp | OpenCode | Pi) => (!search && !caller_search, !fetch && !caller_fetch),
+        Some(Dsh) => {
+            // DSH PTC already exposes `tools.web_fetch` inside `run_code`, while `web_search`
+            // is omitted unless a search provider is configured in DSH.
+            let has_ptc_web_fetch = tools
+                .iter()
+                .any(crate::session_key::is_dsh_run_code_orchestrator_tool);
+            (
+                !search && !caller_search,
+                !fetch && !caller_fetch && !has_ptc_web_fetch,
+            )
+        }
+        Some(Codex | ClaudeCode | Generic) | None => (false, false),
     }
 }
 
@@ -1069,5 +1149,78 @@ mod tests {
         assert!(!omp_norm.enable_native_web_fetch);
         assert!(!omp_norm.gateway_web_search_injected);
         assert!(!omp_norm.gateway_web_fetch_injected);
+    }
+
+    #[test]
+    fn dsh_and_pi_auxiliary_web_tools_and_outbound_skill_compaction() {
+        let dsh_title_msgs = vec![
+            CanonicalMessage {
+                role: CanonicalRole::User,
+                parts: vec![CanonicalPart::Text(
+                    "<developer_instructions>\nCreate a concise title for an AI coding-assistant session from the supplied human messages.\n</developer_instructions>".to_owned(),
+                )],
+            },
+            CanonicalMessage {
+                role: CanonicalRole::User,
+                parts: vec![CanonicalPart::Text(
+                    "Generate the session title from this JSON array of human messages:\n[{\"seq\":8,\"text\":\"hello\"}]".to_owned(),
+                )],
+            },
+            CanonicalMessage {
+                role: CanonicalRole::User,
+                parts: vec![CanonicalPart::Text(
+                    "Time sampled while preparing turn 1, step 1: 2026-12-02T02:15:16+08:00[Asia/Singapore]\nBrowser time zone for this request: Asia/Singapore.".to_owned(),
+                )],
+            },
+        ];
+        assert_eq!(
+            detect_auxiliary_task(
+                Some(
+                    "Create a concise title for an AI coding-assistant session from the supplied human messages."
+                ),
+                &dsh_title_msgs,
+                &[],
+                false,
+                false,
+            ),
+            Some(AuxiliaryTaskKind::SessionTitleOrTopic)
+        );
+
+        let pi_tools = vec![CanonicalToolSpec {
+            name: "codemode".to_owned(),
+            description: Some("Run JavaScript in a QuickJS sandbox with ALL_TOOLS.".to_owned()),
+            kind: CanonicalToolKind::Function {
+                parameters_json: r#"{"type":"object","properties":{"code":{"type":"string"}}}"#
+                    .to_owned(),
+            },
+        }];
+        assert_eq!(
+            missing_hosted_web_tools(
+                Some(crate::harness_prompt::DetectedHarness::Pi),
+                &pi_tools,
+                true,
+                false,
+                false,
+            ),
+            (true, true)
+        );
+
+        let dsh_ptc_tools = vec![CanonicalToolSpec {
+            name: "run_code".to_owned(),
+            description: Some("Execute a TypeScript program against the available tools. Call tools as `await tools.name(args)`.".to_owned()),
+            kind: CanonicalToolKind::Function {
+                parameters_json: r#"{"type":"object","properties":{"code":{"type":"string"},"description":{"type":"string"}},"required":["code","description"]}"#.to_owned(),
+            },
+        }];
+        assert_eq!(
+            missing_hosted_web_tools(
+                Some(crate::harness_prompt::DetectedHarness::Dsh),
+                &dsh_ptc_tools,
+                true,
+                false,
+                false,
+            ),
+            (true, false)
+        );
     }
 }

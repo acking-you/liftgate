@@ -1993,7 +1993,7 @@ pub fn build_native_api_bridge_rules(
             }
             McpOrchestratorContract::DshRunCode { mcp_name } => {
                 out.push_str(&format!(
-                    "- DeepSeek Harness PTC Code Mode (`{mcp_name}`) is the default for workspace work: pass erasable TypeScript statements in `{{\"code\": \"...\", \"description\": \"...\"}}`. {DSH_PTC_RUNTIME_GUIDANCE}\n"
+                    "- DeepSeek Harness PTC Code Mode (`{mcp_name}`) is the default for workspace work: pass `{{\"code\": \"...\", \"description\": \"...\"}}` without Markdown fences. {DSH_PTC_RUNTIME_GUIDANCE}\n"
                 ));
             }
         }
@@ -2198,7 +2198,7 @@ pub fn build_grok_acp_bridge_rules(
             }
             McpOrchestratorContract::DshRunCode { mcp_name } => {
                 out.push_str(&format!(
-                    "- DeepSeek Harness PTC Code Mode (`{prefix}{mcp_name}` via `use_tool`) is the default for workspace work: pass erasable TypeScript statements in `tool_input` (`code` + `description`). {DSH_PTC_RUNTIME_GUIDANCE}\n"
+                    "- DeepSeek Harness PTC Code Mode (`{prefix}{mcp_name}` via `use_tool`) is the default for workspace work: pass `tool_input` (`code` + `description`) without Markdown fences. {DSH_PTC_RUNTIME_GUIDANCE}\n"
                 ));
             }
         }

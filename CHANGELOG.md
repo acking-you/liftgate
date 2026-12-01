@@ -7,6 +7,12 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - The READMEs, usage, provider and remote gateway guides (English and Chinese) cover Pi (`lg pi`) and DeepSeek Harness (`lg dsh`): the "Works with" table, launcher notes, `lg doctor` coverage, `-P` examples, `lg remote` launchers, `lg config pi|dsh --global` key storage, and manual remote configs for `~/.pi/agent/` and a DSH Cordis patch.
+- DeepSeek Harness (`lg dsh`) and Pi (`lg pi`) match the full prompt and Code Mode optimization stack of Codex, Claude Code, OpenCode, and Oh My Pi: DSH PTC prompts distill prose while losslessly compacting `ToolArgsMap` / `ToolOutputMap` TypeScript declarations, `<system-reminder>` `<available_skills>` catalogs compact on outbound delivery without mutating session hashes, per-step `Time sampled...` clock preambles are normalized for warm `SessionPool` reuse and dashboard previews, DSH session-title requests route to the configured title model, missing hosted `web_search` / `web_fetch` tools auto-inject when undeclared, `run_code` / `bash` backfill required `description` from `toolSummary` and heal fenced or `mcp_lg_`-prefixed TypeScript, and `tool-failures.jsonl` classifies DSH sandbox denials (`[sandbox: file access denied`), `ToolCallError`, and Pi/DSH `edit` mismatches.
+- Pi `<skills>` extraction deduplicates nested `<available_skills>` blocks, factors shared parent skill directories (`r0 = ...`), and retains a compact `<docs>` root pointer.
+
+### Fixed
+
+- Google Gemini API (`google_gemini` `:streamGenerateContent`) multi-turn and thinking TTFT hangs: custom tool (`exec`, `apply_patch`) history calls preserve their declared `functionCall.args` schema property (`code` / `patch`) alongside `thoughtSignature` instead of rewriting to `input`, `generationConfig.thinkingConfig` always enables `includeThoughts: true` on Gemini 2.5/3/4 chat models and maps `ReasoningEffort` to `thinkingLevel` (`LOW` / `MEDIUM` / `HIGH`) or `thinkingBudget`, non-`agy` providers strip Antigravity effort/window suffixes (`-low` / `-medium` / `-high` / `-xhigh`, `[1m]`) while forwarding the suffix effort, and `curl` HTTPS SSE uses HTTP/2 ALPN with `Expect:` suppression and TCP keepalive.
 
 ## [0.3.8] - 2026-12-02
 

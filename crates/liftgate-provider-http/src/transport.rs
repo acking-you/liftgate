@@ -1,6 +1,6 @@
 //! Dual-mode streaming HTTP/SSE client:
 //! - Pure-Rust cancel-safe tokio::net::TcpStream HTTP/1.1 client for direct http:// endpoints.
-//! - Supervised curl -sS -N --http1.1 -D - --config - client for https:// and proxied traffic.
+//! - Supervised curl -sS -N -D - --config - client for https:// (HTTP/2 ALPN) and proxied traffic.
 
 use std::future::Future;
 use std::process::Stdio;
@@ -791,6 +791,14 @@ fn build_curl_stdin_config(req: &HttpRequestSpec, body_file: Option<&std::path::
             escape_curl_config_string(&format!("{k}: {v}"))
         ));
     }
+    if body_file.is_some()
+        && !req
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("expect"))
+    {
+        cfg.push_str("header = \"Expect:\"\n");
+    }
     if let Some(proxy) = &req.proxy {
         cfg.push_str(&format!(
             "proxy = {}\n",
@@ -822,13 +830,21 @@ async fn open_curl_sse(req: HttpRequestSpec) -> Result<HttpSseStream, PlatformAp
     let mut cmd = Command::new(curl_bin);
     let connect_secs = req.connect_timeout.as_secs().max(5).to_string();
     let max_secs = req.total_timeout.as_secs().max(30).to_string();
+    let is_https = req
+        .url
+        .trim_start()
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"));
+    cmd.args(["-sS", "-N"]);
+    if !is_https {
+        cmd.arg("--http1.1");
+    }
     cmd.args([
-        "-sS",
-        "-N",
-        "--http1.1",
         "--proto",
         "=http,https",
         "--suppress-connect-headers",
+        "--keepalive-time",
+        "15",
         "--connect-timeout",
         &connect_secs,
         "--max-time",
@@ -913,9 +929,15 @@ async fn open_curl_sse(req: HttpRequestSpec) -> Result<HttpSseStream, PlatformAp
     if !(200..300).contains(&headers.status) {
         let mut err_headers = headers;
         err_headers.chunked = false;
-        let err_body = read_http_body_bounded(&mut reader, &err_headers, MAX_ERROR_BODY_BYTES)
-            .await
-            .unwrap_or_default();
+        let err_read_limit = Duration::from_secs(10).min(req.total_timeout);
+        let err_body = timeout(
+            err_read_limit,
+            read_http_body_bounded(&mut reader, &err_headers, MAX_ERROR_BODY_BYTES),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
         return Err(PlatformApiError::from_http_status(
             err_headers.status,
             err_headers.retry_after_ms,

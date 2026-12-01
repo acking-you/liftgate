@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolSpec};
 use crate::config::ModelId;
 
-pub(crate) const DSH_PTC_RUNTIME_GUIDANCE: &str = "Follow the caller's PTC runtime and SDK instructions. Call declared tools as `await tools.<name>(args)` with their client names and report only the output needed for the task.";
+pub(crate) const DSH_PTC_RUNTIME_GUIDANCE: &str = "Each call runs as an isolated async TypeScript function body in a fresh Node process (erasable types only — no `enum`/`namespace`, no cross-call state): invoke SDK bindings via `await tools.<name>(args)` using unprefixed client names (never `mcp_lg_*`), fan out independent read-only calls with `await Promise.all(...)`, handle failures via `try/catch` (`ToolCallError`: `err.toolName`, `err.message`), use `await import(...)` when Node built-ins help, and emit `<= 8 KB` via `return` and/or `console.log(...)`.";
 
 pub use codemode::{
     ClaudeFileTools, McpOrchestratorContract, compact_mcp_tool_description,
@@ -692,8 +692,9 @@ pub fn strip_unstable_harness_noise(input: &str) -> String {
     );
     let s9 = strip_tag_blocks(&s8, "<current_date>", "</current_date>");
     let without_volatile_tags = strip_tag_blocks(&s9, "<timestamp>", "</timestamp>");
+    let without_dsh_clock = strip_dsh_sampled_time_lines(&without_volatile_tags);
     let collapsed_rem = collapse_empty_wrapper_blocks(
-        &without_volatile_tags,
+        &without_dsh_clock,
         "<system-reminder>",
         "</system-reminder>",
     );
@@ -702,6 +703,27 @@ pub fn strip_unstable_harness_noise(input: &str) -> String {
         "<developer_instructions>",
         "</developer_instructions>",
     )
+}
+
+fn strip_dsh_sampled_time_lines(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains("Time sampled while preparing turn ")
+        && !input.contains("Browser time zone for this request:")
+        && !input.contains("Elapsed since the preceding model-visible message:")
+    {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let mut out = String::with_capacity(input.len());
+    for line in input.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Time sampled while preparing turn ")
+            || trimmed.starts_with("Browser time zone for this request:")
+            || trimmed.starts_with("Elapsed since the preceding model-visible message:")
+        {
+            continue;
+        }
+        out.push_str(line);
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 fn collapse_empty_wrapper_blocks(input: &str, open: &str, close: &str) -> String {

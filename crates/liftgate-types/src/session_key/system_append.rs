@@ -256,7 +256,7 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
             "Top-level `mcp_lg_*` calls execute sequentially; batch multi-step reads, searches, and shell commands inside a SINGLE `mcp_lg_{mcp_name}` QuickJS script (`Promise.all`), keeping returned output <= 8 KB."
         ),
         Some(McpOrchestratorContract::DshRunCode { mcp_name }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially; batch multi-step tool calls inside a SINGLE `mcp_lg_{mcp_name}` TypeScript program (`Promise.all`) and emit <= 8 KB via `inspect(...)`."
+            "Top-level `mcp_lg_*` calls execute sequentially; batch multi-step tool calls inside a SINGLE `mcp_lg_{mcp_name}` TypeScript program (`Promise.all`) and emit <= 8 KB via `return` / `console.log(...)`."
         ),
         None => "Top-level `mcp_lg_*` calls execute sequentially (~1.3s overhead per call) — minimize round-trips by combining multi-step read/search/check work into a single compound shell/tool call when available and bounding each tool output to <= 8 KB.".to_owned(),
     };

@@ -913,4 +913,127 @@ mod tests {
         assert_eq!(asst_content[1]["data"], "EmwK_redacted_opaque_xyz");
         assert_eq!(asst_content[2]["type"], "tool_use");
     }
+
+    #[test]
+    fn gemini_preserves_custom_tool_schema_keys_and_thinking_config() {
+        let mut sigs = std::collections::HashMap::new();
+        sigs.insert("call_exec_1".to_owned(), "sig_turn1_xyz".to_owned());
+
+        let gemini_in = NativeDriverInput {
+            provider_id: "gemini".to_owned(),
+            driver: ProviderDriverKind::GoogleGemini,
+            endpoint: "https://generativelanguage.googleapis.com".to_owned(),
+            api_key: Some("test-key".to_owned()),
+            proxy: None,
+            force_direct_proxy: false,
+            model: "gemini-4-carbon".to_owned(),
+            effort: None,
+            max_output_tokens: None,
+            system_blocks: vec!["Be concise.".to_owned()],
+            messages: vec![
+                CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::Text("Inspect repo".to_owned())],
+                },
+                CanonicalMessage {
+                    role: CanonicalRole::Assistant,
+                    parts: vec![CanonicalPart::ToolCall {
+                        call_id: "call_exec_1".to_owned(),
+                        name: "exec".to_owned(),
+                        arguments: "text('ok');".to_owned(),
+                        is_custom: true,
+                    }],
+                },
+                CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::ToolResult {
+                        call_id: "call_exec_1".to_owned(),
+                        output: "ok".to_owned(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            tools: vec![
+                NativeWireTool {
+                    name: "exec".to_owned(),
+                    description: Some("Code Mode".to_owned()),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "properties": { "code": { "type": "string" } },
+                        "required": ["code"]
+                    }),
+                    is_custom_freeform: false,
+                    custom_format: None,
+                },
+                NativeWireTool {
+                    name: "apply_patch".to_owned(),
+                    description: Some("Patch".to_owned()),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "properties": { "patch": { "type": "string" } },
+                        "required": ["patch"]
+                    }),
+                    is_custom_freeform: false,
+                    custom_format: None,
+                },
+            ],
+            enable_native_web_search: false,
+            enable_native_web_fetch: false,
+            hosted_web_policy: Default::default(),
+            forced_web_tool: None,
+            thought_signatures: sigs,
+            prompt_cache_key: None,
+            align_cache_breakpoints: false,
+            connect_timeout: Duration::from_secs(5),
+            total_timeout: Duration::from_secs(30),
+        };
+
+        let (spec, _) = crate::build_driver_http_request(&gemini_in).expect("gemini request");
+        let body: Value =
+            serde_json::from_slice(spec.body.as_deref().expect("body")).expect("json");
+        // Turn 2 `exec` custom tool call preserves `{"code": ...}` alongside `thoughtSignature`.
+        let model_part = &body["contents"][1]["parts"][0];
+        assert_eq!(model_part["functionCall"]["name"], "exec");
+        assert_eq!(model_part["functionCall"]["args"]["code"], "text('ok');");
+        assert!(model_part["functionCall"]["args"].get("input").is_none());
+        assert_eq!(model_part["thoughtSignature"], "sig_turn1_xyz");
+        // Even when `effort` is `None`, `includeThoughts: true` is set so SSE does not buffer silently.
+        assert_eq!(
+            body["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
+        assert!(
+            body["generationConfig"]["thinkingConfig"]
+                .get("thinkingLevel")
+                .is_none()
+        );
+
+        // Explicit effort maps to `thinkingLevel` on Gemini 3/4 and caps `XHigh` to `"HIGH"`.
+        let mut xhigh_in = gemini_in.clone();
+        xhigh_in.effort = Some(liftgate_types::canonical::ReasoningEffort::XHigh);
+        let (xhigh_spec, _) = crate::build_driver_http_request(&xhigh_in).expect("xhigh gemini");
+        let xhigh_body: Value =
+            serde_json::from_slice(xhigh_spec.body.as_deref().expect("body")).expect("json");
+        assert_eq!(
+            xhigh_body["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "HIGH"
+        );
+
+        // Gemini 2.5 uses `thinkingBudget` instead of `thinkingLevel`.
+        let mut g25_in = gemini_in;
+        g25_in.model = "gemini-2.5-flash".to_owned();
+        g25_in.effort = Some(liftgate_types::canonical::ReasoningEffort::Low);
+        let (g25_spec, _) = crate::build_driver_http_request(&g25_in).expect("g25 gemini");
+        let g25_body: Value =
+            serde_json::from_slice(g25_spec.body.as_deref().expect("body")).expect("json");
+        assert_eq!(
+            g25_body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            2048
+        );
+        assert!(
+            g25_body["generationConfig"]["thinkingConfig"]
+                .get("thinkingLevel")
+                .is_none()
+        );
+    }
 }

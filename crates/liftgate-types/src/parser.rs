@@ -1486,6 +1486,7 @@ pub fn normalize_apply_patch_text(raw: &str) -> String {
 
 pub use liftgate_codemode_js::{
     CodeModeJsOptions, normalize_code_mode_exec_js, normalize_code_mode_exec_js_with_options,
+    normalize_dsh_run_code_ts,
 };
 
 /// Structured 0-RTT structural preflight failure for V4A `apply_patch` payloads.

@@ -7,6 +7,7 @@ use liftgate_types::{
     canonical::{CanonicalToolKind, CanonicalToolSpec},
     parser::{
         ApplyPatchPreflightError, CodeModeJsOptions, normalize_code_mode_exec_js_with_options,
+        normalize_dsh_run_code_ts,
     },
     session_key::{is_code_mode_custom_exec, is_code_mode_orchestrator_tool},
     telemetry::{CatalogToolEntry, CatalogToolTier, CatalogWireRole, CatalogWireTool},
@@ -103,6 +104,7 @@ pub(crate) struct IndexedClientTool {
     pub(crate) present_required_fields: Vec<String>,
     pub(crate) declares_tool_summary: bool,
     pub(crate) requires_string_intent_i: bool,
+    pub(crate) requires_string_description: bool,
     pub(crate) has_root_combinator: bool,
     pub(crate) searchable_lower: String,
 }
@@ -395,6 +397,8 @@ impl McpRoutingTable {
                         .clone_from(&schema_meta.present_required_fields);
                     direct_mut.declares_tool_summary = schema_meta.declares_tool_summary;
                     direct_mut.requires_string_intent_i = schema_meta.requires_string_intent_i;
+                    direct_mut.requires_string_description =
+                        schema_meta.requires_string_description;
                     direct_mut.has_root_combinator = schema_meta.has_root_combinator;
 
                     let opt_ns = match &placement {
@@ -469,6 +473,7 @@ impl McpRoutingTable {
                 present_required_fields: schema_meta.present_required_fields,
                 declares_tool_summary: schema_meta.declares_tool_summary,
                 requires_string_intent_i: schema_meta.requires_string_intent_i,
+                requires_string_description: schema_meta.requires_string_description,
                 has_root_combinator: schema_meta.has_root_combinator,
                 searchable_lower,
             };
@@ -740,6 +745,13 @@ impl McpRoutingTable {
         arguments: &Value,
         active_tools: &[CanonicalToolSpec],
     ) -> VirtualizedCallDecision {
+        let mcp_name = if self.direct_by_mcp.contains_key(mcp_name)
+            || self.hubs_by_mcp.contains_key(mcp_name)
+        {
+            mcp_name
+        } else {
+            mcp_name.strip_prefix("mcp_lg_").unwrap_or(mcp_name)
+        };
         if self.has_context_spill_reader && mcp_name == READ_CONTEXT_SPILL_MCP_NAME {
             let pfx = self.target_mode.wire_prefix();
             let path = arguments
@@ -1278,14 +1290,41 @@ fn backfill_intent_i_from_summary(
     requires_string_intent_i: bool,
     outer_summary_fallback: Option<&str>,
 ) {
-    if !requires_string_intent_i {
+    backfill_required_string_from_summary(
+        map,
+        "i",
+        requires_string_intent_i,
+        outer_summary_fallback,
+    );
+}
+
+fn backfill_description_from_summary(
+    map: &mut serde_json::Map<String, Value>,
+    requires_string_description: bool,
+    outer_summary_fallback: Option<&str>,
+) {
+    backfill_required_string_from_summary(
+        map,
+        "description",
+        requires_string_description,
+        outer_summary_fallback,
+    );
+}
+
+fn backfill_required_string_from_summary(
+    map: &mut serde_json::Map<String, Value>,
+    field_name: &str,
+    required: bool,
+    outer_summary_fallback: Option<&str>,
+) {
+    if !required {
         return;
     }
-    let missing_i = map
-        .get("i")
+    let missing = map
+        .get(field_name)
         .and_then(Value::as_str)
         .is_none_or(|s| s.trim().is_empty());
-    if !missing_i {
+    if !missing {
         return;
     }
     let candidate = map
@@ -1299,7 +1338,7 @@ fn backfill_intent_i_from_summary(
                 .filter(|s| !s.is_empty())
         });
     if let Some(summary) = candidate {
-        map.insert("i".to_owned(), Value::String(summary.to_owned()));
+        map.insert(field_name.to_owned(), Value::String(summary.to_owned()));
     }
 }
 
@@ -1387,6 +1426,7 @@ fn refresh_bridged_tool_if_changed<'a>(
                 present_required_fields: meta.present_required_fields,
                 declares_tool_summary: meta.declares_tool_summary,
                 requires_string_intent_i: meta.requires_string_intent_i,
+                requires_string_description: meta.requires_string_description,
                 has_root_combinator: meta.has_root_combinator,
             })
         }
@@ -1414,6 +1454,7 @@ fn format_direct_tool_arguments(
     }
     if let Value::Object(ref mut map) = args_val {
         backfill_intent_i_from_summary(map, bridged.requires_string_intent_i, None);
+        backfill_description_from_summary(map, bridged.requires_string_description, None);
         if !bridged.declares_tool_summary {
             let _ = map.remove("toolSummary");
         }
@@ -1427,6 +1468,17 @@ fn format_direct_tool_arguments(
             && let Some(Value::String(raw_code)) = map.get_mut("code")
         {
             let normalized = normalize_code_mode_exec_js_with_options(raw_code, js_opts);
+            if let std::borrow::Cow::Owned(healed_code) = normalized {
+                if raw_code.contains("*** Begin Patch") {
+                    patch_repaired = true;
+                }
+                *raw_code = healed_code;
+            }
+        } else if code_mode_js.is_some()
+            && liftgate_types::session_key::is_dsh_run_code_orchestrator_tool(active_spec)
+            && let Some(Value::String(raw_code)) = map.get_mut("code")
+        {
+            let normalized = normalize_dsh_run_code_ts(raw_code);
             if let std::borrow::Cow::Owned(healed_code) = normalized {
                 if raw_code.contains("*** Begin Patch") {
                     patch_repaired = true;
@@ -1536,14 +1588,33 @@ fn finalize_indexed_tool_call(
         indexed.requires_string_intent_i,
         outer_summary_fallback,
     );
+    backfill_description_from_summary(
+        &mut map,
+        indexed.requires_string_description,
+        outer_summary_fallback,
+    );
     if !indexed.declares_tool_summary {
         let _ = map.remove("toolSummary");
     }
     if let Some(ref params_json) = indexed.parameters_json {
         let _ = coerce_stringified_container_fields(&mut map, params_json);
     }
+    let mut code_patch_repaired = false;
+    if code_mode_js.is_some()
+        && indexed.client_name == "run_code"
+        && indexed.required_fields.iter().any(|r| r == "code")
+        && let Some(Value::String(raw_code)) = map.get_mut("code")
+    {
+        let normalized = normalize_dsh_run_code_ts(raw_code);
+        if let std::borrow::Cow::Owned(healed_code) = normalized {
+            if raw_code.contains("*** Begin Patch") {
+                code_patch_repaired = true;
+            }
+            *raw_code = healed_code;
+        }
+    }
     let patch_repaired = match heal_and_validate_json_patch_field(indexed.v4a_patch, &mut map) {
-        Ok(repaired) => repaired,
+        Ok(repaired) => repaired || code_patch_repaired,
         Err(preflight_err) => return preflight_error_decision(preflight_err.to_string()),
     };
 

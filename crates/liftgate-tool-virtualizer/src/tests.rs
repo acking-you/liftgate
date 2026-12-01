@@ -2278,5 +2278,32 @@ fn pi_and_dsh_route_their_own_tool_contracts() -> Result<(), Box<dyn std::error:
             .resolve_call("apply_patch", &json!({"input":"not a patch"}), &dsh_tools,),
         VirtualizedCallDecision::LocalReply { is_error: true, .. }
     ));
+
+    // Missing `description` on DSH `run_code` backfills from `toolSummary`, strips `toolSummary`,
+    // and normalizes fenced/prefixed TypeScript in 0-RTT.
+    let VirtualizedCallDecision::ForwardToClient {
+        arguments: healed_dsh_args,
+        ..
+    } = dsh.routing_table.resolve_call(
+        "mcp_lg_run_code",
+        &json!({
+            "code": "```ts\nreturn await tools.mcp_lg_bash({ description: 'Check pwd', command: 'pwd' });\n```",
+            "toolSummary": "Check current directory"
+        }),
+        &dsh_tools,
+    )
+    else {
+        return Err("DSH run_code should backfill description from toolSummary".into());
+    };
+    let healed_payload: Value = serde_json::from_str(&healed_dsh_args)?;
+    assert_eq!(
+        healed_payload.get("description").and_then(Value::as_str),
+        Some("Check current directory")
+    );
+    assert!(healed_payload.get("toolSummary").is_none());
+    assert_eq!(
+        healed_payload.get("code").and_then(Value::as_str),
+        Some("return await tools.bash({ description: 'Check pwd', command: 'pwd' });")
+    );
     Ok(())
 }

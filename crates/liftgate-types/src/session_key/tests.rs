@@ -1792,3 +1792,35 @@ fn gateway_bridge_rules_never_inject_persona_identity_sentences() {
         );
     }
 }
+
+#[test]
+fn dsh_sampled_time_noise_keeps_session_prefix_hash_stable() {
+    let make_turn = |clock_msg: &str| {
+        vec![
+            CanonicalMessage {
+                role: CanonicalRole::User,
+                parts: vec![CanonicalPart::Text("hello".to_owned())],
+            },
+            CanonicalMessage {
+                role: CanonicalRole::User,
+                parts: vec![CanonicalPart::Text(clock_msg.to_owned())],
+            },
+        ]
+    };
+    let t1 = make_turn(
+        "Time sampled while preparing turn 1, step 1: 2026-12-02T02:15:16+08:00[Asia/Singapore]\nBrowser time zone for this request: Asia/Singapore.\nElapsed since the preceding model-visible message: 12s.",
+    );
+    let t2 = make_turn(
+        "Time sampled while preparing turn 2, step 1: 2026-12-02T02:19:44+08:00[Asia/Singapore]\nBrowser time zone for this request: Asia/Singapore.\nElapsed since the preceding model-visible message: 4m 28s.",
+    );
+    let model = ModelId::try_new("claude-opus-5-5").expect("valid model");
+    assert_eq!(
+        hash_conversation_state(None, &[], WebToolBridgeConfig::default(), &model, &t1),
+        hash_conversation_state(None, &[], WebToolBridgeConfig::default(), &model, &t2),
+    );
+    // Forwarded prompt billing cleaner preserves the sampled-time block verbatim.
+    assert!(
+        strip_billing_noise("Time sampled while preparing turn 1, step 1: 2026-12-02T02:15:16Z")
+            .contains("Time sampled while preparing turn 1")
+    );
+}

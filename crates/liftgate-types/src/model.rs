@@ -370,15 +370,36 @@ fn apply_effort_to_base(
 /// Strips a trailing Antigravity effort suffix (`-xhigh`, `-high`, `-medium`, `-low`).
 #[must_use]
 pub fn strip_known_effort_suffix(model: &str) -> &str {
-    for suffix in ["-xhigh", "-high", "-medium", "-low"] {
+    split_known_effort_suffix(model).0
+}
+
+/// Splits a trailing Antigravity effort suffix (`-xhigh`, `-high`, `-medium`, `-low`) into
+/// `(base_model, Some(effort))`, or `(model, None)` when no known effort suffix is present.
+#[must_use]
+pub fn split_known_effort_suffix(model: &str) -> (&str, Option<ReasoningEffort>) {
+    for (suffix, effort) in [
+        ("-xhigh", ReasoningEffort::XHigh),
+        ("-high", ReasoningEffort::High),
+        ("-medium", ReasoningEffort::Medium),
+        ("-low", ReasoningEffort::Low),
+    ] {
         if let Some(split_at) = model.len().checked_sub(suffix.len())
             && let Some((head, tail)) = model.split_at_checked(split_at)
             && tail.eq_ignore_ascii_case(suffix)
+            && !head.is_empty()
         {
-            return head;
+            return (head, Some(effort));
         }
     }
-    model
+    (model, None)
+}
+
+/// Strips any trailing context-window tag (`[1m]`, `[200k]`, ...) and Antigravity effort suffix,
+/// returning `(clean_base_model, suffix_effort)`.
+#[must_use]
+pub fn strip_model_effort_and_window_tags(model: &str) -> (&str, Option<ReasoningEffort>) {
+    let without_window = strip_context_window_tag(model.trim());
+    split_known_effort_suffix(without_window)
 }
 
 fn strip_context_window_tag(model: &str) -> &str {
