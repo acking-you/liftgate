@@ -405,7 +405,7 @@ pub fn is_dsh_run_code_orchestrator_tool(tool: &CanonicalToolSpec) -> bool {
                     .is_some_and(|fmt| fmt.contains("tools.") || fmt.contains("inspect("))
         }
         CanonicalToolKind::Function { parameters_json } => {
-            if !parameters_json.contains("\"code\"") {
+            if !desc_matches || !parameters_json.contains("\"code\"") {
                 return false;
             }
             let Ok(val) = serde_json::from_str::<serde_json::Value>(parameters_json) else {
@@ -414,20 +414,7 @@ pub fn is_dsh_run_code_orchestrator_tool(tool: &CanonicalToolSpec) -> bool {
             let Some(props) = val.get("properties").and_then(serde_json::Value::as_object) else {
                 return false;
             };
-            if !props.contains_key("code") {
-                return false;
-            }
-            if desc_matches {
-                return true;
-            }
-            props.contains_key("description")
-                && val
-                    .get("required")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|req| {
-                        req.iter().any(|v| v.as_str() == Some("code"))
-                            && req.iter().any(|v| v.as_str() == Some("description"))
-                    })
+            props.contains_key("code")
         }
     }
 }

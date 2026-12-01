@@ -2066,35 +2066,33 @@ fn build_google_gemini_request(
     ))
 }
 
+fn single_non_summary_key<'a>(keys: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut filtered = keys.filter(|&k| k != "toolSummary");
+    let first = filtered.next()?;
+    filtered.next().is_none().then_some(first)
+}
+
 fn resolve_custom_tool_history_args(
     name: &str,
     arguments: &str,
     wire_tools: &[NativeWireTool],
 ) -> Value {
-    if let Ok(parsed) = serde_json::from_str::<Value>(arguments)
-        && parsed.is_object()
-    {
-        return parsed;
-    }
     if let Some(wt) = wire_tools.iter().find(|t| t.name == name) {
-        if let Some(req_arr) = wt.input_schema.get("required").and_then(Value::as_array) {
-            let non_summary: Vec<&str> = req_arr
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|&k| k != "toolSummary")
-                .collect();
-            if let &[single_key] = non_summary.as_slice() {
-                return json!({ single_key: arguments });
-            }
+        if let Some(req_arr) = wt.input_schema.get("required").and_then(Value::as_array)
+            && let Some(single_key) =
+                single_non_summary_key(req_arr.iter().filter_map(Value::as_str))
+        {
+            return json!({ single_key: arguments });
         }
         if let Some(props) = wt.input_schema.get("properties").and_then(Value::as_object) {
-            let non_summary: Vec<&str> = props
-                .keys()
-                .map(String::as_str)
-                .filter(|&k| k != "toolSummary")
-                .collect();
-            if let &[single_key] = non_summary.as_slice() {
+            if let Some(single_key) = single_non_summary_key(props.keys().map(String::as_str)) {
                 return json!({ single_key: arguments });
+            }
+            if props.len() > 1
+                && let Ok(parsed) = serde_json::from_str::<Value>(arguments)
+                && parsed.is_object()
+            {
+                return parsed;
             }
         }
     }

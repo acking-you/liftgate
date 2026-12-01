@@ -4,11 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.9] - 2026-12-02
+
 ### Changed
 
 - The READMEs, usage, provider and remote gateway guides (English and Chinese) cover Pi (`lg pi`) and DeepSeek Harness (`lg dsh`): the "Works with" table, launcher notes, `lg doctor` coverage, `-P` examples, `lg remote` launchers, `lg config pi|dsh --global` key storage, and manual remote configs for `~/.pi/agent/` and a DSH Cordis patch.
 - DeepSeek Harness (`lg dsh`) and Pi (`lg pi`) match the full prompt and Code Mode optimization stack of Codex, Claude Code, OpenCode, and Oh My Pi: DSH PTC prompts distill prose while losslessly compacting `ToolArgsMap` / `ToolOutputMap` TypeScript declarations, `<system-reminder>` `<available_skills>` catalogs compact on outbound delivery without mutating session hashes, per-step `Time sampled...` clock preambles are normalized for warm `SessionPool` reuse and dashboard previews, DSH session-title requests route to the configured title model, missing hosted `web_search` / `web_fetch` tools auto-inject when undeclared, `run_code` / `bash` backfill required `description` from `toolSummary` and heal fenced or `mcp_lg_`-prefixed TypeScript, and `tool-failures.jsonl` classifies DSH sandbox denials (`[sandbox: file access denied`), `ToolCallError`, and Pi/DSH `edit` mismatches.
 - Pi `<skills>` extraction deduplicates nested `<available_skills>` blocks, factors shared parent skill directories (`r0 = ...`), and retains a compact `<docs>` root pointer.
+- Extracted five single-responsibility workspace crates (`liftgate-prompt-compact`, `liftgate-tool-parser`, `liftgate-usage-ledger`, `liftgate-context-capture`, and `liftgate-tui`) with compatible re-exports so `liftgate` and `lg` compile the Ratatui TUI once and leaf subsystems pipeline in parallel.
 
 ### Fixed
 

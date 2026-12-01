@@ -930,7 +930,7 @@ fn resolve_non_agy_model_and_effort(
             .collect();
         if catalog.iter().any(|m| {
             m.model_id.eq_ignore_ascii_case(raw_req)
-                || (!clean_base.is_empty() && m.model_id.eq_ignore_ascii_case(clean_base))
+                || (!clean_base.is_empty() && m.model_id.eq_ignore_ascii_case(clean_base.as_ref()))
         }) {
             return (
                 resolve_model_id(
@@ -946,40 +946,25 @@ fn resolve_non_agy_model_and_effort(
         // sent to OpenAI, or `gpt-*` sent to Anthropic), map cleanly to this provider's default model;
         // otherwise honor custom same-family model IDs verbatim!
         let lower = clean_base.to_ascii_lowercase();
+        let is_claude = lower.starts_with("claude-");
+        let is_gemini = lower.starts_with("gemini-");
+        let is_grok = lower.starts_with("grok-");
+        let is_openai =
+            lower.starts_with("gpt-") || lower.starts_with("o3") || lower.starts_with("o4");
         let foreign_slug = match profile.driver {
             ProviderDriverKind::OpenAiResponses | ProviderDriverKind::CodexAppServer => {
-                lower.starts_with("claude-")
-                    || lower.starts_with("gemini-")
-                    || lower.starts_with("grok-")
+                is_claude || is_gemini || is_grok
             }
-            ProviderDriverKind::AnthropicMessages => {
-                lower.starts_with("gpt-")
-                    || lower.starts_with("o3")
-                    || lower.starts_with("o4")
-                    || lower.starts_with("gemini-")
-                    || lower.starts_with("grok-")
-            }
-            ProviderDriverKind::GoogleGemini => {
-                lower.starts_with("claude-")
-                    || lower.starts_with("gpt-")
-                    || lower.starts_with("o3")
-                    || lower.starts_with("o4")
-                    || lower.starts_with("grok-")
-            }
-            ProviderDriverKind::GrokAcp => {
-                lower.starts_with("claude-")
-                    || lower.starts_with("gemini-")
-                    || lower.starts_with("gpt-")
-                    || lower.starts_with("o3")
-                    || lower.starts_with("o4")
-            }
+            ProviderDriverKind::AnthropicMessages => is_openai || is_gemini || is_grok,
+            ProviderDriverKind::GoogleGemini => is_claude || is_openai || is_grok,
+            ProviderDriverKind::GrokAcp => is_claude || is_gemini || is_openai,
             ProviderDriverKind::AgyAcp => false,
         };
         if foreign_slug {
             return (profile.default_model.clone(), effective_effort);
         }
         if !clean_base.is_empty()
-            && let Ok(stripped_id) = ModelId::try_new(clean_base)
+            && let Ok(stripped_id) = ModelId::try_new(clean_base.as_ref())
         {
             return (stripped_id, effective_effort);
         }
@@ -3913,5 +3898,14 @@ mod tests {
         let (fallback_model, fallback_eff) = resolve_non_agy_model_and_effort(&gemini, None, &req);
         assert_eq!(fallback_model, gemini.default_model);
         assert_eq!(fallback_eff, Some(ReasoningEffort::Medium));
+
+        // Reversible Claude Desktop route IDs (`lg cd`) decode back to their target Gemini model.
+        let desktop_id =
+            liftgate_types::model::encode_claude_desktop_route_id("gemini-4-carbon-high");
+        req.requested_model = Some(desktop_id);
+        req.reasoning_effort = None;
+        let (cd_model, cd_eff) = resolve_non_agy_model_and_effort(&gemini, None, &req);
+        assert_eq!(cd_model.as_str(), "gemini-4-carbon");
+        assert_eq!(cd_eff, Some(ReasoningEffort::High));
     }
 }

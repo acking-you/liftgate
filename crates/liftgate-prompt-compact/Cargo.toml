@@ -1,0 +1,8 @@
+[package]
+name = "liftgate-prompt-compact"
+description = "Zero-dependency structural prompt, XML skill catalog, and TypeScript SDK compaction primitives"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true

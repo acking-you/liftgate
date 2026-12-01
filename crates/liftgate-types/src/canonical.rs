@@ -736,40 +736,34 @@ pub fn extract_search_query_hint(messages: &[CanonicalMessage]) -> Option<String
 }
 
 fn last_user_plain_text(messages: &[CanonicalMessage]) -> Option<String> {
-    for msg in messages
-        .iter()
-        .rev()
-        .filter(|m| m.role == CanonicalRole::User)
-    {
-        let non_ephemeral: Vec<&str> = msg
-            .parts
+    for skip_ephemeral in [true, false] {
+        for msg in messages
             .iter()
-            .filter_map(|p| match p {
-                CanonicalPart::Text(t) if !is_ephemeral_harness_context_text(t) => Some(t.as_str()),
-                _ => None,
-            })
-            .collect();
-        if !non_ephemeral.is_empty() {
-            return Some(non_ephemeral.join("\n"));
+            .rev()
+            .filter(|m| m.role == CanonicalRole::User)
+        {
+            let parts: Vec<&str> = msg
+                .parts
+                .iter()
+                .filter_map(|p| match p {
+                    CanonicalPart::Text(t)
+                        if !t.trim().is_empty()
+                            && (!skip_ephemeral || !is_ephemeral_harness_context_text(t)) =>
+                    {
+                        Some(t.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            if !parts.is_empty() {
+                return Some(parts.join("\n"));
+            }
+            if !skip_ephemeral {
+                break;
+            }
         }
     }
-    let fallback_msg = messages
-        .iter()
-        .rev()
-        .find(|m| m.role == CanonicalRole::User)?;
-    let joined: Vec<&str> = fallback_msg
-        .parts
-        .iter()
-        .filter_map(|p| match p {
-            CanonicalPart::Text(t) if !t.trim().is_empty() => Some(t.as_str()),
-            _ => None,
-        })
-        .collect();
-    if joined.is_empty() {
-        None
-    } else {
-        Some(joined.join("\n"))
-    }
+    None
 }
 
 /// Extracts unique `[title](https://...)` markdown hyperlinks and their character offsets from `text`.

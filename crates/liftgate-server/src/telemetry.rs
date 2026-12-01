@@ -3364,40 +3364,28 @@ fn push_recent(deque: &mut VecDeque<TaskSnapshot>, task: TaskSnapshot) {
 }
 
 fn extract_last_user_preview(messages: &[CanonicalMessage]) -> String {
-    for msg in messages.iter().rev() {
-        if msg.role == CanonicalRole::User {
-            for part in msg.parts.iter().rev() {
-                match part {
-                    CanonicalPart::Text(t)
-                        if !liftgate_types::canonical::is_ephemeral_harness_context_text(t) =>
-                    {
-                        return truncate_chars(t.trim(), MAX_PROMPT_PREVIEW_CHARS);
+    for skip_ephemeral in [true, false] {
+        for msg in messages.iter().rev() {
+            if msg.role == CanonicalRole::User {
+                for part in msg.parts.iter().rev() {
+                    match part {
+                        CanonicalPart::Text(t)
+                            if !t.trim().is_empty()
+                                && (!skip_ephemeral
+                                    || !liftgate_types::canonical::is_ephemeral_harness_context_text(
+                                        t,
+                                    )) =>
+                        {
+                            return truncate_chars(t.trim(), MAX_PROMPT_PREVIEW_CHARS);
+                        }
+                        CanonicalPart::ToolResult {
+                            call_id, output, ..
+                        } => {
+                            let summary = format!("[tool_result:{call_id}] {}", output.trim());
+                            return truncate_chars(&summary, MAX_PROMPT_PREVIEW_CHARS);
+                        }
+                        _ => {}
                     }
-                    CanonicalPart::ToolResult {
-                        call_id, output, ..
-                    } => {
-                        let summary = format!("[tool_result:{call_id}] {}", output.trim());
-                        return truncate_chars(&summary, MAX_PROMPT_PREVIEW_CHARS);
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    for msg in messages.iter().rev() {
-        if msg.role == CanonicalRole::User {
-            for part in msg.parts.iter().rev() {
-                match part {
-                    CanonicalPart::Text(t) if !t.trim().is_empty() => {
-                        return truncate_chars(t.trim(), MAX_PROMPT_PREVIEW_CHARS);
-                    }
-                    CanonicalPart::ToolResult {
-                        call_id, output, ..
-                    } => {
-                        let summary = format!("[tool_result:{call_id}] {}", output.trim());
-                        return truncate_chars(&summary, MAX_PROMPT_PREVIEW_CHARS);
-                    }
-                    _ => {}
                 }
             }
         }

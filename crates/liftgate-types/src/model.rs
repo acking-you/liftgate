@@ -394,12 +394,20 @@ pub fn split_known_effort_suffix(model: &str) -> (&str, Option<ReasoningEffort>)
     (model, None)
 }
 
-/// Strips any trailing context-window tag (`[1m]`, `[200k]`, ...) and Antigravity effort suffix,
-/// returning `(clean_base_model, suffix_effort)`.
+/// Decodes any Claude Desktop reversible route ID (`claude-*-lg--...`), strips trailing
+/// context-window tags (`[1m]`, `[200k]`, ...) and Antigravity effort suffixes, returning
+/// `(clean_base_model, suffix_effort)`.
 #[must_use]
-pub fn strip_model_effort_and_window_tags(model: &str) -> (&str, Option<ReasoningEffort>) {
+pub fn strip_model_effort_and_window_tags(
+    model: &str,
+) -> (std::borrow::Cow<'_, str>, Option<ReasoningEffort>) {
     let without_window = strip_context_window_tag(model.trim());
-    split_known_effort_suffix(without_window)
+    if let Some(decoded) = decode_claude_desktop_route_id(without_window) {
+        let (base, effort) = split_known_effort_suffix(&decoded);
+        return (std::borrow::Cow::Owned(base.to_owned()), effort);
+    }
+    let (base, effort) = split_known_effort_suffix(without_window);
+    (std::borrow::Cow::Borrowed(base), effort)
 }
 
 fn strip_context_window_tag(model: &str) -> &str {

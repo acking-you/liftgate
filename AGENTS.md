@@ -20,20 +20,25 @@ Read [`docs/2026-11-09-RUST.md`](docs/2026-11-09-RUST.md) before touching any Ru
 
 Workspace settings: `resolver = "3"`, `edition = "2024"`, `rust-version = "1.100.0"`. Dependencies point one way, from the top of this list to the bottom:
 
-- `liftgate` → `liftgate-core`, `liftgate-auto-update-tui`: the CLI/TUI binaries `liftgate` / `lg`.
+- `liftgate` → `liftgate-tui`: the thin `[[bin]]` entrypoints `liftgate` and `lg`.
+- `liftgate-tui` → `liftgate-core`, `liftgate-auto-update-tui`: the shared CLI command dispatcher, interactive Ratatui cockpit, and live `lg top` view (compiled once as an `rlib` instead of duplicated across both binaries).
 - `liftgate-auto-update-tui` → `liftgate-auto-update`: the standalone Ratatui Auto-Update Manager UI.
 - `liftgate-core` → `liftgate-server`, `liftgate-harness`, `liftgate-auto-update`: the shared control plane (daemon lifecycle, embedded UI, `lg provider` engine, config sync, terminal/desktop harness launchers, `agy`/proxy management, doctor, self-upgrade).
 - `liftgate-auto-update` → `liftgate-harness`: the zero-session-gated idle fleet scheduler, the `auto-update-state.json` ledger and supervised harness updaters. No HTTP, server or TUI dependencies.
 - `liftgate-harness`: synchronous per-harness adapters (`claude/`, `codex/`, `opencode/`, `omp/`, `pi/`, `dsh/`), structure-preserving YAML/TOML/JSON editors, displaced-config ledgers and executable/shim discovery. No async runtime, HTTP or server dependencies.
-- `liftgate-server` → the seven crates below: HTTP/SSE ingress, provider-aware turn runners (`provider_runtime.rs`: stateless HTTP 0-RTT loop and stateful dialect dispatch), ACP transport, the session pool, provider-hosted web activity (no local URL fetch/search) and telemetry.
+- `liftgate-server` → the nine crates below: HTTP/SSE ingress, provider-aware turn runners (`provider_runtime.rs`: stateless HTTP 0-RTT loop and stateful dialect dispatch), ACP transport, the session pool, provider-hosted web activity (no local URL fetch/search) and telemetry.
   - `liftgate-provider-registry`: `providers.json`, the credential vault, request routing, session-affinity and continuation / thinking-signature stores, typed `ProviderRegistryError` and atomic state writes. No async runtime or HTTP.
   - `liftgate-provider-http` → `liftgate-provider-stateful` (process supervision): the dual-mode HTTP/SSE transport (`TcpStream` + `curl --config -`) and streaming codecs for OpenAI `/v1/responses`, Anthropic `/v1/messages` (`cache_control` breakpoint alignment) and Gemini `streamGenerateContent`.
   - `liftgate-provider-quota` → `liftgate-provider-stateful`: plan-quota reads for stateful providers. Zero-sized `QuotaSource` implementations (`agy -p /usage --output-format json`, `codex app-server` `account/read` + `account/rateLimits/read`, `grok agent stdio` `_x.ai/billing`) behind the one-byte `QuotaDriver`, bounded supervised one-shot / JSON-RPC probes, pure parsers and the single-flight `QuotaCache`.
   - `liftgate-provider-stateful`: cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer`, the stateful session pool and the `codex-app-server` / `grok-acp` dialects.
   - `liftgate-tool-virtualizer`: the zero-cost `HarnessToolProfile` 3-tier tool virtualizer (`AcpLoopbackMcp` and unprefixed `NativeApiTools` modes, slack-slot backfill, 0-RTT search and preflight). No async runtime, HTTP or I/O.
   - `liftgate-tool-failures`: tool-output failure classification (`SubprocessError`, `SandboxRejected`), stable diagnostic categories, and the bounded owner-only `tool-failures.jsonl` ledger. No async runtime or HTTP.
+  - `liftgate-usage-ledger`: per-model quarter-hour token usage ledger (`usage-ledger.json`) and historical USD price book (`model-pricing.json`). No async runtime or HTTP.
+  - `liftgate-context-capture`: bounded full-context and failed-turn payload store (`context-captures/`). No async runtime or HTTP.
   - `liftgate-media-retention`: the outbound multimodal retention pass (`OptimizationPolicy::media_retention`, default on). Only the 10 most recent media parts are forwarded; older ones become a text note on the outbound copy only, never on hashed or stored history. No async runtime, HTTP or I/O.
-- `liftgate-types` (used by everything above) → `liftgate-codemode-js`: pure protocol, wire, `ProviderCapabilities`, `OptimizationPolicy`, route spec and config types. No async runtime, HTTP or I/O.
+- `liftgate-types` (used by everything above) → `liftgate-tool-parser`, `liftgate-prompt-compact`, `liftgate-codemode-js`: pure protocol, wire, `ProviderCapabilities`, `OptimizationPolicy`, route spec and config types. No async runtime, HTTP or I/O.
+- `liftgate-tool-parser` → `liftgate-codemode-js`: streaming `<agy_tool_call>` parser and V4A `apply_patch` validator, unified-diff converter and repairer. No async runtime, HTTP or I/O.
+- `liftgate-prompt-compact`: zero-dependency structural prompt, XML `<skills>`/`<docs>` catalog, and lossless TypeScript SDK compaction primitives.
 - `liftgate-codemode-js`: the zero-dependency Code Mode JS template-literal healer and bare-V8 `btoa`/`atob` polyfill injector.
 
 Outside the Rust workspace:

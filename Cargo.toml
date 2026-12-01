@@ -2,10 +2,14 @@
 resolver = "3"
 members = [
     "crates/liftgate-codemode-js",
+    "crates/liftgate-prompt-compact",
+    "crates/liftgate-tool-parser",
     "crates/liftgate-types",
     "crates/liftgate-tool-virtualizer",
     "crates/liftgate-tool-failures",
     "crates/liftgate-media-retention",
+    "crates/liftgate-usage-ledger",
+    "crates/liftgate-context-capture",
     "crates/liftgate-provider-stateful",
     "crates/liftgate-provider-http",
     "crates/liftgate-provider-registry",
@@ -15,11 +19,12 @@ members = [
     "crates/liftgate-auto-update-tui",
     "crates/liftgate-server",
     "crates/liftgate-core",
+    "crates/liftgate-tui",
     "crates/liftgate",
 ]
 
 [workspace.package]
-version = "0.3.8"
+version = "0.3.9"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -27,10 +32,14 @@ repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
 liftgate-codemode-js = { path = "crates/liftgate-codemode-js", default-features = false }
+liftgate-prompt-compact = { path = "crates/liftgate-prompt-compact", default-features = false }
+liftgate-tool-parser = { path = "crates/liftgate-tool-parser", default-features = false }
 liftgate-types = { path = "crates/liftgate-types", default-features = false }
 liftgate-tool-virtualizer = { path = "crates/liftgate-tool-virtualizer", default-features = false }
 liftgate-tool-failures = { path = "crates/liftgate-tool-failures", default-features = false }
 liftgate-media-retention = { path = "crates/liftgate-media-retention", default-features = false }
+liftgate-usage-ledger = { path = "crates/liftgate-usage-ledger", default-features = false }
+liftgate-context-capture = { path = "crates/liftgate-context-capture", default-features = false }
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }
 liftgate-provider-http = { path = "crates/liftgate-provider-http", default-features = false }
 liftgate-provider-registry = { path = "crates/liftgate-provider-registry", default-features = false }
@@ -40,6 +49,7 @@ liftgate-auto-update = { path = "crates/liftgate-auto-update", default-features 
 liftgate-auto-update-tui = { path = "crates/liftgate-auto-update-tui", default-features = false }
 liftgate-server = { path = "crates/liftgate-server", default-features = false }
 liftgate-core = { path = "crates/liftgate-core", default-features = false }
+liftgate-tui = { path = "crates/liftgate-tui", default-features = false }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 bytes = { version = "1.12.1", default-features = false, features = ["std"] }

@@ -99,38 +99,7 @@ pub fn normalize_code_mode_exec_js_with_options(
     raw: &str,
     options: CodeModeJsOptions,
 ) -> Cow<'_, str> {
-    let trimmed = raw.trim();
-    let mut current: Cow<'_, str> =
-        if trimmed.starts_with("```") && trimmed.ends_with("```") && trimmed.len() >= 6 {
-            Cow::Owned(strip_optional_code_fence(trimmed).to_owned())
-        } else {
-            Cow::Borrowed(raw)
-        };
-
-    if current.contains("*** Begin Patch")
-        && let Cow::Owned(healed_v4a) = heal_v4a_template_backticks(&current)
-    {
-        current = Cow::Owned(healed_v4a);
-    }
-
-    if current.contains("${")
-        && let Cow::Owned(healed_shell) = heal_shell_interpolations_in_untagged_templates(&current)
-    {
-        current = Cow::Owned(healed_shell);
-    }
-
-    if current.contains('`')
-        && !scan_js_lexical_validity(&current, false)
-        && let Some(healed_general) = heal_general_js_template_backticks(&current)
-    {
-        current = Cow::Owned(healed_general);
-    }
-
-    if current.contains("mcp_lg_")
-        && let Cow::Owned(rewritten) = rewrite_prefixed_nested_tool_calls(&current)
-    {
-        current = Cow::Owned(rewritten);
-    }
+    let mut current = normalize_code_mode_common(raw, true);
 
     if options.strip_undeclared_tool_summary && script_mentions_tool_summary(&current) {
         current = Cow::Owned(prepend_shim_preserving_pragma(
@@ -150,13 +119,14 @@ pub fn normalize_code_mode_exec_js_with_options(
 }
 
 /// Normalizes erasable TypeScript source passed to DeepSeek Harness's PTC `run_code` tool:
-/// 1. Strips accidental outer Markdown code fences (` ```ts ... ``` ` / ` ```js ... ``` `).
-/// 2. Auto-escapes unescaped literal backticks inside V4A `apply_patch` template literals.
-/// 3. Escapes shell-only parameter expansions (`${VAR:-...}`, `${VAR:?...}`) in untagged templates.
-/// 4. Rewrites accidental `tools.mcp_lg_<name>` / `tools["mcp_lg_<name>"]` nested prefixes back to
-///    the unprefixed `tools.<name>` SDK bindings without injecting JS-only global shims.
+/// strips outer Markdown fences, escapes V4A patch backticks and shell parameter expansions, and
+/// rewrites accidental `tools.mcp_lg_<name>` nested prefixes without injecting JS global shims.
 #[must_use]
 pub fn normalize_dsh_run_code_ts(raw: &str) -> Cow<'_, str> {
+    normalize_code_mode_common(raw, false)
+}
+
+fn normalize_code_mode_common(raw: &str, heal_general_js_templates: bool) -> Cow<'_, str> {
     let trimmed = raw.trim();
     let mut current: Cow<'_, str> =
         if trimmed.starts_with("```") && trimmed.ends_with("```") && trimmed.len() >= 6 {
@@ -175,6 +145,14 @@ pub fn normalize_dsh_run_code_ts(raw: &str) -> Cow<'_, str> {
         && let Cow::Owned(healed_shell) = heal_shell_interpolations_in_untagged_templates(&current)
     {
         current = Cow::Owned(healed_shell);
+    }
+
+    if heal_general_js_templates
+        && current.contains('`')
+        && !scan_js_lexical_validity(&current, false)
+        && let Some(healed_general) = heal_general_js_template_backticks(&current)
+    {
+        current = Cow::Owned(healed_general);
     }
 
     if current.contains("mcp_lg_")

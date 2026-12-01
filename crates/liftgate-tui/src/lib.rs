@@ -1,3 +1,7 @@
+//! Shared CLI dispatcher, interactive Ratatui cockpit, and terminal rendering for `liftgate` and `lg`.
+
+#![forbid(unsafe_code)]
+
 #[path = "render.rs"]
 pub(crate) mod render;
 #[path = "tui.rs"]

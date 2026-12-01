@@ -2305,5 +2305,45 @@ fn pi_and_dsh_route_their_own_tool_contracts() -> Result<(), Box<dyn std::error:
         healed_payload.get("code").and_then(Value::as_str),
         Some("return await tools.bash({ description: 'Check pwd', command: 'pwd' });")
     );
+
+    // Domain tools whose `description` is payload content (e.g. `TaskCreate`) must NEVER have an
+    // empty or omitted `description` overwritten/backfilled from `toolSummary`.
+    let task_tools = vec![fn_tool(
+        "TaskCreate",
+        "Create a tracked task item.",
+        json!({
+            "type": "object",
+            "properties": {
+                "subject": { "type": "string" },
+                "description": { "type": "string" }
+            },
+            "required": ["subject", "description"]
+        }),
+    )];
+    let task_cat = partition_tools_for_mcp(&task_tools, &mut NoopSpillSink);
+    let VirtualizedCallDecision::ForwardToClient {
+        arguments: empty_desc_args,
+        ..
+    } = task_cat.routing_table.resolve_call(
+        "TaskCreate",
+        &json!({"subject": "Audit", "description": "", "toolSummary": "Create audit task"}),
+        &task_tools,
+    )
+    else {
+        return Err("TaskCreate with explicit empty description must pass".into());
+    };
+    let empty_desc_val: Value = serde_json::from_str(&empty_desc_args)?;
+    assert_eq!(
+        empty_desc_val.get("description").and_then(Value::as_str),
+        Some("")
+    );
+    assert!(matches!(
+        task_cat.routing_table.resolve_call(
+            "TaskCreate",
+            &json!({"subject": "Audit", "toolSummary": "Create audit task"}),
+            &task_tools,
+        ),
+        VirtualizedCallDecision::LocalReply { is_error: true, .. }
+    ));
     Ok(())
 }

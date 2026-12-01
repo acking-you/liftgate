@@ -11,6 +11,7 @@ default = []
 test-support = ["liftgate-types/test-support", "liftgate-tool-virtualizer/test-support"]
 
 [dependencies]
+liftgate-context-capture = { workspace = true }
 liftgate-media-retention = { workspace = true }
 liftgate-provider-http = { workspace = true }
 liftgate-provider-quota = { workspace = true }
@@ -19,6 +20,7 @@ liftgate-provider-stateful = { workspace = true }
 liftgate-tool-failures = { workspace = true }
 liftgate-tool-virtualizer = { workspace = true }
 liftgate-types = { workspace = true }
+liftgate-usage-ledger = { workspace = true }
 axum = { workspace = true }
 bytes = { workspace = true }
 dunce = { workspace = true }

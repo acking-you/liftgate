@@ -1009,6 +1009,35 @@ mod tests {
         );
 
         // Explicit effort maps to `thinkingLevel` on Gemini 3/4 and caps `XHigh` to `"HIGH"`.
+        // Also verify a freeform custom tool with raw JSON-shaped text preserves `{"input": "<json>"}`.
+        let mut json_freeform_in = gemini_in.clone();
+        json_freeform_in.tools.push(NativeWireTool {
+            name: "raw_dsl".to_owned(),
+            description: Some("Freeform DSL".to_owned()),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "input": { "type": "string" } },
+                "required": ["input"]
+            }),
+            is_custom_freeform: true,
+            custom_format: None,
+        });
+        json_freeform_in.messages[1]
+            .parts
+            .push(CanonicalPart::ToolCall {
+                call_id: "call_raw_2".to_owned(),
+                name: "raw_dsl".to_owned(),
+                arguments: r#"{"query":"hello"}"#.to_owned(),
+                is_custom: true,
+            });
+        let (jf_spec, _) = crate::build_driver_http_request(&json_freeform_in).expect("jf gemini");
+        let jf_body: Value =
+            serde_json::from_slice(jf_spec.body.as_deref().expect("body")).expect("json");
+        assert_eq!(
+            jf_body["contents"][1]["parts"][1]["functionCall"]["args"]["input"],
+            r#"{"query":"hello"}"#
+        );
+
         let mut xhigh_in = gemini_in.clone();
         xhigh_in.effort = Some(liftgate_types::canonical::ReasoningEffort::XHigh);
         let (xhigh_spec, _) = crate::build_driver_http_request(&xhigh_in).expect("xhigh gemini");

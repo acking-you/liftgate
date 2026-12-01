@@ -756,29 +756,15 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "liftgate"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
- "clap",
- "clap_complete",
- "comfy-table",
- "crossterm",
- "liftgate-auto-update",
- "liftgate-auto-update-tui",
- "liftgate-core",
- "liftgate-server",
- "liftgate-types",
- "owo-colors",
- "ratatui",
- "serde_json",
- "thiserror",
+ "liftgate-tui",
  "tokio",
- "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
 name = "liftgate-auto-update"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "liftgate-harness",
  "liftgate-types",
@@ -792,7 +778,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-auto-update-tui"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "crossterm",
  "liftgate-auto-update",
@@ -803,11 +789,23 @@ dependencies = [
 
 [[package]]
 name = "liftgate-codemode-js"
-version = "0.3.8"
+version = "0.3.9"
+
+[[package]]
+name = "liftgate-context-capture"
+version = "0.3.9"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tracing",
+ "uuid",
+]
 
 [[package]]
 name = "liftgate-core"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "clap",
  "clap_complete",
@@ -832,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-harness"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "dunce",
  "liftgate-types",
@@ -844,14 +842,18 @@ dependencies = [
 
 [[package]]
 name = "liftgate-media-retention"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "liftgate-types",
 ]
 
 [[package]]
+name = "liftgate-prompt-compact"
+version = "0.3.9"
+
+[[package]]
 name = "liftgate-provider-http"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "bytes",
  "liftgate-provider-stateful",
@@ -866,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-quota"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "liftgate-provider-stateful",
  "liftgate-types",
@@ -880,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-registry"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -891,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-stateful"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "bytes",
  "libc",
@@ -907,13 +909,14 @@ dependencies = [
 
 [[package]]
 name = "liftgate-server"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "axum",
  "bytes",
  "dunce",
  "http-body-util",
  "libc",
+ "liftgate-context-capture",
  "liftgate-media-retention",
  "liftgate-provider-http",
  "liftgate-provider-quota",
@@ -922,6 +925,7 @@ dependencies = [
  "liftgate-tool-failures",
  "liftgate-tool-virtualizer",
  "liftgate-types",
+ "liftgate-usage-ledger",
  "serde",
  "serde_json",
  "thiserror",
@@ -936,7 +940,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-tool-failures"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -946,8 +950,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-tool-parser"
+version = "0.3.9"
+dependencies = [
+ "liftgate-codemode-js",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "liftgate-tool-virtualizer"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -955,14 +969,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-tui"
+version = "0.3.9"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "comfy-table",
+ "crossterm",
+ "liftgate-auto-update",
+ "liftgate-auto-update-tui",
+ "liftgate-core",
+ "liftgate-server",
+ "liftgate-types",
+ "owo-colors",
+ "ratatui",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "liftgate-types"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "liftgate-codemode-js",
+ "liftgate-prompt-compact",
+ "liftgate-tool-parser",
  "serde",
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "liftgate-usage-ledger"
+version = "0.3.9"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
