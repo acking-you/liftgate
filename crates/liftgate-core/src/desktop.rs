@@ -20,8 +20,8 @@
 //! - **Claude Desktop** (`Claude.app` / `Claude` MSIX & Squirrel / `claude-desktop`):
 //!   - Uses Claude Desktop's official Third-Party Inference (`deploymentMode: "3p"`) profile
 //!     library (`Claude-3p/configLibrary/<LIFTGATE_PROFILE_ID>.json`) pointed at Liftgate's
-//!     `/claude-desktop` endpoint, encoding live Antigravity ACP models into reversible
-//!     Claude-safe route IDs (`claude-{opus|sonnet|haiku}-5-5-lg--<acp_model_id>`).
+//!     `/claude-desktop` endpoint, grouping effort-suffixed models into single picker entries
+//!     with native Effort/Thinking controls mapped onto canonical Claude Desktop 6.x slots.
 //!   - Records an atomic rollback journal under `~/.liftgate/desktop-journals/` *before*
 //!     touching any file, then monitors the GUI process lifetime (via a detached
 //!     `__desktop-watch` reaper by default or synchronously under `--wait`) and surgically
@@ -1068,79 +1068,132 @@ pub fn build_claude_desktop_3p_profile(
     primary_model: &str,
     discovered_models: &[DiscoveredModel],
 ) -> Value {
-    let mut ordered: Vec<(String, String)> =
-        Vec::with_capacity(discovered_models.len().saturating_add(1));
-    let primary_label = discovered_models
-        .iter()
-        .find(|m| m.id.eq_ignore_ascii_case(primary_model))
-        .map(|m| {
-            if m.display_name.trim().is_empty() {
-                m.id.clone()
-            } else {
-                m.display_name.clone()
-            }
-        })
-        .unwrap_or_else(|| primary_model.to_owned());
-    ordered.push((primary_model.to_owned(), primary_label));
+    use liftgate_types::canonical::ReasoningEffort;
+    use liftgate_types::model::{
+        ClaudeDesktopModelFamily, ClaudeDesktopModelInput, claude_desktop_family_tier,
+        encode_claude_desktop_route_id, plan_claude_desktop_models, split_known_effort_suffix,
+        strip_known_effort_display_suffix,
+    };
 
-    for model in discovered_models {
-        if ordered
-            .iter()
-            .any(|(existing_id, _)| existing_id.eq_ignore_ascii_case(&model.id))
-        {
-            continue;
-        }
-        let label = if model.display_name.trim().is_empty() {
-            model.id.clone()
+    let primary_trimmed = primary_model.trim();
+    let (primary_base, primary_effort) = split_known_effort_suffix(primary_trimmed);
+
+    let inputs: Vec<ClaudeDesktopModelInput> = if discovered_models.is_empty() {
+        if primary_trimmed.is_empty() {
+            Vec::new()
         } else {
-            model.display_name.clone()
-        };
-        ordered.push((model.id.clone(), label));
-        if ordered.len() >= MAX_INFERENCE_MODELS {
-            break;
+            vec![ClaudeDesktopModelInput {
+                id: primary_trimmed.to_owned(),
+                display_name: primary_trimmed.to_owned(),
+                context_window: liftgate_types::model::context_limits(primary_trimmed).0,
+            }]
+        }
+    } else {
+        discovered_models
+            .iter()
+            .map(|m| ClaudeDesktopModelInput {
+                id: m.id.clone(),
+                display_name: m.display_name.clone(),
+                context_window: m.context_limits().0,
+            })
+            .collect()
+    };
+
+    let mut families = plan_claude_desktop_models(&inputs);
+
+    // Promote the requested primary model's family to index 0 for UI selection without
+    // altering any family's deterministic slot assignment.
+    if !primary_base.is_empty() {
+        if let Some(pos) = families
+            .iter()
+            .position(|f| f.upstream_base_id.eq_ignore_ascii_case(primary_base))
+        {
+            if pos > 0 {
+                let primary_family = families.remove(pos);
+                families.insert(0, primary_family);
+            }
+        } else if !discovered_models.is_empty() {
+            let fallback_slot = encode_claude_desktop_route_id(primary_trimmed);
+            let tier = claude_desktop_family_tier(&fallback_slot);
+            let label = strip_known_effort_display_suffix(primary_trimmed).to_owned();
+            families.insert(
+                0,
+                ClaudeDesktopModelFamily {
+                    slot_id: fallback_slot,
+                    upstream_base_id: primary_base.to_owned(),
+                    display_name: label,
+                    max_effort: primary_effort,
+                    anthropic_family_tier: tier,
+                    context_window: liftgate_types::model::context_limits(primary_trimmed).0,
+                },
+            );
         }
     }
 
-    let inference_models: Vec<Value> = ordered
+    families.truncate(MAX_INFERENCE_MODELS);
+
+    let mut seen_opus_default = false;
+    let mut seen_sonnet_default = false;
+    let mut seen_haiku_default = false;
+
+    let inference_models: Vec<Value> = families
         .into_iter()
-        .map(|(model_id, label)| {
-            let route_id = liftgate_types::model::encode_claude_desktop_route_id(&model_id);
-            let (window, _) = discovered_models
-                .iter()
-                .find(|m| m.id.eq_ignore_ascii_case(&model_id))
-                .map_or_else(
-                    || liftgate_types::model::context_limits(&model_id),
-                    DiscoveredModel::context_limits,
-                );
-            let supports_extended = window > liftgate_types::model::CLAUDE_DEFAULT_WINDOW;
+        .map(|family| {
+            let supports_extended =
+                family.context_window > liftgate_types::model::CLAUDE_DEFAULT_WINDOW;
             let mut item = json!({
-                "name": route_id,
-                "labelOverride": label,
+                "name": family.slot_id,
+                "labelOverride": family.display_name,
             });
-            if supports_extended && let Some(obj) = item.as_object_mut() {
-                obj.insert("supports1m".to_owned(), json!(true));
-                obj.insert("prefer1m".to_owned(), json!(true));
+            if let Some(obj) = item.as_object_mut() {
+                if let Some(max_effort) = family.max_effort {
+                    obj.insert("maxEffort".to_owned(), json!(max_effort.as_suffix()));
+                }
+                if let Some(tier) = family.anthropic_family_tier {
+                    obj.insert("anthropicFamilyTier".to_owned(), json!(tier));
+                    let is_default = match tier {
+                        "opus" if !seen_opus_default => {
+                            seen_opus_default = true;
+                            true
+                        }
+                        "sonnet" if !seen_sonnet_default => {
+                            seen_sonnet_default = true;
+                            true
+                        }
+                        "haiku" if !seen_haiku_default => {
+                            seen_haiku_default = true;
+                            true
+                        }
+                        _ => false,
+                    };
+                    if is_default {
+                        obj.insert("isFamilyDefault".to_owned(), json!(true));
+                    }
+                }
+                if supports_extended {
+                    obj.insert("supports1m".to_owned(), json!(true));
+                    obj.insert("prefer1m".to_owned(), json!(true));
+                }
             }
             item
         })
         .collect();
 
+    let default_effort = primary_effort.map_or("high", ReasoningEffort::as_suffix);
+
     json!({
-        "apiKey": api_key,
-        "baseUrl": gateway_3p_url,
-        "coworkEgressAllowedHosts": ["*"],
-        "coworkMode": "enabled",
+        "bootstrapEnabled": false,
+        "defaultModelEffort": default_effort,
+        "desktopHome": "standard",
         "disableDeploymentModeChooser": false,
+        "inferenceCredentialKind": "static",
+        "inferenceGatewayApiKey": api_key,
+        "inferenceGatewayAuthScheme": "bearer",
+        "inferenceGatewayBaseUrl": gateway_3p_url,
         "inferenceModels": inference_models,
-        "isCcdEnabled": true,
-        "isClaudeCodeForDesktopEnabled": true,
-        "isCoworkPluginsEnabled": true,
-        "isCustomAgentSkillsEnabled": true,
-        "isCustomConnectorsEnabled": true,
-        "isDirectoryConnectorsEnabled": true,
-        "isLocalDevMcpEnabled": true,
-        "isMcpAppsEnabled": true,
-        "modelDiscoveryEnabled": true,
+        "inferenceProvider": "gateway",
+        "modelDiscoveryEnabled": false,
+        "modelPrefer1mContext": true,
     })
 }
 
@@ -3327,5 +3380,111 @@ fn main() {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn claude_desktop_6x_profile_groups_effort_families_and_uses_gateway_schema() {
+        let catalog = vec![
+            DiscoveredModel {
+                id: "gemini-4-neon-low".to_owned(),
+                display_name: "Gemini 4 Neon (Low)".to_owned(),
+                context_window: 500_000,
+                auto_compact_token_limit: 425_000,
+                ..Default::default()
+            },
+            DiscoveredModel {
+                id: "gemini-4-neon-xhigh".to_owned(),
+                display_name: "Gemini 4 Neon (XHigh)".to_owned(),
+                context_window: 500_000,
+                auto_compact_token_limit: 425_000,
+                ..Default::default()
+            },
+            DiscoveredModel {
+                id: "gemini-4-carbon-high".to_owned(),
+                display_name: "Gemini 4 Carbon (High)".to_owned(),
+                context_window: 500_000,
+                auto_compact_token_limit: 425_000,
+                ..Default::default()
+            },
+            DiscoveredModel {
+                id: "claude-opus-5-5-low".to_owned(),
+                display_name: "Claude Opus 5.5 (Low)".to_owned(),
+                context_window: 200_000,
+                auto_compact_token_limit: 170_000,
+                ..Default::default()
+            },
+            DiscoveredModel {
+                id: "claude-opus-5-5-high".to_owned(),
+                display_name: "Claude Opus 5.5 (High)".to_owned(),
+                context_window: 200_000,
+                auto_compact_token_limit: 170_000,
+                ..Default::default()
+            },
+        ];
+
+        let profile = build_claude_desktop_3p_profile(
+            "http://127.0.0.1:8787/claude-desktop",
+            "local-agy",
+            "gemini-4-neon-xhigh",
+            &catalog,
+        );
+
+        // Must emit current Claude Desktop 6.x 3P schema keys (no deprecated baseUrl/apiKey).
+        assert_eq!(profile["inferenceProvider"], json!("gateway"));
+        assert_eq!(profile["inferenceCredentialKind"], json!("static"));
+        assert_eq!(
+            profile["inferenceGatewayBaseUrl"],
+            json!("http://127.0.0.1:8787/claude-desktop")
+        );
+        assert_eq!(profile["inferenceGatewayApiKey"], json!("local-agy"));
+        assert_eq!(profile["inferenceGatewayAuthScheme"], json!("bearer"));
+        assert_eq!(profile["modelDiscoveryEnabled"], json!(false));
+        assert_eq!(profile["defaultModelEffort"], json!("xhigh"));
+        assert!(profile.get("baseUrl").is_none());
+        assert!(profile.get("apiKey").is_none());
+
+        let models = profile["inferenceModels"].as_array().expect("models array");
+        assert_eq!(
+            models.len(),
+            3,
+            "5 effort variants collapse into 3 families"
+        );
+        assert_eq!(models[0]["labelOverride"], json!("Gemini 4 Neon"));
+        assert_eq!(models[0]["maxEffort"], json!("xhigh"));
+        assert_eq!(models[0]["supports1m"], json!(true));
+        assert_eq!(models[0]["prefer1m"], json!(true));
+
+        let opus = models
+            .iter()
+            .find(|m| m["name"] == json!("claude-opus-5-5"))
+            .expect("native opus slot preserved");
+        assert_eq!(opus["labelOverride"], json!("Claude Opus 5.5"));
+        assert_eq!(opus["maxEffort"], json!("high"));
+        assert_eq!(opus["anthropicFamilyTier"], json!("opus"));
+        assert_eq!(opus["isFamilyDefault"], json!(true));
+        assert!(opus.get("supports1m").is_none());
+
+        // Switching primary_model reorders picker items without changing assigned slot IDs.
+        let reordered = build_claude_desktop_3p_profile(
+            "http://127.0.0.1:8787/claude-desktop",
+            "local-agy",
+            "gemini-4-carbon-high",
+            &catalog,
+        );
+        assert_eq!(reordered["defaultModelEffort"], json!("high"));
+        let reordered_models = reordered["inferenceModels"].as_array().expect("models");
+        assert_eq!(
+            reordered_models[0]["labelOverride"],
+            json!("Gemini 4 Carbon")
+        );
+        let neon_before = models
+            .iter()
+            .find(|m| m["labelOverride"] == json!("Gemini 4 Neon"))
+            .expect("neon before");
+        let neon_after = reordered_models
+            .iter()
+            .find(|m| m["labelOverride"] == json!("Gemini 4 Neon"))
+            .expect("neon after");
+        assert_eq!(neon_before["name"], neon_after["name"]);
     }
 }
