@@ -465,6 +465,43 @@ async fn handle_claude_desktop_bootstrap<B: AcpBackend>(
     .into_response()
 }
 
+fn is_claude_desktop_request_path(path: &str) -> bool {
+    let trimmed = path.trim_start_matches('/');
+    trimmed == "claude-desktop"
+        || trimmed.starts_with("claude-desktop/")
+        || trimmed.contains("/claude-desktop/")
+        || trimmed.ends_with("/claude-desktop")
+}
+
+async fn claude_desktop_available_models<B: AcpBackend>(
+    state: &AppState<B>,
+    profile: &ProviderProfileConfig,
+) -> (
+    liftgate_types::config::ModelId,
+    Vec<liftgate_types::acp::AvailableModel>,
+) {
+    let agy_models = if matches!(
+        profile.driver,
+        liftgate_types::provider::ProviderDriverKind::AgyAcp
+    ) {
+        state.backend.refresh_models_if_empty().await
+    } else {
+        Vec::new()
+    };
+    let (default_model_id, mut available) = state
+        .telemetry
+        .provider_registry()
+        .models_for_provider(&profile.id, &agy_models, &state.config.default_model);
+    if available.is_empty() {
+        let fallback = default_model_id.as_str().to_owned();
+        available.push(liftgate_types::acp::AvailableModel {
+            model_id: fallback.clone(),
+            name: fallback,
+        });
+    }
+    (default_model_id, available)
+}
+
 async fn handle_claude_desktop_models<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
@@ -484,78 +521,57 @@ async fn handle_claude_desktop_models<B: AcpBackend>(
         Ok(r) => r,
         Err(err) => return err.into_anthropic_response(),
     };
-    let agy_models = if matches!(
-        resolved_prov.profile.driver,
-        liftgate_types::provider::ProviderDriverKind::AgyAcp
-    ) {
-        state.backend.refresh_models_if_empty().await
-    } else {
-        Vec::new()
-    };
-    let (default_model_id, available) = state.telemetry.provider_registry().models_for_provider(
-        &resolved_prov.profile.id,
-        &agy_models,
-        &state.config.default_model,
-    );
-    let default_id = default_model_id.as_str();
-
-    let mut ordered: Vec<(String, String)> = Vec::with_capacity(available.len().max(1));
-    if let Some(primary) = available
-        .iter()
-        .find(|m| m.model_id.eq_ignore_ascii_case(default_id))
-    {
-        let label = if primary.name.is_empty() {
-            primary.model_id.clone()
-        } else {
-            primary.name.clone()
-        };
-        ordered.push((primary.model_id.clone(), label));
-    } else if available.is_empty() {
-        ordered.push((default_id.to_owned(), default_id.to_owned()));
-    }
-
-    for m in available {
-        if ordered
-            .iter()
-            .any(|(existing_id, _)| existing_id.eq_ignore_ascii_case(&m.model_id))
-        {
-            continue;
-        }
-        let label = if m.name.is_empty() {
-            m.model_id.clone()
-        } else {
-            m.name
-        };
-        ordered.push((m.model_id, label));
-        if ordered.len() >= MAX_DESKTOP_MODELS {
-            break;
-        }
-    }
+    let (default_model_id, available) =
+        claude_desktop_available_models(&state, &resolved_prov.profile).await;
+    let default_base = liftgate_types::model::strip_known_effort_suffix(default_model_id.as_str());
 
     let meta = ProviderModelMeta::new(&state, &resolved_prov.profile);
-    let data: Vec<Value> = ordered
+    let inputs: Vec<liftgate_types::model::ClaudeDesktopModelInput> = available
+        .iter()
+        .map(|m| liftgate_types::model::ClaudeDesktopModelInput {
+            id: m.model_id.clone(),
+            display_name: m.name.clone(),
+            context_window: meta.limits(&m.model_id).harness_context_window,
+        })
+        .collect();
+    let mut families = liftgate_types::model::plan_claude_desktop_models(&inputs);
+    if let Some(pos) = families
+        .iter()
+        .position(|f| f.upstream_base_id.eq_ignore_ascii_case(default_base))
+        && pos > 0
+    {
+        let primary_family = families.remove(pos);
+        families.insert(0, primary_family);
+    }
+    families.truncate(MAX_DESKTOP_MODELS);
+
+    let data: Vec<Value> = families
         .into_iter()
-        .map(|(model_id, display_name)| {
-            let route_id = liftgate_types::model::encode_claude_desktop_route_id(&model_id);
-            // Claude Desktop is a harness: advertise the harness window (1M+ -> 500K).
-            let window = meta.limits(&model_id).harness_context_window;
-            let supports_extended = window > liftgate_types::model::CLAUDE_DEFAULT_WINDOW;
+        .map(|family| {
+            let supports_extended =
+                family.context_window > liftgate_types::model::CLAUDE_DEFAULT_WINDOW;
             let raw_desc = format!(
-                "{}k ctx \u{00b7} {} ({model_id})",
-                window / 1_000,
-                meta.label
+                "{}k ctx \u{00b7} {} ({})",
+                family.context_window / 1_000,
+                meta.label,
+                family.upstream_base_id
             );
             let description: String = raw_desc.chars().take(MAX_DESCRIPTION_CHARS).collect();
             let mut item = json!({
                 "type": "model",
-                "id": route_id,
-                "display_name": display_name,
+                "id": family.slot_id,
+                "display_name": family.display_name,
                 "created_at": "2026-01-01T00:00:00Z",
                 "description": description,
             });
-            if supports_extended && let Some(obj) = item.as_object_mut() {
-                obj.insert("supports1m".to_owned(), json!(true));
-                obj.insert("prefer1m".to_owned(), json!(true));
+            if let Some(obj) = item.as_object_mut() {
+                if let Some(max_effort) = family.max_effort {
+                    obj.insert("maxEffort".to_owned(), json!(max_effort.as_suffix()));
+                }
+                if supports_extended {
+                    obj.insert("supports1m".to_owned(), json!(true));
+                    obj.insert("prefer1m".to_owned(), json!(true));
+                }
             }
             item
         })
@@ -849,8 +865,14 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         .into_response();
     }
 
+    let effective_lookup = if is_claude_desktop_request_path(uri.path()) {
+        liftgate_types::model::resolve_claude_desktop_slot_model(&model_id, &available)
+    } else {
+        None
+    };
+    let lookup_id = effective_lookup.as_deref().unwrap_or(&model_id);
     let resolved =
-        liftgate_types::model::resolve_model_id(Some(&model_id), None, &available, &prov_default);
+        liftgate_types::model::resolve_model_id(Some(lookup_id), None, &available, &prov_default);
     let display = available
         .iter()
         .find(|m| m.model_id == resolved.as_str())
@@ -3265,6 +3287,18 @@ async fn handle_anthropic_messages<B: AcpBackend>(
     }
 
     drop(raw_body);
+    if is_claude_desktop_request_path(&req_uri_path)
+        && normalized.auxiliary_task.is_none()
+        && let Some(req_model) = normalized.requested_model.as_deref()
+    {
+        let (_, available) =
+            claude_desktop_available_models(&state, &resolved_provider.profile).await;
+        if let Some(upstream_base) =
+            liftgate_types::model::resolve_claude_desktop_slot_model(req_model, &available)
+        {
+            normalized.requested_model = Some(upstream_base);
+        }
+    }
     let is_stream = normalized.stream;
     if matches!(
         resolved_provider.optimization.mode(),

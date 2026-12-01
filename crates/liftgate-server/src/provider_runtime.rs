@@ -922,10 +922,11 @@ fn resolve_non_agy_model(profile: &ProviderProfileConfig, req: &NormalizedTurnRe
                 name: m.display_name,
             })
             .collect();
-        if catalog
-            .iter()
-            .any(|m| m.model_id.eq_ignore_ascii_case(raw_req))
-        {
+        if catalog.iter().any(|m| {
+            m.model_id.eq_ignore_ascii_case(raw_req)
+                || liftgate_types::model::strip_known_effort_suffix(&m.model_id)
+                    .eq_ignore_ascii_case(raw_req)
+        }) {
             return resolve_model_id(
                 Some(raw_req),
                 req.reasoning_effort,

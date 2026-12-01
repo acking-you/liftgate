@@ -4829,6 +4829,179 @@ async fn claude_desktop_gateway_routes_discover_safe_models_and_unwrap_route_ids
     assert_eq!(recorded.as_slice(), &["gemini-3.8-flash-low"]);
 }
 
+#[tokio::test]
+async fn claude_desktop_canonical_slots_route_effort_dynamically_and_detect_6x_titles() {
+    let backend = Arc::new(MockAcpBackend::new(vec![
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["xhigh ok".to_owned()],
+        },
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["low ok".to_owned()],
+        },
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["disabled ok".to_owned()],
+        },
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["<title>Test</title>\n<branch>claude/test</branch>".to_owned()],
+        },
+    ]));
+    let app = test_app_with_key(Arc::clone(&backend), 10, Some("desktop-key"));
+
+    // 1. `/claude-desktop/v1/models` groups effort variants into clean canonical slots.
+    let models_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/claude-desktop/v1/models")
+                .header("authorization", "Bearer desktop-key")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let models_json: Value =
+        serde_json::from_slice(&models_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    let data = models_json["data"].as_array().expect("models data");
+    assert_eq!(
+        data.len(),
+        5,
+        "8 mock effort variants collapse into 5 families: {data:?}"
+    );
+    let hydrogen = data
+        .iter()
+        .find(|m| m["display_name"] == json!("Gemini 4 Hydrogen"))
+        .expect("grouped Gemini 4 Hydrogen family");
+    let hydrogen_slot = hydrogen["id"]
+        .as_str()
+        .expect("hydrogen slot id")
+        .to_owned();
+    assert!(
+        liftgate_types::model::is_native_anthropic_claude_model_id(&hydrogen_slot),
+        "slot must satisfy Claude Desktop 6.x Anthropic route validation: {hydrogen_slot}"
+    );
+    assert_eq!(hydrogen["maxEffort"], json!("xhigh"));
+
+    // 2. Sending `output_config.effort = "xhigh"` selects `gemini-4-hydrogen-xhigh` and echoes slot ID.
+    let req_xhigh = json!({
+        "model": format!("{hydrogen_slot}[1m]"),
+        "max_tokens": 512,
+        "stream": false,
+        "thinking": { "type": "adaptive" },
+        "output_config": { "effort": "xhigh" },
+        "messages": [{ "role": "user", "content": "hard question" }]
+    });
+    let resp_xhigh = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/claude-desktop/v1/messages")
+                .header("authorization", "Bearer desktop-key")
+                .header("content-type", "application/json")
+                .body(Body::from(req_xhigh.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_xhigh.status(), StatusCode::OK);
+    let resp_xhigh_json: Value =
+        serde_json::from_slice(&resp_xhigh.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(
+        resp_xhigh_json["model"],
+        json!(format!("{hydrogen_slot}[1m]"))
+    );
+
+    // 3. Sending `output_config.effort = "low"` selects `gemini-4-hydrogen-low`.
+    let req_low = json!({
+        "model": hydrogen_slot,
+        "max_tokens": 512,
+        "stream": false,
+        "output_config": { "effort": "low" },
+        "messages": [{ "role": "user", "content": "quick question" }]
+    });
+    let resp_low = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/claude-desktop/v1/messages")
+                .header("authorization", "Bearer desktop-key")
+                .header("content-type", "application/json")
+                .body(Body::from(req_low.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_low.status(), StatusCode::OK);
+
+    // 4. Turning thinking off (`thinking: { type: "disabled" }`) selects `-low`, not `-high`.
+    let req_disabled = json!({
+        "model": hydrogen_slot,
+        "max_tokens": 512,
+        "stream": false,
+        "thinking": { "type": "disabled" },
+        "messages": [{ "role": "user", "content": "no thinking" }]
+    });
+    let resp_disabled = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/claude-desktop/v1/messages")
+                .header("authorization", "Bearer desktop-key")
+                .header("content-type", "application/json")
+                .body(Body::from(req_disabled.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_disabled.status(), StatusCode::OK);
+
+    // 5. Claude Desktop 6.x session title prompt routes to the fast title model, not the slot model.
+    let req_title = json!({
+        "model": "claude-opus-5-5",
+        "max_tokens": 200,
+        "stream": false,
+        "system": "You write short session titles. Reply with only the tagged fields the prompt asks for.",
+        "messages": [{
+            "role": "user",
+            "content": "You are coming up with a succinct title and git branch name for a coding session based on the provided description.\n<description>hello</description>\nWrite the title in the predominant language of the description."
+        }]
+    });
+    let resp_title = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/claude-desktop/v1/messages")
+                .header("authorization", "Bearer desktop-key")
+                .header("content-type", "application/json")
+                .body(Body::from(req_title.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_title.status(), StatusCode::OK);
+
+    let recorded = backend.recorded_models.lock().unwrap();
+    assert_eq!(
+        recorded.as_slice(),
+        &[
+            "gemini-4-hydrogen-xhigh",
+            "gemini-4-hydrogen-low",
+            "gemini-4-hydrogen-low",
+            "gemini-4-hydrogen-low",
+        ]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn codex_sse_streams_apply_patch_start_and_deltas_live_before_closing_tag() {
     let backend = Arc::new(MockAcpBackend::new(vec![MockScript::PacedChunks {
