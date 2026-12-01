@@ -721,6 +721,11 @@ pub fn normalize_anthropic_request_with_policy(
         .and_then(|cfg| cfg.effort.as_deref())
         .and_then(ReasoningEffort::from_effort_str);
 
+    let thinking_disabled = req
+        .thinking
+        .as_ref()
+        .is_some_and(|cfg| cfg.thinking_type == "disabled");
+
     let (include_thinking, reasoning_effort) = if auxiliary_task.is_some() {
         (false, Some(ReasoningEffort::Low))
     } else {
@@ -729,9 +734,6 @@ pub fn normalize_anthropic_request_with_policy(
                 let effort = explicit_effort
                     .or_else(|| cfg.budget_tokens.map(ReasoningEffort::from_budget_tokens));
                 (true, effort)
-            }
-            Some(cfg) if cfg.thinking_type == "disabled" => {
-                (false, explicit_effort.or(Some(ReasoningEffort::Low)))
             }
             _ => (false, explicit_effort),
         }
@@ -754,6 +756,7 @@ pub fn normalize_anthropic_request_with_policy(
         retain_response_history: false,
         reasoning_effort,
         include_thinking,
+        thinking_disabled,
         omit_thinking_text,
         include_encrypted_reasoning: false,
         stream: req.stream.unwrap_or(false),
@@ -1652,7 +1655,7 @@ mod tests {
     }
 
     #[test]
-    fn disabled_thinking_defaults_to_low_effort_unless_explicit_effort_given() {
+    fn disabled_thinking_selects_low_variant_without_enabling_native_reasoning_effort() {
         let disabled_req: AnthropicMessagesRequest = serde_json::from_value(json!({
             "model": "gemini-4-neon",
             "max_tokens": 512,
@@ -1662,8 +1665,10 @@ mod tests {
         .expect("parse disabled thinking req");
         let norm = normalize_anthropic_request(disabled_req).expect("normalize");
         assert!(!norm.include_thinking);
+        assert!(norm.thinking_disabled);
+        assert_eq!(norm.reasoning_effort, None);
         assert_eq!(
-            norm.reasoning_effort,
+            norm.model_selection_effort(),
             Some(crate::canonical::ReasoningEffort::Low)
         );
 
@@ -1677,8 +1682,13 @@ mod tests {
         .expect("parse disabled thinking + explicit effort");
         let norm_explicit = normalize_anthropic_request(disabled_with_explicit).expect("normalize");
         assert!(!norm_explicit.include_thinking);
+        assert!(norm_explicit.thinking_disabled);
         assert_eq!(
             norm_explicit.reasoning_effort,
+            Some(crate::canonical::ReasoningEffort::Medium)
+        );
+        assert_eq!(
+            norm_explicit.model_selection_effort(),
             Some(crate::canonical::ReasoningEffort::Medium)
         );
     }

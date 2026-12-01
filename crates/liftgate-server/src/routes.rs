@@ -27,7 +27,7 @@ use liftgate_types::{
     config::{
         CacheHitThresholdBps, ContextCaptureDiskMib, ContextCaptureRecordLimit, LowCacheRecordLimit,
     },
-    error::ProtocolError,
+    error::{ProtocolError, ValidationError},
     openai::{
         CodexCatalogLimits, CreateResponseRequest, LocalShellAction, ModelCard, ModelChatMetadata,
         ModelListResponse, ModelModalities, OutputMessageContentPart, ReasoningSummaryPart,
@@ -205,6 +205,38 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             "/p/{provider_spec}/claude-desktop/messages/count_tokens",
             post(handle_anthropic_count_tokens::<B>),
         )
+        .route(
+            "/claude-desktop/s/{slot_plan}/v1/messages",
+            post(handle_anthropic_messages::<B>),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/messages",
+            post(handle_anthropic_messages::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/v1/messages",
+            post(handle_anthropic_messages::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/messages",
+            post(handle_anthropic_messages::<B>),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/v1/messages/count_tokens",
+            post(handle_anthropic_count_tokens::<B>),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/messages/count_tokens",
+            post(handle_anthropic_count_tokens::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/v1/messages/count_tokens",
+            post(handle_anthropic_count_tokens::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/messages/count_tokens",
+            post(handle_anthropic_count_tokens::<B>),
+        )
         .layer(DefaultBodyLimit::disable());
 
     let control_routes = Router::new()
@@ -290,6 +322,54 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         )
         .route(
             "/p/{provider_spec}/claude-desktop/user/bootstrap",
+            get(handle_claude_desktop_bootstrap::<B>),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/v1/models",
+            get(handle_claude_desktop_models::<B>),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/models",
+            get(handle_claude_desktop_models::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/v1/models",
+            get(handle_claude_desktop_models::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/models",
+            get(handle_claude_desktop_models::<B>),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/v1/models/{model_id}",
+            get(handle_get_slot_plan_model::<B>),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/models/{model_id}",
+            get(handle_get_slot_plan_model::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/v1/models/{model_id}",
+            get(handle_get_provider_slot_plan_model::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/models/{model_id}",
+            get(handle_get_provider_slot_plan_model::<B>),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/api/event_logging/batch",
+            post(handle_event_logging_noop),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/api/event_logging/batch",
+            post(handle_event_logging_noop),
+        )
+        .route(
+            "/claude-desktop/s/{slot_plan}/user/bootstrap",
+            get(handle_claude_desktop_bootstrap::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/claude-desktop/s/{slot_plan}/user/bootstrap",
             get(handle_claude_desktop_bootstrap::<B>),
         )
         .route("/user/bootstrap", get(handle_claude_desktop_bootstrap::<B>))
@@ -455,8 +535,12 @@ async fn handle_event_logging_noop() -> impl IntoResponse {
 async fn handle_claude_desktop_bootstrap<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Response {
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
+        return err.into_anthropic_response();
+    }
+    if let Err(err) = parse_claude_desktop_slot_plan_from_path(uri.path()) {
         return err.into_anthropic_response();
     }
     Json(json!({
@@ -471,6 +555,68 @@ fn is_claude_desktop_request_path(path: &str) -> bool {
         || trimmed.starts_with("claude-desktop/")
         || trimmed.contains("/claude-desktop/")
         || trimmed.ends_with("/claude-desktop")
+}
+
+fn extract_claude_desktop_slot_plan_token(path: &str) -> Option<&str> {
+    let trimmed = path.trim_start_matches('/');
+    let after_cd = if let Some(rest) = trimmed.strip_prefix("claude-desktop/") {
+        rest
+    } else if let Some((_, rest)) = trimmed.split_once("/claude-desktop/") {
+        rest
+    } else {
+        return None;
+    };
+    let after_s = after_cd.strip_prefix("s/")?;
+    let token = after_s.split_once('/').map_or(after_s, |(tok, _)| tok);
+    Some(token)
+}
+
+fn parse_claude_desktop_slot_plan_from_path(
+    path: &str,
+) -> Result<Option<liftgate_types::model::ClaudeDesktopSlotPlan>, GatewayError> {
+    let Some(token) = extract_claude_desktop_slot_plan_token(path) else {
+        return Ok(None);
+    };
+    liftgate_types::model::ClaudeDesktopSlotPlan::decode(token)
+        .map(Some)
+        .ok_or_else(|| {
+            GatewayError::from(ProtocolError::from(
+                ValidationError::InvalidClaudeDesktopSlotPlan,
+            ))
+        })
+}
+
+fn resolve_and_pin_bare_claude_desktop_slot<B: AcpBackend>(
+    state: &AppState<B>,
+    provider_id: &liftgate_types::provider::ProviderId,
+    requested: &str,
+    available: &[liftgate_types::acp::AvailableModel],
+) -> Option<String> {
+    let registry = state.telemetry.provider_registry();
+    let pinned = registry.pinned_claude_desktop_slots(provider_id);
+    if let Some(hit) = liftgate_types::model::resolve_claude_desktop_slot_model_with_pinned(
+        requested,
+        &[],
+        &pinned,
+    ) {
+        return Some(hit);
+    }
+    let inputs: Vec<liftgate_types::model::ClaudeDesktopModelInput> = available
+        .iter()
+        .map(|m| liftgate_types::model::ClaudeDesktopModelInput {
+            id: m.model_id.clone(),
+            display_name: m.name.clone(),
+            context_window: liftgate_types::model::context_limits(&m.model_id).0,
+        })
+        .collect();
+    let families = liftgate_types::model::plan_claude_desktop_models_with_pinned(&inputs, &pinned);
+    registry.record_claude_desktop_slots(provider_id, &families);
+    let updated_pinned = registry.pinned_claude_desktop_slots(provider_id);
+    liftgate_types::model::resolve_claude_desktop_slot_model_with_pinned(
+        requested,
+        available,
+        &updated_pinned,
+    )
 }
 
 async fn claude_desktop_available_models<B: AcpBackend>(
@@ -513,6 +659,10 @@ async fn handle_claude_desktop_models<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_anthropic_response();
     }
+    let session_slot_plan = match parse_claude_desktop_slot_plan_from_path(uri.path()) {
+        Ok(plan) => plan,
+        Err(err) => return err.into_anthropic_response(),
+    };
     let resolved_prov = match state
         .telemetry
         .provider_registry()
@@ -534,7 +684,16 @@ async fn handle_claude_desktop_models<B: AcpBackend>(
             context_window: meta.limits(&m.model_id).harness_context_window,
         })
         .collect();
-    let mut families = liftgate_types::model::plan_claude_desktop_models(&inputs);
+    let mut families = if let Some(ref plan) = session_slot_plan {
+        liftgate_types::model::plan_claude_desktop_models_with_pinned(&inputs, plan.entries())
+    } else {
+        let registry = state.telemetry.provider_registry();
+        let pinned = registry.pinned_claude_desktop_slots(&resolved_prov.profile.id);
+        let planned =
+            liftgate_types::model::plan_claude_desktop_models_with_pinned(&inputs, &pinned);
+        registry.record_claude_desktop_slots(&resolved_prov.profile.id, &planned);
+        planned
+    };
     if let Some(pos) = families
         .iter()
         .position(|f| f.upstream_base_id.eq_ignore_ascii_case(default_base))
@@ -797,6 +956,24 @@ async fn handle_codex_model_catalog<B: AcpBackend>(
     Json(catalog).into_response()
 }
 
+async fn handle_get_provider_slot_plan_model<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_provider_spec, _slot_plan, model_id)): Path<(String, String, String)>,
+) -> Response {
+    handle_get_model_for_uri(state, headers, uri, model_id).await
+}
+
+async fn handle_get_slot_plan_model<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path((_slot_plan, model_id)): Path<(String, String)>,
+) -> Response {
+    handle_get_model_for_uri(state, headers, uri, model_id).await
+}
+
 async fn handle_get_provider_model<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
@@ -824,6 +1001,10 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
+    let session_slot_plan = match parse_claude_desktop_slot_plan_from_path(uri.path()) {
+        Ok(plan) => plan,
+        Err(err) => return err.into_openai_response(),
+    };
     let resolved_prov = match state
         .telemetry
         .provider_registry()
@@ -846,9 +1027,24 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         &agy_models,
         &state.config.default_model,
     );
-    if let Some(exact) = available
-        .iter()
-        .find(|m| m.model_id.eq_ignore_ascii_case(&model_id))
+    let effective_lookup = if let Some(ref plan) = session_slot_plan {
+        plan.resolve(&model_id).map(str::to_owned)
+    } else if is_claude_desktop_request_path(uri.path()) {
+        resolve_and_pin_bare_claude_desktop_slot(
+            &state,
+            &resolved_prov.profile.id,
+            &model_id,
+            &available,
+        )
+    } else {
+        None
+    };
+    if effective_lookup
+        .as_deref()
+        .is_none_or(|mapped| mapped.eq_ignore_ascii_case(&model_id))
+        && let Some(exact) = available
+            .iter()
+            .find(|m| m.model_id.eq_ignore_ascii_case(&model_id))
     {
         let display = if exact.name.is_empty() {
             exact.model_id.clone()
@@ -864,12 +1060,6 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         ))
         .into_response();
     }
-
-    let effective_lookup = if is_claude_desktop_request_path(uri.path()) {
-        liftgate_types::model::resolve_claude_desktop_slot_model(&model_id, &available)
-    } else {
-        None
-    };
     let lookup_id = effective_lookup.as_deref().unwrap_or(&model_id);
     let resolved =
         liftgate_types::model::resolve_model_id(Some(lookup_id), None, &available, &prov_default);
@@ -3183,10 +3373,14 @@ async fn handle_anthropic_count_tokens<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
 ) -> Response {
+    let req_uri_path = http_req.uri().path().to_owned();
     let req: AnthropicMessagesRequest = match read_authenticated_json_body(&state, http_req).await {
         Ok(parsed) => parsed,
         Err(err) => return err.into_anthropic_response(),
     };
+    if let Err(err) = parse_claude_desktop_slot_plan_from_path(&req_uri_path) {
+        return err.into_anthropic_response();
+    }
     let input_tokens = estimate_anthropic_tokens(&req);
     Json(AnthropicCountTokensResponse { input_tokens }).into_response()
 }
@@ -3199,6 +3393,10 @@ async fn handle_anthropic_messages<B: AcpBackend>(
     let req_headers = http_req.headers().clone();
     let raw_body = match read_authenticated_body(&state, http_req).await {
         Ok(body) => body,
+        Err(err) => return err.into_anthropic_response(),
+    };
+    let session_slot_plan = match parse_claude_desktop_slot_plan_from_path(&req_uri_path) {
+        Ok(plan) => plan,
         Err(err) => return err.into_anthropic_response(),
     };
     let req: AnthropicMessagesRequest = match serde_json::from_slice(&raw_body) {
@@ -3291,12 +3489,21 @@ async fn handle_anthropic_messages<B: AcpBackend>(
         && normalized.auxiliary_task.is_none()
         && let Some(req_model) = normalized.requested_model.as_deref()
     {
-        let (_, available) =
-            claude_desktop_available_models(&state, &resolved_provider.profile).await;
-        if let Some(upstream_base) =
-            liftgate_types::model::resolve_claude_desktop_slot_model(req_model, &available)
-        {
-            normalized.requested_model = Some(upstream_base);
+        if let Some(ref plan) = session_slot_plan {
+            if let Some(upstream_base) = plan.resolve(req_model) {
+                normalized.requested_model = Some(upstream_base.to_owned());
+            }
+        } else {
+            let (_, available) =
+                claude_desktop_available_models(&state, &resolved_provider.profile).await;
+            if let Some(upstream_base) = resolve_and_pin_bare_claude_desktop_slot(
+                &state,
+                &resolved_provider.profile.id,
+                req_model,
+                &available,
+            ) {
+                normalized.requested_model = Some(upstream_base);
+            }
         }
     }
     let is_stream = normalized.stream;

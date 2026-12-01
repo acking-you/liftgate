@@ -167,6 +167,49 @@ async fn read_raw_http_body(stream: &mut tokio::net::TcpStream) -> Value {
     json!({})
 }
 
+async fn read_http_request(stream: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+    let mut buf = Vec::with_capacity(8192);
+    let mut tmp = [0u8; 4096];
+    let mut expected_total: Option<usize> = None;
+    loop {
+        let n = stream.read(&mut tmp).await.unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if expected_total.is_none()
+            && let Some(hdr_end) = buf.windows(4).position(|w| w == b"\r\n\r\n")
+        {
+            let body_start = hdr_end + 4;
+            let hdr = String::from_utf8_lossy(&buf[..hdr_end]);
+            let cl = hdr
+                .lines()
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        v.trim().parse::<usize>().ok()
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(0);
+            expected_total = Some(body_start + cl);
+        }
+        if let Some(tot) = expected_total
+            && buf.len() >= tot
+        {
+            let hdr_end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let req_line = String::from_utf8_lossy(&buf[..hdr_end])
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            return (req_line, buf[hdr_end + 4..tot].to_vec());
+        }
+    }
+    (String::new(), Vec::new())
+}
+
 fn build_test_router(
     registry: ProviderRuntimeRegistry,
     capture_dir: Option<std::path::PathBuf>,
@@ -4209,5 +4252,335 @@ async fn media_retention_forwards_only_the_latest_ten_images_unless_passthrough(
         images(&seen[1]).len(),
         13,
         "passthrough forwards every image"
+    );
+}
+
+#[tokio::test]
+async fn anthropic_disabled_thinking_does_not_enable_native_extended_thinking() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_srv = Arc::clone(&captured_bodies);
+
+    tokio::spawn(async move {
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let body = read_raw_http_body(&mut stream).await;
+            captured_srv.lock().unwrap().push(body);
+            let sse = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20}}}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            );
+            stream
+                .write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse}")
+                        .as_bytes(),
+                )
+                .await
+                .unwrap();
+        }
+    });
+
+    let mut anth = ProviderProfileConfig::builtin(
+        ProviderId::anthropic(),
+        ProviderDriverKind::AnthropicMessages,
+    );
+    anth.endpoint = Some(format!("http://{addr}/v1"));
+    anth.auth = ApiKeySource::Stored;
+    let registry = ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None);
+    registry
+        .upsert_provider(anth, Some("sk-ant-test".to_owned()))
+        .expect("upsert anthropic");
+    let (router, _) = build_test_router(registry, None);
+
+    let payloads = [
+        // 1. Explicitly disabled thinking with no effort override.
+        json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 8192,
+            "stream": false,
+            "thinking": { "type": "disabled" },
+            "messages": [{ "role": "user", "content": "No thinking please" }]
+        }),
+        // 2. Explicitly disabled thinking alongside an output_config.effort hint.
+        json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 8192,
+            "stream": false,
+            "thinking": { "type": "disabled" },
+            "output_config": { "effort": "high" },
+            "messages": [{ "role": "user", "content": "Still no thinking" }]
+        }),
+        // 3. Control case: adaptive thinking with explicit low effort enables thinking.
+        json!({
+            "model": "claude-sonnet-4-6",
+            "max_tokens": 8192,
+            "stream": false,
+            "thinking": { "type": "adaptive" },
+            "output_config": { "effort": "low" },
+            "messages": [{ "role": "user", "content": "Think lightly" }]
+        }),
+    ];
+
+    for payload in payloads {
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/p/anthropic/v1/messages")
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let seen = captured_bodies.lock().unwrap();
+    assert_eq!(seen.len(), 3);
+    assert!(
+        seen[0].get("thinking").is_none(),
+        "thinking.type=disabled must not enable native Anthropic thinking: {}",
+        seen[0]
+    );
+    assert!(
+        seen[1].get("thinking").is_none(),
+        "thinking.type=disabled with output_config.effort must not enable native thinking: {}",
+        seen[1]
+    );
+    assert_eq!(
+        seen[2]["thinking"],
+        json!({ "type": "enabled", "budget_tokens": 2048 }),
+        "adaptive + low effort still enables native thinking"
+    );
+}
+
+#[tokio::test]
+async fn claude_desktop_session_slot_plan_stays_stable_across_catalog_refresh() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let catalog_phase = Arc::new(AtomicUsize::new(0));
+    let catalog_phase_srv = Arc::clone(&catalog_phase);
+    let captured_models: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_models_srv = Arc::clone(&captured_models);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let (req_line, body_bytes) = read_http_request(&mut stream).await;
+            if req_line.starts_with("GET ") {
+                let phase = catalog_phase_srv.load(Ordering::SeqCst);
+                let models_json = if phase == 0 {
+                    json!({
+                        "data": [
+                            { "id": "gpt-6.2-astra" },
+                            { "id": "gpt-6.2-sol" }
+                        ]
+                    })
+                } else {
+                    json!({
+                        "data": [
+                            { "id": "gpt-5.4" },
+                            { "id": "gpt-6.2-astra" },
+                            { "id": "gpt-6.2-sol" }
+                        ]
+                    })
+                }
+                .to_string();
+                let _ = stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{models_json}",
+                            models_json.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+                continue;
+            }
+
+            let body: Value = serde_json::from_slice(&body_bytes).unwrap();
+            let model = body["model"].as_str().unwrap_or_default().to_owned();
+            captured_models_srv.lock().unwrap().push(model);
+            let sse = concat!(
+                "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"stable\"}\n\n",
+                "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_slot_ok\",\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}}\n\n"
+            );
+            let _ = stream
+                .write_all(
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse}")
+                        .as_bytes(),
+                )
+                .await;
+        }
+    });
+
+    let mut openai =
+        ProviderProfileConfig::builtin(ProviderId::openai(), ProviderDriverKind::OpenAiResponses);
+    openai.endpoint = Some(format!("http://{addr}/v1"));
+    openai.auth = ApiKeySource::Stored;
+    openai.default_model = liftgate_types::config::ModelId::try_new("gpt-6.2-astra").unwrap();
+    let registry = ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None);
+    registry
+        .upsert_provider(openai, Some("sk-openai-test".to_owned()))
+        .expect("upsert openai");
+    registry
+        .refresh_http_catalogs(Some(&ProviderId::openai()))
+        .await;
+
+    let (router, telemetry) = build_test_router(registry, None);
+
+    // Phase 0: compute the launched session slot plan (like `lg cd`) AND prime bare `/claude-desktop/v1/models`.
+    let initial_inputs = vec![
+        liftgate_types::model::ClaudeDesktopModelInput {
+            id: "gpt-6.2-astra".to_owned(),
+            display_name: "GPT 6.2 Astra".to_owned(),
+            context_window: 400_000,
+        },
+        liftgate_types::model::ClaudeDesktopModelInput {
+            id: "gpt-6.2-sol".to_owned(),
+            display_name: "GPT 6.2 Sol".to_owned(),
+            context_window: 400_000,
+        },
+    ];
+    let initial_families = liftgate_types::model::plan_claude_desktop_models(&initial_inputs);
+    let slot_plan = liftgate_types::model::ClaudeDesktopSlotPlan::from_families(&initial_families);
+    assert_eq!(slot_plan.resolve("claude-fable-5-2"), Some("gpt-6.2-astra"));
+    let plan_token = slot_plan.encode().expect("encode slot plan");
+
+    let bare_models_before = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/p/openai/claude-desktop/v1/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bare_models_before.status(), StatusCode::OK);
+
+    // Phase 1: background catalog refresh adds `gpt-5.4` (alphabetically earlier than `gpt-6.2-astra`).
+    catalog_phase.store(1, Ordering::SeqCst);
+    telemetry
+        .provider_registry()
+        .refresh_http_catalogs(Some(&ProviderId::openai()))
+        .await;
+
+    // 1. Session-scoped `/s/<token>/v1/messages` MUST still route `claude-fable-5-2` to `gpt-6.2-astra`.
+    let session_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/p/openai/claude-desktop/s/{plan_token}/v1/messages"
+                ))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "claude-fable-5-2",
+                        "max_tokens": 512,
+                        "stream": false,
+                        "messages": [{ "role": "user", "content": "Check pinned session slot" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(session_resp.status(), StatusCode::OK);
+
+    // 2. Bare `/claude-desktop/v1/messages` ALSO keeps `claude-fable-5-2` pinned to `gpt-6.2-astra`,
+    // while `GET /claude-desktop/v1/models` puts `gpt-5.4` in a fresh slot.
+    let bare_resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/openai/claude-desktop/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "claude-fable-5-2",
+                        "max_tokens": 512,
+                        "stream": false,
+                        "messages": [{ "role": "user", "content": "Check bare sticky slot" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bare_resp.status(), StatusCode::OK);
+
+    let bare_models_after = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/p/openai/claude-desktop/v1/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bare_models_after.status(), StatusCode::OK);
+    let after_bytes = to_bytes(bare_models_after.into_body(), 128 * 1024)
+        .await
+        .unwrap();
+    let after_json: Value = serde_json::from_slice(&after_bytes).unwrap();
+    let after_data = after_json["data"].as_array().expect("models data");
+    let gpt54_card = after_data
+        .iter()
+        .find(|m| {
+            m["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("gpt-5.4"))
+        })
+        .expect("gpt-5.4 present after refresh");
+    assert_ne!(
+        gpt54_card["id"],
+        json!("claude-fable-5-2"),
+        "newly added gpt-5.4 must not hijack existing claude-fable-5-2 slot"
+    );
+
+    // 3. Corrupted session slot plan fails closed with 400 Bad Request.
+    let bad_plan_resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/openai/claude-desktop/s/not-a-valid-slot-plan/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "claude-fable-5-2",
+                        "max_tokens": 512,
+                        "stream": false,
+                        "messages": [{ "role": "user", "content": "Should fail closed" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_plan_resp.status(), StatusCode::BAD_REQUEST);
+
+    let seen_models = captured_models.lock().unwrap();
+    assert_eq!(
+        seen_models.as_slice(),
+        &["gpt-6.2-astra", "gpt-6.2-astra"],
+        "both session-scoped and bare routes must stay pinned to gpt-6.2-astra after gpt-5.4 appears"
     );
 }

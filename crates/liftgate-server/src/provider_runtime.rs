@@ -100,6 +100,9 @@ pub struct ProviderRuntimeRegistry {
     core: ProviderRegistry,
     stateful_pool: StatefulSessionPool,
     quota_cache: liftgate_provider_quota::QuotaCache,
+    /// Monotonic per-provider canonical Claude Desktop slot bindings so bare `/claude-desktop/*`
+    /// requests never silently shift previously advertised slots after background catalog refreshes.
+    claude_desktop_slots: std::sync::RwLock<HashMap<String, Vec<(String, String)>>>,
 }
 
 impl std::fmt::Debug for ProviderRuntimeRegistry {
@@ -217,6 +220,45 @@ impl ProviderRuntimeRegistry {
             core,
             stateful_pool: StatefulSessionPool::default(),
             quota_cache: liftgate_provider_quota::QuotaCache::default(),
+            claude_desktop_slots: std::sync::RwLock::new(HashMap::new()),
+        }
+    }
+
+    /// Returns previously pinned `(canonical_slot_id, upstream_base_id)` bindings for `provider_id`.
+    #[must_use]
+    pub fn pinned_claude_desktop_slots(&self, provider_id: &ProviderId) -> Vec<(String, String)> {
+        self.claude_desktop_slots
+            .read()
+            .ok()
+            .and_then(|map| map.get(provider_id.as_str()).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Monotonically records newly assigned canonical Claude Desktop slot bindings for `provider_id`
+    /// without ever overwriting an already-assigned slot.
+    pub fn record_claude_desktop_slots(
+        &self,
+        provider_id: &ProviderId,
+        families: &[liftgate_types::model::ClaudeDesktopModelFamily],
+    ) {
+        let Ok(mut map) = self.claude_desktop_slots.write() else {
+            return;
+        };
+        let entry = map.entry(provider_id.as_str().to_owned()).or_default();
+        for family in families {
+            let Some(&canonical_slot) = liftgate_types::model::CLAUDE_DESKTOP_EFFORT_SLOTS
+                .iter()
+                .find(|slot| slot.eq_ignore_ascii_case(&family.slot_id))
+            else {
+                continue;
+            };
+            if entry
+                .iter()
+                .any(|(slot, _)| slot.eq_ignore_ascii_case(canonical_slot))
+            {
+                continue;
+            }
+            entry.push((canonical_slot.to_owned(), family.upstream_base_id.clone()));
         }
     }
 
@@ -235,6 +277,13 @@ impl ProviderRuntimeRegistry {
                 .iter()
                 .any(|(profile, _)| profile.id.as_str() == id)
         });
+        if let Ok(mut slots) = self.claude_desktop_slots.write() {
+            slots.retain(|id, _| {
+                profiles
+                    .iter()
+                    .any(|(profile, _)| profile.id.as_str() == id)
+            });
+        }
     }
 
     #[must_use]
@@ -897,7 +946,11 @@ fn collect_all_session_lookup_keys(
     out
 }
 
-fn resolve_non_agy_model(profile: &ProviderProfileConfig, req: &NormalizedTurnRequest) -> ModelId {
+fn resolve_non_agy_model(
+    profile: &ProviderProfileConfig,
+    live_catalog: &[AvailableModel],
+    req: &NormalizedTurnRequest,
+) -> ModelId {
     if let Some(aux) = req.auxiliary_task {
         if matches!(aux, AuxiliaryTaskKind::SessionTitleOrTopic)
             && let Some(ref tm) = profile.title_model
@@ -914,30 +967,38 @@ fn resolve_non_agy_model(profile: &ProviderProfileConfig, req: &NormalizedTurnRe
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let catalog: Vec<AvailableModel> = profile
-            .effective_models()
-            .into_iter()
-            .map(|m| AvailableModel {
-                model_id: m.id,
-                name: m.display_name,
-            })
-            .collect();
+        let decoded_desktop = liftgate_types::model::decode_claude_desktop_route_id(raw_req);
+        let effective_req = decoded_desktop.as_deref().unwrap_or(raw_req);
+        let fallback_catalog;
+        let catalog: &[AvailableModel] = if live_catalog.is_empty() {
+            fallback_catalog = profile
+                .effective_models()
+                .into_iter()
+                .map(|m| AvailableModel {
+                    model_id: m.id,
+                    name: m.display_name,
+                })
+                .collect::<Vec<_>>();
+            &fallback_catalog
+        } else {
+            live_catalog
+        };
         if catalog.iter().any(|m| {
-            m.model_id.eq_ignore_ascii_case(raw_req)
+            m.model_id.eq_ignore_ascii_case(effective_req)
                 || liftgate_types::model::strip_known_effort_suffix(&m.model_id)
-                    .eq_ignore_ascii_case(raw_req)
+                    .eq_ignore_ascii_case(effective_req)
         }) {
             return resolve_model_id(
-                Some(raw_req),
-                req.reasoning_effort,
-                &catalog,
+                Some(effective_req),
+                req.model_selection_effort(),
+                catalog,
                 &profile.default_model,
             );
         }
         // When a harness built on another vendor sends a foreign default slug (e.g. `claude-sonnet-*`
         // sent to OpenAI, or `gpt-*` sent to Anthropic), map cleanly to this provider's default model;
         // otherwise honor custom same-family model IDs verbatim!
-        let lower = raw_req.to_ascii_lowercase();
+        let lower = effective_req.to_ascii_lowercase();
         let foreign_slug = match profile.driver {
             ProviderDriverKind::OpenAiResponses | ProviderDriverKind::CodexAppServer => {
                 lower.starts_with("claude-")
@@ -970,7 +1031,7 @@ fn resolve_non_agy_model(profile: &ProviderProfileConfig, req: &NormalizedTurnRe
         if foreign_slug {
             return profile.default_model.clone();
         }
-        if let Ok(custom_id) = ModelId::try_new(raw_req) {
+        if let Ok(custom_id) = ModelId::try_new(effective_req) {
             return custom_id;
         }
     }
@@ -1375,7 +1436,12 @@ async fn execute_stateless_http_turn(
         ));
     }
 
-    let resolved_model = resolve_non_agy_model(&resolved.profile, &req);
+    let (_, live_catalog) = telemetry.provider_registry().models_for_provider(
+        &resolved.profile.id,
+        &[],
+        &cfg.default_model,
+    );
+    let resolved_model = resolve_non_agy_model(&resolved.profile, &live_catalog, &req);
     let requested_label = req
         .requested_model
         .clone()
@@ -1681,6 +1747,15 @@ async fn execute_stateless_http_turn(
                     }
                 }
             }
+            let native_effort = if req.thinking_disabled
+                && matches!(
+                    resolved.profile.driver,
+                    ProviderDriverKind::AnthropicMessages | ProviderDriverKind::GoogleGemini
+                ) {
+                None
+            } else {
+                req.reasoning_effort
+            };
             let driver_input = NativeDriverInput {
                 provider_id: provider_id_str.clone(),
                 driver: resolved.profile.driver,
@@ -1689,7 +1764,7 @@ async fn execute_stateless_http_turn(
                 proxy: resolved.effective_proxy.clone(),
                 force_direct_proxy: resolved.profile.force_direct_proxy,
                 model: resolved_model_for_worker.as_str().to_owned(),
-                effort: req.reasoning_effort,
+                effort: native_effort,
                 max_output_tokens: None,
                 system_blocks: sys_blocks.clone(),
                 messages: working_messages.clone(),
@@ -2354,7 +2429,12 @@ fn execute_stateful_dialect_turn(
         args.push("cli_auth_credentials_store=\"ephemeral\"".to_owned());
     }
 
-    let resolved_model = resolve_non_agy_model(&resolved.profile, &req);
+    let (_, live_catalog) = telemetry.provider_registry().models_for_provider(
+        &resolved.profile.id,
+        &[],
+        &cfg.default_model,
+    );
+    let resolved_model = resolve_non_agy_model(&resolved.profile, &live_catalog, &req);
     let requested_label = req
         .requested_model
         .clone()

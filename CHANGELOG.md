@@ -7,11 +7,11 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - The READMEs, usage, provider and remote gateway guides (English and Chinese) cover Pi (`lg pi`) and DeepSeek Harness (`lg dsh`): the "Works with" table, launcher notes, `lg doctor` coverage, `-P` examples, `lg remote` launchers, `lg config pi|dsh --global` key storage, and manual remote configs for `~/.pi/agent/` and a DSH Cordis patch.
-- Claude Desktop (`lg cd` and `/claude-desktop/v1/models`) now groups effort-suffixed models (`-low`/`-medium`/`-high`/`-xhigh`) into single picker entries with automatically derived `maxEffort` so Claude Desktop's native Thinking/Effort slider dynamically selects the matching upstream tier (including `thinking: { "type": "disabled" }` mapping to `low`).
+- Claude Desktop (`lg cd` and `/claude-desktop/v1/models`) now groups effort-suffixed models (`-low`/`-medium`/`-high`/`-xhigh`) into single picker entries with automatically derived `maxEffort` so Claude Desktop's native Thinking/Effort slider dynamically selects the matching upstream tier (including `thinking: { "type": "disabled" }` choosing the `-low` variant on effort-suffixed catalogs without enabling extended thinking on native Anthropic/Gemini providers).
 
 ### Fixed
 
-- Updated `lg cd` 3P profile generation to Claude Desktop 6.x's current gateway schema (`inferenceProvider`, `inferenceCredentialKind`, `inferenceGatewayBaseUrl`, `inferenceGatewayApiKey`, `inferenceGatewayAuthScheme`, `defaultModelEffort`, `modelDiscoveryEnabled: false`) and deterministic canonical slot routing so non-Anthropic models (Gemini, GPT, Grok, etc.) are no longer stripped by Claude Desktop's `inferenceModels` validator or silently reverted to `1p` mode.
+- Updated `lg cd` 3P profile generation to Claude Desktop 6.x's current gateway schema (`inferenceProvider`, `inferenceCredentialKind`, `inferenceGatewayBaseUrl`, `inferenceGatewayApiKey`, `inferenceGatewayAuthScheme`, `defaultModelEffort`, `modelDiscoveryEnabled: false`) with session-scoped versioned canonical slot plans (`/claude-desktop/s/<plan>`) and monotonic bare-route slot pinning so non-Anthropic models (Gemini, GPT, Grok, etc.) are no longer stripped by Claude Desktop's `inferenceModels` validator, silently reverted to `1p` mode, or reassigned across background catalog refreshes.
 - Fixed `detect_auxiliary_task` to recognize Claude Desktop 6.x session title and git branch prompts (`You write short session titles.` / `Write the title in the predominant language of the description`) so title generation routes to the configured `title_model` instead of the full session model.
 
 ## [0.3.8] - 2026-12-02

@@ -313,6 +313,13 @@ pub struct NormalizedTurnRequest {
     pub retain_response_history: bool,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub include_thinking: bool,
+    /// Caller explicitly sent `thinking: { "type": "disabled" }`.
+    ///
+    /// Kept separate from `reasoning_effort` so effort-suffixed model catalogs can select their
+    /// lowest-thinking tier (`-low`) without synthesizing `Some(ReasoningEffort::Low)` for native
+    /// providers (e.g. `AnthropicMessages`) that interpret `Some(effort)` as enabling extended
+    /// thinking.
+    pub thinking_disabled: bool,
     pub omit_thinking_text: bool,
     pub include_encrypted_reasoning: bool,
     pub stream: bool,
@@ -328,6 +335,21 @@ pub struct NormalizedTurnRequest {
 }
 
 impl NormalizedTurnRequest {
+    /// Effective effort tier for selecting among effort-suffixed catalog variants
+    /// (e.g. `*-low` / `*-medium` / `*-high` / `*-xhigh`).
+    ///
+    /// Falls back to [`ReasoningEffort::Low`] when the caller explicitly requested
+    /// `thinking: { "type": "disabled" }` without an explicit effort override, while keeping
+    /// [`Self::reasoning_effort`] untouched for native providers.
+    #[must_use]
+    pub const fn model_selection_effort(&self) -> Option<ReasoningEffort> {
+        match self.reasoning_effort {
+            Some(eff) => Some(eff),
+            None if self.thinking_disabled => Some(ReasoningEffort::Low),
+            None => None,
+        }
+    }
+
     /// Clears web search / fetch flags that were injected by the gateway rather than requested
     /// by the caller (used when `OptimizationMode::Passthrough` is active).
     pub fn clear_injected_web_tools(&mut self) {

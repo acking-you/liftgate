@@ -881,6 +881,7 @@ pub fn normalize_responses_request_with_options(
         retain_response_history: req.store.unwrap_or(true),
         reasoning_effort,
         include_thinking,
+        thinking_disabled: false,
         omit_thinking_text: false,
         include_encrypted_reasoning,
         stream: req.stream.unwrap_or(false),

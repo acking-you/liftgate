@@ -290,7 +290,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         Some(_) => select_fastest_gemini_model(&available, &cfg.default_model),
         None => resolve_model_id(
             req.requested_model.as_deref(),
-            req.reasoning_effort,
+            req.model_selection_effort(),
             &available,
             &cfg.default_model,
         ),

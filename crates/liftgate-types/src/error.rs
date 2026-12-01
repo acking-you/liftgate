@@ -113,6 +113,9 @@ pub enum ValidationError {
     #[error("invalid data URL for base64 image input")]
     InvalidImageDataUrl,
 
+    #[error("invalid Claude Desktop session slot plan in request path")]
+    InvalidClaudeDesktopSlotPlan,
+
     #[error("invalid proxy URL `{value}`")]
     InvalidProxyUrl {
         value: String,

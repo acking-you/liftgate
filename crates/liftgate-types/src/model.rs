@@ -508,6 +508,246 @@ pub fn claude_desktop_family_tier(slot_id: &str) -> Option<&'static str> {
     }
 }
 
+/// Maximum byte length accepted for a URL-encoded [`ClaudeDesktopSlotPlan`] path segment.
+pub const MAX_CLAUDE_DESKTOP_SLOT_PLAN_TOKEN_BYTES: usize = 2_048;
+const MAX_CLAUDE_DESKTOP_SLOT_MODEL_ID_BYTES: usize = 160;
+const CLAUDE_DESKTOP_SLOT_PLAN_VERSION: &str = "v1";
+
+/// Immutable, versioned slot-to-upstream mapping scoped to a launched Claude Desktop 3P session.
+///
+/// Embedded in `inferenceGatewayBaseUrl` (`/claude-desktop/s/<token>`) by `lg cd` so background
+/// catalog refreshes, provider probes, or gateway restarts cannot silently reassign an existing
+/// Claude Desktop picker slot to a different upstream model.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClaudeDesktopSlotPlan {
+    entries: Vec<(String, String)>,
+}
+
+impl ClaudeDesktopSlotPlan {
+    /// Extracts all canonical slot assignments from a planned model list in stable slot-index order.
+    #[must_use]
+    pub fn from_families(families: &[ClaudeDesktopModelFamily]) -> Self {
+        let mut indexed: Vec<(usize, String, String)> = Vec::new();
+        for family in families {
+            let Some(slot_idx) = CLAUDE_DESKTOP_EFFORT_SLOTS
+                .iter()
+                .position(|slot| slot.eq_ignore_ascii_case(&family.slot_id))
+            else {
+                continue;
+            };
+            if indexed.iter().any(|(idx, _, _)| *idx == slot_idx) {
+                continue;
+            }
+            let Some(&canonical_slot) = CLAUDE_DESKTOP_EFFORT_SLOTS.get(slot_idx) else {
+                continue;
+            };
+            let upstream = family.upstream_base_id.trim();
+            if !is_valid_slot_plan_model_id(upstream) {
+                continue;
+            }
+            indexed.push((slot_idx, canonical_slot.to_owned(), upstream.to_owned()));
+        }
+        indexed.sort_by_key(|(idx, _, _)| *idx);
+        let entries = indexed
+            .into_iter()
+            .map(|(_, slot, upstream)| (slot, upstream))
+            .collect();
+        Self { entries }
+    }
+
+    /// Returns `true` when this plan contains no canonical slot bindings.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Ordered `(canonical_slot_id, upstream_base_id)` bindings captured by this plan.
+    #[must_use]
+    pub fn entries(&self) -> &[(String, String)] {
+        &self.entries
+    }
+
+    /// Resolves a canonical slot ID (with or without `[1m]`/`[500k]` tags) against this pinned plan.
+    ///
+    /// Legacy `-lg--` route IDs return `None` so they continue through
+    /// [`decode_claude_desktop_route_id`].
+    #[must_use]
+    pub fn resolve(&self, requested: &str) -> Option<&str> {
+        let clean = strip_context_window_tag(requested.trim());
+        if clean.is_empty() || decode_claude_desktop_route_id(clean).is_some() {
+            return None;
+        }
+        self.entries
+            .iter()
+            .find(|(slot, _)| slot.eq_ignore_ascii_case(clean))
+            .map(|(_, upstream)| upstream.as_str())
+    }
+
+    /// Encodes this plan as a bounded, URL-safe, unpadded base64url path segment.
+    ///
+    /// Returns `None` if the plan is empty, contains invalid model identifiers, or exceeds
+    /// [`MAX_CLAUDE_DESKTOP_SLOT_PLAN_TOKEN_BYTES`].
+    #[must_use]
+    pub fn encode(&self) -> Option<String> {
+        if self.entries.is_empty() || self.entries.len() > CLAUDE_DESKTOP_EFFORT_SLOTS.len() {
+            return None;
+        }
+        let mut payload = String::from(CLAUDE_DESKTOP_SLOT_PLAN_VERSION);
+        let mut seen = [false; CLAUDE_DESKTOP_EFFORT_SLOTS.len()];
+        for (slot, upstream) in &self.entries {
+            let slot_idx = CLAUDE_DESKTOP_EFFORT_SLOTS
+                .iter()
+                .position(|candidate| candidate.eq_ignore_ascii_case(slot))?;
+            let seen_flag = seen.get_mut(slot_idx)?;
+            if *seen_flag {
+                return None;
+            }
+            *seen_flag = true;
+            let trimmed = upstream.trim();
+            if !is_valid_slot_plan_model_id(trimmed) {
+                return None;
+            }
+            payload.push('\n');
+            payload.push_str(&slot_idx.to_string());
+            payload.push('\t');
+            payload.push_str(trimmed);
+        }
+        let encoded = encode_base64url_unpadded(payload.as_bytes());
+        (encoded.len() <= MAX_CLAUDE_DESKTOP_SLOT_PLAN_TOKEN_BYTES).then_some(encoded)
+    }
+
+    /// Strictly decodes a URL path segment produced by [`Self::encode`].
+    #[must_use]
+    pub fn decode(token: &str) -> Option<Self> {
+        if token.is_empty() || token.len() > MAX_CLAUDE_DESKTOP_SLOT_PLAN_TOKEN_BYTES {
+            return None;
+        }
+        let raw = decode_base64url_unpadded(token)?;
+        let text = std::str::from_utf8(&raw).ok()?;
+        let mut lines = text.split('\n');
+        if lines.next() != Some(CLAUDE_DESKTOP_SLOT_PLAN_VERSION) {
+            return None;
+        }
+        let mut seen = [false; CLAUDE_DESKTOP_EFFORT_SLOTS.len()];
+        let mut entries: Vec<(String, String)> = Vec::new();
+        for line in lines {
+            let (idx_str, upstream) = line.split_once('\t')?;
+            let slot_idx: usize = idx_str.parse().ok()?;
+            if slot_idx.to_string() != idx_str {
+                return None;
+            }
+            let &canonical_slot = CLAUDE_DESKTOP_EFFORT_SLOTS.get(slot_idx)?;
+            let seen_flag = seen.get_mut(slot_idx)?;
+            if *seen_flag {
+                return None;
+            }
+            *seen_flag = true;
+            if !is_valid_slot_plan_model_id(upstream) {
+                return None;
+            }
+            entries.push((canonical_slot.to_owned(), upstream.to_owned()));
+        }
+        (!entries.is_empty()).then_some(Self { entries })
+    }
+}
+
+fn is_valid_slot_plan_model_id(model_id: &str) -> bool {
+    !model_id.is_empty()
+        && model_id.len() <= MAX_CLAUDE_DESKTOP_SLOT_MODEL_ID_BYTES
+        && !model_id
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+}
+
+const B64URL_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn encode_base64url_unpadded(input: &[u8]) -> String {
+    let mut out = String::with_capacity((input.len().saturating_mul(4)).div_ceil(3));
+    let (chunks, remainder) = input.as_chunks::<3>();
+    for &[b0, b1, b2] in chunks {
+        let n = (u32::from(b0) << 16) | (u32::from(b1) << 8) | u32::from(b2);
+        for shift in [18u32, 12, 6, 0] {
+            if let Some(&ch) = B64URL_ALPHABET.get(((n >> shift) & 0x3f) as usize) {
+                out.push(char::from(ch));
+            }
+        }
+    }
+    match remainder {
+        [b0] => {
+            let n = u32::from(*b0) << 16;
+            for shift in [18u32, 12] {
+                if let Some(&ch) = B64URL_ALPHABET.get(((n >> shift) & 0x3f) as usize) {
+                    out.push(char::from(ch));
+                }
+            }
+        }
+        [b0, b1] => {
+            let n = (u32::from(*b0) << 16) | (u32::from(*b1) << 8);
+            for shift in [18u32, 12, 6] {
+                if let Some(&ch) = B64URL_ALPHABET.get(((n >> shift) & 0x3f) as usize) {
+                    out.push(char::from(ch));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn decode_base64url_sextet(byte: u8) -> Option<u8> {
+    match byte {
+        b'A'..=b'Z' => Some(byte - b'A'),
+        b'a'..=b'z' => Some(byte - b'a' + 26),
+        b'0'..=b'9' => Some(byte - b'0' + 52),
+        b'-' => Some(62),
+        b'_' => Some(63),
+        _ => None,
+    }
+}
+
+fn decode_base64url_unpadded(input: &str) -> Option<Vec<u8>> {
+    let bytes = input.as_bytes();
+    if bytes.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3 + 2);
+    let (chunks, remainder) = bytes.as_chunks::<4>();
+    for &[c0, c1, c2, c3] in chunks {
+        let n = (u32::from(decode_base64url_sextet(c0)?) << 18)
+            | (u32::from(decode_base64url_sextet(c1)?) << 12)
+            | (u32::from(decode_base64url_sextet(c2)?) << 6)
+            | u32::from(decode_base64url_sextet(c3)?);
+        out.push(((n >> 16) & 0xff) as u8);
+        out.push(((n >> 8) & 0xff) as u8);
+        out.push((n & 0xff) as u8);
+    }
+    match remainder {
+        [] => {}
+        [c0, c1] => {
+            let v0 = decode_base64url_sextet(*c0)?;
+            let v1 = decode_base64url_sextet(*c1)?;
+            if v1 & 0x0f != 0 {
+                return None;
+            }
+            out.push((v0 << 2) | (v1 >> 4));
+        }
+        [c0, c1, c2] => {
+            let v0 = decode_base64url_sextet(*c0)?;
+            let v1 = decode_base64url_sextet(*c1)?;
+            let v2 = decode_base64url_sextet(*c2)?;
+            if v2 & 0x03 != 0 {
+                return None;
+            }
+            let n = (u32::from(v0) << 18) | (u32::from(v1) << 12) | (u32::from(v2) << 6);
+            out.push(((n >> 16) & 0xff) as u8);
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 /// Groups discovered provider models by effort family and deterministically assigns canonical
 /// Claude Desktop 6.x catalog slot IDs.
 ///
@@ -518,6 +758,17 @@ pub fn claude_desktop_family_tier(slot_id: &str) -> Option<&'static str> {
 #[must_use]
 pub fn plan_claude_desktop_models(
     models: &[ClaudeDesktopModelInput],
+) -> Vec<ClaudeDesktopModelFamily> {
+    plan_claude_desktop_models_with_pinned(models, &[])
+}
+
+/// Groups discovered provider models by effort family while honoring existing pinned
+/// `(canonical_slot_id, upstream_base_id)` assignments so catalog refreshes never reassign a
+/// previously advertised slot to a different upstream model.
+#[must_use]
+pub fn plan_claude_desktop_models_with_pinned(
+    models: &[ClaudeDesktopModelInput],
+    pinned: &[(String, String)],
 ) -> Vec<ClaudeDesktopModelFamily> {
     struct DraftFamily {
         upstream_base_id: String,
@@ -570,10 +821,37 @@ pub fn plan_claude_desktop_models(
         }
     }
 
-    let mut claimed_slots: Vec<String> = Vec::with_capacity(drafts.len());
+    let mut claimed_slots: Vec<String> = Vec::with_capacity(drafts.len() + pinned.len());
+
+    // Pass 0: preserve every previously pinned canonical slot binding and keep the slot reserved
+    // even if its upstream model temporarily disappears during a refresh.
+    for (pinned_slot, pinned_base) in pinned {
+        let Some(&canonical_slot) = CLAUDE_DESKTOP_EFFORT_SLOTS
+            .iter()
+            .find(|slot| slot.eq_ignore_ascii_case(pinned_slot))
+        else {
+            continue;
+        };
+        if claimed_slots
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(canonical_slot))
+        {
+            continue;
+        }
+        claimed_slots.push(canonical_slot.to_owned());
+        if let Some(draft) = drafts
+            .iter_mut()
+            .find(|d| d.slot_id.is_none() && d.upstream_base_id.eq_ignore_ascii_case(pinned_base))
+        {
+            draft.slot_id = Some(canonical_slot.to_owned());
+        }
+    }
 
     // Pass 1: native Anthropic families keep their own exact canonical ID.
     for draft in &mut drafts {
+        if draft.slot_id.is_some() {
+            continue;
+        }
         if is_native_anthropic_claude_model_id(&draft.upstream_base_id) {
             let canonical = CLAUDE_DESKTOP_EFFORT_SLOTS
                 .iter()
@@ -662,9 +940,26 @@ pub fn resolve_claude_desktop_slot_model(
     requested: &str,
     available: &[AvailableModel],
 ) -> Option<String> {
+    resolve_claude_desktop_slot_model_with_pinned(requested, available, &[])
+}
+
+/// Resolves a Claude Desktop 3P canonical slot ID while honoring previously pinned
+/// `(canonical_slot_id, upstream_base_id)` bindings before consulting `available`.
+#[must_use]
+pub fn resolve_claude_desktop_slot_model_with_pinned(
+    requested: &str,
+    available: &[AvailableModel],
+    pinned: &[(String, String)],
+) -> Option<String> {
     let clean = strip_context_window_tag(requested.trim());
     if clean.is_empty() || decode_claude_desktop_route_id(clean).is_some() {
         return None;
+    }
+    if let Some((_, upstream)) = pinned
+        .iter()
+        .find(|(slot, _)| slot.eq_ignore_ascii_case(clean))
+    {
+        return Some(upstream.clone());
     }
     let inputs: Vec<ClaudeDesktopModelInput> = available
         .iter()
@@ -674,7 +969,7 @@ pub fn resolve_claude_desktop_slot_model(
             context_window: context_limits(&m.model_id).0,
         })
         .collect();
-    plan_claude_desktop_models(&inputs)
+    plan_claude_desktop_models_with_pinned(&inputs, pinned)
         .into_iter()
         .find(|f| f.slot_id.eq_ignore_ascii_case(clean))
         .map(|f| f.upstream_base_id)
@@ -1306,5 +1601,86 @@ mod tests {
                 .count()
                 == 3
         );
+    }
+
+    #[test]
+    fn claude_desktop_slot_plan_roundtrips_rejects_malformed_and_pins_across_refresh() {
+        let initial = vec![
+            ClaudeDesktopModelInput {
+                id: "gpt-6.2-astra".to_owned(),
+                display_name: "GPT 6.2 Astra".to_owned(),
+                context_window: 400_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "gpt-6.2-sol".to_owned(),
+                display_name: "GPT 6.2 Sol".to_owned(),
+                context_window: 400_000,
+            },
+            ClaudeDesktopModelInput {
+                id: "ollama/qwen3:32b".to_owned(),
+                display_name: "Qwen 3 32B".to_owned(),
+                context_window: 128_000,
+            },
+        ];
+        let initial_families = plan_claude_desktop_models(&initial);
+        let plan = ClaudeDesktopSlotPlan::from_families(&initial_families);
+        assert!(!plan.is_empty());
+        assert_eq!(plan.resolve("claude-fable-5-2"), Some("gpt-6.2-astra"));
+        assert_eq!(plan.resolve("claude-fable-5-2[1m]"), Some("gpt-6.2-astra"));
+        assert_eq!(plan.resolve("claude-opus-5-5"), Some("gpt-6.2-sol"));
+        assert_eq!(plan.resolve("claude-sonnet-5-5"), Some("ollama/qwen3:32b"));
+        assert_eq!(plan.resolve("claude-haiku-4-5-20251001"), None);
+
+        let token = plan.encode().expect("encode valid slot plan");
+        assert!(token.len() <= MAX_CLAUDE_DESKTOP_SLOT_PLAN_TOKEN_BYTES);
+        assert!(
+            token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "encoded slot plan must be pure URL-safe base64url: {token}"
+        );
+        let decoded = ClaudeDesktopSlotPlan::decode(&token).expect("decode valid slot plan");
+        assert_eq!(decoded, plan);
+
+        // Adding an alphabetically earlier model (`gpt-5.4`) must NOT steal `claude-fable-5-2`
+        // when planning with pinned bindings.
+        let mut refreshed = vec![ClaudeDesktopModelInput {
+            id: "gpt-5.4".to_owned(),
+            display_name: "GPT 5.4".to_owned(),
+            context_window: 400_000,
+        }];
+        refreshed.extend(initial);
+        let pinned_families = plan_claude_desktop_models_with_pinned(&refreshed, decoded.entries());
+        let astra_after = pinned_families
+            .iter()
+            .find(|f| f.upstream_base_id == "gpt-6.2-astra")
+            .expect("astra preserved");
+        let gpt54_after = pinned_families
+            .iter()
+            .find(|f| f.upstream_base_id == "gpt-5.4")
+            .expect("gpt-5.4 assigned new slot");
+        assert_eq!(astra_after.slot_id, "claude-fable-5-2");
+        assert_ne!(gpt54_after.slot_id, "claude-fable-5-2");
+        assert_eq!(gpt54_after.slot_id, "claude-haiku-5-5");
+
+        // Malformed, wrong-version, out-of-range, duplicate-slot, or oversized tokens fail closed.
+        for bad in [
+            "",
+            "!!!",
+            "a",
+            "not_valid_utf8_or_header",
+            &encode_base64url_unpadded(b"v2\n0\tgpt-6.2-astra"),
+            &encode_base64url_unpadded(b"v1"),
+            &encode_base64url_unpadded(b"v1\n99\tgpt-6.2-astra"),
+            &encode_base64url_unpadded(b"v1\n0\tgpt-6.2-astra\n0\tgpt-6.2-sol"),
+            &encode_base64url_unpadded(b"v1\n00\tgpt-6.2-astra"),
+            &encode_base64url_unpadded(b"v1\n0\tbad model with spaces"),
+            &"A".repeat(MAX_CLAUDE_DESKTOP_SLOT_PLAN_TOKEN_BYTES + 1),
+        ] {
+            assert!(
+                ClaudeDesktopSlotPlan::decode(bad).is_none(),
+                "expected decode failure for `{bad}`"
+            );
+        }
     }
 }

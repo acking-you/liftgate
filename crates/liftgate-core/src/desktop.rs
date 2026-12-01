@@ -1070,9 +1070,9 @@ pub fn build_claude_desktop_3p_profile(
 ) -> Value {
     use liftgate_types::canonical::ReasoningEffort;
     use liftgate_types::model::{
-        ClaudeDesktopModelFamily, ClaudeDesktopModelInput, claude_desktop_family_tier,
-        encode_claude_desktop_route_id, plan_claude_desktop_models, split_known_effort_suffix,
-        strip_known_effort_display_suffix,
+        ClaudeDesktopModelFamily, ClaudeDesktopModelInput, ClaudeDesktopSlotPlan,
+        claude_desktop_family_tier, encode_claude_desktop_route_id, plan_claude_desktop_models,
+        split_known_effort_suffix, strip_known_effort_display_suffix,
     };
 
     let primary_trimmed = primary_model.trim();
@@ -1132,6 +1132,16 @@ pub fn build_claude_desktop_3p_profile(
 
     families.truncate(MAX_INFERENCE_MODELS);
 
+    let slot_plan = ClaudeDesktopSlotPlan::from_families(&families);
+    let base_trimmed = gateway_3p_url.trim_end_matches('/');
+    let effective_gateway_url = if !base_trimmed.contains("/claude-desktop/s/")
+        && let Some(token) = slot_plan.encode()
+    {
+        format!("{base_trimmed}/s/{token}")
+    } else {
+        base_trimmed.to_owned()
+    };
+
     let mut seen_opus_default = false;
     let mut seen_sonnet_default = false;
     let mut seen_haiku_default = false;
@@ -1189,7 +1199,7 @@ pub fn build_claude_desktop_3p_profile(
         "inferenceCredentialKind": "static",
         "inferenceGatewayApiKey": api_key,
         "inferenceGatewayAuthScheme": "bearer",
-        "inferenceGatewayBaseUrl": gateway_3p_url,
+        "inferenceGatewayBaseUrl": effective_gateway_url,
         "inferenceModels": inference_models,
         "inferenceProvider": "gateway",
         "modelDiscoveryEnabled": false,
@@ -3429,13 +3439,18 @@ fn main() {
             &catalog,
         );
 
-        // Must emit current Claude Desktop 6.x 3P schema keys (no deprecated baseUrl/apiKey).
+        // Must emit current Claude Desktop 6.x 3P schema keys (no deprecated baseUrl/apiKey),
+        // with an embedded versioned session slot plan in `inferenceGatewayBaseUrl`.
         assert_eq!(profile["inferenceProvider"], json!("gateway"));
         assert_eq!(profile["inferenceCredentialKind"], json!("static"));
-        assert_eq!(
-            profile["inferenceGatewayBaseUrl"],
-            json!("http://127.0.0.1:8787/claude-desktop")
-        );
+        let gateway_url = profile["inferenceGatewayBaseUrl"]
+            .as_str()
+            .expect("gateway base url string");
+        let plan_token = gateway_url
+            .strip_prefix("http://127.0.0.1:8787/claude-desktop/s/")
+            .expect("session slot plan embedded in gateway base url");
+        let decoded_plan = liftgate_types::model::ClaudeDesktopSlotPlan::decode(plan_token)
+            .expect("valid encoded session slot plan");
         assert_eq!(profile["inferenceGatewayApiKey"], json!("local-agy"));
         assert_eq!(profile["inferenceGatewayAuthScheme"], json!("bearer"));
         assert_eq!(profile["modelDiscoveryEnabled"], json!(false));
@@ -3453,6 +3468,8 @@ fn main() {
         assert_eq!(models[0]["maxEffort"], json!("xhigh"));
         assert_eq!(models[0]["supports1m"], json!(true));
         assert_eq!(models[0]["prefer1m"], json!(true));
+        let neon_slot = models[0]["name"].as_str().expect("neon slot");
+        assert_eq!(decoded_plan.resolve(neon_slot), Some("gemini-4-neon"));
 
         let opus = models
             .iter()
