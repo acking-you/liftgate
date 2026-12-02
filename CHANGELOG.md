@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.13] - 2026-12-03
+
+### Fixed
+
+- Strip Claude Desktop 6.x's Agent SDK identity banner (`..., running within the Claude Agent SDK.`) across prompt distillation and auxiliary-task classification, compact built-in Claude Desktop Code-tab boilerplate sections (including multi-paragraph `Starting other sessions` and `Task list and wrap-up` essays), and preserve `<preview_tools>`, project memory directory paths, and unfamiliar directives verbatim.
+
 ## [0.3.12] - 2026-12-03
 
 ### Fixed
