@@ -8,11 +8,17 @@ repository.workspace = true
 
 [features]
 default = []
-test-support = ["liftgate-types/test-support", "liftgate-tool-virtualizer/test-support"]
+test-support = [
+    "liftgate-grounding-redirect/test-support",
+    "liftgate-tool-virtualizer/test-support",
+    "liftgate-types/test-support",
+]
 
 [dependencies]
 liftgate-acp-banners.workspace = true
+liftgate-agy-instances = { workspace = true }
 liftgate-desktop-catalog.workspace = true
+liftgate-grounding-redirect.workspace = true
 liftgate-context-capture = { workspace = true }
 liftgate-media-retention = { workspace = true }
 liftgate-provider-http = { workspace = true }
@@ -49,6 +55,7 @@ windows-sys = { workspace = true, features = [
 libc = { workspace = true }
 
 [dev-dependencies]
+liftgate-grounding-redirect = { workspace = true, features = ["test-support"] }
 liftgate-types = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 tower = { workspace = true, features = ["util"] }

@@ -4,9 +4,40 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.16] - 2026-12-04
+
 ### Fixed
 
-- Preserve warm `SessionPool` reuse across three silent hash/retirement breaks: strip matching optional JSON Schema `default` properties when canonicalizing tool calls for conversation hashing (e.g. Claude Code injecting `Edit.replace_all: false`), index merged-text `alt_post_turn_hash` / `alt_post_turn_dialogue_hash` on suspended MCP tool turns when commentary is split across 0-RTT spill reads, and ignore out-of-window `agy acp` cumulative `usage_update` spikes (`> 125%` of `window_size`) so they do not poison `peak_context_used` into false-positive compaction retirements.
+- Keep Claude tool-result continuations on the same Antigravity session when Claude Code fills in the built-in Edit tool’s optional `replace_all: false` or replays commentary across a gateway-local tool call as one text block (#58).
+- Ignore cumulative ACP usage samples far above the advertised context window, including while waiting for a client tool result. Valid context drops still trigger compaction handling.
+
+## [0.3.15] - 2026-12-04
+
+### Fixed
+
+- Support the default `max_uses: 8` on Claude Code and Claude Desktop’s dedicated WebSearch requests. Ordinary requests, custom caps and fetches retain their provider-specific validation (#54).
+- Unwrap Google Search `https://vertexaisearch.cloud.google.com/grounding-api-redirect/` tokens via allowlisted non-following `HEAD` `Location` probes in a dedicated `liftgate-grounding-redirect` crate so `WebSearch` -> `WebFetch` workflows in Claude Code and Claude Desktop receive direct destination URLs in both `web_search_tool_result` and `Sources:` without fetching target pages (#54).
+- Gemini verifies required Claude searches against upstream search evidence and includes sources supplied only in grounding metadata. Interleaved reasoning, search events and idle commentary preserve the order of text and split links.
+- Recover a transient TLS handshake or proxy tunnel failure once within the turn deadline when curl confirms the provider request has not been transmitted. Preserve OpenAI streamed error codes so rate limits and context overflow reach callers correctly. Forward short caller-supplied prompt cache keys independently of session routing.
+
+## [0.3.14] - 2026-12-04
+
+### Added
+
+- Multi-instance provider management across CLI, server, and dashboard: add or clone multiple independent instances of the same driver (`lg provider add --from <id>`, automatic default IDs and display names, `--data-dir` overrides, `lg provider remove <id> --purge`), sign in per instance (`lg provider login <id> [--cli]` and `lg agy login -P <id>`), and manage grouped instances with an Add Instance action in the web dashboard.
+- Extracted the per-instance `agy acp` backend coordinator (`AgyBackendPool`, `ManagedAgyBackend`, invalidation fencing, and state-directory helpers) into the `liftgate-agy-instances` workspace crate, re-exported at `liftgate_server::agy_instances`.
+
+### Changed
+
+- Custom stateful provider profiles (`agy-acp`, `codex-app-server`, `grok-acp`) now default to isolated state directories under `~/.liftgate/providers/<id>/` instead of sharing the built-in CLI login directory. Existing custom stateful profiles created without an explicit `--data-dir` now authenticate independently in their isolated directories (`lg provider login <id>` / `lg provider login <id> --cli`). Built-in provider profiles keep their default CLI directories unless a `data_dir` override is configured.
+
+### Fixed
+
+- Gemini 3 and 4 can resume imported tool histories and conversations after a gateway restart. Liftgate preserves available signatures per provider account, endpoint and model, supplies Gemini’s documented history placeholder for unsigned call batches, and keeps new user prompts separate from tool responses.
+- Optimized Gemini requests send up to 16 KiB per tool result. The model can retrieve omitted lines or search the complete output with `read_context_spill` inside the same request. Passthrough keeps full results inline.
+- Official OpenAI GPT-6.2 Responses requests keep reusable developer instructions in the cacheable prefix, honor caller cache keys, and report cache writes separately from cache reads and uncached input.
+- `lg proxy status` displays the current configuration without writing settings or restarting the gateway. Truncated curl streams report transport failures, and a completed OpenAI response can finish before the connection closes.
+- Removing a provider with `--purge` preserves state directories used by other profiles. The built-in Antigravity worker and Codex CLI login honor per-profile proxy overrides. Native tool loops report an explicit error if the upstream exhausts the local continuation limit.
 
 ## [0.3.13] - 2026-12-03
 

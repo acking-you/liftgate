@@ -128,6 +128,7 @@ pub fn build_driver_http_request(
 /// Pre-opened HTTP/SSE stream after status headers have been validated (`2xx`).
 pub struct OpenedDriverSseStep {
     driver: ProviderDriverKind,
+    require_search_evidence: bool,
     sse_stream: HttpSseStream,
     pub metrics: PreparedWireMetrics,
 }
@@ -141,6 +142,7 @@ pub async fn open_driver_sse_step<T: HttpSseTransport>(
     match transport.open_sse(spec).await {
         Ok(sse_stream) => Ok(OpenedDriverSseStep {
             driver: input.driver,
+            require_search_evidence: input.forced_web_tool == Some("web_search"),
             sse_stream,
             metrics,
         }),
@@ -163,6 +165,7 @@ pub async fn open_driver_sse_step<T: HttpSseTransport>(
             let sse_stream = transport.open_sse(retry_spec).await?;
             Ok(OpenedDriverSseStep {
                 driver: input.driver,
+                require_search_evidence: false,
                 sse_stream,
                 metrics: retry_metrics,
             })
@@ -195,7 +198,12 @@ pub async fn pump_opened_driver_sse_step(
             decode_anthropic_sse(&mut opened.sse_stream.frames_rx, tx).await?;
         }
         ProviderDriverKind::GoogleGemini => {
-            decode_gemini_sse(&mut opened.sse_stream.frames_rx, tx).await?;
+            decode_gemini_sse(
+                &mut opened.sse_stream.frames_rx,
+                tx,
+                opened.require_search_evidence,
+            )
+            .await?;
         }
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer

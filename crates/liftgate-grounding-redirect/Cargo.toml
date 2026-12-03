@@ -1,0 +1,23 @@
+[package]
+name = "liftgate-grounding-redirect"
+description = "Allowlisted non-following HEAD resolver for Google Search grounding redirect tokens"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+test-support = []
+
+[dependencies]
+liftgate-http-transport.workspace = true
+liftgate-types.workspace = true
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }

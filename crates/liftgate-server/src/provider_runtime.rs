@@ -12,10 +12,7 @@ use liftgate_provider_http::{
     NativeWireTool, PlatformApiError, discover_http_models, open_driver_sse_step,
     pump_opened_driver_sse_step,
 };
-use liftgate_provider_registry::{
-    RouteHints, lookup_by_call_id_or_stem, normalize_tool_call_stem, push_affinity_key,
-    which_in_path,
-};
+use liftgate_provider_registry::{normalize_tool_call_stem, push_affinity_key, which_in_path};
 use liftgate_provider_stateful::{
     adapters::{
         DialectTurnOutcome, DynamicToolDisposition, HostedWebActivity, ResumedToolOutput,
@@ -88,7 +85,8 @@ const MAX_LOCAL_CONTINUATION_STEPS: usize = 8;
 
 pub use liftgate_provider_registry::{
     ProviderRegistry, ProviderRegistryError, ProviderSnapshot,
-    ResolvedProvider as ResolvedRequestProvider, StoredResponseContinuation,
+    ResolvedProvider as ResolvedRequestProvider, RouteHints, StoredResponseContinuation,
+    resolve_data_dir_against,
 };
 
 /// Gateway-side provider registry: the persisted [`ProviderRegistry`] (profiles, credentials,
@@ -100,6 +98,7 @@ pub struct ProviderRuntimeRegistry {
     core: ProviderRegistry,
     stateful_pool: StatefulSessionPool,
     quota_cache: liftgate_provider_quota::QuotaCache,
+    grounding_redirects: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
     /// Monotonic per-provider canonical Claude Desktop slot bindings so bare `/claude-desktop/*`
     /// requests never silently shift previously advertised slots after background catalog refreshes.
     claude_desktop_slots:
@@ -191,6 +190,7 @@ impl ProviderProbeError {
                 PlatformApiError::NotFound { .. } => "not_found",
                 PlatformApiError::InvalidUrl { .. } => "invalid_endpoint",
                 PlatformApiError::InvalidRequest { .. } => "invalid_request",
+                PlatformApiError::ContextLengthExceeded { .. } => "context_length_exceeded",
                 PlatformApiError::UpstreamServer { .. } => "upstream_error",
                 PlatformApiError::Transport { .. } => "unreachable",
                 PlatformApiError::Protocol { .. } => "protocol_error",
@@ -221,7 +221,38 @@ impl ProviderRuntimeRegistry {
             core,
             stateful_pool: StatefulSessionPool::default(),
             quota_cache: liftgate_provider_quota::QuotaCache::default(),
+            grounding_redirects: Arc::new(
+                liftgate_grounding_redirect::GroundingRedirectResolver::new(),
+            ),
             claude_desktop_slots: Default::default(),
+        }
+    }
+
+    /// Shared `Location`-only resolver for Google Search grounding redirect tokens.
+    #[must_use]
+    pub const fn grounding_redirects(
+        &self,
+    ) -> &Arc<liftgate_grounding_redirect::GroundingRedirectResolver> {
+        &self.grounding_redirects
+    }
+
+    /// Replaces the grounding redirect resolver (used by integration tests with loopback fixtures).
+    #[must_use]
+    pub fn with_grounding_redirects(
+        mut self,
+        resolver: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
+    ) -> Self {
+        self.grounding_redirects = resolver;
+        self
+    }
+
+    pub(crate) fn proxy_config_for(&self, provider_id: &str) -> (Option<ProxyUrl>, bool) {
+        let Ok(id) = ProviderId::try_new(provider_id) else {
+            return (None, false);
+        };
+        match self.core.probe_target(&id) {
+            Ok((profile, _, proxy)) => (proxy, profile.force_direct_proxy),
+            Err(_) => (None, false),
         }
     }
 
@@ -277,6 +308,16 @@ impl ProviderRuntimeRegistry {
     #[must_use]
     pub const fn stateful_pool(&self) -> &StatefulSessionPool {
         &self.stateful_pool
+    }
+
+    /// Evicts all pooled stateful sessions for `provider_id`.
+    pub fn evict_stateful_provider(&self, provider_id: &str) -> usize {
+        self.stateful_pool.evict_provider(provider_id)
+    }
+
+    /// Evicts all pooled stateful sessions across every provider.
+    pub fn evict_all_stateful_providers(&self) -> usize {
+        self.stateful_pool.evict_all()
     }
 
     /// Resolves the provider for a non-turn request (model catalogs, token counting).

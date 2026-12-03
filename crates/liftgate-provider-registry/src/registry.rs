@@ -79,6 +79,37 @@ impl RegistryInner {
             .clone()
             .map(|path| (path, self.credentials.clone()))
     }
+
+    fn state_root(&self) -> Option<PathBuf> {
+        self.providers_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    }
+
+    fn normalize_explicit_data_dir(&self, explicit: &Path) -> PathBuf {
+        if explicit.is_absolute() {
+            return clean_lexical_path(explicit);
+        }
+        if let Some(root) = self.state_root() {
+            return resolve_data_dir_against(&root, explicit);
+        }
+        std::env::current_dir()
+            .map(|cwd| resolve_data_dir_against(&cwd, explicit))
+            .unwrap_or_else(|_| clean_lexical_path(explicit))
+    }
+
+    fn resolved_data_dir(&self, profile: &ProviderProfileConfig) -> Option<PathBuf> {
+        if let Some(explicit) = profile.explicit_data_dir() {
+            return Some(self.normalize_explicit_data_dir(explicit));
+        }
+        if profile.uses_default_isolated_dir() {
+            return self
+                .state_root()
+                .map(|root| provider_instance_dir(&root, &profile.id));
+        }
+        None
+    }
 }
 
 /// Provider profile, capabilities, effective optimization policy and runtime secret resolved
@@ -90,6 +121,23 @@ pub struct ResolvedProvider {
     pub optimization: OptimizationPolicy,
     pub api_key: Option<String>,
     pub effective_proxy: Option<ProxyUrl>,
+}
+
+/// Process-local cache scope for signed history from one provider account and model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SignatureScope(pub(crate) u64);
+
+impl ResolvedProvider {
+    #[must_use]
+    pub fn signature_scope(&self, model: &ModelId) -> SignatureScope {
+        SignatureScope(PROCESS_HASH_KEY.hash_one((
+            &self.profile.id,
+            self.profile.driver,
+            self.profile.effective_endpoint(),
+            &self.api_key,
+            model,
+        )))
+    }
 }
 
 /// Transport-agnostic routing inputs extracted from one HTTP request.
@@ -170,6 +218,14 @@ impl ProviderRegistry {
         fallback_agy_model: &ModelId,
         default_proxy: Option<ProxyUrl>,
     ) -> Result<Self, ProviderRegistryError> {
+        let state_dir_buf = if state_dir.is_absolute() {
+            clean_lexical_path(state_dir)
+        } else {
+            std::env::current_dir()
+                .map(|cwd| resolve_data_dir_against(&cwd, state_dir))
+                .unwrap_or_else(|_| clean_lexical_path(state_dir))
+        };
+        let state_dir = state_dir_buf.as_path();
         let providers_path = state_dir.join(files::PROVIDERS);
         let credentials_path = state_dir.join(files::CREDENTIALS);
         let config = match read_json_strict::<ProviderRegistryConfig>(&providers_path)? {
@@ -243,6 +299,41 @@ impl ProviderRegistry {
     #[must_use]
     pub fn config_snapshot(&self) -> ProviderRegistryConfig {
         self.read_guard().config.clone()
+    }
+
+    #[must_use]
+    pub fn state_root(&self) -> Option<PathBuf> {
+        self.read_guard().state_root()
+    }
+
+    #[must_use]
+    pub fn resolved_data_dir(&self, profile: &ProviderProfileConfig) -> Option<PathBuf> {
+        self.read_guard().resolved_data_dir(profile)
+    }
+
+    #[must_use]
+    pub fn effective_proxy_for(&self, profile: &ProviderProfileConfig) -> Option<ProxyUrl> {
+        self.read_guard().effective_proxy(profile)
+    }
+
+    #[must_use]
+    pub fn next_default_instance_id(&self, driver: ProviderDriverKind) -> ProviderId {
+        let guard = self.read_guard();
+        driver.next_default_instance_id(guard.config.providers.iter().map(|p| p.id.as_str()))
+    }
+
+    #[must_use]
+    pub fn default_instance_data_dir(
+        &self,
+        driver: ProviderDriverKind,
+        id: &ProviderId,
+    ) -> Option<PathBuf> {
+        if driver.uses_isolated_state_dir() && id.as_str() != driver.default_instance_id_prefix() {
+            self.state_root()
+                .map(|root| provider_instance_dir(&root, id))
+        } else {
+            None
+        }
     }
 
     /// Every profile (in `providers.json` order) with its effective proxy, read under one lock
@@ -321,11 +412,14 @@ impl ProviderRegistry {
     /// stored key, anything else stores it (trimmed) in `credentials.json`.
     pub fn upsert_provider(
         &self,
-        profile: ProviderProfileConfig,
+        mut profile: ProviderProfileConfig,
         secret: Option<String>,
     ) -> Result<(), ProviderRegistryError> {
         let (prov_write, cred_write) = {
             let mut guard = self.write_guard();
+            if let Some(explicit) = profile.explicit_data_dir() {
+                profile.data_dir = Some(guard.normalize_explicit_data_dir(explicit));
+            }
             let id = profile.id.as_str().to_owned();
             guard.config.upsert(profile);
             let cred_write = match secret {
@@ -593,6 +687,7 @@ impl ProviderRegistry {
                 let caps = p.capabilities();
                 let eff_opt = p.optimization.as_ref().unwrap_or(&opt_policy);
                 let auth_configured = guard.auth_configured(p);
+                let data_dir = guard.resolved_data_dir(p);
                 ProviderTelemetrySummary {
                     id: p.id.as_str().to_owned(),
                     display_name: if p.display_name.is_empty() {
@@ -615,6 +710,9 @@ impl ProviderRegistry {
                     title_model: p.title_model.as_ref().map(|m| m.as_str().to_owned()),
                     spill_enabled: caps.effective_spill_limit(eff_opt).is_some(),
                     launch_revision: Some(launch_revision(p, guard.effective_proxy(p).as_ref())),
+                    is_builtin: p.is_builtin_default(),
+                    isolated_state: data_dir.is_some(),
+                    data_dir: data_dir.map(|path| path.display().to_string()),
                 }
             })
             .collect();
@@ -710,28 +808,38 @@ impl ProviderRegistry {
         }
     }
 
-    pub fn save_thought_signature(&self, call_id: String, signature: String) {
+    pub fn save_thought_signature(&self, scope: SignatureScope, call_id: &str, signature: String) {
         if !signature.is_empty() {
-            lock(&self.thought_signatures).insert(call_id, signature);
+            lock(&self.thought_signatures).insert(scope, call_id.to_owned(), signature);
         }
     }
 
     #[must_use]
     pub fn collect_thought_signatures(
         &self,
+        scope: SignatureScope,
         messages: &[CanonicalMessage],
     ) -> HashMap<String, String> {
-        collect_signatures_for(&lock(&self.thought_signatures), messages)
+        collect_signatures_for(&lock(&self.thought_signatures), scope, messages)
     }
 
-    pub fn save_anthropic_thinking(&self, call_id: String, blocks: Vec<CanonicalPart>) {
+    pub fn save_anthropic_thinking(
+        &self,
+        scope: SignatureScope,
+        call_id: String,
+        blocks: Vec<CanonicalPart>,
+    ) {
         if !blocks.is_empty() {
-            lock(&self.anthropic_thinking).insert(call_id, blocks);
+            lock(&self.anthropic_thinking).insert(scope, call_id, blocks);
         }
     }
 
-    pub fn restore_anthropic_thinking(&self, messages: &mut [CanonicalMessage]) {
-        restore_thinking_into(&lock(&self.anthropic_thinking), messages);
+    pub fn restore_anthropic_thinking(
+        &self,
+        scope: SignatureScope,
+        messages: &mut [CanonicalMessage],
+    ) {
+        restore_thinking_into(&lock(&self.anthropic_thinking), scope, messages);
     }
 }
 
@@ -748,22 +856,71 @@ fn persist<T: Serialize>(write: Option<(PathBuf, T)>) -> Result<(), ProviderRegi
     Ok(())
 }
 
-/// Key of [`launch_revision`], random per gateway process.
-static LAUNCH_REVISION_KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+/// Lexically normalizes `.` and `..` path components without requiring the path to exist.
+fn clean_lexical_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut comps: Vec<Component<'_>> = Vec::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => match comps.last() {
+                Some(Component::Normal(_)) => {
+                    comps.pop();
+                }
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                Some(Component::ParentDir | Component::CurDir) | None => {
+                    comps.push(Component::ParentDir);
+                }
+            },
+            Component::Prefix(_) | Component::RootDir | Component::Normal(_) => {
+                comps.push(comp);
+            }
+        }
+    }
+    if comps.is_empty() {
+        PathBuf::from(".")
+    } else {
+        comps.iter().collect()
+    }
+}
+
+/// Resolves `dir` against `base` when `dir` is relative, cleaning lexical `.` and `..` segments
+/// without touching the filesystem.
+#[must_use]
+pub fn resolve_data_dir_against(base: &Path, dir: &Path) -> PathBuf {
+    let joined = if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        base.join(dir)
+    };
+    clean_lexical_path(&joined)
+}
+
+/// Returns the isolated per-instance state directory under `state_root` for `id`.
+#[must_use]
+pub fn provider_instance_dir(state_root: &Path, id: &ProviderId) -> PathBuf {
+    state_root.join("providers").join(id.as_str())
+}
+
+/// Random process-local key for opaque provider revisions and signature scopes.
+static PROCESS_HASH_KEY: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 /// Opaque revision of the settings that decide which account `profile` signs in to and how
-/// its CLI is reached (driver, command, arguments, credential source, endpoint and the
-/// effective `proxy`). A keyed hash, so dashboards can notice a change without learning the
-/// command line or proxy behind it.
+/// its CLI is reached (driver, command, arguments, credential source, endpoint, data
+/// directory / isolation, and the effective `proxy`). A keyed hash, so dashboards can notice
+/// a change without learning the command line or proxy behind it.
 #[must_use]
 pub fn launch_revision(profile: &ProviderProfileConfig, proxy: Option<&ProxyUrl>) -> String {
-    let revision = LAUNCH_REVISION_KEY.hash_one((
+    let revision = PROCESS_HASH_KEY.hash_one((
         profile.driver,
         &profile.command,
         &profile.command_args,
         profile.auth.summary_label(),
+        profile.force_direct_proxy,
         &profile.endpoint,
         proxy,
+        &profile.data_dir,
+        profile.uses_default_isolated_dir(),
     ));
     format!("{revision:016x}")
 }
@@ -850,6 +1007,25 @@ mod tests {
         assert_ne!(direct, proxied, "a proxy-only edit changes the revision");
         assert_eq!(direct, launch_revision(&profile, None));
         assert!(!proxied.contains("secret") && !proxied.contains("10.0.0.1"));
+    }
+
+    #[test]
+    fn signed_history_is_bound_to_the_resolved_account_endpoint_and_model() {
+        let reg = registry_with("gemini");
+        let (mut provider, _) = reg.resolve(&RouteHints::default()).unwrap();
+        let model = ModelId::try_new("gemini-4-carbon").unwrap();
+        provider.api_key = Some("first-test-account".into());
+        let first = provider.signature_scope(&model);
+        assert_eq!(provider.clone().signature_scope(&model), first);
+        assert_ne!(
+            provider.signature_scope(&ModelId::fallback_primary()),
+            first
+        );
+        provider.api_key = Some("second-test-account".into());
+        let second = provider.signature_scope(&model);
+        assert_ne!(second, first);
+        provider.profile.endpoint = Some("https://example.test".into());
+        assert_ne!(provider.signature_scope(&model), second);
     }
 
     #[test]
@@ -966,6 +1142,157 @@ mod tests {
         assert!(reloaded.remove_provider(&ProviderId::openai()).unwrap());
         let (_, key, _) = reloaded.probe_target(&ProviderId::openai()).unwrap();
         assert!(key.is_none() || std::env::var("OPENAI_API_KEY").is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn provider_instance_dir_and_resolved_data_dir_respect_builtin_http_and_overrides() {
+        let dir = std::env::temp_dir().join(format!("lg-instance-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg =
+            ProviderRegistry::load_from_dir(&dir, &ModelId::fallback_primary(), None).unwrap();
+
+        let custom_id = ProviderId::try_new("codex-app-server-2").unwrap();
+        assert_eq!(
+            provider_instance_dir(&dir, &custom_id),
+            dir.join("providers").join("codex-app-server-2")
+        );
+        assert_eq!(reg.state_root().as_deref(), Some(dir.as_path()));
+
+        // Built-in stateful profile uses no isolated data_dir unless overridden.
+        let builtin_codex = reg.profile(&ProviderId::codex_app_server()).unwrap();
+        assert_eq!(reg.resolved_data_dir(&builtin_codex), None);
+        assert_eq!(
+            reg.default_instance_data_dir(
+                ProviderDriverKind::CodexAppServer,
+                &ProviderId::codex_app_server()
+            ),
+            None
+        );
+
+        // Custom stateful profile gets default isolated dir under state_root/providers/<id>.
+        let custom_codex =
+            ProviderProfileConfig::builtin(custom_id.clone(), ProviderDriverKind::CodexAppServer);
+        assert_eq!(
+            reg.resolved_data_dir(&custom_codex),
+            Some(dir.join("providers").join("codex-app-server-2"))
+        );
+        assert_eq!(
+            reg.default_instance_data_dir(ProviderDriverKind::CodexAppServer, &custom_id),
+            Some(dir.join("providers").join("codex-app-server-2"))
+        );
+
+        // Custom HTTP profile does not use an isolated state dir unless explicitly configured.
+        let http_id = ProviderId::try_new("openai-2").unwrap();
+        let custom_http =
+            ProviderProfileConfig::builtin(http_id.clone(), ProviderDriverKind::OpenAiResponses);
+        assert_eq!(reg.resolved_data_dir(&custom_http), None);
+        assert_eq!(
+            reg.default_instance_data_dir(ProviderDriverKind::OpenAiResponses, &http_id),
+            None
+        );
+
+        // Explicit data_dir override takes precedence for any driver.
+        let override_dir = dir.join("custom-codex-home");
+        let mut overridden = custom_codex;
+        overridden.data_dir = Some(override_dir.clone());
+        assert_eq!(reg.resolved_data_dir(&overridden), Some(override_dir));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn next_default_instance_id_and_data_dir_persistence_round_trip() {
+        let dir = std::env::temp_dir().join(format!("lg-persist-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg =
+            ProviderRegistry::load_from_dir(&dir, &ModelId::fallback_primary(), None).unwrap();
+
+        let next_id = reg.next_default_instance_id(ProviderDriverKind::CodexAppServer);
+        assert_eq!(next_id.as_str(), "codex-app-server-2");
+
+        let explicit_dir = dir.join("explicit-codex");
+        let mut profile =
+            ProviderProfileConfig::builtin(next_id.clone(), ProviderDriverKind::CodexAppServer);
+        profile.display_name =
+            ProviderDriverKind::CodexAppServer.default_instance_display_name(&next_id);
+        profile.data_dir = Some(explicit_dir.clone());
+
+        let builtin_rev =
+            launch_revision(&reg.profile(&ProviderId::codex_app_server()).unwrap(), None);
+        let custom_rev = launch_revision(&profile, None);
+        assert_ne!(builtin_rev, custom_rev);
+
+        reg.upsert_provider(profile, None).unwrap();
+        assert_eq!(
+            reg.next_default_instance_id(ProviderDriverKind::CodexAppServer)
+                .as_str(),
+            "codex-app-server-3"
+        );
+
+        let reloaded =
+            ProviderRegistry::load_from_dir(&dir, &ModelId::fallback_primary(), None).unwrap();
+        let loaded_profile = reloaded.profile(&next_id).unwrap();
+        assert_eq!(
+            loaded_profile.data_dir.as_deref(),
+            Some(explicit_dir.as_path())
+        );
+
+        let snap = reloaded.snapshot();
+        let builtin_summary = snap
+            .providers
+            .iter()
+            .find(|p| p.id == ProviderId::CODEX_APP_SERVER)
+            .unwrap();
+        assert!(builtin_summary.is_builtin);
+        assert!(!builtin_summary.isolated_state);
+        assert_eq!(builtin_summary.data_dir, None);
+
+        let custom_summary = snap
+            .providers
+            .iter()
+            .find(|p| p.id == "codex-app-server-2")
+            .unwrap();
+        assert!(!custom_summary.is_builtin);
+        assert!(custom_summary.isolated_state);
+        assert_eq!(
+            custom_summary.data_dir.as_deref(),
+            Some(explicit_dir.display().to_string().as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn relative_data_dir_override_normalizes_against_state_root() {
+        let dir = std::env::temp_dir().join(format!("lg-rel-data-dir-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let reg =
+            ProviderRegistry::load_from_dir(&dir, &ModelId::fallback_primary(), None).unwrap();
+
+        let id = ProviderId::try_new("codex-rel").unwrap();
+        let mut profile =
+            ProviderProfileConfig::builtin(id.clone(), ProviderDriverKind::CodexAppServer);
+        profile.data_dir = Some(PathBuf::from("./codex-work"));
+
+        // Even before upsert (e.g. hand-edited providers.json), resolved_data_dir resolves
+        // relative paths stably against state_root.
+        let expected = dir.join("codex-work");
+        assert_eq!(reg.resolved_data_dir(&profile), Some(expected.clone()));
+        assert!(expected.is_absolute());
+
+        // Persisting via upsert_provider also stores the normalized absolute path.
+        reg.upsert_provider(profile, None).unwrap();
+        let persisted = reg.profile(&id).unwrap();
+        assert_eq!(persisted.data_dir.as_deref(), Some(expected.as_path()));
+
+        let reloaded =
+            ProviderRegistry::load_from_dir(&dir, &ModelId::fallback_primary(), None).unwrap();
+        assert_eq!(
+            reloaded.resolved_data_dir(&reloaded.profile(&id).unwrap()),
+            Some(expected)
+        );
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

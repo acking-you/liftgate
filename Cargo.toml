@@ -6,6 +6,7 @@ members = [
     "crates/liftgate-v4a",
     "crates/liftgate-ts-sdk-compact",
     "crates/liftgate-http-transport",
+    "crates/liftgate-grounding-redirect",
     "crates/liftgate-codemode-js",
     "crates/liftgate-prompt-compact",
     "crates/liftgate-tool-parser",
@@ -19,6 +20,7 @@ members = [
     "crates/liftgate-provider-stateful",
     "crates/liftgate-provider-http",
     "crates/liftgate-provider-registry",
+    "crates/liftgate-agy-instances",
     "crates/liftgate-provider-quota",
     "crates/liftgate-harness",
     "crates/liftgate-auto-update",
@@ -30,7 +32,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.13"
+version = "0.3.16"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -42,6 +44,7 @@ liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
 liftgate-v4a = { path = "crates/liftgate-v4a" }
 liftgate-ts-sdk-compact = { path = "crates/liftgate-ts-sdk-compact" }
 liftgate-http-transport = { path = "crates/liftgate-http-transport" }
+liftgate-grounding-redirect = { path = "crates/liftgate-grounding-redirect" }
 liftgate-desktop-catalog = { path = "crates/liftgate-desktop-catalog" }
 base64 = "0.22.1"
 liftgate-codemode-js = { path = "crates/liftgate-codemode-js", default-features = false }
@@ -56,6 +59,7 @@ liftgate-context-capture = { path = "crates/liftgate-context-capture", default-f
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }
 liftgate-provider-http = { path = "crates/liftgate-provider-http", default-features = false }
 liftgate-provider-registry = { path = "crates/liftgate-provider-registry", default-features = false }
+liftgate-agy-instances = { path = "crates/liftgate-agy-instances", default-features = false }
 liftgate-provider-quota = { path = "crates/liftgate-provider-quota", default-features = false }
 liftgate-harness = { path = "crates/liftgate-harness", default-features = false }
 liftgate-auto-update = { path = "crates/liftgate-auto-update", default-features = false }
@@ -87,6 +91,7 @@ tokio-util = { version = "0.7.20", default-features = false }
 tower = { version = "0.5.3", default-features = false }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
+url = { version = "2.5.9", default-features = false }
 uuid = { version = "1.29.2", default-features = false, features = ["v4", "fast-rng", "std"] }
 windows-sys = { version = "0.61.2", default-features = false }
 zip = { version = "9.6.0", default-features = false, features = ["deflate-flate2"] }

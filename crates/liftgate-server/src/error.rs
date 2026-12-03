@@ -97,8 +97,26 @@ pub enum AcpError {
         detail: Option<String>,
     },
 
+    #[error("upstream requested further gateway-local tools after {limit} continuation steps")]
+    LocalContinuationLimit { limit: usize },
+
     #[error("ACP prompt turn was cancelled")]
     Cancelled,
+}
+
+impl From<liftgate_agy_instances::AgyBackendResolveError<Self>> for AcpError {
+    fn from(err: liftgate_agy_instances::AgyBackendResolveError<Self>) -> Self {
+        match err {
+            liftgate_agy_instances::AgyBackendResolveError::Factory(inner) => inner,
+            liftgate_agy_instances::AgyBackendResolveError::Invalidated { provider_id } => {
+                Self::UpstreamAgentTerminated {
+                    detail: format!(
+                        "agy instance `{provider_id}` was modified or removed while starting"
+                    ),
+                }
+            }
+        }
+    }
 }
 
 fn format_optional_detail(detail: Option<&str>) -> String {
@@ -266,6 +284,7 @@ impl GatewayError {
                 StatusCode::TOO_MANY_REQUESTS
             }
             AcpError::UpstreamAgentTerminated { .. }
+            | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
             | AcpError::UnclosedToolCallStream { .. }
             | AcpError::EmptyUpstreamResponse { .. }
@@ -290,6 +309,7 @@ impl GatewayError {
                 StatusCode::BAD_REQUEST
             }
             AcpError::UpstreamAgentTerminated { .. }
+            | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
             | AcpError::UnclosedToolCallStream { .. }
             | AcpError::Cancelled
@@ -362,6 +382,7 @@ impl GatewayError {
             AcpError::UpstreamAgentTerminated { .. }
             | AcpError::CorruptedToolCallStream { .. }
             | AcpError::UnclosedToolCallStream { .. } => ("api_error", "upstream_agent_error"),
+            AcpError::LocalContinuationLimit { .. } => ("api_error", "local_continuation_limit"),
             AcpError::EmptyUpstreamResponse { .. } => ("api_error", "empty_upstream_response"),
             AcpError::Rpc { .. } => ("api_error", "acp_rpc_error"),
             AcpError::SpawnProcess { .. }
@@ -384,6 +405,7 @@ impl GatewayError {
             }
             AcpError::TurnTimeout { .. }
             | AcpError::UpstreamAgentTerminated { .. }
+            | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
             | AcpError::UnclosedToolCallStream { .. }
             | AcpError::Rpc { .. }
@@ -441,6 +463,7 @@ impl GatewayError {
             | AcpError::UpstreamRateLimited { .. }
             | AcpError::UpstreamQuotaExhausted { .. }
             | AcpError::UpstreamAgentTerminated { .. }
+            | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
             | AcpError::UnclosedToolCallStream { .. }
             | AcpError::EmptyUpstreamResponse { .. }

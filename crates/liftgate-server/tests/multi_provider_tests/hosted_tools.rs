@@ -621,3 +621,85 @@ async fn anthropic_extended_thinking_preserves_signed_blocks_across_continuation
     assert_eq!(step2_asst[2]["signature"], "EqQB_sig_step1");
     assert_eq!(step2_asst[3]["type"], "tool_use");
 }
+
+#[tokio::test]
+async fn claude_required_search_on_gemini_withholds_unverified_answers_and_returns_metadata_sources()
+ {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let source = "https://example.org/release";
+    let provider = tokio::spawn(async move {
+        for grounded in [false, true] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let wire = read_raw_http_body(&mut socket).await;
+            assert!(
+                wire["tools"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|tool| tool.get("googleSearch").is_some())
+            );
+            let answer =
+                json!({"candidates":[{"content":{"parts":[{"text":"Answer from provider."}]}}]});
+            let mut finish = json!({"finishReason":"STOP"});
+            if grounded {
+                finish["groundingMetadata"] =
+                    json!({"groundingChunks":[{"web":{"uri":source,"title":"Release notes"}}]});
+            }
+            let terminal = json!({"candidates":[finish]});
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {answer}\n\ndata: {terminal}\n\n").as_bytes()).await.unwrap();
+        }
+    });
+    let mut cfg = ProviderRegistryConfig::default();
+    let mut gem =
+        ProviderProfileConfig::builtin(ProviderId::gemini(), ProviderDriverKind::GoogleGemini);
+    gem.endpoint = Some(format!("http://{addr}"));
+    gem.auth = ApiKeySource::None;
+    cfg.upsert(gem);
+    let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(cfg, None), None);
+    for grounded in [false, true] {
+        let body = json!({"model":"gemini-4-carbon","max_tokens":256,"stream":true,
+            "tools":[{"type":"web_search_20250305","name":"web_search","max_uses":8}],
+            "tool_choice":{"type":"tool","name":"web_search"},
+            "messages":[{"role":"user","content":"Perform a web search for the query: current release"}]});
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/p/gemini/v1/messages")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let stream = String::from_utf8(
+            to_bytes(response.into_body(), 128 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        if grounded {
+            let result = stream
+                .lines()
+                .filter_map(|line| line.strip_prefix("data: "))
+                .filter_map(|frame| serde_json::from_str::<Value>(frame).ok())
+                .find(|frame| {
+                    frame.pointer("/content_block/type") == Some(&json!("web_search_tool_result"))
+                })
+                .expect("expected Claude search result block");
+            assert_eq!(
+                result.pointer("/content_block/content/0/url"),
+                Some(&json!(source))
+            );
+            assert!(stream.contains("Answer from provider."));
+            assert!(!stream.contains("event: error"));
+        } else {
+            assert!(stream.contains("event: error") && !stream.contains("Answer from provider."));
+        }
+    }
+    provider.await.unwrap();
+}

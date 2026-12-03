@@ -122,6 +122,36 @@ pub(crate) fn retain_outbound_media<'a>(
     out
 }
 
+/// Keep oversized tool output available to the local reader for this request only. The
+/// content-addressed reference and excerpt are identical when a harness replays its history.
+pub(super) fn compact_native_tool_results(
+    messages: &mut [CanonicalMessage],
+    limit: std::num::NonZeroUsize,
+) -> HashMap<String, String> {
+    use liftgate_types::session_key::{
+        format_content_addressed_spill_filename, truncate_head_tail_lines,
+    };
+
+    let mut outputs = HashMap::new();
+    for part in messages.iter_mut().flat_map(|msg| &mut msg.parts) {
+        if let CanonicalPart::ToolResult { output, .. } = part
+            && output.len() > limit.get()
+        {
+            let path = format_content_addressed_spill_filename("tool output", output);
+            let notice =
+                format!("\nUse read_context_spill with path `{path}` for the complete output.");
+            let mut excerpt = truncate_head_tail_lines(
+                output,
+                limit.get().saturating_sub(notice.len()),
+                "tool output",
+            );
+            excerpt.push_str(&notice);
+            outputs.insert(path, std::mem::replace(output, excerpt));
+        }
+    }
+    outputs
+}
+
 pub(super) fn split_system_and_conversation_messages(
     rendered: &[CanonicalMessage],
     strip_billing: bool,
@@ -212,8 +242,21 @@ pub(super) fn extract_pure_developer_block(text: &str) -> Option<String> {
     Some(inner.trim().to_owned())
 }
 
-pub(super) fn map_platform_error_to_acp(err: PlatformApiError, model: &str) -> AcpError {
+/// Some compatible endpoints only describe prompt overflow in the invalid-request message.
+fn recognize_context_overflow(err: PlatformApiError) -> PlatformApiError {
     match err {
+        PlatformApiError::InvalidRequest { message, .. }
+            if liftgate_acp_banners::classify_upstream_error_text(&message)
+                == Some(liftgate_acp_banners::UpstreamBannerSignal::ContextLengthExceeded) =>
+        {
+            PlatformApiError::ContextLengthExceeded { message }
+        }
+        other => other,
+    }
+}
+
+pub(super) fn map_platform_error_to_acp(err: PlatformApiError, model: &str) -> AcpError {
+    match recognize_context_overflow(err) {
         PlatformApiError::RateLimited { message, .. } => AcpError::UpstreamRateLimited {
             model: model.to_owned(),
             detail: message,
@@ -225,16 +268,10 @@ pub(super) fn map_platform_error_to_acp(err: PlatformApiError, model: &str) -> A
         PlatformApiError::Timeout { elapsed_ms } => AcpError::TurnTimeout {
             seconds: (elapsed_ms / 1_000).max(1),
         },
-        PlatformApiError::InvalidRequest { message, .. }
-            if message.to_ascii_lowercase().contains("context")
-                || message.to_ascii_lowercase().contains("too long")
-                || message.to_ascii_lowercase().contains("maximum") =>
-        {
-            AcpError::ContextLengthExceeded {
-                model: model.to_owned(),
-                detail: message,
-            }
-        }
+        PlatformApiError::ContextLengthExceeded { message } => AcpError::ContextLengthExceeded {
+            model: model.to_owned(),
+            detail: message,
+        },
         other => AcpError::Rpc {
             method: "http_sse",
             code: -32000,
@@ -244,7 +281,7 @@ pub(super) fn map_platform_error_to_acp(err: PlatformApiError, model: &str) -> A
 }
 
 pub(super) fn map_platform_error_to_gateway(err: PlatformApiError, model: &str) -> GatewayError {
-    match err {
+    match recognize_context_overflow(err) {
         PlatformApiError::RateLimited { message, .. } => GatewayError::Acp {
             source: AcpError::UpstreamRateLimited {
                 model: model.to_owned(),
@@ -309,26 +346,19 @@ pub(super) fn map_platform_error_to_gateway(err: PlatformApiError, model: &str) 
             anthropic_type: "invalid_request_error",
             message: format!("invalid upstream URL `{url}`: {reason}"),
         },
-        PlatformApiError::InvalidRequest { message, .. } => {
-            let lower = message.to_ascii_lowercase();
-            if lower.contains("context") || lower.contains("too long") || lower.contains("maximum")
-            {
-                GatewayError::Acp {
-                    source: AcpError::ContextLengthExceeded {
-                        model: model.to_owned(),
-                        detail: message,
-                    },
-                }
-            } else {
-                GatewayError::UpstreamProviderHttp {
-                    status: StatusCode::BAD_REQUEST,
-                    openai_type: "invalid_request_error",
-                    openai_code: "invalid_request",
-                    anthropic_type: "invalid_request_error",
-                    message,
-                }
-            }
-        }
+        PlatformApiError::ContextLengthExceeded { message } => GatewayError::Acp {
+            source: AcpError::ContextLengthExceeded {
+                model: model.to_owned(),
+                detail: message,
+            },
+        },
+        PlatformApiError::InvalidRequest { message, .. } => GatewayError::UpstreamProviderHttp {
+            status: StatusCode::BAD_REQUEST,
+            openai_type: "invalid_request_error",
+            openai_code: "invalid_request",
+            anthropic_type: "invalid_request_error",
+            message,
+        },
         PlatformApiError::UpstreamServer { status, message } => {
             GatewayError::UpstreamProviderHttp {
                 status: if status == 503 {
@@ -363,6 +393,14 @@ pub(super) fn apply_hosted_web_policy(
         return Ok(());
     }
     let driver = resolved.profile.driver;
+    // Claude's dedicated WebSearch helper supplies this default even on dialects
+    // without an iteration budget. Preserve explicit limits on ordinary turns and fetches.
+    if driver != ProviderDriverKind::AnthropicMessages
+        && req.auxiliary_task == Some(AuxiliaryTaskKind::WebSearchSubrequest)
+        && req.hosted_web_policy.search.max_uses == Some(8)
+    {
+        req.hosted_web_policy.search.max_uses = None;
+    }
     req.hosted_web_policy.validate(driver)?;
     if !resolved.capabilities.supports_native_web_search {
         if req.force_native_web_search || req.force_native_web_fetch {
@@ -373,7 +411,9 @@ pub(super) fn apply_hosted_web_policy(
         req.enable_native_web_search = false;
         req.enable_native_web_fetch = false;
     } else if matches!(driver, ProviderDriverKind::GoogleGemini)
-        && (req.force_native_web_fetch || req.force_native_web_search)
+        && (req.force_native_web_fetch
+            || (req.force_native_web_search
+                && req.auxiliary_task != Some(AuxiliaryTaskKind::WebSearchSubrequest)))
     {
         return Err(ProtocolError::UnsupportedWebPolicy {
             reason: "this Gemini dialect cannot require a specific hosted tool",

@@ -41,6 +41,8 @@ use tower::ServiceExt;
 
 struct DummyAcpBackend;
 
+impl liftgate_server::agy_instances::ManagedAgyBackend for DummyAcpBackend {}
+
 impl AcpBackend for DummyAcpBackend {
     fn available_models(&self) -> Vec<AvailableModel> {
         vec![AvailableModel {
@@ -187,8 +189,12 @@ fn build_test_router(
     telemetry.set_provider_registry(Arc::new(registry));
     let limits = GatewayLimits::default();
     let pool = Arc::new(SessionPool::new(limits));
+    let backend = Arc::new(DummyAcpBackend);
     let state = AppState {
-        backend: Arc::new(DummyAcpBackend),
+        backend: Arc::clone(&backend),
+        agy_backends: Arc::new(liftgate_server::agy_instances::AgyBackendPool::single(
+            Arc::clone(&backend),
+        )),
         pool,
         telemetry: Arc::clone(&telemetry),
         config: GatewayRuntimeConfig {
@@ -225,5 +231,7 @@ mod provider_admin;
 
 #[cfg(unix)]
 mod quota;
+
+mod multi_instance;
 
 mod request_policy;

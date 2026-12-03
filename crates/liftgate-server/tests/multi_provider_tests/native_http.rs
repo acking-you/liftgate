@@ -708,3 +708,69 @@ for raw in sys.stdin:
         "Turn 2 prompt must carry restored tool_call and tool_result history: {logged}"
     );
 }
+
+#[tokio::test]
+async fn gemini_flushes_buffered_text_before_thought_and_search_events() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let upstream = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_raw_http_body(&mut socket).await;
+        let frame = json!({"candidates":[{"content":{"role":"model","parts":[
+            {"text":"https://"},
+            {"thought":true,"text":"first-thought"},
+            {"text":"http"},
+            {"toolCall":{"toolType":"GOOGLE_SEARCH_WEB","args":{"queries":["source-query"]}}},
+            {"text":"last-answer"}
+        ]},"finishReason":"STOP"}]});
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {frame}\n\n"
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+    });
+    let mut cfg = ProviderRegistryConfig::default();
+    let mut gem =
+        ProviderProfileConfig::builtin(ProviderId::gemini(), ProviderDriverKind::GoogleGemini);
+    gem.endpoint = Some(format!("http://{addr}"));
+    gem.auth = ApiKeySource::None;
+    cfg.upsert(gem);
+    let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(cfg, None), None);
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/gemini/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"model":"gemini-4-carbon","stream":true,"input":"Compare two sources",
+                        "tools":[{"type":"web_search"}]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+    let events = std::str::from_utf8(&body).unwrap();
+    let mut remaining = events;
+    for marker in [
+        r#""delta":"https://""#,
+        "first-thought",
+        r#""delta":"http""#,
+        "source-query",
+        "last-answer",
+    ] {
+        remaining = remaining
+            .split_once(marker)
+            .unwrap_or_else(|| panic!("missing ordered event {marker}: {events}"))
+            .1;
+    }
+    upstream.await.unwrap();
+}

@@ -6,6 +6,7 @@ use super::*;
 )]
 pub(super) async fn run_turn_pipeline<B: AcpBackend>(
     backend: Arc<B>,
+    protocol: TaskProtocol,
     initial_lease: SessionLeaseGuard<B>,
     mut session_reused: bool,
     vision_offload_enabled: bool,
@@ -90,7 +91,14 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
     let mut outbound_prompt_bytes = estimate_acp_blocks_bytes(&current_prompt_blocks);
     let mut initial_acp_blocks: Arc<[AcpPromptBlock]> = Arc::from(current_prompt_blocks);
 
-    let mut state = TurnStreamState::new(initial_context_used);
+    let mut state = TurnStreamState::for_request(
+        initial_context_used,
+        &req,
+        protocol,
+        &task_guard,
+        &optimization,
+        deadline,
+    );
     let mut deferred_soft_cancel_drain: Option<BoxedPromptFuture> = None;
     let mut last_step_started_ms: u64;
     let mut last_suppressed_banners: Vec<String>;
@@ -232,7 +240,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     return;
                 }
                 () = sleep_until_opt(state.commentary_idle_deadline), if state.commentary_idle_deadline.is_some() => {
-                    if !emit_commentary_boundary_if_needed(&mut state, &events_tx, &cancel).await {
+                    if !emit_commentary_boundary_if_needed(&task_guard, &mut state, &events_tx, &cancel).await {
                         return;
                     }
                 }
@@ -492,12 +500,24 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
             {
                 tracing::warn!(%session_id, %active_model, stalled_secs, "replaying stalled ACP turn on a fresh session");
                 let pool = Arc::clone(old_lease.pool());
+                let replay_provider_id = old_lease.provider_id().to_owned();
+                let replay_agy_backends = old_lease.agy_backends_clone();
                 drop(prompt_fut);
                 old_lease.finish_ephemeral();
                 let result = tokio::select! {
                     biased;
                     () = cancel.cancelled() => return,
-                    result = plan.open(&backend, &pool, &acp_mode, task_guard.hub(), deadline, timeout_secs, false) => result,
+                    result = plan.open(
+                        replay_provider_id,
+                        &backend,
+                        replay_agy_backends,
+                        &pool,
+                        &acp_mode,
+                        task_guard.hub(),
+                        deadline,
+                        timeout_secs,
+                        false,
+                    ) => result,
                 };
                 match result {
                     Ok((fresh, blocks, route)) => {
@@ -510,7 +530,14 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                         route_meta = route;
                         outbound_prompt_bytes = estimate_acp_blocks_bytes(&blocks);
                         initial_acp_blocks = blocks.into();
-                        state = TurnStreamState::new(0);
+                        state = TurnStreamState::for_request(
+                            0,
+                            &req,
+                            protocol,
+                            &task_guard,
+                            &optimization,
+                            deadline,
+                        );
                         continue 'attempt_loop;
                     }
                     Err(err) => {
@@ -621,6 +648,17 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                         parser.finish(&mut state.parsed_buf);
                         if !emit_parsed_items(&req, &task_guard, &mut state, &events_tx, &cancel)
                             .await
+                        {
+                            return;
+                        }
+                        if !flush_pending_grounding_text(
+                            &req,
+                            &task_guard,
+                            &mut state,
+                            &events_tx,
+                            &cancel,
+                        )
+                        .await
                         {
                             return;
                         }
@@ -793,7 +831,6 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                 final_lease.model_id(),
                 &full_messages,
                 &assistant_msg,
-                &state.raw_merged_text,
             );
             let dialogue_hash =
                 hash_dialogue_with_reply(final_lease.model_id(), &full_messages, &assistant_msg);

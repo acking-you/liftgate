@@ -1,13 +1,139 @@
 use super::*;
 
 #[tokio::test]
+async fn claude_edit_replays_streamed_arguments_after_the_tool_is_removed() {
+    let args = json!({"file_path":"lib.rs","old_string":"before","new_string":"after"});
+    let user = json!({"role":"user","content":"Edit lib.rs."});
+    let read = json!({"name":"Read","input_schema":{"type":"object"}});
+    let edit = json!({"name":"Edit","input_schema":{
+        "type":"object", "required":["file_path","old_string","new_string"],
+        "properties":{"file_path":{"type":"string"},"old_string":{"type":"string"},
+            "new_string":{"type":"string"},"replace_all":{"type":"boolean","default":false}}
+    }});
+    for mcp in [false, true] {
+        let mut scripts = if mcp {
+            vec![MockScript::McpInteractive {
+                steps: vec![
+                    McpMockStep::CallTool {
+                        usage_used: 1000,
+                        thoughts: vec![],
+                        pre_text_templates: vec![],
+                        mcp_name: "Edit".into(),
+                        arguments: args.clone(),
+                        expect_reply_substrings: vec!["applied"],
+                    },
+                    McpMockStep::FinalReply {
+                        usage_used: 1050,
+                        thoughts: vec![],
+                        chunks_template: vec!["Done.".into()],
+                        final_usage: AcpUsage::default(),
+                    },
+                ],
+                cancelled_usage: AcpUsage::default(),
+            }]
+        } else {
+            let call = json!({"name":"Edit","arguments":args});
+            let mut retry = call.clone();
+            retry["arguments"]["replace_all"] = json!(false);
+            vec![
+                MockScript::Immediate {
+                    thoughts: vec![],
+                    chunks_template: vec![format!(
+                        "<agy_tool_call_{{NONCE}}>{call}</agy_tool_call_{{NONCE}}>\n<agy_tool_call_{{NONCE}}>{retry}</agy_tool_call_{{NONCE}}>"
+                    )],
+                },
+                MockScript::Immediate {
+                    thoughts: vec![],
+                    chunks_template: vec!["Done.".into()],
+                },
+            ]
+        };
+        scripts.push(MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Summary.".into()],
+        });
+        let backend = Arc::new(MockAcpBackend::new(scripts));
+        let state = if mcp {
+            test_state_with_mcp(backend, 30, None).await
+        } else {
+            test_state(backend, 30, None)
+        };
+        let app = build_router(state.clone());
+        let first = post_turn(
+            &app,
+            "/v1/messages",
+            json!({
+                "model":"claude-opus-4-6","max_tokens":1024,"stream":true,"tools":[edit,read],"messages":[user]
+            }),
+        )
+        .await;
+        assert_eq!(first.status(), StatusCode::OK);
+        let frames = parse_sse_events(&first.into_body().collect().await.unwrap().to_bytes());
+        let tool = frames
+            .iter()
+            .find_map(|(_, event)| {
+                event
+                    .get("content_block")
+                    .filter(|block| block["type"] == "tool_use")
+            })
+            .unwrap();
+        let input: String = frames
+            .iter()
+            .filter_map(|(_, event)| event.pointer("/delta/partial_json").and_then(Value::as_str))
+            .collect();
+        let input: Value = serde_json::from_str(&input).unwrap();
+        assert_eq!(input["replace_all"], false);
+        let mut messages = vec![
+            user.clone(),
+            json!({"role":"assistant","content":[{
+                "type":"tool_use","id":tool["id"],"name":tool["name"],"input":input
+            }]}),
+            json!({"role":"user","content":[{"type":"tool_result","tool_use_id":tool["id"],"content":"applied"}]}),
+        ];
+        let (status, reply) = post_json(
+            &app,
+            "/v1/messages",
+            json!({
+                "model":"claude-opus-4-6","max_tokens":1024,"tools":[read],"messages":messages
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["content"][0]["text"], "Done.");
+        messages.push(json!({"role":"assistant","content":reply["content"]}));
+        messages.push(json!({"role":"user","content":"Create a detailed summary of the conversation so far."}));
+        let (status, summary) = post_json(
+            &app,
+            "/v1/messages",
+            json!({
+                "model":"claude-opus-4-6","max_tokens":1024,"tools":[],
+                "system":"You are a helpful AI assistant tasked with summarizing conversations.",
+                "messages":messages
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{summary}");
+        assert_eq!(summary["content"][0]["text"], "Summary.");
+        assert_eq!(state.pool.snapshot().total_sessions_created, 1);
+    }
+}
+
+#[tokio::test]
 async fn anthropic_messages_streaming_and_nonstreaming_mcp_tool_cascade_preserves_toolu_ids() {
     let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
         steps: vec![
             McpMockStep::CallTool {
-                usage_used: 7_400,
+                usage_used: 7_000,
                 thoughts: vec!["Checking git status first.".to_owned()],
-                pre_text_templates: vec![],
+                pre_text_templates: vec!["Reading the previous output.".into()],
+                mcp_name: "read_context_spill".into(),
+                arguments: json!({"path":"missing-spill.txt","start_line":1,"max_lines":20}),
+                expect_reply_substrings: vec![],
+            },
+            McpMockStep::CallTool {
+                usage_used: 7_400,
+                thoughts: vec!["Now inspect the worktree.".into()],
+                pre_text_templates: vec!["\n\nChecking the diff.".into()],
                 mcp_name: "Bash".to_owned(),
                 arguments: json!({ "command": "git status --short" }),
                 expect_reply_substrings: vec![
@@ -72,6 +198,19 @@ async fn anthropic_messages_streaming_and_nonstreaming_mcp_tool_cascade_preserve
         .unwrap();
     assert_eq!(m1.status(), StatusCode::OK);
     let m1_events = parse_sse_events(&m1.into_body().collect().await.unwrap().to_bytes());
+    let text_blocks = m1_events
+        .iter()
+        .filter(|(ev, d)| ev == "content_block_start" && d["content_block"]["type"] == "text")
+        .count();
+    assert_eq!(text_blocks, 1);
+    let commentary: String = m1_events
+        .iter()
+        .filter_map(|(_, d)| d.pointer("/delta/text").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        commentary,
+        "Reading the previous output.\n\nChecking the diff."
+    );
     let tool_start = m1_events
         .iter()
         .find(|(ev, d)| ev == "content_block_start" && d["content_block"]["type"] == "tool_use")
@@ -109,6 +248,7 @@ async fn anthropic_messages_streaming_and_nonstreaming_mcp_tool_cascade_preserve
                                 "role": "assistant",
                                 "content": [
                                     { "type": "thinking", "thinking": "Checking git status first.", "signature": "agy_thought_v1" },
+                                    { "type": "text", "text": commentary },
                                     { "type": "tool_use", "id": toolu_id, "name": "Bash", "input": { "command": "git status --short" } }
                                 ]
                             },

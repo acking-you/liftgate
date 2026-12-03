@@ -57,7 +57,7 @@ pub struct AgyLaunch {
 
 /// Static-dispatch trait abstracting ACP agent operations so HTTP handlers & session pooling
 /// run with zero `dyn` overhead and deterministic mockability in tests.
-pub trait AcpBackend: Send + Sync + 'static {
+pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 'static {
     fn available_models(&self) -> Vec<AvailableModel>;
 
     /// How this backend starts `agy acp`, reused for `agy /usage` quota reads.

@@ -217,7 +217,7 @@ pub(super) async fn forward_acp_update(
                 let thought_chars = content.text.chars().count();
                 state.step_thought_chars = state.step_thought_chars.saturating_add(thought_chars);
                 task_guard.record_thought(&content.text);
-                if !emit_commentary_boundary_if_needed(state, events_tx, cancel).await {
+                if !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await {
                     return false;
                 }
                 if req.include_thinking && !req.omit_thinking_text {
@@ -259,7 +259,8 @@ pub(super) async fn forward_acp_update(
                 } else {
                     task_guard.mark_calling_client_tool();
                 }
-                return emit_commentary_boundary_if_needed(state, events_tx, cancel).await;
+                return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel)
+                    .await;
             }
             if state.emitted_client_tool {
                 tracing::info!(
@@ -271,10 +272,11 @@ pub(super) async fn forward_acp_update(
                 state.halted_post_tool_runaway = true;
                 return true;
             }
-            if !emit_commentary_boundary_if_needed(state, events_tx, cancel).await {
+            if !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await {
                 return false;
             }
             if is_acp_web_search(&kind, &name, &title) {
+                state.start_web_search(&tool_call_id);
                 if state.seen_search_ids.insert(tool_call_id.clone()) {
                     task_guard.record_web_search();
                 }
@@ -304,6 +306,9 @@ pub(super) async fn forward_acp_update(
                 .await;
             }
             if is_acp_web_fetch(&kind, &name) {
+                if state.split_web_fetch {
+                    state.flush_text_part();
+                }
                 if state.seen_fetch_ids.insert(tool_call_id.clone()) {
                     task_guard.record_web_fetch();
                 }
@@ -313,9 +318,14 @@ pub(super) async fn forward_acp_update(
                 let phase = classify_acp_tool_status(&status);
                 if phase == AcpToolStatusKind::InProgress {
                     if !tool_call_id.is_empty() {
-                        state
-                            .active_fetches
-                            .insert(tool_call_id.clone(), (url.clone(), pattern.clone()));
+                        state.active_fetches.insert(
+                            tool_call_id.clone(),
+                            ActiveWebFetch {
+                                url: url.clone(),
+                                pattern: pattern.clone(),
+                                emitted_start: true,
+                            },
+                        );
                     }
                     return send_cancel_safe(
                         events_tx,
@@ -383,16 +393,18 @@ pub(super) async fn forward_acp_update(
             raw_input,
         } => {
             if name.starts_with(ACP_MCP_TOOL_PREFIX) {
-                return emit_commentary_boundary_if_needed(state, events_tx, cancel).await;
+                return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel)
+                    .await;
             }
             let new_query = extract_acp_search_query(raw_input.as_deref(), args.as_deref(), &title);
             let is_known_search = state.active_searches.contains_key(&tool_call_id)
                 || state.seen_search_ids.contains(&tool_call_id)
                 || is_acp_web_search(&kind, &name, &title);
             if is_known_search {
-                if !emit_commentary_boundary_if_needed(state, events_tx, cancel).await {
+                if !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await {
                     return false;
                 }
+                state.start_web_search(&tool_call_id);
                 if !tool_call_id.is_empty() && state.seen_search_ids.insert(tool_call_id.clone()) {
                     task_guard.record_web_search();
                 }
@@ -432,7 +444,7 @@ pub(super) async fn forward_acp_update(
                 || state.seen_fetch_ids.contains(&tool_call_id)
                 || is_acp_web_fetch(&kind, &name);
             if is_known_fetch {
-                if !emit_commentary_boundary_if_needed(state, events_tx, cancel).await {
+                if !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await {
                     return false;
                 }
                 if !tool_call_id.is_empty() && state.seen_fetch_ids.insert(tool_call_id.clone()) {
@@ -442,12 +454,17 @@ pub(super) async fn forward_acp_update(
                     extract_acp_fetch_target(raw_input.as_deref(), args.as_deref(), &title);
                 let phase = classify_acp_tool_status(&status);
                 if phase != AcpToolStatusKind::InProgress {
-                    let had_started = state.active_fetches.remove(&tool_call_id);
-                    let (prev_url, prev_pat) = had_started.clone().unwrap_or_default();
-                    let resolved_url = new_url.unwrap_or(prev_url);
-                    let resolved_pat = new_pat.or(prev_pat);
-                    if had_started.is_none()
-                        && !send_cancel_safe(
+                    let pending = state
+                        .active_fetches
+                        .remove(&tool_call_id)
+                        .unwrap_or_default();
+                    let resolved_url = new_url.unwrap_or(pending.url);
+                    let resolved_pat = new_pat.or(pending.pattern);
+                    if !pending.emitted_start {
+                        if state.split_web_fetch {
+                            state.flush_text_part();
+                        }
+                        if !send_cancel_safe(
                             events_tx,
                             TurnEvent::WebFetchStart {
                                 call_id: tool_call_id.clone(),
@@ -457,8 +474,9 @@ pub(super) async fn forward_acp_update(
                             cancel,
                         )
                         .await
-                    {
-                        return false;
+                        {
+                            return false;
+                        }
                     }
                     let outcome = match phase {
                         AcpToolStatusKind::Completed | AcpToolStatusKind::InProgress => {
@@ -492,10 +510,10 @@ pub(super) async fn forward_acp_update(
                 }
                 let entry = state.active_fetches.entry(tool_call_id).or_default();
                 if let Some(u) = new_url {
-                    entry.0 = u;
+                    entry.url = u;
                 }
                 if new_pat.is_some() {
-                    entry.1 = new_pat;
+                    entry.pattern = new_pat;
                 }
                 return true;
             }
@@ -608,6 +626,7 @@ pub(super) fn upgrade_acp_error(err: AcpError, model: &ModelId) -> AcpError {
         | AcpError::UpstreamAgentTerminated { .. }
         | AcpError::CorruptedToolCallStream { .. }
         | AcpError::UnclosedToolCallStream { .. }
+        | AcpError::LocalContinuationLimit { .. }
         | AcpError::EmptyUpstreamResponse { .. }
         | AcpError::Cancelled
         | AcpError::ContextLengthExceeded { .. } => err,

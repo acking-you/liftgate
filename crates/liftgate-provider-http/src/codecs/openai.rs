@@ -69,7 +69,7 @@ pub(super) fn build_openai_responses_request(
                     call_id,
                     name,
                     arguments,
-                    is_custom,
+                    ..
                 } => {
                     flush_msg_parts(&mut msg_parts, &mut items);
                     // Only emit proprietary `custom_tool_call` items when the outbound tool spec
@@ -86,7 +86,7 @@ pub(super) fn build_openai_responses_request(
                             "input": arguments,
                         }));
                     } else {
-                        let fn_args = ensure_json_function_arguments(name, arguments, *is_custom);
+                        let fn_args = ensure_json_function_arguments(name, arguments);
                         items.push(json!({
                             "type": "function_call",
                             "call_id": call_id,
@@ -160,13 +160,22 @@ pub(super) fn build_openai_responses_request(
         if policy.offline_only {
             tool["external_web_access"] = Value::Bool(false);
         }
-        let limits = if policy.search == Default::default() {
-            &policy.fetch
-        } else {
+        let limits = if !policy.search.allowed_domains.is_empty()
+            || !policy.search.blocked_domains.is_empty()
+        {
             &policy.search
+        } else {
+            &policy.fetch
         };
         if !limits.allowed_domains.is_empty() || !limits.blocked_domains.is_empty() {
-            tool["filters"] = json!(limits);
+            let mut filters = serde_json::Map::new();
+            if !limits.allowed_domains.is_empty() {
+                filters.insert("allowed_domains".to_owned(), json!(limits.allowed_domains));
+            }
+            if !limits.blocked_domains.is_empty() {
+                filters.insert("blocked_domains".to_owned(), json!(limits.blocked_domains));
+            }
+            tool["filters"] = Value::Object(filters);
         }
         tools_json.push(tool);
     }
@@ -175,8 +184,7 @@ pub(super) fn build_openai_responses_request(
     body.insert("model".to_owned(), Value::String(input.model.clone()));
     body.insert("stream".to_owned(), Value::Bool(true));
     body.insert("store".to_owned(), Value::Bool(false));
-    body.insert("input".to_owned(), Value::Array(items));
-
+    let official_openai = is_official_openai_endpoint(&input.endpoint);
     let joined_sys = input
         .system_blocks
         .iter()
@@ -185,8 +193,17 @@ pub(super) fn build_openai_responses_request(
         .collect::<Vec<_>>()
         .join("\n\n");
     if !joined_sys.is_empty() {
-        body.insert("instructions".to_owned(), Value::String(joined_sys));
+        if official_openai && uses_turn_scoped_instructions(&input.model) {
+            // GPT-6.2 appends top-level instructions after the cacheable history.
+            items.insert(
+                0,
+                json!({"type":"message","role":"developer","content":joined_sys}),
+            );
+        } else {
+            body.insert("instructions".to_owned(), Value::String(joined_sys));
+        }
     }
+    body.insert("input".to_owned(), Value::Array(items));
     if input.forced_web_tool.is_some() {
         body.insert("tool_choice".to_owned(), json!({"type":"web_search"}));
     }
@@ -209,7 +226,6 @@ pub(super) fn build_openai_responses_request(
             Value::Number(max_tok.into()),
         );
     }
-    let official_openai = is_official_openai_endpoint(&input.endpoint);
     if let Some(ref cache_key) = input.prompt_cache_key
         && !cache_key.is_empty()
         && official_openai
@@ -260,14 +276,20 @@ pub(super) fn build_openai_responses_request(
     ))
 }
 
-fn ensure_json_function_arguments(name: &str, raw: &str, is_custom: bool) -> String {
-    if !is_custom
-        && serde_json::from_str::<Value>(raw)
-            .ok()
-            .is_some_and(|v| v.is_object())
-    {
-        return raw.to_owned();
-    }
+/// Responses models starting at GPT-6.2 place top-level instructions after the input.
+fn uses_turn_scoped_instructions(model: &str) -> bool {
+    let Some(version) = model.strip_prefix("gpt-").and_then(|s| s.split('-').next()) else {
+        return false;
+    };
+    let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
+    major
+        .parse::<u32>()
+        .ok()
+        .zip(minor.parse::<u32>().ok())
+        .is_some_and(|version| version >= (6, 2))
+}
+
+fn ensure_json_function_arguments(name: &str, raw: &str) -> String {
     if serde_json::from_str::<Value>(raw)
         .ok()
         .is_some_and(|v| v.is_object())
@@ -288,11 +310,10 @@ fn ensure_json_function_arguments(name: &str, raw: &str, is_custom: bool) -> Str
 
 #[derive(Default)]
 struct PendingOpenAiItem {
-    pub(super) call_id: String,
-    pub(super) name: String,
-    pub(super) is_custom: bool,
+    call_id: String,
+    name: String,
+    is_custom: bool,
     args_buf: String,
-    pub(super) emitted: bool,
 }
 
 pub(super) async fn decode_openai_sse(
@@ -301,17 +322,18 @@ pub(super) async fn decode_openai_sse(
 ) -> Result<(), PlatformApiError> {
     let mut items_by_id: HashMap<String, PendingOpenAiItem> = HashMap::new();
     let mut saw_tool_call = false;
-    let mut completed = false;
-
-    while let Some(frame_res) = rx.recv().await {
+    let stop_reason = loop {
+        let Some(frame_res) = rx.recv().await else {
+            break None;
+        };
         let frame = frame_res?;
         let data = frame.data.trim();
         if data.is_empty() || data == "[DONE]" {
             continue;
         }
-        let Ok(val) = serde_json::from_str::<Value>(data) else {
-            continue;
-        };
+        let val: Value = serde_json::from_str(data).map_err(|e| PlatformApiError::Protocol {
+            message: format!("malformed OpenAI SSE JSON frame: {e}"),
+        })?;
         let ev_type = val
             .get("type")
             .and_then(Value::as_str)
@@ -365,7 +387,6 @@ pub(super) async fn decode_openai_sse(
                                 name,
                                 is_custom: item_type == "custom_tool_call",
                                 args_buf: String::new(),
-                                emitted: false,
                             },
                         );
                     }
@@ -376,6 +397,14 @@ pub(super) async fn decode_openai_sse(
                     && let Some(delta) = val.get("delta").and_then(Value::as_str)
                     && let Some(entry) = items_by_id.get_mut(item_id)
                 {
+                    if entry.args_buf.len().saturating_add(delta.len())
+                        > crate::sse::MAX_SSE_FRAME_BYTES
+                    {
+                        return Err(PlatformApiError::Protocol {
+                            message: "OpenAI streamed tool arguments exceed the SSE size limit"
+                                .to_owned(),
+                        });
+                    }
                     entry.args_buf.push_str(delta);
                 }
             }
@@ -401,15 +430,13 @@ pub(super) async fn decode_openai_sse(
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_owned();
+                            let pending = items_by_id.remove(item_id);
                             let args = item
                                 .get(if is_custom { "input" } else { "arguments" })
                                 .and_then(Value::as_str)
                                 .map(str::to_owned)
-                                .or_else(|| items_by_id.get(item_id).map(|e| e.args_buf.clone()))
+                                .or_else(|| pending.map(|e| e.args_buf))
                                 .unwrap_or_else(|| "{}".to_owned());
-                            if let Some(entry) = items_by_id.get_mut(item_id) {
-                                entry.emitted = true;
-                            }
                             saw_tool_call = true;
                             let _ = tx
                                 .send(Ok(NativeStreamEvent::ToolCall {
@@ -434,7 +461,7 @@ pub(super) async fn decode_openai_sse(
                     }
                 }
             }
-            "response.completed" => {
+            "response.completed" | "response.incomplete" => {
                 if let Some(resp) = val.get("response")
                     && let Some(u) = resp.get("usage")
                 {
@@ -451,7 +478,13 @@ pub(super) async fn decode_openai_sse(
                         .and_then(|d| d.get("cached_tokens"))
                         .and_then(Value::as_u64)
                         .unwrap_or(0);
-                    let uncached_input_tokens = raw_input_tokens.saturating_sub(cached_read_tokens);
+                    let cached_write_tokens = u
+                        .pointer("/input_tokens_details/cache_write_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let uncached_input_tokens = raw_input_tokens
+                        .saturating_sub(cached_read_tokens)
+                        .saturating_sub(cached_write_tokens);
                     let total_tokens = u
                         .get("total_tokens")
                         .and_then(Value::as_u64)
@@ -463,79 +496,40 @@ pub(super) async fn decode_openai_sse(
                             output_tokens,
                             thought_tokens,
                             cached_read_tokens,
-                            cached_write_tokens: 0,
+                            cached_write_tokens,
                         })))
                         .await;
                 }
                 let stop_reason = if saw_tool_call {
                     "tool_use"
+                } else if ev_type == "response.incomplete" {
+                    "max_tokens"
                 } else {
                     "end_turn"
                 }
                 .to_owned();
-                let _ = tx
-                    .send(Ok(NativeStreamEvent::Completed { stop_reason }))
-                    .await;
-                completed = true;
-            }
-            "response.incomplete" => {
-                if let Some(resp) = val.get("response")
-                    && let Some(u) = resp.get("usage")
-                {
-                    let raw_input_tokens =
-                        u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
-                    let output_tokens = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-                    let thought_tokens = u
-                        .get("output_tokens_details")
-                        .and_then(|d| d.get("reasoning_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let cached_read_tokens = u
-                        .get("input_tokens_details")
-                        .and_then(|d| d.get("cached_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let uncached_input_tokens = raw_input_tokens.saturating_sub(cached_read_tokens);
-                    let total_tokens = u
-                        .get("total_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_else(|| raw_input_tokens.saturating_add(output_tokens));
-                    let _ = tx
-                        .send(Ok(NativeStreamEvent::Usage(AcpUsage {
-                            total_tokens,
-                            input_tokens: uncached_input_tokens,
-                            output_tokens,
-                            thought_tokens,
-                            cached_read_tokens,
-                            cached_write_tokens: 0,
-                        })))
-                        .await;
-                }
-                let stop_reason = if saw_tool_call {
-                    "tool_use"
-                } else {
-                    "max_tokens"
-                }
-                .to_owned();
-                let _ = tx
-                    .send(Ok(NativeStreamEvent::Completed { stop_reason }))
-                    .await;
-                completed = true;
+                break Some(stop_reason);
             }
             "response.failed" | "error" => {
                 let err_obj = val
-                    .get("response")
-                    .and_then(|r| r.get("error"))
-                    .or_else(|| val.get("error"));
-                let code = err_obj
-                    .and_then(|e| e.get("code"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                    .pointer("/response/error")
+                    .or_else(|| val.get("error"))
+                    .unwrap_or(&val);
+                let code = err_obj.get("code").and_then(Value::as_str).unwrap_or("");
                 let msg = err_obj
-                    .and_then(|e| e.get("message"))
+                    .get("message")
                     .and_then(Value::as_str)
                     .unwrap_or("upstream OpenAI stream failed")
                     .to_owned();
+                if code == "context_length_exceeded" {
+                    return Err(PlatformApiError::ContextLengthExceeded { message: msg });
+                }
+                if code == "insufficient_quota" {
+                    return Err(PlatformApiError::QuotaExhausted {
+                        status: 429,
+                        message: msg,
+                    });
+                }
                 let lower = msg.to_ascii_lowercase();
                 if code.contains("rate_limit")
                     || lower.contains("rate limit")
@@ -554,9 +548,9 @@ pub(super) async fn decode_openai_sse(
             }
             _ => {}
         }
-    }
+    };
 
-    if let Some(pending) = items_by_id.values().find(|p| !p.emitted) {
+    if let Some(pending) = items_by_id.values().next() {
         return Err(PlatformApiError::Protocol {
             message: format!(
                 "OpenAI SSE stream closed with unfinished {} `{}` ({})",
@@ -571,10 +565,11 @@ pub(super) async fn decode_openai_sse(
         });
     }
 
-    if !completed {
-        return Err(PlatformApiError::Protocol {
-            message: "OpenAI SSE stream ended before terminal response.completed event".to_owned(),
-        });
-    }
+    let stop_reason = stop_reason.ok_or_else(|| PlatformApiError::Protocol {
+        message: "OpenAI SSE stream ended before terminal response.completed event".to_owned(),
+    })?;
+    let _ = tx
+        .send(Ok(NativeStreamEvent::Completed { stop_reason }))
+        .await;
     Ok(())
 }

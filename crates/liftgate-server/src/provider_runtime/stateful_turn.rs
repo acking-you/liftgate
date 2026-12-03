@@ -86,10 +86,25 @@ pub(super) fn execute_stateful_dialect_turn(
             &resolved.optimization,
         ));
 
+    let data_dir = telemetry
+        .provider_registry()
+        .resolved_data_dir(&resolved.profile);
+    if let Some(ref dir) = data_dir
+        && let Err(err) = crate::agy_instances::ensure_instance_dir(dir)
+    {
+        tracing::warn!(
+            provider_id = %provider_id_str,
+            path = %dir.display(),
+            %err,
+            "failed to create isolated provider data_dir"
+        );
+    }
+
     let env = stateful_child_env(
         &resolved.profile,
         resolved.api_key.as_deref(),
         resolved.effective_proxy.as_ref(),
+        data_dir.as_deref(),
     );
 
     let spawn_cfg = StdioSpawnConfig {
@@ -374,8 +389,8 @@ pub(super) fn execute_stateful_dialect_turn(
 
     let mcp_server_for_worker = cfg.mcp_server.clone();
     let enable_native_web_search = effective_native_web_search;
-    let client_emits_web_search = req.enable_native_web_search && !req.gateway_web_search_injected;
-    let client_emits_web_fetch = req.enable_native_web_fetch && !req.gateway_web_fetch_injected;
+    let client_emits_web_search = req.caller_web_search();
+    let client_emits_web_fetch = req.caller_web_fetch();
     let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
 
     let cap = cfg.limits.channel_capacity().get();

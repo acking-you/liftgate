@@ -119,7 +119,9 @@ impl<'a> ColdSessionPlan<'a> {
     )]
     pub(super) async fn open<B: AcpBackend>(
         self,
+        provider_id: String,
         backend: &Arc<B>,
+        agy_backends: Option<Arc<crate::agy_instances::AgyBackendPool<B>>>,
         pool: &Arc<SessionPool>,
         mode: &AcpModeId,
         telemetry: &TelemetryHub,
@@ -151,6 +153,7 @@ impl<'a> ColdSessionPlan<'a> {
             // retires the process-per-session worker unless the lease is handed off.
             let guard = SessionLeaseGuard::new_fresh(
                 created.session_id,
+                provider_id,
                 self.nonce,
                 self.model.clone(),
                 self.req.client_tools.clone(),
@@ -158,6 +161,7 @@ impl<'a> ColdSessionPlan<'a> {
                 Arc::clone(pool),
                 Arc::clone(backend),
             )
+            .with_agy_backends(agy_backends)
             .with_mcp_handle(self.handle);
             configure_new_session(
                 backend.as_ref(),

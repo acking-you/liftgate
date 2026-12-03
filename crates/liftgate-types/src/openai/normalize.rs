@@ -558,6 +558,12 @@ pub fn normalize_responses_request_with_options(
         hosted_web_policy,
         auxiliary_task,
         previous_response_id: req.previous_response_id.clone(),
+        prompt_cache_key: req
+            .prompt_cache_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty() && key.len() <= 64 && !key.chars().any(char::is_control))
+            .map(str::to_owned),
         retain_response_history: req.store.unwrap_or(true),
         reasoning_effort,
         include_thinking,

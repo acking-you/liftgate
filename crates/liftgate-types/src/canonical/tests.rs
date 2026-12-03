@@ -290,3 +290,17 @@ fn dsh_and_pi_auxiliary_web_tools_and_outbound_skill_compaction() {
         (true, false)
     );
 }
+
+#[test]
+fn extracts_markdown_links_with_balanced_parentheses_in_url() {
+    let sample = "Broken [link](https://example.org/a(b and [Rust](https://en.wikipedia.org/wiki/Rust_(programming_language) \"A [reference] (2024)\") for background.";
+    let links = extract_markdown_links(sample);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].title, "Rust");
+    assert_eq!(links[0].start_char, sample.find("[Rust]").unwrap());
+    assert_eq!(links[0].end_char, sample.find(" for background").unwrap());
+    assert_eq!(
+        links[0].url,
+        "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+    );
+}

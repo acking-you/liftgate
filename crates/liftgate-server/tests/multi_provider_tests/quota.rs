@@ -4,6 +4,9 @@ use super::*;
 struct FakeAgyBackend(std::path::PathBuf);
 
 #[cfg(unix)]
+impl liftgate_server::agy_instances::ManagedAgyBackend for FakeAgyBackend {}
+
+#[cfg(unix)]
 impl AcpBackend for FakeAgyBackend {
     fn available_models(&self) -> Vec<AvailableModel> {
         Vec::new()
@@ -101,8 +104,12 @@ echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","
     let telemetry = Arc::new(TelemetryHub::new());
     telemetry.set_provider_registry(Arc::new(ProviderRuntimeRegistry::in_memory(reg_cfg, None)));
     let limits = GatewayLimits::default();
+    let backend = Arc::new(FakeAgyBackend(fake_agy));
     let state = AppState {
-        backend: Arc::new(FakeAgyBackend(fake_agy)),
+        backend: Arc::clone(&backend),
+        agy_backends: Arc::new(liftgate_server::agy_instances::AgyBackendPool::single(
+            Arc::clone(&backend),
+        )),
         pool: Arc::new(SessionPool::new(limits)),
         telemetry,
         config: GatewayRuntimeConfig {

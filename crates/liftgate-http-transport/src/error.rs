@@ -27,6 +27,9 @@ pub enum PlatformApiError {
     #[error("upstream rejected request (HTTP {status}): {message}")]
     InvalidRequest { status: u16, message: String },
 
+    #[error("upstream context window exceeded: {message}")]
+    ContextLengthExceeded { message: String },
+
     #[error("upstream model or endpoint not found (HTTP {status}): {message}")]
     NotFound { status: u16, message: String },
 
@@ -60,6 +63,7 @@ impl PlatformApiError {
             | Self::InvalidUrl { .. }
             | Self::AuthenticationFailed { .. }
             | Self::InvalidRequest { .. }
+            | Self::ContextLengthExceeded { .. }
             | Self::NotFound { .. }
             | Self::Timeout { .. }
             | Self::Protocol { .. } => false,
@@ -70,7 +74,7 @@ impl PlatformApiError {
 
     #[must_use]
     pub fn from_http_status(status: u16, retry_after_ms: Option<u64>, raw_body: &str) -> Self {
-        let extracted = extract_api_error_message(raw_body);
+        let (code, extracted) = api_error_details(raw_body);
         match status {
             401 | 403 => Self::AuthenticationFailed {
                 status,
@@ -84,11 +88,18 @@ impl PlatformApiError {
                 status,
                 message: extracted,
             },
+            429 if code.as_deref() == Some("insufficient_quota") => Self::QuotaExhausted {
+                status,
+                message: extracted,
+            },
             429 | 529 => Self::RateLimited {
                 status: 429,
                 retry_after_ms,
                 message: extracted,
             },
+            400..=499 if code.as_deref() == Some("context_length_exceeded") => {
+                Self::ContextLengthExceeded { message: extracted }
+            }
             400..=499 => {
                 let lower_msg = extracted.to_ascii_lowercase();
                 let lower_raw = raw_body.to_ascii_lowercase();
@@ -116,38 +127,40 @@ impl PlatformApiError {
 /// Extracts a concise human-readable error message from OpenAI, Anthropic, or Gemini JSON error bodies.
 #[must_use]
 pub fn extract_api_error_message(raw_body: &str) -> String {
+    api_error_details(raw_body).1
+}
+
+fn api_error_details(raw_body: &str) -> (Option<String>, String) {
     let trimmed = raw_body.trim();
     if trimmed.is_empty() {
-        return "empty upstream error body".to_owned();
+        return (None, "empty upstream error body".to_owned());
     }
-    if let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if let Some(msg) = val
+    let parsed = serde_json::from_str::<serde_json::Value>(trimmed).ok();
+    let nested_error = parsed.as_ref().and_then(|value| {
+        value
             .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(serde_json::Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-        {
-            return msg.trim().to_owned();
-        }
-        if let Some(arr) = val.as_array()
-            && let Some(first) = arr.first()
-            && let Some(msg) = first
-                .get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-        {
-            return msg.trim().to_owned();
-        }
-        if let Some(msg) = val.get("message").and_then(serde_json::Value::as_str)
-            && !msg.trim().is_empty()
-        {
-            return msg.trim().to_owned();
-        }
+            .or_else(|| value.as_array()?.first()?.get("error"))
+    });
+    let code = nested_error
+        .or(parsed.as_ref())
+        .and_then(|error| error.get("code")?.as_str())
+        .map(str::to_owned);
+    if let Some(message) = [nested_error, parsed.as_ref()]
+        .into_iter()
+        .flatten()
+        .find_map(|error| {
+            error
+                .get("message")?
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+    {
+        return (code, message.to_owned());
     }
     let mut bounded: String = trimmed.chars().take(600).collect();
     if trimmed.chars().count() > 600 {
         bounded.push_str("...");
     }
-    bounded
+    (code, bounded)
 }

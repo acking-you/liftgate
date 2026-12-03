@@ -326,83 +326,115 @@ async fn codex_sse_flushes_commentary_to_restore_working_indicator_and_preserves
 }
 
 #[tokio::test]
-async fn mcp_zero_rtt_substep_closes_commentary_and_streams_second_step_reasoning_to_codex() {
-    let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
-        steps: vec![
-            McpMockStep::CallTool {
-                usage_used: 18_000,
-                thoughts: vec!["Checking prior truncated context spill\n".to_owned()],
-                pre_text_templates: vec!["正在读取溢出的工具输出片段。".to_owned()],
-                mcp_name: "read_context_spill".to_owned(),
-                arguments: json!({ "path": "missing-spill.txt", "start_line": 1, "max_lines": 20 }),
-                expect_reply_substrings: vec![],
-            },
-            McpMockStep::CallTool {
-                usage_used: 20_500,
-                thoughts: vec!["Building batched Code Mode script\n".to_owned()],
-                pre_text_templates: vec![],
-                mcp_name: "exec".to_owned(),
-                arguments: json!({ "code": "text('ok');" }),
-                expect_reply_substrings: vec![],
-            },
-        ],
-        cancelled_usage: mock_acp_usage(20_500, 120, 18_000),
-    }]));
+async fn codex_replays_commentary_and_resumes_the_tool_after_an_internal_mcp_step() {
+    for stream in [true, false] {
+        let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
+            steps: vec![
+                McpMockStep::CallTool {
+                    usage_used: 18_000,
+                    thoughts: vec!["Checking prior truncated context spill\n".to_owned()],
+                    pre_text_templates: vec!["正在读取溢出的工具输出片段。".to_owned()],
+                    mcp_name: "read_context_spill".to_owned(),
+                    arguments: json!({ "path": "missing-spill.txt", "start_line": 1, "max_lines": 20 }),
+                    expect_reply_substrings: vec![],
+                },
+                McpMockStep::CallTool {
+                    usage_used: 20_500,
+                    thoughts: vec!["Building batched Code Mode script\n".to_owned()],
+                    pre_text_templates: vec!["\n\n正在执行脚本。".into()],
+                    mcp_name: "exec".to_owned(),
+                    arguments: json!({ "code": "text('ok');" }),
+                    expect_reply_substrings: vec!["ok"],
+                },
+                McpMockStep::FinalReply {
+                    usage_used: 21_000,
+                    thoughts: vec![],
+                    chunks_template: vec!["Workspace checked.".into()],
+                    final_usage: mock_acp_usage(21_000, 130, 18_000),
+                },
+            ],
+            cancelled_usage: mock_acp_usage(20_500, 120, 18_000),
+        }]));
 
-    let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
-    let app = build_router(state.clone());
-    let codex_exec_tool = json!({
-        "type": "custom",
-        "name": "exec",
-        "description": "Run JavaScript code to orchestrate/compose tool calls"
-    });
+        let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+        let app = build_router(state.clone());
+        let codex_exec_tool = json!({
+            "type": "custom",
+            "name": "exec",
+            "description": "Run JavaScript code to orchestrate/compose tool calls"
+        });
 
-    let resp = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/responses")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "model": "gemini-4-carbon-high",
-                        "stream": true,
-                        "store": true,
-                        "reasoning": { "effort": "high", "summary": "auto" },
-                        "tools": [codex_exec_tool],
-                        "input": "Inspect workspace status"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let sse = String::from_utf8(
-        resp.into_body()
-            .collect()
-            .await
-            .unwrap()
-            .to_bytes()
-            .to_vec(),
-    )
-    .unwrap();
-
-    let commentary_done_pos = sse
-        .find("\"phase\":\"commentary\"")
-        .expect("0-RTT MCP boundary must finalize commentary message with phase=commentary");
-    let step2_reasoning_pos = sse
-        .find("Building batched Code Mode script")
-        .expect("second-step reasoning after 0-RTT MCP call must stream to Codex SSE");
-    let custom_tool_pos = sse
-        .find("\"type\":\"custom_tool_call\"")
-        .expect("custom_tool_call exec must follow second-step reasoning");
-    assert!(
-        commentary_done_pos < step2_reasoning_pos && step2_reasoning_pos < custom_tool_pos,
-        "expected commentary message completion before Step 2 reasoning and custom_tool_call; got:\n{sse}"
-    );
+        let user =
+            json!({"type": "message", "role": "user", "content": "Inspect workspace status"});
+        let req = json!({
+            "model": "gemini-4-carbon-high",
+            "stream": stream,
+            "store": false,
+            "reasoning": { "effort": "high", "summary": "auto" },
+            "tools": [codex_exec_tool],
+            "input": [user],
+        });
+        let resp = post_turn(&app, "/v1/responses", req.clone()).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let response: Value = if stream {
+            let events = parse_sse_events(&bytes);
+            let commentary = events
+                .iter()
+                .position(|(event, data)| {
+                    event == "response.output_item.done" && data["item"]["phase"] == "commentary"
+                })
+                .unwrap();
+            let reasoning = events
+                .iter()
+                .position(|(event, data)| {
+                    event == "response.reasoning_summary_text.delta"
+                        && data["delta"] == "Building batched Code Mode script\n"
+                })
+                .unwrap();
+            let tool = events
+                .iter()
+                .position(|(event, data)| {
+                    event == "response.output_item.added"
+                        && data["item"]["type"] == "custom_tool_call"
+                })
+                .unwrap();
+            assert!(commentary < reasoning && reasoning < tool);
+            events
+                .into_iter()
+                .find(|(event, _)| event == "response.completed")
+                .unwrap()
+                .1["response"]
+                .take()
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let output = response["output"].as_array().unwrap();
+        let message_count = output
+            .iter()
+            .filter(|item| item["type"] == "message")
+            .count();
+        assert_eq!(message_count, if stream { 2 } else { 1 });
+        let call = output
+            .iter()
+            .find(|item| item["type"] == "custom_tool_call")
+            .unwrap();
+        let mut input = vec![user];
+        input.extend(output.iter().cloned());
+        input.push(
+            json!({"type":"custom_tool_call_output","call_id":call["call_id"],"output":"ok"}),
+        );
+        let mut resume = req;
+        resume["stream"] = json!(false);
+        resume["input"] = json!(input);
+        let (status, reply) = post_json(&app, "/v1/responses", resume).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(
+            reply["output"][0]["content"][0]["text"],
+            "Workspace checked."
+        );
+        assert_eq!(state.pool.snapshot().mcp_continuations, 1);
+    }
 }
 
 #[tokio::test]

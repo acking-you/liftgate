@@ -3,6 +3,20 @@ use crate::test_support::mock_available_models;
 use serde_json::json;
 
 #[test]
+fn short_prompt_cache_keys_reach_the_provider_without_pinning_a_session()
+-> Result<(), Box<dyn std::error::Error>> {
+    let req = serde_json::from_value(json!({"input":"hello","prompt_cache_key":"x"}))?;
+    assert_eq!(
+        normalize_responses_request(&req)?
+            .prompt_cache_key
+            .as_deref(),
+        Some("x")
+    );
+    assert!(extract_openai_body_session_keys(&req).is_empty());
+    Ok(())
+}
+
+#[test]
 fn extracts_multimodal_images_from_function_call_output_and_advertises_async_user_tools() {
     let req: CreateResponseRequest = serde_json::from_value(json!({
         "model": "gemini-4-carbon-high",

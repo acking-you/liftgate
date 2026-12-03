@@ -114,16 +114,19 @@ fn sanitize_gemini_schema(raw: &Value) -> Value {
 /// Whether a Gemini model accepts built-in tools (`googleSearch`) next to
 /// `functionDeclarations` ("tool context circulation"), documented for Gemini 3 and 4 only.
 pub fn gemini_supports_tool_combination(model: &str) -> bool {
+    gemini_major_version(model).is_some_and(|major| major >= 3)
+}
+
+fn gemini_major_version(model: &str) -> Option<u32> {
     let clean = model.trim();
-    let Some(rest) = clean
-        .strip_prefix("models/")
-        .unwrap_or(clean)
-        .strip_prefix("gemini-")
-    else {
-        return false;
-    };
-    let major: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    major.parse::<u32>().is_ok_and(|m| m >= 3)
+    let slug = clean
+        .trim_start_matches("models/")
+        .strip_prefix("gemini-")?;
+    let digits = slug.len()
+        - slug
+            .trim_start_matches(|ch: char| ch.is_ascii_digit())
+            .len();
+    slug.get(..digits)?.parse().ok()
 }
 
 pub(super) fn build_google_gemini_request(
@@ -156,6 +159,9 @@ pub(super) fn build_google_gemini_request(
         |role: &'static str, part: Value, list: &mut Vec<(&'static str, Vec<Value>)>| {
             if let Some((last_role, last_parts)) = list.last_mut()
                 && *last_role == role
+                // A new user prompt after function results starts a new Gemini turn.
+                && !(role == "user" && part.get("text").is_some()
+                    && last_parts.last().is_some_and(|p| p.get("functionResponse").is_some()))
             {
                 last_parts.push(part);
             } else {
@@ -245,6 +251,18 @@ pub(super) fn build_google_gemini_request(
         }
     }
 
+    // A restarted gateway or an imported harness transcript may have no native signature.
+    // Gemini documents a placeholder for reconstructed history. Only the first call of a
+    // parallel batch requires it; real signatures stay on the exact parts that carried them.
+    if gemini_major_version(model_clean).is_some_and(|major| major >= 3) {
+        for (_, parts) in &mut contents {
+            if let Some(first_call) = parts.iter_mut().find(|p| p.get("functionCall").is_some())
+                && first_call.get("thoughtSignature").is_none()
+            {
+                first_call["thoughtSignature"] = json!("context_engineering_is_the_way_to_go");
+            }
+        }
+    }
     let contents_json: Vec<Value> = contents
         .into_iter()
         .map(|(role, parts)| json!({ "role": role, "parts": parts }))
@@ -435,11 +453,7 @@ pub fn build_gemini_thinking_config(
         }
         return Some(Value::Object(cfg));
     }
-    let major_digits: String = after_gemini
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
-    let major = major_digits.parse::<u32>().ok()?;
+    let major = gemini_major_version(slug)?;
     if major < 3 {
         return None;
     }
@@ -458,10 +472,105 @@ pub fn build_gemini_thinking_config(
     Some(Value::Object(cfg))
 }
 
+// Google can report search evidence only in its final grounding metadata. A required
+// search helper must withhold its answer until that evidence is available.
+#[derive(Default)]
+struct PendingSearchAnswer {
+    parts: Vec<(bool, String)>,
+    bytes: usize,
+    sources: Vec<(String, String)>,
+}
+
+impl PendingSearchAnswer {
+    fn push(&mut self, thought: bool, text: &str) -> Result<(), PlatformApiError> {
+        self.bytes = self.bytes.saturating_add(text.len());
+        if self.bytes > crate::sse::MAX_SSE_FRAME_BYTES || self.parts.len() >= 4096 {
+            return Err(PlatformApiError::Protocol {
+                message:
+                    "Gemini answer exceeded its buffer while awaiting required search evidence"
+                        .to_owned(),
+            });
+        }
+        if let Some((prev, chunk)) = self.parts.last_mut()
+            && *prev == thought
+        {
+            chunk.push_str(text);
+        } else {
+            self.parts.push((thought, text.to_owned()));
+        }
+        Ok(())
+    }
+
+    fn record_sources(&mut self, chunks: &[Value]) {
+        for chunk in chunks {
+            if self.sources.len() >= 32 {
+                break;
+            }
+            let Some(uri) = chunk.pointer("/web/uri").and_then(Value::as_str) else {
+                continue;
+            };
+            if uri.len() > 4096
+                || !(uri.starts_with("https://") || uri.starts_with("http://"))
+                || uri.chars().any(|c| c.is_control() || c.is_whitespace())
+                || self.sources.iter().any(|(_, old)| old == uri)
+            {
+                continue;
+            }
+            let title: String = chunk
+                .pointer("/web/title")
+                .and_then(Value::as_str)
+                .unwrap_or("Source")
+                .chars()
+                .filter(|c| !c.is_control() && !matches!(c, '[' | ']' | '\\'))
+                .take(256)
+                .collect();
+            self.sources.push((title, uri.to_owned()));
+        }
+    }
+
+    async fn emit(self, tx: &mpsc::Sender<Result<NativeStreamEvent, PlatformApiError>>) {
+        use std::fmt::Write as _;
+        let cited: std::collections::HashSet<_> = self
+            .parts
+            .iter()
+            .filter(|(thought, _)| !thought)
+            .flat_map(|(_, text)| liftgate_types::canonical::extract_markdown_links(text))
+            .map(|link| link.url)
+            .collect();
+        let mut sources = String::new();
+        for (title, url) in &self.sources {
+            if cited.contains(url) {
+                continue;
+            }
+            if sources.is_empty() {
+                sources.push_str("\n\nSources:\n");
+            }
+            let url = url.replace('(', "%28").replace(')', "%29");
+            let _ = writeln!(sources, "- [{title}]({url})");
+        }
+        for (thought, text) in self.parts {
+            let _ = tx.send(Ok(gemini_text_event(thought, text))).await;
+        }
+        if !sources.is_empty() {
+            let _ = tx.send(Ok(NativeStreamEvent::TextDelta(sources))).await;
+        }
+    }
+}
+
+fn gemini_text_event(thought: bool, text: String) -> NativeStreamEvent {
+    if thought {
+        NativeStreamEvent::ReasoningDelta(text)
+    } else {
+        NativeStreamEvent::TextDelta(text)
+    }
+}
+
 pub(super) async fn decode_gemini_sse(
     rx: &mut mpsc::Receiver<Result<SseFrame, PlatformApiError>>,
     tx: &mpsc::Sender<Result<NativeStreamEvent, PlatformApiError>>,
+    require_search: bool,
 ) -> Result<(), PlatformApiError> {
+    let mut pending_answer = require_search.then(PendingSearchAnswer::default);
     let mut call_seq: u32 = 0;
     let mut saw_tool_call = false;
     let mut terminal_stop_reason: Option<String> = None;
@@ -537,6 +646,13 @@ pub(super) async fn decode_gemini_sse(
                     grounding_queries = Some(queries);
                 }
             }
+            if let Some(answer) = pending_answer.as_mut()
+                && let Some(chunks) = cand
+                    .pointer("/groundingMetadata/groundingChunks")
+                    .and_then(Value::as_array)
+            {
+                answer.record_sources(chunks);
+            }
             if let Some(metadata) = cand
                 .pointer("/urlContextMetadata/urlMetadata")
                 .and_then(Value::as_array)
@@ -574,13 +690,11 @@ pub(super) async fn decode_gemini_sse(
                     if let Some(text) = part.get("text").and_then(Value::as_str)
                         && !text.is_empty()
                     {
-                        if is_thought {
-                            let _ = tx
-                                .send(Ok(NativeStreamEvent::ReasoningDelta(text.to_owned())))
-                                .await;
+                        if let Some(waiting) = pending_answer.as_mut() {
+                            waiting.push(is_thought, text)?;
                         } else {
                             let _ = tx
-                                .send(Ok(NativeStreamEvent::TextDelta(text.to_owned())))
+                                .send(Ok(gemini_text_event(is_thought, text.to_owned())))
                                 .await;
                         }
                     }
@@ -611,6 +725,13 @@ pub(super) async fn decode_gemini_sse(
                             .await;
                     }
                     if let Some(fc) = part.get("functionCall") {
+                        if require_search {
+                            return Err(PlatformApiError::Protocol {
+                                message:
+                                    "Gemini requested a client tool in a hosted-only search turn"
+                                        .to_owned(),
+                            });
+                        }
                         call_seq += 1;
                         saw_tool_call = true;
                         let call_id = fc
@@ -702,6 +823,19 @@ pub(super) async fn decode_gemini_sse(
             message: "Gemini SSE stream ended before terminal finishReason".to_owned(),
         });
     };
+    if let Some(answer) = pending_answer {
+        if !saw_search_invocation && grounding_queries.is_none() && answer.sources.is_empty() {
+            return Err(PlatformApiError::Protocol {
+                message: "Gemini completed without evidence of the required Google Search"
+                    .to_owned(),
+            });
+        }
+        if !saw_search_invocation {
+            let query = grounding_queries.take().unwrap_or_default();
+            let _ = tx.send(Ok(NativeStreamEvent::WebSearch { query })).await;
+        }
+        answer.emit(tx).await;
+    }
     let grounding_query = grounding_queries.filter(|_| !saw_search_invocation);
     if !saw_tool_call && (grounding_query.is_some() || !url_reads.is_empty()) {
         let _ = tx.send(Ok(NativeStreamEvent::AnswerComplete)).await;

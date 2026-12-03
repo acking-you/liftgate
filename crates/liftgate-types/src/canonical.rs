@@ -310,6 +310,8 @@ pub struct NormalizedTurnRequest {
     pub hosted_web_policy: HostedWebPolicy,
     pub auxiliary_task: Option<AuxiliaryTaskKind>,
     pub previous_response_id: Option<String>,
+    /// The caller's upstream prompt cache key, independent of session-affinity identifiers.
+    pub prompt_cache_key: Option<String>,
     pub retain_response_history: bool,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub include_thinking: bool,
@@ -350,6 +352,18 @@ impl NormalizedTurnRequest {
         }
     }
 
+    /// Whether the caller requested web search results on the wire.
+    #[must_use]
+    pub const fn caller_web_search(&self) -> bool {
+        self.enable_native_web_search && !self.gateway_web_search_injected
+    }
+
+    /// Whether the caller requested web fetch results on the wire.
+    #[must_use]
+    pub const fn caller_web_fetch(&self) -> bool {
+        self.enable_native_web_fetch && !self.gateway_web_fetch_injected
+    }
+
     /// Clears web search / fetch flags that were injected by the gateway rather than requested
     /// by the caller (used when `OptimizationMode::Passthrough` is active).
     pub fn clear_injected_web_tools(&mut self) {
@@ -375,8 +389,8 @@ impl NormalizedTurnRequest {
                     Some(&sys),
                     &self.messages,
                     &self.client_tools,
-                    self.enable_native_web_search && !self.gateway_web_search_injected,
-                    self.enable_native_web_fetch && !self.gateway_web_fetch_injected,
+                    self.caller_web_search(),
+                    self.caller_web_fetch(),
                 )
                 .is_some();
             let is_compaction = crate::session_key::is_compaction_instructions_prompt(&sys)
@@ -846,7 +860,7 @@ pub fn extract_markdown_links(text: &str) -> Vec<MarkdownLinkSpan> {
             let Some((_, after_mid)) = from_mid.split_at_checked(2) else {
                 break;
             };
-            if let Some(close_paren) = after_mid.find(')') {
+            if let Some(close_paren) = find_markdown_url_close_paren(after_mid) {
                 let Some((raw_url_part, from_close_paren)) =
                     after_mid.split_at_checked(close_paren)
                 else {
@@ -891,6 +905,31 @@ pub fn extract_markdown_links(text: &str) -> Vec<MarkdownLinkSpan> {
     }
 
     results
+}
+
+fn find_markdown_url_close_paren(s: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_url = true;
+    let mut quoted_title = None;
+    for (idx, b) in s.bytes().enumerate() {
+        match b {
+            b'\n' | b'\r' => return None,
+            _ if quoted_title.is_some() => {
+                if Some(b) == quoted_title {
+                    quoted_title = None;
+                }
+            }
+            b' ' | b'\t' if depth != 0 => return None,
+            b' ' | b'\t' => in_url = false,
+            b'"' | b'\'' if !in_url => quoted_title = Some(b),
+            b'[' if !in_url => return None,
+            b'(' if in_url => depth = depth.saturating_add(1),
+            b')' if depth == 0 => return Some(idx),
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Parses a `data:<mime>;base64,<payload>` URL into `(media_type, base64_data)`.

@@ -154,16 +154,23 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         normalized.clear_injected_web_tools();
     }
     let render_opts = AnthropicRenderOptions {
-        emit_web_search: normalized.enable_native_web_search
-            && !normalized.gateway_web_search_injected,
-        emit_web_fetch: normalized.enable_native_web_fetch
-            && !normalized.gateway_web_fetch_injected,
+        emit_web_search: normalized.caller_web_search(),
+        emit_web_fetch: normalized.caller_web_fetch(),
         query_hint: extract_search_query_hint(&normalized.messages),
     };
     let msg_id = format!("msg_{}", generate_short_nonce());
+    let agy_backend = if resolved_provider.profile.driver == ProviderDriverKind::AgyAcp {
+        match state.resolve_agy_backend(&resolved_provider.profile).await {
+            Ok(b) => b,
+            Err(err) => return GatewayError::from(err).into_anthropic_response(),
+        }
+    } else {
+        Arc::clone(&state.backend)
+    };
 
     let turn_stream = match execute_provider_aware_turn_with_affinity(
-        Arc::clone(&state.backend),
+        agy_backend,
+        Some(Arc::clone(&state.agy_backends)),
         Arc::clone(&state.pool),
         &state.telemetry,
         &state.config,

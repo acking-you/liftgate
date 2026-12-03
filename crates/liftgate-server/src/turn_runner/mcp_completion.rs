@@ -204,7 +204,6 @@ impl<B: AcpBackend> McpStep<B> {
                         self.lease.model_id(),
                         &self.full_messages,
                         &assistant_msg,
-                        &state.raw_merged_text,
                     );
                     let dialogue_hash = hash_dialogue_with_reply(
                         self.lease.model_id(),

@@ -35,6 +35,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
     };
     let mut session_id = initial_lease.session_id().clone();
     let initial_context_used = initial_lease.last_context_used();
+    let agy_backends = initial_lease.agy_backends_clone();
 
     let mut call_rx_guard = mcp_handle.call_rx().lock().await;
     while call_rx_guard.try_recv().is_ok() {}
@@ -118,6 +119,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
         let mut recorded_prompt_tool_turn = false;
         let mut reused_existing_worker = initial_session_reused;
         let mut cascade_tainted = false;
+        let mut cascade_saw_web_search = false;
         let mut peak_context_used: u64 = step.lease.last_context_used();
 
         let (acp_tx, mut acp_rx) = mpsc::channel::<SessionUpdatePayload>(channel_cap);
@@ -143,8 +145,16 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                 (candidate_first_deadline < step_deadline).then_some(candidate_first_deadline);
             let mut banner_filter = AcpBannerFilter::new();
             let mut filter_out = String::new();
-            let mut state = TurnStreamState::new(usage.latest_context_used);
+            let mut state = TurnStreamState::for_request(
+                usage.latest_context_used,
+                &step.req,
+                protocol,
+                &step.task_guard,
+                &step.optimization,
+                step_deadline,
+            );
             state.peak_context_used = peak_context_used;
+            state.saw_web_search = cascade_saw_web_search;
 
             let mut suppressed_banners: Vec<String> = Vec::new();
             let mut rejections = McpRejections::default();
@@ -284,7 +294,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                             queued_at_deadline = Some(acp_rx.len());
                         }
                         () = sleep_until_opt(state.commentary_idle_deadline), if state.commentary_idle_deadline.is_some() => {
-                            if !emit_commentary_boundary_if_needed(&mut state, &step.events_tx, &cur_cancel).await {
+                            if !emit_commentary_boundary_if_needed(&step.task_guard, &mut state, &step.events_tx, &cur_cancel).await {
                                 step.lease.finish_ephemeral();
                                 return;
                             }
@@ -528,6 +538,8 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     {
                         tracing::warn!(%session_id, %active_model, stalled_secs, "replaying stalled MCP step on a fresh session");
                         let pool = Arc::clone(step.lease.pool());
+                        let replay_provider_id = step.lease.provider_id().to_owned();
+                        let replay_agy_backends = step.lease.agy_backends_clone();
                         drop(prompt_fut);
                         drop(call_rx_guard);
                         drop(mcp_handle);
@@ -535,8 +547,17 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                         let result = tokio::select! {
                             biased;
                             () = cur_cancel.cancelled() => return,
-                            result = plan.open(&backend, &pool, &acp_mode, step.task_guard.hub(),
-                                step_deadline, cur_timeout_secs, false) => result,
+                            result = plan.open(
+                                replay_provider_id,
+                                &backend,
+                                replay_agy_backends,
+                                &pool,
+                                &acp_mode,
+                                step.task_guard.hub(),
+                                step_deadline,
+                                cur_timeout_secs,
+                                false,
+                            ) => result,
                         };
                         match result {
                             Ok((fresh, blocks, route)) => {
@@ -713,8 +734,13 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                 }
 
                 if !pending_mcp_incoming.is_empty() && prompt_outcome.is_none() {
-                    if !emit_commentary_boundary_if_needed(&mut state, &step.events_tx, &cur_cancel)
-                        .await
+                    if !emit_commentary_boundary_if_needed(
+                        &step.task_guard,
+                        &mut state,
+                        &step.events_tx,
+                        &cur_cancel,
+                    )
+                    .await
                     {
                         step.lease.finish_ephemeral();
                         return;
@@ -767,7 +793,20 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
             }
 
             // Case A: Native MCP tool suspension (`POST /mcp/{token} tools/call` parked in-flight).
+            cascade_saw_web_search |= state.saw_web_search;
             if !ready_forwarded_calls.is_empty() && prompt_outcome.is_none() {
+                if !flush_pending_grounding_text(
+                    &step.req,
+                    &step.task_guard,
+                    &mut state,
+                    &step.events_tx,
+                    &cur_cancel,
+                )
+                .await
+                {
+                    step.lease.finish_ephemeral();
+                    return;
+                }
                 state.flush_text_part();
                 let mut pending_infos = Vec::with_capacity(ready_forwarded_calls.len());
                 let mut parked_replies: Vec<(String, oneshot::Sender<McpToolCallReply>)> =
@@ -782,7 +821,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                         &step.task_guard,
                         &mut state,
                         is_first_in_prompt,
-                        &step.req.client_tools,
+                        &step.req,
                     );
                     step_tool_arg_chars = step_tool_arg_chars.saturating_add(arg_chars);
                     parked_replies.push((info.nonce_suffix.clone(), reply_tx));
@@ -864,25 +903,10 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     &step.full_messages,
                     &assistant_msg,
                 );
-                let alt_post_turn_hash = compute_merged_text_alt_hash(
-                    step.req.system_instructions.as_deref(),
-                    &step.req.client_tools,
-                    step.web_cfg,
-                    step.lease.model_id(),
-                    &step.full_messages,
-                    &assistant_msg,
-                    &state.raw_merged_text,
-                );
                 let post_turn_dialogue_hash = hash_dialogue_with_reply(
                     step.lease.model_id(),
                     &step.full_messages,
                     &assistant_msg,
-                );
-                let alt_post_turn_dialogue_hash = compute_merged_text_alt_dialogue_hash(
-                    step.lease.model_id(),
-                    &step.full_messages,
-                    &assistant_msg,
-                    &state.raw_merged_text,
                 );
 
                 // Diagnostics flow even before upstream usage arrives: without prompt tokens no
@@ -922,9 +946,7 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     pending_calls: pending_infos,
                     cmd_tx,
                     post_turn_hash,
-                    alt_post_turn_hash,
                     post_turn_dialogue_hash,
-                    alt_post_turn_dialogue_hash,
                     pre_step_hash,
                     pre_step_dialogue_hash,
                     alt_pre_user_hash,
@@ -979,7 +1001,8 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                                     step.lease = SessionLeaseGuard::from_raw_parts(
                                         raw_lease,
                                         Arc::clone(&backend),
-                                    );
+                                    )
+                                    .with_agy_backends(agy_backends.clone());
                                     step.task_guard = next_tg;
                                     step.req = next_req;
                                     step.web_cfg = next_wcfg;
@@ -1056,11 +1079,11 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                         }
                         maybe_upd = acp_rx.recv(), if !acp_closed => {
                             match maybe_upd {
-                                Some(SessionUpdatePayload::UsageUpdate { used, .. }) => {
-                                    if used > 0 {
-                                        peak_context_used = peak_context_used.max(used);
-                                        usage.latest_context_used = used;
-                                    }
+                                Some(SessionUpdatePayload::UsageUpdate { used, size })
+                                    if is_context_window_sample(used, size) =>
+                                {
+                                    peak_context_used = peak_context_used.max(used);
+                                    usage.latest_context_used = used;
                                 }
                                 Some(_) => {}
                                 None => {
@@ -1081,6 +1104,19 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
             }
 
             state.tainted_session |= cascade_tainted;
+            if !state.halted_post_tool_runaway
+                && !flush_pending_grounding_text(
+                    &step.req,
+                    &step.task_guard,
+                    &mut state,
+                    &step.events_tx,
+                    &cur_cancel,
+                )
+                .await
+            {
+                step.lease.finish_ephemeral();
+                return;
+            }
             step.finish(
                 backend.as_ref(),
                 &active_model,

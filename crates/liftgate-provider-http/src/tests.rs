@@ -83,7 +83,7 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"ws1\",\"action\":{\"type\":\"find_in_page\",\"url\":\"https://example.org/docs\",\"pattern\":\"release\"}}}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"custom_tool_call\",\"call_id\":\"call_2\",\"name\":\"exec\",\"input\":\"text(42)\"}}\n\n",
-            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1000,\"output_tokens\":80,\"output_tokens_details\":{\"reasoning_tokens\":20},\"input_tokens_details\":{\"cached_tokens\":768}}}}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1000,\"output_tokens\":80,\"output_tokens_details\":{\"reasoning_tokens\":20},\"input_tokens_details\":{\"cached_tokens\":768,\"cache_write_tokens\":128}}}}\n\n",
             "data: [DONE]\n\n"
         );
         let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse_body}");
@@ -141,6 +141,23 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
         total_timeout: Duration::from_secs(10),
     };
 
+    for (model, cacheable) in [("gpt-6.2-astra", true), ("gpt-6.1-sol", false)] {
+        let official = NativeDriverInput {
+            endpoint: "https://api.openai.com/v1".into(),
+            model: model.into(),
+            ..input.clone()
+        };
+        let (spec, _) = crate::build_driver_http_request(&official).unwrap();
+        let body: Value = serde_json::from_slice(spec.body.as_deref().unwrap()).unwrap();
+        if cacheable {
+            assert_eq!(body["input"][0]["role"], "developer");
+            assert_eq!(body["input"][0]["content"], "You are helpful.");
+            assert!(body.get("instructions").is_none());
+        } else {
+            assert_eq!(body["instructions"], "You are helpful.");
+        }
+    }
+
     let (tx, mut rx) = mpsc::channel(32);
     let metrics = execute_driver_sse_step(&DefaultHttpTransport, &input, &tx)
         .await
@@ -168,7 +185,8 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
     assert!(events.iter().any(|e| matches!(
         e,
         NativeStreamEvent::Usage(u)
-            if u.input_tokens == 232
+            if u.input_tokens == 104
+                && u.cached_write_tokens == 128
                 && u.cached_read_tokens == 768
                 && u.total_prompt_tokens() == 1000
     )));
@@ -491,20 +509,26 @@ fn openai_request_serializes_custom_tool_call_output_for_custom_tools() {
 }
 
 #[tokio::test]
-async fn premature_sse_eof_without_terminal_event_fails_and_drops_partial_tool_call() {
+async fn unfinished_openai_tool_calls_fail_even_if_a_terminal_event_arrives() {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
 
     tokio::spawn(async move {
-        let (mut sock, _) = listener.accept().await.expect("accept");
-        let _ = read_full_http_request(&mut sock).await;
         let truncated_sse = concat!(
             "data: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"fc_1\",\"call_id\":\"call_trunc\",\"type\":\"function_call\",\"name\":\"rm_something\"}}\n\n",
             "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"cmd\\\":\\\"partial\"}\n\n"
         );
-        let resp =
-            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{truncated_sse}");
-        sock.write_all(resp.as_bytes()).await.unwrap();
+        for terminal in [
+            "",
+            "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+        ] {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let _ = read_full_http_request(&mut sock).await;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{truncated_sse}{terminal}"
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+        }
     });
 
     let input = NativeDriverInput {
@@ -535,18 +559,20 @@ async fn premature_sse_eof_without_terminal_event_fails_and_drops_partial_tool_c
         total_timeout: Duration::from_secs(5),
     };
 
-    let (tx, mut rx) = mpsc::channel(16);
-    let res = execute_driver_sse_step(&DefaultHttpTransport, &input, &tx).await;
-    drop(tx);
-    assert!(matches!(res, Err(PlatformApiError::Protocol { .. })));
-    while let Some(ev) = rx.recv().await {
-        assert!(
-            !matches!(
-                ev,
-                Ok(NativeStreamEvent::ToolCall { .. } | NativeStreamEvent::Completed { .. })
-            ),
-            "must never emit unfinished tool call or synthetic Completed on premature EOF"
-        );
+    for _ in 0..2 {
+        let (tx, mut rx) = mpsc::channel(16);
+        let res = execute_driver_sse_step(&DefaultHttpTransport, &input, &tx).await;
+        drop(tx);
+        assert!(matches!(res, Err(PlatformApiError::Protocol { .. })));
+        while let Some(ev) = rx.recv().await {
+            assert!(
+                !matches!(
+                    ev,
+                    Ok(NativeStreamEvent::ToolCall { .. } | NativeStreamEvent::Completed { .. })
+                ),
+                "a partial tool call cannot complete the response"
+            );
+        }
     }
 }
 

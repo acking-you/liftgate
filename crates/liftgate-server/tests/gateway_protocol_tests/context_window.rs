@@ -558,7 +558,8 @@ async fn codex_context_overflow_completes_with_end_turn_false_so_codex_compacts(
 async fn clients_receive_context_occupancy_without_double_counting_thought_or_cache() {
     let backend = Arc::new(MockAcpBackend::new(vec![
         MockScript::ImmediateWithUsage {
-            usage_updates: vec![(246_000, 1_048_576)],
+            // ACP can send a cumulative substep total before the actual window occupancy.
+            usage_updates: vec![(3_669_237, 1_048_576), (246_000, 1_048_576)],
             chunks_template: vec!["First.".to_owned()],
         },
         MockScript::ImmediateWithUsage {

@@ -162,7 +162,7 @@ async fn claude_code_web_search_three_request_flow_and_dynamic_billing_headers()
         .to_owned();
 
     // 2. Sub-request (`req_2`) from Claude Code's WebSearch executor
-    let mut req2 = json!({
+    let req2 = json!({
         "model": "gemini-4-carbon-high",
         "max_tokens": 64000,
         "thinking": { "type": "disabled" },
@@ -182,22 +182,29 @@ async fn claude_code_web_search_three_request_flow_and_dynamic_billing_headers()
         ]
     });
 
-    // ACP cannot enforce a per-tool use cap. Reject it before starting a session, then
-    // exercise the normal three-turn flow without that unsupported restriction.
-    let restricted = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/messages")
-                .header("content-type", "application/json")
-                .body(Body::from(req2.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(restricted.status(), StatusCode::BAD_REQUEST);
-    req2["tools"][0].as_object_mut().unwrap().remove("max_uses");
+    // Domain filters and zero-use caps cannot be represented on ACP and must still be rejected
+    // before opening a session, while Claude Code's default `max_uses: 8` budget succeeds.
+    for bad_tool in [
+        json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": 8, "allowed_domains": ["doc.rust-lang.org"] }),
+        json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": 0 }),
+        json!({ "type": "web_search_20250305", "name": "web_search", "max_uses": 1 }),
+    ] {
+        let mut restricted_req = req2.clone();
+        restricted_req["tools"] = json!([bad_tool]);
+        let restricted = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1/messages")
+                    .header("content-type", "application/json")
+                    .body(Body::from(restricted_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(restricted.status(), StatusCode::BAD_REQUEST);
+    }
 
     let resp2 = app
         .clone()
@@ -505,5 +512,205 @@ async fn auto_mode_classifier_and_away_recap_route_to_flash_without_stealing_ses
     assert_eq!(
         prompts[3].session_id, "sess_1",
         "Main interactive Turn 2 must reuse sess_1 untouched by Auto Mode & away-recap"
+    );
+}
+
+#[tokio::test]
+async fn acp_web_search_unwraps_grounding_redirects_and_preserves_session_reuse() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let redirect_addr = redirect_listener.local_addr().unwrap();
+    let head_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&head_hits);
+
+    let redirect_server = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = redirect_listener.accept().await {
+            let hits = Arc::clone(&hits_clone);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 512];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_line = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                assert!(
+                    req_line.starts_with("HEAD /grounding-api-redirect/"),
+                    "expected non-following HEAD probe, got: {req_line}"
+                );
+                hits.fetch_add(1, Ordering::SeqCst);
+                let location = if req_line.contains("AUZIYQ_GUIDE==") {
+                    "https://doc.rust-lang.org/edition-guide/rust-2024/index.html"
+                } else {
+                    "https://en.wikipedia.org/wiki/Rust_(programming_language)"
+                };
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 251\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.flush().await;
+            });
+        }
+    });
+
+    let prefix = format!("http://{redirect_addr}/grounding-api-redirect/");
+    let r_guide = format!("{prefix}AUZIYQ_GUIDE==");
+    let r_wiki = format!("{prefix}AUZIYQ_WIKI=");
+
+    let backend = Arc::new(MockAcpBackend::new(vec![
+        // 1. Ephemeral Claude Code `WebSearch` subrequest (`stream: true`, `max_uses: 8`)
+        MockScript::WebSearchSplitDelta {
+            query: "Rust 2024 edition".to_owned(),
+            answer: format!(
+                "Rust 2024 stabilized async closures ([Guide]({r_guide})).\n\nSources:\n- [Rust 2024 Guide]({r_guide})\n- [Rust Wiki]({r_wiki})"
+            ),
+        },
+        // 2. `@passthrough` request must keep raw grounding URLs without probing
+        MockScript::WebSearchSplitDelta {
+            query: "raw passthrough".to_owned(),
+            answer: format!("Raw:\n\nSources:\n- [Raw]({prefix}AUZIYQ_RAW==)"),
+        },
+        // 3. Multi-turn non-ephemeral session Turn 1 with grounded redirect
+        MockScript::WebSearchSplitDelta {
+            query: "Rust 2024".to_owned(),
+            answer: format!("See [Rust 2024 Guide]({r_guide})."),
+        },
+        // 4. Multi-turn Turn 2 reuses warm ACP session when client echoes unwrapped URL back
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Follow-up confirmed.".to_owned()],
+        },
+    ]));
+
+    let state = test_state(Arc::clone(&backend), 30, None);
+    let resolver = Arc::new(
+        liftgate_grounding_redirect::GroundingRedirectResolver::with_loopback_prefix_for_testing(
+            prefix.as_str(),
+        ),
+    );
+    let registry = liftgate_server::provider_runtime::ProviderRuntimeRegistry::default()
+        .with_grounding_redirects(resolver);
+    state.telemetry.set_provider_registry(Arc::new(registry));
+    let app = build_router(state);
+    let post_raw = |uri: &'static str, body: Value| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            resp.into_body().collect().await.unwrap().to_bytes()
+        }
+    };
+
+    // 1. Streaming Claude Code WebSearch subrequest
+    let sse = String::from_utf8(
+        post_raw(
+            "/v1/messages?beta=true",
+            json!({
+                "model": "gemini-4-carbon-high",
+                "max_tokens": 16000,
+                "stream": true,
+                "system": "You run a web search for another Claude model.",
+                "tools": [{ "type": "web_search_20250305", "name": "web_search", "max_uses": 8 }],
+                "tool_choice": { "type": "tool", "name": "web_search" },
+                "messages": [{ "role": "user", "content": "Perform a web search for the query: Rust 2024 edition" }]
+            }),
+        )
+        .await
+        .to_vec(),
+    )
+    .unwrap();
+    assert!(
+        !sse.contains("grounding-api-redirect"),
+        "both web_search_tool_result and Sources text must unwrap grounding redirects: {sse}"
+    );
+    assert!(
+        sse.contains("\"url\":\"https://doc.rust-lang.org/edition-guide/rust-2024/index.html\"")
+    );
+    assert!(
+        sse.contains("\"url\":\"https://en.wikipedia.org/wiki/Rust_%28programming_language%29\"")
+    );
+    assert!(sse.contains(
+        "[Rust 2024 Guide](https://doc.rust-lang.org/edition-guide/rust-2024/index.html)"
+    ));
+    // Duplicate `r_guide` (inline + Sources) only probed once; `r_wiki` probed once => 2 total.
+    assert_eq!(head_hits.load(Ordering::SeqCst), 2);
+
+    // 2. Explicit `@passthrough` skips redirect unwrapping and makes 0 HEAD probes.
+    let pt_body: Value = serde_json::from_slice(
+        &post_raw(
+            "/p/agy@passthrough/v1/messages",
+            json!({
+                "model": "gemini-4-carbon-high",
+                "max_tokens": 4096,
+                "stream": false,
+                "tools": [{ "type": "web_search_20250305", "name": "web_search", "max_uses": 8 }],
+                "messages": [{ "role": "user", "content": "Perform a web search for the query: raw passthrough" }]
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(pt_body.to_string().contains("AUZIYQ_RAW=="));
+    assert_eq!(head_hits.load(Ordering::SeqCst), 2);
+
+    // 3. Multi-turn non-ephemeral session reuses warm ACP session after URL unwrapping.
+    let t1_body: Value = serde_json::from_slice(
+        &post_raw(
+            "/v1/messages",
+            json!({
+                "model": "gemini-4-carbon-high",
+                "max_tokens": 4096,
+                "stream": false,
+                "tools": [{ "type": "web_search_20250305", "name": "web_search" }],
+                "messages": [{ "role": "user", "content": "Check Rust 2024 guide link" }]
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    let unwrapped_text = t1_body["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "text")
+        .and_then(|b| b["text"].as_str())
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        unwrapped_text,
+        "See [Rust 2024 Guide](https://doc.rust-lang.org/edition-guide/rust-2024/index.html)."
+    );
+    // `r_guide` hit the shared cache from step 1 -> still 2 total network probes!
+    assert_eq!(head_hits.load(Ordering::SeqCst), 2);
+
+    let _ = post_raw(
+        "/v1/messages",
+        json!({
+            "model": "gemini-4-carbon-high",
+            "max_tokens": 4096,
+            "stream": false,
+            "tools": [{ "type": "web_search_20250305", "name": "web_search" }],
+            "messages": [
+                { "role": "user", "content": "Check Rust 2024 guide link" },
+                { "role": "assistant", "content": [{ "type": "text", "text": unwrapped_text }] },
+                { "role": "user", "content": "Thanks, confirm." }
+            ]
+        }),
+    )
+    .await;
+    redirect_server.abort();
+    let prompts = backend.recorded_prompts.lock().unwrap();
+    assert_eq!(
+        prompts[2].session_id, prompts[3].session_id,
+        "Turn 2 echoing unwrapped grounding URL must match committed post_turn_hash and reuse warm ACP session"
     );
 }

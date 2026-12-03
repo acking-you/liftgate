@@ -47,6 +47,7 @@ pub struct IdleCheckoutGuard<B: AcpBackend> {
     pub(super) entry: Option<IdleSessionEntry>,
     pub(super) pool: Arc<SessionPool>,
     pub(super) backend: Arc<B>,
+    pub(super) agy_backends: Option<Arc<AgyBackendPool<B>>>,
 }
 
 impl<B: AcpBackend> IdleCheckoutGuard<B> {
@@ -56,7 +57,14 @@ impl<B: AcpBackend> IdleCheckoutGuard<B> {
             entry: Some(entry),
             pool,
             backend,
+            agy_backends: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_agy_backends(mut self, agy_backends: Option<Arc<AgyBackendPool<B>>>) -> Self {
+        self.agy_backends = agy_backends;
+        self
     }
 
     /// Wraps a gracefully unwound suspended MCP session as an [`IdleCheckoutGuard`] so standard
@@ -97,7 +105,8 @@ impl<B: AcpBackend> IdleCheckoutGuard<B> {
             new_message_count,
             Arc::clone(&self.pool),
             Arc::clone(&self.backend),
-        );
+        )
+        .with_agy_backends(self.agy_backends.take());
         (lease, accumulated, accumulated_slots)
     }
 }
@@ -105,7 +114,8 @@ impl<B: AcpBackend> IdleCheckoutGuard<B> {
 impl<B: AcpBackend> Drop for IdleCheckoutGuard<B> {
     fn drop(&mut self) {
         if let Some(entry) = self.entry.take() {
-            self.pool.restore_idle_on_reject(entry, &*self.backend);
+            self.pool
+                .restore_idle_on_reject(entry, &*self.backend, self.agy_backends.as_deref());
         }
     }
 }
@@ -118,6 +128,7 @@ pub struct SuspendedCheckoutGuard<B: AcpBackend> {
     pub(super) entry: Option<SuspendedMcpEntry>,
     pub(super) pool: Arc<SessionPool>,
     pub(super) backend: Arc<B>,
+    pub(super) agy_backends: Option<Arc<AgyBackendPool<B>>>,
 }
 
 impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
@@ -127,7 +138,14 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
             entry: Some(entry),
             pool,
             backend,
+            agy_backends: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_agy_backends(mut self, agy_backends: Option<Arc<AgyBackendPool<B>>>) -> Self {
+        self.agy_backends = agy_backends;
+        self
     }
 
     #[must_use]
@@ -154,6 +172,7 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
         self.pool.register_lease(
             &entry.session_id,
             ActiveLeaseMeta {
+                provider_id: entry.provider_id.clone(),
                 model_id: entry.model_id.clone(),
                 in_flight_hashes: Vec::new(),
                 turn_count: next_turn,
@@ -175,6 +194,7 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
         );
         let lease = SessionLeaseGuard {
             session_id: entry.session_id,
+            provider_id: entry.provider_id,
             tool_nonce: entry.tool_nonce,
             model_id: entry.model_id,
             mcp_handle: Some(entry.mcp_handle),
@@ -187,6 +207,7 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
             created_at_unix_ms: entry.created_at_unix_ms,
             pool: Arc::clone(&self.pool),
             backend: Arc::clone(&self.backend),
+            agy_backends: self.agy_backends.take(),
             armed: true,
         };
         let promoted = PromotedMcpSession {
@@ -214,7 +235,8 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
 impl<B: AcpBackend> Drop for SuspendedCheckoutGuard<B> {
     fn drop(&mut self) {
         if let Some(entry) = self.entry.take() {
-            self.pool.park_suspended(entry, &*self.backend);
+            self.pool
+                .park_suspended(entry, &*self.backend, self.agy_backends.as_deref());
         }
     }
 }
@@ -223,6 +245,7 @@ impl<B: AcpBackend> Drop for SuspendedCheckoutGuard<B> {
 /// without making `SessionPool` generic over `B: AcpBackend`.
 pub(crate) struct RawSessionLease {
     pub(super) session_id: SessionId,
+    pub(super) provider_id: String,
     pub(super) tool_nonce: Arc<str>,
     pub(super) model_id: ModelId,
     pub(super) mcp_handle: Option<Arc<McpSessionHandle>>,
@@ -252,6 +275,7 @@ impl Drop for RawSessionLease {
 /// `session/cancel` + `session/close` on the backend and removes the active lease.
 pub struct SessionLeaseGuard<B: AcpBackend> {
     pub(super) session_id: SessionId,
+    pub(super) provider_id: String,
     pub(super) tool_nonce: Arc<str>,
     pub(super) model_id: ModelId,
     pub(super) mcp_handle: Option<Arc<McpSessionHandle>>,
@@ -264,13 +288,19 @@ pub struct SessionLeaseGuard<B: AcpBackend> {
     pub(super) created_at_unix_ms: u64,
     pub(super) pool: Arc<SessionPool>,
     pub(super) backend: Arc<B>,
+    pub(super) agy_backends: Option<Arc<AgyBackendPool<B>>>,
     armed: bool,
 }
 
 impl<B: AcpBackend> SessionLeaseGuard<B> {
     #[must_use]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "fresh lease constructor initializes all session invariant fields"
+    )]
     pub fn new_fresh(
         session_id: SessionId,
+        provider_id: String,
         tool_nonce: Arc<str>,
         model_id: ModelId,
         declared_tools: Vec<CanonicalToolSpec>,
@@ -282,6 +312,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         pool.register_lease(
             &session_id,
             ActiveLeaseMeta {
+                provider_id: provider_id.clone(),
                 model_id: model_id.clone(),
                 in_flight_hashes: Vec::new(),
                 turn_count: 1,
@@ -299,6 +330,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         );
         Self {
             session_id,
+            provider_id,
             tool_nonce,
             model_id,
             mcp_handle: None,
@@ -311,8 +343,20 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             created_at_unix_ms: now_ms,
             pool,
             backend,
+            agy_backends: None,
             armed: true,
         }
+    }
+
+    #[must_use]
+    pub fn with_agy_backends(mut self, agy_backends: Option<Arc<AgyBackendPool<B>>>) -> Self {
+        self.agy_backends = agy_backends;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn agy_backends_clone(&self) -> Option<Arc<AgyBackendPool<B>>> {
+        self.agy_backends.clone()
     }
 
     #[must_use]
@@ -339,6 +383,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         pool.register_lease(
             &cached.session_id,
             ActiveLeaseMeta {
+                provider_id: cached.provider_id.clone(),
                 model_id: cached.model_id.clone(),
                 in_flight_hashes: Vec::new(),
                 turn_count: next_turn,
@@ -359,6 +404,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         );
         Self {
             session_id: cached.session_id.clone(),
+            provider_id: cached.provider_id.clone(),
             tool_nonce: Arc::clone(&cached.tool_nonce),
             model_id: cached.model_id.clone(),
             mcp_handle: cached.mcp_handle.clone(),
@@ -371,6 +417,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             created_at_unix_ms: cached.created_at_unix_ms,
             pool,
             backend,
+            agy_backends: None,
             armed: true,
         }
     }
@@ -380,6 +427,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         self.armed = false;
         RawSessionLease {
             session_id: self.session_id.clone(),
+            provider_id: self.provider_id.clone(),
             tool_nonce: Arc::clone(&self.tool_nonce),
             model_id: self.model_id.clone(),
             mcp_handle: self.mcp_handle.take(),
@@ -400,6 +448,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         raw.armed = false;
         Self {
             session_id: raw.session_id.clone(),
+            provider_id: raw.provider_id.clone(),
             tool_nonce: Arc::clone(&raw.tool_nonce),
             model_id: raw.model_id.clone(),
             mcp_handle: raw.mcp_handle.take(),
@@ -412,6 +461,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             created_at_unix_ms: raw.created_at_unix_ms,
             pool: Arc::clone(&raw.pool),
             backend,
+            agy_backends: None,
             armed: true,
         }
     }
@@ -419,6 +469,11 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
     #[must_use]
     pub const fn session_id(&self) -> &SessionId {
         &self.session_id
+    }
+
+    #[must_use]
+    pub fn provider_id(&self) -> &str {
+        &self.provider_id
     }
 
     #[must_use]
@@ -501,15 +556,14 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         let now_ms = unix_timestamp_ms();
         let entry = SuspendedMcpEntry {
             session_id: self.session_id.clone(),
+            provider_id: self.provider_id.clone(),
             tool_nonce: Arc::clone(&self.tool_nonce),
             model_id: self.model_id.clone(),
             mcp_handle: suspended.mcp_handle,
             pending_calls: suspended.pending_calls,
             cmd_tx: suspended.cmd_tx,
             post_turn_hash: suspended.post_turn_hash,
-            alt_post_turn_hash: suspended.alt_post_turn_hash,
             post_turn_dialogue_hash: suspended.post_turn_dialogue_hash,
-            alt_post_turn_dialogue_hash: suspended.alt_post_turn_dialogue_hash,
             pre_step_hash: suspended.pre_step_hash,
             pre_step_dialogue_hash: suspended.pre_step_dialogue_hash,
             alt_pre_user_hash: suspended.alt_pre_user_hash,
@@ -531,7 +585,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             last_active_unix_ms: now_ms,
             retained_bytes: 0,
         };
-        self.pool.park_suspended(entry, &*self.backend);
+        self.pool
+            .park_suspended(entry, &*self.backend, self.agy_backends.as_deref());
     }
 
     /// Disarms abort-on-drop and returns the healthy session to `pool` for future turns.
@@ -540,6 +595,7 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
         let now_ms = unix_timestamp_ms();
         let entry = IdleSessionEntry {
             session_id: self.session_id.clone(),
+            provider_id: self.provider_id.clone(),
             tool_nonce: Arc::clone(&self.tool_nonce),
             model_id: self.model_id.clone(),
             mcp_handle: self.mcp_handle.take(),
@@ -563,7 +619,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             last_active_unix_ms: now_ms,
             retained_bytes: 0,
         };
-        self.pool.checkin(entry, &*self.backend);
+        self.pool
+            .checkin(entry, &*self.backend, self.agy_backends.as_deref());
     }
 
     pub fn set_in_flight_hashes(&self, hashes: Vec<ConversationHash>) {

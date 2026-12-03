@@ -15,9 +15,21 @@ fn build_telemetry_snapshot<B: AcpBackend>(state: &AppState<B>) -> GatewayTeleme
         optimization_policy,
         providers,
     } = registry.snapshot();
-    let agy_models = state.backend.available_models();
     let active_prov_id =
         liftgate_types::provider::ProviderId::try_new(&active_provider).unwrap_or_default();
+    let is_active_agy = providers
+        .iter()
+        .find(|p| p.id == active_prov_id.as_str())
+        .is_some_and(|p| p.driver == ProviderDriverKind::AgyAcp);
+    let agy_models = if is_active_agy {
+        state
+            .agy_backends
+            .cached_backend(active_prov_id.as_str())
+            .map(|b| b.available_models())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let (_, available_models) =
         registry.models_for_provider(&active_prov_id, &agy_models, &state.config.default_model);
 
@@ -124,7 +136,9 @@ pub(super) async fn handle_close_idle_session<B: AcpBackend>(
         return err.into_openai_response();
     }
 
-    let closed = state.pool.close_idle_session(&session_id, &*state.backend);
+    let closed = state
+        .pool
+        .close_idle_session_with_pool(&session_id, &state.agy_backends);
     if closed {
         state.telemetry.notify_change();
     }

@@ -26,7 +26,7 @@ async fn streaming_http_provider_propagates_pre_sse_401_402_and_429_status_codes
                     ),
                     _ => concat!(
                         "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
-                        "{\"error\":{\"message\":\"Rate limit exceeded\",\"type\":\"rate_limit_error\"}}"
+                        "{\"error\":{\"code\":\"insufficient_quota\",\"message\":\"out of credits\"}}"
                     ),
                 };
                 let _ = sock.write_all(resp.as_bytes()).await;
@@ -101,7 +101,7 @@ async fn streaming_http_provider_propagates_pre_sse_401_402_and_429_status_codes
         "unexpected 402 body: {b402}"
     );
 
-    // 3. 429 with stream: true -> HTTP 429
+    // OpenAI callers can distinguish permanent quota exhaustion from a temporary 429.
     let r429 = router
         .oneshot(
             Request::builder()
@@ -121,6 +121,9 @@ async fn streaming_http_provider_propagates_pre_sse_401_402_and_429_status_codes
         .await
         .unwrap();
     assert_eq!(r429.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(r429.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "insufficient_quota");
 }
 
 #[tokio::test]
@@ -223,6 +226,66 @@ async fn anthropic_prompt_too_long_rolls_codex_into_auto_compaction() {
     let body: Value =
         serde_json::from_slice(&to_bytes(resp.into_body(), 64 * 1024).await.unwrap()).unwrap();
     assert_eq!(body["error"]["code"], "context_length_exceeded");
+}
+
+#[tokio::test]
+async fn openai_stream_errors_keep_rate_limits_and_trigger_codex_context_rollover() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let provider = tokio::spawn(async move {
+        for event in [
+            json!({"type":"error", "code":"rate_limit_exceeded", "message":"try again later"}),
+            json!({"type":"response.failed", "response":{"error":{"code":"context_length_exceeded", "message":"input will not fit"}}}),
+        ] {
+            let (mut peer, _) = listener.accept().await.unwrap();
+            let _ = read_raw_http_body(&mut peer).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {event}\n\n"
+            );
+            peer.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let mut cfg = ProviderRegistryConfig::default();
+    let mut profile =
+        ProviderProfileConfig::builtin(ProviderId::openai(), ProviderDriverKind::OpenAiResponses);
+    profile.endpoint = Some(format!("http://{addr}/v1"));
+    profile.auth = ApiKeySource::None;
+    profile.force_direct_proxy = true;
+    cfg.upsert(profile);
+    let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(cfg, None), None);
+
+    let post = || {
+        router.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/openai/v1/responses")
+                .header("content-type", "application/json")
+                .header("originator", "codex-tui")
+                .body(Body::from(
+                    json!({"model":"gpt-6.2-astra","input":"continue","stream":false}).to_string(),
+                ))
+                .unwrap(),
+        )
+    };
+    let rejected = post().await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(rejected.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(body["error"]["code"], "rate_limit_exceeded");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("try again later")
+    );
+    let rollover = post().await.unwrap();
+    assert_eq!(rollover.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(rollover.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(body["status"], "completed");
+    assert_eq!(body["end_turn"], false);
+    assert!(body["usage"]["input_tokens"].as_u64().unwrap() > 0);
+    provider.await.unwrap();
 }
 
 #[cfg(unix)]

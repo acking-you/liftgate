@@ -11,6 +11,11 @@ impl ActiveTaskGuard {
         &self.task_id
     }
 
+    #[must_use]
+    pub fn provider_id(&self) -> String {
+        self.lock_tool_ctx().provider_id.clone()
+    }
+
     fn lock_tool_ctx(&self) -> std::sync::MutexGuard<'_, ToolCallTaskContext> {
         match self.tool_ctx.lock() {
             Ok(g) => g,
