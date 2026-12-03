@@ -69,6 +69,52 @@ fn ends_at_commentary_boundary(text: &str) -> bool {
     core.ends_with(['.', '。', '!', '！', '?', '？', '…', ';', '；', ':', '：'])
 }
 
+fn build_merged_text_alt_message(
+    assistant_msg: &CanonicalMessage,
+    raw_merged_text: &str,
+) -> Option<CanonicalMessage> {
+    let mut text_part_count = 0usize;
+    let mut seen_non_text = false;
+    for part in &assistant_msg.parts {
+        match part {
+            CanonicalPart::Text(t) => {
+                if !t.trim().is_empty() {
+                    if seen_non_text {
+                        return None;
+                    }
+                    text_part_count += 1;
+                }
+            }
+            CanonicalPart::Reasoning(_)
+            | CanonicalPart::SignedThinking { .. }
+            | CanonicalPart::RedactedThinking { .. } => {}
+            CanonicalPart::ImageBase64 { .. }
+            | CanonicalPart::ToolCall { .. }
+            | CanonicalPart::ToolResult { .. } => {
+                seen_non_text = true;
+            }
+        }
+    }
+    if text_part_count < 2 {
+        return None;
+    }
+    let merged_trimmed = raw_merged_text.trim();
+    if merged_trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(assistant_msg.parts.len());
+    parts.push(CanonicalPart::Text(merged_trimmed.to_owned()));
+    for part in &assistant_msg.parts {
+        if !matches!(part, CanonicalPart::Text(_)) {
+            parts.push(part.clone());
+        }
+    }
+    Some(CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts,
+    })
+}
+
 pub(super) fn compute_merged_text_alt_hash(
     system: Option<&str>,
     tools: &[CanonicalToolSpec],
@@ -78,26 +124,7 @@ pub(super) fn compute_merged_text_alt_hash(
     assistant_msg: &CanonicalMessage,
     raw_merged_text: &str,
 ) -> Option<ConversationHash> {
-    let text_part_count = assistant_msg
-        .parts
-        .iter()
-        .filter(|p| matches!(p, CanonicalPart::Text(t) if !t.trim().is_empty()))
-        .count();
-    let has_only_text_parts = assistant_msg
-        .parts
-        .iter()
-        .all(|p| matches!(p, CanonicalPart::Text(_)));
-    if text_part_count < 2 || !has_only_text_parts {
-        return None;
-    }
-    let merged_trimmed = raw_merged_text.trim();
-    if merged_trimmed.is_empty() {
-        return None;
-    }
-    let alt_msg = CanonicalMessage {
-        role: CanonicalRole::Assistant,
-        parts: vec![CanonicalPart::Text(merged_trimmed.to_owned())],
-    };
+    let alt_msg = build_merged_text_alt_message(assistant_msg, raw_merged_text)?;
     Some(hash_conversation_with_reply(
         system,
         tools,
@@ -106,6 +133,16 @@ pub(super) fn compute_merged_text_alt_hash(
         prior_messages,
         &alt_msg,
     ))
+}
+
+pub(super) fn compute_merged_text_alt_dialogue_hash(
+    model: &ModelId,
+    prior_messages: &[CanonicalMessage],
+    assistant_msg: &CanonicalMessage,
+    raw_merged_text: &str,
+) -> Option<ConversationHash> {
+    let alt_msg = build_merged_text_alt_message(assistant_msg, raw_merged_text)?;
+    Some(hash_dialogue_with_reply(model, prior_messages, &alt_msg))
 }
 
 pub(super) struct StreamingClientToolState {
@@ -183,6 +220,19 @@ impl TurnStreamState {
 
     pub(super) fn observe_usage_update(&mut self, used: u64, size: u64) {
         if used == 0 {
+            return;
+        }
+        // `agy acp` occasionally reports a cumulative multi-substep spike far beyond the
+        // model's context window (e.g. 3.67M on a 1.05M window). Allow small real pre-compaction
+        // overruns (up to 125% of `size`) while ignoring impossible outliers so they never poison
+        // `peak_context_used` and trigger false-positive compaction retirements.
+        let spike_ceiling = size.saturating_add(size / 4);
+        if size > 0 && used > spike_ceiling {
+            tracing::warn!(
+                reported_used_tokens = used,
+                window_size = size,
+                "ignoring out-of-window `agy acp` usage_update spike"
+            );
             return;
         }
         if self.peak_context_used >= 64_000 && used.saturating_mul(2) < self.peak_context_used {

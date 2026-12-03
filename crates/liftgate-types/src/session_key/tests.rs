@@ -413,6 +413,80 @@ fn compaction_summarization_turn_matches_warm_dialogue_hash_for_codex_and_claude
     assert_eq!(cc_plan.compaction_lookup, Some((dialogue_hash, 2)));
 }
 
+#[test]
+fn tool_call_schema_default_injection_preserves_conversation_hash() {
+    let model = ModelId::try_new("gemini-4-neon-xhigh").expect("model");
+    let web_cfg = WebToolBridgeConfig::default();
+    let edit_tool = CanonicalToolSpec {
+        name: "Edit".to_owned(),
+        description: Some("Edit file".to_owned()),
+        kind: CanonicalToolKind::Function {
+            parameters_json: r#"{"type":"object","properties":{"file_path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean","default":false}},"required":["file_path","old_string","new_string"]}"#.to_owned(),
+        },
+    };
+    let user = CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::Text("update registry.py".to_owned())],
+    };
+    let emitted = CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: vec![CanonicalPart::ToolCall {
+            call_id: "call_1".to_owned(),
+            name: "Edit".to_owned(),
+            arguments: r#"{"file_path":"/a.py","old_string":"a","new_string":"b"}"#.to_owned(),
+            is_custom: false,
+        }],
+    };
+    let replayed_with_default = CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: vec![CanonicalPart::ToolCall {
+            call_id: "toolu_1".to_owned(),
+            name: "Edit".to_owned(),
+            arguments:
+                r#"{"replace_all":false,"file_path":"/a.py","old_string":"a","new_string":"b"}"#
+                    .to_owned(),
+            is_custom: false,
+        }],
+    };
+    let replayed_with_non_default = CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: vec![CanonicalPart::ToolCall {
+            call_id: "toolu_1".to_owned(),
+            name: "Edit".to_owned(),
+            arguments:
+                r#"{"replace_all":true,"file_path":"/a.py","old_string":"a","new_string":"b"}"#
+                    .to_owned(),
+            is_custom: false,
+        }],
+    };
+
+    let h_emitted = hash_conversation_with_reply(
+        None,
+        std::slice::from_ref(&edit_tool),
+        web_cfg,
+        &model,
+        std::slice::from_ref(&user),
+        &emitted,
+    );
+    let h_replayed = hash_conversation_state(
+        None,
+        std::slice::from_ref(&edit_tool),
+        web_cfg,
+        &model,
+        &[user.clone(), replayed_with_default],
+    );
+    let h_non_default = hash_conversation_state(
+        None,
+        std::slice::from_ref(&edit_tool),
+        web_cfg,
+        &model,
+        &[user, replayed_with_non_default],
+    );
+
+    assert_eq!(h_emitted, h_replayed);
+    assert_ne!(h_emitted, h_non_default);
+}
+
 mod bounded_prompts;
 
 mod tool_contracts;

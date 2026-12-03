@@ -864,10 +864,25 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     &step.full_messages,
                     &assistant_msg,
                 );
+                let alt_post_turn_hash = compute_merged_text_alt_hash(
+                    step.req.system_instructions.as_deref(),
+                    &step.req.client_tools,
+                    step.web_cfg,
+                    step.lease.model_id(),
+                    &step.full_messages,
+                    &assistant_msg,
+                    &state.raw_merged_text,
+                );
                 let post_turn_dialogue_hash = hash_dialogue_with_reply(
                     step.lease.model_id(),
                     &step.full_messages,
                     &assistant_msg,
+                );
+                let alt_post_turn_dialogue_hash = compute_merged_text_alt_dialogue_hash(
+                    step.lease.model_id(),
+                    &step.full_messages,
+                    &assistant_msg,
+                    &state.raw_merged_text,
                 );
 
                 // Diagnostics flow even before upstream usage arrives: without prompt tokens no
@@ -907,7 +922,9 @@ pub(super) async fn run_mcp_session_driver<B: AcpBackend>(
                     pending_calls: pending_infos,
                     cmd_tx,
                     post_turn_hash,
+                    alt_post_turn_hash,
                     post_turn_dialogue_hash,
+                    alt_post_turn_dialogue_hash,
                     pre_step_hash,
                     pre_step_dialogue_hash,
                     alt_pre_user_hash,

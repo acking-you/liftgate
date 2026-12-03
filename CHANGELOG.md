@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Preserve warm `SessionPool` reuse across three silent hash/retirement breaks: strip matching optional JSON Schema `default` properties when canonicalizing tool calls for conversation hashing (e.g. Claude Code injecting `Edit.replace_all: false`), index merged-text `alt_post_turn_hash` / `alt_post_turn_dialogue_hash` on suspended MCP tool turns when commentary is split across 0-RTT spill reads, and ignore out-of-window `agy acp` cumulative `usage_update` spikes (`> 125%` of `window_size`) so they do not poison `peak_context_used` into false-positive compaction retirements.
+
 ## [0.3.13] - 2026-12-03
 
 ### Fixed

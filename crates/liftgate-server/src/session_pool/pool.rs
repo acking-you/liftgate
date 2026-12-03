@@ -77,14 +77,17 @@ impl SessionPool {
         })
     }
 
-    /// Atomically checks out a suspended MCP session whose `post_turn_hash` matches `hash`.
+    /// Atomically checks out a suspended MCP session whose `post_turn_hash` (or merged-text
+    /// `alt_post_turn_hash`) matches `hash`.
     #[must_use]
     pub fn checkout_suspended_by_post_hash<B: AcpBackend>(
         self: &Arc<Self>,
         hash: &ConversationHash,
         backend: Arc<B>,
     ) -> Option<SuspendedCheckoutGuard<B>> {
-        self.checkout_suspended_where(backend, |e| &e.post_turn_hash == hash)
+        self.checkout_suspended_where(backend, |e| {
+            &e.post_turn_hash == hash || e.alt_post_turn_hash.as_ref() == Some(hash)
+        })
     }
 
     /// Atomically checks out a suspended MCP session whose `pre_step_hash` matches `hash`
@@ -117,7 +120,9 @@ impl SessionPool {
         backend: Arc<B>,
     ) -> Option<SuspendedCheckoutGuard<B>> {
         self.checkout_suspended_where(backend, |e| {
-            &e.post_turn_dialogue_hash == hash || &e.pre_step_dialogue_hash == hash
+            &e.post_turn_dialogue_hash == hash
+                || e.alt_post_turn_dialogue_hash.as_ref() == Some(hash)
+                || &e.pre_step_dialogue_hash == hash
         })
     }
 
@@ -309,11 +314,17 @@ impl SessionPool {
                 }) || guard.suspended_sessions.iter().any(|e| {
                     !e.cmd_tx.is_closed()
                         && (candidates.contains(&e.post_turn_hash)
+                            || e.alt_post_turn_hash
+                                .as_ref()
+                                .is_some_and(|alt| candidates.contains(alt))
                             || candidates.contains(&e.pre_step_hash)
                             || e.alt_pre_user_hash
                                 .as_ref()
                                 .is_some_and(|alt| candidates.contains(alt))
                             || candidates.contains(&e.post_turn_dialogue_hash)
+                            || e.alt_post_turn_dialogue_hash
+                                .as_ref()
+                                .is_some_and(|alt| candidates.contains(alt))
                             || candidates.contains(&e.pre_step_dialogue_hash))
                 });
                 if already_idle {

@@ -153,25 +153,27 @@ pub fn hash_conversation_with_reply(
     prior_messages: &[CanonicalMessage],
     assistant_reply: &CanonicalMessage,
 ) -> ConversationHash {
+    let tool_defaults = extract_tool_schema_defaults(tools);
     let mut hasher = init_base_hasher(system, tools, web_cfg, model);
     for msg in prior_messages {
-        feed_message_hash(&mut hasher, msg);
+        feed_message_hash(&mut hasher, msg, Some(&tool_defaults));
     }
-    feed_message_hash(&mut hasher, assistant_reply);
+    feed_message_hash(&mut hasher, assistant_reply, Some(&tool_defaults));
     hasher.finalize().into()
 }
 
 #[must_use]
 pub fn hash_conversation_state(
     system: Option<&str>,
-    _tools: &[CanonicalToolSpec],
+    tools: &[CanonicalToolSpec],
     web_cfg: WebToolBridgeConfig,
     model: &ModelId,
     messages: &[CanonicalMessage],
 ) -> ConversationHash {
-    let mut hasher = init_base_hasher(system, _tools, web_cfg, model);
+    let tool_defaults = extract_tool_schema_defaults(tools);
+    let mut hasher = init_base_hasher(system, tools, web_cfg, model);
     for msg in messages {
-        feed_message_hash(&mut hasher, msg);
+        feed_message_hash(&mut hasher, msg, Some(&tool_defaults));
     }
     hasher.finalize().into()
 }
@@ -228,7 +230,52 @@ fn init_base_hasher(
     hasher
 }
 
-fn feed_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
+type ToolSchemaDefaults<'a> = std::collections::HashMap<&'a str, Vec<(String, serde_json::Value)>>;
+
+fn extract_tool_schema_defaults(tools: &[CanonicalToolSpec]) -> ToolSchemaDefaults<'_> {
+    let mut map: ToolSchemaDefaults<'_> = std::collections::HashMap::new();
+    for spec in tools {
+        let crate::canonical::CanonicalToolKind::Function { parameters_json } = &spec.kind else {
+            continue;
+        };
+        if !parameters_json.contains("\"default\"") {
+            continue;
+        }
+        let Ok(schema) = serde_json::from_str::<serde_json::Value>(parameters_json) else {
+            continue;
+        };
+        let Some(props) = schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+        else {
+            continue;
+        };
+        let required: std::collections::HashSet<&str> = schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| arr.iter().filter_map(serde_json::Value::as_str).collect())
+            .unwrap_or_default();
+        let mut defaults = Vec::new();
+        for (prop_name, prop_schema) in props {
+            if required.contains(prop_name.as_str()) {
+                continue;
+            }
+            if let Some(default_val) = prop_schema.get("default") {
+                defaults.push((prop_name.clone(), default_val.clone()));
+            }
+        }
+        if !defaults.is_empty() {
+            map.insert(spec.name.as_str(), defaults);
+        }
+    }
+    map
+}
+
+fn feed_message_hash(
+    hasher: &mut Sha256,
+    msg: &CanonicalMessage,
+    tool_defaults: Option<&ToolSchemaDefaults<'_>>,
+) {
     if !message_has_stable_hash_content(msg, false) {
         return;
     }
@@ -269,7 +316,9 @@ fn feed_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
                 hasher.update(if *is_custom { b"ctool:" } else { b"ftool:" });
                 hasher.update(name.as_bytes());
                 hasher.update(b":");
-                hasher.update(canonicalize_tool_call_for_hash(name, arguments).as_bytes());
+                hasher.update(
+                    canonicalize_tool_call_for_hash(name, arguments, tool_defaults).as_bytes(),
+                );
                 hasher.update(b"\x1d");
             }
             CanonicalPart::ToolResult {
@@ -327,7 +376,7 @@ fn feed_dialogue_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
                 hasher.update(if *is_custom { b"ctool:" } else { b"ftool:" });
                 hasher.update(name.as_bytes());
                 hasher.update(b":");
-                hasher.update(canonicalize_tool_call_for_hash(name, arguments).as_bytes());
+                hasher.update(canonicalize_tool_call_for_hash(name, arguments, None).as_bytes());
                 hasher.update(b"\x1d");
             }
             CanonicalPart::ToolResult {
@@ -604,20 +653,36 @@ pub fn request_resend_fingerprint(
             .to_le_bytes(),
     );
     if let Some(last) = messages.last() {
-        feed_message_hash(&mut hasher, last);
+        feed_message_hash(&mut hasher, last, None);
     }
     hasher.finalize().into()
 }
 
-fn canonicalize_tool_call_for_hash(name: &str, raw: &str) -> String {
+fn canonicalize_tool_call_for_hash(
+    name: &str,
+    raw: &str,
+    tool_defaults: Option<&ToolSchemaDefaults<'_>>,
+) -> String {
     if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(raw) {
-        if name == INTERNAL_CODEX_LOCAL_SHELL_TOOL
-            && let serde_json::Value::Object(map) = &mut val
-        {
-            let _ = map.remove("type");
-            map.retain(|k, v| {
-                !(v.is_null() || k == "env" && v.as_object().is_some_and(serde_json::Map::is_empty))
-            });
+        if let serde_json::Value::Object(map) = &mut val {
+            if name == INTERNAL_CODEX_LOCAL_SHELL_TOOL {
+                let _ = map.remove("type");
+                map.retain(|k, v| {
+                    !(v.is_null()
+                        || k == "env" && v.as_object().is_some_and(serde_json::Map::is_empty))
+                });
+            }
+            // Harnesses like Claude Code run schema validation (Zod `.default(...)`) on emitted
+            // tool calls and inject optional schema defaults (e.g. `Edit.replace_all: false`)
+            // before replaying conversation history. Strip matching optional defaults from both
+            // sides so `post_turn_hash` and the next turn's `prefix_hash` stay identical.
+            if let Some(defaults) = tool_defaults.and_then(|d| d.get(name)) {
+                for (prop_name, default_val) in defaults {
+                    if map.get(prop_name.as_str()) == Some(default_val) {
+                        let _ = map.remove(prop_name.as_str());
+                    }
+                }
+            }
         }
         sort_json_object_keys_recursive(&mut val);
         if let Ok(compact) = serde_json::to_string(&val) {

@@ -447,3 +447,73 @@ fn sanitize_apply_patch_error_compacts_the_client_hunk_without_reading_gateway_f
     assert!(sanitized.contains("sample.rs, unused.rs"));
     assert!(sanitized.len() < 1_000);
 }
+
+#[test]
+fn compute_merged_text_alt_hash_matches_split_commentary_before_tool_call() {
+    let model = ModelId::try_new("gemini-4-neon-xhigh").expect("model");
+    let web_cfg = WebToolBridgeConfig::default();
+    let prior = vec![CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::Text("Check sql files".to_owned())],
+    }];
+    let tool_call = CanonicalPart::ToolCall {
+        call_id: "call_1".to_owned(),
+        name: "Bash".to_owned(),
+        arguments: r#"{"command":"nl -ba a.sql"}"#.to_owned(),
+        is_custom: false,
+    };
+    let split_assistant = CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: vec![
+            CanonicalPart::Text("Reading truncated sections.".to_owned()),
+            CanonicalPart::Text("Reading crm_commercial_client.sql in full.".to_owned()),
+            tool_call.clone(),
+        ],
+    };
+    let raw_merged = "Reading truncated sections.\n\nReading crm_commercial_client.sql in full.";
+    let client_merged_assistant = CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: vec![CanonicalPart::Text(raw_merged.to_owned()), tool_call],
+    };
+
+    let alt_hash = compute_merged_text_alt_hash(
+        None,
+        &[],
+        web_cfg,
+        &model,
+        &prior,
+        &split_assistant,
+        raw_merged,
+    )
+    .expect("split text before tool_call must emit merged-text alt hash");
+    let client_hash =
+        hash_conversation_with_reply(None, &[], web_cfg, &model, &prior, &client_merged_assistant);
+    assert_eq!(alt_hash, client_hash);
+
+    let alt_dialogue =
+        compute_merged_text_alt_dialogue_hash(&model, &prior, &split_assistant, raw_merged)
+            .expect("split text before tool_call must emit merged-text alt dialogue hash");
+    let client_dialogue = hash_dialogue_with_reply(&model, &prior, &client_merged_assistant);
+    assert_eq!(alt_dialogue, client_dialogue);
+}
+
+#[test]
+fn observe_usage_update_ignores_out_of_window_spike() {
+    let mut state = TurnStreamState::new(100_000);
+    state.observe_usage_update(3_669_237, 1_048_576);
+    assert_eq!(state.peak_context_used, 100_000);
+    assert!(!state.tainted_session);
+
+    state.observe_usage_update(231_102, 1_048_576);
+    assert_eq!(state.peak_context_used, 231_102);
+    assert!(!state.tainted_session);
+
+    // Slight pre-compaction overrun (e.g. ~105% of advertised window) is still tracked.
+    state.observe_usage_update(1_100_000, 1_048_576);
+    assert_eq!(state.peak_context_used, 1_100_000);
+    assert!(!state.tainted_session);
+
+    // Genuine compaction drop (>50% drop from peak) still sets tainted_session.
+    state.observe_usage_update(180_000, 1_048_576);
+    assert!(state.tainted_session);
+}
