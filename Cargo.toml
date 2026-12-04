@@ -28,6 +28,7 @@ members = [
     "crates/liftgate-auto-update-tui",
     "crates/liftgate-server",
     "crates/liftgate-session-aliases",
+    "crates/liftgate-service",
     "crates/liftgate-executable-path",
     "crates/liftgate-display-format",
     "crates/liftgate-proxy-env",
@@ -75,6 +76,7 @@ liftgate-auto-update = { path = "crates/liftgate-auto-update", default-features 
 liftgate-auto-update-tui = { path = "crates/liftgate-auto-update-tui", default-features = false }
 liftgate-server = { path = "crates/liftgate-server", default-features = false }
 liftgate-session-aliases = { path = "crates/liftgate-session-aliases" }
+liftgate-service = { path = "crates/liftgate-service" }
 liftgate-executable-path = { path = "crates/liftgate-executable-path" }
 liftgate-display-format = { path = "crates/liftgate-display-format" }
 liftgate-proxy-env = { path = "crates/liftgate-proxy-env" }

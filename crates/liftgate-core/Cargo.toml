@@ -18,6 +18,7 @@ liftgate-executable-path.workspace = true
 liftgate-cli-args.workspace = true
 liftgate-launcher-history.workspace = true
 liftgate-desktop-catalog.workspace = true
+liftgate-service.workspace = true
 liftgate-auto-update = { workspace = true }
 liftgate-harness = { workspace = true }
 liftgate-server = { workspace = true }

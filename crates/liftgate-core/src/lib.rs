@@ -17,6 +17,7 @@ pub use liftgate_display_format as format;
 pub mod harness;
 pub mod provider_cmd;
 pub mod serve;
+pub use liftgate_service as service;
 pub mod state;
 pub mod terminal;
 pub mod upgrade;

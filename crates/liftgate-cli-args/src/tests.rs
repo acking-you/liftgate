@@ -840,3 +840,42 @@ fn completions_report_output_errors() {
         io::ErrorKind::BrokenPipe
     );
 }
+
+#[test]
+fn service_subcommands_parse_install_uninstall_and_status() {
+    let install_cli = parse_strs(&[
+        "lg",
+        "service",
+        "install",
+        "--listen",
+        "127.0.0.1:8790",
+        "--name",
+        "liftgate-dev",
+        "--json",
+    ]);
+    assert!(matches!(
+        install_cli.command,
+        Some(Commands::Service(ServiceArgs {
+            action: Some(ServiceCommand::Install(i)),
+            ..
+        })) if i.listen.map(|s| s.port()) == Some(8790) && i.name == "liftgate-dev" && i.json
+    ));
+
+    let uninstall_cli = parse_strs(&["lg", "svc", "uninstall", "--name", "liftgate-dev"]);
+    assert!(matches!(
+        uninstall_cli.command,
+        Some(Commands::Service(ServiceArgs {
+            action: Some(ServiceCommand::Uninstall(u)),
+            ..
+        })) if u.name == "liftgate-dev"
+    ));
+
+    let status_cli = parse_strs(&["lg", "service", "status", "--json"]);
+    assert!(matches!(
+        status_cli.command,
+        Some(Commands::Service(ServiceArgs {
+            action: Some(ServiceCommand::Status(s)),
+            ..
+        })) if s.name == "liftgate" && s.json
+    ));
+}

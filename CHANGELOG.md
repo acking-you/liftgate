@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Cross-platform user background service management via `lg service install|uninstall|status` (systemd `--user` on Linux, `launchd` LaunchAgents on macOS, and Task Scheduler on Windows without elevation).
+
 ## [0.3.18] - 2026-12-04
 
 ### Fixed

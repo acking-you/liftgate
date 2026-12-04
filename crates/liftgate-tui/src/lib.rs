@@ -211,6 +211,10 @@ async fn dispatch(
             render::run_alias(args)?;
             Ok(0)
         }
+        Some(Commands::Service(args)) => {
+            render::run_service(&state_paths, args)?;
+            Ok(0)
+        }
         Some(Commands::Completions(args)) => {
             let mut output = stdout().lock();
             match write_completions(

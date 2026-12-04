@@ -14,8 +14,9 @@ use liftgate_cli_args::{
     AgyArgs, AgyCommand, AgyInstallArgs, AgyLoginArgs, AgyStatusArgs, AgyUpdateArgs, AliasArgs,
     AutoUpdateArgs, AutoUpdateCommand, ClaudeArgs, ClaudeDesktopArgs, CodexAppArgs, CodexArgs,
     ConfigArgs, DoctorArgs, DshArgs, LogsArgs, ModelsArgs, OmpArgs, OpencodeArgs, PiArgs,
-    ProviderArgs, ProviderCommand, ProxyArgs, RemoteArgs, RestartArgs, ServeArgs, StartArgs,
-    StatusArgs, UiArgs, UpgradeArgs, invoked_bin_name,
+    ProviderArgs, ProviderCommand, ProxyArgs, RemoteArgs, RestartArgs, ServeArgs, ServiceArgs,
+    ServiceCommand, ServiceInstallArgs, StartArgs, StatusArgs, UiArgs, UpgradeArgs,
+    invoked_bin_name,
 };
 use liftgate_core::{
     agy_manager::{
@@ -526,3 +527,6 @@ pub use fleet::*;
 
 mod providers;
 pub use providers::*;
+
+mod service;
+pub use service::*;

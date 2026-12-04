@@ -315,6 +315,12 @@ pub enum CliError {
         source: AcpError,
     },
 
+    #[error("OS service management failed")]
+    Service {
+        #[from]
+        source: liftgate_service::ServiceError,
+    },
+
     #[error("failed to bind HTTP listener on `{addr}`")]
     BindListener {
         addr: SocketAddr,

@@ -206,6 +206,10 @@ pub enum Commands {
     /// Install or remove a short CLI executable alias (`lg` by default) on your PATH.
     Alias(AliasArgs),
 
+    /// Install, remove, or inspect an OS user background service (`systemd --user`, `launchd`, or Windows Task Scheduler).
+    #[command(visible_alias = "svc")]
+    Service(ServiceArgs),
+
     /// Generate shell completion scripts for `lg` or `liftgate`.
     Completions(CompletionsArgs),
 

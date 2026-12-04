@@ -985,6 +985,7 @@ dependencies = [
  "liftgate-launcher-history",
  "liftgate-proxy-env",
  "liftgate-server",
+ "liftgate-service",
  "liftgate-transfer-progress",
  "liftgate-types",
  "serde",
@@ -1185,6 +1186,16 @@ dependencies = [
  "tracing",
  "uuid",
  "windows-sys",
+]
+
+[[package]]
+name = "liftgate-service"
+version = "0.3.18"
+dependencies = [
+ "dunce",
+ "serde",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
