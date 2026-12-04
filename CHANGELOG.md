@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Added `--provider-only` and `--export-cc-switch` flags to `lg config codex` for non-invasively registering `[model_providers.agy]` without overwriting existing Codex root settings or exporting a ready-to-import CC Switch JSON snippet without mutating disk files.
+
 ## [0.3.18] - 2026-12-04
 
 ### Fixed

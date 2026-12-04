@@ -21,7 +21,8 @@ pub use liftgate_harness::claude::{
 };
 pub use liftgate_harness::codex::{
     CodexSyncRequest, merge_codex_config_toml, merge_codex_config_toml_with_mode,
-    merge_isolated_codex_app_config_toml, strip_codex_config_toml,
+    merge_codex_provider_only_toml, merge_isolated_codex_app_config_toml,
+    render_cc_switch_codex_export, strip_codex_config_toml,
 };
 pub use liftgate_harness::dsh::{
     DSH_EPHEMERAL_API_KEY_ENV, DSH_LOCAL_PATCH_REL_PATH, DSH_PERSISTENT_API_KEY_REF,
@@ -688,12 +689,12 @@ pub async fn execute_config_sync(
             args.remote.as_deref(),
             args.api_key.clone(),
             args.model.as_deref(),
-            !args.print,
+            !args.print && !args.export_cc_switch,
         )
         .await
         {
             Ok(target) => Some(target),
-            Err(_) if args.print => None,
+            Err(_) if args.print || args.export_cc_switch => None,
             Err(err) => return Err(err),
         }
     };
@@ -771,54 +772,77 @@ pub async fn execute_config_sync(
 
     if want_codex {
         let (codex_cfg, codex_cat) = resolve_codex_paths(args.global, args.dir.as_deref())?;
-        let requested_tool_mode = if args.no_code_mode {
-            Some("direct")
+        if args.export_cc_switch {
+            let exported = render_cc_switch_codex_export(
+                &gateway_base_url,
+                &primary_model,
+                &claude_auth_token,
+                require_env_key,
+            )?;
+            results.push(ConfigSyncTargetResult {
+                target: "codex",
+                action: "exported",
+                config_path: codex_cfg,
+                catalog_path: None,
+                primary_model: Some(primary_model.clone()),
+                fast_model: Some(fast_model.clone()),
+                rendered_preview: Some(exported),
+                project_untrusted_codex_note: false,
+                require_env_key_warn: require_env_key,
+            });
         } else {
-            Some("code_mode")
-        };
-        let catalog_bytes = if let Some(t) = &live_target {
-            match t
-                .client
-                .fetch_codex_catalog_json_with_mode(&primary_model, requested_tool_mode)
-                .await
-            {
-                Ok(bytes) => bytes,
-                Err(_) => build_offline_codex_catalog_bytes_with_mode(
+            let requested_tool_mode = if args.no_code_mode {
+                Some("direct")
+            } else {
+                Some("code_mode")
+            };
+            let catalog_bytes = if args.provider_only {
+                Vec::new()
+            } else if let Some(t) = &live_target {
+                match t
+                    .client
+                    .fetch_codex_catalog_json_with_mode(&primary_model, requested_tool_mode)
+                    .await
+                {
+                    Ok(bytes) => bytes,
+                    Err(_) => build_offline_codex_catalog_bytes_with_mode(
+                        &discovered_models,
+                        &primary_model,
+                        requested_tool_mode,
+                    )?,
+                }
+            } else {
+                build_offline_codex_catalog_bytes_with_mode(
                     &discovered_models,
                     &primary_model,
                     requested_tool_mode,
-                )?,
-            }
-        } else {
-            build_offline_codex_catalog_bytes_with_mode(
-                &discovered_models,
-                &primary_model,
-                requested_tool_mode,
-            )?
-        };
+                )?
+            };
 
-        let rendered = write_or_update_codex_config(&CodexSyncRequest {
-            config_path: &codex_cfg,
-            catalog_path: &codex_cat,
-            catalog_bytes: &catalog_bytes,
-            gateway_base_url: &gateway_base_url,
-            primary_model: &primary_model,
-            require_env_key,
-            no_bypass: args.no_bypass,
-            no_code_mode: args.no_code_mode,
-            print_only: args.print,
-        })?;
-        results.push(ConfigSyncTargetResult {
-            target: "codex",
-            action: if args.print { "printed" } else { "synced" },
-            config_path: codex_cfg,
-            catalog_path: Some(codex_cat),
-            primary_model: Some(primary_model.clone()),
-            fast_model: Some(fast_model.clone()),
-            rendered_preview: Some(rendered),
-            project_untrusted_codex_note: !args.global,
-            require_env_key_warn: require_env_key,
-        });
+            let rendered = write_or_update_codex_config(&CodexSyncRequest {
+                config_path: &codex_cfg,
+                catalog_path: &codex_cat,
+                catalog_bytes: &catalog_bytes,
+                gateway_base_url: &gateway_base_url,
+                primary_model: &primary_model,
+                require_env_key,
+                no_bypass: args.no_bypass,
+                no_code_mode: args.no_code_mode,
+                provider_only: args.provider_only,
+                print_only: args.print,
+            })?;
+            results.push(ConfigSyncTargetResult {
+                target: "codex",
+                action: if args.print { "printed" } else { "synced" },
+                config_path: codex_cfg,
+                catalog_path: (!args.provider_only).then_some(codex_cat),
+                primary_model: Some(primary_model.clone()),
+                fast_model: Some(fast_model.clone()),
+                rendered_preview: Some(rendered),
+                project_untrusted_codex_note: !args.global,
+                require_env_key_warn: require_env_key,
+            });
+        }
     }
 
     if want_opencode {

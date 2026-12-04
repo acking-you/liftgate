@@ -751,6 +751,14 @@ pub struct ConfigArgs {
     #[arg(long)]
     pub no_code_mode: bool,
 
+    /// Only add or update Codex `[model_providers.agy]` without overwriting root `model_provider`, `model`, `model_catalog_json`, or `[features]`.
+    #[arg(long)]
+    pub provider_only: bool,
+
+    /// Print a ready-to-import CC Switch JSON preset for Codex to stdout without touching any config files on disk.
+    #[arg(long)]
+    pub export_cc_switch: bool,
+
     /// Do not start or query the live gateway; synthesize config from fallback catalog if offline.
     #[arg(long)]
     pub offline: bool,
@@ -778,6 +786,8 @@ impl ConfigArgs {
             fast_model: None,
             no_bypass: false,
             no_code_mode: false,
+            provider_only: false,
+            export_cc_switch: false,
             offline: false,
             print: false,
             uninstall: false,

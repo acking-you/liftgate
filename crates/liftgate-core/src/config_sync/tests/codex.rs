@@ -225,3 +225,112 @@ command = \"npx\"
         "auto"
     );
 }
+
+#[test]
+fn codex_provider_only_preserves_existing_root_provider_models_and_features() {
+    let existing = "\
+model_provider = \"openai\"
+model = \"gpt-5.4\"
+approval_policy = \"on-request\"
+sandbox_mode = \"workspace-write\"
+
+[features]
+code_mode = false
+custom_feature = true
+
+[profiles.work]
+model = \"o3\"
+
+[model_providers.agy]
+name = \"Old\"
+base_url = \"http://127.0.0.1:9999/v1\"
+";
+    let once = merge_codex_provider_only_toml(existing, "http://127.0.0.1:8787", false);
+    let twice = merge_codex_provider_only_toml(&once, "http://127.0.0.1:8787", false);
+    assert_eq!(once, twice);
+
+    assert!(once.contains("model_provider = \"openai\""));
+    assert!(once.contains("model = \"gpt-5.4\""));
+    assert!(once.contains("approval_policy = \"on-request\""));
+    assert!(once.contains("code_mode = false"));
+    assert!(once.contains("custom_feature = true"));
+    assert!(once.contains("[profiles.work]"));
+    assert!(once.contains("[model_providers.agy]"));
+    assert!(once.contains("base_url = \"http://127.0.0.1:8787/v1\""));
+    assert!(!once.contains("127.0.0.1:9999"));
+    assert!(!once.contains("model_catalog_json"));
+    assert!(!once.contains("[tools.update_plan]"));
+}
+
+#[test]
+fn cc_switch_export_renders_valid_json_without_mutating_disk() {
+    let rendered = render_cc_switch_codex_export(
+        "http://127.0.0.1:8787",
+        "gemini-4-carbon-high",
+        "local-agy",
+        false,
+    )
+    .expect("render cc-switch export");
+    let parsed: Value = serde_json::from_str(&rendered).expect("valid JSON");
+    assert_eq!(parsed["app"], "codex");
+    assert_eq!(parsed["name"], "Liftgate");
+    assert_eq!(
+        parsed["settingsConfig"]["auth"]["OPENAI_API_KEY"],
+        "local-agy"
+    );
+    let cfg = parsed["settingsConfig"]["config"]
+        .as_str()
+        .expect("toml config");
+    assert!(cfg.contains("model_provider = \"agy\""));
+    assert!(cfg.contains("base_url = \"http://127.0.0.1:8787/v1\""));
+}
+
+#[tokio::test]
+async fn execute_config_sync_provider_only_and_export_cc_switch_preserve_existing_dir() {
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let guard = TempDirGuard(
+        std::env::temp_dir().join(format!("liftgate-pr7-test-{}", uuid::Uuid::new_v4())),
+    );
+    let temp = &guard.0;
+    let project = temp.join("proj");
+    std::fs::create_dir_all(project.join(".codex")).unwrap();
+    let cfg_path = project.join(".codex").join("config.toml");
+    let original = "model_provider = \"openai\"\nmodel = \"gpt-5.4\"\n";
+    std::fs::write(&cfg_path, original).unwrap();
+
+    let state_paths = crate::state::StatePaths::resolve(Some(temp.join("state"))).unwrap();
+
+    // 1. --export-cc-switch leaves config.toml untouched and creates no liftgate-models.json
+    let mut export_args = crate::cli::ConfigArgs::default_local();
+    export_args.target = crate::cli::ConfigTarget::Codex;
+    export_args.dir = Some(project.clone());
+    export_args.offline = true;
+    export_args.export_cc_switch = true;
+    let export_out = crate::config_sync::execute_config_sync(&state_paths, &export_args)
+        .await
+        .unwrap();
+    assert_eq!(export_out.results[0].action, "exported");
+    assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), original);
+    assert!(!project.join(".codex").join("liftgate-models.json").exists());
+
+    // 2. --provider-only writes only [model_providers.agy] and preserves root settings + skips catalog
+    let mut po_args = crate::cli::ConfigArgs::default_local();
+    po_args.target = crate::cli::ConfigTarget::Codex;
+    po_args.dir = Some(project.clone());
+    po_args.offline = true;
+    po_args.provider_only = true;
+    let po_out = crate::config_sync::execute_config_sync(&state_paths, &po_args)
+        .await
+        .unwrap();
+    assert_eq!(po_out.results[0].action, "synced");
+    let after = std::fs::read_to_string(&cfg_path).unwrap();
+    assert!(after.contains("model_provider = \"openai\""));
+    assert!(after.contains("model = \"gpt-5.4\""));
+    assert!(after.contains("[model_providers.agy]"));
+    assert!(!project.join(".codex").join("liftgate-models.json").exists());
+}

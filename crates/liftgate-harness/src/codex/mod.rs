@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use liftgate_types::openai::{
     build_codex_model_catalog_with_tool_mode, codex_truncation_limit_bytes,
 };
@@ -176,6 +178,7 @@ pub fn merge_codex_config_toml_with_mode(
             enable_code_mode_only: code_mode_only,
             isolate_desktop_features: false,
             manage_update_plan: true,
+            preserve_features: false,
             preexisting_update_plan: root_defines_update_plan_or_inline_tools(&kept_root_lines),
         },
     );
@@ -186,8 +189,57 @@ pub fn merge_codex_config_toml_with_mode(
         out.push('\n');
     }
 
+    append_codex_provider_section(&mut out, gateway_base_url, require_env_key);
+    out
+}
+
+/// Appends only Liftgate's `[model_providers.agy]` section to `config.toml` while preserving
+/// every top-level key (`model_provider`, `model`, profiles, tools, and `[features]`) untouched.
+#[must_use]
+pub fn merge_codex_provider_only_toml(
+    existing: &str,
+    gateway_base_url: &str,
+    require_env_key: bool,
+) -> String {
+    let (root_part, tables_part) = split_toml_root_and_tables(existing);
+    let mut out = root_part.trim_end().to_owned();
+    if !out.is_empty() {
+        out.push('\n');
+    }
+
+    let kept_tables = rewrite_codex_tables(
+        tables_part,
+        CodexTableRewriteOpts {
+            enable_code_mode: false,
+            enable_code_mode_only: false,
+            isolate_desktop_features: false,
+            manage_update_plan: false,
+            preserve_features: true,
+            preexisting_update_plan: true,
+        },
+    );
+    let trimmed_tables = kept_tables.trim();
+    if !trimmed_tables.is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(trimmed_tables);
+        out.push('\n');
+    }
+
+    append_codex_provider_section(&mut out, gateway_base_url, require_env_key);
+    out
+}
+
+fn append_codex_provider_section(out: &mut String, gateway_base_url: &str, require_env_key: bool) {
     let base_v1 = format!("{}/v1", gateway_base_url.trim_end_matches('/'));
-    out.push_str("\n[model_providers.agy]\n");
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    out.push_str("[model_providers.agy]\n");
     out.push_str("name = \"Liftgate\"\n");
     out.push_str(&format!("base_url = {base_v1:?}\n"));
     if require_env_key {
@@ -195,7 +247,51 @@ pub fn merge_codex_config_toml_with_mode(
     }
     out.push_str("wire_api = \"responses\"\n");
     out.push_str("requires_openai_auth = false\n");
-    out
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CcSwitchCodexExport<'a> {
+    app: &'static str,
+    name: &'static str,
+    settings_config: CcSwitchCodexSettings<'a>,
+}
+
+#[derive(Serialize)]
+struct CcSwitchCodexSettings<'a> {
+    auth: CcSwitchCodexAuth<'a>,
+    config: String,
+}
+
+#[derive(Serialize)]
+struct CcSwitchCodexAuth<'a> {
+    #[serde(rename = "OPENAI_API_KEY")]
+    openai_api_key: &'a str,
+}
+
+/// Renders a non-invasive CC Switch Codex provider import bundle without mutating disk config.
+pub fn render_cc_switch_codex_export(
+    gateway_base_url: &str,
+    primary_model: &str,
+    auth_token: &str,
+    require_env_key: bool,
+) -> Result<String, HarnessError> {
+    let mut toml = format!("model_provider = \"agy\"\nmodel = {primary_model:?}\n");
+    append_codex_provider_section(&mut toml, gateway_base_url, require_env_key);
+    let payload = CcSwitchCodexExport {
+        app: "codex",
+        name: "Liftgate",
+        settings_config: CcSwitchCodexSettings {
+            auth: CcSwitchCodexAuth {
+                openai_api_key: auth_token,
+            },
+            config: toml,
+        },
+    };
+    serde_json::to_string_pretty(&payload).map_err(|source| HarnessError::Json {
+        path: PathBuf::from("cc-switch-export.json"),
+        source,
+    })
 }
 
 /// Synthesizes an isolated `config.toml` for **Codex App** (`lg cxa`) from a read-only copy of
@@ -263,6 +359,7 @@ pub fn merge_isolated_codex_app_config_toml(
             enable_code_mode_only: code_mode_only,
             isolate_desktop_features: true,
             manage_update_plan: true,
+            preserve_features: false,
             preexisting_update_plan: root_defines_update_plan_or_inline_tools(&kept_root_lines),
         },
     );
@@ -308,6 +405,7 @@ pub fn strip_codex_config_toml(existing: &str) -> String {
             enable_code_mode_only: false,
             isolate_desktop_features: false,
             manage_update_plan: false,
+            preserve_features: false,
             preexisting_update_plan: false,
         },
     );
@@ -337,6 +435,7 @@ pub struct CodexSyncRequest<'a> {
     pub require_env_key: bool,
     pub no_bypass: bool,
     pub no_code_mode: bool,
+    pub provider_only: bool,
     pub print_only: bool,
 }
 
@@ -351,17 +450,23 @@ pub fn write_or_update_codex_config(req: &CodexSyncRequest<'_>) -> Result<String
             });
         }
     };
-    let merged = merge_codex_config_toml(
-        &existing,
-        req.gateway_base_url,
-        req.primary_model,
-        req.catalog_path,
-        req.require_env_key,
-        req.no_bypass,
-        req.no_code_mode,
-    );
+    let merged = if req.provider_only {
+        merge_codex_provider_only_toml(&existing, req.gateway_base_url, req.require_env_key)
+    } else {
+        merge_codex_config_toml(
+            &existing,
+            req.gateway_base_url,
+            req.primary_model,
+            req.catalog_path,
+            req.require_env_key,
+            req.no_bypass,
+            req.no_code_mode,
+        )
+    };
     if !req.print_only {
-        write_file_atomic(req.catalog_path, req.catalog_bytes, false)?;
+        if !req.provider_only {
+            write_file_atomic(req.catalog_path, req.catalog_bytes, false)?;
+        }
         backup_once_if_exists(req.config_path)?;
         write_file_atomic(req.config_path, merged.as_bytes(), false)?;
     }
@@ -485,6 +590,7 @@ struct CodexTableRewriteOpts {
     enable_code_mode_only: bool,
     isolate_desktop_features: bool,
     manage_update_plan: bool,
+    preserve_features: bool,
     preexisting_update_plan: bool,
 }
 
@@ -527,7 +633,7 @@ fn rewrite_codex_tables(tables_part: &str, opts: CodexTableRewriteOpts) -> Strin
         if opts.isolate_desktop_features && is_ephemeral_bundled_marketplace_table(&sec_name) {
             continue;
         }
-        if sec_name == "features" {
+        if sec_name == "features" && !opts.preserve_features {
             saw_features = true;
             let mut kept: Vec<&str> = body
                 .into_iter()
@@ -646,7 +752,10 @@ fn rewrite_codex_tables(tables_part: &str, opts: CodexTableRewriteOpts) -> Strin
         rendered_sections.push(block.trim_end().to_owned());
     }
 
-    if !saw_features && (opts.enable_code_mode || opts.isolate_desktop_features) {
+    if !opts.preserve_features
+        && !saw_features
+        && (opts.enable_code_mode || opts.isolate_desktop_features)
+    {
         let mut block = String::from("[features]");
         if opts.enable_code_mode {
             block.push_str("\ncode_mode = true");
