@@ -105,6 +105,12 @@ impl StatePaths {
         self.root.join("tool-failures.jsonl")
     }
 
+    /// Bounded persisted `ResponseObject` cache for `GET /v1/responses/{id}` across restarts.
+    #[must_use]
+    pub fn stored_responses_file(&self) -> PathBuf {
+        self.root.join("stored-responses.json")
+    }
+
     #[must_use]
     pub fn title_model_file(&self) -> PathBuf {
         self.root.join("title-model")

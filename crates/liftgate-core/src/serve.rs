@@ -306,7 +306,10 @@ async fn serve(
         None => None,
     };
 
-    let pool = Arc::new(SessionPool::new(limits));
+    let pool = Arc::new(SessionPool::with_persist_path(
+        limits,
+        state_paths.stored_responses_file(),
+    ));
     let telemetry = Arc::new(TelemetryHub::with_telemetry_config(TelemetryConfig {
         cache: CacheTelemetryConfig {
             persist_path: Some(state_paths.cache_telemetry_file()),

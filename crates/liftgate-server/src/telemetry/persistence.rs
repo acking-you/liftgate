@@ -442,9 +442,11 @@ pub(super) fn sync_settings_json_cache_fields(
 }
 
 /// Serializes cumulative ledger snapshots off the async runtime, holding one pending snapshot.
-pub(super) struct SnapshotWriter<T> {
+pub(crate) struct SnapshotWriter<T> {
     state: Mutex<SnapshotWriterState<T>>,
-    pub(super) write: fn(T, bool) -> bool,
+    idle_tx: tokio::sync::watch::Sender<bool>,
+    _idle_rx: tokio::sync::watch::Receiver<bool>,
+    pub(crate) write: fn(T, bool) -> bool,
 }
 
 struct SnapshotWriterState<T> {
@@ -455,7 +457,8 @@ struct SnapshotWriterState<T> {
 }
 
 impl<T: Send + 'static> SnapshotWriter<T> {
-    pub(super) fn new(write: fn(T, bool) -> bool) -> Self {
+    pub(crate) fn new(write: fn(T, bool) -> bool) -> Self {
+        let (idle_tx, _idle_rx) = tokio::sync::watch::channel(true);
         Self {
             state: Mutex::new(SnapshotWriterState {
                 waiting: None,
@@ -463,6 +466,8 @@ impl<T: Send + 'static> SnapshotWriter<T> {
                 newest_seq: 0,
                 durable_seq: None,
             }),
+            idle_tx,
+            _idle_rx,
             write,
         }
     }
@@ -473,7 +478,7 @@ impl<T: Send + 'static> SnapshotWriter<T> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    pub(super) fn submit(self: &Arc<Self>, seq: u64, snapshot: T) {
+    pub(crate) fn submit(self: &Arc<Self>, seq: u64, snapshot: T) {
         {
             let mut state = self.lock_state();
             if seq <= state.newest_seq {
@@ -481,6 +486,7 @@ impl<T: Send + 'static> SnapshotWriter<T> {
             }
             state.newest_seq = seq;
             state.waiting = Some((seq, snapshot));
+            let _ = self.idle_tx.send(false);
             if state.running {
                 return;
             }
@@ -494,12 +500,20 @@ impl<T: Send + 'static> SnapshotWriter<T> {
         }
     }
 
+    pub(crate) async fn wait_idle(&self) {
+        let mut rx = self.idle_tx.subscribe();
+        if !*rx.borrow() {
+            let _ = rx.wait_for(|&idle| idle).await;
+        }
+    }
+
     pub(super) fn drain(&self) {
         loop {
             let (seq, next, predecessor_written) = {
                 let mut state = self.lock_state();
                 let Some((seq, next)) = state.waiting.take() else {
                     state.running = false;
+                    let _ = self.idle_tx.send(true);
                     return;
                 };
                 (
