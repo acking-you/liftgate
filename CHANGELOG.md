@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Capture a bounded, secret-redacted child `stderr` ring buffer and exit status for supervised stateful stdio providers (`StdioRpcPeer`, used by `codex app-server` and `grok`) instead of discarding `stderr`, recording stderr diagnostics in server logs and telemetry failures while returning gateway-known exit status to API clients.
+
 ## [0.3.18] - 2026-12-04
 
 ### Fixed

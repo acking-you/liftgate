@@ -438,6 +438,7 @@ pub(super) fn execute_stateful_dialect_turn(
             }
         }
         let aliases_for_peer = Arc::clone(&alias_to_client);
+        let latest_diag: Mutex<Option<PeerDiagnostics>> = Mutex::new(None);
 
         let run_fut = async {
             let st_tx = st_tx;
@@ -514,6 +515,7 @@ pub(super) fn execute_stateful_dialect_turn(
                     mcp_suspend_rx,
                     &any_emitted_for_run,
                     &st_tx,
+                    &latest_diag,
                     &mut on_tool_call,
                 ),
             )
@@ -817,6 +819,11 @@ pub(super) fn execute_stateful_dialect_turn(
                     model: resolved_model_worker.as_str().to_owned(),
                     detail: message,
                 },
+                StatefulRpcError::UnexpectedExit { status_label } => {
+                    AcpError::UpstreamAgentTerminated {
+                        detail: status_label,
+                    }
+                }
                 StatefulRpcError::Timeout { elapsed_ms } => AcpError::TurnTimeout {
                     seconds: (elapsed_ms / 1_000).max(1),
                 },
@@ -826,8 +833,32 @@ pub(super) fn execute_stateful_dialect_turn(
                     message: other.to_string(),
                 },
             };
+            let diag_summary = match latest_diag.lock() {
+                Ok(g) => g.clone(),
+                Err(p) => p.into_inner().clone(),
+            }
+            .and_then(|d| d.diagnostic_summary());
+            let failure_context = if matches!(
+                acp_err,
+                AcpError::TurnTimeout { .. }
+                    | AcpError::UpstreamAgentTerminated { .. }
+                    | AcpError::Rpc {
+                        method: "stateful_stdio",
+                        ..
+                    }
+            ) && let Some(ref detail) = diag_summary
+            {
+                tracing::warn!(
+                    provider_id = %provider_id_str,
+                    %detail,
+                    "stateful stdio provider failed with recent stderr diagnostics"
+                );
+                format!("{acp_err} ({detail})")
+            } else {
+                acp_err.to_string()
+            };
             task_guard.fail_with_context(
-                acp_err.to_string(),
+                failure_context,
                 Some(TurnCompletionDiagnostics::for_failure(&req, None)),
             );
             let _ = events_tx.send(TurnEvent::Failed(Arc::new(acp_err))).await;

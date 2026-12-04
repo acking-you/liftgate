@@ -755,4 +755,154 @@ async fn stateful_dialects_serialize_multimodal_images() {
     assert_eq!(acp_blocks[1]["data"], "iVBORw0KGgo=");
 }
 
+#[tokio::test]
+async fn stderr_ring_buffer_caps_lines_and_strips_control_chars() {
+    use std::time::Duration;
+
+    let (client_read, _server_write) = tokio::io::duplex(1024);
+    let (_server_read, client_write) = tokio::io::duplex(1024);
+    let (stderr_read, mut stderr_write) = tokio::io::duplex(64 * 1024);
+    let peer = StdioRpcPeer::from_io_with_stderr(
+        client_read,
+        client_write,
+        stderr_read,
+        1024 * 1024,
+        None,
+    );
+
+    for i in 0..80 {
+        let msg = format!("line-{i:02}\x1b[31m-warn\n");
+        stderr_write.write_all(msg.as_bytes()).await.unwrap();
+    }
+    let long_utf8 = format!("{}\n", "é".repeat(700));
+    stderr_write.write_all(long_utf8.as_bytes()).await.unwrap();
+    drop(stderr_write);
+
+    let summary = peer
+        .flush_diagnostic_summary(Duration::from_secs(2))
+        .await
+        .expect("stderr summary present");
+    let recent = peer.recent_stderr();
+    assert_eq!(recent.len(), 64);
+    assert!(recent.first().unwrap().starts_with("line-17"));
+    let last = recent.last().unwrap();
+    assert!(last.len() <= 1024);
+    assert!(std::str::from_utf8(last.as_bytes()).is_ok());
+    assert!(!summary.contains('\x1b'));
+    assert!(summary.len() <= 2048);
+}
+
+#[tokio::test]
+async fn spawn_captures_nonzero_exit_and_stderr_tail() {
+    use crate::stdio_rpc::StdioSpawnConfig;
+    use std::time::Duration;
+
+    #[cfg(windows)]
+    let (program, args) = (
+        PathBuf::from("cmd"),
+        vec![
+            "/C".to_owned(),
+            "echo codex-auth-missing 1>&2 & exit /B 7".to_owned(),
+        ],
+    );
+    #[cfg(not(windows))]
+    let (program, args) = (
+        PathBuf::from("sh"),
+        vec![
+            "-c".to_owned(),
+            "echo codex-auth-missing 1>&2; exit 7".to_owned(),
+        ],
+    );
+
+    let cfg = StdioSpawnConfig {
+        program,
+        args,
+        cwd: std::env::temp_dir(),
+        env: Vec::new(),
+        max_line_bytes: 1024 * 1024,
+    };
+    let peer = StdioRpcPeer::spawn(&cfg).expect("spawn diagnostic test child");
+    let summary = peer
+        .flush_diagnostic_summary(Duration::from_secs(3))
+        .await
+        .expect("child diagnostic summary");
+    assert!(summary.contains("exit code 7"), "{summary}");
+    assert!(summary.contains("codex-auth-missing"), "{summary}");
+}
+
+#[tokio::test]
+async fn oversized_stderr_line_does_not_close_pipe_and_secret_env_is_redacted() {
+    use crate::stdio_rpc::StdioSpawnConfig;
+    use std::time::Duration;
+
+    let (client_read, _server_write) = tokio::io::duplex(1024);
+    let (_server_read, client_write) = tokio::io::duplex(1024);
+    let (stderr_read, mut stderr_write) = tokio::io::duplex(128 * 1024);
+    let peer = StdioRpcPeer::from_io_with_stderr(
+        client_read,
+        client_write,
+        stderr_read,
+        1024 * 1024,
+        None,
+    );
+
+    let mut huge = "X".repeat(70 * 1024);
+    huge.push('\n');
+    stderr_write.write_all(huge.as_bytes()).await.unwrap();
+    stderr_write
+        .write_all(b"recovered-after-huge-line\n")
+        .await
+        .unwrap();
+    drop(stderr_write);
+
+    let summary = peer
+        .flush_diagnostic_summary(Duration::from_secs(2))
+        .await
+        .expect("summary present after huge stderr line");
+    let recent = peer.recent_stderr();
+    assert_eq!(
+        recent,
+        vec![
+            "[stderr line exceeded 64 KiB limit]".to_owned(),
+            "recovered-after-huge-line".to_owned()
+        ]
+    );
+    assert!(summary.contains("recovered-after-huge-line"), "{summary}");
+
+    // Also verify key-bearing env vars are redacted in child stderr.
+    #[cfg(windows)]
+    let (program, args) = (
+        PathBuf::from("cmd"),
+        vec![
+            "/C".to_owned(),
+            "echo failed with token sk-super-secret-value-1234 1>&2 & exit /B 2".to_owned(),
+        ],
+    );
+    #[cfg(not(windows))]
+    let (program, args) = (
+        PathBuf::from("sh"),
+        vec![
+            "-c".to_owned(),
+            "echo failed with token sk-super-secret-value-1234 1>&2; exit 2".to_owned(),
+        ],
+    );
+    let cfg = StdioSpawnConfig {
+        program,
+        args,
+        cwd: std::env::temp_dir(),
+        env: vec![(
+            "CODEX_API_KEY".to_owned(),
+            "sk-super-secret-value-1234".to_owned(),
+        )],
+        max_line_bytes: 1024 * 1024,
+    };
+    let secret_peer = StdioRpcPeer::spawn(&cfg).expect("spawn redaction test child");
+    let secret_summary = secret_peer
+        .flush_diagnostic_summary(Duration::from_secs(3))
+        .await
+        .expect("secret child summary");
+    assert!(!secret_summary.contains("sk-super-secret-value-1234"));
+    assert!(secret_summary.contains("[REDACTED]"), "{secret_summary}");
+}
+
 mod continuations;

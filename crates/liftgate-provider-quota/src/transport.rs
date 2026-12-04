@@ -320,7 +320,9 @@ impl RpcSession {
         match err {
             StatefulRpcError::Spawn { program, source } => QuotaError::Spawn { program, source },
             StatefulRpcError::ProcessGroup(source) => QuotaError::ProcessGroup(source),
-            StatefulRpcError::ChannelClosed => QuotaError::ChannelClosed,
+            StatefulRpcError::ChannelClosed | StatefulRpcError::UnexpectedExit { .. } => {
+                QuotaError::ChannelClosed
+            }
             StatefulRpcError::Json(source) => QuotaError::Malformed {
                 what: method,
                 fault: Some(JsonFault::of(&source)),
