@@ -178,15 +178,31 @@ pub fn build_router_with_launchers<B: AcpBackend>(
 /// and optional companion web UI static hosting.
 pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     let mut turn_routes = Router::new()
-        .route("/v1/responses", post(handle_create_response::<B>))
-        .route("/responses", post(handle_create_response::<B>))
+        .route(
+            "/v1/responses",
+            get(handle_responses_ws::<B>).post(handle_create_response::<B>),
+        )
+        .route(
+            "/responses",
+            get(handle_responses_ws::<B>).post(handle_create_response::<B>),
+        )
         .route(
             "/p/{provider_spec}/v1/responses",
-            post(handle_create_response::<B>),
+            get(handle_responses_ws::<B>).post(handle_create_response::<B>),
         )
         .route(
             "/p/{provider_spec}/responses",
-            post(handle_create_response::<B>),
+            get(handle_responses_ws::<B>).post(handle_create_response::<B>),
+        )
+        .route("/v1/chat/completions", post(handle_chat_completions::<B>))
+        .route("/chat/completions", post(handle_chat_completions::<B>))
+        .route(
+            "/p/{provider_spec}/v1/chat/completions",
+            post(handle_chat_completions::<B>),
+        )
+        .route(
+            "/p/{provider_spec}/chat/completions",
+            post(handle_chat_completions::<B>),
         )
         .route("/v1/messages", post(handle_anthropic_messages::<B>))
         .route("/messages", post(handle_anthropic_messages::<B>))
@@ -463,6 +479,12 @@ use models::*;
 
 mod responses;
 use responses::*;
+
+mod responses_ws;
+use responses_ws::*;
+
+mod chat_completions;
+use chat_completions::*;
 
 mod responses_stream;
 use responses_stream::*;

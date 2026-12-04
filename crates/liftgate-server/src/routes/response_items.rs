@@ -155,7 +155,7 @@ pub(super) fn build_openai_url_annotations(text: &str) -> Vec<Value> {
 }
 
 pub(super) async fn close_active_reasoning(
-    sse_tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+    sse_tx: &ResponseFrameTx,
     seq: &mut u64,
     active_reasoning: &mut Option<(usize, String, String)>,
     include_encrypted_reasoning: bool,
@@ -212,7 +212,7 @@ pub(super) async fn close_active_reasoning(
 }
 
 pub(super) async fn close_active_message(
-    sse_tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+    sse_tx: &ResponseFrameTx,
     seq: &mut u64,
     active_message: &mut Option<(usize, String, String)>,
     emit_citations: bool,

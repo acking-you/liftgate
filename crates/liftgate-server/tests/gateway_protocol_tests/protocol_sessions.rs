@@ -574,3 +574,247 @@ async fn sse_client_drop_cancels_upstream_session() {
 
     assert_eq!(backend.aborted_count.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test(start_paused = true)]
+async fn openai_chat_completions_streaming_and_nonstreaming_tool_calls_work() {
+    let backend = Arc::new(MockAcpBackend::new(vec![
+        MockScript::Immediate {
+            thoughts: vec!["Inspecting Cargo manifest.".to_owned()],
+            chunks_template: vec![
+                "Checking file.\n<agy_tool_call_{NONCE}>".to_owned(),
+                "{\"name\":\"read_file\",\"arguments\":{\"path\":\"Cargo.toml\"}}</agy_tool_call_{NONCE}>"
+                    .to_owned(),
+            ],
+        },
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["The package name is demo.".to_owned()],
+        },
+    ]));
+    let app = test_app(Arc::clone(&backend), 30);
+
+    // Turn 1: Non-streaming Chat Completions with tool call
+    let req1 = json!({
+        "model": "gpt-5-codex",
+        "reasoning_effort": "high",
+        "stream": false,
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read a file",
+                    "parameters": { "type": "object", "properties": { "path": { "type": "string" } } }
+                }
+            }
+        ],
+        "messages": [
+            { "role": "system", "content": "Be terse." },
+            { "role": "user", "content": "Read Cargo.toml" }
+        ]
+    });
+    let resp1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(req1.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let body1: Value =
+        serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body1["object"], "chat.completion");
+    assert!(body1["id"].as_str().unwrap().starts_with("chatcmpl_"));
+    assert_eq!(body1["choices"][0]["finish_reason"], "tool_calls");
+    let tool_call = &body1["choices"][0]["message"]["tool_calls"][0];
+    assert_eq!(tool_call["function"]["name"], "read_file");
+    assert_eq!(
+        body1["choices"][0]["message"]["reasoning_content"],
+        "Inspecting Cargo manifest."
+    );
+    let call_id = tool_call["id"].as_str().unwrap().to_owned();
+
+    // Turn 2: Streaming Chat Completions with tool result and `stream_options.include_usage`
+    let req2 = json!({
+        "model": "gpt-5-codex",
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "messages": [
+            { "role": "system", "content": "Be terse." },
+            { "role": "user", "content": "Read Cargo.toml" },
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {
+                        "id": call_id.clone(),
+                        "type": "function",
+                        "function": { "name": "read_file", "arguments": "{\"path\":\"Cargo.toml\"}" }
+                    }
+                ]
+            },
+            { "role": "tool", "tool_call_id": call_id, "content": "[package]\nname = \"demo\"" }
+        ]
+    });
+    let resp2 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("content-type", "application/json")
+                .body(Body::from(req2.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let raw_sse = String::from_utf8(
+        resp2
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(raw_sse.contains("data: [DONE]"));
+    let data_frames: Vec<Value> = raw_sse
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|payload| *payload != "[DONE]")
+        .map(|payload| serde_json::from_str(payload).unwrap())
+        .collect();
+    assert!(
+        data_frames
+            .iter()
+            .any(|f| f["choices"][0]["delta"]["role"] == "assistant")
+    );
+    let joined_text: String = data_frames
+        .iter()
+        .filter_map(|f| f["choices"][0]["delta"]["content"].as_str())
+        .collect();
+    assert_eq!(joined_text, "The package name is demo.");
+    assert!(
+        data_frames
+            .iter()
+            .any(|f| f["choices"][0]["finish_reason"] == "stop")
+    );
+    assert!(data_frames.iter().any(|f| f["usage"].is_object()));
+}
+
+#[tokio::test]
+async fn openai_responses_websocket_streams_turns_and_rejects_unauthenticated() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
+
+    let backend = Arc::new(MockAcpBackend::new(vec![
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Hello over WebSocket!".to_owned()],
+        },
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Continued on same session.".to_owned()],
+        },
+    ]));
+    let app = test_app_with_key(Arc::clone(&backend), 30, Some("ws-secret"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let server_task = tokio::spawn(async move {
+        liftgate_server::routes::serve_router(listener, app, async move {
+            let _ = shutdown_rx.await;
+        })
+        .await
+        .unwrap();
+    });
+
+    // Unauthenticated WebSocket upgrade must be rejected before upgrading.
+    let unauth_err = connect_async(format!("ws://{addr}/v1/responses"))
+        .await
+        .expect_err("unauthenticated WS connection must fail");
+    assert!(unauth_err.to_string().contains("401"));
+
+    // Authenticated WebSocket upgrade streams `response.create` events and reuses session.
+    let mut ws_req = format!("ws://{addr}/v1/responses")
+        .into_client_request()
+        .unwrap();
+    ws_req.headers_mut().insert(
+        "authorization",
+        axum::http::HeaderValue::from_static("Bearer ws-secret"),
+    );
+    let (mut ws_stream, _) = connect_async(ws_req).await.unwrap();
+
+    ws_stream
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({
+                "type": "response.create",
+                "model": "gpt-5-codex",
+                "input": "Say hello"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    let mut events = Vec::new();
+    let mut resp_id = None;
+    while let Some(Ok(frame)) = ws_stream.next().await {
+        if let tokio_tungstenite::tungstenite::Message::Text(txt) = frame {
+            let parsed: Value = serde_json::from_str(&txt).unwrap();
+            let ev_type = parsed["type"].as_str().unwrap_or_default().to_owned();
+            events.push(ev_type.clone());
+            if ev_type == "response.completed" {
+                resp_id = parsed["response"]["id"].as_str().map(str::to_owned);
+                assert_eq!(
+                    parsed["response"]["output"][0]["content"][0]["text"],
+                    "Hello over WebSocket!"
+                );
+                break;
+            }
+        }
+    }
+    assert!(events.contains(&"response.created".to_owned()));
+    assert!(events.contains(&"response.output_text.delta".to_owned()));
+    assert!(events.contains(&"response.completed".to_owned()));
+
+    let first_resp_id = resp_id.expect("first WebSocket turn should emit response.id");
+    ws_stream
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({
+                "type": "response.create",
+                "model": "gpt-5-codex",
+                "previous_response_id": first_resp_id,
+                "input": "Follow up"
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .unwrap();
+
+    while let Some(Ok(frame)) = ws_stream.next().await {
+        if let tokio_tungstenite::tungstenite::Message::Text(txt) = frame {
+            let parsed: Value = serde_json::from_str(&txt).unwrap();
+            if parsed["type"] == "response.completed" {
+                assert_eq!(
+                    parsed["response"]["output"][0]["content"][0]["text"],
+                    "Continued on same session."
+                );
+                break;
+            }
+        }
+    }
+    assert_eq!(backend.next_session_num.load(Ordering::SeqCst), 2);
+
+    let _ = ws_stream.close(None).await;
+    let _ = shutdown_tx.send(());
+    let _ = server_task.await;
+}

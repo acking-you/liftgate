@@ -628,3 +628,79 @@ fn preserves_heartbeat_and_untagged_host_outputs() -> Result<(), ProtocolError> 
     ]);
     Ok(())
 }
+
+#[test]
+fn chat_completion_normalizes_messages_tools_images_and_response_format()
+-> Result<(), ProtocolError> {
+    let req: ChatCompletionRequest = serde_json::from_value(json!({
+        "model": "gpt-5-codex",
+        "reasoning_effort": "high",
+        "stream": true,
+        "stream_options": { "include_usage": true },
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "answer",
+                "strict": true,
+                "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } }
+            }
+        },
+        "metadata": { "session_id": "chat-sess-123" },
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "read_file",
+                    "description": "Read file contents",
+                    "parameters": { "type": "object", "properties": { "path": { "type": "string" } } }
+                }
+            }
+        ],
+        "messages": [
+            { "role": "system", "content": "Be concise." },
+            {
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": "Inspect image" },
+                    { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } }
+                ]
+            },
+            {
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": { "name": "read_file", "arguments": "{\"path\":\"Cargo.toml\"}" }
+                    }
+                ]
+            },
+            { "role": "tool", "tool_call_id": "call_1", "content": "[package]\nname = \"demo\"" }
+        ]
+    }))?;
+    assert_eq!(
+        extract_chat_completion_session_keys(&req),
+        vec!["sess:id:chat-sess-123".to_owned()]
+    );
+    let norm = normalize_chat_completion_request(&req)?;
+    assert!(norm.stream);
+    assert_eq!(norm.reasoning_effort, Some(ReasoningEffort::High));
+    assert_eq!(norm.client_tools.len(), 1);
+    assert_eq!(norm.client_tools[0].name, "read_file");
+    assert!(matches!(
+        norm.messages.last().map(|m| m.parts.as_slice()),
+        Some([CanonicalPart::ToolResult { call_id, output, is_error: false }])
+            if call_id == "call_1" && output.contains("demo")
+    ));
+    assert!(norm.messages.iter().any(|m| {
+        m.parts.iter().any(|p| {
+            matches!(
+                p,
+                CanonicalPart::ImageBase64 { media_type, data }
+                    if media_type == "image/png" && data == "AAAA"
+            )
+        })
+    }));
+    Ok(())
+}
