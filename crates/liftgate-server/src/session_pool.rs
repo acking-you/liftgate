@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,11 +22,18 @@ use crate::{
     agy_instances::AgyBackendPool,
     codex_rollover::RolloverLedger,
     mcp_bridge::{McpSessionHandle, McpToolCallReply},
-    telemetry::unix_timestamp_ms,
+    telemetry::{SnapshotWriter, unix_timestamp_ms},
 };
 
 const MAX_IDLE_RETAINED_CAP_BYTES: usize = 192 * 1024 * 1024;
 const MAX_STORED_RESPONSES_CAP_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PERSISTED_STORED_RESPONSES: usize = 64;
+const MAX_PERSISTED_STORED_RESPONSES_BYTES: usize = 8 * 1024 * 1024;
+
+const _: () = assert!(
+    MAX_PERSISTED_STORED_RESPONSES_BYTES <= MAX_STORED_RESPONSES_CAP_BYTES,
+    "persisted response budget must fit inside in-memory cap"
+);
 
 /// Default maximum idle age (`45 minutes`) before an untouched `--process-per-session` ACP
 /// worker is closed by the background reaper to reclaim resident child memory once upstream
@@ -263,11 +271,18 @@ struct StoredResponseEntry {
     raw_json: Bytes,
 }
 
+pub(crate) struct PreparedStoredResponsesSnapshot {
+    path: PathBuf,
+    entries: Vec<(String, Bytes)>,
+}
+
 /// Bounded LRU pool of idle ACP sessions, active leases, and recent OpenAI `ResponseObject` records.
 pub struct SessionPool {
     limits: GatewayLimits,
     max_idle_retained_bytes: usize,
     max_stored_response_bytes: usize,
+    persist_path: Option<PathBuf>,
+    persist_writer: Arc<SnapshotWriter<PreparedStoredResponsesSnapshot>>,
     lifecycle_seq: watch::Sender<u64>,
     inner: Mutex<PoolInner>,
     codex_rollovers: RolloverLedger,
@@ -281,6 +296,7 @@ struct PoolInner {
     next_pending_id: u64,
     retained_idle_bytes: usize,
     stored_responses: VecDeque<StoredResponseEntry>,
+    stored_response_seq: u64,
     retained_response_bytes: usize,
     mcp_continuations: u64,
     total_sessions_created: u64,

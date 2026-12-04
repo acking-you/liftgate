@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Persist bounded stored `ResponseObject` records (`~/.liftgate/stored-responses.json`, newest 64 responses / 8 MiB budget, atomic owner-only writes on the blocking pool) across gateway restarts and auto-updates so `GET /v1/responses/{id}` continues serving prior stored responses after restart (clients can opt out per request with `"store": false`).
+
 ## [0.3.18] - 2026-12-04
 
 ### Fixed

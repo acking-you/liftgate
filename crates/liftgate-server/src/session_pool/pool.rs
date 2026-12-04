@@ -1,8 +1,86 @@
 use super::*;
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedStoredResponseRecord {
+    id: String,
+    response: Box<serde_json::value::RawValue>,
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct PersistedStoredResponsesFile {
+    #[serde(default)]
+    entries: Vec<PersistedStoredResponseRecord>,
+}
+
+#[derive(serde::Deserialize)]
+struct ResponseIdCheck<'a> {
+    id: &'a str,
+}
+
+fn collect_persisted_entries(stored: &VecDeque<StoredResponseEntry>) -> Vec<(String, Bytes)> {
+    let mut kept_rev: Vec<(String, Bytes)> =
+        Vec::with_capacity(stored.len().min(MAX_PERSISTED_STORED_RESPONSES));
+    let mut total_bytes = 0usize;
+    for entry in stored.iter().rev() {
+        if kept_rev.len() >= MAX_PERSISTED_STORED_RESPONSES {
+            break;
+        }
+        let est = entry.id.len().saturating_add(entry.raw_json.len());
+        if est > MAX_PERSISTED_STORED_RESPONSES_BYTES {
+            continue;
+        }
+        if !kept_rev.is_empty()
+            && total_bytes.saturating_add(est) > MAX_PERSISTED_STORED_RESPONSES_BYTES
+        {
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(est);
+        kept_rev.push((entry.id.clone(), entry.raw_json.clone()));
+    }
+    kept_rev.reverse();
+    kept_rev
+}
+
+fn write_stored_responses_snapshot(next: PreparedStoredResponsesSnapshot, _: bool) -> bool {
+    let mut entries = Vec::with_capacity(next.entries.len());
+    for (id, raw_json) in next.entries {
+        let Ok(json_str) = std::str::from_utf8(&raw_json) else {
+            continue;
+        };
+        let Ok(raw_val) = serde_json::value::RawValue::from_string(json_str.to_owned()) else {
+            continue;
+        };
+        entries.push(PersistedStoredResponseRecord {
+            id,
+            response: raw_val,
+        });
+    }
+    let file = PersistedStoredResponsesFile { entries };
+    if let Err(err) = liftgate_provider_registry::persist::write_json_private(&next.path, &file) {
+        tracing::warn!(
+            path = %next.path.display(),
+            error = %err,
+            "failed persisting stored responses"
+        );
+        return false;
+    }
+    true
+}
+
 impl SessionPool {
     #[must_use]
     pub fn new(limits: GatewayLimits) -> Self {
+        Self::new_inner(limits, None)
+    }
+
+    /// Creates a session pool that restores and persists recent stored `ResponseObject` records
+    /// atomically to `persist_path` across gateway restarts.
+    #[must_use]
+    pub fn with_persist_path(limits: GatewayLimits, persist_path: PathBuf) -> Self {
+        Self::new_inner(limits, Some(persist_path))
+    }
+
+    fn new_inner(limits: GatewayLimits, persist_path: Option<PathBuf>) -> Self {
         let max_body = limits.max_body_bytes().get();
         let max_idle_retained_bytes = max_body
             .saturating_mul(6)
@@ -14,10 +92,12 @@ impl SessionPool {
             .max(max_body);
         let (lifecycle_seq, _) = watch::channel(0u64);
 
-        Self {
+        let pool = Self {
             limits,
             max_idle_retained_bytes,
             max_stored_response_bytes,
+            persist_path,
+            persist_writer: Arc::new(SnapshotWriter::new(write_stored_responses_snapshot)),
             lifecycle_seq,
             inner: Mutex::new(PoolInner {
                 active_leases: BTreeMap::new(),
@@ -27,6 +107,7 @@ impl SessionPool {
                 next_pending_id: 1,
                 retained_idle_bytes: 0,
                 stored_responses: VecDeque::with_capacity(limits.max_stored_responses().get()),
+                stored_response_seq: 0,
                 retained_response_bytes: 0,
                 mcp_continuations: 0,
                 total_sessions_created: 0,
@@ -35,7 +116,9 @@ impl SessionPool {
                 last_activity_unix_ms: unix_timestamp_ms(),
             }),
             codex_rollovers: RolloverLedger::default(),
-        }
+        };
+        pool.load_persisted_responses();
+        pool
     }
 
     /// Requests that recently got a context-overflow rollover (see `codex_rollover`).
@@ -599,23 +682,46 @@ impl SessionPool {
 
     /// Stores a completed OpenAI `ResponseObject` for `GET /v1/responses/{id}` inspection.
     pub fn store_response(&self, response: ResponseObject) {
-        if !response.store {
+        if !response.store || response.id.trim().is_empty() {
             return;
         }
         let Ok(serialized) = serde_json::to_vec(&response) else {
             return;
         };
-        let raw_json = Bytes::from(serialized);
+        if let Some((seq, snapshot)) =
+            self.insert_stored_response_bytes(response.id, Bytes::from(serialized))
+        {
+            self.persist_writer.submit(seq, snapshot);
+        }
+    }
+
+    /// Waits for any queued background persistence of `stored-responses.json` to finish.
+    pub async fn flush_persisted_responses(&self) {
+        self.persist_writer.wait_idle().await;
+    }
+
+    fn insert_stored_response_bytes(
+        &self,
+        id: String,
+        raw_json: Bytes,
+    ) -> Option<(u64, PreparedStoredResponsesSnapshot)> {
         let resp_bytes = std::mem::size_of::<StoredResponseEntry>()
-            .saturating_add(response.id.len())
+            .saturating_add(id.len())
             .saturating_add(raw_json.len());
         if resp_bytes > self.max_stored_response_bytes {
-            return;
+            return None;
         }
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
+        if let Some(pos) = guard.stored_responses.iter().position(|e| e.id == id)
+            && let Some(prev) = guard.stored_responses.remove(pos)
+        {
+            guard.retained_response_bytes = guard
+                .retained_response_bytes
+                .saturating_sub(prev.retained_bytes);
+        }
         while guard.stored_responses.len() >= self.limits.max_stored_responses().get()
             || (!guard.stored_responses.is_empty()
                 && guard.retained_response_bytes.saturating_add(resp_bytes)
@@ -631,10 +737,72 @@ impl SessionPool {
         }
         guard.retained_response_bytes = guard.retained_response_bytes.saturating_add(resp_bytes);
         guard.stored_responses.push_back(StoredResponseEntry {
-            id: response.id,
+            id,
             retained_bytes: resp_bytes,
             raw_json,
         });
+        guard.stored_response_seq = guard.stored_response_seq.saturating_add(1);
+        let path = self.persist_path.clone()?;
+        Some((
+            guard.stored_response_seq,
+            PreparedStoredResponsesSnapshot {
+                path,
+                entries: collect_persisted_entries(&guard.stored_responses),
+            },
+        ))
+    }
+
+    fn load_persisted_responses(&self) {
+        let Some(ref path) = self.persist_path else {
+            return;
+        };
+        const MAX_LOAD_FILE_BYTES: u64 = (MAX_PERSISTED_STORED_RESPONSES_BYTES as u64) * 2;
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.len() > MAX_LOAD_FILE_BYTES => {
+                tracing::warn!(
+                    path = %path.display(),
+                    bytes = meta.len(),
+                    limit = MAX_LOAD_FILE_BYTES,
+                    "ignoring oversized stored responses file"
+                );
+                return;
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "failed stating stored responses file");
+                return;
+            }
+        }
+        let raw = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "failed reading stored responses file");
+                return;
+            }
+        };
+        let parsed = match serde_json::from_slice::<PersistedStoredResponsesFile>(&raw) {
+            Ok(file) => file,
+            Err(err) => {
+                tracing::warn!(path = %path.display(), error = %err, "ignoring corrupt stored responses file");
+                return;
+            }
+        };
+        for record in parsed.entries {
+            if record.id.trim().is_empty() {
+                continue;
+            }
+            let Ok(id_check) = serde_json::from_str::<ResponseIdCheck<'_>>(record.response.get())
+            else {
+                continue;
+            };
+            if id_check.id != record.id {
+                continue;
+            }
+            let raw_bytes = Bytes::from(record.response.get().as_bytes().to_owned());
+            let _ = self.insert_stored_response_bytes(record.id, raw_bytes);
+        }
     }
 
     #[must_use]
@@ -1285,5 +1453,140 @@ mod eviction_tests {
         });
         assert_eq!(default_aborts.load(Ordering::SeqCst), 1);
         assert_eq!(agy2_aborts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn stored_responses_persist_and_reload_bounded_across_pool_restarts() {
+        use liftgate_types::openai::{ResponseObject, ResponseTextFormatConfig};
+        use std::borrow::Cow;
+
+        let dir = std::env::temp_dir().join(format!(
+            "liftgate-stored-resp-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        struct CleanDir(PathBuf);
+        impl Drop for CleanDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _clean = CleanDir(dir.clone());
+        let persist_path = dir.join("stored-responses.json");
+
+        let make_resp = |id: &str, store: bool| ResponseObject {
+            id: id.to_owned(),
+            object: Cow::Borrowed("response"),
+            created_at: 1_700_000_000,
+            status: Cow::Borrowed("completed"),
+            error: None,
+            incomplete_details: None,
+            instructions: None,
+            max_output_tokens: Some(512),
+            model: "gpt-5.4".to_owned(),
+            output: Vec::new(),
+            parallel_tool_calls: true,
+            previous_response_id: None,
+            store,
+            temperature: 1.0,
+            text: ResponseTextFormatConfig::default(),
+            tool_choice: serde_json::json!("auto"),
+            tools: Vec::new(),
+            top_p: 1.0,
+            truncation: Cow::Borrowed("disabled"),
+            usage: None,
+            metadata: Default::default(),
+            end_turn: None,
+        };
+
+        {
+            let pool =
+                SessionPool::with_persist_path(GatewayLimits::default(), persist_path.clone());
+            pool.store_response(make_resp("resp_skip_false", false));
+            for i in 0..70 {
+                pool.store_response(make_resp(&format!("resp_{i:02}"), true));
+            }
+        }
+
+        let reloaded =
+            SessionPool::with_persist_path(GatewayLimits::default(), persist_path.clone());
+        assert!(reloaded.get_response_json("resp_skip_false").is_none());
+        // Oldest entries beyond MAX_PERSISTED_STORED_RESPONSES (64) are omitted from disk snapshot.
+        assert!(reloaded.get_response_json("resp_00").is_none());
+        assert!(reloaded.get_response_json("resp_05").is_none());
+        assert!(reloaded.get_response_json("resp_06").is_some());
+        let newest = reloaded
+            .get_response_json("resp_69")
+            .expect("newest persisted response");
+        let parsed: serde_json::Value = serde_json::from_slice(&newest).unwrap();
+        assert_eq!(parsed["id"], "resp_69");
+        assert_eq!(parsed["max_output_tokens"], 512);
+
+        // Corrupt JSON and mismatched record IDs must recover safely without panicking or spoofing.
+        std::fs::write(
+            &persist_path,
+            br#"{"entries":[{"id":"spoofed_id","response":{"id":"real_id"}}]}"#,
+        )
+        .unwrap();
+        let spoofed =
+            SessionPool::with_persist_path(GatewayLimits::default(), persist_path.clone());
+        assert!(spoofed.get_response_json("spoofed_id").is_none());
+
+        std::fs::write(&persist_path, b"{broken json").unwrap();
+        let recovered = SessionPool::with_persist_path(GatewayLimits::default(), persist_path);
+        assert!(recovered.get_response_json("resp_69").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn coalescing_writer_keeps_newest_stored_response_under_back_to_back_bursts() {
+        use liftgate_types::openai::{ResponseObject, ResponseTextFormatConfig};
+        use std::borrow::Cow;
+
+        let dir =
+            std::env::temp_dir().join(format!("liftgate-resp-burst-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        struct CleanDir(PathBuf);
+        impl Drop for CleanDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _clean = CleanDir(dir.clone());
+        let persist_path = dir.join("stored-responses.json");
+
+        let make_resp = |id: &str| ResponseObject {
+            id: id.to_owned(),
+            object: Cow::Borrowed("response"),
+            created_at: 1_700_000_000,
+            status: Cow::Borrowed("completed"),
+            error: None,
+            incomplete_details: None,
+            instructions: None,
+            max_output_tokens: Some(128),
+            model: "gpt-5.4".to_owned(),
+            output: Vec::new(),
+            parallel_tool_calls: true,
+            previous_response_id: None,
+            store: true,
+            temperature: 1.0,
+            text: ResponseTextFormatConfig::default(),
+            tool_choice: serde_json::json!("auto"),
+            tools: Vec::new(),
+            top_p: 1.0,
+            truncation: Cow::Borrowed("disabled"),
+            usage: None,
+            metadata: Default::default(),
+            end_turn: None,
+        };
+
+        let pool = SessionPool::with_persist_path(GatewayLimits::default(), persist_path.clone());
+        for i in 0..80 {
+            pool.store_response(make_resp(&format!("burst_{i:02}")));
+        }
+        pool.flush_persisted_responses().await;
+
+        let reloaded = SessionPool::with_persist_path(GatewayLimits::default(), persist_path);
+        assert!(reloaded.get_response_json("burst_79").is_some());
+        assert!(reloaded.get_response_json("burst_00").is_none());
     }
 }

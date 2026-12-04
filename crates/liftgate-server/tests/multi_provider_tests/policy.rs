@@ -593,3 +593,126 @@ async fn disabled_provider_is_rejected_and_gemini_preserves_thought_signatures_a
         "Client continuation must replay both thoughtSignatures without collision: {req3_str}"
     );
 }
+
+#[tokio::test]
+async fn get_v1_responses_survives_gateway_pool_restart_when_store_is_true() {
+    let gem_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gem_addr = gem_listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = gem_listener.accept().await {
+            let _ = read_raw_http_body(&mut sock).await;
+            let sse = concat!(
+                "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[",
+                "{\"text\":\"Persisted answer across restart.\"}",
+                "]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"totalTokenCount\":15}}\n\n"
+            );
+            let hdr =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(sse.as_bytes()).await;
+        }
+    });
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let state_dir =
+        std::env::temp_dir().join(format!("liftgate-resp-restart-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let _guard = TempDirGuard(state_dir.clone());
+    let persist_path = state_dir.join("stored-responses.json");
+
+    let mut cfg = ProviderRegistryConfig::default();
+    let mut gem =
+        ProviderProfileConfig::builtin(ProviderId::gemini(), ProviderDriverKind::GoogleGemini);
+    gem.endpoint = Some(format!("http://{gem_addr}"));
+    gem.auth = ApiKeySource::None;
+    cfg.upsert(gem);
+
+    let limits = GatewayLimits::default();
+    let build_app = |pool: Arc<SessionPool>, cfg: &ProviderRegistryConfig| {
+        let telemetry = Arc::new(TelemetryHub::new());
+        telemetry.set_provider_registry(Arc::new(ProviderRuntimeRegistry::in_memory(
+            cfg.clone(),
+            None,
+        )));
+        let backend = Arc::new(DummyAcpBackend);
+        build_router(AppState {
+            backend: Arc::clone(&backend),
+            agy_backends: Arc::new(liftgate_server::agy_instances::AgyBackendPool::single(
+                Arc::clone(&backend),
+            )),
+            pool,
+            telemetry,
+            config: GatewayRuntimeConfig {
+                title_model_file: None,
+                spill_dir: None,
+                settings_path: None,
+                default_model: ModelId::fallback_primary(),
+                acp_mode: AcpModeId::try_new("agent").unwrap(),
+                api_key: None,
+                limits,
+                vision_offload: Arc::new(AtomicBool::new(false)),
+                mcp_tool_bridge: Arc::new(AtomicBool::new(true)),
+                mcp_server: None,
+                isolated_session_cwd: None,
+            },
+            ui_dist_dir: None,
+            embedded_ui: &[],
+            admin_shutdown: None,
+        })
+    };
+
+    let pool1 = Arc::new(SessionPool::with_persist_path(limits, persist_path.clone()));
+    let app1 = build_app(Arc::clone(&pool1), &cfg);
+    let create_resp = app1
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/gemini/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "gemini-4-carbon",
+                        "stream": false,
+                        "store": true,
+                        "input": "Hello before restart"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::OK);
+    let created_bytes = to_bytes(create_resp.into_body(), 64 * 1024).await.unwrap();
+    let created: Value = serde_json::from_slice(&created_bytes).unwrap();
+    let resp_id = created["id"].as_str().unwrap().to_owned();
+    pool1.flush_persisted_responses().await;
+    assert!(persist_path.is_file());
+
+    // Simulate a fresh gateway process reloading only from `stored-responses.json`.
+    let pool2 = Arc::new(SessionPool::with_persist_path(limits, persist_path));
+    let app2 = build_app(pool2, &cfg);
+    let get_resp = app2
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/v1/responses/{resp_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let fetched_bytes = to_bytes(get_resp.into_body(), 64 * 1024).await.unwrap();
+    let fetched: Value = serde_json::from_slice(&fetched_bytes).unwrap();
+    assert_eq!(fetched["id"], resp_id);
+    assert_eq!(
+        fetched["output"][0]["content"][0]["text"],
+        "Persisted answer across restart."
+    );
+}
