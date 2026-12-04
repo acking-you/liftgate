@@ -1,5 +1,22 @@
 use super::*;
 
+/// OpenAI Responses reasoning families (`o1`/`o3`/`o4`/`o5`…, `gpt-5`+) reject `temperature` / `top_p` unless reasoning is off.
+fn is_openai_reasoning_sampling_restricted(model: &str, thinking_disabled: bool) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    let is_o_series = lower
+        .strip_prefix('o')
+        .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_ascii_digit()));
+    if is_o_series {
+        return true;
+    }
+    let is_gpt5_plus = lower
+        .strip_prefix("gpt-")
+        .and_then(|rest| rest.split(['-', '.', '_']).next())
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 5);
+    is_gpt5_plus && !thinking_disabled
+}
+
 // ============================================================================
 // 1. OpenAI Platform (/v1/responses)
 // ============================================================================
@@ -225,6 +242,54 @@ pub(super) fn build_openai_responses_request(
             "max_output_tokens".to_owned(),
             Value::Number(max_tok.into()),
         );
+    }
+    let omit_reasoning_sampling = (official_openai && input.effort.is_some())
+        || is_openai_reasoning_sampling_restricted(&input.model, input.thinking_disabled);
+    if !omit_reasoning_sampling {
+        if let Some(temp) = input.temperature.and_then(serde_json::Number::from_f64) {
+            body.insert("temperature".to_owned(), Value::Number(temp));
+        }
+        if let Some(top_p) = input.top_p.and_then(serde_json::Number::from_f64) {
+            body.insert("top_p".to_owned(), Value::Number(top_p));
+        }
+    }
+    if let Some(ref structured) = input.structured_output {
+        let fmt = match structured {
+            StructuredOutputFormat::JsonObject => json!({ "type": "json_object" }),
+            StructuredOutputFormat::JsonSchema {
+                name,
+                description,
+                schema,
+                strict,
+                ..
+            } => {
+                let mut obj = Map::new();
+                obj.insert("type".to_owned(), Value::String("json_schema".to_owned()));
+                obj.insert(
+                    "name".to_owned(),
+                    Value::String(
+                        name.as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("response")
+                            .to_owned(),
+                    ),
+                );
+                if let Some(desc) = description
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    obj.insert("description".to_owned(), Value::String(desc.to_owned()));
+                }
+                obj.insert("schema".to_owned(), schema.clone());
+                if let Some(is_strict) = strict {
+                    obj.insert("strict".to_owned(), Value::Bool(*is_strict));
+                }
+                Value::Object(obj)
+            }
+        };
+        body.insert("text".to_owned(), json!({ "format": fmt }));
     }
     if let Some(ref cache_key) = input.prompt_cache_key
         && !cache_key.is_empty()

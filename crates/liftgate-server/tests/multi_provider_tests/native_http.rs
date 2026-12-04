@@ -774,3 +774,82 @@ async fn gemini_flushes_buffered_text_before_thought_and_search_events() {
     }
     upstream.await.unwrap();
 }
+
+#[tokio::test]
+async fn responses_forwards_sampling_params_and_structured_output_to_gemini_upstream() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen_reqs);
+
+    let upstream = tokio::spawn(async move {
+        let Ok((mut sock, _)) = listener.accept().await else {
+            return;
+        };
+        let req_json = read_raw_http_body(&mut sock).await;
+        seen_clone.lock().unwrap().push(req_json);
+        let sse = concat!(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[",
+            "{\"text\":\"{\\\"ok\\\":true}\"}",
+            "]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":4,\"totalTokenCount\":16}}\n\n"
+        );
+        let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        let _ = sock.write_all(hdr.as_bytes()).await;
+        let _ = sock.write_all(sse.as_bytes()).await;
+    });
+
+    let mut cfg = ProviderRegistryConfig::default();
+    let mut gem =
+        ProviderProfileConfig::builtin(ProviderId::gemini(), ProviderDriverKind::GoogleGemini);
+    gem.endpoint = Some(format!("http://{addr}"));
+    gem.auth = ApiKeySource::None;
+    cfg.upsert(gem);
+    let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(cfg, None), None);
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/gemini/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "gemini-4-carbon",
+                        "stream": false,
+                        "max_output_tokens": 777,
+                        "temperature": 0.3,
+                        "top_p": 0.85,
+                        "text": {
+                            "format": {
+                                "type": "json_schema",
+                                "name": "status_reply",
+                                "schema": {
+                                    "type": "object",
+                                    "properties": { "ok": { "type": "boolean" } },
+                                    "required": ["ok"]
+                                },
+                                "strict": true
+                            }
+                        },
+                        "input": "Return JSON status"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    upstream.await.unwrap();
+
+    let captured = seen_reqs.lock().unwrap();
+    assert_eq!(captured.len(), 1);
+    let gen_cfg = &captured[0]["generationConfig"];
+    assert_eq!(gen_cfg["maxOutputTokens"], 777);
+    assert_eq!(gen_cfg["temperature"], 0.3);
+    assert_eq!(gen_cfg["topP"], 0.85);
+    assert_eq!(gen_cfg["responseMimeType"], "application/json");
+    assert_eq!(
+        gen_cfg["responseSchema"]["properties"]["ok"]["type"],
+        "boolean"
+    );
+}

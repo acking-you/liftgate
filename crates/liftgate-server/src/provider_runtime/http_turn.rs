@@ -54,7 +54,13 @@ pub(super) async fn execute_stateless_http_turn(
         .provider_registry()
         .catalog_for(&resolved.profile.id);
     let (resolved_model, resolved_effort) =
-        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog, &req);
+        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.clone(), &req);
+    let clamped_max_output_tokens = clamp_max_output_tokens(
+        req.max_output_tokens,
+        resolved_model.as_str(),
+        live_catalog.as_deref(),
+        &resolved.profile,
+    );
     let requested_label = req
         .requested_model
         .clone()
@@ -386,7 +392,10 @@ pub(super) async fn execute_stateless_http_turn(
                 model: resolved_model_for_worker.as_str().to_owned(),
                 effort: resolved_effort,
                 thinking_disabled: req.thinking_disabled,
-                max_output_tokens: None,
+                max_output_tokens: clamped_max_output_tokens,
+                temperature: req.temperature,
+                top_p: req.top_p,
+                structured_output: req.structured_output.clone(),
                 system_blocks: sys_blocks.clone(),
                 messages: working_messages.clone(),
                 tools: wire_tools.clone(),
@@ -971,5 +980,72 @@ async fn emit_http_text_delta(
         step_text.push_str(&text);
         task_guard.record_text(&text);
         let _ = events_tx.send(TurnEvent::TextDelta(text)).await;
+    }
+}
+
+fn clamp_max_output_tokens(
+    requested: Option<u64>,
+    resolved_model: &str,
+    live_catalog: Option<&[ProviderModelEntry]>,
+    profile: &ProviderProfileConfig,
+) -> Option<u64> {
+    let req_max = requested?;
+    let fallback_catalog;
+    let catalog: &[ProviderModelEntry] = match live_catalog {
+        Some(entries) => entries,
+        None => {
+            fallback_catalog = profile.effective_models();
+            &fallback_catalog
+        }
+    };
+    let (clean_resolved, _) = strip_model_effort_and_window_tags(resolved_model);
+    let model_cap = catalog
+        .iter()
+        .find(|entry| {
+            entry.id.eq_ignore_ascii_case(resolved_model)
+                || liftgate_types::model::strip_known_effort_suffix(&entry.id)
+                    .eq_ignore_ascii_case(clean_resolved.as_ref())
+        })
+        .map(|entry| entry.max_output_tokens)
+        .filter(|cap| *cap > 0);
+    Some(match model_cap {
+        Some(cap) => req_max.min(cap),
+        None => req_max,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_max_output_tokens_caps_cross_provider_requests_to_catalog_limit() {
+        let profile = ProviderProfileConfig::builtin(
+            ProviderId::openai(),
+            ProviderDriverKind::OpenAiResponses,
+        );
+        let live = vec![ProviderModelEntry {
+            id: "gpt-4o".to_owned(),
+            display_name: "GPT-4o".to_owned(),
+            context_window_tokens: 128_000,
+            auto_compact_token_limit: 96_000,
+            max_output_tokens: 16_384,
+            supports_reasoning: false,
+            supports_vision: true,
+            harness_context_window_tokens: None,
+            harness_auto_compact_token_limit: None,
+        }];
+        assert_eq!(
+            clamp_max_output_tokens(Some(64_000), "gpt-4o", Some(&live), &profile),
+            Some(16_384)
+        );
+        assert_eq!(
+            clamp_max_output_tokens(Some(4_096), "gpt-4o", Some(&live), &profile),
+            Some(4_096)
+        );
+        assert_eq!(
+            clamp_max_output_tokens(Some(64_000), "custom-unknown-model", Some(&live), &profile),
+            Some(64_000)
+        );
     }
 }

@@ -137,6 +137,9 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
         thought_signatures: std::collections::HashMap::new(),
         prompt_cache_key: Some("sess_abc".to_owned()),
         align_cache_breakpoints: true,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(5),
         total_timeout: Duration::from_secs(10),
     };
@@ -239,6 +242,9 @@ async fn anthropic_message_delta_usage_overrides_provisional_message_start_count
         thought_signatures: std::collections::HashMap::new(),
         prompt_cache_key: None,
         align_cache_breakpoints: true,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(5),
         total_timeout: Duration::from_secs(10),
     };
@@ -322,6 +328,9 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         thought_signatures: std::collections::HashMap::new(),
         prompt_cache_key: None,
         align_cache_breakpoints: true,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(5),
         total_timeout: Duration::from_secs(10),
     };
@@ -391,6 +400,9 @@ async fn gemini_driver_sends_header_key_and_rejects_429_without_retry() {
         thought_signatures: std::collections::HashMap::new(),
         prompt_cache_key: None,
         align_cache_breakpoints: false,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(5),
         total_timeout: Duration::from_secs(10),
     };
@@ -489,6 +501,9 @@ fn openai_request_serializes_custom_tool_call_output_for_custom_tools() {
         thought_signatures: std::collections::HashMap::new(),
         prompt_cache_key: None,
         align_cache_breakpoints: false,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(5),
         total_timeout: Duration::from_secs(10),
     };
@@ -555,6 +570,9 @@ async fn unfinished_openai_tool_calls_fail_even_if_a_terminal_event_arrives() {
         thought_signatures: std::collections::HashMap::new(),
         prompt_cache_key: None,
         align_cache_breakpoints: false,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(2),
         total_timeout: Duration::from_secs(5),
     };
@@ -612,6 +630,9 @@ async fn oversized_chunk_header_is_rejected_without_allocation_and_stalled_body_
         thought_signatures: std::collections::HashMap::new(),
         prompt_cache_key: None,
         align_cache_breakpoints: false,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(2),
         total_timeout: Duration::from_millis(180),
     };
@@ -707,6 +728,9 @@ fn sse_decoder_rejects_accumulated_multiline_frame_overflow_and_codecs_preserve_
         thought_signatures: std::collections::HashMap::new(),
         prompt_cache_key: None,
         align_cache_breakpoints: true,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(5),
         total_timeout: Duration::from_secs(10),
     };
@@ -770,6 +794,9 @@ fn sse_decoder_rejects_accumulated_multiline_frame_overflow_and_codecs_preserve_
         thought_signatures: sigs,
         prompt_cache_key: None,
         align_cache_breakpoints: false,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         connect_timeout: Duration::from_secs(5),
         total_timeout: Duration::from_secs(10),
     };
@@ -834,6 +861,198 @@ fn sse_decoder_rejects_accumulated_multiline_frame_overflow_and_codecs_preserve_
     assert_eq!(old_json["tools"].as_array().map(Vec::len), Some(1));
     assert!(old_json["tools"][0]["functionDeclarations"].is_array());
     assert!(old_json.get("toolConfig").is_none());
+}
+
+#[test]
+fn sampling_parameters_and_structured_output_forward_per_driver_constraints() {
+    use liftgate_types::canonical::{ReasoningEffort, StructuredOutputFormat};
+
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "answer": {"type": "string"},
+            "nullable_tag": {"type": ["string", "null"]}
+        },
+        "additionalProperties": false,
+        "required": ["answer"]
+    });
+    let base = NativeDriverInput {
+        provider_id: "openai".to_owned(),
+        driver: ProviderDriverKind::OpenAiResponses,
+        endpoint: "https://custom-proxy.example/v1".to_owned(),
+        api_key: Some("k".to_owned()),
+        proxy: None,
+        force_direct_proxy: true,
+        model: "gpt-4.1".to_owned(),
+        effort: None,
+        thinking_disabled: false,
+        max_output_tokens: Some(1024),
+        temperature: Some(0.25),
+        top_p: Some(0.9),
+        structured_output: Some(StructuredOutputFormat::JsonSchema {
+            name: Some("answer_payload".to_owned()),
+            description: Some("Structured reply".to_owned()),
+            schema: schema.clone(),
+            strict: Some(true),
+            from_anthropic: false,
+        }),
+        system_blocks: Vec::new(),
+        messages: vec![CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text("hi".to_owned())],
+        }],
+        tools: Vec::new(),
+        enable_native_web_search: false,
+        enable_native_web_fetch: false,
+        hosted_web_policy: Default::default(),
+        forced_web_tool: None,
+        thought_signatures: std::collections::HashMap::new(),
+        prompt_cache_key: None,
+        align_cache_breakpoints: false,
+        connect_timeout: Duration::from_secs(5),
+        total_timeout: Duration::from_secs(10),
+    };
+
+    // 1. OpenAI Responses forwards sampling + text.format on non-reasoning / custom endpoints,
+    //    and suppresses temperature/top_p on official reasoning endpoints.
+    let (oai_spec, _) = crate::build_driver_http_request(&base).unwrap();
+    let oai_body: Value = serde_json::from_slice(oai_spec.body.as_deref().unwrap()).unwrap();
+    assert_eq!(oai_body["max_output_tokens"], 1024);
+    assert_eq!(oai_body["temperature"], 0.25);
+    assert_eq!(oai_body["top_p"], 0.9);
+    assert_eq!(oai_body["text"]["format"]["type"], "json_schema");
+    assert_eq!(oai_body["text"]["format"]["name"], "answer_payload");
+    assert_eq!(oai_body["text"]["format"]["strict"], true);
+    assert_eq!(oai_body["text"]["format"]["schema"], schema);
+
+    let official_reasoning = NativeDriverInput {
+        endpoint: "https://api.openai.com/v1".to_owned(),
+        model: "gpt-5.4".to_owned(),
+        effort: Some(ReasoningEffort::Medium),
+        ..base.clone()
+    };
+    let (oai_r_spec, _) = crate::build_driver_http_request(&official_reasoning).unwrap();
+    let oai_r_body: Value = serde_json::from_slice(oai_r_spec.body.as_deref().unwrap()).unwrap();
+    assert_eq!(oai_r_body["max_output_tokens"], 1024);
+    assert!(oai_r_body.get("temperature").is_none());
+    assert!(oai_r_body.get("top_p").is_none());
+
+    let custom_o5 = NativeDriverInput {
+        model: "o5-mini".to_owned(),
+        effort: None,
+        ..base.clone()
+    };
+    let (o5_spec, _) = crate::build_driver_http_request(&custom_o5).unwrap();
+    let o5_body: Value = serde_json::from_slice(o5_spec.body.as_deref().unwrap()).unwrap();
+    assert!(o5_body.get("temperature").is_none());
+    assert!(o5_body.get("top_p").is_none());
+
+    // 2. Anthropic prefers `temperature` over `top_p` (never sending both), forwards `top_p` alone,
+    //    only emits `output_config.format` for native or `strict: true` schemas, and guards thinking.
+    let anth_plain = NativeDriverInput {
+        provider_id: "anthropic".to_owned(),
+        driver: ProviderDriverKind::AnthropicMessages,
+        endpoint: "https://api.anthropic.com".to_owned(),
+        model: "claude-sonnet-4-6".to_owned(),
+        ..base.clone()
+    };
+    let (anth_spec, _) = crate::build_driver_http_request(&anth_plain).unwrap();
+    let anth_body: Value = serde_json::from_slice(anth_spec.body.as_deref().unwrap()).unwrap();
+    assert_eq!(anth_body["max_tokens"], 1024);
+    assert_eq!(anth_body["temperature"], 0.25);
+    assert!(anth_body.get("top_p").is_none());
+    assert_eq!(anth_body["output_config"]["format"]["type"], "json_schema");
+    assert_eq!(anth_body["output_config"]["format"]["schema"], schema);
+
+    let anth_clamped = NativeDriverInput {
+        temperature: Some(1.5),
+        ..anth_plain.clone()
+    };
+    let (anth_c_spec, _) = crate::build_driver_http_request(&anth_clamped).unwrap();
+    let anth_c_body: Value = serde_json::from_slice(anth_c_spec.body.as_deref().unwrap()).unwrap();
+    assert_eq!(anth_c_body["temperature"], 1.0);
+
+    let anth_top_p_non_strict = NativeDriverInput {
+        temperature: None,
+        structured_output: Some(StructuredOutputFormat::JsonSchema {
+            name: None,
+            description: None,
+            schema: schema.clone(),
+            strict: Some(false),
+            from_anthropic: false,
+        }),
+        ..anth_plain.clone()
+    };
+    let (anth_tp_spec, _) = crate::build_driver_http_request(&anth_top_p_non_strict).unwrap();
+    let anth_tp_body: Value =
+        serde_json::from_slice(anth_tp_spec.body.as_deref().unwrap()).unwrap();
+    assert!(anth_tp_body.get("temperature").is_none());
+    assert_eq!(anth_tp_body["top_p"], 0.9);
+    assert!(anth_tp_body.get("output_config").is_none());
+
+    let anth_thinking = NativeDriverInput {
+        effort: Some(ReasoningEffort::Low),
+        max_output_tokens: Some(8192),
+        ..anth_plain
+    };
+    let (anth_t_spec, _) = crate::build_driver_http_request(&anth_thinking).unwrap();
+    let anth_t_body: Value = serde_json::from_slice(anth_t_spec.body.as_deref().unwrap()).unwrap();
+    assert_eq!(anth_t_body["thinking"]["type"], "enabled");
+    assert!(anth_t_body.get("temperature").is_none());
+    assert!(anth_t_body.get("top_p").is_none());
+
+    // 3. Gemini forwards generationConfig sampling + responseMimeType/sanitized responseSchema,
+    //    gating responseMimeType/responseSchema alongside tools on Gemini 3+ only.
+    let gem = NativeDriverInput {
+        provider_id: "gemini".to_owned(),
+        driver: ProviderDriverKind::GoogleGemini,
+        endpoint: "https://generativelanguage.googleapis.com".to_owned(),
+        model: "gemini-3-pro".to_owned(),
+        ..base.clone()
+    };
+    let (gem_spec, _) = crate::build_driver_http_request(&gem).unwrap();
+    let gem_body: Value = serde_json::from_slice(gem_spec.body.as_deref().unwrap()).unwrap();
+    assert_eq!(gem_body["generationConfig"]["maxOutputTokens"], 1024);
+    assert_eq!(gem_body["generationConfig"]["temperature"], 0.25);
+    assert_eq!(gem_body["generationConfig"]["topP"], 0.9);
+    assert_eq!(
+        gem_body["generationConfig"]["responseMimeType"],
+        "application/json"
+    );
+    assert!(
+        gem_body["generationConfig"]["responseSchema"]
+            .get("additionalProperties")
+            .is_none()
+    );
+    assert_eq!(
+        gem_body["generationConfig"]["responseSchema"]["properties"]["nullable_tag"],
+        json!({ "type": "string", "nullable": true })
+    );
+
+    let gem25_with_tools = NativeDriverInput {
+        model: "gemini-2.5-flash".to_owned(),
+        tools: vec![NativeWireTool {
+            name: "lookup".to_owned(),
+            description: None,
+            input_schema: json!({"type": "object"}),
+            is_custom_freeform: false,
+            custom_format: None,
+        }],
+        ..gem
+    };
+    let (gem25_spec, _) = crate::build_driver_http_request(&gem25_with_tools).unwrap();
+    let gem25_body: Value = serde_json::from_slice(gem25_spec.body.as_deref().unwrap()).unwrap();
+    assert_eq!(gem25_body["generationConfig"]["temperature"], 0.25);
+    assert!(
+        gem25_body["generationConfig"]
+            .get("responseMimeType")
+            .is_none()
+    );
+    assert!(
+        gem25_body["generationConfig"]
+            .get("responseSchema")
+            .is_none()
+    );
 }
 
 mod thinking;

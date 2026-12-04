@@ -7,7 +7,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use liftgate_types::{
     acp::AcpUsage,
-    canonical::{CanonicalMessage, CanonicalPart, CanonicalRole, ReasoningEffort},
+    canonical::{
+        CanonicalMessage, CanonicalPart, CanonicalRole, ReasoningEffort, StructuredOutputFormat,
+    },
     config::ProxyUrl,
     provider::{ProviderDriverKind, is_official_openai_endpoint},
 };
@@ -46,6 +48,9 @@ pub struct NativeDriverInput {
     pub effort: Option<ReasoningEffort>,
     pub thinking_disabled: bool,
     pub max_output_tokens: Option<u64>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub structured_output: Option<StructuredOutputFormat>,
     pub system_blocks: Vec<String>,
     pub messages: Vec<CanonicalMessage>,
     pub tools: Vec<NativeWireTool>,

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::error::ValidationError;
 
@@ -287,6 +288,25 @@ impl HostedWebPolicy {
     }
 }
 
+/// Native structured JSON output specification forwarded to stateless HTTP providers.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StructuredOutputFormat {
+    JsonObject,
+    JsonSchema {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        schema: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
+        /// True when normalized from Anthropic `output_config.format` (already Anthropic-shaped).
+        #[serde(skip)]
+        from_anthropic: bool,
+    },
+}
+
 /// Protocol-agnostic normalized turn request ready for ACP session routing.
 #[derive(Clone, Debug)]
 #[expect(
@@ -315,6 +335,10 @@ pub struct NormalizedTurnRequest {
     pub retain_response_history: bool,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub include_thinking: bool,
+    pub max_output_tokens: Option<u64>,
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub structured_output: Option<StructuredOutputFormat>,
     /// Caller explicitly sent `thinking: { "type": "disabled" }`.
     ///
     /// Kept separate from `reasoning_effort` so effort-suffixed model catalogs can select their

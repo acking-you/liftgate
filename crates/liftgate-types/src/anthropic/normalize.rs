@@ -99,6 +99,7 @@ pub fn normalize_anthropic_request_with_policy(
             .filter_map(strip_claude_banner)
             .collect();
     }
+    let structured_output = parse_anthropic_structured_output(req.output_config.as_ref());
     let json_schema_directive = req
         .output_config
         .as_ref()
@@ -422,6 +423,10 @@ pub fn normalize_anthropic_request_with_policy(
         retain_response_history: false,
         reasoning_effort,
         include_thinking,
+        max_output_tokens: req.max_tokens,
+        temperature: req.temperature.filter(|v| v.is_finite()),
+        top_p: req.top_p.filter(|v| v.is_finite()),
+        structured_output,
         thinking_disabled,
         omit_thinking_text,
         include_encrypted_reasoning: false,
