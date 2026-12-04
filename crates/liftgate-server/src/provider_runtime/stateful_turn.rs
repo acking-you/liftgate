@@ -28,17 +28,13 @@ pub(super) fn execute_stateful_dialect_turn(
         }
     };
 
-    // Claude Code's WebSearch / WebFetch are deferred tools a running Codex thread cannot load;
-    // give `codex app-server` its own live web search (which also opens pages) instead.
-    let (caller_search, caller_fetch) =
-        liftgate_types::canonical::declared_web_tools(&req.client_tools);
     let is_passthrough = matches!(resolved.optimization.mode(), OptimizationMode::Passthrough);
-    let codex_hosted_web = !is_passthrough
-        && matches!(dialect, StatefulDialect::CodexAppServer)
-        && (caller_search || caller_fetch);
-    let effective_native_web_search =
-        (req.enable_native_web_search || req.enable_native_web_fetch || codex_hosted_web)
-            && resolved.capabilities.supports_native_web_search;
+    let (codex_hosted_web, effective_native_web_search) = effective_codex_or_grok_web_search(
+        &req,
+        dialect,
+        is_passthrough,
+        resolved.capabilities.supports_native_web_search,
+    );
     let (program, args) = stateful_command(&resolved, dialect, effective_native_web_search);
     let live_catalog = telemetry
         .provider_registry()
@@ -999,4 +995,65 @@ pub(super) fn execute_stateful_dialect_turn(
         cancel_guard,
         worker,
     ))
+}
+
+fn effective_codex_or_grok_web_search(
+    req: &NormalizedTurnRequest,
+    dialect: StatefulDialect,
+    is_passthrough: bool,
+    supports_native_web_search: bool,
+) -> (bool, bool) {
+    // Claude Code's WebSearch / WebFetch are deferred tools a running Codex thread cannot load;
+    // give `codex app-server` its own live web search (which also opens pages) unless offline_only.
+    let (caller_search, caller_fetch) =
+        liftgate_types::canonical::declared_web_tools(&req.client_tools);
+    let codex_hosted_web = !is_passthrough
+        && !req.hosted_web_policy.offline_only
+        && matches!(dialect, StatefulDialect::CodexAppServer)
+        && (caller_search || caller_fetch);
+    let effective =
+        (req.enable_native_web_search || req.enable_native_web_fetch || codex_hosted_web)
+            && supports_native_web_search;
+    (codex_hosted_web, effective)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use liftgate_types::openai::{CreateResponseRequest, normalize_responses_request};
+
+    #[test]
+    fn codex_app_server_respects_offline_only_even_with_declared_web_function_tools() {
+        let raw = serde_json::json!({
+            "model": "gpt-5.4",
+            "input": "hello",
+            "tools": [
+                {"type": "web_search", "external_web_access": false},
+                {
+                    "type": "function",
+                    "name": "WebFetch",
+                    "description": "Fetch a page",
+                    "parameters": {"type": "object", "properties": {}}
+                }
+            ],
+            "tool_choice": "auto"
+        });
+        let parsed: CreateResponseRequest = serde_json::from_value(raw).unwrap();
+        let mut norm = normalize_responses_request(&parsed).unwrap();
+        norm.enable_native_web_search = false;
+        norm.enable_native_web_fetch = false;
+        assert!(norm.hosted_web_policy.offline_only);
+        assert!(norm.client_tools.iter().any(|t| t.name == "WebFetch"));
+        let (codex_hosted, effective) =
+            effective_codex_or_grok_web_search(&norm, StatefulDialect::CodexAppServer, false, true);
+        assert!(
+            !codex_hosted && !effective,
+            "offline_only must prevent codex_app_server from enabling live network access"
+        );
+
+        norm.hosted_web_policy.offline_only = false;
+        let (codex_hosted, effective) =
+            effective_codex_or_grok_web_search(&norm, StatefulDialect::CodexAppServer, false, true);
+        assert!(codex_hosted && effective);
+    }
 }

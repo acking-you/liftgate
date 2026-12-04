@@ -401,6 +401,20 @@ pub(super) fn apply_hosted_web_policy(
     {
         req.hosted_web_policy.search.max_uses = None;
     }
+    // Clients such as Codex CLI send `web_search` with `external_web_access: false` by default
+    // (`tool_choice: "auto"`). Non-OpenAI drivers cannot enforce an offline/cached index mode, so
+    // disable live hosted web tools when optional instead of failing the turn with HTTP 400.
+    // Keep `offline_only` intact so downstream stateful guards also forbid external web access.
+    // Forced web tools (`tool_choice: {"type": "web_search"}`) still reject below.
+    if req.hosted_web_policy.offline_only
+        && driver != ProviderDriverKind::OpenAiResponses
+        && !req.force_native_web_search
+        && !req.force_native_web_fetch
+    {
+        req.enable_native_web_search = false;
+        req.enable_native_web_fetch = false;
+        return Ok(());
+    }
     req.hosted_web_policy.validate(driver)?;
     if !resolved.capabilities.supports_native_web_search {
         if req.force_native_web_search || req.force_native_web_fetch {
@@ -466,4 +480,104 @@ pub(super) fn prepare_driver_request(
         })?;
     req.materialize_system_instructions();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use liftgate_types::openai::{CreateResponseRequest, normalize_responses_request};
+    use liftgate_types::provider::{OptimizationPolicy, ProviderId, ProviderProfileConfig};
+
+    fn resolve_for_driver(driver: ProviderDriverKind) -> ResolvedRequestProvider {
+        let id = match driver {
+            ProviderDriverKind::AgyAcp => ProviderId::agy(),
+            ProviderDriverKind::OpenAiResponses => ProviderId::openai(),
+            ProviderDriverKind::AnthropicMessages => ProviderId::anthropic(),
+            ProviderDriverKind::GoogleGemini => ProviderId::gemini(),
+            ProviderDriverKind::CodexAppServer => ProviderId::try_new("codex-cli").unwrap(),
+            ProviderDriverKind::GrokAcp => ProviderId::try_new("grok-cli").unwrap(),
+        };
+        let profile = ProviderProfileConfig::builtin(id, driver);
+        let capabilities = profile.capabilities();
+        ResolvedRequestProvider {
+            profile,
+            capabilities,
+            optimization: OptimizationPolicy::default(),
+            api_key: None,
+            effective_proxy: None,
+        }
+    }
+
+    #[test]
+    fn optional_offline_only_web_search_downgrades_on_non_openai_and_preserves_openai() {
+        let raw = serde_json::json!({
+            "model": "gpt-5.4",
+            "input": "hello",
+            "tools": [{"type": "web_search", "external_web_access": false}],
+            "tool_choice": "auto"
+        });
+        let req_template: CreateResponseRequest = serde_json::from_value(raw).unwrap();
+        let base_norm = normalize_responses_request(&req_template).unwrap();
+        assert!(base_norm.hosted_web_policy.offline_only);
+        assert!(base_norm.enable_native_web_search);
+        assert!(!base_norm.force_native_web_search);
+
+        let mut openai_req = base_norm.clone();
+        apply_hosted_web_policy(
+            &mut openai_req,
+            &resolve_for_driver(ProviderDriverKind::OpenAiResponses),
+        )
+        .unwrap();
+        assert!(openai_req.enable_native_web_search);
+        assert!(openai_req.hosted_web_policy.offline_only);
+
+        for driver in [
+            ProviderDriverKind::AgyAcp,
+            ProviderDriverKind::AnthropicMessages,
+            ProviderDriverKind::GoogleGemini,
+            ProviderDriverKind::CodexAppServer,
+            ProviderDriverKind::GrokAcp,
+        ] {
+            let mut downgraded = base_norm.clone();
+            apply_hosted_web_policy(&mut downgraded, &resolve_for_driver(driver))
+                .expect("optional offline_only should downgrade cleanly");
+            assert!(!downgraded.enable_native_web_search);
+            assert!(!downgraded.enable_native_web_fetch);
+            assert!(downgraded.hosted_web_policy.offline_only);
+        }
+
+        let mut forced_search = base_norm.clone();
+        forced_search.force_native_web_search = true;
+        let err = apply_hosted_web_policy(
+            &mut forced_search,
+            &resolve_for_driver(ProviderDriverKind::AgyAcp),
+        )
+        .expect_err("forced offline_only web search must still fail");
+        assert!(matches!(err, ProtocolError::UnsupportedWebPolicy { .. }));
+
+        let mut forced_fetch = base_norm;
+        forced_fetch.force_native_web_fetch = true;
+        let err = apply_hosted_web_policy(
+            &mut forced_fetch,
+            &resolve_for_driver(ProviderDriverKind::AgyAcp),
+        )
+        .expect_err("forced offline_only web fetch must still fail");
+        assert!(matches!(err, ProtocolError::UnsupportedWebPolicy { .. }));
+
+        let required_raw = serde_json::json!({
+            "model": "gpt-5.4",
+            "input": "hello",
+            "tools": [{"type": "web_search", "external_web_access": false}],
+            "tool_choice": "required"
+        });
+        let required_parsed: CreateResponseRequest = serde_json::from_value(required_raw).unwrap();
+        let mut required_norm = normalize_responses_request(&required_parsed).unwrap();
+        assert!(required_norm.force_native_web_search);
+        let err = apply_hosted_web_policy(
+            &mut required_norm,
+            &resolve_for_driver(ProviderDriverKind::AgyAcp),
+        )
+        .expect_err("tool_choice=required with only offline_only web_search must still fail");
+        assert!(matches!(err, ProtocolError::UnsupportedWebPolicy { .. }));
+    }
 }
