@@ -594,3 +594,61 @@ pub struct CompletionsArgs {
     #[arg(long)]
     pub bin: Option<String>,
 }
+
+#[derive(Clone, Debug, Default, Args)]
+pub struct ServiceArgs {
+    #[command(subcommand)]
+    pub action: Option<ServiceCommand>,
+
+    /// Emit structured JSON output when querying default status.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum ServiceCommand {
+    /// Register and start the user-level Liftgate background service.
+    Install(ServiceInstallArgs),
+
+    /// Stop and remove the registered user-level Liftgate background service.
+    #[command(visible_aliases = ["rm", "remove"])]
+    Uninstall(ServiceTargetArgs),
+
+    /// Show installation and active status of the registered Liftgate background service.
+    #[command(visible_alias = "st")]
+    Status(ServiceTargetArgs),
+}
+
+#[derive(Clone, Debug, Default, Args)]
+pub struct ServiceInstallArgs {
+    /// Local socket address for the gateway listener (defaults to current daemon listen or `127.0.0.1:8787`).
+    #[arg(long)]
+    pub listen: Option<SocketAddr>,
+
+    /// Optional extra socket address dedicated to serving the Web UI.
+    #[arg(long)]
+    pub ui_listen: Option<SocketAddr>,
+
+    /// Optional gateway bearer API key written to the private service configuration.
+    #[arg(long, env = "AGY_GATEWAY_API_KEY")]
+    pub api_key: Option<String>,
+
+    /// Service registration identifier (`liftgate` by default).
+    #[arg(long, default_value = "liftgate")]
+    pub name: String,
+
+    /// Emit structured JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct ServiceTargetArgs {
+    /// Service registration identifier (`liftgate` by default).
+    #[arg(long, default_value = "liftgate")]
+    pub name: String,
+
+    /// Emit structured JSON output.
+    #[arg(long)]
+    pub json: bool,
+}
