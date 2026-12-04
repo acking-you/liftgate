@@ -276,6 +276,213 @@ async fn hosted_web_policy_rejections_record_one_failed_task_on_the_requested_pr
 }
 
 #[tokio::test]
+async fn optional_offline_only_web_search_disables_hosted_web_instead_of_failing_non_openai_providers()
+ {
+    use liftgate_server::mcp_bridge::LoopbackMcpServer;
+    use liftgate_types::acp::{AcpChunkContent, AcpUsage, McpServerConfig};
+
+    struct OfflineTestAcpBackend;
+
+    impl liftgate_server::agy_instances::ManagedAgyBackend for OfflineTestAcpBackend {}
+
+    impl AcpBackend for OfflineTestAcpBackend {
+        fn available_models(&self) -> Vec<AvailableModel> {
+            vec![AvailableModel {
+                model_id: "gemini-4-carbon-high".to_owned(),
+                name: "Gemini 4 Carbon (High)".to_owned(),
+            }]
+        }
+
+        async fn create_session(&self, _system_append: &str) -> Result<SessionNewResult, AcpError> {
+            Ok(SessionNewResult {
+                session_id: SessionId::try_new("agy_offline_web_sess").unwrap(),
+                modes: ModesCatalog::default(),
+                models: ModelsCatalog {
+                    available_models: Vec::new(),
+                    current_model_id: None,
+                },
+            })
+        }
+
+        async fn create_session_with_mcp(
+            &self,
+            system_append: &str,
+            _mcp_servers: &[McpServerConfig],
+        ) -> Result<SessionNewResult, AcpError> {
+            self.create_session(system_append).await
+        }
+
+        async fn set_session_mode(
+            &self,
+            _session_id: &SessionId,
+            _mode_id: &AcpModeId,
+        ) -> Result<(), AcpError> {
+            Ok(())
+        }
+
+        async fn set_session_model(
+            &self,
+            _session_id: &SessionId,
+            _model_id: &ModelId,
+        ) -> Result<(), AcpError> {
+            Ok(())
+        }
+
+        async fn start_prompt(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &[AcpPromptBlock],
+            updates_tx: mpsc::Sender<SessionUpdatePayload>,
+        ) -> Result<PromptTurnResult, AcpError> {
+            let _ = updates_tx
+                .send(SessionUpdatePayload::AgentMessageChunk {
+                    content: AcpChunkContent {
+                        content_type: "text".to_owned(),
+                        text: "Answered locally".to_owned(),
+                    },
+                })
+                .await;
+            Ok(PromptTurnResult {
+                stop_reason: "end_turn".to_owned(),
+                usage: AcpUsage {
+                    input_tokens: 40,
+                    output_tokens: 5,
+                    total_tokens: 45,
+                    ..AcpUsage::default()
+                },
+                error: None,
+            })
+        }
+
+        fn abort_session_nonblocking(&self, _session_id: &SessionId) {}
+
+        async fn close_session(&self, _session_id: &SessionId) -> Result<(), AcpError> {
+            Ok(())
+        }
+
+        fn process_telemetry(&self, default_model: &str, acp_mode: &str) -> AcpProcessTelemetry {
+            DummyAcpBackend.process_telemetry(default_model, acp_mode)
+        }
+    }
+
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let capture_dir =
+        std::env::temp_dir().join(format!("liftgate-offline-web-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&capture_dir).unwrap();
+    let _capture_dir_guard = TempDirGuard(capture_dir.clone());
+    let limits = GatewayLimits::default();
+    let mcp_server = LoopbackMcpServer::bind(limits.max_body_bytes(), limits.channel_capacity())
+        .await
+        .unwrap();
+    let backend = Arc::new(OfflineTestAcpBackend);
+    let telemetry = Arc::new(TelemetryHub::with_telemetry_config(TelemetryConfig {
+        cache: CacheTelemetryConfig::default(),
+        tool_calls: ToolCallLimits::default(),
+        context_capture: ContextCaptureConfig {
+            enabled: true,
+            dir: Some(capture_dir.clone()),
+            ..Default::default()
+        },
+        pricing_path: None,
+        usage_path: None,
+        ..Default::default()
+    }));
+    telemetry.set_provider_registry(Arc::new(ProviderRuntimeRegistry::in_memory(
+        ProviderRegistryConfig::default(),
+        None,
+    )));
+    let pool = Arc::new(SessionPool::new(limits));
+    let app = build_router(AppState {
+        backend: Arc::clone(&backend),
+        agy_backends: Arc::new(liftgate_server::agy_instances::AgyBackendPool::single(
+            Arc::clone(&backend),
+        )),
+        pool: Arc::clone(&pool),
+        telemetry: Arc::clone(&telemetry),
+        config: GatewayRuntimeConfig {
+            title_model_file: None,
+            spill_dir: None,
+            settings_path: None,
+            default_model: ModelId::fallback_primary(),
+            acp_mode: AcpModeId::try_new("agent").unwrap(),
+            api_key: None,
+            limits,
+            vision_offload: Arc::new(AtomicBool::new(false)),
+            mcp_tool_bridge: Arc::new(AtomicBool::new(true)),
+            mcp_server: Some(mcp_server),
+            isolated_session_cwd: None,
+        },
+        ui_dist_dir: None,
+        embedded_ui: &[],
+        admin_shutdown: None,
+    });
+
+    let body = json!({
+        "model": "gemini-4-carbon-high",
+        "input": "Answer locally without touching the internet",
+        "tools": [
+            {"type": "web_search", "external_web_access": false}
+        ],
+        "tool_choice": "auto"
+    });
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/agy/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("request"),
+        )
+        .await
+        .expect("response");
+    assert_eq!(response.status(), StatusCode::OK);
+    let (metrics, _, _, _) = telemetry.snapshot_tasks();
+    assert_eq!(metrics.failed_requests, 0);
+    assert_eq!(metrics.completed_requests, 1);
+    for _ in 0..50 {
+        if !telemetry.context_captures().records.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let captures = telemetry.context_captures();
+    assert_eq!(captures.records.len(), 1);
+    let detail = telemetry
+        .context_capture_detail(&captures.records[0].task_id)
+        .expect("capture io")
+        .expect("capture detail present");
+    assert!(
+        !detail.payload.forwarded_tools.iter().any(|t| {
+            t.name == "gateway_web_search"
+                || t.name == "gateway_web_fetch"
+                || t.name == "web_search"
+                || t.name == "web_fetch"
+        }),
+        "optional offline_only web_search must not forward web tools: {:?}",
+        detail.payload.forwarded_tools
+    );
+    let system_append = detail
+        .payload
+        .request
+        .acp_system_append
+        .as_deref()
+        .unwrap_or("");
+    assert!(
+        system_append.contains("No hosted web search was enabled")
+            && !system_append.contains("gateway_web_search")
+            && !system_append.contains("gateway_web_fetch"),
+        "optional offline_only web_search must disable hosted web bridge instructions: {system_append}"
+    );
+}
+
+#[tokio::test]
 async fn requests_that_fail_to_parse_or_normalize_keep_their_raw_body() {
     let capture_dir =
         std::env::temp_dir().join(format!("liftgate-unparsed-capture-{}", std::process::id()));

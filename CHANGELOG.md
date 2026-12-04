@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Allow optional `web_search` declarations with `external_web_access: false` (such as Codex CLI's default `"cached"` web-search policy under `tool_choice: "auto"`) to degrade cleanly by disabling live hosted web tools on non-OpenAI providers instead of returning HTTP `400`, while keeping forced `web_search`/`web_fetch` restrictions rejected.
+
 ## [0.3.18] - 2026-12-04
 
 ### Fixed
