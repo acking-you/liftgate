@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Forward `max_output_tokens` (clamped to the target model catalog limit when present), `temperature`, `top_p`, and structured output (`text.format` / `output_config.format` JSON schema and `json_object`) best-effort across stateless HTTP providers (`OpenAiResponses`, `AnthropicMessages`, `GoogleGemini`) instead of dropping sampling parameters and hardcoding `max_output_tokens: None`, while respecting extended-thinking, reasoning-model, and Gemini tool-combination constraints.
+
 ## [0.3.18] - 2026-12-04
 
 ### Fixed

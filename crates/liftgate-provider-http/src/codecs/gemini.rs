@@ -328,6 +328,31 @@ pub(super) fn build_google_gemini_request(
     if let Some(max_tok) = input.max_output_tokens {
         gen_cfg.insert("maxOutputTokens".to_owned(), Value::Number(max_tok.into()));
     }
+    if let Some(temp) = input.temperature.and_then(serde_json::Number::from_f64) {
+        gen_cfg.insert("temperature".to_owned(), Value::Number(temp));
+    }
+    if let Some(top_p) = input.top_p.and_then(serde_json::Number::from_f64) {
+        gen_cfg.insert("topP".to_owned(), Value::Number(top_p));
+    }
+    let has_tools = body.get("tools").is_some();
+    if !has_tools || gemini_supports_tool_combination(model_clean) {
+        match &input.structured_output {
+            Some(StructuredOutputFormat::JsonObject) => {
+                gen_cfg.insert(
+                    "responseMimeType".to_owned(),
+                    Value::String("application/json".to_owned()),
+                );
+            }
+            Some(StructuredOutputFormat::JsonSchema { schema, .. }) => {
+                gen_cfg.insert(
+                    "responseMimeType".to_owned(),
+                    Value::String("application/json".to_owned()),
+                );
+                gen_cfg.insert("responseSchema".to_owned(), sanitize_gemini_schema(schema));
+            }
+            None => {}
+        }
+    }
     if let Some(mut thinking_cfg) = build_gemini_thinking_config(model_clean, input.effort) {
         if input.thinking_disabled {
             thinking_cfg = json!({"includeThoughts":false});

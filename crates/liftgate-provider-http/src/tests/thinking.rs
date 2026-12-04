@@ -34,6 +34,9 @@ fn anthropic_signed_and_redacted_thinking_blocks_roundtrip_and_quota_402_classif
         effort: Some(liftgate_types::canonical::ReasoningEffort::High),
         thinking_disabled: false,
         max_output_tokens: None,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         system_blocks: vec!["You are helpful.".to_owned()],
         messages: vec![
             CanonicalMessage {
@@ -108,6 +111,9 @@ fn gemini_preserves_custom_tool_schema_keys_and_thinking_config() {
         effort: None,
         thinking_disabled: false,
         max_output_tokens: None,
+        temperature: None,
+        top_p: None,
+        structured_output: None,
         system_blocks: vec!["Be concise.".to_owned()],
         messages: vec![
             CanonicalMessage {

@@ -59,6 +59,7 @@ pub fn normalize_responses_request_with_options(
         }
     }
 
+    let structured_output = parse_openai_structured_output(req.text.as_ref());
     if let Some(json_directive) = response_format_directive(req.text.as_ref())
         && let Some(wrapped) =
             wrap_developer_instructions_block_with_options(&json_directive, false)
@@ -567,6 +568,10 @@ pub fn normalize_responses_request_with_options(
         retain_response_history: req.store.unwrap_or(true),
         reasoning_effort,
         include_thinking,
+        max_output_tokens: req.max_output_tokens,
+        temperature: req.temperature.filter(|v| v.is_finite()),
+        top_p: req.top_p.filter(|v| v.is_finite()),
+        structured_output,
         thinking_disabled: false,
         omit_thinking_text: false,
         include_encrypted_reasoning,

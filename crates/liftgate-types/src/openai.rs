@@ -271,6 +271,37 @@ fn response_format_directive(text_cfg: Option<&ResponseTextFormatConfig>) -> Opt
     }
 }
 
+fn parse_openai_structured_output(
+    text_cfg: Option<&ResponseTextFormatConfig>,
+) -> Option<crate::canonical::StructuredOutputFormat> {
+    let fmt = &text_cfg?.format;
+    match fmt.format_type.as_ref() {
+        "json_object" => Some(crate::canonical::StructuredOutputFormat::JsonObject),
+        "json_schema" => {
+            let schema = fmt.options.get("schema")?.clone();
+            let name = fmt
+                .options
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let description = fmt
+                .options
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let strict = fmt.options.get("strict").and_then(Value::as_bool);
+            Some(crate::canonical::StructuredOutputFormat::JsonSchema {
+                name,
+                description,
+                schema,
+                strict,
+                from_anthropic: false,
+            })
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct ResponseToolSpec {
     #[serde(rename = "type")]

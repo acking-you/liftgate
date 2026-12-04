@@ -272,6 +272,7 @@ pub(super) fn build_anthropic_messages_request(
     if !tools_json.is_empty() {
         body.insert("tools".to_owned(), Value::Array(tools_json));
     }
+    let mut thinking_enabled = false;
     if input.thinking_disabled {
         body.insert("thinking".to_owned(), json!({"type":"disabled"}));
         if let Some(eff) = input.effort {
@@ -287,7 +288,10 @@ pub(super) fn build_anthropic_messages_request(
             ReasoningEffort::High => 16_384,
             ReasoningEffort::XHigh => 24_576,
         };
+        // Anthropic requires `max_tokens > thinking.budget_tokens`; callers specifying a
+        // tighter `max_tokens` fall back to non-thinking output rather than triggering HTTP 400.
         if max_tokens > budget + 1_024 && !has_unsigned_assistant_thinking_gap {
+            thinking_enabled = true;
             body.insert(
                 "thinking".to_owned(),
                 json!({
@@ -295,6 +299,47 @@ pub(super) fn build_anthropic_messages_request(
                     "budget_tokens": budget,
                 }),
             );
+        }
+    }
+    // Current Claude models accept `temperature`/`top_p` in [0, 1] and reject requests setting both; prefer `temperature`.
+    if let Some(temp) = input
+        .temperature
+        .filter(|t| t.is_finite())
+        .map(|t| t.clamp(0.0, 1.0))
+        .filter(|t| !thinking_enabled || (*t - 1.0).abs() <= 1e-6)
+        && let Some(num) = serde_json::Number::from_f64(temp)
+    {
+        body.insert("temperature".to_owned(), Value::Number(num));
+    } else if let Some(top_p) = input
+        .top_p
+        .filter(|p| p.is_finite())
+        .map(|p| p.clamp(0.0, 1.0))
+        .filter(|p| !thinking_enabled || *p >= 0.95)
+        && let Some(num) = serde_json::Number::from_f64(top_p)
+    {
+        body.insert("top_p".to_owned(), Value::Number(num));
+    }
+    // `StructuredOutputFormat::JsonObject` has no Anthropic `output_config.format` equivalent and
+    // relies on the normalized JSON-object prompt directive.
+    if let Some(StructuredOutputFormat::JsonSchema {
+        schema,
+        strict,
+        from_anthropic,
+        ..
+    }) = &input.structured_output
+        && (*from_anthropic || *strict == Some(true))
+    {
+        let format_val = json!({
+            "type": "json_schema",
+            "schema": schema,
+        });
+        match body.get_mut("output_config").and_then(Value::as_object_mut) {
+            Some(cfg) => {
+                cfg.insert("format".to_owned(), format_val);
+            }
+            None => {
+                body.insert("output_config".to_owned(), json!({ "format": format_val }));
+            }
         }
     }
 

@@ -26,6 +26,10 @@ pub struct AnthropicMessagesRequest {
     #[serde(default)]
     pub max_tokens: Option<u64>,
     #[serde(default)]
+    pub temperature: Option<f64>,
+    #[serde(default)]
+    pub top_p: Option<f64>,
+    #[serde(default)]
     pub system: Option<AnthropicSystemPrompt>,
     #[serde(default)]
     pub messages: Vec<AnthropicMessage>,
@@ -76,6 +80,32 @@ pub struct AnthropicOutputConfig {
     pub effort: Option<String>,
     #[serde(default)]
     pub format: Option<Value>,
+}
+
+fn parse_anthropic_structured_output(
+    output_config: Option<&AnthropicOutputConfig>,
+) -> Option<crate::canonical::StructuredOutputFormat> {
+    let fmt = output_config?.format.as_ref()?;
+    match fmt.get("type").and_then(Value::as_str)? {
+        "json_object" => Some(crate::canonical::StructuredOutputFormat::JsonObject),
+        "json_schema" => {
+            let schema = fmt.get("schema")?.clone();
+            let name = fmt.get("name").and_then(Value::as_str).map(str::to_owned);
+            let description = fmt
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let strict = fmt.get("strict").and_then(Value::as_bool);
+            Some(crate::canonical::StructuredOutputFormat::JsonSchema {
+                name,
+                description,
+                schema,
+                strict,
+                from_anthropic: true,
+            })
+        }
+        _ => None,
+    }
 }
 
 #[derive(Debug, Deserialize)]
