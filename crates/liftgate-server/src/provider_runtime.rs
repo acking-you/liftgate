@@ -25,7 +25,9 @@ use liftgate_provider_stateful::{
         PooledDialectSession, StatefulCheckout, StatefulSessionPool, hash_conversation_prefix,
         hash_system_instructions, hash_tool_specs,
     },
-    stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig},
+    stdio_rpc::{
+        PeerDiagnostics, StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, format_exit_status,
+    },
 };
 use liftgate_tool_virtualizer::{
     LocalReplyKind, McpSessionCatalog, McpSessionOptions, ProtocolHint, VirtualizationTargetMode,

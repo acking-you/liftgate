@@ -130,8 +130,35 @@ pub(super) struct StatefulStepCompletion {
 fn is_retryable_dead_peer_error(err: &StatefulRpcError) -> bool {
     matches!(
         err,
-        StatefulRpcError::ChannelClosed | StatefulRpcError::Spawn { .. }
+        StatefulRpcError::ChannelClosed
+            | StatefulRpcError::UnexpectedExit { .. }
+            | StatefulRpcError::Spawn { .. }
     )
+}
+
+fn record_peer_diagnostics(slot: &Mutex<Option<PeerDiagnostics>>, diag: PeerDiagnostics) {
+    let mut guard = match slot.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = Some(diag);
+}
+
+async fn attach_peer_exit_detail(peer: &StdioRpcPeer, err: StatefulRpcError) -> StatefulRpcError {
+    // Allow up to 50 ms on the error path for `child.wait()` and trailing stderr pipe drain.
+    const EXIT_FLUSH_WAIT: Duration = Duration::from_millis(50);
+
+    if matches!(err, StatefulRpcError::ChannelClosed)
+        && let Some(status) = peer
+            .diagnostics()
+            .wait_for_exit_drain(EXIT_FLUSH_WAIT)
+            .await
+    {
+        return StatefulRpcError::UnexpectedExit {
+            status_label: format_exit_status(status),
+        };
+    }
+    err
 }
 
 pub(super) fn format_stateful_prompt_slice(
@@ -320,6 +347,7 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     mut external_mcp_suspend: watch::Receiver<bool>,
     any_client_event_emitted: &std::sync::atomic::AtomicBool,
     st_tx: &mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
+    latest_diag: &Mutex<Option<PeerDiagnostics>>,
     on_tool_call: &mut F,
 ) -> Result<StatefulStepCompletion, StatefulRpcError>
 where
@@ -331,6 +359,7 @@ where
             mut session,
             delta_start,
         } => {
+            record_peer_diagnostics(latest_diag, session.peer.diagnostics());
             let idle_ms =
                 u64::try_from(session.last_active.elapsed().as_millis()).unwrap_or(u64::MAX);
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
@@ -419,13 +448,14 @@ where
                         Err(p) => *p.into_inner() = None,
                     }
                 }
-                Err(err) => return Err(err),
+                Err(err) => return Err(attach_peer_exit_detail(&session.peer, err).await),
             }
         }
         StatefulCheckout::WarmIdle {
             mut session,
             delta_start,
         } => {
+            record_peer_diagnostics(latest_diag, session.peer.diagnostics());
             let idle_ms =
                 u64::try_from(session.last_active.elapsed().as_millis()).unwrap_or(u64::MAX);
             if let Some(attached) = session
@@ -476,7 +506,7 @@ where
                         Err(p) => *p.into_inner() = None,
                     }
                 }
-                Err(err) => return Err(err),
+                Err(err) => return Err(attach_peer_exit_detail(&session.peer, err).await),
             }
         }
         StatefulCheckout::ColdNew => {}
@@ -512,19 +542,24 @@ where
     };
 
     let peer = StdioRpcPeer::spawn(spawn_cfg)?;
+    record_peer_diagnostics(latest_diag, peer.diagnostics());
     let codex_api_key = spawn_cfg
         .env
         .iter()
         .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()));
-    let mut handle = start_dialect_session_with_auth(
+    let mut handle = match start_dialect_session_with_auth(
         &peer,
         &turn_input,
         enable_native_web_search,
         is_grok_native,
         codex_api_key,
     )
-    .await?;
-    let outcome = execute_session_turn_step(
+    .await
+    {
+        Ok(handle) => handle,
+        Err(err) => return Err(attach_peer_exit_detail(&peer, err).await),
+    };
+    let outcome = match execute_session_turn_step(
         &peer,
         &mut handle,
         custom_tool_names,
@@ -537,7 +572,11 @@ where
         &mut external_mcp_suspend,
         on_tool_call,
     )
-    .await?;
+    .await
+    {
+        Ok(outcome) => outcome,
+        Err(err) => return Err(attach_peer_exit_detail(&peer, err).await),
+    };
 
     let session = Box::new(PooledDialectSession::new(
         provider_id.to_owned(),
