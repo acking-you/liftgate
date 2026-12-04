@@ -840,3 +840,19 @@ fn completions_report_output_errors() {
         io::ErrorKind::BrokenPipe
     );
 }
+
+#[test]
+fn codex_config_provider_only_and_export_cc_switch_flags_parse() {
+    let provider_only = parse_strs(&["lg", "config", "codex", "--global", "--provider-only"]);
+    assert!(matches!(
+        provider_only.command,
+        Some(Commands::Config(c))
+            if c.target == ConfigTarget::Codex && c.global && c.provider_only && !c.export_cc_switch
+    ));
+
+    let cc_export = parse_strs(&["lg", "config", "codex", "--export-cc-switch"]);
+    assert!(matches!(
+        cc_export.command,
+        Some(Commands::Config(c)) if c.target == ConfigTarget::Codex && c.export_cc_switch
+    ));
+}

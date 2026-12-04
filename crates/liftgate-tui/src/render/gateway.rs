@@ -363,6 +363,11 @@ pub async fn run_config(state_paths: &StatePaths, args: ConfigArgs) -> Result<()
             _ => "Gateway requires an API key. Export AGY_GATEWAY_API_KEY in shells invoking codex directly.",
         });
         match item.action {
+            "exported" => {
+                if let Some(preview) = &item.rendered_preview {
+                    println!("{preview}");
+                }
+            }
             "printed" => {
                 println!("# --- {} ---", item.config_path.display());
                 if let Some(note) = key_note {
