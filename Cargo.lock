@@ -1157,6 +1157,7 @@ version = "0.3.20"
 dependencies = [
  "dunce",
  "liftgate-provider-instances",
+ "liftgate-route-orchestrator",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -1182,6 +1183,13 @@ dependencies = [
 [[package]]
 name = "liftgate-proxy-env"
 version = "0.3.20"
+
+[[package]]
+name = "liftgate-route-orchestrator"
+version = "0.3.20"
+dependencies = [
+ "liftgate-types",
+]
 
 [[package]]
 name = "liftgate-scheduler"

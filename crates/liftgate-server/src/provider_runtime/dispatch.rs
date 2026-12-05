@@ -1,3 +1,5 @@
+use liftgate_provider_registry::RouteFailure;
+
 use super::*;
 
 /// The environment a stateful provider child (`codex app-server`, `grok`) gets on top of the
@@ -164,6 +166,307 @@ pub async fn execute_provider_aware_turn<B: AcpBackend>(
     .await
 }
 
+/// The `agy acp` backend `profile` runs on: its own isolated instance when it keeps its state
+/// apart, started on first use.
+pub(crate) async fn resolve_agy_instance<B: AcpBackend>(
+    agy_backends: &crate::agy_instances::AgyBackendPool<B>,
+    registry: &ProviderRuntimeRegistry,
+    profile: &ProviderProfileConfig,
+    proxy: Option<&ProxyUrl>,
+) -> Result<Arc<B>, AcpError> {
+    let data_dir = registry.resolved_data_dir(profile);
+    agy_backends
+        .resolve(profile, data_dir.as_deref(), proxy)
+        .await
+        .map_err(AcpError::from)
+}
+
+/// Members a `route:<id>` request may try: the first and up to seven others.
+const MAX_ROUTE_ATTEMPTS: usize = 8;
+
+/// What every attempt of one turn shares.
+struct TurnAttempts<'a, B: AcpBackend> {
+    agy_backends: Option<Arc<crate::agy_instances::AgyBackendPool<B>>>,
+    pool: Arc<SessionPool>,
+    telemetry: &'a Arc<TelemetryHub>,
+    cfg: &'a GatewayRuntimeConfig,
+    protocol: TaskProtocol,
+    response_id: String,
+    client_keys: Vec<String>,
+    /// A stateless harness's first user message, to anchor turn 2+ to this session's provider.
+    first_user: Option<(
+        Option<liftgate_types::harness_prompt::DetectedHarness>,
+        CanonicalMessage,
+    )>,
+}
+
+impl<B: AcpBackend> TurnAttempts<'_, B> {
+    /// Runs one attempt on `resolved` and pins the session to it. A route's attempt holds its first
+    /// event back: a failure there comes back as the error, so that another member can take the
+    /// turn, and the session is pinned only once something else arrives. Any other request is
+    /// pinned before it runs.
+    async fn run(
+        &self,
+        backend: Arc<B>,
+        resolved: ResolvedRequestProvider,
+        mut req: NormalizedTurnRequest,
+        overwrite_pin: bool,
+    ) -> Result<ActiveTurnStream, GatewayError> {
+        if !resolved.optimization.prompt_distillation {
+            req.allow_prompt_distillation = false;
+        }
+        if let Some(model) = &resolved.pinned_model {
+            req.requested_model = Some(model.as_str().to_owned());
+        }
+        if let Err(err) = apply_hosted_web_policy(&mut req, &resolved) {
+            return Err(reject_before_task(
+                self.telemetry,
+                &resolved,
+                self.protocol,
+                &req,
+                &self.response_id,
+                err.into(),
+            ));
+        }
+        let anchor = self
+            .first_user
+            .clone()
+            .map(|(harness, first_user)| Turn1AnchorState {
+                harness,
+                first_user,
+                pinned_resolved: resolved.clone(),
+                overwrite_affinity: overwrite_pin,
+                acc_text: String::new(),
+                acc_thought: String::new(),
+                acc_calls: Vec::new(),
+            });
+        let held_back = resolved.route_id.is_some().then(|| resolved.clone());
+        if held_back.is_none() {
+            self.pin(&resolved, overwrite_pin);
+        }
+        let mut stream = self.dispatch(backend, resolved, req).await?;
+        let first_event = match held_back {
+            Some(resolved) => match stream.rx.recv().await {
+                Some(TurnEvent::Failed(source)) => return Err(GatewayError::SharedAcp { source }),
+                first => {
+                    self.pin(&resolved, overwrite_pin);
+                    first
+                }
+            },
+            None => None,
+        };
+        wrap_turn_stream_with_prefix_and_anchor(&mut stream, first_event, anchor, self.telemetry);
+        Ok(stream)
+    }
+
+    fn pin(&self, resolved: &ResolvedRequestProvider, overwrite: bool) {
+        if !self.client_keys.is_empty() {
+            self.telemetry.provider_registry().record_session_affinity(
+                &self.client_keys,
+                resolved,
+                overwrite,
+            );
+        }
+    }
+
+    /// Starts the turn on `resolved`'s driver.
+    async fn dispatch(
+        &self,
+        backend: Arc<B>,
+        resolved: ResolvedRequestProvider,
+        req: NormalizedTurnRequest,
+    ) -> Result<ActiveTurnStream, GatewayError> {
+        let response_id = self.response_id.clone();
+        match resolved.profile.driver {
+            ProviderDriverKind::AgyAcp => {
+                execute_normalized_turn_with_provider(
+                    backend,
+                    self.agy_backends.clone(),
+                    Arc::clone(&self.pool),
+                    self.telemetry,
+                    self.cfg,
+                    resolved.profile.id.as_str().to_owned(),
+                    resolved.route,
+                    resolved.optimization,
+                    self.protocol,
+                    req,
+                    response_id,
+                )
+                .await
+            }
+            ProviderDriverKind::OpenAiResponses
+            | ProviderDriverKind::AnthropicMessages
+            | ProviderDriverKind::GoogleGemini => {
+                let mut conversation_keys = self.client_keys.clone();
+                if !response_id.trim().is_empty() {
+                    let own = format!("resp:{}", response_id.trim());
+                    if !conversation_keys.contains(&own) {
+                        conversation_keys.push(own);
+                    }
+                }
+                if let Some(anchor) = first_message_anchor(req.detected_harness, &req.messages) {
+                    conversation_keys.push(anchor);
+                }
+                execute_stateless_http_turn(
+                    self.telemetry,
+                    self.cfg,
+                    resolved,
+                    self.protocol,
+                    req,
+                    response_id,
+                    &conversation_keys,
+                )
+                .await
+            }
+            ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
+                execute_stateful_dialect_turn(
+                    self.telemetry,
+                    self.cfg,
+                    resolved,
+                    self.protocol,
+                    req,
+                    response_id,
+                )
+            }
+        }
+    }
+
+    /// The backend a failover member's turn runs on: its own `agy` instance, or `fallback`.
+    async fn backend_for(
+        &self,
+        resolved: &ResolvedRequestProvider,
+        fallback: Arc<B>,
+    ) -> Result<Arc<B>, GatewayError> {
+        match (&self.agy_backends, resolved.profile.driver) {
+            (Some(agy_backends), ProviderDriverKind::AgyAcp) => Ok(resolve_agy_instance(
+                agy_backends,
+                &self.telemetry.provider_registry(),
+                &resolved.profile,
+                resolved.effective_proxy.as_ref(),
+            )
+            .await?),
+            (None, _)
+            | (
+                Some(_),
+                ProviderDriverKind::OpenAiResponses
+                | ProviderDriverKind::AnthropicMessages
+                | ProviderDriverKind::GoogleGemini
+                | ProviderDriverKind::CodexAppServer
+                | ProviderDriverKind::GrokAcp,
+            ) => Ok(fallback),
+        }
+    }
+}
+
+struct Turn1AnchorState {
+    harness: Option<liftgate_types::harness_prompt::DetectedHarness>,
+    first_user: CanonicalMessage,
+    pinned_resolved: ResolvedRequestProvider,
+    overwrite_affinity: bool,
+    acc_text: String,
+    acc_thought: String,
+    acc_calls: Vec<CanonicalPart>,
+}
+
+impl Turn1AnchorState {
+    fn observe(&mut self, ev: &TurnEvent, telemetry: &TelemetryHub) {
+        match ev {
+            TurnEvent::TextDelta(d) => self.acc_text.push_str(d),
+            TurnEvent::ThoughtDelta(d) => self.acc_thought.push_str(d),
+            TurnEvent::ClientToolCall {
+                call_id,
+                name,
+                arguments,
+                is_custom,
+            } => {
+                self.acc_calls.push(CanonicalPart::ToolCall {
+                    call_id: call_id.clone(),
+                    name: name.clone(),
+                    arguments: arguments.clone(),
+                    is_custom: *is_custom,
+                });
+            }
+            TurnEvent::Completed { .. } => {
+                let mut parts = Vec::new();
+                if !self.acc_thought.is_empty() {
+                    parts.push(CanonicalPart::Reasoning(std::mem::take(
+                        &mut self.acc_thought,
+                    )));
+                }
+                if !self.acc_text.is_empty() {
+                    parts.push(CanonicalPart::Text(std::mem::take(&mut self.acc_text)));
+                }
+                parts.extend(std::mem::take(&mut self.acc_calls));
+                if !parts.is_empty()
+                    && let Some(anchor) = compute_conversation_anchor_from_pair(
+                        self.harness,
+                        &self.first_user,
+                        &CanonicalMessage {
+                            role: CanonicalRole::Assistant,
+                            parts,
+                        },
+                    )
+                {
+                    telemetry.provider_registry().record_session_affinity(
+                        &[anchor],
+                        &self.pinned_resolved,
+                        self.overwrite_affinity,
+                    );
+                }
+            }
+            TurnEvent::ThoughtSignature(_)
+            | TurnEvent::RedactedThinking(_)
+            | TurnEvent::WebSearch { .. }
+            | TurnEvent::WebFetchStart { .. }
+            | TurnEvent::WebFetchComplete { .. }
+            | TurnEvent::CommentaryBoundary
+            | TurnEvent::AnswerComplete
+            | TurnEvent::ClientToolCallStart { .. }
+            | TurnEvent::ClientToolCallDelta { .. }
+            | TurnEvent::Failed(_) => {}
+        }
+    }
+}
+
+/// Relays the turn's events (`first_event`, held back by a route attempt, ahead of the rest)
+/// so that `turn1_anchor` sees them. One slot: the turn's own channel already buffers.
+fn wrap_turn_stream_with_prefix_and_anchor(
+    turn_stream: &mut ActiveTurnStream,
+    first_event: Option<TurnEvent>,
+    turn1_anchor: Option<Turn1AnchorState>,
+    telemetry: &Arc<TelemetryHub>,
+) {
+    if first_event.is_none() && turn1_anchor.is_none() {
+        return;
+    }
+    let mut inner_rx = std::mem::replace(&mut turn_stream.rx, {
+        let (_tx, rx) = mpsc::channel(1);
+        rx
+    });
+    let (proxy_tx, proxy_rx) = mpsc::channel(1);
+    turn_stream.rx = proxy_rx;
+    let telemetry_ref = Arc::clone(telemetry);
+    tokio::spawn(async move {
+        let mut anchor = turn1_anchor;
+        if let Some(ev) = first_event {
+            if let Some(state) = anchor.as_mut() {
+                state.observe(&ev, &telemetry_ref);
+            }
+            if proxy_tx.send(ev).await.is_err() {
+                return;
+            }
+        }
+        while let Some(ev) = inner_rx.recv().await {
+            if let Some(state) = anchor.as_mut() {
+                state.observe(&ev, &telemetry_ref);
+            }
+            if proxy_tx.send(ev).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "top-level turn entrypoint binds per-session provider affinity before dispatching to the selected driver"
@@ -176,27 +479,13 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
     cfg: &GatewayRuntimeConfig,
     resolved: ResolvedRequestProvider,
     protocol: TaskProtocol,
-    mut req: NormalizedTurnRequest,
+    req: NormalizedTurnRequest,
     response_id: String,
     req_headers: &HeaderMap,
     body_session_keys: &[String],
     conv_anchor: Option<&str>,
     is_explicit_override: bool,
 ) -> Result<ActiveTurnStream, GatewayError> {
-    if !resolved.optimization.prompt_distillation {
-        req.allow_prompt_distillation = false;
-    }
-
-    if let Err(err) = apply_hosted_web_policy(&mut req, &resolved) {
-        return Err(reject_before_task(
-            telemetry,
-            &resolved,
-            protocol,
-            &req,
-            &response_id,
-            err.into(),
-        ));
-    }
     let mut client_keys = collect_all_session_lookup_keys(
         req_headers,
         body_session_keys,
@@ -207,146 +496,74 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
     if matches!(protocol, TaskProtocol::OpenaiResponses) && !response_id.trim().is_empty() {
         client_keys.push(format!("resp:{}", response_id.trim()));
     }
-    if !client_keys.is_empty() {
-        telemetry.provider_registry().record_session_affinity(
-            &client_keys,
-            &resolved,
-            is_explicit_override,
-        );
-    }
-
     // For stateless multi-turn harnesses that send neither session headers nor metadata IDs
     // (e.g. Claude Desktop), capture `(User_1, Assistant_1)` at the end of Turn 1 so Turn 2+
     // stays deterministically pinned to this session's provider.
-    let turn1_anchor_seed =
-        if !has_explicit_client_id && conv_anchor.is_none() && req.auxiliary_task.is_none() {
-            first_conversational_user_message(&req.messages)
-                .cloned()
-                .map(|u0| (req.detected_harness, u0, resolved.clone()))
-        } else {
-            None
+    let first_user =
+        (!has_explicit_client_id && conv_anchor.is_none() && req.auxiliary_task.is_none())
+            .then(|| first_conversational_user_message(&req.messages).cloned())
+            .flatten()
+            .map(|first_user| (req.detected_harness, first_user));
+    let attempts = TurnAttempts {
+        agy_backends,
+        pool,
+        telemetry,
+        cfg,
+        protocol,
+        response_id,
+        client_keys,
+        first_user,
+    };
+
+    // A `route:<id>` request may move to another member when its member fails before its first
+    // byte, on a condition its route lists; any other request makes one attempt.
+    let (mut backend, mut resolved, mut tried) = (backend, resolved, Vec::<ProviderId>::new());
+    loop {
+        let overwrite_pin = is_explicit_override || !tried.is_empty();
+        let route_id = resolved.route_id.clone();
+        let Some(route_id) = route_id.filter(|_| tried.len() + 1 < MAX_ROUTE_ATTEMPTS) else {
+            // The last attempt takes the request itself.
+            return attempts.run(backend, resolved, req, overwrite_pin).await;
         };
-
-    let mut turn_stream = match resolved.profile.driver {
-        ProviderDriverKind::AgyAcp => {
-            execute_normalized_turn_with_provider(
-                backend,
-                agy_backends,
-                pool,
-                telemetry,
-                cfg,
-                resolved.profile.id.as_str().to_owned(),
-                resolved.route,
-                resolved.optimization,
-                protocol,
-                req,
-                response_id,
+        let err = match attempts
+            .run(
+                Arc::clone(&backend),
+                resolved.clone(),
+                req.clone(),
+                overwrite_pin,
             )
             .await
-        }
-        ProviderDriverKind::OpenAiResponses
-        | ProviderDriverKind::AnthropicMessages
-        | ProviderDriverKind::GoogleGemini => {
-            let mut conversation_keys = client_keys.clone();
-            if !response_id.trim().is_empty() {
-                let own = format!("resp:{}", response_id.trim());
-                if !conversation_keys.contains(&own) {
-                    conversation_keys.push(own);
-                }
-            }
-            if let Some(anchor) = first_message_anchor(req.detected_harness, &req.messages) {
-                conversation_keys.push(anchor);
-            }
-            execute_stateless_http_turn(
-                telemetry,
-                cfg,
-                resolved,
-                protocol,
-                req,
-                response_id,
-                &conversation_keys,
-            )
-            .await
-        }
-        ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
-            execute_stateful_dialect_turn(telemetry, cfg, resolved, protocol, req, response_id)
-        }
-    }?;
-
-    if let Some((harness, first_user, pinned_resolved)) = turn1_anchor_seed {
-        let mut inner_rx = std::mem::replace(&mut turn_stream.rx, {
-            let (_tx, rx) = mpsc::channel(1);
-            rx
-        });
-        let (proxy_tx, proxy_rx) = mpsc::channel(cfg.limits.channel_capacity().get());
-        turn_stream.rx = proxy_rx;
-        let telemetry_ref = Arc::clone(telemetry);
-        tokio::spawn(async move {
-            let mut acc_text = String::new();
-            let mut acc_thought = String::new();
-            let mut acc_calls: Vec<CanonicalPart> = Vec::new();
-            while let Some(ev) = inner_rx.recv().await {
-                match &ev {
-                    TurnEvent::TextDelta(d) => acc_text.push_str(d),
-                    TurnEvent::ThoughtDelta(d) => acc_thought.push_str(d),
-                    TurnEvent::ClientToolCall {
-                        call_id,
-                        name,
-                        arguments,
-                        is_custom,
-                    } => {
-                        acc_calls.push(CanonicalPart::ToolCall {
-                            call_id: call_id.clone(),
-                            name: name.clone(),
-                            arguments: arguments.clone(),
-                            is_custom: *is_custom,
-                        });
-                    }
-                    TurnEvent::Completed { .. } => {
-                        let mut parts = Vec::new();
-                        if !acc_thought.is_empty() {
-                            parts.push(CanonicalPart::Reasoning(std::mem::take(&mut acc_thought)));
-                        }
-                        if !acc_text.is_empty() {
-                            parts.push(CanonicalPart::Text(std::mem::take(&mut acc_text)));
-                        }
-                        parts.extend(std::mem::take(&mut acc_calls));
-                        if !parts.is_empty()
-                            && let Some(anchor) = compute_conversation_anchor_from_pair(
-                                harness,
-                                &first_user,
-                                &CanonicalMessage {
-                                    role: CanonicalRole::Assistant,
-                                    parts,
-                                },
-                            )
-                        {
-                            telemetry_ref.provider_registry().record_session_affinity(
-                                &[anchor],
-                                &pinned_resolved,
-                                is_explicit_override,
-                            );
-                        }
-                    }
-                    TurnEvent::ThoughtSignature(_)
-                    | TurnEvent::RedactedThinking(_)
-                    | TurnEvent::WebSearch { .. }
-                    | TurnEvent::WebFetchStart { .. }
-                    | TurnEvent::WebFetchComplete { .. }
-                    | TurnEvent::CommentaryBoundary
-                    | TurnEvent::AnswerComplete
-                    | TurnEvent::ClientToolCallStart { .. }
-                    | TurnEvent::ClientToolCallDelta { .. }
-                    | TurnEvent::Failed(_) => {}
-                }
-                if proxy_tx.send(ev).await.is_err() {
-                    break;
-                }
-            }
-        });
+        {
+            Ok(stream) => return Ok(stream),
+            Err(err) => err,
+        };
+        let Some(reason) = err.fallback_condition() else {
+            return Err(err);
+        };
+        let session_key = attempts.client_keys.first().map_or("", String::as_str);
+        let failure = RouteFailure {
+            provider: &resolved.profile.id,
+            model: resolved.pinned_model.as_ref(),
+            reason,
+            session_key,
+        };
+        let Some(next) = telemetry
+            .provider_registry()
+            .resolve_route_fallback(&route_id, &failure, &tried, &resolved)
+        else {
+            return Err(err);
+        };
+        tracing::warn!(
+            route = %route_id,
+            from = %resolved.profile.id,
+            to = %next.profile.id,
+            %reason,
+            "route member failed before its first byte; moving to another member"
+        );
+        telemetry.notify_change();
+        backend = attempts.backend_for(&next, backend).await?;
+        tried.push(std::mem::replace(&mut resolved, next).profile.id);
     }
-
-    Ok(turn_stream)
 }
 
 /// Extracts ordered session/thread keys from HTTP request headers across Codex CLI/App,

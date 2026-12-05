@@ -16,6 +16,7 @@ pub mod error;
 pub use liftgate_display_format as format;
 pub mod harness;
 pub mod provider_cmd;
+pub mod route_cmd;
 pub mod serve;
 pub mod state;
 pub mod terminal;

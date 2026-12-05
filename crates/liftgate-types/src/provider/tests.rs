@@ -323,7 +323,7 @@ fn route_spec_parses_provider_and_optional_optimization_mode() {
     assert!(opt2.is_none());
 
     let opt_only = ProviderRouteSpec::parse("@passthrough").unwrap();
-    assert_eq!(opt_only.provider, None);
+    assert_eq!(opt_only.target, None);
     assert_eq!(
         opt_only.optimization.as_ref().map(OptimizationPolicy::mode),
         Some(OptimizationMode::Passthrough)

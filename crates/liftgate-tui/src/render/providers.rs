@@ -239,7 +239,7 @@ fn provider_secret_input(
     Ok(SecretInput::Provided(secret))
 }
 
-const fn gateway_sync_label(sync: GatewaySync) -> &'static str {
+pub(super) const fn gateway_sync_label(sync: GatewaySync) -> &'static str {
     match sync {
         GatewaySync::Reloaded => "applied to the running gateway",
         GatewaySync::ReloadFailed => "saved; restart the gateway to apply (`lg restart`)",

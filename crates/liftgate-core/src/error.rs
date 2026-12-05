@@ -7,7 +7,19 @@ use liftgate_server::{error::AcpError, platform::SessionCwdError};
 use liftgate_types::config::AutoUpdateTarget;
 use liftgate_types::error::{ValidationError, format_error_chain};
 use liftgate_types::provider::ProviderIdError;
+use liftgate_types::route::RouteIdError;
 use thiserror::Error;
+
+/// Why a `lg route add` member is not `<provider>[:<model>][=<weight>]`.
+#[derive(Debug, Error)]
+pub enum RouteMemberSpecError {
+    #[error("invalid provider id")]
+    Provider(#[source] ProviderIdError),
+    #[error("invalid model id")]
+    Model(#[source] ValidationError),
+    #[error("the weight is not a whole number from 1 up")]
+    Weight,
+}
 
 /// Structured validation failure for self-upgrade CLI arguments.
 #[derive(Debug, Error)]
@@ -339,6 +351,36 @@ pub enum CliError {
         #[source]
         source: ProviderIdError,
     },
+
+    #[error("invalid route id `{raw}`")]
+    InvalidRouteId {
+        raw: String,
+        #[source]
+        source: RouteIdError,
+    },
+
+    #[error("invalid route member `{raw}`")]
+    InvalidRouteMember {
+        raw: String,
+        #[source]
+        source: RouteMemberSpecError,
+    },
+
+    #[error("unknown route strategy `{raw}`")]
+    UnknownRouteStrategy { raw: String },
+
+    #[error("unknown fallback condition `{raw}`")]
+    UnknownFallbackCondition { raw: String },
+
+    #[error("invalid model id `{raw}`")]
+    InvalidModelId {
+        raw: String,
+        #[source]
+        source: ValidationError,
+    },
+
+    #[error("clearing route cooldowns requires a running gateway (cooldowns are held in memory)")]
+    RouteCooldownRequiresGateway,
 
     #[error("unknown provider driver `{raw}`")]
     UnknownProviderDriver { raw: String },
@@ -781,14 +823,42 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::InvalidProviderId { .. } => Some(format!(
             "Run `{bin} provider` to list providers; ids are lowercase letters, digits, `-` and `_`."
         )),
+        CliError::InvalidRouteId { .. } => Some(format!(
+            "Run `{bin} route` to list routes; route ids are lowercase letters, digits, `-` and `_` (optional `route:` prefix)."
+        )),
+        CliError::InvalidRouteMember { .. } => Some(format!(
+            "Write a member as `<provider>[:<model>][=<weight>]`, e.g. `openai:gpt-5.4=30`; `{bin} provider` lists ids."
+        )),
+        CliError::UnknownRouteStrategy { .. } => {
+            Some("Use `weighted` (the default) or `priority`.".to_owned())
+        }
+        CliError::UnknownFallbackCondition { .. } => {
+            Some("Use `quota_exhausted` (the default) or `rate_limited`.".to_owned())
+        }
+        CliError::RouteCooldownRequiresGateway => Some(format!(
+            "Start the gateway first with `{bin} start`, or select a remote gateway with `{bin} remote`."
+        )),
         CliError::ProviderRegistry { source } => Some(match source {
             ProviderRegistryError::UnknownProvider { .. }
             | ProviderRegistryError::InvalidRouteSpec { .. } => format!(
                 "Run `{bin} provider` to list providers, or `{bin} provider add <id> --driver ...` to register one."
             ),
+            ProviderRegistryError::UnknownRoute { .. } => {
+                "Check `routes.json` or configure the route before selecting `route:<id>`."
+                    .to_owned()
+            }
             ProviderRegistryError::ProviderDisabled { provider_id } => {
                 format!("Enable it first: `{bin} provider enable {provider_id}`.")
             }
+            ProviderRegistryError::RouteDisabled { route_id } => {
+                format!("Enable route `{route_id}` before routing requests through it.")
+            }
+            ProviderRegistryError::NoEligibleRouteMember { route_id } => format!(
+                "Ensure at least one member provider of route `{route_id}` is enabled and configured."
+            ),
+            ProviderRegistryError::RouteWithoutMembers { route_id } => format!(
+                "Give route `{route_id}` a member: `{bin} route add {route_id} --member <provider>`."
+            ),
             ProviderRegistryError::ActiveProviderCannotBeDisabled { .. } => {
                 format!("Switch the default first: `{bin} provider use <other-id>`.")
             }

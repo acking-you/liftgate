@@ -5,8 +5,14 @@ use std::time::Duration;
 pub use liftgate_harness::DiscoveredModel;
 use liftgate_server::provider_runtime::ProviderProbeReport;
 use liftgate_server::routes::ADMIN_SHUTDOWN_HEADER;
-use liftgate_types::{config::GatewayEndpoint, telemetry::GatewayTelemetrySnapshot};
+use liftgate_types::{
+    config::{GatewayEndpoint, ModelId},
+    provider::ProviderId,
+    route::{RouteDetail, RouteId, RoutesOverview},
+    telemetry::GatewayTelemetrySnapshot,
+};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};
@@ -263,6 +269,37 @@ impl GatewayClient {
         .await
     }
 
+    pub async fn fetch_routes(&self) -> Result<RoutesOverview, CliError> {
+        self.get_json("/api/telemetry/routes").await
+    }
+
+    pub async fn fetch_route_detail(&self, id: &RouteId) -> Result<RouteDetail, CliError> {
+        self.get_json(&format!("/api/telemetry/routes/{}", id.as_str()))
+            .await
+    }
+
+    /// Ends the route cooldowns of `provider`: every one, or only `model`'s. Whether any was
+    /// active.
+    pub async fn clear_route_cooldowns(
+        &self,
+        provider: &ProviderId,
+        model: Option<&ModelId>,
+    ) -> Result<bool, CliError> {
+        #[derive(Deserialize)]
+        struct Cleared {
+            cleared: bool,
+        }
+        let path = "/api/telemetry/routes/cooldown/clear";
+        let payload = serde_json::json!({ "provider_id": provider, "model": model });
+        let value = self.post_json(path, &payload).await?;
+        serde_json::from_value::<Cleared>(value)
+            .map(|c| c.cleared)
+            .map_err(|source| CliError::GatewayBadJson {
+                url: format!("{}{path}", self.base_url()),
+                source,
+            })
+    }
+
     pub async fn set_optimization_policy(
         &self,
         payload: &serde_json::Value,
@@ -426,6 +463,21 @@ impl GatewayClient {
     ) -> Result<(u16, Vec<u8>), CliError> {
         self.authed_request_with_body(method, path_and_query, None, timeout_dur)
             .await
+    }
+
+    async fn get_json<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, CliError> {
+        let url = format!("{}{path_and_query}", self.base_url());
+        let (status, body) = self
+            .authed_request("GET", path_and_query, DEFAULT_TIMEOUT)
+            .await?;
+        if !(200..300).contains(&status) {
+            return Err(CliError::GatewayHttpStatus {
+                url,
+                status,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            });
+        }
+        serde_json::from_slice(&body).map_err(|source| CliError::GatewayBadJson { url, source })
     }
 
     async fn post_json(

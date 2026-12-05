@@ -91,12 +91,12 @@ pub fn resolve_session_route_spec(
             Some(spec)
         }
         (None, Some(opt)) => Some(ProviderRouteSpec {
-            provider: None,
+            target: None,
             optimization: Some(opt),
         }),
         (None, None) => None,
     };
-    let explicit_provider = route.as_ref().and_then(|r| r.provider.clone());
+    let explicit_provider = route.as_ref().and_then(|r| r.provider().cloned());
     Ok((route.map(|r| r.to_route_segment()), explicit_provider))
 }
 

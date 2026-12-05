@@ -16,9 +16,21 @@ pub enum ProviderRegistryError {
     UnknownProvider { provider_id: String },
 
     #[error(
-        "invalid provider route `{spec}`; expected `<provider>`, `<provider>@<mode>` or `@<mode>`"
+        "invalid provider route `{spec}`; expected `<provider>`, `route:<id>`, `<provider>@<mode>`, `route:<id>@<mode>`, or `@<mode>`"
     )]
     InvalidRouteSpec { spec: String },
+
+    #[error("unknown route `{route_id}`")]
+    UnknownRoute { route_id: String },
+
+    #[error("route `{route_id}` is disabled")]
+    RouteDisabled { route_id: String },
+
+    #[error("no member of route `{route_id}` is ready")]
+    NoEligibleRouteMember { route_id: String },
+
+    #[error("route `{route_id}` names no member")]
+    RouteWithoutMembers { route_id: String },
 
     #[error("provider `{provider_id}` is disabled")]
     ProviderDisabled { provider_id: String },

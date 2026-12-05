@@ -88,3 +88,69 @@ fn native_tool_output_replay_keeps_a_stable_prefix_and_serves_the_omitted_middle
     assert!(slice.contains("needle in the middle"));
     assert_eq!(*source, output);
 }
+
+#[test]
+fn only_an_upstream_quota_or_rate_limit_moves_a_route_session() {
+    use liftgate_types::route::FallbackCondition;
+
+    let acp = |source| GatewayError::Acp { source };
+    let quota = AcpError::UpstreamQuotaExhausted {
+        model: "m".to_owned(),
+        detail: "d".to_owned(),
+    };
+    assert_eq!(
+        acp(quota).fallback_condition(),
+        Some(FallbackCondition::QuotaExhausted)
+    );
+    let limited = AcpError::UpstreamRateLimited {
+        model: "m".to_owned(),
+        detail: "d".to_owned(),
+    };
+    assert_eq!(
+        GatewayError::SharedAcp {
+            source: Arc::new(limited)
+        }
+        .fallback_condition(),
+        Some(FallbackCondition::RateLimited)
+    );
+    // An HTTP provider's quota and rate limit arrive as the same typed errors.
+    let http_quota = PlatformApiError::QuotaExhausted {
+        status: 402,
+        message: "billing".to_owned(),
+    };
+    assert_eq!(
+        map_platform_error_to_gateway(http_quota, "m").fallback_condition(),
+        Some(FallbackCondition::QuotaExhausted)
+    );
+    let http_limited = PlatformApiError::RateLimited {
+        status: 429,
+        retry_after_ms: None,
+        message: "slow down".to_owned(),
+    };
+    assert_eq!(
+        map_platform_error_to_gateway(http_limited, "m").fallback_condition(),
+        Some(FallbackCondition::RateLimited)
+    );
+
+    for err in [
+        acp(AcpError::ContextLengthExceeded {
+            model: "m".to_owned(),
+            detail: "too long".to_owned(),
+        }),
+        acp(AcpError::Cancelled),
+        acp(AcpError::TransportClosed),
+        map_platform_error_to_gateway(
+            PlatformApiError::UpstreamServer {
+                status: 503,
+                message: "overloaded".to_owned(),
+            },
+            "m",
+        ),
+        GatewayError::Unauthorized,
+        GatewayError::NotFound {
+            resource: "route:missing".to_owned(),
+        },
+    ] {
+        assert_eq!(err.fallback_condition(), None, "{err:?}");
+    }
+}

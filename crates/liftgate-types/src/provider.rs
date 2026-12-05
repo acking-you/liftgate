@@ -60,6 +60,39 @@ pub enum ProviderIdError {
 #[serde(try_from = "String", into = "String")]
 pub struct ProviderId(Arc<str>);
 
+/// Why a slug breaks the `^[a-z0-9][a-z0-9_-]{0,63}$` rule that provider and route IDs share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SlugFault {
+    Empty,
+    TooLong,
+    InvalidCharacters,
+}
+
+/// Checks `slug` against the rule that provider and route IDs share.
+pub(crate) fn check_id_slug(slug: &str) -> Result<(), SlugFault> {
+    let Some((first, rest)) = slug.as_bytes().split_first() else {
+        return Err(SlugFault::Empty);
+    };
+    if slug.len() > MAX_PROVIDER_ID_BYTES {
+        return Err(SlugFault::TooLong);
+    }
+    let tail = |b: &u8| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-' || *b == b'_';
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) || !rest.iter().all(tail) {
+        return Err(SlugFault::InvalidCharacters);
+    }
+    Ok(())
+}
+
+impl From<SlugFault> for ProviderIdError {
+    fn from(fault: SlugFault) -> Self {
+        match fault {
+            SlugFault::Empty => Self::Empty,
+            SlugFault::TooLong => Self::TooLong,
+            SlugFault::InvalidCharacters => Self::InvalidCharacters,
+        }
+    }
+}
+
 impl ProviderId {
     pub const AGY: &'static str = "agy";
     pub const OPENAI: &'static str = "openai";
@@ -75,19 +108,7 @@ impl ProviderId {
             return Err(ProviderIdError::Empty);
         }
         let normalized = Self::normalize_builtin_alias(trimmed);
-        if normalized.len() > MAX_PROVIDER_ID_BYTES {
-            return Err(ProviderIdError::TooLong);
-        }
-        let mut bytes = normalized.bytes();
-        let Some(first) = bytes.next() else {
-            return Err(ProviderIdError::Empty);
-        };
-        if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-            return Err(ProviderIdError::InvalidCharacters);
-        }
-        if !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
-            return Err(ProviderIdError::InvalidCharacters);
-        }
+        check_id_slug(&normalized)?;
         Ok(Self(Arc::from(normalized.as_str())))
     }
 

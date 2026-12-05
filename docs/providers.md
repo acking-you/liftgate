@@ -114,6 +114,28 @@ only changes the optimization.
 
 Liftgate never fails over between providers or models: a `429` or quota error
 from the chosen provider reaches the client as `429` on the model it asked for.
+The one exception is a route you set up for it.
+
+### Routes
+
+A route (`route:<id>`) spreads sessions over several providers and models, and
+moves a request to another of them when its own runs out of quota:
+
+```bash
+lg route add coding --member agy=70 --member openai:gpt-5.4=30 --fallback anthropic
+lg cx -P route:coding            # or /p/route:coding/v1, or x-liftgate-provider: route:coding
+lg route show coding             # members, cooldowns and the latest fallbacks
+```
+
+A new session starts on a primary member, drawn by weight (`--strategy
+priority` takes the first instead), or on a fallback member when no primary
+one is ready, and stays on it. A member that runs out of quota before its first
+byte is passed over for the route's cooldown (`--cooldown`, 5 minutes by
+default) and the request moves to another member; `--fallback-on
+quota_exhausted,rate_limited` moves on rate limits too. After the first byte,
+and on any other error, the client gets the error as usual. Cooldowns live in
+the gateway's memory: `lg route clear-cooldown <provider>` ends one early.
+Routes are saved in `~/.liftgate/routes.json`.
 
 ### Launchers
 

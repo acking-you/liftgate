@@ -79,7 +79,19 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 `passthrough`。`@passthrough` 沿用上面的 Provider 选择规则，只改变优化模式。
 
 Liftgate 从不在 Provider 或模型之间静默切换：所选 Provider 返回的 `429` 或配额错误，会以 `429`
-原样返回给客户端，并保留它请求的模型。
+原样返回给客户端，并保留它请求的模型。唯一的例外是你为此配置的路由。
+
+### 路由
+
+路由（`route:<id>`）把会话分配到多个 Provider 与模型上，并在某个成员配额耗尽时把请求转给另一个成员：
+
+```bash
+lg route add coding --member agy=70 --member openai:gpt-5.4=30 --fallback anthropic
+lg cx -P route:coding            # 或 /p/route:coding/v1，或 x-liftgate-provider: route:coding
+lg route show coding             # 成员、冷却与最近的切换记录
+```
+
+新会话按权重抽取一个主成员（`--strategy priority` 则取第一个），没有就绪的主成员时使用备用成员，此后一直留在该成员上。成员在返回第一个字节前配额耗尽时，会在路由的冷却时间内被跳过（`--cooldown`，默认 5 分钟），请求转给另一个成员；加上 `--fallback-on quota_exhausted,rate_limited` 后限流也会切换。第一个字节之后的错误，以及其它任何错误，照常返回给客户端。冷却只保存在网关内存中，可用 `lg route clear-cooldown <provider>` 提前结束。路由保存在 `~/.liftgate/routes.json`。
 
 ### 启动器
 

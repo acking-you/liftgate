@@ -1,13 +1,44 @@
 use super::*;
+use crate::route::RouteId;
 
-/// Parsed `/p/<spec>` route selector: `<provider_id>`, `<provider_id>@<mode>`, or `@<mode>`.
+/// What an explicit selector names: one provider, or an orchestrated route (`route:<id>`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RouteTarget {
+    Provider(ProviderId),
+    Route(RouteId),
+}
+
+impl RouteTarget {
+    /// `route:<id>` (the prefix in any case), else a provider ID; `None` when the named one is
+    /// not valid.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        if RouteId::strip_prefix(raw).is_some() {
+            RouteId::parse_prefixed(raw).map(Self::Route)
+        } else {
+            ProviderId::try_new(raw).ok().map(Self::Provider)
+        }
+    }
+
+    /// The canonical selector: `openai`, `route:coding`.
+    #[must_use]
+    pub fn to_selector(&self) -> String {
+        match self {
+            Self::Provider(id) => id.as_str().to_owned(),
+            Self::Route(id) => id.to_prefixed(),
+        }
+    }
+}
+
+/// Parsed `/p/<spec>` route selector: `<provider_id>`, `<provider_id>@<mode>`, `route:<id>`,
+/// `route:<id>@<mode>`, or `@<mode>`.
 ///
 /// `@<mode>` keeps the caller's pinned (or active) provider and only overrides the
 /// optimization preset, so `lg cx --opt passthrough` never has to guess the active provider
 /// from a local file that may not describe a remote gateway.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderRouteSpec {
-    pub provider: Option<ProviderId>,
+    pub target: Option<RouteTarget>,
     pub optimization: Option<OptimizationPolicy>,
 }
 
@@ -16,38 +47,48 @@ impl ProviderRouteSpec {
     #[must_use]
     pub fn parse(raw_spec: &str) -> Option<Self> {
         let trimmed = raw_spec.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let (prov_part, opt_part) = match trimmed.split_once('@') {
-            Some((prov, opt)) => (prov.trim(), Some(opt.trim())),
+        let (target_part, opt_part) = match trimmed.split_once('@') {
+            Some((target, opt)) => (target.trim(), Some(opt.trim())),
             None => (trimmed, None),
         };
-        let provider = if prov_part.is_empty() {
+        let target = if target_part.is_empty() {
             None
         } else {
-            Some(ProviderId::try_new(prov_part).ok()?)
+            Some(RouteTarget::parse(target_part)?)
         };
         let optimization = match opt_part {
             Some(slug) => Some(OptimizationPolicy::from_slug(slug)?),
             None => None,
         };
-        if provider.is_none() && optimization.is_none() {
+        if target.is_none() && optimization.is_none() {
             return None;
         }
         Some(Self {
-            provider,
+            target,
             optimization,
         })
     }
 
-    /// Renders the canonical URL-safe form (`openai`, `openai@passthrough`, `@passthrough`).
+    /// The provider an explicit spec names, if it names one rather than a route.
+    #[must_use]
+    pub fn provider(&self) -> Option<&ProviderId> {
+        match &self.target {
+            Some(RouteTarget::Provider(id)) => Some(id),
+            Some(RouteTarget::Route(_)) | None => None,
+        }
+    }
+
+    /// Renders the canonical URL-safe form (`openai`, `openai@passthrough`, `route:coding`,
+    /// `route:coding@passthrough`, `@passthrough`).
     #[must_use]
     pub fn to_route_segment(&self) -> String {
-        let prov = self.provider.as_ref().map_or("", ProviderId::as_str);
+        let base = self
+            .target
+            .as_ref()
+            .map_or_else(String::new, RouteTarget::to_selector);
         match &self.optimization {
-            Some(policy) => format!("{prov}@{}", policy.mode().as_str()),
-            None => prov.to_owned(),
+            Some(policy) => format!("{base}@{}", policy.mode().as_str()),
+            None => base,
         }
     }
 }
@@ -85,7 +126,7 @@ pub fn parse_route_provider_spec(
     raw_spec: &str,
 ) -> Option<(ProviderId, Option<OptimizationPolicy>)> {
     let spec = ProviderRouteSpec::parse(raw_spec)?;
-    Some((spec.provider?, spec.optimization))
+    Some((spec.provider()?.clone(), spec.optimization))
 }
 
 /// Builds clean, unprefixed `<api_gateway_bridge_rules>` for native Platform HTTP APIs when
@@ -443,4 +484,77 @@ fn collapse_underscore_runs(raw: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_route_spec_parses_orchestrated_routes_and_modes() {
+        let coding = || Some(RouteTarget::Route(RouteId::try_new("coding").unwrap()));
+        let route_only = ProviderRouteSpec::parse("route:coding").unwrap();
+        assert_eq!(route_only.target, coding());
+        assert_eq!(route_only.optimization, None);
+        assert_eq!(route_only.to_route_segment(), "route:coding");
+        assert!(parse_route_provider_spec("route:coding").is_none());
+
+        let route_with_opt = ProviderRouteSpec::parse("route:coding@passthrough").unwrap();
+        assert_eq!(route_with_opt.target, coding());
+        assert_eq!(
+            route_with_opt
+                .optimization
+                .as_ref()
+                .map(OptimizationPolicy::mode),
+            Some(OptimizationMode::Passthrough)
+        );
+        assert_eq!(
+            route_with_opt.to_route_segment(),
+            "route:coding@passthrough"
+        );
+        assert!(parse_route_provider_spec("route:coding@passthrough").is_none());
+
+        let upper_route = ProviderRouteSpec::parse("ROUTE:Fast_1@raw").unwrap();
+        assert_eq!(upper_route.to_route_segment(), "route:fast_1@passthrough");
+    }
+
+    #[test]
+    fn provider_route_spec_preserves_provider_and_opt_only_parsing() {
+        let prov = ProviderRouteSpec::parse("openai").unwrap();
+        assert_eq!(
+            prov.target,
+            Some(RouteTarget::Provider(ProviderId::openai()))
+        );
+        assert_eq!(prov.optimization, None);
+        assert_eq!(prov.to_route_segment(), "openai");
+
+        let opt_only = ProviderRouteSpec::parse("@passthrough").unwrap();
+        assert_eq!(opt_only.target, None);
+        assert_eq!(
+            opt_only.optimization.as_ref().map(OptimizationPolicy::mode),
+            Some(OptimizationMode::Passthrough)
+        );
+        assert_eq!(opt_only.to_route_segment(), "@passthrough");
+    }
+
+    #[test]
+    fn provider_route_spec_rejects_invalid_inputs() {
+        for bad in [
+            "",
+            "   ",
+            "@",
+            "route:",
+            "route:@passthrough",
+            "route: coding",
+            "route:-bad",
+            "route:coding@turbo",
+            "openai@turbo",
+            "bad:spec",
+        ] {
+            assert!(
+                ProviderRouteSpec::parse(bad).is_none(),
+                "expected invalid route spec: {bad:?}"
+            );
+        }
+    }
 }

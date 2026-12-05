@@ -38,7 +38,12 @@ anchor, kept in `session-affinity.json` for 7 days), then the active provider.
 The optimization policy resolves the same way (`@<mode>` in the route, the
 `x-liftgate-optimization` header, a per-provider default, then the global
 policy). Disabled providers are rejected; a provider is never swapped for
-another on failure. Provider profiles live in `providers.json`, keys in the
+another on failure, except inside a model orchestration route. A `route:<id>`
+target (`routes.json`) starts each new session on one of the route's members,
+by weight or priority, and pins the session to it; a member that runs out of
+quota before its first byte is passed over for the route's cooldown and the
+request moves to another member. `liftgate-route-orchestrator` keeps the
+cooldowns and the bounded fallback history in memory. Provider profiles live in `providers.json`, keys in the
 `0600` `credentials.json` vault or environment variables, all owned by
 `liftgate-provider-registry`. The resolver also reports which rule matched
 (`ProviderRouteSource`); task telemetry carries it as `route`, so the
@@ -189,7 +194,8 @@ working directory.
 | `crates/liftgate-provider-instances` | Shared instance defaults, managed state paths, how each Antigravity instance signs in (`AgySignIn`: the user's own sign-in, one of its own in its home, or none) and official Antigravity argument policy. No registry, terminal, HTTP or async dependencies. |
 | `crates/liftgate-agy-home` | The home of its own each isolated Antigravity instance runs in: `HOME` for every `agy` process; on macOS a keychain of its own, made that home's only and default keychain with `/usr/bin/security` and unlocked before every start; on Linux no D-Bus session bus. agy then keeps the instance's sign-in apart from the user's. No async runtime or HTTP. |
 | `crates/liftgate-agy-instances` | Revisioned, cancel-safe lifecycle pool for AGY backends. |
-| `crates/liftgate-provider-registry` | `providers.json`, the `0600` credential vault, request routing, session pins and continuation / thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
+| `crates/liftgate-provider-registry` | `providers.json`, `routes.json`, the `0600` credential vault, request routing, session pins and continuation / thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
+| `crates/liftgate-route-orchestrator` | member selection for model orchestration routes: weighted / priority picks among ready members, passive cooldowns and the bounded fallback history; no async runtime, HTTP or I/O |
 | `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer`, the stateful session pool and the `codex app-server` / `grok` ACP dialects |
 | `crates/liftgate-timing-wheel` | Dependency-free hierarchical index, generic reference wheel and one-shot callbacks. |
 | `crates/liftgate-task-runner` | Async group callbacks and supervised Tokio workers. |
@@ -242,6 +248,7 @@ liftgate-prompt-compact -> liftgate-ts-sdk-compact
 liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, JSON-RPC),
                               liftgate-agy-home
 liftgate-provider-instances -> liftgate-agy-home
+liftgate-provider-registry -> liftgate-route-orchestrator
 liftgate-types             -> liftgate-tool-parser,
                               liftgate-prompt-compact, liftgate-codemode-js
 ```

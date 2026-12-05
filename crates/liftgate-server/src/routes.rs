@@ -127,16 +127,14 @@ impl<B: AcpBackend> AppState<B> {
         profile: &ProviderProfileConfig,
     ) -> Result<Arc<B>, AcpError> {
         let registry = self.telemetry.provider_registry();
-        let data_dir = registry.resolved_data_dir(profile);
-        let proxy = registry
-            .profiles_with_effective_proxy()
-            .into_iter()
-            .find(|(p, _)| p.id == profile.id)
-            .and_then(|(_, proxy)| proxy);
-        self.agy_backends
-            .resolve(profile, data_dir.as_deref(), proxy.as_ref())
-            .await
-            .map_err(AcpError::from)
+        let proxy = registry.effective_proxy_for(profile);
+        crate::provider_runtime::resolve_agy_instance(
+            &self.agy_backends,
+            &registry,
+            profile,
+            proxy.as_ref(),
+        )
+        .await
     }
 }
 
@@ -394,6 +392,27 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             "/api/telemetry/providers/{provider_id}",
             get(handle_get_provider_detail::<B>),
         )
+        .route("/api/telemetry/routes", get(handle_get_routes::<B>))
+        .route(
+            "/api/telemetry/routes/upsert",
+            post(handle_upsert_route::<B>),
+        )
+        .route(
+            "/api/telemetry/routes/remove",
+            post(handle_remove_route::<B>),
+        )
+        .route(
+            "/api/telemetry/routes/enabled",
+            post(handle_set_route_enabled::<B>),
+        )
+        .route(
+            "/api/telemetry/routes/cooldown/clear",
+            post(handle_clear_route_cooldown::<B>),
+        )
+        .route(
+            "/api/telemetry/routes/{route_id}",
+            get(handle_get_route_detail::<B>),
+        )
         .route(
             "/api/telemetry/providers/{provider_id}/fork",
             post(handle_fork_provider::<B>),
@@ -524,3 +543,6 @@ use instances::{
 };
 mod providers;
 use providers::*;
+
+mod orchestration;
+use orchestration::*;
