@@ -8,4 +8,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+liftgate-agy-home = { workspace = true }
 liftgate-types = { workspace = true }

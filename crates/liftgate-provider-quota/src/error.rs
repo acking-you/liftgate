@@ -102,6 +102,10 @@ pub enum QuotaError {
 
     #[error("the quota read stopped before it finished")]
     Stopped,
+
+    /// The home of an isolated agy instance could not be made ready.
+    #[error(transparent)]
+    Home(#[from] liftgate_agy_home::HomeError),
 }
 
 /// Where a CLI answer stopped decoding: the class and position only, never the offending value.
@@ -182,7 +186,8 @@ impl QuotaError {
             | Self::ChannelClosed
             | Self::Rpc { .. }
             | Self::Reported { .. }
-            | Self::Stopped => QuotaFailureKind::Upstream,
+            | Self::Stopped
+            | Self::Home(_) => QuotaFailureKind::Upstream,
         }
     }
 
@@ -229,22 +234,22 @@ mod tests {
 
     #[test]
     fn only_known_status_values_are_kept() {
-        let err = QuotaError::reported("`agy /usage`", "error");
+        let err = QuotaError::reported("`agy usage`", "error");
         assert_eq!(
             err.to_failure().message,
-            "`agy /usage` reported status ERROR"
+            "`agy usage` reported status ERROR"
         );
         // Token-shaped and free-form values alike are never repeated.
         for raw in ["acct_8f3a2b", "sk-1", "token sk-1 expired for a@b.c"] {
             assert_eq!(
-                QuotaError::reported("`agy /usage`", raw)
+                QuotaError::reported("`agy usage`", raw)
                     .to_failure()
                     .message,
-                "`agy /usage` reported status UNKNOWN"
+                "`agy usage` reported status UNKNOWN"
             );
         }
         assert_eq!(
-            QuotaError::reported("`agy /usage`", "UNAUTHENTICATED").kind(),
+            QuotaError::reported("`agy usage`", "UNAUTHENTICATED").kind(),
             QuotaFailureKind::SignedOut
         );
     }

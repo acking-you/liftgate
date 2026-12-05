@@ -1,3 +1,4 @@
+import { usesVendorEndpoint } from "@/lib/provider";
 import type { ProviderDriverKind, ProviderTelemetrySummary, TaskSnapshot } from "@/types/telemetry";
 
 /** Which routing rule chose a turn's provider (`TaskSnapshot.route`). */
@@ -17,16 +18,6 @@ export function credentialOf(authSource: string): Credential {
   if (authSource.startsWith("stored")) return { kind: "stored" };
   if (authSource === "none" || authSource === "") return { kind: "none" };
   return { kind: "other", raw: authSource };
-}
-
-/** Host of an endpoint URL, or `null` for a local CLI or a malformed URL. */
-export function hostOf(endpoint: string | null | undefined): string | null {
-  if (!endpoint) return null;
-  try {
-    return new URL(endpoint).host;
-  } catch {
-    return null;
-  }
 }
 
 /** A turn that reached a provider. */
@@ -115,11 +106,105 @@ export function routeCounts(tasks: readonly TaskSnapshot[]): Record<"explicit" |
   return reported ? counts : null;
 }
 
-/** Drivers whose instances sign in through their own CLI, so the gateway can add one in a click. */
+/** Drivers whose instances sign in through their own CLI: a new instance logs in to an account. */
 export const CLI_DRIVERS: readonly ProviderDriverKind[] = ["agy_acp", "codex_app_server", "grok_acp"];
-/** Drivers that need an API key and an endpoint. */
+/** Drivers of the vendors' own APIs: a new instance gets its own key. */
 export const API_DRIVERS: readonly ProviderDriverKind[] = ["openai_responses", "anthropic_messages", "google_gemini"];
 
-export function instanceCount(providers: readonly Pick<ProviderTelemetrySummary, "driver">[], driver: ProviderDriverKind): number {
-  return providers.filter((p) => p.driver === driver).length;
+export const signsInWithCli = (driver: ProviderDriverKind): boolean => CLI_DRIVERS.includes(driver);
+
+/** A tab of the instance flow: one driver's instances, or every instance on a URL of the person's choosing. */
+export type Lane = ProviderDriverKind | "custom";
+/** How a lane's instances sign in: an account in a local CLI, a key for a vendor's own API, or a key for a custom URL. */
+export type LaneGroup = "login" | "official" | "custom";
+
+type LaneSubject = Pick<ProviderTelemetrySummary, "driver" | "family" | "endpoint">;
+
+/** A CLI instance's driver; an API instance's driver on its vendor's own endpoint, else `custom`. */
+export function laneOf(p: LaneSubject): Lane {
+  if (p.family === "stateful_session" || signsInWithCli(p.driver)) return p.driver;
+  return usesVendorEndpoint(p) ? p.driver : "custom";
+}
+
+/**
+ * The tabs, grouped by how their instances sign in. Every known lane shows, even without
+ * instances, so each kind can be added from its tab; a CLI driver this build does not know shows
+ * while it has instances (an unknown API driver's instances are custom).
+ */
+export function laneGroups(providers: readonly LaneSubject[]): { group: LaneGroup; lanes: Lane[] }[] {
+  const unknownCli = [
+    ...new Set(providers.filter((p) => p.family === "stateful_session" && !signsInWithCli(p.driver)).map((p) => p.driver)),
+  ].sort();
+  return [
+    { group: "login", lanes: [...CLI_DRIVERS, ...unknownCli] },
+    { group: "official", lanes: [...API_DRIVERS] },
+    { group: "custom", lanes: ["custom"] },
+  ];
+}
+
+/** Instances grouped like the Providers tabs (sign in, official API key, custom), in tab order. */
+export function instancesByGroup<P extends LaneSubject>(providers: readonly P[]): { group: LaneGroup; instances: P[] }[] {
+  // Each instance's lane is worked out once (an API instance's parses its endpoint).
+  const byLane = new Map<Lane, P[]>();
+  for (const p of providers) {
+    const lane = laneOf(p);
+    byLane.set(lane, [...(byLane.get(lane) ?? []), p]);
+  }
+  return laneGroups(providers)
+    .map(({ group, lanes }) => ({ group, instances: lanes.flatMap((lane) => byLane.get(lane) ?? []) }))
+    .filter((g) => g.instances.length > 0);
+}
+
+export function laneCount(providers: readonly LaneSubject[], lane: Lane): number {
+  return providers.filter((p) => laneOf(p) === lane).length;
+}
+
+/** The instance a lane's tab opens on: the default when it is one of them, else the first. */
+export function leadInstance<P extends LaneSubject & Pick<ProviderTelemetrySummary, "active">>(
+  providers: readonly P[],
+  lane: Lane,
+): P | undefined {
+  const mine = providers.filter((p) => laneOf(p) === lane);
+  return mine.find((p) => p.active) ?? mine[0];
+}
+
+/** The command of each local CLI, whose own sign-in an instance never touches. */
+const CLI_COMMANDS: Readonly<Record<string, string>> = { agy_acp: "agy", codex_app_server: "codex", grok_acp: "grok" };
+
+/** What deleting an instance takes with it and what it leaves; the gateway decides the same way. */
+export interface RemovalPlan {
+  /** Its own sign-in directory, `<state root>/providers/<id>`, deleted with it. */
+  ownDir: string | null;
+  /** A directory of the person's choosing, kept. */
+  customDir: string | null;
+  /** Its stored key, deleted with it. */
+  storedKey: boolean;
+  /** Instances on the same account, which stay signed in. */
+  shared: readonly string[];
+  /** The local CLI whose own sign-in stays as it is, for a CLI instance. */
+  cli: string | null;
+}
+
+export function removalPlan(
+  p: Pick<ProviderTelemetrySummary, "driver" | "data_dir" | "isolated_state" | "managed_state" | "shares_sign_in_with" | "auth_source">,
+): RemovalPlan {
+  // A directory other instances sign in with stays, whoever it belongs to. Only a CLI login signs
+  // in with its directory: instances sharing a key or a variable each keep a directory of their own.
+  const shared = credentialOf(p.auth_source).kind === "cli" ? (p.shares_sign_in_with ?? []) : [];
+  const dir = p.isolated_state && shared.length === 0 ? (p.data_dir ?? null) : null;
+  // Only a directory the gateway made goes; one the person chose stays.
+  const managed = dir !== null && p.managed_state === true;
+  return {
+    ownDir: managed ? dir : null,
+    customDir: managed ? null : dir,
+    storedKey: credentialOf(p.auth_source).kind === "stored",
+    shared,
+    cli: CLI_COMMANDS[p.driver] ?? null,
+  };
+}
+
+/** How many accounts these instances sign in to; instances that share one count once. */
+export function accountCount(instances: readonly Pick<ProviderTelemetrySummary, "id" | "shares_sign_in_with">[]): number {
+  // The gateway groups by sign-in, so each instance lists every other member of its group.
+  return instances.filter((p, i) => !instances.slice(0, i).some((q) => p.shares_sign_in_with?.includes(q.id))).length;
 }

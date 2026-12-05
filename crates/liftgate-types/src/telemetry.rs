@@ -253,6 +253,10 @@ pub struct TaskSnapshot {
     pub spilled_tool_results: usize,
     pub prompt_preview: String,
     pub output_preview: String,
+    /// The latest part of the answer while the turn runs (its last 2 KB at most), so a dashboard
+    /// can follow it as it streams; `None` once the turn has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tail: Option<String>,
     pub stop_reason: Option<String>,
     pub error_message: Option<String>,
     pub usage: Option<AcpUsage>,

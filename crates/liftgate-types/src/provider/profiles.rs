@@ -15,6 +15,10 @@ pub struct ProviderProfileConfig {
     pub command: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<PathBuf>,
+    /// Signs in with the CLI's own default state, as the driver's built-in instance does,
+    /// instead of an isolated per-instance directory. Forks of such an instance set it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cli_default_state: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command_args: Vec<String>,
     #[serde(default)]
@@ -58,6 +62,7 @@ impl ProviderProfileConfig {
             endpoint: driver.default_endpoint().map(str::to_owned),
             command: None,
             data_dir: None,
+            cli_default_state: false,
             command_args: Vec::new(),
             auth,
             proxy: None,
@@ -78,7 +83,9 @@ impl ProviderProfileConfig {
 
     #[must_use]
     pub fn uses_default_isolated_dir(&self) -> bool {
-        self.driver.uses_isolated_state_dir() && !self.is_builtin_default()
+        self.driver.uses_isolated_state_dir()
+            && !self.is_builtin_default()
+            && !self.cli_default_state
     }
 
     #[must_use]

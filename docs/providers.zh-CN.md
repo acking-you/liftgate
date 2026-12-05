@@ -19,17 +19,30 @@ lg provider use anthropic        # 设为新会话的默认 Provider
 lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 ```
 
-监控面板的 **Provider**（`#/providers`）页面可交互式完成全部管理：添加、编辑、启用/停用、删除或恢复默认、保存密钥（只写）、从端点实时模型目录中选择模型、测试连通，以及切换默认 Provider 与优化策略。每一行显示实例的端点、最近使用它的客户端和正在处理的请求；点开即可登录、复制接入方式或查看额度。**路由**（`#/routing`）页面展示最近每个请求去了哪个实例、由哪条规则决定。`lg top` 顶栏显示默认 Provider 与优化模式。
+监控面板的 **Provider**（`#/providers`）页面可交互式完成全部管理。标签按登录方式分为三组：**账号登录**（Antigravity、Codex、Grok）、**官方 API Key**（OpenAI、Anthropic、Gemini 的官方端点）和**自定义**（你自己指定 URL 的实例，例如兼容 OpenAI 或 Anthropic 的服务）。每个标签展开它的**实例流向**：网关、这一类和每个实例连成一张图，实例正在处理请求时连线上有流动的圆点，默认实例和共用账号的实例都有标注。选中一个实例即可登录、复制启动命令和 SDK 地址、查看配置、客户端与额度，并设为默认、测试、Fork、编辑、停用或删除。**删除**会先弹出确认，列出会删掉的内容：实例本身、保存的密钥，以及它自己的登录目录（`~/.liftgate/providers/<id>`，等它不再有任何进程在运行后才删除）。还有其他实例在用的目录、任何不是它自己的目录都会保留，你本机 CLI 自己的登录也不会被碰。编辑器负责保存密钥（只写）、从端点实时模型目录中选择模型，以及把内置 Provider 恢复默认。**路由**（`#/routing`）页面展示最近每个请求去了哪个实例、由哪条规则决定。`lg top` 顶栏显示默认 Provider 与优化模式。
 
 ## 添加第二个 Antigravity 登录
 
-![Provider 页面，打开了新建的 agy-2 实例（演示数据）。](assets/provider-instance-flow.png)
+![Provider 页面的 Antigravity 实例，agy-2 正在处理请求（演示数据）。](assets/provider-instance-flow.png)
 
-1. 打开 **Provider**，点 **添加 Provider**，再选 **Antigravity**。网关分配新 ID（例如 `agy-2`）并打开它的详情面板，默认路由保持不变。
-2. 在本机同源面板上点 **打开登录终端**，在官方 CLI 中完成 Google 登录。远程网关、无桌面环境或自定义命令、参数、代理、目录的实例，可直接在网关主机运行页面给出的 `lg provider login agy-2`。
-3. 点 **测试** 检查后端连通性。账号身份和凭证由 CLI 管理，连接测试无法证明当前 Google 账号的身份。
-4. 用 `lg cx -P agy-2` 为新客户端指定实例，或点 **设为默认**。可通过 `#/providers/agy-2` 直接打开这个实例。它正在处理请求时，列表中会显示「回答中」和请求数。
-5. 点 **读取额度** 只查询这个实例。目前官方 AGY 的打印模式额度命令没有隔离目录参数，隔离 AGY 实例会显示不支持。面板不会用默认账号的额度填充这一项。
+1. 打开 **Provider**，切到 **Antigravity** 标签，点列表末尾的 **添加实例**（或点 **添加 Provider** 再选 **Antigravity**）。保留建议的 ID（例如 `agy-2`）或自己填写，点 **登录并创建**。新实例有自己的登录目录 `~/.liftgate/providers/agy-2`，不会沿用其他实例的账号；默认路由保持不变。
+2. 在本机同源面板上，网关会在本机打开一个终端，运行 `lg provider login agy-2 --driver agy_acp`，由它启动官方的 `agy acp --login`，在那里完成 Google 登录即可。对话框会实时显示每一步。只有登录成功、并且 `agy usage` 能为它回答时才会创建实例：关掉终端或点 **取消登录**，什么都不会创建。远程网关、无桌面环境或自定义命令、参数、代理、目录的实例，在网关主机运行页面给出的命令。Codex 和 Grok 实例同理，分别在它们自己的 `CODEX_HOME` 里执行 `codex login`、在自己的 `GROK_HOME` 里执行 `grok login`，并且要 `codex login status` 或 `grok whoami` 确认已登录才算登录成功（需要 Grok Build 2 或更新版本）。
+3. 每次登录（无论来自面板还是 `lg provider login`）结束后都会自动测试，测试不通过的实例会被立即禁用（默认 Provider 不会被禁用，只报告失败）。**测试** 按钮随时做同样的检查：agy 实例要能建立会话；Codex、Grok 实例要 `codex login status`、`grok whoami` 显示已登录；API 实例的端点要能用它的密钥访问。账号由 CLI 自己管理，网关从不读取令牌。agy 实例在自己的 HOME 里建立会话，所以它在那里登录之前，测试都会失败。
+4. 用 `lg cx -P agy-2` 为新客户端指定实例，或点 **设为默认**。可通过 `#/providers/agy-2` 直接打开这个实例。它正在处理请求时，连线上会有流动的圆点，实例行显示「回答中」和请求数。
+5. 点 **读取额度** 只查询这个实例：在实例自己的 HOME 里运行 `agy usage --json`，读到的是它自己账号的额度，不会是默认账号的。
+
+**agy 实例如何彼此隔开。** agy 把 Google 登录保存在系统钥匙串里，`--gemini-dir` 挪不走它。所以实例的每个 `agy` 进程（`acp`、`acp --login`、`usage`）都以实例目录作为 `HOME` 运行，agy 把这个实例的数据（`.gemini`）和登录都放在那里。macOS 上这个目录里有一个只属于它的钥匙串 `Library/Keychains/liftgate-agy.keychain-db`，是这个 HOME 唯一且默认的钥匙串。它没有密码，靠目录「仅所有者可访问」的权限保护，和 agy 自己的令牌文件一样。Linux 上实例不连接 D-Bus 会话总线，agy 会把登录存进这个 `HOME` 下的文件。你自己的 `agy`、内置的 `agy` 实例和它的 Fork 继续使用你的 `HOME`、数据和登录。登录前会先确认一个全新的空 HOME 处于未登录状态，登录后再确认一次；如果某个 agy 版本对所有 HOME 只保留一份登录，登录会被拒绝，而不会覆盖你的登录。无法按 HOME 隔开登录的情况（Windows 的凭据管理器属于整个账户，或参数里指定了 `--gemini-dir` 的配置）下，实例不能单独登录：请 Fork `agy`，添加一个共用你账号的实例。此前添加的实例用的其实是你自己的登录，需要各自重新登录一次。
+
+## 同一个账号换个名字：Fork
+
+添加的实例总是单独登录：本地 CLI（Antigravity、Codex、Grok）在新目录里登录一个账号，API 实例（OpenAI、Anthropic、Gemini 或自定义地址）需要填写自己的地址和密钥，不再读取内置实例的环境变量。想让**同一个**账号以另一个 ID 出现，例如再来一个默认模型更快或使用透传模式的 `agy`，就对实例使用 Fork：在它的详情面板点 **Fork**，或者
+
+```bash
+lg provider fork agy agy-fast --name "Fast agy"
+lg provider set agy-fast -m gemini-4-hydrogen-high
+```
+
+Fork 复制整个配置，并且和源实例完全一样地登录：同一个登录目录（源实例是内置实例时，就是 CLI 自己的默认登录）、同一个环境变量，或一份保存的密钥副本。新 ID 默认为 `<id>-fork`，两个实例都会显示「与 … 共用账号」。共用的登录目录始终共用，在任一实例上重新登录都会同时改变两者的账号；复制的密钥此后各自独立。`lg provider add --from <id>` 只复制配置，不复制登录。
 
 ## 内置 Provider
 
@@ -105,6 +118,7 @@ Liftgate 走同构快路径。
 lg provider list|ls                               # 列表（无子命令时的默认行为）
 lg provider show|info <id>                        # 详情与接入示例
 lg provider add|set <id> [选项]                    # 注册或修改
+lg provider fork <id> [<new-id>] [--name N] [--use] # 同一个账号，换一个 ID
 lg provider login|key <id> [--env VAR] [--no-test]
 lg provider logout <id>                           # 删除保存的密钥
 lg provider use|select <id>                       # 设为新会话的默认 Provider
@@ -112,7 +126,7 @@ lg provider enable|disable <id>
 lg provider test [<id> | --all]
 lg provider models [<id>]
 lg provider opt [optimized|passthrough] [--prompt-distillation BOOL ...]
-lg provider remove|rm <id>                        # 自定义：删除；内置：恢复默认
+lg provider remove|rm <id> [--purge]              # 自定义：删除（--purge 连同它自己的登录目录）；内置：恢复默认
 ```
 
 所有子命令都支持 `--json`。
@@ -136,8 +150,9 @@ lg provider add corp --driver anthropic --endpoint https://llm.corp.example \
 对自定义端点 Liftgate 采取保守策略：只有官方域名才默认启用托管 Web 搜索与 OpenAI freeform 自定义工具。
 
 **凭据。** 密钥来自请求时读取的环境变量（`--api-key-env VAR` 或 `login --env VAR`），或仅属主
-可读写（`0600`）的 `~/.liftgate/credentials.json`（`login`，或 `add --api-key-stdin`）。密钥
-从不出现在命令行参数里：`login` 在终端中以隐藏输入提示，在管道中则读取标准输入：
+可读写（`0600`）的 `~/.liftgate/credentials.json`（`login`，或 `add --api-key-stdin`）。新实例
+不会继承其他实例的密钥、登录或环境变量：不带密钥参数添加的 API 实例会等待它自己的密钥（`lg provider login <id>`），
+只有 `fork` 会共用登录。密钥从不出现在命令行参数里：`login` 在终端中以隐藏输入提示，在管道中则读取标准输入：
 
 ```bash
 printf %s "$OPENAI_API_KEY" | lg provider login openai
@@ -150,9 +165,9 @@ Provider 配置与密钥则需要在网关所在主机上修改。
 
 **套餐额度。** 对订阅制 Provider（`agy`、`codex-app-server`、`grok-acp`），仪表盘「用量与费用」页的
 「套餐额度」标签页会显示每个窗口（5 小时、每周、计费周期）还剩多少额度、何时重置，以及积分余额。网关只通过各 CLI
-自己的官方接口和登录状态读取：`agy -p /usage --output-format json`（由 CLI 本地回答，不发起模型
-调用）、`codex app-server` 的 `account/rateLimits/read`，以及 `grok agent stdio` 的
-`_x.ai/billing`。按需查询的结果缓存一分钟。API Key 登录没有套餐额度，不会显示。也可以直接调用
+自己的官方接口和登录状态读取：`agy usage --json`（不发起模型调用；未登录时直接报错，不会打开登录页；
+独立实例在自己的 HOME 里读取）、`codex app-server` 的 `account/rateLimits/read`，以及 `grok usage --json`（Grok Build 2，
+使用实例自己的 `GROK_HOME`）。按需查询的结果缓存一分钟。API Key 登录没有套餐额度，不会显示。也可以直接调用
 `GET /api/telemetry/quota`（见 [API 参考](api.md)）。
 
 ### 后台读取与「后台调度」

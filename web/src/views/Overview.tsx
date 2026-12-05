@@ -14,6 +14,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { CacheTrendChart } from "@/components/charts";
+import { useProbeTaskIds } from "@/lib/probes";
 import { Skyline } from "@/components/Skyline";
 import {
   ModelRoute,
@@ -32,6 +33,7 @@ import {
   HitRate,
   Latency,
   Meter,
+  Note,
   Pager,
   Pill,
   ProviderBadge,
@@ -130,14 +132,29 @@ function ElasticCard({
   );
 }
 
-function InFlight({ task }: { task: TaskSnapshot }): React.JSX.Element {
+/** The end of a running turn's latest output, for a two-line card. */
+function latestOutput(task: TaskSnapshot): string {
+  const text = task.output_tail ?? task.output_preview;
+  return text.length > 160 ? `…${text.slice(-160)}` : text;
+}
+
+function InFlight({ task, probe, onOpen }: { task: TaskSnapshot; probe: boolean; onOpen: () => void }): React.JSX.Element {
   const { m } = useI18n();
   return (
-    <div className="lg-activity">
+    <div
+      className="lg-activity cursor-pointer transition-colors hover:border-line-strong"
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(ev) => {
+        if (ev.key === "Enter") onOpen();
+      }}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex flex-wrap items-center gap-1.5">
           <PhasePill phase={task.phase} />
           {task.harness_profile && <HarnessBadge id={task.harness_profile} className="text-[12px] text-fg-2" />}
+          {probe && <Tag>{m.overview.probeTag}</Tag>}
           <Tag>{protocolPath(task.protocol)}</Tag>
           <span className="text-[12.5px] text-fg-2">
             <ModelRoute task={task} />
@@ -160,9 +177,9 @@ function InFlight({ task }: { task: TaskSnapshot }): React.JSX.Element {
       {task.prompt_preview && (
         <p className="m-0 line-clamp-2 text-[12.5px] text-fg-3">{task.prompt_preview}</p>
       )}
-      {task.output_preview && (
+      {(task.output_tail ?? task.output_preview) && (
         <p className="m-0 line-clamp-2 border-l-2 border-accent-solid pl-2.5 text-[12.5px] text-fg">
-          {task.output_preview}
+          {latestOutput(task)}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-fg-3">
@@ -181,12 +198,11 @@ function InFlight({ task }: { task: TaskSnapshot }): React.JSX.Element {
   );
 }
 
-export function OverviewView({ navigate }: ViewProps): React.JSX.Element {
+export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
   const { client, baseUrl, snapshot, lowCacheRecords, toolCalls } = useGateway();
   const { m } = useI18n();
   const t = m.overview;
   const [filter, setFilter] = useState<TaskFilter>(loadTaskFilter);
-  const [selectedTask, setSelectedTask] = useState<TaskSnapshot | null>(null);
   const [taskPage, setTaskPage] = useState(1);
 
   const metrics = snapshot?.metrics;
@@ -217,6 +233,17 @@ export function OverviewView({ navigate }: ViewProps): React.JSX.Element {
   const todaySummary = todayUsage.data?.summary;
   const activeTasks = snapshot?.active_tasks ?? [];
   const recentTasks = useMemo(() => snapshot?.recent_tasks ?? [], [snapshot?.recent_tasks]);
+  // The open turn is named in the URL (`#/overview/<task id>`) and read from every snapshot, so a
+  // running one keeps updating; once it leaves the recent list, the last copy stays on screen.
+  const found = arg
+    ? (activeTasks.find((task) => task.task_id === arg) ?? recentTasks.find((task) => task.task_id === arg))
+    : undefined;
+  const [lastSeen, setLastSeen] = useState<TaskSnapshot | null>(null);
+  // Kept while rendering, so a snapshot is not rendered twice.
+  if (found && found !== lastSeen) setLastSeen(found);
+  const selectedTask = arg ? (found ?? (lastSeen?.task_id === arg ? lastSeen : null)) : null;
+  const openTask = (task: TaskSnapshot): void => navigate("overview", task.task_id);
+  const probeTasks = useProbeTaskIds();
   const thresholdBps = cacheSummary?.low_cache_threshold_bps ?? 5000;
   const stats = useMemo(() => cacheStats(cacheSummary, metrics), [cacheSummary, metrics]);
   const reuse = sessionReuseRatio(pool);
@@ -314,6 +341,11 @@ export function OverviewView({ navigate }: ViewProps): React.JSX.Element {
 
   return (
     <>
+      {snapshot && arg && !selectedTask && (
+        <Note tone="warn" icon={<CircleAlert />}>
+          {t.taskGone(arg)}
+        </Note>
+      )}
       <StatGrid>
         <Stat
           label={t.stats.hitRate}
@@ -386,7 +418,7 @@ export function OverviewView({ navigate }: ViewProps): React.JSX.Element {
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <Card title={t.trendTitle} sub={filterActive ? t.filters.trendFiltered : undefined}>
-          <CacheTrendChart tasks={filteredTasks} thresholdBps={thresholdBps} onSelect={setSelectedTask} />
+          <CacheTrendChart tasks={filteredTasks} thresholdBps={thresholdBps} onSelect={openTask} />
         </Card>
 
         <Card
@@ -421,7 +453,12 @@ export function OverviewView({ navigate }: ViewProps): React.JSX.Element {
         <Card title={t.inFlight(activeTasks.length)}>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
             {activeTasks.map((task) => (
-              <InFlight key={task.task_id} task={task} />
+              <InFlight
+                key={task.task_id}
+                task={task}
+                probe={probeTasks.has(task.task_id)}
+                onOpen={() => openTask(task)}
+              />
             ))}
           </div>
         </Card>
@@ -603,9 +640,9 @@ export function OverviewView({ navigate }: ViewProps): React.JSX.Element {
                       data-clickable="true"
                       data-tone={taskTone(task, toolOutcome)}
                       tabIndex={0}
-                      onClick={() => setSelectedTask(task)}
+                      onClick={() => openTask(task)}
                       onKeyDown={(ev) => {
-                        if (ev.key === "Enter") setSelectedTask(task);
+                        if (ev.key === "Enter") openTask(task);
                       }}
                     >
                       <td className="lg-num whitespace-nowrap text-[12px] text-fg-3">
@@ -625,6 +662,11 @@ export function OverviewView({ navigate }: ViewProps): React.JSX.Element {
                         >
                           <HarnessBadge id={task.harness_profile} />
                         </button>
+                        {probeTasks.has(task.task_id) && (
+                          <span className="ml-1.5 inline-flex">
+                            <Tag>{t.probeTag}</Tag>
+                          </span>
+                        )}
                       </td>
                       <td className="whitespace-nowrap text-[12px] text-fg-2">
                         <button
@@ -748,7 +790,7 @@ export function OverviewView({ navigate }: ViewProps): React.JSX.Element {
         task={selectedTask}
         thresholdBps={thresholdBps}
         toolOutcome={selectedTask ? outcomes.get(selectedTask.task_id) : undefined}
-        onClose={() => setSelectedTask(null)}
+        onClose={() => navigate("overview")}
         onOpenToolCalls={toolSummary ? (taskId) => navigate("tools", taskId) : undefined}
         hasContext={selectedTask ? capturedTasks.has(selectedTask.task_id) : false}
         onOpenContext={captureSummary ? (taskId) => navigate("context", taskId) : undefined}

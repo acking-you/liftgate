@@ -30,6 +30,7 @@ liftgate-provider-quota = { workspace = true }
 liftgate-scheduler = { workspace = true }
 liftgate-task-runner = { workspace = true }
 liftgate-provider-registry = { workspace = true }
+liftgate-login-sessions = { workspace = true }
 liftgate-provider-stateful = { workspace = true }
 liftgate-tool-failures = { workspace = true }
 liftgate-tool-virtualizer = { workspace = true }

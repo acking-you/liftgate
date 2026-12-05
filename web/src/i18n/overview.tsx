@@ -39,6 +39,8 @@ const zh = {
   noToolCalls: "还没有工具调用",
   toolCallsUnsupported: "当前网关不记录逐次工具调用",
   inFlight: (n: number) => `执行中 · ${n}`,
+  probeTag: "拨测",
+  taskGone: (id: string) => `找不到任务 ${id}：它可能已经不在最近的任务里了。`,
   recent: "最近的请求",
   protocolFilter: "按协议筛选",
   all: "全部",
@@ -146,6 +148,8 @@ const zh = {
     rowContext: "查看该轮完整上下文",
     prompt: "输入摘要",
     outputPreview: "输出摘要",
+    liveOutput: "实时输出 · 最新部分",
+    waitingOutput: "还没有输出：模型可能还在建立会话或思考。",
   },
 };
 
@@ -190,6 +194,8 @@ const en: OverviewMessages = {
   noToolCalls: "No tool calls yet",
   toolCallsUnsupported: "This gateway does not record individual tool calls",
   inFlight: (n) => `Running · ${n}`,
+  probeTag: "Probe",
+  taskGone: (id) => `Task ${id} is not among the recent tasks any more.`,
   recent: "Recent requests",
   protocolFilter: "Filter by protocol",
   all: "All",
@@ -298,6 +304,8 @@ const en: OverviewMessages = {
     rowContext: "Open this turn's full context",
     prompt: "Prompt preview",
     outputPreview: "Output preview",
+    liveOutput: "Live output · latest part",
+    waitingOutput: "No output yet: the model may still be starting its session or thinking.",
   },
 };
 

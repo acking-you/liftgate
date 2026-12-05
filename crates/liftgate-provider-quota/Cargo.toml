@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-provider-quota"
-description = "Plan-quota readers for stateful providers (agy /usage, codex app-server account/rateLimits/read, grok _x.ai/billing) with a single-flight TTL cache"
+description = "Plan-quota readers for stateful providers (agy usage, codex app-server account/rateLimits/read, grok usage) with a single-flight TTL cache"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,6 +11,7 @@ repository.workspace = true
 default = []
 
 [dependencies]
+liftgate-agy-home = { workspace = true }
 liftgate-provider-stateful = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }

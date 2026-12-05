@@ -230,3 +230,34 @@ fn reconcile_keeps_survivors_and_fences_runs_of_replaced_jobs() {
     assert_eq!(due(&w, "b"), b_due);
     assert_eq!(&*advance(&mut w, 2_000).pop().unwrap().revision, "2");
 }
+
+#[test]
+fn run_now_queues_once_and_keeps_the_next_deadline() {
+    let mut w = scheduler();
+    let first = advance(&mut w, 10_000).pop().unwrap();
+    w.finish(first, "ok", 10_000);
+    let next = due(&w, "a");
+    assert!(next >= 300_000);
+
+    assert_eq!(w.run_now("a", 20_000), RunNow::Queued);
+    assert_eq!(last_event(&w), EventKind::Queued);
+    // Asking again before it starts, or while it runs, changes nothing.
+    assert_eq!(w.run_now("a", 20_000), RunNow::Pending);
+    let run = advance(&mut w, 20_000).pop().unwrap();
+    assert_eq!(w.run_now("a", 21_000), RunNow::Pending);
+    w.finish(run, "ok", 22_000);
+    assert_eq!(due(&w, "a"), next, "the regular deadline stays");
+
+    assert_eq!(w.run_now("missing", 23_000), RunNow::Unknown);
+    let paused = w
+        .edited_config(Edit::Task {
+            id: "a".into(),
+            policy: Policy {
+                enabled: false,
+                ..Policy::every(300, 30)
+            },
+        })
+        .unwrap();
+    w.configure(paused, 9_000);
+    assert_eq!(w.run_now("a", 9_000), RunNow::Paused);
+}

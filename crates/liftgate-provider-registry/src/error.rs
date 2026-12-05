@@ -62,6 +62,13 @@ pub enum ProviderRegistryError {
         source: std::io::Error,
     },
 
+    #[error("failed to delete `{}`", path.display())]
+    DeleteStateDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error(transparent)]
     Persist(#[from] PersistError),
 }

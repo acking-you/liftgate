@@ -30,16 +30,30 @@ pub async fn run_provider(state_paths: &StatePaths, args: ProviderArgs) -> Resul
             }
         }
         ProviderCommandOutcome::Login(report) => {
+            let what = if report.created {
+                "Signed in and created"
+            } else {
+                "Signed in"
+            };
             ui::headline(
                 Tone::Ok,
-                &format!(
-                    "Saved credentials for `{}` ({})",
-                    report.provider_id, report.auth_source
-                ),
+                &format!("{what} `{}` ({})", report.provider_id, report.auth_source),
             );
             ui::kv("Gateway", gateway_sync_label(report.sync));
             if let Some(row) = &report.test {
                 render_provider_test_row(row);
+            }
+            if !report.enabled {
+                ui::note(
+                    Tone::Warn,
+                    &format!(
+                        "`{id}` is disabled because its test failed. Sign in again with `{bin} provider login {id}`, or turn it on with `{bin} provider enable {id}`.",
+                        id = report.provider_id
+                    ),
+                );
+            }
+            if let Some(note) = &report.note {
+                ui::note(Tone::Warn, note);
             }
             ui::cmd_hint(
                 "Start a session on it",
@@ -186,8 +200,13 @@ fn provider_secret_input(
 ) -> Result<SecretInput, CliError> {
     let needs_secret = match action {
         Some(ProviderCommand::Login(args)) => {
+            use liftgate_types::provider::{ProviderDriverKind, ProviderFamily};
             if args.env.is_some() || args.cli {
                 false
+            } else if let Some(raw) = args.driver.as_deref() {
+                // A new local-CLI instance signs in through its CLI; a new API one takes a key.
+                ProviderDriverKind::from_slug(raw.trim())
+                    .is_some_and(|d| d.family() == ProviderFamily::StatelessHttp)
             } else {
                 let is_agy_driver = liftgate_types::provider::ProviderId::try_new(&args.id)
                     .ok()
@@ -198,9 +217,7 @@ fn provider_secret_input(
                             None,
                         )
                         .ok()?;
-                        reg.profile(&id).map(|p| {
-                            p.driver == liftgate_types::provider::ProviderDriverKind::AgyAcp
-                        })
+                        reg.profile(&id).map(|p| p.driver == ProviderDriverKind::AgyAcp)
                     })
                     .unwrap_or(false);
                 !is_agy_driver
@@ -339,6 +356,9 @@ fn render_provider_detail(report: &ProviderDetailReport) {
         ui::kv("Profile dir", dir);
     }
     ui::kv("Credentials", &p.auth_source);
+    if !p.shares_sign_in_with.is_empty() {
+        ui::kv("Same account as", &p.shares_sign_in_with.join(", "));
+    }
     ui::kv("Default model", &p.default_model);
     if let Some(fm) = &p.fast_model {
         ui::kv("Fast model", fm);

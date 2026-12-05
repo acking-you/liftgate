@@ -267,6 +267,7 @@ async fn proxy_injection_rollback_and_idle_auto_update_hot_swap_end_to_end() {
         limits,
         agy_proxy: None,
         auto_update_enabled: true,
+        home: None,
     })
     .await
     .unwrap();
@@ -287,6 +288,7 @@ async fn proxy_injection_rollback_and_idle_auto_update_hot_swap_end_to_end() {
             limits,
             agy_proxy: Some(forced_proxy),
             auto_update_enabled: true,
+            home: None,
         })
         .await
         .unwrap(),
@@ -314,6 +316,7 @@ async fn proxy_injection_rollback_and_idle_auto_update_hot_swap_end_to_end() {
             limits,
             agy_proxy: None,
             auto_update_enabled: true,
+            home: None,
         })
         .await
         .unwrap(),
@@ -520,6 +523,8 @@ fn bare_agy_login_target_honors_builtin_agy_profile_and_cli_proxy_precedence() {
     agy_profile.proxy = Some(ProxyUrl::try_new("http://127.0.0.1:9123").unwrap());
     reg.upsert_provider(agy_profile, None).unwrap();
 
+    // A directory the person chose is never taken over as a home: the built-in instance keeps
+    // the user's own sign-in, with its files there through `--gemini-dir`.
     let profile_target = resolve_agy_login_target(
         &state_paths,
         None,

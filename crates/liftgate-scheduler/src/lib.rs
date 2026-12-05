@@ -208,6 +208,27 @@ impl Scheduler {
     pub fn finish(&mut self, run: Run, result: impl Into<Completion>, now: u64) {
         lock(&self.agenda).finish(run, result.into(), now);
     }
+
+    /// Queues one run of `id` at `now` (milliseconds), ahead of its next deadline, which stays
+    /// unless that run defers itself with a retry. A paused or unknown job is refused; one
+    /// already queued or running is left alone.
+    pub fn run_now(&mut self, id: &str, now: u64) -> RunNow {
+        lock(&self.agenda).run_now(id, now)
+    }
+}
+
+/// What [`Scheduler::run_now`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunNow {
+    /// Queued; it starts once a worker is free.
+    Queued,
+    /// Already queued or running.
+    Pending,
+    /// Its policy pauses it.
+    Paused,
+    /// No job has this id.
+    Unknown,
 }
 
 impl Serialize for Scheduler {
@@ -674,6 +695,23 @@ impl Agenda {
         };
         self.history.record(kind, job, self.now).from = from;
         self.schedule(index, self.now, Delay::Period);
+    }
+
+    fn run_now(&mut self, id: &str, now: u64) -> RunNow {
+        self.now = self.now.max(now);
+        let Some(job) = self.jobs.get_mut(id) else {
+            return RunNow::Unknown;
+        };
+        if !job.policy.enabled {
+            return RunNow::Paused;
+        }
+        if job.queued || job.running.is_some() {
+            return RunNow::Pending;
+        }
+        job.queued = true;
+        self.queue.push_back(Arc::clone(&job.task.name));
+        self.history.record(EventKind::Queued, job, now);
+        RunNow::Queued
     }
 
     /// Starts queued jobs in FIFO order while workers are free. A job whose

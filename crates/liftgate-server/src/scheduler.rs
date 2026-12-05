@@ -24,7 +24,8 @@ use tokio::{
     time::Instant,
 };
 
-pub use liftgate_scheduler::{Completion, Details, Target};
+pub use liftgate_scheduler::{Completion, Details, RunNow, Target};
+use liftgate_types::config::{AutoUpdateIntervalMins, AutoUpdateTarget};
 
 const QUOTA: &str = "quota";
 const UPDATE: &str = "auto-update";
@@ -41,14 +42,33 @@ const RECONCILE_MS: u64 = 5_000;
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
 /// The control plane's updater. The scheduler owns every deadline; the updater
-/// only runs sweeps.
+/// only runs sweeps and keeps its settings.
 pub trait UpdateJob: Send + Sync {
     /// Delay before the first sweep.
     fn initial_secs(&self) -> u32;
-    /// The fleet interval from settings, or `None` while a sweep is running.
+    /// The fleet interval from settings, or `None` while a sweep is running. Publishes the
+    /// fleet summary when the settings changed.
     fn refresh_period(&self) -> Option<u32>;
     /// One idle-gated sweep. A deferred sweep requests a retry.
     fn sweep(&self) -> Pin<Box<dyn Future<Output = Completion> + Send + '_>>;
+    /// Saves a dashboard change to the fleet settings; the next [`Self::refresh_period`]
+    /// applies it. Blocking file I/O.
+    fn configure(&self, change: &FleetChange) -> Result<(), String>;
+}
+
+/// A dashboard change to the fleet's idle auto-update settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FleetChange {
+    /// Back to the default switches first: `lg` and `agy` on, the harnesses off.
+    #[serde(default)]
+    pub reset: bool,
+    /// Targets to turn on (`true`) or off.
+    #[serde(default)]
+    pub targets: BTreeMap<AutoUpdateTarget, bool>,
+    /// Minutes between idle sweeps (`5..=1440`).
+    #[serde(default)]
+    pub interval_mins: Option<AutoUpdateIntervalMins>,
 }
 
 fn defaults() -> Config {
@@ -171,6 +191,8 @@ pub(crate) struct Service {
     /// `scheduler.json` failed to load: edits, warming and upgrades stay off.
     invalid: bool,
     wake: Notify,
+    /// The fleet updater, once the scheduler runs it.
+    updater: std::sync::OnceLock<Arc<dyn UpdateJob>>,
 }
 
 impl Service {
@@ -243,6 +265,24 @@ impl Service {
         Ok(())
     }
 
+    /// Queues one run of job `id` now, ahead of its next deadline.
+    pub(crate) fn run_now(&self, id: &str) -> RunNow {
+        if self.invalid {
+            return RunNow::Paused;
+        }
+        let now = self.now();
+        let result = self.state().scheduler.run_now(id, now);
+        if result == RunNow::Queued {
+            self.wake.notify_one();
+        }
+        result
+    }
+
+    /// The fleet updater, when the gateway runs one.
+    pub(crate) fn updater(&self) -> Option<Arc<dyn UpdateJob>> {
+        self.updater.get().cloned()
+    }
+
     /// Lets the auto-update group default follow the fleet interval. Skipped
     /// while a dashboard edit is being saved or a sweep is running.
     async fn inherit_update_period(&self, updater: &Arc<dyn UpdateJob>) {
@@ -297,7 +337,7 @@ fn specs<B: AcpBackend>(
     registry.forget_removed_quota(&profiles);
     for (profile, proxy) in profiles {
         let eligible = plan_probe(&registry, ctx, &profile, proxy.as_ref())
-            .is_some_and(|(_, probe)| automatic(&profile, &probe));
+            .is_some_and(|(_, probe)| automatic(&profile, &probe, ctx));
         if eligible {
             let spec = Spec {
                 group: QUOTA.into(),
@@ -342,7 +382,7 @@ async fn refresh_quota<B: AcpBackend>(state: AppState<B>, id: &str, revision: &s
     let Some((driver, probe)) = plan_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
         return "cancelled".into();
     };
-    if !automatic(&profile, &probe) || launch_revision(&profile, proxy.as_ref()) != revision {
+    if !automatic(&profile, &probe, &ctx) || launch_revision(&profile, proxy.as_ref()) != revision {
         return "cancelled".into();
     }
     let deadline = Instant::now() + ctx.limits.timeout;
@@ -400,6 +440,7 @@ async fn load_service<B: AcpBackend>(state: &AppState<B>) -> Option<Service> {
         path,
         invalid,
         wake: Notify::new(),
+        updater: std::sync::OnceLock::new(),
     })
 }
 
@@ -434,6 +475,9 @@ pub async fn run<B: AcpBackend>(
         async move { refresh_quota(state, &job.id, &job.revision).await }
     });
     let updater = updater.filter(|_| !service.invalid);
+    if let Some(host) = &updater {
+        let _ = service.updater.set(Arc::clone(host));
+    }
     if let Some(host) = updater.clone() {
         runner.register(UPDATE, move |_| {
             let host = Arc::clone(&host);

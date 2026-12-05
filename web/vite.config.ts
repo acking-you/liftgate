@@ -12,7 +12,7 @@ export default defineConfig({
   build: {
     // One bundle (both UI languages included) embedded in the gateway binary and served
     // from loopback, so the default 500 kB warning is noise here.
-    chunkSizeWarningLimit: 850,
+    chunkSizeWarningLimit: 900,
     // Minification drops comments, so the notices for vendored material go in after it, once.
     rolldownOptions: { output: { postBanner: (chunk) => (chunk.isEntry ? `/*!\n${notices}*/` : "") } },
   },
@@ -34,6 +34,11 @@ export default defineConfig({
         changeOrigin: true,
       },
       "/healthz": {
+        target: gatewayTarget,
+        changeOrigin: true,
+      },
+      // Instance routes (`/p/<id>/v1/...`), which probes stream through.
+      "/p/": {
         target: gatewayTarget,
         changeOrigin: true,
       },

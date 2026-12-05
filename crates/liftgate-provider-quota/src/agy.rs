@@ -1,5 +1,7 @@
-//! `agy -p /usage --output-format json`: Antigravity's built-in quota command. It is answered
-//! locally by the CLI (`num_turns: 0`, zero tokens), so reading it never consumes quota.
+//! `agy usage --json`: Antigravity's quota command, the `/usage` slash command without a
+//! conversation. The CLI answers it without a model turn (`num_turns: 0`, zero tokens), so
+//! reading it never consumes quota, and signed out it fails instead of starting the interactive
+//! sign-in that `agy -p /usage` would.
 
 use liftgate_types::quota::{
     MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot, RemainingFraction,
@@ -12,8 +14,8 @@ use crate::{
     rfc3339,
 };
 
-/// Arguments that run the `/usage` slash command headlessly.
-pub const AGY_USAGE_ARGS: [&str; 4] = ["-p", "/usage", "--output-format", "json"];
+/// Arguments that print the account's quota as JSON.
+pub const AGY_USAGE_ARGS: [&str; 2] = ["usage", "--json"];
 
 /// The verdict and the raw payload: the payload is decoded only once the verdict is a success.
 #[derive(Deserialize)]
@@ -66,7 +68,7 @@ struct UsageBucket {
     disabled: bool,
 }
 
-/// Parses `agy /usage` JSON. The result object may follow log lines, so every line that starts
+/// Parses `agy usage` JSON. The result object may follow log lines, so every line that starts
 /// a JSON object is tried, last first. The last verdict is authoritative: a non-success status
 /// fails the read even when data came with it, and keeps only a known status value (the CLI's
 /// own wording can carry account details).
@@ -90,11 +92,11 @@ pub fn parse_agy_usage(stdout: &str) -> Result<QuotaSnapshot, QuotaError> {
         };
         match &envelope.status {
             Some(Value::String(status)) if !status.trim().eq_ignore_ascii_case("success") => {
-                return Err(QuotaError::reported("`agy /usage`", status));
+                return Err(QuotaError::reported("`agy usage`", status));
             }
             Some(Value::String(_)) | None => {}
             // A verdict that is not even a string is no success either.
-            Some(_) => return Err(QuotaError::reported("`agy /usage`", "")),
+            Some(_) => return Err(QuotaError::reported("`agy usage`", "")),
         }
         let data = envelope
             .command
@@ -103,11 +105,11 @@ pub fn parse_agy_usage(stdout: &str) -> Result<QuotaSnapshot, QuotaError> {
         if let Some(data) = data {
             return serde_json::from_value::<UsageData>(data)
                 .map(snapshot_from)
-                .map_err(|err| QuotaError::malformed("`agy /usage` quota data", &err));
+                .map_err(|err| QuotaError::malformed("`agy usage` quota data", &err));
         }
     }
     Err(QuotaError::Malformed {
-        what: "`agy /usage` printed no quota groups",
+        what: "`agy usage` printed no quota groups",
         fault: last_decode.as_ref().map(JsonFault::of),
     })
 }
@@ -193,7 +195,8 @@ mod tests {
     use super::*;
     use liftgate_types::quota::QuotaFailureKind;
 
-    /// Trimmed real output of `agy 1.5.20 -p /usage --output-format json`.
+    /// Trimmed real output of `agy 1.5.20 -p /usage --output-format json` (`agy usage --json`
+    /// prints the same).
     const SAMPLE: &str = r#"{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t1%\n","duration_seconds":0,"num_turns":0,"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 3.8 Flash","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit.","window":"weekly","remaining_fraction":0.009941133670508862,"reset_time":"2026-12-03T12:31:37Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":1,"reset_time":"2026-11-29T23:36:09Z"}]},{"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-03T13:50:34Z"},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","disabled":true,"remaining_fraction":1},{"id":"x","window":"weekly","remaining_fraction":1.2,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
 
     #[test]
@@ -233,7 +236,7 @@ mod tests {
             parse_agy_usage(r#"{"status":"ERROR","error":"Please sign in as a@b.c"}"#).unwrap_err();
         assert_eq!(
             err.to_failure().message,
-            "`agy /usage` reported status ERROR"
+            "`agy usage` reported status ERROR"
         );
         assert_eq!(err.kind(), QuotaFailureKind::Upstream);
         // A failure verdict wins over the data next to it.
@@ -261,7 +264,7 @@ mod tests {
             assert_eq!(err.kind(), QuotaFailureKind::Upstream, "{status}");
             assert_eq!(
                 err.to_failure().message,
-                "`agy /usage` reported status UNKNOWN"
+                "`agy usage` reported status UNKNOWN"
             );
         }
         assert_eq!(

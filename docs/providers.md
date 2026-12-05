@@ -21,23 +21,56 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 ```
 
 The dashboard's **Providers** view (`#/providers`) manages everything
-interactively: add, edit, enable/disable, delete or reset providers, store keys
-(write-only), pick models from each endpoint's live catalog, test, and change
-the default or the optimization policy. Each row shows an instance's endpoint,
-the clients that used it recently and its live requests; click it for sign-in,
-connection details and quota. The **Routing** view (`#/routing`) shows which
-instance each recent request reached and which rule chose it. `lg top` shows
-the default provider and optimization mode in its header.
+interactively. Its tabs are grouped by how instances sign in: **Sign in**
+(Antigravity, Codex, Grok), **Official API key** (OpenAI, Anthropic, Gemini at
+their own endpoints) and **Custom** (every instance on a URL of your choosing,
+such as an OpenAI- or Anthropic-compatible server). Each tab draws its
+**instance flow**: the gateway, the kind and every instance, with dots moving
+along the wire of an instance while it answers a request, the default marked,
+and instances that share an account labelled. Select an instance for its
+sign-in, launch command and SDK URL, settings, clients and quota, and to make it
+the default, test, fork, edit, disable or delete it. **Delete** asks first and
+lists what goes: the instance, its stored key and its own sign-in directory
+(`~/.liftgate/providers/<id>`, deleted once nothing of it runs any more). A
+directory another instance still signs in with, or any directory that is not the
+instance's own, stays, and your own CLI sign-in is never touched. The editor stores keys (write-only), picks models from
+the endpoint's live catalog and resets built-in providers. The **Routing** view (`#/routing`) shows which instance each
+recent request reached and which rule chose it. `lg top` shows the default
+provider and optimization mode in its header.
 
 ## Add a second Antigravity login
 
-![The Providers page with the new agy-2 instance open (demo data).](assets/provider-instance-flow.png)
+![The Antigravity instances of the Providers page, agy-2 answering a request (demo data).](assets/provider-instance-flow.png)
 
-1. Open **Providers**, choose **Add provider**, then **Antigravity**. The gateway assigns an ID such as `agy-2` and opens its panel. The default provider stays unchanged.
-2. On a same-origin loopback dashboard, choose **Open login terminal** and complete Google's sign-in in the official CLI. On a remote or headless gateway, run the displayed `lg provider login agy-2` on the gateway host. Profiles with a custom command, arguments, proxy or state path also use the CLI.
-3. Click **Test** to inspect backend connectivity. The CLI owns the login. The gateway does not inspect tokens or identify the Google account from a connectivity check.
-4. Route a client with `lg cx -P agy-2`, or select **Make default** for new unpinned requests. Reopen the panel directly at `#/providers/agy-2`. While the instance answers requests, its row shows **Answering** with a count.
-5. **Read quota** queries just this instance. The official AGY print-mode quota command currently has no isolated profile selector. An isolated AGY instance therefore reports unsupported. Its panel never substitutes the default account's quota.
+1. Open **Providers**, pick the **Antigravity** tab and choose **Add instance** at the end of its list (or **Add provider**, then **Antigravity**). Keep the suggested ID, such as `agy-2`, or type one, and choose **Sign in and create**. The instance gets a login directory of its own, `~/.liftgate/providers/agy-2`, and never reuses another instance's account. The default provider stays unchanged.
+2. On a same-origin loopback dashboard a terminal opens on the gateway host and runs `lg provider login agy-2 --driver agy_acp`, which starts the official `agy acp --login`; complete Google's sign-in there. The dialog follows each step. The instance is created only once that sign-in succeeds and `agy usage` answers for it: close the terminal or choose **Cancel sign-in** and nothing is created. On a remote or headless gateway, run the displayed command on the gateway host. Profiles with a custom command, arguments, proxy or state path also use the CLI. Codex and Grok instances sign in the same way, with `codex login` in their own `CODEX_HOME` or `grok login` in their own `GROK_HOME`, and only count as signed in once `codex login status` or `grok whoami` says so (Grok Build 2 or later).
+3. Every sign-in, from the dashboard or `lg provider login`, ends with a test, and an instance that fails it is disabled at once (the default provider stays on and the failure is reported). **Test** runs the same check any time: an agy instance must start a session; Codex and Grok instances must be signed in according to `codex login status` and `grok whoami`; an API instance's endpoint must answer with its key. The CLI owns the login: the gateway never inspects tokens. An agy instance starts its session in its own home, so its test fails until it is signed in there.
+4. Route a client with `lg cx -P agy-2`, or select **Make default** for new unpinned requests. Open the instance directly at `#/providers/agy-2`. While it answers requests, dots move along its wire and its row shows **Answering** with a count.
+5. **Read quota** queries just this instance: `agy usage --json`, run in the instance's own home, reads its own account, never the default one.
+
+**How agy instances stay apart.** agy keeps its Google sign-in in the system keychain, which `--gemini-dir` does not move. Every `agy` process of an instance (`acp`, `acp --login`, `usage`) therefore runs with the instance's directory as `HOME`, where agy keeps that instance's data (`.gemini`) and its sign-in. On macOS the directory holds a keychain of its own, `Library/Keychains/liftgate-agy.keychain-db`, as that home's only and default keychain. It has no password: the directory's owner-only permissions protect it, as they protect agy's own token file. On Linux an instance runs without the D-Bus session bus, so agy keeps the sign-in in its file under that `HOME`. Your own `agy`, the built-in `agy` instance and forks of it keep your `HOME`, data and sign-in. Before a sign-in the run makes sure a new, empty home starts signed out, and it checks again afterwards, so an agy version that kept one sign-in for every home would be refused instead of replacing yours. Where no home keeps a sign-in apart (Windows, whose Credential Manager belongs to the whole account, or a profile whose arguments set `--gemini-dir`), an instance cannot sign in on its own: fork `agy` to add one on your own sign-in. Instances added before this change used your own sign-in; sign each one in again.
+
+## One account under another name: fork
+
+An instance you add always signs in on its own: a local CLI (Antigravity, Codex,
+Grok) logs in to an account in a new directory, and an API instance (OpenAI,
+Anthropic, Gemini or a custom URL) asks for its own endpoint and key instead of
+reading the built-in instance's environment variable. To use the *same* account
+under another ID, for example a second `agy` with a faster default model or
+passthrough optimization, fork the instance: **Fork** in its panel, or
+
+```bash
+lg provider fork agy agy-fast --name "Fast agy"
+lg provider set agy-fast -m gemini-4-hydrogen-high
+```
+
+A fork copies the profile and signs in exactly like its source: the same login
+directory (the CLI's own default state when the source is a built-in instance),
+the same environment variable, or a copy of the stored key. The fork's ID
+defaults to `<id>-fork`. Both instances then show **Same account as …**. A
+shared login directory stays shared, so signing in again from either changes
+the account of both; a copied key is independent from then on. `lg provider add
+--from <id>` copies another instance's settings but not its sign-in.
 
 ## Built-in providers
 
@@ -121,6 +154,7 @@ isomorphic fast path.
 lg provider list|ls                               # table (default when no subcommand)
 lg provider show|info <id>                        # details + routing snippets
 lg provider add|set <id> [options]                # register or reconfigure
+lg provider fork <id> [<new-id>] [--name N] [--use] # same account under another ID
 lg provider login|key <id> [--env VAR] [--no-test]
 lg provider logout <id>                           # forget the stored key
 lg provider use|select <id>                       # default for new sessions
@@ -128,7 +162,7 @@ lg provider enable|disable <id>
 lg provider test [<id> | --all]
 lg provider models [<id>]
 lg provider opt [optimized|passthrough] [--prompt-distillation BOOL ...]
-lg provider remove|rm <id>                        # custom: delete; built-in: reset
+lg provider remove|rm <id> [--purge]              # custom: delete (--purge: and its own sign-in directory); built-in: reset
 ```
 
 Every subcommand accepts `--json`.
@@ -157,9 +191,11 @@ custom tools are only assumed on the official hosts.
 
 **Credentials.** Keys come from an environment variable read at request time
 (`--api-key-env VAR`, or `login --env VAR`) or from the owner-only (`0600`)
-vault `~/.liftgate/credentials.json` (`login`, or `add --api-key-stdin`). Keys
-never travel on a command line: `login` prompts with hidden input on a
-terminal and reads standard input when piped:
+vault `~/.liftgate/credentials.json` (`login`, or `add --api-key-stdin`). A new
+instance never inherits another instance's key, login or variable: without key
+options an added API instance waits for its own key (`lg provider login <id>`),
+and only `fork` shares a sign-in. Keys never travel on a command line: `login`
+prompts with hidden input on a terminal and reads standard input when piped:
 
 ```bash
 printf %s "$OPENAI_API_KEY" | lg provider login openai
@@ -176,9 +212,10 @@ while profiles and keys must be edited on the gateway host.
 `grok-acp`), the dashboard's **Usage** view shows, on its **Plan quota** tab, the plan
 allowance that is left in each window (5-hour, weekly, billing period), when it resets, and any
 credits. The gateway reads it through each CLI's own official interface and
-login: `agy -p /usage --output-format json` (answered locally, no model turn),
-`codex app-server` `account/rateLimits/read`, and `grok agent stdio`
-`_x.ai/billing`. On-demand answers are cached for a minute. API-key logins have no plan
+login: `agy usage --json` (no model turn; signed out it fails instead of opening a sign-in, and an
+isolated instance reads it in its own home),
+`codex app-server` `account/rateLimits/read`, and `grok usage --json` (Grok Build 2,
+read with the instance's own `GROK_HOME`). On-demand answers are cached for a minute. API-key logins have no plan
 quota and are not shown. The data is also available from
 `GET /api/telemetry/quota` (see the [API reference](api.md)).
 

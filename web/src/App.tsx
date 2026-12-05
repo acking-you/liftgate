@@ -32,6 +32,7 @@ import { useGateway } from "@/hooks/gateway";
 import { type ViewId, useHashRoute } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
 import { providerMeta, providerReadiness } from "@/lib/provider";
+import { useRunningProbes } from "@/lib/probes";
 import { isFailure } from "@/lib/toolcalls";
 import { CacheView } from "@/views/Cache";
 import { CatalogView } from "@/views/Catalog";
@@ -97,16 +98,12 @@ export function App(): React.JSX.Element {
   const [drawer, setDrawer] = useState(false);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
-  const [probeModel, setProbeModel] = useState("");
+  const probing = useRunningProbes();
 
   const acp = snapshot?.acp_process;
   const providers = snapshot?.providers ?? [];
   const activeProvider = providers.find((p) => p.active) ?? null;
   const optMode = snapshot?.optimization_mode ?? "optimized";
-  const defaultModel = acp?.default_model ?? "";
-  useEffect(() => {
-    if (probeModel === "" && defaultModel !== "") setProbeModel(defaultModel);
-  }, [probeModel, defaultModel]);
 
   useEffect(() => {
     setDrawer(false);
@@ -129,10 +126,6 @@ export function App(): React.JSX.Element {
     });
   };
 
-  const openProbe = (modelId?: string): void => {
-    if (modelId) setProbeModel(modelId);
-    setProbeOpen(true);
-  };
 
   const stderrLines = acp?.recent_stderr.length ?? 0;
   const activeCount = snapshot?.active_tasks.length ?? 0;
@@ -151,7 +144,8 @@ export function App(): React.JSX.Element {
       text: String(snapshot?.cache_telemetry?.stored_low_cache_count ?? lowCacheRecords.length),
     },
     sessions: { text: String(snapshot?.session_pool.sessions.length ?? 0) },
-    models: { text: String(snapshot?.available_models.length ?? 0) },
+    // Running probes, else the default instance's model count.
+    models: probing > 0 ? { text: String(probing), tone: "live", title: m.shell.probeRun.runningCount(probing) } : { text: String(snapshot?.available_models.length ?? 0) },
     providers:
       providers.length > 0
         ? {
@@ -274,7 +268,7 @@ export function App(): React.JSX.Element {
                 <span className="lg-provider-chip-mode">{m.shell.optShort[optMode]}</span>
               </button>
             )}
-            <Button aria-label={m.shell.probe} onClick={() => openProbe()}>
+            <Button aria-label={m.shell.probe} onClick={() => setProbeOpen(true)}>
               <Play />
               <span className="max-sm:hidden">{m.shell.probe}</span>
             </Button>
@@ -307,19 +301,31 @@ export function App(): React.JSX.Element {
           {view === "context" && <ContextView arg={arg} navigate={navigate} />}
           {view === "cache" && <CacheView arg={arg} navigate={navigate} />}
           {view === "sessions" && <SessionsView arg={arg} navigate={navigate} />}
-          {view === "models" && <ModelsView onProbe={openProbe} onEditPrices={() => navigate("usage")} />}
+          {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
           {view === "launchers" && <LaunchersView />}
           {view === "routing" && <RoutingView />}
           {view === "optimization" && <OptimizationView />}
           {view === "providers" && (
-            <ProvidersView selectedId={arg} open={(id) => navigate("providers", id)} close={() => navigate("providers")} />
+            <ProvidersView
+              selectedId={arg}
+              open={(id) => navigate("providers", id)}
+              close={() => navigate("providers")}
+              openTask={(taskId) => navigate("overview", taskId)}
+            />
           )}
           {view === "diagnostics" && <DiagnosticsView onOpenProviders={() => navigate("providers")} />}
         </main>
       </div>
 
       <ConnectionModal open={connectionOpen} onOpenChange={setConnectionOpen} />
-      <ProbeModal open={probeOpen} onOpenChange={setProbeOpen} model={probeModel} onModelChange={setProbeModel} />
+      <ProbeModal
+        open={probeOpen}
+        onOpenChange={setProbeOpen}
+        onOpenTask={(taskId) => {
+          setProbeOpen(false);
+          navigate("overview", taskId);
+        }}
+      />
     </div>
   );
 }

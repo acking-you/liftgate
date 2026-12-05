@@ -351,6 +351,11 @@ impl ActiveTaskGuard {
                 task.phase = TaskPhase::StreamingText;
                 task.output_chars = task.output_chars.saturating_add(delta.chars().count());
                 append_preview_bounded(&mut task.output_preview, delta, MAX_OUTPUT_PREVIEW_CHARS);
+                append_tail_bounded(
+                    task.output_tail.get_or_insert_with(String::new),
+                    delta,
+                    MAX_OUTPUT_TAIL_BYTES,
+                );
                 phase_changed || first_ttft
             } else {
                 false

@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useEffect, useMemo, useState } from "react";
-import { CircleAlert, CircleCheck, Play, RotateCcw, Save, Trash2 } from "lucide-react";
+import { CircleAlert, CircleCheck, Play, RotateCcw, Save } from "lucide-react";
 import { Modal } from "@/components/ui/dialog";
 import { Button, ConfirmButton, Field, Note, Segmented, Select, SwitchRow, Tabs } from "@/components/ui";
 import {
@@ -14,6 +14,7 @@ import {
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { PROVIDER_ID_PATTERN, loginCommand } from "@/lib/provider";
 import type {
   OptimizationPolicy,
   ProviderDriverKind,
@@ -25,14 +26,9 @@ import type {
 } from "@/types/telemetry";
 
 export type EditorTarget =
-  | { kind: "new"; initialDriver?: ProviderDriverKind }
+  /** `customEndpoint`: an API at a URL of the person's choosing, so no vendor endpoint is filled in. */
+  | { kind: "new"; initialDriver?: ProviderDriverKind; customEndpoint?: boolean }
   | { kind: "edit"; id: string };
-
-/** Delete (custom provider) or reset (built-in) offered in the editor footer. */
-export interface RemovalAction {
-  kind: "remove" | "reset";
-  onConfirm: () => void;
-}
 
 type AuthKind = "none" | "env" | "stored";
 type ProxyMode = "inherit" | "direct" | "custom";
@@ -62,7 +58,6 @@ interface Draft {
 }
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
-const ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const DRIVER_ORDER = [
   "openai_responses",
   "anthropic_messages",
@@ -111,7 +106,8 @@ function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
     command: profile.command ?? "",
     dataDir: isNew ? "" : (profile.data_dir ?? ""),
     authKind: auth.kind,
-    envVar: auth.kind === "env" ? auth.var : "",
+    // A new instance never starts on another instance's variable.
+    envVar: auth.kind === "env" && !isNew ? auth.var : "",
     apiKey: "",
     clearKey: false,
     defaultModel: profile.default_model,
@@ -182,15 +178,16 @@ function CapabilityOverride({ title, hint, value, change }: {
 
 export function ProviderEditor({
   target,
-  removal,
+  reset,
   onClose,
   onSaved,
 }: {
   target: EditorTarget | null;
-  /** `null` when the provider cannot be removed (the active default). */
-  removal?: RemovalAction | null;
+  /** Resets a built-in provider to its defaults; `null` for other instances and the default one. */
+  reset?: (() => void) | null;
   onClose: () => void;
-  onSaved: (id: string) => void;
+  /** `failed`: why its test failed; `disabled`: whether it was then disabled (never the default). */
+  onSaved: (id: string, failed?: string, disabled?: boolean) => void;
 }): React.JSX.Element {
   const { client } = useGateway();
   const { m } = useI18n();
@@ -210,6 +207,7 @@ export function ProviderEditor({
   const [idTouched, setIdTouched] = useState(false);
   const [nameTouched, setNameTouched] = useState(false);
   const isNew = target?.kind === "new";
+  const custom = target?.kind === "new" && target.customEndpoint === true;
 
   useEffect(() => {
     if (!target) return;
@@ -242,10 +240,13 @@ export function ProviderEditor({
             list.find((x) => x.driver === (target.initialDriver ?? "openai_responses")) ?? list[0];
           if (first) {
             setBase(first.profile);
+            // A custom URL names itself: no vendor endpoint, ID or name is suggested.
+            const fresh = target.customEndpoint === true;
             setDraft({
               ...toDraft(first.profile, true),
-              id: first.suggested_id ?? first.profile.id,
-              displayName: first.suggested_display_name ?? first.profile.display_name,
+              id: fresh ? "" : (first.suggested_id ?? first.profile.id),
+              displayName: fresh ? "" : (first.suggested_display_name ?? first.profile.display_name),
+              ...(fresh ? { endpoint: "" } : {}),
               authKind: HTTP_DRIVERS.has(first.driver) ? "stored" : "none",
             });
           }
@@ -272,22 +273,41 @@ export function ProviderEditor({
     setBase(tpl.profile);
     setDraft({
       ...toDraft(tpl.profile, true),
-      id: idTouched ? draft.id : (tpl.suggested_id ?? tpl.profile.id),
-      displayName: nameTouched ? draft.displayName : (tpl.suggested_display_name ?? tpl.profile.display_name),
+      id: idTouched || custom ? draft.id : (tpl.suggested_id ?? tpl.profile.id),
+      displayName: nameTouched || custom ? draft.displayName : (tpl.suggested_display_name ?? tpl.profile.display_name),
+      // A custom URL keeps the one typed; only the API it speaks changes.
+      ...(custom ? { endpoint: draft.endpoint } : {}),
       authKind: HTTP_DRIVERS.has(tpl.driver) ? "stored" : "none",
     });
   };
 
   const issue = useMemo((): { tab: EditorTab; text: string } | null => {
     if (!draft) return null;
-    if (!ID_PATTERN.test(draft.id.trim())) return { tab: "connection", text: t.invalidId };
+    if (!PROVIDER_ID_PATTERN.test(draft.id.trim())) return { tab: "connection", text: t.invalidId };
     if (HTTP_DRIVERS.has(draft.driver) && !draft.endpoint.trim()) return { tab: "connection", text: t.needEndpoint };
     if (!draft.defaultModel.trim()) return { tab: "models", text: t.needModel };
     const badLimit = invalidLimitModel(catalog, limitDefaults, limitDrafts);
     if (badLimit) return { tab: "models", text: t.limitsInvalid(badLimit) };
     return null;
   }, [draft, t, catalog, limitDefaults, limitDrafts]);
-  const validation = issue?.text ?? null;
+  // A new instance signs in on its own (sharing an account is what Fork is for). Until its key is
+  // entered, saving waits quietly: the field and its hint say why.
+  const keyMissing = isNew && draft?.authKind === "stored" && !draft.apiKey.trim();
+  const validation = issue?.text ?? (keyMissing ? t.needKey : null);
+
+  // Tests the saved instance. One that has just signed in is disabled when it fails, except the
+  // default provider, which the gateway never disables (`disabled` then stays false).
+  const test = async (id: string, signedIn: boolean) => {
+    const result = await client.testProvider(id);
+    const disabled =
+      !result.ok &&
+      signedIn &&
+      (await client.setProviderEnabled(id, false).then(
+        () => true,
+        () => false,
+      ));
+    return { result, disabled };
+  };
 
   const save = async (andTest: boolean): Promise<void> => {
     if (!draft || !base || validation) return;
@@ -306,9 +326,20 @@ export function ProviderEditor({
               : undefined
             : undefined;
       await client.upsertProvider(profile, key, isNew);
+      // A new instance, or one given a new key, has just signed in: it is tested at once and
+      // disabled when the test fails.
+      const signedIn = (isNew && draft.authKind !== "none") || (draft.authKind === "stored" && draft.apiKey.trim() !== "");
+      if (signedIn && !andTest) {
+        const { result, disabled } = await test(profile.id, true);
+        onSaved(profile.id, result.ok ? undefined : `${m.providers.testFail(result.kind)} — ${result.error}`, disabled);
+        onClose();
+        return;
+      }
       onSaved(profile.id);
       if (andTest) {
-        setProbe(await client.testProvider(profile.id));
+        const { result, disabled } = await test(profile.id, signedIn);
+        setProbe(result);
+        if (!result.ok && signedIn) setError((disabled ? t.testedDisabled : t.testedEnabled)(profile.id, result.error));
         const detail = await client.providerDetail(profile.id).catch(() => null);
         if (detail) {
           const defaults = defaultsOf(detail.default_catalog);
@@ -330,7 +361,7 @@ export function ProviderEditor({
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";
-  const modalTitle = isNew ? t.titleNew : t.titleEdit(target?.kind === "edit" ? target.id : "");
+  const modalTitle = isNew ? (custom ? t.titleCustom : t.titleNew) : t.titleEdit(target?.kind === "edit" ? target.id : "");
 
   return (
     <Modal
@@ -375,7 +406,7 @@ export function ProviderEditor({
                 className="w-full"
                 value={draft.driver}
                 onChange={pickTemplate}
-                options={DRIVER_ORDER.filter((d) => templates.some((x) => x.driver === d)).map((d) => ({
+                options={DRIVER_ORDER.filter((d) => templates.some((x) => x.driver === d) && (!custom || HTTP_DRIVERS.has(d))).map((d) => ({
                   value: d,
                   label: t.kinds[d] ?? d,
                 }))}
@@ -440,6 +471,7 @@ export function ProviderEditor({
                   className="lg-input lg-num w-full"
                   value={draft.dataDir}
                   placeholder={
+                    (base?.cli_default_state ? t.cliDefaultState : null) ??
                     resolvedDataDir ??
                     (draft.id.trim() && draft.id.trim() !== activeTemplate?.suggested_id
                       ? `~/.liftgate/providers/${draft.id.trim()}`
@@ -457,7 +489,7 @@ export function ProviderEditor({
                     <span className="[overflow-wrap:anywhere]">
                       {t.isolatedSignInHint(
                         <code>
-                          {`lg provider login ${draft.id.trim() || "<id>"}${draft.driver === "codex_app_server" ? " --cli" : ""}`}
+                          {loginCommand(draft.id.trim() || "<id>", draft.driver, true)}
                         </code>,
                       )}
                     </span>
@@ -511,6 +543,7 @@ export function ProviderEditor({
                 onChange={(ev) => patch({ envVar: ev.target.value })}
               />
             )}
+            {isNew && isHttp && <p className="lg-hint m-0">{t.ownKeyHint}</p>}
           </div>
 
           <SwitchRow title={t.enabled} checked={draft.enabled} onChange={(enabled) => patch({ enabled })} />
@@ -651,25 +684,25 @@ export function ProviderEditor({
           )}
 
           <div className="sticky bottom-0 flex flex-wrap justify-end gap-2 bg-surface pt-2">
-            {!isNew && removal && (
+            {!isNew && reset && (
               <span className="mr-auto">
                 <ConfirmButton
-                  label={removal.kind === "reset" ? m.providers.resetBuiltin : m.providers.remove}
-                  confirmLabel={removal.kind === "reset" ? m.providers.confirmReset : m.providers.confirmRemove}
-                  icon={removal.kind === "reset" ? <RotateCcw /> : <Trash2 />}
+                  label={m.providers.resetBuiltin}
+                  confirmLabel={m.providers.confirmReset}
+                  icon={<RotateCcw />}
                   disabled={busy}
-                  onConfirm={removal.onConfirm}
+                  onConfirm={reset}
                 />
               </span>
             )}
             <Button type="button" variant="ghost" onClick={onClose}>
               {t.cancel}
             </Button>
-            <Button type="button" disabled={busy || validation !== null} onClick={() => void save(true)}>
+            <Button type="button" disabled={busy || validation !== null} title={validation ?? undefined} onClick={() => void save(true)}>
               <Play />
               {busy ? t.saving : t.saveAndTest}
             </Button>
-            <Button type="submit" variant="primary" disabled={busy || validation !== null}>
+            <Button type="submit" variant="primary" disabled={busy || validation !== null} title={validation ?? undefined}>
               <Save />
               {busy ? t.saving : t.save}
             </Button>

@@ -1,12 +1,15 @@
 import * as React from "react";
-import { useEffect, useState } from "react";
-import { LoaderCircle, Play } from "lucide-react";
-import { ProseBlock } from "@/components/CodeBlock";
+import { useEffect, useMemo, useState } from "react";
+import { Play, Square } from "lucide-react";
+import { ProbeRunView } from "@/components/ProbeRunView";
+import { InstanceSelect } from "@/components/providers/parts";
 import { Modal } from "@/components/ui/dialog";
 import { Button, Field, Segmented } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
-import { errorMessage } from "@/lib/api";
+import { useResource } from "@/hooks/useResource";
 import { useI18n } from "@/lib/i18n";
+import { SIMPLE_PROMPT, startProbe, stopProbe, useProbeRun } from "@/lib/probes";
+import { sortProviders } from "@/lib/provider";
 import type { TaskProtocol } from "@/types/telemetry";
 
 export function ConnectionModal({
@@ -75,53 +78,86 @@ export function ConnectionModal({
   );
 }
 
+/**
+ * A probe with a prompt of your choosing, through any instance's own route and either API. The
+ * answer streams in here; the turn keeps running when the dialog closes and is a task in the
+ * Overview meanwhile.
+ */
 export function ProbeModal({
   open,
   onOpenChange,
-  model,
-  onModelChange,
+  onOpenTask,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  model: string;
-  onModelChange: (model: string) => void;
+  /** Opens the probe's gateway task in the Overview. */
+  onOpenTask: (taskId: string) => void;
 }): React.JSX.Element {
-  const { client, snapshot } = useGateway();
+  const { client, snapshot, baseUrl } = useGateway();
   const { m } = useI18n();
   const t = m.shell.probeModal;
+  // Nothing to sort or group while the dialog is closed.
+  const providers = useMemo(() => (open ? sortProviders(snapshot?.providers ?? []) : []), [open, snapshot?.providers]);
+  const [picked, setPicked] = useState<string | null>(null);
+  const instance = providers.find((p) => p.id === picked) ?? providers.find((p) => p.active) ?? providers[0];
+  const [model, setModel] = useState("");
   const [protocol, setProtocol] = useState<TaskProtocol>("openai_responses");
-  const [prompt, setPrompt] = useState(t.defaultPrompt);
-  const [running, setRunning] = useState(false);
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const models = snapshot?.available_models ?? [];
+  const [prompt, setPrompt] = useState(SIMPLE_PROMPT);
+  const [runId, setRunId] = useState<string | null>(null);
+  const run = useProbeRun(runId);
+  const models = useResource(
+    open && instance?.enabled ? () => client.providerModels(instance.id) : null,
+    `${baseUrl}|${client.demo}|probe-models|${instance?.id ?? ""}`,
+  );
+  const target = model.trim() || instance?.default_model || "";
+  const running = run?.status === "running";
 
-  const run = async (): Promise<void> => {
-    setRunning(true);
-    setResult(null);
-    try {
-      setResult({ ok: true, text: await client.probe(protocol, model.trim(), prompt) });
-    } catch (err) {
-      setResult({ ok: false, text: errorMessage(err) });
-    } finally {
-      setRunning(false);
-    }
+  const send = (): void => {
+    if (!instance || target === "") return;
+    setRunId(startProbe(client, { providerId: instance.id, model: target, protocol, prompt: prompt.trim() || SIMPLE_PROMPT }));
   };
 
   return (
-    <Modal
-      open={open}
-      onOpenChange={onOpenChange}
-      title={t.title}
-      description={t.description}
-      className="max-w-[560px]"
-    >
+    <Modal open={open} onOpenChange={onOpenChange} title={t.title} description={t.description} className="max-w-[600px]">
       <form
         className="flex flex-col gap-3.5"
         onSubmit={(ev) => {
           ev.preventDefault();
-          void run();
+          if (!running) send();
         }}
       >
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <Field label={t.instance} htmlFor="probe-instance">
+            <InstanceSelect
+              id="probe-instance"
+              providers={providers}
+              value={instance?.id ?? ""}
+              disableOff
+              onChange={(id) => {
+                setPicked(id);
+                setModel("");
+              }}
+            />
+          </Field>
+          <Field label={t.model} htmlFor="probe-model">
+            <input
+              id="probe-model"
+              className="lg-input lg-num w-full"
+              list="probe-model-list"
+              value={model}
+              placeholder={instance?.default_model}
+              autoComplete="off"
+              onChange={(ev) => setModel(ev.target.value)}
+            />
+            <datalist id="probe-model-list">
+              {(models.data ?? []).map((card) => (
+                <option key={card.id} value={card.id}>
+                  {card.name}
+                </option>
+              ))}
+            </datalist>
+          </Field>
+        </div>
         <Segmented<TaskProtocol>
           ariaLabel={t.protocol}
           value={protocol}
@@ -131,45 +167,34 @@ export function ProbeModal({
             { value: "anthropic_messages", label: "Anthropic /v1/messages" },
           ]}
         />
-        <Field label={t.model} htmlFor="probe-model">
-          <input
-            id="probe-model"
-            className="lg-input lg-num"
-            list="probe-model-list"
-            value={model}
-            onChange={(e) => onModelChange(e.target.value)}
-          />
-          <datalist id="probe-model-list">
-            {models.map((entry) => (
-              <option key={entry.modelId} value={entry.modelId}>
-                {entry.name}
-              </option>
-            ))}
-          </datalist>
-        </Field>
         <Field label={t.prompt} htmlFor="probe-prompt">
           <textarea
             id="probe-prompt"
             className="lg-input h-auto py-2"
-            rows={3}
+            rows={2}
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(ev) => setPrompt(ev.target.value)}
           />
         </Field>
-        {result && (
-          <ProseBlock
-            text={result.text}
-            title={result.ok ? t.response : t.failed}
-            tone={result.ok ? undefined : "err"}
-            maxHeight={240}
-          />
+        {run && (
+          <>
+            <ProbeRunView run={run} onOpenTask={onOpenTask} />
+            {running && <p className="lg-hint m-0">{m.shell.probeRun.background}</p>}
+          </>
         )}
         <div className="flex justify-end gap-2 pt-1">
           <Button onClick={() => onOpenChange(false)}>{m.common.close}</Button>
-          <Button type="submit" variant="primary" disabled={running || model.trim() === ""}>
-            {running ? <LoaderCircle className="lg-spin" /> : <Play />}
-            {running ? t.sending : t.send}
-          </Button>
+          {running && run ? (
+            <Button variant="primary" onClick={() => stopProbe(run.id)}>
+              <Square />
+              {m.shell.probeRun.stop}
+            </Button>
+          ) : (
+            <Button type="submit" variant="primary" disabled={!instance?.enabled || target === ""}>
+              <Play />
+              {t.send}
+            </Button>
+          )}
         </div>
       </form>
     </Modal>

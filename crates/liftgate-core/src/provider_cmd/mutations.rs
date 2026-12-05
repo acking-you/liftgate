@@ -19,7 +19,7 @@ fn driver_for(id: &ProviderId, explicit: Option<&str>) -> Result<ProviderDriverK
     }
 }
 
-fn read_secret(input: SecretInput) -> Result<String, CliError> {
+pub(super) fn read_secret(input: SecretInput) -> Result<String, CliError> {
     let raw = match input {
         SecretInput::Provided(secret) => secret,
         SecretInput::Stdin => {
@@ -123,7 +123,7 @@ pub(super) async fn add_provider(
                 .get(&from_id)
                 .cloned()
                 .ok_or_else(|| unknown_provider(&from_id))?;
-            liftgate_provider_instances::detach_state_dir(&mut src);
+            liftgate_provider_instances::detach_sign_in(&mut src);
             Some(src)
         }
         None => None,
@@ -249,13 +249,18 @@ pub(super) async fn add_provider(
     };
 
     let saved_profile = profile.clone();
-    if explicit_id.is_none() {
-        // The dashboard may have taken the chosen ID while a key was being typed: never overwrite.
+    if is_new {
+        // Never overwrite an instance created meanwhile (say, from the dashboard) or adopt a
+        // removed instance's retained login; `--data-dir` reuses a directory on purpose.
         if !reg
             .create_provider(profile, secret_to_store)
             .map_err(registry_error)?
         {
-            return Err(CliError::ProviderIdTaken { id: id.to_string() });
+            return Err(if explicit_id.is_none() {
+                CliError::ProviderIdTaken { id: id.to_string() }
+            } else {
+                CliError::ProviderExists { id: id.to_string() }
+            });
         }
     } else {
         reg.upsert_provider(profile, secret_to_store)
@@ -278,162 +283,39 @@ pub(super) async fn add_provider(
     })
 }
 
-pub(super) async fn login_provider(
+pub(super) async fn fork_provider(
     state_paths: &StatePaths,
     link: &GatewayLink,
-    args: ProviderLoginArgs,
-    secret: SecretInput,
-) -> Result<ProviderLoginReport, CliError> {
+    args: ProviderForkArgs,
+) -> Result<ProviderMutationReport, CliError> {
     link.require_local()?;
-    let id = parse_provider_id(&args.id)?;
+    let source = parse_provider_id(&args.source)?;
+    let id = args
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(parse_provider_id)
+        .transpose()?;
     let reg = load_local_registry(state_paths)?;
-    let mut profile = reg
-        .config_snapshot()
-        .get(&id)
-        .cloned()
-        .ok_or_else(|| unknown_provider(&id))?;
-    if profile.driver == ProviderDriverKind::AgyAcp {
-        let settings = state_paths.read_settings()?;
-        let data_dir = reg.resolved_data_dir(&profile);
-        if let Some(ref dir) = data_dir {
-            liftgate_provider_instances::ensure_instance_dir(dir).map_err(|source| {
-                CliError::StateIo {
-                    path: dir.clone(),
-                    source,
-                }
-            })?;
-        }
-        let agy_bin = profile
-            .command
-            .as_ref()
-            .and_then(|p| resolve_effective_agy_bin(Some(p.clone()), &settings))
-            .or_else(|| resolve_effective_agy_bin(None, &settings))
-            .ok_or(CliError::AgyBinaryNotFound)?;
-        let extra_args =
-            liftgate_provider_instances::build_agy_extra_args(&profile, data_dir.as_deref());
-        let mut argv = vec![
-            std::ffi::OsString::from("acp"),
-            std::ffi::OsString::from("--login"),
-        ];
-        argv.extend(extra_args.into_iter().map(std::ffi::OsString::from));
-        let proxy = reg.effective_proxy_for(&profile);
-        let code =
-            crate::agy_manager::spawn_interactive_agy(&agy_bin, &argv, proxy.as_ref()).await?;
-        if code != 0 {
-            return Err(CliError::ProviderCliLoginFailed {
-                id: id.as_str().to_owned(),
-                exit_code: code,
-            });
-        }
-        let sync = link.sync_local_change().await;
-        let test = if args.no_test {
-            None
-        } else {
-            Some(probe_one(link, Some(&reg), state_paths, &id).await)
-        };
-        return Ok(ProviderLoginReport {
-            provider_id: id.as_str().to_owned(),
-            auth_source: if data_dir.is_some() {
-                "isolated agy login".to_owned()
-            } else {
-                "agy login".to_owned()
-            },
-            sync,
-            test,
-        });
-    }
-    if args.cli {
-        if profile.driver != ProviderDriverKind::CodexAppServer {
-            return Err(CliError::ProviderCliLoginUnsupported {
-                id: id.as_str().to_owned(),
-                driver: profile.driver.as_str(),
-            });
-        }
-        let data_dir = reg.resolved_data_dir(&profile);
-        if let Some(ref dir) = data_dir {
-            liftgate_provider_instances::ensure_instance_dir(dir).map_err(|source| {
-                CliError::StateIo {
-                    path: dir.clone(),
-                    source,
-                }
-            })?;
-        }
-        let resolved = crate::harness::resolve_codex_command(profile.command.as_deref())?;
-        let mut cmd = tokio::process::Command::new(&resolved.program);
-        cmd.args(&resolved.prefix_args)
-            .arg("login")
-            .stdin(std::process::Stdio::inherit())
-            .stdout(std::process::Stdio::inherit())
-            .stderr(std::process::Stdio::inherit());
-        if let Some(ref dir) = data_dir {
-            cmd.env("CODEX_HOME", dir);
-        }
-        let proxy = reg.effective_proxy_for(&profile);
-        for &key in liftgate_proxy_env::OUTBOUND_PROXY_ENV_KEYS {
-            if let Some(px) = &proxy {
-                cmd.env(key, px.as_str());
-            } else if profile.force_direct_proxy {
-                cmd.env_remove(key);
-            }
-        }
-        let status = cmd
-            .status()
-            .await
-            .map_err(|source| CliError::HarnessSpawn {
-                tool: "codex",
-                path: resolved.program,
-                source,
-            })?;
-        if !status.success() {
-            return Err(CliError::ProviderCliLoginFailed {
-                id: id.as_str().to_owned(),
-                exit_code: status.code().unwrap_or(1),
-            });
-        }
-        select_codex_cli_auth(&reg, profile)?;
-        let sync = link.sync_local_change().await;
-        let test = if args.no_test {
-            None
-        } else {
-            Some(probe_one(link, Some(&reg), state_paths, &id).await)
-        };
-        return Ok(ProviderLoginReport {
-            provider_id: id.as_str().to_owned(),
-            auth_source: if data_dir.is_some() {
-                "isolated codex login".to_owned()
-            } else {
-                "codex login".to_owned()
-            },
-            sync,
-            test,
-        });
-    }
-    let secret_to_store = match args.env.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(var) => {
-            profile.auth = ApiKeySource::Env {
-                var: var.to_owned(),
-            };
-            None
-        }
-        None => {
-            profile.auth = ApiKeySource::Stored;
-            Some(read_secret(secret)?)
-        }
-    };
-    let auth_source = profile.auth.summary_label();
-    reg.upsert_provider(profile, secret_to_store)
+    let forked = reg
+        .fork_provider(&source, id.clone(), args.name.as_deref())
         .map_err(registry_error)?;
-    let sync = link.sync_local_change().await;
-    let test = if args.no_test {
-        None
-    } else {
-        Some(probe_one(link, Some(&reg), state_paths, &id).await)
+    let Some(forked) = forked else {
+        return Err(CliError::ProviderExists {
+            id: id.map_or_else(|| format!("{source}-fork"), |id| id.to_string()),
+        });
     };
-    Ok(ProviderLoginReport {
-        provider_id: id.as_str().to_owned(),
-        auth_source,
+    if args.make_active {
+        reg.set_active_provider(&forked).map_err(registry_error)?;
+    }
+    let sync = link.sync_local_change().await;
+    Ok(ProviderMutationReport {
+        headline: format!("Forked `{source}` as `{forked}`; both sign in to the same account"),
+        provider_id: forked.as_str().to_owned(),
+        active_provider: reg.active_provider().as_str().to_owned(),
         sync,
-        test,
+        hint: None,
     })
 }
 
@@ -451,7 +333,9 @@ pub(super) async fn logout_provider(
         .cloned()
         .ok_or_else(|| unknown_provider(&id))?;
     if matches!(profile.auth, ApiKeySource::Stored) {
-        profile.auth = ProviderProfileConfig::builtin(id.clone(), profile.driver).auth;
+        // Back to how a new instance signs in: a built-in reads its variable again, any other
+        // instance waits for a key (or login) of its own, never the built-in's variable.
+        profile.auth = liftgate_provider_instances::new_instance(id.clone(), profile.driver).auth;
     }
     reg.upsert_provider(profile, Some(String::new()))
         .map_err(registry_error)?;
@@ -554,7 +438,9 @@ fn normalize_cli_data_dir(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     normalize_cli_data_dir_with_base(dir, cwd.as_deref())
 }
 
-fn select_codex_cli_auth(
+/// After a CLI sign-in, a Codex or Grok profile signs in with that login: a key it had, stored
+/// or named, is dropped.
+pub(super) fn select_cli_auth(
     reg: &liftgate_server::provider_runtime::ProviderRuntimeRegistry,
     mut profile: ProviderProfileConfig,
 ) -> Result<(), CliError> {
@@ -577,54 +463,36 @@ pub(super) async fn remove_provider(
     let reg = load_local_registry(state_paths)?;
     let is_builtin = ProviderId::is_builtin_id_or_alias(id.as_str());
     let profile = reg.profile(&id);
-    let data_dir = profile.as_ref().and_then(|p| reg.resolved_data_dir(p));
     if !reg.remove_provider(&id).map_err(registry_error)? {
         return Err(unknown_provider(&id));
     }
-    let mut hint = None;
-    if !is_builtin
-        && let Some(dir) = data_dir
-        && dir.exists()
-    {
-        if profile
-            .as_ref()
-            .and_then(ProviderProfileConfig::explicit_data_dir)
-            .is_some()
-        {
-            hint = Some(format!(
-                "Custom data directory `{}` was preserved.",
-                dir.display()
-            ));
-        } else if args.purge {
-            // A second profile may explicitly point into this managed directory, including via a symlink.
-            let managed = liftgate_executable_path::canonicalize_clean(&dir);
-            let shared_by = reg.config_snapshot().providers.into_iter().find(|p| {
-                reg.resolved_data_dir(p).is_some_and(|other| {
-                    let other = liftgate_executable_path::canonicalize_clean(&other);
-                    other.starts_with(&managed) || managed.starts_with(&other)
-                })
-            });
-            if let Some(peer) = shared_by {
-                hint = Some(format!(
-                    "Preserved `{}` because provider `{}` uses this directory tree.",
-                    dir.display(),
-                    peer.id
-                ));
-            } else if let Err(err) = std::fs::remove_dir_all(&dir)
-                && err.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(CliError::StateIo {
-                    path: dir,
-                    source: err,
-                });
-            }
-        } else {
-            hint = Some(format!(
-                "Isolated profile data was left at `{}`; delete it manually if no longer needed.",
-                dir.display()
-            ));
+    let settled = match profile {
+        Some(profile) => {
+            reg.settle_removed_state_dir(&profile, args.purge)
+                .map_err(|err| match err {
+                    ProviderRegistryError::DeleteStateDir { path, source } => {
+                        CliError::StateIo { path, source }
+                    }
+                    other => registry_error(other),
+                })?
         }
-    }
+        None => None,
+    };
+    let hint = settled.and_then(|settled| match settled {
+        RemovedStateDir::Deleted(_) => None,
+        RemovedStateDir::Kept(dir) => Some(format!(
+            "Isolated profile data was left at `{}`; delete it manually if no longer needed.",
+            dir.display()
+        )),
+        RemovedStateDir::Shared { dir, by } => Some(format!(
+            "Preserved `{}` because provider `{by}` uses this directory tree.",
+            dir.display()
+        )),
+        RemovedStateDir::Custom(dir) => Some(format!(
+            "Custom data directory `{}` was preserved.",
+            dir.display()
+        )),
+    });
     let sync = link.sync_local_change().await;
     Ok(ProviderMutationReport {
         headline: if is_builtin {
@@ -764,6 +632,105 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    fn add_args(id: &str, driver: &str) -> ProviderAddArgs {
+        ProviderAddArgs {
+            id: Some(id.to_owned()),
+            driver: Some(driver.to_owned()),
+            from: None,
+            name: None,
+            endpoint: None,
+            default_model: None,
+            fast_model: None,
+            title_model: None,
+            api_key_env: None,
+            api_key_stdin: false,
+            clear_auth: false,
+            proxy: None,
+            bin: None,
+            data_dir: None,
+            opt: None,
+            make_active: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn signing_out_and_adding_keep_each_instance_on_its_own_sign_in() {
+        let root = unique_temp_dir("own-sign-in");
+        let paths = StatePaths::resolve(Some(root.clone())).unwrap();
+        let reg = load_local_registry(&paths).unwrap();
+        let id = ProviderId::try_new("openai-2").unwrap();
+        let keyed = liftgate_provider_instances::new_instance(
+            id.clone(),
+            ProviderDriverKind::OpenAiResponses,
+        );
+        reg.upsert_provider(keyed, Some("test-only".into()))
+            .unwrap();
+        logout_provider(&paths, &GatewayLink::Offline, "openai-2")
+            .await
+            .unwrap();
+        let after = load_local_registry(&paths).unwrap();
+        // Signed out, it waits for a key of its own instead of reading OPENAI_API_KEY.
+        assert_eq!(after.profile(&id).unwrap().auth, ApiKeySource::Stored);
+        assert!(!after.has_stored_key(&id));
+
+        // A new explicit ID never adopts a removed instance's retained login directory, unless
+        // the directory is passed on purpose.
+        let retained = after
+            .default_instance_data_dir(
+                ProviderDriverKind::AgyAcp,
+                &ProviderId::try_new("agy-9").unwrap(),
+            )
+            .unwrap();
+        std::fs::create_dir_all(&retained).unwrap();
+        let err = add_provider(
+            &paths,
+            &GatewayLink::Offline,
+            add_args("agy-9", "agy-acp"),
+            SecretInput::Stdin,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, CliError::ProviderExists { .. }));
+        let mut on_purpose = add_args("agy-9", "agy-acp");
+        on_purpose.data_dir = Some(retained);
+        add_provider(
+            &paths,
+            &GatewayLink::Offline,
+            on_purpose,
+            SecretInput::Stdin,
+        )
+        .await
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_cli_fork_shares_the_sign_in_and_refuses_a_taken_id() {
+        let root = unique_temp_dir("fork");
+        let paths = StatePaths::resolve(Some(root.clone())).unwrap();
+        let args = |id: Option<&str>| ProviderForkArgs {
+            source: "agy".to_owned(),
+            id: id.map(str::to_owned),
+            name: None,
+            make_active: true,
+        };
+        let report = fork_provider(&paths, &GatewayLink::Offline, args(None))
+            .await
+            .unwrap();
+        assert_eq!(report.provider_id, "agy-fork");
+        assert_eq!(report.active_provider, "agy-fork");
+        let err = fork_provider(&paths, &GatewayLink::Offline, args(Some("agy-fork")))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, CliError::ProviderExists { .. }));
+        let reg = load_local_registry(&paths).unwrap();
+        assert!(
+            reg.profile(&ProviderId::try_new("agy-fork").unwrap())
+                .is_some_and(|p| p.cli_default_state)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn codex_cli_login_switches_stored_and_env_auth_to_none_and_clears_vault() {
         let temp = unique_temp_dir("codex-cli-auth");
@@ -783,7 +750,7 @@ mod tests {
             .unwrap();
         assert!(reg.has_stored_key(&stored_id));
 
-        select_codex_cli_auth(&reg, stored_prof).unwrap();
+        select_cli_auth(&reg, stored_prof).unwrap();
         let after_stored = reg.profile(&stored_id).unwrap();
         assert_eq!(after_stored.auth, ApiKeySource::None);
         assert!(!reg.has_stored_key(&stored_id));
@@ -804,7 +771,7 @@ mod tests {
         };
         reg.upsert_provider(env_prof.clone(), None).unwrap();
 
-        select_codex_cli_auth(&reg, env_prof).unwrap();
+        select_cli_auth(&reg, env_prof).unwrap();
         let after_env = reg.profile(&env_id).unwrap();
         assert_eq!(after_env.auth, ApiKeySource::None);
         let (resolved_env, _) = reg

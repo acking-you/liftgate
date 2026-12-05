@@ -19,6 +19,19 @@ fn build_agy_login_target_from_profile(
     explicit_cli_proxy: Option<Option<ProxyUrl>>,
 ) -> Result<AgyProviderLoginTarget, CliError> {
     let data_dir = reg.resolved_data_dir(profile);
+    // `agy acp --login` here signs in the user's own `agy`: an instance with a sign-in of its
+    // own signs in through `lg provider login`, and one without would replace the user's.
+    let id = profile.id.as_str().to_owned();
+    let root = reg.state_root();
+    match liftgate_provider_instances::agy_sign_in(profile, data_dir.as_deref(), root.as_deref()) {
+        liftgate_provider_instances::AgySignIn::Shared => {}
+        liftgate_provider_instances::AgySignIn::Own(_) => {
+            return Err(CliError::AgySignsInOnItsOwn { id });
+        }
+        liftgate_provider_instances::AgySignIn::Unavailable => {
+            return Err(CliError::AgySignInUnavailable { id });
+        }
+    }
     if let Some(ref dir) = data_dir {
         liftgate_provider_instances::ensure_instance_dir(dir).map_err(|source| {
             CliError::StateIo {
@@ -27,8 +40,11 @@ fn build_agy_login_target_from_profile(
             }
         })?;
     }
-    let extra_args =
-        liftgate_provider_instances::build_agy_extra_args(profile, data_dir.as_deref());
+    let extra_args = liftgate_provider_instances::build_agy_extra_args(
+        profile,
+        data_dir.as_deref(),
+        root.as_deref(),
+    );
     let proxy = match explicit_cli_proxy {
         Some(cli_override) => cli_override,
         None => reg.effective_proxy_for(profile),
@@ -345,11 +361,50 @@ pub async fn run_agy_passthrough(
     spawn_interactive_agy(&agy_bin, argv, effective_proxy.as_ref()).await
 }
 
+/// Runs `agy` in this terminal, in `home` when given (made ready first) or else in the user's
+/// own state.
 pub async fn spawn_interactive_agy(
     agy_bin: &Path,
     argv: &[OsString],
     proxy: Option<&ProxyUrl>,
 ) -> Result<i32, CliError> {
+    Ok(run_interactive_agy(agy_bin, argv, proxy, None, None)
+        .await?
+        .unwrap_or(1))
+}
+
+/// How often a running interactive sign-in is asked whether to stop.
+const STOP_POLL: Duration = Duration::from_millis(500);
+
+/// Waits for `child`, or kills it and answers `None` once `stop` says so.
+pub async fn wait_or_stop(
+    child: &mut tokio::process::Child,
+    stop: impl Fn() -> bool,
+) -> io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        tokio::select! {
+            status = child.wait() => return status.map(Some),
+            () = tokio::time::sleep(STOP_POLL) => {
+                if stop() {
+                    child.kill().await?;
+                    return Ok(None);
+                }
+            }
+        }
+    }
+}
+
+/// Runs `agy` in this terminal: its exit code, or `None` when `stop` stopped it.
+pub async fn run_interactive_agy(
+    agy_bin: &Path,
+    argv: &[OsString],
+    proxy: Option<&ProxyUrl>,
+    home: Option<&liftgate_provider_instances::AgyHome>,
+    stop: Option<&(dyn Fn() -> bool + Sync)>,
+) -> Result<Option<i32>, CliError> {
+    if let Some(home) = home {
+        prepare_agy_home(home).await?;
+    }
     let mut cmd = Command::new(agy_bin);
     cmd.args(argv)
         .stdin(Stdio::inherit())
@@ -358,7 +413,8 @@ pub async fn spawn_interactive_agy(
     if let Ok(cwd) = std::env::current_dir() {
         cmd.current_dir(cwd);
     }
-    configure_acp_child_env(&mut cmd, proxy);
+    configure_agy_env(&mut cmd, proxy, home);
+    cmd.kill_on_drop(true);
 
     let mut child = cmd.spawn().map_err(|source| CliError::HarnessSpawn {
         tool: "agy",
@@ -369,13 +425,14 @@ pub async fn spawn_interactive_agy(
     let mut sig_tasks = JoinSet::new();
     sig_tasks.spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
 
-    let status = child
-        .wait()
-        .await
-        .map_err(|source| CliError::HarnessSpawn {
-            tool: "agy",
-            path: agy_bin.to_path_buf(),
-            source,
-        })?;
-    Ok(status.code().unwrap_or(1))
+    let status = match stop {
+        Some(stop) => wait_or_stop(&mut child, stop).await,
+        None => child.wait().await.map(Some),
+    };
+    let status = status.map_err(|source| CliError::HarnessSpawn {
+        tool: "agy",
+        path: agy_bin.to_path_buf(),
+        source,
+    })?;
+    Ok(status.map(|status| status.code().unwrap_or(1)))
 }

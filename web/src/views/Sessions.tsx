@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useState } from "react";
 import { CircleAlert, Layers, Library, LoaderCircle, Trash2 } from "lucide-react";
+import { AutoUpdateCard } from "@/components/AutoUpdateCard";
 import { CopyButton } from "@/components/CopyButton";
 import {
   Button,
@@ -177,31 +178,7 @@ export function SessionsView({ navigate }: ViewProps): React.JSX.Element {
       </div>
 
       {fleetAutoUpdate && fleetAutoUpdate.targets.length > 0 && (
-        <Card
-          title={t.fleetAutoUpdate}
-          sub={t.fleetAutoUpdateSub(fleetAutoUpdate.idle_ready)}
-        >
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-            {fleetAutoUpdate.targets.map((item) => (
-              <div
-                key={item.target}
-                className="flex flex-col gap-1 rounded-lg border border-line px-3 py-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-medium capitalize">
-                    {item.target === "liftgate" ? "lg" : item.target}
-                  </span>
-                  <Pill tone={item.enabled ? "ok" : "neutral"}>
-                    {item.enabled ? t.on : t.off}
-                  </Pill>
-                </div>
-                <span className="lg-num text-[12px] text-ink-muted">
-                  {item.installed_version ? `v${item.installed_version}` : "—"}
-                </span>
-              </div>
-            ))}
-          </div>
-        </Card>
+        <AutoUpdateCard summary={fleetAutoUpdate} onOpenScheduler={() => navigate("scheduler")} />
       )}
 
       <Card

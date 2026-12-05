@@ -42,6 +42,27 @@ struct StoredCredentialsFile {
     extra: BTreeMap<String, serde_json::Value>,
 }
 
+/// What an instance signs in with, to tell which instances share an account. Keys are compared
+/// through a per-process hash and never leave the registry.
+#[derive(PartialEq, Eq, Hash)]
+enum SignIn {
+    /// A local CLI's own login: its state directory, or `None` for the CLI's default state.
+    Login(ProviderDriverKind, Option<PathBuf>),
+    Env(String),
+    Key(u64),
+}
+
+/// How [`ProviderRegistry::write_profile`] treats an ID in use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Write {
+    /// Inserts or replaces.
+    Upsert,
+    /// Only a free ID that adopts no retained login directory.
+    Create,
+    /// Only a free ID; the login directory its own sign-in just filled is adopted.
+    CreateSignedIn,
+}
+
 #[derive(Debug, Clone)]
 struct RegistryInner {
     config: ProviderRegistryConfig,
@@ -80,9 +101,10 @@ impl RegistryInner {
         }
     }
 
-    fn fresh_instance_id(
+    /// The first of `candidates` that names no profile, vault entry or retained state directory.
+    fn free_id(
         &self,
-        driver: ProviderDriverKind,
+        candidates: impl Iterator<Item = String>,
     ) -> Result<ProviderId, ProviderRegistryError> {
         let root = self.state_root();
         let taken: std::collections::HashSet<_> = self
@@ -93,9 +115,8 @@ impl RegistryInner {
             .chain(self.credentials.keys.keys().map(String::as_str))
             .collect();
         let reserved = self.reserved_dirs();
-        let prefix = driver.default_instance_id_prefix();
-        for n in 2..=65_535 {
-            let Ok(id) = ProviderId::try_new(format!("{prefix}-{n}")) else {
+        for raw in candidates {
+            let Ok(id) = ProviderId::try_new(raw) else {
                 break;
             };
             if taken.contains(id.as_str()) {
@@ -109,6 +130,76 @@ impl RegistryInner {
             return Ok(id);
         }
         Err(ProviderRegistryError::InstanceLimit)
+    }
+
+    fn fresh_instance_id(
+        &self,
+        driver: ProviderDriverKind,
+    ) -> Result<ProviderId, ProviderRegistryError> {
+        let prefix = driver.default_instance_id_prefix();
+        self.free_id((2..=65_535).map(|n| format!("{prefix}-{n}")))
+    }
+
+    /// `<source>-fork`, then `<source>-fork-2` and so on; a driver ID when `source`'s is too long.
+    fn fresh_fork_id(
+        &self,
+        source: &ProviderProfileConfig,
+    ) -> Result<ProviderId, ProviderRegistryError> {
+        let base = format!("{}-fork", source.id);
+        let numbered = (2..=65_535).map(|n| format!("{base}-{n}"));
+        match self.free_id(std::iter::once(base.clone()).chain(numbered)) {
+            Err(ProviderRegistryError::InstanceLimit) => self.fresh_instance_id(source.driver),
+            found => found,
+        }
+    }
+
+    /// Whether `profile` may be created: no profile or vault entry has its ID, and it would not
+    /// adopt a removed instance's retained login directory.
+    /// Whether a profile or vault entry has `id`.
+    fn id_taken(&self, id: &ProviderId) -> bool {
+        self.config.get(id).is_some() || self.credentials.keys.contains_key(id.as_str())
+    }
+
+    fn can_create(&self, profile: &ProviderProfileConfig) -> Result<bool, ProviderRegistryError> {
+        if self.id_taken(&profile.id) {
+            return Ok(false);
+        }
+        match self.resolved_data_dir(profile) {
+            Some(dir)
+                if profile.uses_default_isolated_dir() && profile.explicit_data_dir().is_none() =>
+            {
+                Ok(!Self::state_dir_occupied(dir, &self.reserved_dirs())?)
+            }
+            _ => Ok(true),
+        }
+    }
+
+    /// The account `p` signs in to, its state resolved to `data_dir`.
+    fn sign_in(&self, p: &ProviderProfileConfig, data_dir: Option<&Path>) -> Option<SignIn> {
+        match &p.auth {
+            ApiKeySource::Env { var } => {
+                let var = var.trim();
+                (!var.is_empty()).then(|| SignIn::Env(var.to_owned()))
+            }
+            ApiKeySource::Stored => self
+                .credentials
+                .keys
+                .get(p.id.as_str())
+                .map(|key| SignIn::Key(PROCESS_HASH_KEY.hash_one(key))),
+            ApiKeySource::None if p.driver.uses_isolated_state_dir() => {
+                if p.driver == ProviderDriverKind::AgyAcp
+                    && liftgate_provider_instances::has_agy_state_dir_arg(p)
+                {
+                    // A relative `--gemini-dir` depends on the child's working directory.
+                    liftgate_provider_instances::absolute_agy_state_dirs(p)
+                        .next()
+                        .map(|dir| SignIn::Login(p.driver, Some(clean_lexical_path(dir))))
+                } else {
+                    Some(SignIn::Login(p.driver, data_dir.map(Path::to_path_buf)))
+                }
+            }
+            ApiKeySource::None => None,
+        }
     }
 
     fn readiness(&self, profile: &ProviderProfileConfig) -> ProviderReadiness {
@@ -234,6 +325,54 @@ pub struct ProviderSnapshot {
     pub optimization_mode: OptimizationMode,
     pub optimization_policy: OptimizationPolicy,
     pub providers: Vec<ProviderTelemetrySummary>,
+}
+
+/// What removing an instance did with the directory it kept its sign-in in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemovedStateDir {
+    /// Deleted: the instance's own directory, `<state root>/providers/<id>`.
+    Deleted(PathBuf),
+    /// Kept, as asked: the instance's own directory.
+    Kept(PathBuf),
+    /// Kept: another instance signs in with this directory, or with one inside or around it.
+    Shared { dir: PathBuf, by: ProviderId },
+    /// Kept: a directory of the person's choosing, another instance's, or a symlink, rather than
+    /// the instance's own.
+    Custom(PathBuf),
+}
+
+impl RemovedStateDir {
+    /// The directory in question.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        match self {
+            Self::Deleted(dir) | Self::Kept(dir) | Self::Custom(dir) | Self::Shared { dir, .. } => {
+                dir
+            }
+        }
+    }
+}
+
+/// `path` with symlinks resolved in its longest existing ancestor, so a directory that does not
+/// exist yet still compares with one that does.
+fn canonical_path(path: &Path) -> PathBuf {
+    let mut tail = Vec::new();
+    let mut base = path;
+    loop {
+        if let Ok(real) = dunce::canonicalize(base) {
+            return tail
+                .iter()
+                .rev()
+                .fold(real, |acc: PathBuf, part| acc.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                tail.push(name.to_owned());
+                base = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
 }
 
 /// Thread-safe provider registry with owner-only credential vault and cross-turn state stores.
@@ -451,6 +590,17 @@ impl ProviderRegistry {
         Ok(true)
     }
 
+    /// Whether `providers.json` holds profile `id` now: another process may have saved it since
+    /// this registry last read it. `None` when that cannot be told (an in-memory registry, or a
+    /// file that does not parse).
+    #[must_use]
+    pub fn saved_on_disk(&self, id: &ProviderId) -> Option<bool> {
+        let _files = self.lock_files();
+        let path = self.read_guard().providers_path.clone()?;
+        let config = read_json_strict::<ProviderRegistryConfig>(&path).ok()?;
+        Some(config.is_some_and(|config| config.get(id).is_some()))
+    }
+
     #[must_use]
     pub fn config_snapshot(&self) -> ProviderRegistryConfig {
         self.read_guard().config.clone()
@@ -560,19 +710,64 @@ impl ProviderRegistry {
         })
     }
 
-    /// Creates a fresh profile without adopting a removed instance's on-disk login.
+    /// Adds an instance of `driver` named `id` (or a fresh ID) that signs in on its own: a new
+    /// CLI login or a key of its own. `None` when `id` is taken or would adopt a removed
+    /// instance's retained login.
     pub fn add_driver_instance(
         &self,
         driver: ProviderDriverKind,
-    ) -> Result<ProviderId, ProviderRegistryError> {
+        id: Option<ProviderId>,
+    ) -> Result<Option<ProviderId>, ProviderRegistryError> {
         self.commit(|next| {
-            let id = next.fresh_instance_id(driver)?;
-            next.config
-                .upsert(liftgate_provider_instances::new_instance(
-                    id.clone(),
-                    driver,
-                ));
-            Ok(id)
+            let id = match id {
+                Some(id) => id,
+                None => next.fresh_instance_id(driver)?,
+            };
+            let profile = liftgate_provider_instances::new_instance(id.clone(), driver);
+            if !next.can_create(&profile)? {
+                return Ok(None);
+            }
+            next.config.upsert(profile);
+            Ok(Some(id))
+        })
+    }
+
+    /// Copies `source` as `id` (or `<source>-fork`) signing in to the same account: the same
+    /// CLI login, environment variable or stored key. `None` when `id` is taken.
+    pub fn fork_provider(
+        &self,
+        source: &ProviderId,
+        id: Option<ProviderId>,
+        display_name: Option<&str>,
+    ) -> Result<Option<ProviderId>, ProviderRegistryError> {
+        self.commit(|next| {
+            let src = next
+                .config
+                .get(source)
+                .cloned()
+                .ok_or_else(|| unknown_provider(source))?;
+            let id = match id {
+                Some(id) => id,
+                None => next.fresh_fork_id(&src)?,
+            };
+            let mut fork =
+                liftgate_provider_instances::fork(&src, id.clone(), next.resolved_data_dir(&src));
+            if let Some(name) = display_name.map(str::trim).filter(|n| !n.is_empty()) {
+                name.clone_into(&mut fork.display_name);
+            }
+            if let Some(explicit) = fork.explicit_data_dir() {
+                fork.data_dir = Some(next.normalize_explicit_data_dir(explicit));
+            }
+            if !next.can_create(&fork)? {
+                return Ok(None);
+            }
+            if src.auth == ApiKeySource::Stored
+                && let Some(key) = next.credentials.keys.get(source.as_str()).cloned()
+            {
+                next.credentials.keys.insert(id.as_str().to_owned(), key);
+            }
+            next.config.upsert(fork);
+            Ok(Some(id))
         })
     }
 
@@ -583,7 +778,8 @@ impl ProviderRegistry {
         profile: ProviderProfileConfig,
         secret: Option<String>,
     ) -> Result<(), ProviderRegistryError> {
-        self.write_profile(profile, secret, false).map(|_| ())
+        self.write_profile(profile, secret, Write::Upsert)
+            .map(|_| ())
     }
 
     /// Returns false if the ID, vault entry or implicit login directory is already occupied.
@@ -593,29 +789,23 @@ impl ProviderRegistry {
         profile: ProviderProfileConfig,
         secret: Option<String>,
     ) -> Result<bool, ProviderRegistryError> {
-        self.write_profile(profile, secret, true)
+        self.write_profile(profile, secret, Write::Create)
     }
 
     fn write_profile(
         &self,
         mut profile: ProviderProfileConfig,
         secret: Option<String>,
-        create: bool,
+        mode: Write,
     ) -> Result<bool, ProviderRegistryError> {
         self.commit(|next| {
-            if create {
-                if next.config.get(&profile.id).is_some()
-                    || next.credentials.keys.contains_key(profile.id.as_str())
-                {
-                    return Ok(false);
-                }
-                if profile.uses_default_isolated_dir()
-                    && profile.explicit_data_dir().is_none()
-                    && let Some(dir) = next.resolved_data_dir(&profile)
-                    && RegistryInner::state_dir_occupied(dir, &next.reserved_dirs())?
-                {
-                    return Ok(false);
-                }
+            let free = match mode {
+                Write::Upsert => true,
+                Write::Create => next.can_create(&profile)?,
+                Write::CreateSignedIn => !next.id_taken(&profile.id),
+            };
+            if !free {
+                return Ok(false);
             }
             if !profile.enabled && profile.id == next.config.active_provider {
                 return Err(ProviderRegistryError::ActiveProviderCannotBeDisabled {
@@ -637,6 +827,26 @@ impl ProviderRegistry {
             }
             Ok(true)
         })
+    }
+
+    /// Whether `profile` may be created now: no profile or vault entry has its ID and it would
+    /// not adopt a removed instance's retained login directory.
+    pub fn can_create(
+        &self,
+        profile: &ProviderProfileConfig,
+    ) -> Result<bool, ProviderRegistryError> {
+        self.read_guard().can_create(profile)
+    }
+
+    /// Creates `profile`, a new instance its own sign-in has just completed: unlike
+    /// [`Self::create_provider`] it adopts the state directory that sign-in filled. `secret` as
+    /// in [`Self::upsert_provider`]. `false` when the ID names another profile or vault entry.
+    pub fn create_signed_in(
+        &self,
+        profile: ProviderProfileConfig,
+        secret: Option<String>,
+    ) -> Result<bool, ProviderRegistryError> {
+        self.write_profile(profile, secret, Write::CreateSignedIn)
     }
 
     /// Removes a custom provider, or resets a built-in one to factory defaults, and clears its
@@ -726,6 +936,68 @@ impl ProviderRegistry {
     /// Clears any passive cooldown recorded for `(provider, model)`.
     pub fn clear_route_cooldown(&self, provider: &ProviderId, model: Option<&ModelId>) {
         self.orchestrator.clear_cooldown(provider, model);
+    }
+
+    /// Settles the directory `removed` kept its sign-in in, once [`Self::remove_provider`] has
+    /// taken it out and nothing runs there any more. With `delete`, the instance's own directory
+    /// is deleted: a real directory (not a symlink) `<state root>/providers/<id>` that no
+    /// remaining profile's directory lies in or around. Any other directory is kept, and the
+    /// outcome says why. `None` for a built-in, a profile that kept no directory (an API key, the
+    /// CLI's default state), or a directory that does not exist.
+    pub fn settle_removed_state_dir(
+        &self,
+        removed: &ProviderProfileConfig,
+        delete: bool,
+    ) -> Result<Option<RemovedStateDir>, ProviderRegistryError> {
+        if ProviderId::is_builtin_id_or_alias(removed.id.as_str()) {
+            return Ok(None);
+        }
+        let (dir, own, peer) = {
+            let guard = self.read_guard();
+            let Some(dir) = guard.resolved_data_dir(removed) else {
+                return Ok(None);
+            };
+            let real = canonical_path(&dir);
+            let peer = guard
+                .config
+                .providers
+                .iter()
+                .filter(|p| p.id != removed.id)
+                .find(|p| {
+                    guard.resolved_data_dir(p).is_some_and(|other| {
+                        let other = canonical_path(&other);
+                        other.starts_with(&real) || real.starts_with(&other)
+                    })
+                })
+                .map(|p| p.id.clone());
+            // Only its own directory: one the person chose, or another instance's, is kept.
+            let own = guard
+                .state_root()
+                .is_some_and(|root| dir == provider_instance_dir(&root, &removed.id));
+            (dir, own, peer)
+        };
+        // Read without following a symlink: a linked directory is never deleted through its link.
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+            return Ok(None);
+        };
+        let settled = if let Some(by) = peer {
+            RemovedStateDir::Shared { dir, by }
+        } else if !own || !meta.is_dir() {
+            RemovedStateDir::Custom(dir)
+        } else if !delete {
+            RemovedStateDir::Kept(dir)
+        } else {
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => RemovedStateDir::Deleted(dir),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    RemovedStateDir::Deleted(dir)
+                }
+                Err(source) => {
+                    return Err(ProviderRegistryError::DeleteStateDir { path: dir, source });
+                }
+            }
+        };
+        Ok(Some(settled))
     }
 
     /// Resolves the provider for a request: an explicit `/p/<spec>` or `x-liftgate-provider`
@@ -1102,15 +1374,39 @@ impl ProviderRegistry {
     pub fn snapshot(&self) -> ProviderSnapshot {
         let guard = self.read_guard();
         let opt_policy = guard.config.optimization.clone();
+        let state_root = guard.state_root();
+        let data_dirs: Vec<_> = guard
+            .config
+            .providers
+            .iter()
+            .map(|p| guard.resolved_data_dir(p))
+            .collect();
+        let sign_ins: Vec<_> = guard
+            .config
+            .providers
+            .iter()
+            .zip(&data_dirs)
+            .map(|(p, dir)| guard.sign_in(p, dir.as_deref()))
+            .collect();
+        let mut by_sign_in: HashMap<&SignIn, Vec<&str>> = HashMap::new();
+        for (p, sign_in) in guard.config.providers.iter().zip(&sign_ins) {
+            if let Some(sign_in) = sign_in {
+                by_sign_in.entry(sign_in).or_default().push(p.id.as_str());
+            }
+        }
         let providers = guard
             .config
             .providers
             .iter()
-            .map(|p| {
+            .zip(sign_ins.iter().zip(data_dirs))
+            .map(|(p, (sign_in, data_dir))| {
                 let caps = p.capabilities();
                 let eff_opt = p.optimization.as_ref().unwrap_or(&opt_policy);
                 let auth_configured = guard.auth_configured(p);
-                let data_dir = guard.resolved_data_dir(p);
+                let managed_state = state_root
+                    .as_deref()
+                    .zip(data_dir.as_deref())
+                    .is_some_and(|(root, dir)| dir == provider_instance_dir(root, &p.id));
                 ProviderTelemetrySummary {
                     id: p.id.as_str().to_owned(),
                     display_name: if p.display_name.is_empty() {
@@ -1136,6 +1432,19 @@ impl ProviderRegistry {
                     is_builtin: p.is_builtin_default(),
                     isolated_state: data_dir.is_some(),
                     data_dir: data_dir.map(|path| path.display().to_string()),
+                    managed_state,
+                    native_login: liftgate_provider_instances::supports_native_login(
+                        p,
+                        state_root.as_deref(),
+                    ),
+                    shares_sign_in_with: sign_in
+                        .as_ref()
+                        .and_then(|s| by_sign_in.get(s))
+                        .into_iter()
+                        .flatten()
+                        .filter(|id| **id != p.id.as_str())
+                        .map(|id| (*id).to_owned())
+                        .collect(),
                 }
             })
             .collect();
@@ -1688,7 +1997,12 @@ mod tests {
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 let reg = &reg;
-                scope.spawn(move || assert!(reg.add_driver_instance(driver).is_ok()));
+                scope.spawn(move || {
+                    assert!(
+                        reg.add_driver_instance(driver, None)
+                            .is_ok_and(|id| id.is_some())
+                    );
+                });
             }
         });
         // A form opened before quick-create cannot overwrite its winner or attach a key.
@@ -1710,6 +2024,97 @@ mod tests {
             );
         }
         assert_eq!(reloaded.active_provider(), ProviderId::agy());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn forks_share_a_sign_in_and_new_instances_never_do() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let root = std::env::temp_dir().join(format!("lg-fork-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root)?;
+        let reg = ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None)?;
+        let id = |raw: &str| ProviderId::try_new(raw);
+
+        // A fork of the built-in instance keeps the CLI's default login, one of agy-2 its directory.
+        let agy2 = reg
+            .add_driver_instance(ProviderDriverKind::AgyAcp, None)?
+            .ok_or("agy-2")?;
+        let fast = reg
+            .fork_provider(&ProviderId::agy(), None, Some(" Fast agy "))?
+            .ok_or("fork")?;
+        assert_eq!(fast.as_str(), "agy-fork");
+        let fast_profile = reg.profile(&fast).ok_or("fast")?;
+        assert!(fast_profile.cli_default_state && fast_profile.display_name == "Fast agy");
+        assert_eq!(reg.resolved_data_dir(&fast_profile), None);
+        let twin = reg
+            .fork_provider(&agy2, Some(id("agy-twin")?), None)?
+            .ok_or("twin")?;
+        assert_eq!(
+            reg.resolved_data_dir(&reg.profile(&twin).ok_or("twin")?),
+            Some(root.join("providers").join("agy-2"))
+        );
+        assert_eq!(reg.fork_provider(&agy2, Some(twin.clone()), None)?, None);
+        assert!(matches!(
+            reg.fork_provider(&id("missing")?, None, None),
+            Err(ProviderRegistryError::UnknownProvider { .. })
+        ));
+
+        // A stored key goes to the fork; a new instance of the driver needs a key of its own.
+        let corp = liftgate_provider_instances::new_instance(
+            id("corp")?,
+            ProviderDriverKind::AnthropicMessages,
+        );
+        reg.upsert_provider(corp, Some("test-only".into()))?;
+        let corp_fork = reg.fork_provider(&id("corp")?, None, None)?.ok_or("corp")?;
+        assert!(reg.has_stored_key(&corp_fork));
+        let fresh = reg
+            .add_driver_instance(ProviderDriverKind::AnthropicMessages, None)?
+            .ok_or("fresh")?;
+        assert_eq!(
+            reg.profile(&fresh).ok_or("fresh")?.auth,
+            ApiKeySource::Stored
+        );
+        assert!(!reg.has_stored_key(&fresh));
+        assert_eq!(
+            reg.add_driver_instance(ProviderDriverKind::AgyAcp, Some(agy2.clone()))?,
+            None
+        );
+
+        let snapshot = reg.snapshot();
+        let shares = |id: &str| {
+            snapshot
+                .providers
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.shares_sign_in_with.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(shares("agy"), ["agy-fork"]);
+        assert_eq!(shares("agy-2"), ["agy-twin"]);
+        // The fork of the built-in signs in from here; the one pinned to agy-2's directory does
+        // too where a home keeps agy's sign-in apart (not on Windows).
+        let native = |id: &str| {
+            snapshot
+                .providers
+                .iter()
+                .any(|p| p.id == id && p.native_login)
+        };
+        assert!(native("agy-fork") && !native("corp"));
+        assert_eq!(
+            native("agy-twin"),
+            liftgate_provider_instances::ISOLATES_SIGN_IN
+        );
+        assert_eq!(
+            reg.fork_provider(&ProviderId::agy(), None, None)?
+                .map(|id| id.to_string()),
+            Some("agy-fork-2".to_owned())
+        );
+        assert_eq!(shares("corp-fork"), ["corp"]);
+        assert!(shares(fresh.as_str()).is_empty() && shares("anthropic").is_empty());
+
+        let reloaded = ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None)?;
+        assert!(reloaded.profile(&fast).is_some_and(|p| p.cli_default_state));
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -1739,10 +2144,12 @@ mod tests {
         let (ours, theirs) = (load(), load());
         // Another process (say `lg provider add`) saves an instance after we loaded.
         let added_elsewhere = theirs
-            .add_driver_instance(ProviderDriverKind::AgyAcp)
+            .add_driver_instance(ProviderDriverKind::AgyAcp, None)
+            .unwrap()
             .unwrap();
         let added_here = ours
-            .add_driver_instance(ProviderDriverKind::AgyAcp)
+            .add_driver_instance(ProviderDriverKind::AgyAcp, None)
+            .unwrap()
             .unwrap();
         assert_ne!(added_elsewhere, added_here);
         let saved = load();
@@ -2202,5 +2609,121 @@ mod tests {
 
         reg.clear_route_cooldown(&ProviderId::openai(), Some(&gpt));
         assert!(reg.active_route_cooldowns().is_empty());
+    }
+
+    fn agy_instance(id: &str) -> ProviderProfileConfig {
+        ProviderProfileConfig::builtin(ProviderId::try_new(id).unwrap(), ProviderDriverKind::AgyAcp)
+    }
+
+    #[test]
+    fn removing_an_instance_deletes_only_a_directory_of_its_own() {
+        let root = std::env::temp_dir().join(format!("lg-settle-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+        // Signs the instance in: its directory exists and holds a token.
+        let add = |profile: ProviderProfileConfig| {
+            let dir = reg.resolved_data_dir(&profile).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("token"), b"t").unwrap();
+            reg.upsert_provider(profile.clone(), None).unwrap();
+            (profile, dir)
+        };
+        let remove = |profile: &ProviderProfileConfig, delete: bool| {
+            assert!(reg.remove_provider(&profile.id).unwrap());
+            reg.settle_removed_state_dir(profile, delete).unwrap()
+        };
+
+        let (own, own_dir) = add(agy_instance("agy-own"));
+        assert_eq!(
+            remove(&own, true),
+            Some(RemovedStateDir::Deleted(own_dir.clone()))
+        );
+        assert!(!own_dir.exists());
+
+        let (kept, kept_dir) = add(agy_instance("agy-kept"));
+        assert_eq!(
+            remove(&kept, false),
+            Some(RemovedStateDir::Kept(kept_dir.clone()))
+        );
+        assert!(kept_dir.join("token").exists());
+
+        // A fork signs in with its source's directory: the source leaves it to the fork, and the
+        // fork never deletes a directory that is not its own.
+        let (source, source_dir) = add(agy_instance("agy-src"));
+        let mut fork = agy_instance("agy-src-fork");
+        fork.data_dir = Some(source_dir.clone());
+        let (fork, _) = add(fork);
+        assert_eq!(
+            remove(&source, true),
+            Some(RemovedStateDir::Shared {
+                dir: source_dir.clone(),
+                by: fork.id.clone()
+            })
+        );
+        assert!(source_dir.join("token").exists());
+        assert_eq!(
+            remove(&fork, true),
+            Some(RemovedStateDir::Custom(source_dir.clone()))
+        );
+        assert!(source_dir.join("token").exists());
+
+        // Nor a directory named after another instance that the person pointed it at.
+        let mut reused = agy_instance("agy-reused");
+        reused.data_dir = Some(own_dir.clone());
+        let (reused, _) = add(reused);
+        assert_eq!(
+            remove(&reused, true),
+            Some(RemovedStateDir::Custom(own_dir.clone()))
+        );
+        assert!(own_dir.join("token").exists());
+
+        // A directory of the person's choosing stays.
+        let mut chosen = agy_instance("agy-chosen");
+        chosen.data_dir = Some(root.join("chosen"));
+        let (chosen, chosen_dir) = add(chosen);
+        assert_eq!(
+            remove(&chosen, true),
+            Some(RemovedStateDir::Custom(chosen_dir.clone()))
+        );
+        assert!(chosen_dir.join("token").exists());
+
+        // A built-in, an API instance and a directory that is not there leave nothing to settle.
+        let builtin = reg.profile(&ProviderId::agy()).unwrap();
+        assert_eq!(reg.settle_removed_state_dir(&builtin, true).unwrap(), None);
+        let api = ProviderProfileConfig::builtin(
+            ProviderId::try_new("openai-2").unwrap(),
+            ProviderDriverKind::OpenAiResponses,
+        );
+        assert_eq!(reg.settle_removed_state_dir(&api, true).unwrap(), None);
+        assert_eq!(
+            reg.settle_removed_state_dir(&agy_instance("agy-never"), true)
+                .unwrap(),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_instance_directory_is_never_deleted_through_its_link() {
+        let root = std::env::temp_dir().join(format!("lg-settle-link-{}", uuid::Uuid::new_v4()));
+        let target = root.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(target.join("token"), b"t").unwrap();
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+        let profile = agy_instance("agy-link");
+        let link = reg.resolved_data_dir(&profile).unwrap();
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        reg.upsert_provider(profile.clone(), None).unwrap();
+        assert!(reg.remove_provider(&profile.id).unwrap());
+        assert_eq!(
+            reg.settle_removed_state_dir(&profile, true).unwrap(),
+            Some(RemovedStateDir::Custom(link.clone()))
+        );
+        assert!(target.join("token").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

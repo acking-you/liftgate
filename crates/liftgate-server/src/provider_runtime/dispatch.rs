@@ -28,17 +28,8 @@ pub(crate) fn stateful_child_env(
         env.push(("OPENAI_BASE_URL".to_owned(), upstream_base.to_owned()));
     }
     if let Some(dir) = data_dir {
-        match profile.driver {
-            ProviderDriverKind::CodexAppServer => {
-                env.push(("CODEX_HOME".to_owned(), dir.display().to_string()));
-            }
-            ProviderDriverKind::GrokAcp => {
-                env.push(("XDG_CONFIG_HOME".to_owned(), dir.display().to_string()));
-            }
-            ProviderDriverKind::AgyAcp
-            | ProviderDriverKind::OpenAiResponses
-            | ProviderDriverKind::AnthropicMessages
-            | ProviderDriverKind::GoogleGemini => {}
+        for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
+            env.push(((*var).to_owned(), dir.display().to_string()));
         }
     }
     if let Some(p) = proxy {

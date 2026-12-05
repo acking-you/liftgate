@@ -269,5 +269,8 @@ pub use install::*;
 mod launcher;
 pub use launcher::*;
 
+mod home;
+pub use home::*;
+
 mod idle_update;
 pub use idle_update::*;

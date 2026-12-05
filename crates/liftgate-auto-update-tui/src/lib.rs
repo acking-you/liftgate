@@ -143,6 +143,8 @@ impl AutoUpdateManagerApp {
                     last_updated_to: rec.last_updated_to,
                     last_status: rec.last_status,
                     note: rec.note,
+                    // The manager edits settings.json; start flags only bind a running gateway.
+                    pinned: false,
                 }
             })
             .collect();

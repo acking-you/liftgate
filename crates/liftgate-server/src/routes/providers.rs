@@ -11,6 +11,19 @@ struct TestProviderPayload {
 }
 
 #[derive(Deserialize)]
+struct RemoveProviderPayload {
+    pub(super) provider_id: String,
+    /// Also delete the instance's own state directory (its sign-in), as `lg provider remove
+    /// --purge` does.
+    #[serde(default)]
+    pub(super) purge: bool,
+}
+
+/// How long removing an instance with `purge` waits for its `agy` backend to stop before it
+/// deletes the directory that backend ran in.
+const REMOVED_BACKEND_STOP: std::time::Duration = std::time::Duration::from_secs(10);
+
+#[derive(Deserialize)]
 struct SetOptimizationPayload {
     #[serde(default)]
     pub(super) mode: Option<String>,
@@ -109,44 +122,55 @@ pub(super) async fn handle_test_provider<B: AcpBackend>(
         return invalid_provider_id_response();
     };
     let registry = state.telemetry.provider_registry();
-    let probe_res = if let Some(profile) = registry.profile(&id)
-        && profile.driver == ProviderDriverKind::AgyAcp
-    {
-        match state.resolve_agy_backend(&profile).await {
+    let agy = registry
+        .profile(&id)
+        .filter(|profile| profile.driver == ProviderDriverKind::AgyAcp);
+    let probed = match agy {
+        Some(profile) => match state.resolve_agy_backend(&profile).await {
             Ok(agy_backend) => registry.probe_provider(&id, agy_backend.as_ref()).await,
             Err(err) => {
                 tracing::warn!(provider = %id, error = ?err, "failed to start agy instance for probe");
-                return (
-                    StatusCode::BAD_GATEWAY,
-                    Json(json!({
-                        "ok": false,
-                        "provider_id": id.as_str(),
-                        "kind": "spawn_failed",
-                        "error": liftgate_types::error::format_error_chain(&err),
-                    })),
-                )
-                    .into_response();
+                let error = liftgate_types::error::format_error_chain(&err);
+                return probe_failure(&id, "spawn_failed", error);
             }
-        }
-    } else {
-        registry.probe_provider(&id, state.backend.as_ref()).await
+        },
+        None => registry.probe_provider(&id, state.backend.as_ref()).await,
     };
-    match probe_res {
-        Ok(report) => Json(report).into_response(),
+    let report = match probed {
+        Ok(report) => report,
         Err(err) => {
             tracing::warn!(provider = %id, error = ?err, "provider connectivity probe failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "ok": false,
-                    "provider_id": id.as_str(),
-                    "kind": err.kind(),
-                    "error": liftgate_types::error::format_error_chain(&err),
-                })),
-            )
-                .into_response()
+            let error = liftgate_types::error::format_error_chain(&err);
+            return probe_failure(&id, err.kind(), error);
+        }
+    };
+    // A local CLI must also be signed in: its own status command says so.
+    if let Some(profile) = registry.profile(&id)
+        && let Some(check) = crate::quota::check_cli_sign_in(&state, &profile).await
+    {
+        match check {
+            Ok(true) => {}
+            Ok(false) => {
+                let error = format!("`{id}` is not signed in: run `lg provider login {id} --cli`");
+                return probe_failure(&id, "signed_out", error);
+            }
+            Err(err) => {
+                use liftgate_types::quota::QuotaFailureKind;
+                let failure = err.to_failure();
+                let kind = match failure.kind {
+                    QuotaFailureKind::NotInstalled => "binary_not_found",
+                    QuotaFailureKind::SignedOut => "signed_out",
+                    QuotaFailureKind::Timeout => "timeout",
+                    QuotaFailureKind::Unsupported
+                    | QuotaFailureKind::Upstream
+                    | QuotaFailureKind::Malformed
+                    | QuotaFailureKind::Unknown => "sign_in_check_failed",
+                };
+                return probe_failure(&id, kind, failure.message);
+            }
         }
     }
+    Json(report).into_response()
 }
 
 pub(super) async fn handle_reload_providers<B: AcpBackend>(
@@ -378,11 +402,7 @@ pub(super) async fn handle_upsert_provider<B: AcpBackend>(
     .await;
     match written {
         Ok(Ok(true)) => {}
-        Ok(Ok(false)) => {
-            let message = format!("provider ID `{id}` is already in use or has retained state");
-            let error = json!({ "type": "invalid_request_error", "code": "provider_exists", "message": message });
-            return (StatusCode::CONFLICT, Json(json!({ "error": error }))).into_response();
-        }
+        Ok(Ok(false)) => return provider_exists_response(&id),
         Ok(Err(err)) => return registry_error_response(err),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -411,7 +431,8 @@ pub(super) async fn handle_remove_provider<B: AcpBackend>(
     if !dashboard_origin_ok(http_req.headers(), state.config.api_key.is_some()) {
         return forbidden_origin_response();
     }
-    let payload: TestProviderPayload = match read_authenticated_json_body(&state, http_req).await {
+    let payload: RemoveProviderPayload = match read_authenticated_json_body(&state, http_req).await
+    {
         Ok(p) => p,
         Err(err) => return err.into_openai_response(),
     };
@@ -419,6 +440,7 @@ pub(super) async fn handle_remove_provider<B: AcpBackend>(
         return invalid_provider_id_response();
     };
     let registry = state.telemetry.provider_registry();
+    let removed_profile = registry.profile(&id);
     let target = id.clone();
     match write_off_workers(std::sync::Arc::clone(&registry), move |r| {
         r.remove_provider(&target)
@@ -427,30 +449,114 @@ pub(super) async fn handle_remove_provider<B: AcpBackend>(
     {
         Ok(removed) => {
             registry.set_discovered_models(&id, Vec::new());
+            // Taken out before the sweep below, so that its shutdown can be awaited.
+            let evicted = state.agy_backends.evict(id.as_str());
             let profiles = registry.profiles_with_effective_proxy();
             evict_stale_provider_runtimes(&state, &registry, &profiles);
-            if let Some(evicted) = state.agy_backends.evict(id.as_str()) {
+            let stopping = if let Some(evicted) = evicted {
                 state.pool.evict_provider_sessions(id.as_str(), &*evicted);
-                tokio::spawn(async move {
+                Some(tokio::spawn(async move {
                     evicted.shutdown().await;
-                });
+                }))
             } else {
                 state
                     .pool
                     .evict_provider_sessions(id.as_str(), &*state.backend);
-            }
+                None
+            };
             registry.evict_stateful_provider(id.as_str());
             registry.forget_removed_quota(&profiles);
             state.telemetry.notify_change();
+            let state_dir = match removed_profile.filter(|_| removed) {
+                // A task of its own, so a client that hangs up never leaves it half done.
+                Some(profile) => tokio::spawn(settle_state_dir(
+                    std::sync::Arc::clone(&registry),
+                    std::sync::Arc::clone(&state.telemetry),
+                    profile,
+                    payload.purge,
+                    stopping,
+                ))
+                .await
+                .unwrap_or(Value::Null),
+                None => Value::Null,
+            };
             Json(json!({
                 "ok": true,
                 "removed": removed,
                 "reset": liftgate_types::provider::ProviderId::is_builtin_id_or_alias(id.as_str()),
                 "active_provider": registry.active_provider().as_str(),
+                "state_dir": state_dir,
             }))
             .into_response()
         }
         Err(response) => response,
+    }
+}
+
+/// Settles the directory a removed instance kept its sign-in in. With `purge`, its own
+/// directory is deleted once nothing runs there: its `agy` backend has stopped and no Codex or
+/// Grok turn of it runs. Still running after [`REMOVED_BACKEND_STOP`], it is kept and reported.
+async fn settle_state_dir(
+    registry: std::sync::Arc<crate::provider_runtime::ProviderRuntimeRegistry>,
+    telemetry: std::sync::Arc<crate::telemetry::TelemetryHub>,
+    profile: ProviderProfileConfig,
+    purge: bool,
+    stopping: Option<tokio::task::JoinHandle<()>>,
+) -> Value {
+    let mut stopped = true;
+    if purge {
+        let deadline = tokio::time::Instant::now() + REMOVED_BACKEND_STOP;
+        if let Some(stopping) = stopping {
+            stopped = tokio::time::timeout_at(deadline, stopping).await.is_ok();
+        }
+        // A Codex or Grok child lives as long as its turn: wait for those (a turn that ends
+        // notifies the hub), then drop the sessions they parked again, with their groups.
+        let mut changes = telemetry.subscribe();
+        while stopped && telemetry.provider_busy(profile.id.as_str()) {
+            stopped = tokio::time::timeout_at(deadline, changes.recv())
+                .await
+                .is_ok();
+        }
+        registry.evict_stateful_provider(profile.id.as_str());
+    }
+    let delete = purge && stopped;
+    let settled =
+        tokio::task::spawn_blocking(move || registry.settle_removed_state_dir(&profile, delete))
+            .await;
+    match settled {
+        // Never deleted under a process that still runs there.
+        Ok(Ok(Some(crate::provider_runtime::RemovedStateDir::Kept(dir)))) if purge => json!({
+            "path": dir.display().to_string(),
+            "outcome": "failed",
+            "error": "the instance was still running there; delete the directory once it stops",
+        }),
+        Ok(Ok(Some(settled))) => removed_state_dir_json(&settled),
+        Ok(Ok(None)) => Value::Null,
+        Ok(Err(crate::provider_runtime::ProviderRegistryError::DeleteStateDir {
+            path,
+            source,
+        })) => {
+            json!({
+                "path": path.display().to_string(),
+                "outcome": "failed",
+                "error": source.to_string(),
+            })
+        }
+        Ok(Err(_)) | Err(_) => json!({ "outcome": "failed" }),
+    }
+}
+
+/// `{"path", "outcome": "deleted" | "kept" | "shared" | "custom", "shared_with"?}`.
+fn removed_state_dir_json(settled: &crate::provider_runtime::RemovedStateDir) -> Value {
+    use crate::provider_runtime::RemovedStateDir;
+    let path = settled.dir().display().to_string();
+    match settled {
+        RemovedStateDir::Deleted(_) => json!({ "path": path, "outcome": "deleted" }),
+        RemovedStateDir::Kept(_) => json!({ "path": path, "outcome": "kept" }),
+        RemovedStateDir::Shared { by, .. } => {
+            json!({ "path": path, "outcome": "shared", "shared_with": by.as_str() })
+        }
+        RemovedStateDir::Custom(_) => json!({ "path": path, "outcome": "custom" }),
     }
 }
 
@@ -481,6 +587,23 @@ pub(super) async fn handle_set_provider_enabled<B: AcpBackend>(
     }
 }
 
+/// `409`: the ID names another profile or vault entry, or a removed instance's retained login.
+pub(super) fn provider_exists_response(id: &liftgate_types::provider::ProviderId) -> Response {
+    let message = format!("provider ID `{id}` is already in use or has retained state");
+    let error =
+        json!({ "type": "invalid_request_error", "code": "provider_exists", "message": message });
+    (StatusCode::CONFLICT, Json(json!({ "error": error }))).into_response()
+}
+
+/// `502` with the probe failure body the dashboard and `lg provider test` read.
+fn probe_failure(id: &liftgate_types::provider::ProviderId, kind: &str, error: String) -> Response {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({ "ok": false, "provider_id": id.as_str(), "kind": kind, "error": error })),
+    )
+        .into_response()
+}
+
 pub(super) fn invalid_provider_id_response() -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -494,7 +617,7 @@ pub(super) fn invalid_provider_id_response() -> Response {
     clippy::result_large_err,
     reason = "the error is the finished HTTP response, returned unchanged"
 )]
-async fn write_off_workers<R, T>(
+pub(super) async fn write_off_workers<R, T>(
     registry: std::sync::Arc<R>,
     write: impl FnOnce(&R) -> Result<T, liftgate_provider_registry::ProviderRegistryError>
     + Send

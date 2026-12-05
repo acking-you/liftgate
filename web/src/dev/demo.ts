@@ -12,6 +12,8 @@ import type {
 import { ApiError } from "@/lib/api";
 import { demoScheduler } from "./scheduler";
 import type {
+  AutoUpdateChange,
+  AutoUpdateTelemetrySummary,
   AvailableModel,
   CacheTelemetrySummary,
   CapturedFullMessage,
@@ -36,12 +38,17 @@ import type {
   ModelPricingEntry,
   ModelUsage,
   PricingResponse,
+  ProbeEvent,
+  ProbeSpec,
+  ProviderDriverKind,
+  ProviderModelCard,
   ProviderModelEntry,
   ProviderTelemetrySummary,
   QuotaReport,
+  RemovedStateDir,
+  SchedulerRunNow,
   SessionSummary,
   SessionToolCatalog,
-  TaskProtocol,
   TaskSnapshot,
   ToolCallDetail,
   ToolCallErrorKind,
@@ -1343,7 +1350,7 @@ const DEMO_ROUTES: Readonly<Record<string, Pick<TaskSnapshot, "provider_id" | "r
   codex: { provider_id: "codex-app-server", route: "path" },
   "claude-code": { provider_id: "agy", route: "session_pin" },
   opencode: { provider_id: "agy", route: "default" },
-  omp: { provider_id: "grok-acp", route: "header" },
+  omp: { provider_id: "agy-2", route: "header" },
 };
 
 function demoRouted(task: TaskSnapshot): TaskSnapshot {
@@ -1445,6 +1452,52 @@ function demoQuota(now: number, refresh: boolean): QuotaReport {
 export function createDemoClient(): GatewayClient {
   const schedulerStart = performance.now();
   let tasks = buildTasks();
+  // Turns the probe simulation streams, shown like any other task.
+  let probeTasks: TaskSnapshot[] = [];
+  const minutesAgo = (n: number): number => Date.now() - n * 60_000;
+  const fleet: AutoUpdateTelemetrySummary = {
+    interval_mins: 30,
+    idle_ready: true,
+    busy_reason: null,
+    sweep_in_progress: false,
+    active_target: null,
+    targets: [
+      { target: "liftgate", enabled: true, installed_version: "0.3.0-demo", latest_seen_version: "0.3.0-demo", last_check_unix_ms: minutesAgo(12), last_status: "up_to_date" },
+      { target: "agy", enabled: true, installed_version: "1.5.18", latest_seen_version: "1.5.18", last_check_unix_ms: minutesAgo(12), last_status: "up_to_date" },
+      { target: "codex", enabled: true, installed_version: "0.98.0", latest_seen_version: "0.99.1", last_check_unix_ms: minutesAgo(12), last_status: "update_available" },
+      { target: "claude", enabled: false, installed_version: "2.3.1", last_status: "never_checked" },
+      { target: "opencode", enabled: false, installed_version: "1.2.0", last_status: "never_checked" },
+      { target: "omp", enabled: false, installed_version: null, last_status: "not_installed" },
+      { target: "pi", enabled: false, installed_version: null, last_status: "not_installed" },
+      { target: "dsh", enabled: false, installed_version: "0.4.2", last_status: "never_checked" },
+    ],
+  };
+  const fleetCopy = (): AutoUpdateTelemetrySummary => ({ ...fleet, targets: fleet.targets.map((t) => ({ ...t })) });
+  /** A sweep over the enabled targets, one every 0.8 s. */
+  const sweepFleet = (): void => {
+    const due = fleet.targets.filter((t) => t.enabled);
+    fleet.sweep_in_progress = true;
+    const step = (index: number): void => {
+      const item = due[index];
+      if (!item) {
+        fleet.sweep_in_progress = false;
+        fleet.active_target = null;
+        return;
+      }
+      fleet.active_target = item.target;
+      window.setTimeout(() => {
+        item.last_check_unix_ms = Date.now();
+        if (item.installed_version && item.latest_seen_version && item.latest_seen_version !== item.installed_version) {
+          Object.assign(item, { last_updated_from: item.installed_version, last_updated_to: item.latest_seen_version, installed_version: item.latest_seen_version, last_update_unix_ms: Date.now(), last_status: "updated" });
+        } else if (item.installed_version) {
+          item.latest_seen_version = item.installed_version;
+          item.last_status = "up_to_date";
+        }
+        step(index + 1);
+      }, 800);
+    };
+    step(0);
+  };
   const usageHistory = buildUsageHistory();
   const customPrices = new Map<string, ModelPrice>();
   let priceRevision = 1;
@@ -1908,6 +1961,7 @@ export function createDemoClient(): GatewayClient {
     return { revision: priceRevision, currency: "USD", defaults_as_of: "2026-11-27", entries };
   };
 
+  const demoLogins = new Map<string, { started: number; provider_id: string; driver: ProviderDriverKind; new_instance: boolean; cancelled: boolean }>();
   const DEMO_PROVIDERS: ProviderTelemetrySummary[] = [
     {
       id: "agy",
@@ -1926,6 +1980,49 @@ export function createDemoClient(): GatewayClient {
       fast_model: "gemini-4-hydrogen-low",
       title_model: "gemini-4-hydrogen-low",
       spill_enabled: true,
+      shares_sign_in_with: ["agy-fast"],
+    },
+    {
+      id: "agy-2",
+      display_name: "Google Antigravity (agy acp) #2",
+      driver: "agy_acp",
+      family: "stateful_session",
+      wire_protocol: "acp_session",
+      tool_wire_mode: "acp_loopback_mcp",
+      enabled: true,
+      active: false,
+      status: "ready",
+      auth_configured: true,
+      auth_source: "cli/none",
+      endpoint: null,
+      default_model: "gemini-4-carbon-high",
+      fast_model: "gemini-4-hydrogen-low",
+      title_model: "gemini-4-hydrogen-low",
+      spill_enabled: true,
+      is_builtin: false,
+      isolated_state: true,
+      data_dir: "~/.liftgate/providers/agy-2",
+      managed_state: true,
+    },
+    {
+      id: "agy-fast",
+      display_name: "Fast agy",
+      driver: "agy_acp",
+      family: "stateful_session",
+      wire_protocol: "acp_session",
+      tool_wire_mode: "acp_loopback_mcp",
+      enabled: true,
+      active: false,
+      status: "ready",
+      auth_configured: true,
+      auth_source: "cli/none",
+      endpoint: null,
+      default_model: "gemini-4-hydrogen-high",
+      fast_model: "gemini-4-hydrogen-low",
+      title_model: "gemini-4-hydrogen-low",
+      spill_enabled: true,
+      is_builtin: false,
+      shares_sign_in_with: ["agy"],
     },
     {
       id: "openai",
@@ -2039,8 +2136,9 @@ export function createDemoClient(): GatewayClient {
 
   const snapshot = (): GatewayTelemetrySnapshot => {
     const all = [...details.values()];
-    const active = tasks.filter((t) => t.phase !== "completed");
-    const done = tasks.filter((t) => t.phase === "completed");
+    const live = (t: TaskSnapshot) => ({ ...t, elapsed_ms: t.finished_at_unix_ms === null ? Date.now() - t.started_at_unix_ms : t.elapsed_ms });
+    const active = [...probeTasks.filter((t) => t.finished_at_unix_ms === null).map(live), ...tasks.filter((t) => t.phase !== "completed")];
+    const done = [...probeTasks.filter((t) => t.finished_at_unix_ms !== null), ...tasks.filter((t) => t.phase === "completed")];
     return {
       generated_at_unix_ms: Date.now(),
       gateway_version: "0.3.0-demo",
@@ -2048,6 +2146,7 @@ export function createDemoClient(): GatewayClient {
       optimization_mode: optMode,
       optimization_policy: { ...optPolicy },
       providers: DEMO_PROVIDERS.map((p) => ({ ...p, active: p.id === activeProvider })),
+      auto_update: fleetCopy(),
       vision_offload_enabled: visionOffload,
       mcp_tool_bridge_enabled: mcpBridge,
       acp_process: {
@@ -2308,11 +2407,19 @@ export function createDemoClient(): GatewayClient {
       });
     },
     providerTemplates() {
+      const builtins = DEMO_PROVIDERS.filter((p) => ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp"].includes(p.id));
+      const suggest = (base: string): string => {
+        let n = 2;
+        while (DEMO_PROVIDERS.some((x) => x.id === `${base}-${n}`)) n++;
+        return `${base}-${n}`;
+      };
       return wait({
-        templates: DEMO_PROVIDERS.slice(0, 6).map((p) => ({
+        templates: builtins.map((p) => ({
           driver: p.driver,
           display_name: p.display_name,
           family: p.family,
+          suggested_id: suggest(p.id),
+          suggested_display_name: suggest(p.id),
           profile: {
             id: p.driver.replace(/_/g, "-"),
             driver: p.driver,
@@ -2326,17 +2433,60 @@ export function createDemoClient(): GatewayClient {
         })),
       });
     },
-    addDriverInstance(driver) {
-      const source = DEMO_PROVIDERS.find(p => p.driver === driver);
-      if (!source) return Promise.reject(new Error("Unknown driver"));
-      let n = 2;
-      while (DEMO_PROVIDERS.some(p => p.id === source.id + "-" + n)) n++;
-      const id = source.id + "-" + n;
-      DEMO_PROVIDERS.push({ ...source, id, display_name: id, active: false, is_builtin: false, builtin: false,
-        isolated_state: ["agy_acp", "codex_app_server"].includes(driver), enabled: true });
+    forkProvider(providerId, fork = {}) {
+      const source = DEMO_PROVIDERS.find((p) => p.id === providerId);
+      if (!source) return Promise.reject(new Error(`unknown provider \`${providerId}\``));
+      let id = fork.new_id ?? `${providerId}-fork`;
+      for (let n = 2; !fork.new_id && DEMO_PROVIDERS.some((p) => p.id === id); n++) id = `${providerId}-fork-${n}`;
+      if (DEMO_PROVIDERS.some((p) => p.id === id)) return Promise.reject(new Error(`provider ID \`${id}\` is already in use`));
+      const group = [source.id, ...(source.shares_sign_in_with ?? [])];
+      for (const p of DEMO_PROVIDERS) if (group.includes(p.id)) p.shares_sign_in_with = [...group.filter((x) => x !== p.id), id];
+      DEMO_PROVIDERS.push({ ...source, id, display_name: fork.display_name ?? id, active: false, is_builtin: false, builtin: false, shares_sign_in_with: group });
       return wait({ provider_id: id });
     },
-    openInstanceLogin() { return Promise.reject(new Error("Demo mode")); },
+    startLogin({ provider_id, driver }) {
+      const existing = DEMO_PROVIDERS.find((p) => p.id === provider_id);
+      const kind = driver ?? existing?.driver;
+      if (!kind) return Promise.reject(new Error("Unknown provider"));
+      const template = DEMO_PROVIDERS.find((p) => p.driver === kind);
+      let id = provider_id ?? "";
+      for (let n = 2; !id || (driver && DEMO_PROVIDERS.some((p) => p.id === id)); n++) id = `${template?.id ?? kind}-${n}`;
+      const session = Math.random().toString(16).slice(2).padEnd(32, "0").slice(0, 32);
+      demoLogins.set(session, { started: Date.now(), provider_id: id, driver: kind, new_instance: !existing, cancelled: false });
+      return wait({ opened: true, session, provider_id: id, new_instance: !existing });
+    },
+    loginStatus(session) {
+      const run = demoLogins.get(session);
+      if (!run) return Promise.reject(new Error("HTTP 404"));
+      const age = Date.now() - run.started;
+      const state = run.cancelled ? "cancelled" : age < 1200 ? "waiting" : age < 4500 ? "signing_in" : age < 6500 ? "testing" : "ready";
+      if (state === "ready" && run.new_instance && !DEMO_PROVIDERS.some((p) => p.id === run.provider_id)) {
+        const source = DEMO_PROVIDERS.find((p) => p.driver === run.driver);
+        if (source) {
+          DEMO_PROVIDERS.push({
+            ...source,
+            id: run.provider_id,
+            display_name: run.provider_id,
+            active: false,
+            is_builtin: false,
+            builtin: false,
+            enabled: true,
+            status: "ready",
+            isolated_state: true,
+            data_dir: `~/.liftgate/providers/${run.provider_id}`,
+            managed_state: true,
+            shares_sign_in_with: [],
+          });
+        }
+      }
+      return wait({ provider_id: run.provider_id, driver: run.driver, new_instance: run.new_instance, state, updated_at_unix_ms: Date.now() });
+    },
+    cancelLogin(session) {
+      const run = demoLogins.get(session);
+      if (!run) return Promise.reject(new Error("HTTP 404"));
+      run.cancelled = true;
+      return wait({ provider_id: run.provider_id, driver: run.driver, new_instance: run.new_instance, state: "cancelled" as const, message: "cancelled from the dashboard", updated_at_unix_ms: Date.now() });
+    },
     upsertProvider(profile) {
       const existing = DEMO_PROVIDERS.findIndex((x) => x.id === profile.id);
       const next: ProviderTelemetrySummary = {
@@ -2357,14 +2507,32 @@ export function createDemoClient(): GatewayClient {
         title_model: profile.title_model ?? null,
         spill_enabled: false,
       };
-      if (existing >= 0) DEMO_PROVIDERS[existing] = next;
-      else DEMO_PROVIDERS.push(next);
+      const before = DEMO_PROVIDERS[existing];
+      if (before) {
+        DEMO_PROVIDERS[existing] = {
+          ...next,
+          is_builtin: before.is_builtin,
+          data_dir: before.data_dir,
+          managed_state: before.managed_state,
+          isolated_state: before.isolated_state,
+          shares_sign_in_with: before.shares_sign_in_with,
+        };
+      } else DEMO_PROVIDERS.push(next);
       return wait({ ok: true });
     },
-    removeProvider(providerId: string) {
+    removeProvider(providerId: string, purge = false) {
       const idx = DEMO_PROVIDERS.findIndex((x) => x.id === providerId);
+      const gone = idx >= 0 ? DEMO_PROVIDERS[idx] : undefined;
       if (idx >= 0) DEMO_PROVIDERS.splice(idx, 1);
-      return wait({ ok: true, removed: idx >= 0, reset: false });
+      for (const p of DEMO_PROVIDERS) p.shares_sign_in_with = p.shares_sign_in_with?.filter((x) => x !== providerId);
+      const peer = gone?.shares_sign_in_with?.[0];
+      const state_dir: RemovedStateDir | null =
+        gone?.isolated_state && gone.data_dir
+          ? peer
+            ? { path: gone.data_dir, outcome: "shared", shared_with: peer }
+            : { path: gone.data_dir, outcome: purge ? "deleted" : "kept" }
+          : null;
+      return wait({ ok: true, removed: idx >= 0, reset: false, state_dir });
     },
     setProviderEnabled(providerId: string, enabled: boolean) {
       const p = DEMO_PROVIDERS.find((x) => x.id === providerId);
@@ -2510,8 +2678,105 @@ export function createDemoClient(): GatewayClient {
       return wait(pricingReport());
     },
 
-    probe(protocol: TaskProtocol, model: string, prompt: string): Promise<string> {
-      return wait(`[${protocol === "openai_responses" ? "resp" : "msg"}_demo] （演示）${model} 收到了：${prompt}`, 700);
+    runSchedulerJob(id: string): Promise<{ run: SchedulerRunNow }> {
+      if (id !== "auto-update") return Promise.reject(new ApiError(404, `unknown job \`${id}\``));
+      if (fleet.sweep_in_progress) return wait({ run: "pending" as const });
+      sweepFleet();
+      return wait({ run: "queued" as const });
+    },
+
+    setAutoUpdate(change: AutoUpdateChange): Promise<{ auto_update: AutoUpdateTelemetrySummary | null }> {
+      for (const item of fleet.targets) {
+        if (change.reset) item.enabled = item.target === "liftgate" || item.target === "agy";
+        const wanted = change.targets?.[item.target];
+        if (wanted !== undefined) item.enabled = wanted;
+      }
+      if (change.interval_mins !== undefined) fleet.interval_mins = change.interval_mins;
+      return wait({ auto_update: fleetCopy() });
+    },
+
+    providerModels(providerId: string): Promise<ProviderModelCard[]> {
+      const p = DEMO_PROVIDERS.find((x) => x.id === providerId);
+      if (!p) return Promise.reject(new ApiError(404, `unknown provider \`${providerId}\``));
+      if (!p.enabled) return Promise.reject(new ApiError(403, `provider \`${providerId}\` is disabled`));
+      const window = (id: string): number => (id.startsWith("claude") ? 200_000 : id.startsWith("gpt-oss") ? 128_000 : 1_048_576);
+      const cards =
+        p.driver === "agy_acp"
+          ? MODELS.map((model) => ({ id: model.modelId, name: model.name, contextWindow: window(model.modelId), maxOutputTokens: 65_536 }))
+          : [...new Set([p.default_model, p.fast_model, p.title_model].filter((id): id is string => !!id))].map((id) => ({
+              id,
+              name: "",
+              contextWindow: 400_000,
+              maxOutputTokens: 128_000,
+            }));
+      return wait(cards, 260);
+    },
+
+    streamProbe(spec: ProbeSpec, signal: AbortSignal, onEvent: (event: ProbeEvent) => void): Promise<void> {
+      return new Promise((resolve, reject) => {
+        const started = Date.now();
+        const taskId = `resp_demo_${started.toString(36)}`;
+        const task: TaskSnapshot = {
+          task_id: taskId,
+          provider_id: spec.providerId,
+          route: "path",
+          protocol: spec.protocol,
+          stream: true,
+          requested_model: spec.model,
+          resolved_model: spec.model,
+          session_id: null,
+          session_reused: false,
+          harness_profile: "generic",
+          phase: "initializing_session",
+          started_at_unix_ms: started,
+          finished_at_unix_ms: null,
+          elapsed_ms: 0,
+          ttft_ms: null,
+          thought_chars: 0,
+          output_chars: 0,
+          client_tool_calls: [],
+          native_web_searches: 0,
+          native_web_fetches: 0,
+          prompt_preview: spec.prompt,
+          output_preview: "",
+          output_tail: "",
+          stop_reason: null,
+          error_message: null,
+          usage: null,
+        };
+        probeTasks = [task, ...probeTasks].slice(0, 12);
+        onEvent({ kind: "task", taskId });
+        const words = `Hi! I'm ${spec.model}, answering through ${spec.providerId}. How can I help you today?`.split(" ");
+        let next = 0;
+        const timer = window.setInterval(() => {
+          const now = Date.now();
+          task.elapsed_ms = now - started;
+          if (next === 0) {
+            task.phase = "streaming_text";
+            task.ttft_ms = now - started;
+          }
+          const word = words[next];
+          if (word !== undefined) {
+            const delta = (next === 0 ? "" : " ") + word;
+            next += 1;
+            task.output_preview += delta;
+            task.output_tail = task.output_preview;
+            task.output_chars += delta.length;
+            onEvent({ kind: "text", delta });
+            return;
+          }
+          window.clearInterval(timer);
+          Object.assign(task, { phase: "completed", finished_at_unix_ms: now, output_tail: null, stop_reason: "end_turn" });
+          onEvent({ kind: "done" });
+          resolve();
+        }, 240);
+        signal.addEventListener("abort", () => {
+          window.clearInterval(timer);
+          const now = Date.now();
+          Object.assign(task, { phase: "cancelled", finished_at_unix_ms: now, elapsed_ms: now - started, output_tail: null });
+          reject(new DOMException("The probe was stopped.", "AbortError"));
+        });
+      });
     },
   };
 }

@@ -1,6 +1,7 @@
 //! Supervised child processes for quota reads: a bounded one-shot command and a short-lived
 //! JSON-RPC session. Both run in their own process group and die with it, stderr goes to null
-//! (the read never keeps what a CLI writes there), and stdout is capped in total.
+//! (the read never keeps what a CLI writes there), and stdout is capped in total. An isolated
+//! agy instance's home is made ready first, and the CLI runs with it as `HOME`.
 
 use std::ffi::{OsStr, OsString};
 use std::io;
@@ -12,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
+use liftgate_agy_home::AgyHome;
 use liftgate_provider_stateful::{
     job::{ProcessGroupGuard, configure_command_group},
     stdio_rpc::{StatefulRpcError, StdioRpcPeer},
@@ -103,11 +105,32 @@ fn find_on_path(name: &Path, search: &OsStr, windows: bool) -> Option<PathBuf> {
     })
 }
 
+/// Makes an isolated agy home ready (its keychain unlocked) off the async workers, within the
+/// read's deadline.
+async fn prepare_home(
+    home: &AgyHome,
+    probe: &QuotaProbe,
+    deadline: Instant,
+) -> Result<(), QuotaError> {
+    let home = home.clone();
+    let prepared = tokio::task::spawn_blocking(move || home.prepare());
+    match timeout_at(deadline, prepared).await {
+        Ok(Ok(result)) => result.map_err(QuotaError::Home),
+        Ok(Err(join)) => Err(QuotaError::Io(io::Error::other(join))),
+        Err(_elapsed) => Err(QuotaError::Timeout {
+            after: probe.limits.timeout,
+        }),
+    }
+}
+
 async fn spawn(
     probe: &QuotaProbe,
     stdin: Stdio,
     deadline: Instant,
 ) -> Result<(Child, ProcessGroupGuard), QuotaError> {
+    if let Some(home) = &probe.home {
+        prepare_home(home, probe, deadline).await?;
+    }
     let program = locate(probe, deadline).await?;
     let mut cmd = Command::new(&program);
     cmd.args(&probe.args)
@@ -122,6 +145,9 @@ async fn spawn(
     }
     for (key, value) in &probe.env {
         cmd.env(key, value);
+    }
+    if let Some(home) = &probe.home {
+        home.apply_env(cmd.as_std_mut());
     }
     // Own process group (a Job Object on Windows), `kill_on_drop`, no git prompts or pagers.
     configure_command_group(&mut cmd);

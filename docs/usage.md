@@ -662,8 +662,9 @@ session's tool catalog (how client tools were virtualized onto `lg`, client vs.
 wire definitions, and context composition), opt-in full-context captures, the
 session pool (idle or MCP-suspended sessions can be closed by hand, and the
 Hybrid MCP Tool Bridge and `>=300k` vision offload can be toggled live), the
-model catalog, the providers (instances, readiness, sign-in, connectivity tests,
-quota, the default provider and the optimization policy), how recent requests
+model catalog, the providers (each driver's instances wired from the gateway with
+their live requests, readiness, sign-in, forks that share an account,
+connectivity tests, quota, the default provider and the optimization policy), how recent requests
 were routed, the background scheduler (quota warming, idle-session cleanup and
 auto-update, with next runs and why a run failed) and the last lines of `agy`
 stderr. A usage view prices every request

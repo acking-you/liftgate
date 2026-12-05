@@ -5,12 +5,9 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use liftgate_agy_home::AgyHome;
 use liftgate_provider_stateful::adapters::StatefulDialect;
-use liftgate_types::{
-    acp::{ACP_PROTOCOL_VERSION, InitializeResult},
-    provider::ProviderDriverKind,
-    quota::QuotaSnapshot,
-};
+use liftgate_types::{provider::ProviderDriverKind, quota::QuotaSnapshot};
 use serde_json::{Value, json};
 use tokio::time::{Instant, timeout_at};
 
@@ -18,7 +15,7 @@ use crate::{
     agy::{AGY_USAGE_ARGS, parse_agy_usage},
     codex::{parse_codex_account, parse_codex_rate_limits},
     error::QuotaError,
-    grok::parse_grok_billing,
+    grok::{GROK_USAGE_ARGS, GROK_WHOAMI_ARGS, parse_grok_usage, parse_grok_whoami},
     transport::{RpcSession, run_one_shot},
 };
 
@@ -64,6 +61,9 @@ pub struct QuotaProbe {
     pub env: Vec<(String, String)>,
     /// Variables removed from the inherited environment before `env` is applied.
     pub env_remove: Vec<String>,
+    /// The home an isolated agy instance runs in: made ready (its keychain unlocked) before the
+    /// CLI starts with it as `HOME`.
+    pub home: Option<AgyHome>,
     pub login: ProbeLogin,
     pub limits: QuotaLimits,
 }
@@ -159,8 +159,7 @@ pub(crate) async fn read_quota_until<S: QuotaSource + Sync>(
     Ok(snapshot)
 }
 
-/// `agy -p /usage --output-format json`: a slash command the CLI answers locally, without a
-/// model turn.
+/// `agy usage --json`: the account's quota, which the CLI answers without a model turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct AgyUsage;
 
@@ -168,16 +167,16 @@ pub struct AgyUsage;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CodexRateLimits;
 
-/// `grok agent stdio` ACP extension `_x.ai/billing`, the request Grok's own `/usage` makes.
+/// `grok usage --json`: Grok Build's plan usage limit, answered by the CLI's own service.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct GrokBilling;
+pub struct GrokUsage;
 
 impl QuotaSource for AgyUsage {
     fn default_args(&self, _program: &Path) -> Vec<String> {
         AGY_USAGE_ARGS.map(str::to_owned).to_vec()
     }
 
-    /// Profile args configure `agy acp`, not the `/usage` command.
+    /// Profile args configure `agy acp`, not `agy usage`.
     fn accepts_profile_args(&self) -> bool {
         false
     }
@@ -246,19 +245,18 @@ impl QuotaSource for CodexRateLimits {
     }
 }
 
-impl QuotaSource for GrokBilling {
-    fn default_args(&self, program: &Path) -> Vec<String> {
-        StatefulDialect::GrokAcp.default_args_for_program(program, false)
+impl QuotaSource for GrokUsage {
+    fn default_args(&self, _program: &Path) -> Vec<String> {
+        GROK_USAGE_ARGS.map(str::to_owned).to_vec()
     }
 
+    /// Profile args configure `grok agent stdio`, not `grok usage`.
     fn accepts_profile_args(&self) -> bool {
-        true
+        false
     }
 
-    /// `grok` reads `XAI_API_KEY` from its environment (that is how API-key profiles reach it).
-    fn env_api_keys(&self) -> &'static [&'static str] {
-        ProviderDriverKind::GrokAcp.child_api_key_envs()
-    }
+    // Grok prefers its own sign-in to `XAI_API_KEY`, so an inherited key decides nothing; a
+    // profile with a key of its own is an API-key login before anything starts.
 
     async fn read(
         &self,
@@ -266,51 +264,81 @@ impl QuotaSource for GrokBilling {
         deadline: Instant,
         _login: &mut LoginSeen,
     ) -> Result<QuotaSnapshot, QuotaError> {
-        let rpc = RpcSession::spawn(probe, deadline).await?;
-        let init: InitializeResult = rpc
-            .request(
-                "initialize",
-                json!({
-                    "protocolVersion": ACP_PROTOCOL_VERSION,
-                    "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-                    "clientInfo": {"name": "liftgate", "version": env!("CARGO_PKG_VERSION")},
-                    "_meta": {"startupHints": {"nonInteractive": true}},
-                }),
-            )
-            .await?;
-        // ACP: the agent answers with the version it speaks; a client that does not speak it
-        // goes no further.
-        if init.protocol_version != ACP_PROTOCOL_VERSION {
-            return Err(QuotaError::ProtocolVersion {
-                version: init.protocol_version,
-                expected: ACP_PROTOCOL_VERSION,
-            });
+        let out = run_one_shot(probe, deadline).await?;
+        if out.status.success() {
+            return parse_grok_usage(&String::from_utf8_lossy(&out.stdout));
         }
-        let billing = rpc
-            .request("_x.ai/billing", json!({}))
-            .await
-            .map_err(|err| match err {
-                // ACP's "Authentication required": `grok` has no account to bill.
-                QuotaError::Rpc {
-                    code: ACP_AUTH_REQUIRED,
-                    ..
-                } => QuotaError::SignedOut,
-                other => other,
-            })?;
-        parse_grok_billing(billing)
+        // A failed read explains itself only in words; the CLI's own sign-in state tells a
+        // sign-out from everything else.
+        match grok_signed_in(probe, deadline).await {
+            Ok(false) => Err(QuotaError::SignedOut),
+            Ok(true) | Err(_) => Err(out.exit_error(probe)),
+        }
     }
 }
 
-/// The ACP error code for "Authentication required" (`grok agent stdio` only; other JSON-RPC
-/// servers use `-32000` for anything).
-const ACP_AUTH_REQUIRED: i64 = -32000;
+/// `probe`'s CLI, started the same way, with other arguments.
+fn with_args(probe: &QuotaProbe, args: &[&str]) -> QuotaProbe {
+    QuotaProbe {
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        ..probe.clone()
+    }
+}
+
+/// `grok whoami --format json`.
+async fn grok_signed_in(probe: &QuotaProbe, deadline: Instant) -> Result<bool, QuotaError> {
+    let whoami = with_args(probe, &GROK_WHOAMI_ARGS);
+    let out = run_one_shot(&whoami, deadline).await?;
+    if !out.status.success() {
+        return Err(out.exit_error(&whoami));
+    }
+    parse_grok_whoami(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// `codex login status`, which exits with `0` only when signed in. The profile's arguments
+/// before its `app-server` subcommand (a script that runs Codex, global `-c` flags) lead, as
+/// they do in a turn.
+async fn codex_signed_in(probe: &QuotaProbe, deadline: Instant) -> Result<bool, QuotaError> {
+    let lead = probe
+        .args
+        .iter()
+        .position(|arg| arg == "app-server")
+        .and_then(|at| probe.args.get(..at))
+        .unwrap_or_default();
+    let args: Vec<&str> = lead
+        .iter()
+        .map(String::as_str)
+        .chain(["login", "status"])
+        .collect();
+    let status = with_args(probe, &args);
+    Ok(run_one_shot(&status, deadline).await?.status.success())
+}
+
+/// Asks a stateful CLI, through its own status command, whether it is signed in to an account:
+/// `codex login status` or `grok whoami --format json`. `probe` is the CLI's quota probe (the
+/// same program, environment and state directory as a turn); only its arguments are replaced.
+/// `None` for a CLI without such a command (`agy`). Nothing starts for an API-key login.
+pub async fn check_sign_in(
+    driver: QuotaDriver,
+    probe: &QuotaProbe,
+) -> Option<Result<bool, QuotaError>> {
+    if probe.login != ProbeLogin::Cli {
+        return None;
+    }
+    let deadline = Instant::now() + probe.limits.timeout;
+    match driver {
+        QuotaDriver::Agy(_) => None,
+        QuotaDriver::Codex(_) => Some(codex_signed_in(probe, deadline).await),
+        QuotaDriver::Grok(_) => Some(grok_signed_in(probe, deadline).await),
+    }
+}
 
 /// The quota source of each stateful provider driver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum QuotaDriver {
     Agy(AgyUsage),
     Codex(CodexRateLimits),
-    Grok(GrokBilling),
+    Grok(GrokUsage),
 }
 
 impl QuotaDriver {
@@ -320,7 +348,7 @@ impl QuotaDriver {
         match kind {
             ProviderDriverKind::AgyAcp => Some(Self::Agy(AgyUsage)),
             ProviderDriverKind::CodexAppServer => Some(Self::Codex(CodexRateLimits)),
-            ProviderDriverKind::GrokAcp => Some(Self::Grok(GrokBilling)),
+            ProviderDriverKind::GrokAcp => Some(Self::Grok(GrokUsage)),
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini => None,
@@ -376,7 +404,7 @@ mod tests {
     const ALL: [QuotaDriver; 3] = [
         QuotaDriver::Agy(AgyUsage),
         QuotaDriver::Codex(CodexRateLimits),
-        QuotaDriver::Grok(GrokBilling),
+        QuotaDriver::Grok(GrokUsage),
     ];
 
     fn probe(program: &str, args: &[&str]) -> QuotaProbe {
@@ -386,6 +414,7 @@ mod tests {
             cwd: std::env::temp_dir(),
             env: Vec::new(),
             env_remove: Vec::new(),
+            home: None,
             login: ProbeLogin::Cli,
             limits: QuotaLimits::default(),
         }
@@ -394,7 +423,7 @@ mod tests {
     #[test]
     fn dispatch_adds_no_state() {
         assert_eq!(
-            size_of::<AgyUsage>() + size_of::<CodexRateLimits>() + size_of::<GrokBilling>(),
+            size_of::<AgyUsage>() + size_of::<CodexRateLimits>() + size_of::<GrokUsage>(),
             0
         );
         assert_eq!(size_of::<QuotaDriver>(), 1);
@@ -496,7 +525,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("liftgate-quota-hung-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let fifo = dir.join("alive");
-        for driver in [QuotaDriver::Agy(AgyUsage), QuotaDriver::Grok(GrokBilling)] {
+        for driver in [QuotaDriver::Agy(AgyUsage), QuotaDriver::Grok(GrokUsage)] {
             // The CLI holds the FIFO open for as long as it lives.
             let _ = std::fs::remove_file(&fifo);
             let made = std::process::Command::new("mkfifo").arg(&fifo).status();
@@ -533,71 +562,140 @@ mod tests {
             .unwrap();
         assert_eq!(snap.plan.as_deref(), Some("plus"));
         assert!((snap.groups[0].meters[0].remaining.unwrap().get() - 0.6).abs() < 1e-9);
+    }
 
-        // An older CLI without the method is "unsupported", not a transient upstream error.
-        let grok = r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'; read -r b; echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32601,"message":"Method not found"}}'; sleep 5"#;
-        let err = read_quota(&GrokBilling, &probe("/bin/sh", &["-c", grok]))
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), QuotaFailureKind::Unsupported);
-        assert_eq!(
-            err.to_failure().message,
-            "this CLI version has no `_x.ai/billing` method"
-        );
-
-        // Other JSON-RPC errors keep their code, never the CLI's message text.
-        let failing = r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'; read -r b; echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"proxy http://user:secret@10.0.0.1 refused"}}'; sleep 5"#;
-        let failure = read_quota(&GrokBilling, &probe("/bin/sh", &["-c", failing]))
-            .await
-            .unwrap_err()
-            .to_failure();
-        assert_eq!(failure.kind, QuotaFailureKind::Upstream);
-        assert_eq!(
-            failure.message,
-            "`_x.ai/billing` failed with JSON-RPC error -32603"
-        );
-
-        // ACP's "Authentication required" means signed out (a lasting state, not a hiccup).
-        let signed_out = r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'; read -r b; echo '{"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"Authentication required"}}'; sleep 5"#;
-        let err = read_quota(&GrokBilling, &probe("/bin/sh", &["-c", signed_out]))
-            .await
-            .unwrap_err();
-        assert_eq!(err.kind(), QuotaFailureKind::SignedOut);
+    /// A stand-in `grok`/`codex` that answers each subcommand with a canned script.
+    #[cfg(unix)]
+    fn fake_cli(name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "liftgate-quota-fake-{}-{}",
+            std::process::id(),
+            name
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn grok_reads_billing_only_after_a_handshake_in_its_protocol() {
-        // Answers billing to anyone who asks; the read must not ask.
-        let billing = r#"read -r b; echo '{"jsonrpc":"2.0","id":2,"result":{"planName":"SuperGrok"}}'; sleep 5"#;
-        for init in [
-            r#"{}"#,
-            r#"{"protocolVersion":"1"}"#,
-            r#"{"protocolVersion":2}"#,
-        ] {
-            let script = format!(
-                r#"read -r a; echo '{{"jsonrpc":"2.0","id":1,"result":{init}}}'; {billing}"#
-            );
-            let err = read_quota(&GrokBilling, &probe("/bin/sh", &["-c", &script]))
-                .await
-                .unwrap_err();
-            assert_eq!(err.kind(), QuotaFailureKind::Malformed, "{init}: {err:?}");
-        }
-        let script = format!(
-            r#"read -r a; echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":2}}}}'; {billing}"#
-        );
-        let err = read_quota(&GrokBilling, &probe("/bin/sh", &["-c", &script]))
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(
-                err,
-                QuotaError::ProtocolVersion {
-                    version: 2,
-                    expected: 1
-                }
+    async fn an_isolated_agy_reads_its_quota_in_its_own_home() {
+        let home_dir =
+            std::env::temp_dir().join(format!("liftgate-quota-agy-home-{}", std::process::id()));
+        let usage = r#"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"G","buckets":[{"id":"w","window":"weekly","remaining_fraction":0.5}]}]}}}"#;
+        // Answers only as `agy usage --json`, in the instance's home, without the user's XDG
+        // directories.
+        let agy = fake_cli(
+            "agy-home",
+            &format!(
+                r#"[ "$*" = "usage --json" ] || exit 2
+[ "$HOME" = "{}" ] || exit 3
+[ -z "$XDG_CONFIG_HOME" ] || exit 4
+echo '{usage}'"#,
+                home_dir.display()
             ),
-            "{err:?}"
+        );
+        let mut p = probe(agy.to_str().unwrap(), &[]);
+        p.args = AgyUsage.default_args(&agy);
+        p.env = vec![("XDG_CONFIG_HOME".to_owned(), "/users/own/config".to_owned())];
+        p.home = Some(AgyHome::new(&home_dir));
+        let snap = read_quota(&AgyUsage, &p).await.unwrap();
+        assert_eq!(snap.groups[0].meters[0].id, "w");
+        // The home was made ready first: owner-only, with its own keychain on macOS.
+        #[cfg(target_os = "macos")]
+        assert!(home_dir.join(liftgate_agy_home::KEYCHAIN).is_file());
+        let _ = std::fs::remove_dir_all(&home_dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grok_reads_usage_and_tells_a_sign_out_from_other_failures() {
+        let usage = r#"{"status":"ok","plan":"Ultra","period":"monthly","usedPercent":40,"resetsAt":"2026-12-16T17:58:29Z"}"#;
+        let ok = fake_cli(
+            "grok-ok",
+            &format!("[ \"$1\" = usage ] && echo '{usage}' && exit 0; exit 9"),
+        );
+        let mut p = probe(ok.to_str().unwrap(), &[]);
+        p.args = GrokUsage.default_args(&ok);
+        let snap = read_quota(&GrokUsage, &p).await.unwrap();
+        assert_eq!(snap.plan.as_deref(), Some("Ultra"));
+        assert!((snap.groups[0].meters[0].remaining.unwrap().get() - 0.6).abs() < 1e-9);
+
+        // `grok usage` fails in words; `grok whoami` says whether that was a sign-out.
+        let signed_out = fake_cli(
+            "grok-out",
+            r#"case "$1" in usage) echo 'Error: Not signed in (token sk-1)' >&2; exit 1;; whoami) echo '{"status":"unauthenticated","isAuthenticated":false}';; esac"#,
+        );
+        p.program = signed_out;
+        let err = read_quota(&GrokUsage, &p).await.unwrap_err();
+        assert_eq!(err.kind(), QuotaFailureKind::SignedOut);
+        assert_eq!(
+            check_sign_in(QuotaDriver::Grok(GrokUsage), &p)
+                .await
+                .map(Result::ok),
+            Some(Some(false))
+        );
+
+        let broken = fake_cli(
+            "grok-broken",
+            r#"case "$1" in usage) exit 3;; whoami) echo '{"isAuthenticated":true,"userInfo":{"email":"a@example.com"}}';; esac"#,
+        );
+        p.program = broken;
+        let failure = read_quota(&GrokUsage, &p).await.unwrap_err().to_failure();
+        assert_eq!(failure.kind, QuotaFailureKind::Upstream);
+        assert!(
+            failure.message.ends_with("exited with status 3"),
+            "{}",
+            failure.message
+        );
+        assert_eq!(
+            check_sign_in(QuotaDriver::Grok(GrokUsage), &p)
+                .await
+                .map(Result::ok),
+            Some(Some(true))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sign_in_checks_use_the_cli_status_command_and_never_an_api_key() {
+        let codex = fake_cli(
+            "codex",
+            r#"[ "$1 $2" = "login status" ] && [ "$CODEX_HOME" = /signed-in ] && exit 0; exit 1"#,
+        );
+        let mut p = probe(codex.to_str().unwrap(), &["app-server"]);
+        p.env = vec![("CODEX_HOME".to_owned(), "/signed-in".to_owned())];
+        let driver = QuotaDriver::Codex(CodexRateLimits);
+        assert_eq!(
+            check_sign_in(driver, &p).await.map(Result::ok),
+            Some(Some(true))
+        );
+        p.env = vec![("CODEX_HOME".to_owned(), "/elsewhere".to_owned())];
+        assert_eq!(
+            check_sign_in(driver, &p).await.map(Result::ok),
+            Some(Some(false))
+        );
+        assert!(
+            check_sign_in(QuotaDriver::Agy(AgyUsage), &p)
+                .await
+                .is_none()
+        );
+        p.login = ProbeLogin::ApiKey;
+        assert!(check_sign_in(driver, &p).await.is_none());
+
+        // A script that runs Codex keeps its place in front of the status command.
+        let node = fake_cli(
+            "node",
+            r#"[ "$1 $2 $3" = "/opt/codex.js login status" ] && exit 0; exit 1"#,
+        );
+        let mut p = probe(node.to_str().unwrap(), &["/opt/codex.js", "app-server"]);
+        p.login = ProbeLogin::Cli;
+        assert_eq!(
+            check_sign_in(driver, &p).await.map(Result::ok),
+            Some(Some(true))
         );
     }
 
@@ -666,16 +764,13 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn an_rpc_cli_that_exits_after_its_handshake_fails_fast() {
-        // Answers `initialize`, then exits before the billing request arrives.
+        // Answers `initialize`, then exits before the account request arrives.
         let p = probe(
             "/bin/sh",
-            &[
-                "-c",
-                r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'"#,
-            ],
+            &["-c", r#"read -r a; echo '{"id":1,"result":{}}'"#],
         );
         let started = std::time::Instant::now();
-        let err = read_quota(&GrokBilling, &p).await.unwrap_err();
+        let err = read_quota(&CodexRateLimits, &p).await.unwrap_err();
         assert!(matches!(err, QuotaError::ChannelClosed), "{err:?}");
         assert!(
             started.elapsed() < Duration::from_secs(10),
@@ -690,7 +785,7 @@ mod tests {
         let flood = r#"read -r a; while :; do echo '{"method":"noise","params":{"pad":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}'; done"#;
         let mut p = probe("/bin/sh", &["-c", flood]);
         p.limits.max_output_bytes = 64 * 1024;
-        let err = read_quota(&GrokBilling, &p).await.unwrap_err();
+        let err = read_quota(&CodexRateLimits, &p).await.unwrap_err();
         assert!(
             matches!(err, QuotaError::OutputTooLarge { limit } if limit == 64 * 1024),
             "{err:?}"

@@ -1,161 +1,138 @@
-import * as React from "react";
-import { useMemo, useState } from "react";
-import { ArrowRight, Play, Sparkles } from "lucide-react";
-import { CopyButton } from "@/components/CopyButton";
-import { Button, Card, EmptyState, Pill, SearchInput, Segmented } from "@/components/ui";
+import type * as React from "react";
+import { useMemo } from "react";
+import { ArrowRight, Settings2, Sparkles } from "lucide-react";
+import { ProviderLogo } from "@/components/Brand";
+import { InstanceModels } from "@/components/InstanceModels";
+import { instancesByGroup } from "@/components/providers/model";
+import { InstanceSelect, READINESS_TONE, titleOf } from "@/components/providers/parts";
+import { Button, Card, Dot, EmptyState, Pill } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
-import { useRevisionResource } from "@/hooks/useResource";
-import { formatPrice } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { modelFamily } from "@/lib/stats";
-import type { ModelPrice, ModelPricingEntry } from "@/types/telemetry";
+import { useRunningByInstance } from "@/lib/probes";
+import { driverLabel, providerReadiness, sortProviders } from "@/lib/provider";
+import type { ProviderTelemetrySummary } from "@/types/telemetry";
+import type { ViewProps } from "@/views/types";
 
-type Family = "all" | "gemini" | "claude" | "other";
-
-/** Price entry and effective price for every model id the pricing endpoint lists. */
-function priceIndex(entries: ModelPricingEntry[]): Map<string, ModelPrice | null> {
-  const out = new Map<string, ModelPrice | null>();
-  for (const entry of entries) {
-    const price = entry.custom_price ?? entry.default_price;
-    for (const id of entry.model_ids) out.set(id, price);
-  }
-  return out;
+/** The second-level menu: every instance, grouped like the Providers tabs. */
+function InstanceMenu({
+  providers,
+  selectedId,
+  running,
+  onSelect,
+}: {
+  providers: readonly ProviderTelemetrySummary[];
+  selectedId: string;
+  /** Probes running per instance. */
+  running: ReadonlyMap<string, number>;
+  onSelect: (id: string) => void;
+}): React.JSX.Element {
+  const { m } = useI18n();
+  const groups = useMemo(() => instancesByGroup(providers), [providers]);
+  return (
+    <nav aria-label={m.infra.models.menuLabel} className="lg-card min-w-0 p-2">
+      {/* Phones pick from one list; wider screens keep the menu open beside the models. */}
+      <InstanceSelect
+        className="lg-input w-full lg:hidden"
+        ariaLabel={m.infra.models.menuLabel}
+        providers={providers}
+        value={selectedId}
+        onChange={onSelect}
+      />
+      <div className="hidden flex-col gap-3 lg:flex">
+        {groups.map(({ group, instances }) => (
+          <div key={group} className="flex flex-col gap-0.5">
+            <span className="px-2 pt-1 pb-0.5 text-[11.5px] font-medium text-fg-4">{m.providers.flow.groups[group]}</span>
+            {instances.map((p) => {
+              const readiness = providerReadiness(p);
+              const busy = (running.get(p.id) ?? 0) > 0;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-current={p.id === selectedId ? "page" : undefined}
+                  title={titleOf(p)}
+                  onClick={() => onSelect(p.id)}
+                  className="flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13px] text-fg-2 transition-colors hover:bg-hover hover:text-fg aria-[current=page]:bg-accent-soft aria-[current=page]:font-medium aria-[current=page]:text-accent"
+                >
+                  <ProviderLogo provider={p} size={18} className={p.enabled ? undefined : "opacity-50 grayscale"} />
+                  <span className="min-w-0 flex-1 truncate">{p.id}</span>
+                  {busy ? (
+                    <Dot tone="accent" live />
+                  ) : (
+                    readiness !== "ready" && <Dot tone={readiness === "disabled" ? "neutral" : "warn"} />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </nav>
+  );
 }
 
-export function ModelsView({
-  onProbe,
-  onEditPrices,
-}: {
-  onProbe: (modelId: string) => void;
-  onEditPrices: () => void;
-}): React.JSX.Element {
-  const { client, snapshot, baseUrl } = useGateway();
+/**
+ * Every instance's models as the gateway serves them, picked from a second-level menu grouped
+ * like the Providers tabs; the instance's own page opens the same list from its panel.
+ */
+export function ModelsView({ arg, navigate }: ViewProps): React.JSX.Element {
+  const { snapshot } = useGateway();
   const { m } = useI18n();
   const t = m.infra.models;
-  const models = useMemo(() => snapshot?.available_models ?? [], [snapshot?.available_models]);
-  const defaultModel = snapshot?.acp_process.default_model;
-  const [family, setFamily] = useState<Family>("all");
-  const [query, setQuery] = useState("");
-  const pricingSupported = snapshot?.usage !== undefined;
-  const pricing = useRevisionResource(
-    pricingSupported ? () => client.pricing() : null,
-    `${baseUrl}|${client.demo}|pricing`,
-    snapshot?.usage?.revision ?? -1,
-  );
-  const prices = useMemo(() => priceIndex(pricing.data?.entries ?? []), [pricing.data]);
+  const providers = useMemo(() => sortProviders(snapshot?.providers ?? []), [snapshot?.providers]);
+  const running = useRunningByInstance();
+  const selected = providers.find((p) => p.id === arg) ?? providers.find((p) => p.active) ?? providers[0];
 
-  const counts = useMemo(() => {
-    const out = { gemini: 0, claude: 0, other: 0 };
-    for (const model of models) out[modelFamily(model.modelId)] += 1;
-    return out;
-  }, [models]);
+  if (!snapshot || !selected) {
+    return (
+      <Card>
+        <EmptyState icon={<Sparkles />} title={t.none} hint={t.noneHint} />
+      </Card>
+    );
+  }
 
-  const shown = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return models.filter((model) => {
-      if (family !== "all" && modelFamily(model.modelId) !== family) return false;
-      return q === "" || model.modelId.toLowerCase().includes(q) || model.name.toLowerCase().includes(q);
-    });
-  }, [models, family, query]);
-
+  const readiness = providerReadiness(selected);
   return (
-    <Card
-      flush
-      title={t.title(models.length)}
-      actions={
-        pricingSupported ? (
-          pricing.status === "error" ? (
-            <button type="button" className="lg-link text-err" onClick={pricing.reload}>
-              {t.reloadPrices}
-            </button>
-          ) : (
-            <button type="button" className="lg-link" onClick={onEditPrices}>
-              {t.editPrices}
-              <ArrowRight />
-            </button>
-          )
-        ) : undefined
-      }
-    >
-      <div className="lg-toolbar">
-        <Segmented<Family>
-          ariaLabel={t.familyFilter}
-          value={family}
-          onChange={setFamily}
-          options={[
-            { value: "all", label: t.all, count: models.length },
-            { value: "gemini", label: "Gemini", count: counts.gemini },
-            { value: "claude", label: "Claude", count: counts.claude },
-            { value: "other", label: t.other, count: counts.other },
-          ]}
+    <div className="grid items-start gap-4 lg:grid-cols-[220px_minmax(0,1fr)]">
+      <InstanceMenu
+        providers={providers}
+        selectedId={selected.id}
+        running={running}
+        onSelect={(id) => navigate("models", id)}
+      />
+      <section className="lg-card min-w-0" aria-labelledby="lg-models-title">
+        <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-line px-5 py-4">
+          <ProviderLogo provider={selected} size={30} className={selected.enabled ? undefined : "opacity-50 grayscale"} />
+          <div className="min-w-0 flex-1 basis-60">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <h2 id="lg-models-title" className="m-0 truncate text-[15px] font-semibold text-fg">
+                {titleOf(selected)}
+              </h2>
+              <Pill tone={READINESS_TONE[readiness]}>{m.providers.status[readiness]}</Pill>
+            </div>
+            <div className="mt-0.5 truncate text-[12px] text-fg-3">
+              <code className="lg-num">{selected.id}</code> · {driverLabel(selected.driver)}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {snapshot.usage !== undefined && (
+              <button type="button" className="lg-link" onClick={() => navigate("usage")}>
+                {t.editPrices}
+                <ArrowRight />
+              </button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => navigate("providers", selected.id)}>
+              <Settings2 />
+              {t.openInstance}
+            </Button>
+          </div>
+        </header>
+        <InstanceModels
+          key={selected.id}
+          provider={selected}
+          onOpenTask={(taskId) => navigate("overview", taskId)}
         />
-        <SearchInput value={query} onChange={setQuery} placeholder={t.search} className="w-full sm:w-64" />
-      </div>
-      {shown.length === 0 ? (
-        <EmptyState
-          icon={<Sparkles />}
-          title={models.length === 0 ? t.none : t.noMatch}
-          hint={models.length === 0 ? t.noneHint : t.noMatchHint}
-        />
-      ) : (
-        <div className="lg-table-wrap">
-          <table className="lg-table">
-            <thead>
-              <tr>
-                <th>{t.id}</th>
-                <th className="hide-sm">{t.name}</th>
-                {pricingSupported && <th className="num hide-sm">{t.price}</th>}
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((model) => {
-                const price = prices.get(model.modelId);
-                return (
-                  <tr key={model.modelId}>
-                    <td>
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="lg-num text-[12.5px] font-medium text-fg">{model.modelId}</span>
-                        <CopyButton value={model.modelId} title={t.copyId} />
-                        {model.modelId === defaultModel && <Pill tone="accent">{t.default}</Pill>}
-                      </span>
-                    </td>
-                    <td className="hide-sm text-fg-3">{model.name || "—"}</td>
-                    {pricingSupported && (
-                      <td className="num hide-sm whitespace-nowrap">
-                        {price ? (
-                          <span
-                            className="lg-num text-[12px] text-fg-2"
-                            title={t.priceHint(
-                              formatPrice(price.input),
-                              formatPrice(price.cached_input),
-                              formatPrice(price.output),
-                            )}
-                          >
-                            {formatPrice(price.input)}
-                            <span className="text-fg-4"> / </span>
-                            {formatPrice(price.output)}
-                          </span>
-                        ) : pricing.data ? (
-                          <span className="text-[11.5px] text-warn">{t.unpriced}</span>
-                        ) : (
-                          <span className="text-fg-4">—</span>
-                        )}
-                      </td>
-                    )}
-                    <td className="text-right">
-                      <Button size="sm" onClick={() => onProbe(model.modelId)}>
-                        <Play />
-                        {t.probe}
-                      </Button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </Card>
+      </section>
+    </div>
   );
 }

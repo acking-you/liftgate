@@ -345,3 +345,43 @@ fn a_sweep_keeps_the_updater_note_only_for_failures() {
     let notes: Vec<_> = report.targets.iter().map(|t| t.note.as_deref()).collect();
     assert_eq!(notes, [None, Some("npm exited with status 1")]);
 }
+
+#[test]
+fn rows_call_a_target_missing_only_after_it_was_probed() {
+    let switches = FleetSwitchSnapshot::default();
+    let ledger = AutoUpdateLedger::default();
+    let row = |probed: Option<&[ProbedTargetInfo; AutoUpdateTarget::ALL.len()]>| {
+        build_target_telemetry_rows(switches, &ledger, probed, AutoUpdateCliOverrides::default())
+            .into_iter()
+            .find(|row| row.target == AutoUpdateTarget::Codex)
+            .map(|row| row.last_status)
+    };
+    // Before the first sweep reads versions, a never-checked CLI is not called missing.
+    assert_eq!(row(None), Some(AutoUpdateLastOutcome::NeverChecked));
+    let probed: [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] = Default::default();
+    assert_eq!(
+        row(Some(&probed)),
+        Some(AutoUpdateLastOutcome::NotInstalled)
+    );
+
+    // A start flag pins lg and agy; the rows say so.
+    let pinned = build_target_telemetry_rows(
+        switches,
+        &ledger,
+        None,
+        AutoUpdateCliOverrides {
+            lg: Some(false),
+            agy: None,
+        },
+    );
+    assert!(
+        pinned
+            .iter()
+            .any(|r| r.target == AutoUpdateTarget::Liftgate && r.pinned && !r.enabled)
+    );
+    assert!(
+        pinned
+            .iter()
+            .all(|r| r.target == AutoUpdateTarget::Liftgate || !r.pinned)
+    );
+}

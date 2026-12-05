@@ -114,6 +114,10 @@ pub struct AutoUpdateTargetTelemetry {
     pub last_status: AutoUpdateLastOutcome,
     #[serde(default)]
     pub note: Option<String>,
+    /// A start flag (`--lg-auto-update`, `--agy-auto-update` or a `--no-` form) decides
+    /// `enabled`, so a settings change takes effect only after a restart without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// Fleet-wide idle auto-update configuration and status published by the gateway daemon.
@@ -166,6 +170,19 @@ pub struct ProviderTelemetrySummary {
     pub isolated_state: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
+    /// `data_dir` is the instance's own, `<state root>/providers/<id>`: deleting the instance with
+    /// its sign-in removes it unless another instance signs in with it. Any other directory is
+    /// kept.
+    #[serde(default)]
+    pub managed_state: bool,
+    /// The dashboard may open this instance's official CLI sign-in in a terminal on the gateway
+    /// host (`agy acp --login`, or `codex login` without an API key, in a managed state location).
+    #[serde(default)]
+    pub native_login: bool,
+    /// Other instances that sign in to the same account: the same CLI login state, environment
+    /// variable or stored key. Only which instances match is reported, never the credential.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares_sign_in_with: Vec<String>,
 }
 
 /// Request-time readiness of a configured provider, shared by `lg provider`, `lg top` and the dashboard.

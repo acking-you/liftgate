@@ -102,3 +102,40 @@ fn settings_toggle_interval_and_reset_persist_cleanly() {
     assert!(!reset.harness_auto_update.opencode);
     assert_eq!(reset.auto_update_interval_mins.get(), 120);
 }
+
+#[test]
+fn a_dashboard_change_saves_switches_and_interval_like_the_cli() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StatePaths::resolve(Some(tmp.path().to_path_buf())).unwrap();
+    let change = FleetChange {
+        reset: false,
+        targets: [
+            (AutoUpdateTarget::Codex, true),
+            (AutoUpdateTarget::Liftgate, false),
+        ]
+        .into(),
+        interval_mins: AutoUpdateIntervalMins::try_new(60).ok(),
+    };
+    apply_fleet_change(&paths, &change).unwrap();
+    let settings = paths.read_settings().unwrap();
+    assert!(settings.is_auto_update_enabled(AutoUpdateTarget::Codex));
+    assert!(!settings.is_auto_update_enabled(AutoUpdateTarget::Liftgate));
+    assert!(
+        settings.is_auto_update_enabled(AutoUpdateTarget::Agy),
+        "untouched targets stay"
+    );
+    assert_eq!(settings.auto_update_interval_mins.get(), 60);
+
+    // Reset restores the default switches first, then applies the rest; the interval stays.
+    let reset = FleetChange {
+        reset: true,
+        targets: [(AutoUpdateTarget::Pi, true)].into(),
+        interval_mins: None,
+    };
+    apply_fleet_change(&paths, &reset).unwrap();
+    let settings = paths.read_settings().unwrap();
+    assert!(settings.is_auto_update_enabled(AutoUpdateTarget::Liftgate));
+    assert!(!settings.is_auto_update_enabled(AutoUpdateTarget::Codex));
+    assert!(settings.is_auto_update_enabled(AutoUpdateTarget::Pi));
+    assert_eq!(settings.auto_update_interval_mins.get(), 60);
+}

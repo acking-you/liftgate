@@ -84,10 +84,13 @@ pub const HEADER_OPTIMIZATION_MODE: &str = "x-liftgate-optimization";
 const MAX_LOCAL_CONTINUATION_STEPS: usize = 8;
 
 pub use liftgate_provider_registry::{
-    ProviderRegistry, ProviderRegistryError, ProviderSnapshot,
+    ProviderRegistry, ProviderRegistryError, ProviderSnapshot, RemovedStateDir,
     ResolvedProvider as ResolvedRequestProvider, RouteHints, StoredResponseContinuation,
     resolve_data_dir_against,
 };
+
+/// Dashboard sign-in sessions, shared with `lg provider login`.
+pub use liftgate_login_sessions as login;
 
 /// Gateway-side provider registry: the persisted [`ProviderRegistry`] (profiles, credentials,
 /// session pins, continuation stores) plus runtime-only resources owned by this process — the
@@ -160,6 +163,9 @@ pub enum ProviderProbeError {
         source_label: String,
     },
 
+    #[error("provider `{provider_id}` could not start a session: {detail}")]
+    SessionFailed { provider_id: String, detail: String },
+
     #[error("provider `{provider_id}` failed the connectivity probe")]
     Upstream {
         provider_id: String,
@@ -182,6 +188,7 @@ impl ProviderProbeError {
             Self::MissingEndpoint { .. } => "missing_endpoint",
             Self::MissingCredentials { .. } => "missing_credentials",
             Self::BinaryNotFound { .. } => "binary_not_found",
+            Self::SessionFailed { .. } => "session_failed",
             Self::Upstream { source, .. } => match source {
                 PlatformApiError::MissingCredentials { .. } => "missing_credentials",
                 PlatformApiError::AuthenticationFailed { .. } => "authentication_failed",
@@ -385,8 +392,16 @@ impl ProviderRuntimeRegistry {
         };
         match profile.driver {
             ProviderDriverKind::AgyAcp => {
-                let models = agy_backend.refresh_models_if_empty().await;
-                report.models_discovered = Some(models.len());
+                // agy has no sign-in status command and a cached model list proves nothing about
+                // the login: a session must start.
+                let session = agy_backend.create_session("").await.map_err(|err| {
+                    ProviderProbeError::SessionFailed {
+                        provider_id: profile.id.as_str().to_owned(),
+                        detail: err.to_string(),
+                    }
+                })?;
+                let _ = agy_backend.close_session(&session.session_id).await;
+                report.models_discovered = Some(agy_backend.available_models().len());
             }
             ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
                 let binary = profile

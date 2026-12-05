@@ -32,7 +32,7 @@ impl LiveAcpClient {
             Err(err) => {
                 tracing::warn!(
                     error = %err,
-                    "initial model catalog probe deferred (run `lg agy login` if sign-in is required); gateway will auto-reconnect on next request"
+                    "initial model catalog probe deferred (sign in with `lg agy login`, or `lg provider login <id>` for an instance with a sign-in of its own); gateway will auto-reconnect on next request"
                 );
             }
         }

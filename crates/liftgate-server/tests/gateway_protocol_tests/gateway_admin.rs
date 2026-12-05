@@ -256,32 +256,107 @@ async fn launcher_inventory_requires_dashboard_origin_and_gateway_auth() {
 }
 
 #[tokio::test]
-async fn native_instance_login_requires_local_origin_auth_and_fixed_arguments()
+async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
 -> Result<(), Box<dyn std::error::Error>> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpListener, TcpStream};
+    use liftgate_types::provider::{
+        ApiKeySource, ProviderDriverKind, ProviderId, ProviderProfileConfig,
+    };
     let state = test_state(
         Arc::new(MockAcpBackend::new(Vec::new())),
         30,
         Some("test-key"),
     );
-    let root = std::env::temp_dir().join(format!("lg-dashboard-login-{}", uuid::Uuid::new_v4()));
+    let root = std::env::temp_dir().join(format!("lg-fork-route-{}", uuid::Uuid::new_v4()));
+    let registry = Arc::new(
+        liftgate_server::provider_runtime::ProviderRuntimeRegistry::load_from_dir(
+            &root,
+            &ModelId::fallback_primary(),
+            None,
+        )?,
+    );
+    let mut corp = ProviderProfileConfig::builtin(
+        ProviderId::try_new("corp")?,
+        ProviderDriverKind::AnthropicMessages,
+    );
+    corp.auth = ApiKeySource::Stored;
+    registry.upsert_provider(corp, Some("sk-test-only".into()))?;
+    state.telemetry.set_provider_registry(Arc::clone(&registry));
+    let app = build_router(state);
+    let origin = "http://127.0.0.1:8787";
+    for (source, from, body, status) in [
+        ("corp", "https://example.org", "{}", StatusCode::FORBIDDEN),
+        ("missing", origin, "{}", StatusCode::NOT_FOUND),
+        (
+            "corp",
+            origin,
+            r#"{"new_id":"Not An Id"}"#,
+            StatusCode::BAD_REQUEST,
+        ),
+        ("corp", origin, "{}", StatusCode::CREATED),
+        (
+            "corp",
+            origin,
+            r#"{"new_id":"corp-fork"}"#,
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/api/telemetry/providers/{source}/fork"))
+            .header("host", "127.0.0.1:8787")
+            .header("origin", from)
+            .header("authorization", "Bearer test-key")
+            .header("content-type", "application/json")
+            .body(Body::from(body))?;
+        let response = app.clone().oneshot(request).await?;
+        assert_eq!(response.status(), status, "{source} {body}");
+        let text = response.into_body().collect().await?.to_bytes();
+        assert!(!String::from_utf8_lossy(&text).contains("sk-test-only"));
+    }
+    let fork = ProviderId::try_new("corp-fork")?;
+    assert!(registry.has_stored_key(&fork));
+    let shared = registry.snapshot().providers;
+    assert!(
+        shared
+            .iter()
+            .any(|p| p.id == "corp" && p.shares_sign_in_with == ["corp-fork"])
+    );
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+type Launched = Arc<std::sync::Mutex<Vec<liftgate_server::routes::LoginLaunch>>>;
+
+/// A loopback gateway whose dashboard sign-ins are recorded instead of opening a terminal.
+async fn login_gateway(
+    root: &std::path::Path,
+) -> Result<
+    (
+        std::net::SocketAddr,
+        Launched,
+        tokio::sync::oneshot::Sender<()>,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let state = test_state(
+        Arc::new(MockAcpBackend::new(Vec::new())),
+        30,
+        Some("test-key"),
+    );
     let registry = liftgate_server::provider_runtime::ProviderRuntimeRegistry::load_from_dir(
-        &root,
+        root,
         &ModelId::fallback_primary(),
         None,
     )?;
     state.telemetry.set_provider_registry(Arc::new(registry));
-    let expected = root.join("providers/agy-2");
-    let opened = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let record = Arc::clone(&opened);
+    let launched: Launched = Arc::default();
+    let record = Arc::clone(&launched);
     let app =
-        liftgate_server::routes::DashboardLogin::install(build_router(state), move |dir, _| {
-            assert_eq!(dir.as_ref(), Some(&expected));
-            record.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            true
+        liftgate_server::routes::DashboardLogin::install(build_router(state), move |launch| {
+            record.lock().map(|mut l| l.push(launch)).is_ok()
         });
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let task = tokio::spawn(liftgate_server::routes::serve_router(
@@ -291,24 +366,48 @@ async fn native_instance_login_requires_local_origin_auth_and_fixed_arguments()
             let _ = stopped.await;
         },
     ));
-    let post = async |path: &str,
-                      origin: &str,
-                      key: &str,
-                      body: &str|
-           -> Result<String, std::io::Error> {
-        let mut tcp = TcpStream::connect(addr).await?;
-        tcp.write_all(format!("POST /api/telemetry/providers/{path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nAuthorization: Bearer {key}\r\nX-Liftgate-Client: dashboard\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await?;
-        let mut response = String::new();
-        tcp.take(8192).read_to_string(&mut response).await?;
-        Ok(response)
-    };
+    Ok((addr, launched, stop, task))
+}
+
+/// One dashboard request to `/api/telemetry/providers/{path}` over a fresh connection.
+async fn dashboard_call(
+    addr: std::net::SocketAddr,
+    method: &str,
+    path: &str,
+    origin: &str,
+    key: &str,
+    body: &str,
+) -> Result<String, std::io::Error> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut tcp = tokio::net::TcpStream::connect(addr).await?;
+    tcp.write_all(format!("{method} /api/telemetry/providers/{path} HTTP/1.1\r\nHost: {addr}\r\nOrigin: {origin}\r\nAuthorization: Bearer {key}\r\nX-Liftgate-Client: dashboard\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await?;
+    let mut response = String::new();
+    tcp.take(16 * 1024).read_to_string(&mut response).await?;
+    Ok(response)
+}
+
+#[tokio::test]
+async fn native_instance_login_requires_local_origin_auth_and_fixed_arguments()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("lg-dashboard-login-{}", uuid::Uuid::new_v4()));
+    let (addr, launched, stop, task) = login_gateway(&root).await?;
     let origin = format!("http://{addr}");
-    let created = post("instances", &origin, "test-key", r#"{"driver":"agy_acp"}"#).await?;
+    // An agy instance signs in on its own only where a home keeps its sign-in apart; a Codex
+    // instance does everywhere.
+    let (driver, id) = if liftgate_provider_instances::ISOLATES_SIGN_IN {
+        ("agy_acp", "agy-2")
+    } else {
+        ("codex_app_server", "codex-app-server-2")
+    };
+    let new = format!(r#"{{"driver":"{driver}"}}"#);
+    let created = dashboard_call(addr, "POST", "instances", &origin, "test-key", &new).await?;
     assert!(
-        created.starts_with("HTTP/1.1 201") && created.contains("agy-2"),
+        created.starts_with("HTTP/1.1 201") && created.contains(id),
         "{created}"
     );
-    let login = r#"{"provider_id":"agy-2"}"#;
+    let login = format!(r#"{{"provider_id":"{id}"}}"#);
+    let login = login.as_str();
+    let mut accepted = String::new();
     for (from, key, body, status) in [
         ("https://example.org", "test-key", login, "403"),
         ("http://localhost:1", "test-key", login, "403"),
@@ -325,16 +424,89 @@ async fn native_instance_login_requires_local_origin_auth_and_fixed_arguments()
             r#"{"provider_id":"openai"}"#,
             "422",
         ),
-        (origin.as_str(), "test-key", login, "200"),
+        (origin.as_str(), "test-key", login, "202"),
         (origin.as_str(), "test-key", login, "429"),
     ] {
-        let response = post("login", from, key, body).await?;
+        let response = dashboard_call(addr, "POST", "login", from, key, body).await?;
         assert!(
             response.starts_with(&format!("HTTP/1.1 {status}")),
             "{response}"
         );
+        if status == "202" {
+            accepted = response;
+        }
     }
-    assert_eq!(opened.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let launch = launched
+        .lock()
+        .map_err(|_| "poisoned")?
+        .pop()
+        .ok_or("nothing launched")?;
+    assert_eq!(launch.provider_id.as_str(), id);
+    assert!(launch.new_driver.is_none());
+    let session = format!("login/{}", launch.session.as_str());
+    assert!(accepted.contains(launch.session.as_str()));
+
+    // The page follows the session and may cancel it.
+    let status = dashboard_call(addr, "GET", &session, &origin, "test-key", "").await?;
+    assert!(
+        status.starts_with("HTTP/1.1 200") && status.contains("\"waiting\""),
+        "{status}"
+    );
+    let cancelled = dashboard_call(addr, "DELETE", &session, &origin, "test-key", "").await?;
+    assert!(cancelled.contains("\"cancelled\""), "{cancelled}");
+    let unknown = "login/0123456789abcdef0123456789abcdef";
+    let other = dashboard_call(addr, "GET", unknown, &origin, "test-key", "").await?;
+    assert!(other.starts_with("HTTP/1.1 404"), "{other}");
+    let _ = stop.send(());
+    task.await??;
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dashboard_sign_in_creates_a_new_instance_only_through_its_own_run()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("lg-dashboard-new-{}", uuid::Uuid::new_v4()));
+    let (addr, launched, stop, task) = login_gateway(&root).await?;
+    let origin = format!("http://{addr}");
+    // An ID another driver uses is taken.
+    let taken = r#"{"provider_id":"agy","driver":"codex_app_server"}"#;
+    let taken = dashboard_call(addr, "POST", "login", &origin, "test-key", taken).await?;
+    assert!(taken.starts_with("HTTP/1.1 409"), "{taken}");
+    let new = r#"{"provider_id":"codex-9","driver":"codex_app_server"}"#;
+    let started = dashboard_call(addr, "POST", "login", &origin, "test-key", new).await?;
+    assert!(
+        started.starts_with("HTTP/1.1 202") && started.contains("\"new_instance\":true"),
+        "{started}"
+    );
+    let launch = launched
+        .lock()
+        .map_err(|_| "poisoned")?
+        .pop()
+        .ok_or("nothing launched")?;
+    assert_eq!(
+        launch.new_driver,
+        Some(liftgate_types::provider::ProviderDriverKind::CodexAppServer)
+    );
+    // Nothing exists until the terminal's run signs in; a cancel removes the directory that run
+    // made once it started signing in.
+    let providers = dashboard_call(addr, "GET", "", &origin, "test-key", "").await?;
+    assert!(!providers.contains("codex-9"), "{providers}");
+    let dir = root.join("providers").join("codex-9");
+    std::fs::create_dir_all(&dir)?;
+    {
+        use liftgate_server::provider_runtime::login::{self, LoginState};
+        let waiting = login::load(&root, &launch.session).ok_or("no session")?;
+        login::save(
+            &root,
+            &launch.session,
+            &waiting.at(LoginState::SigningIn, None),
+        )?;
+    }
+    let session = format!("login/{}", launch.session.as_str());
+    let cancelled = dashboard_call(addr, "DELETE", &session, &origin, "test-key", "").await?;
+    assert!(cancelled.contains("\"cancelled\""), "{cancelled}");
+    assert!(!dir.exists());
     let _ = stop.send(());
     task.await??;
     std::fs::remove_dir_all(root)?;

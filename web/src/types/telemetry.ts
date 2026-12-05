@@ -106,8 +106,33 @@ export interface ProviderTelemetrySummary {
   launch_revision?: string | null;
   data_dir?: string | null;
   isolated_state?: boolean;
+  /** `data_dir` is one the gateway made, which deleting the instance with its sign-in removes. */
+  managed_state?: boolean;
   is_builtin?: boolean;
   builtin?: boolean;
+  /** Other instances signing in to the same account (same CLI login, variable or key). */
+  shares_sign_in_with?: string[];
+  /** The gateway can open this instance's official CLI sign-in in a terminal on its host. */
+  native_login?: boolean;
+}
+
+/** What removing an instance did with the directory it kept its sign-in in. */
+export interface RemovedStateDir {
+  path?: string;
+  /** `deleted`: its own directory; `kept`: as asked; `shared`: another instance uses it; `custom`: one the person chose. */
+  outcome: "deleted" | "kept" | "shared" | "custom" | "failed";
+  shared_with?: string;
+  error?: string;
+}
+
+export interface RemoveProviderResult {
+  ok: boolean;
+  removed: boolean;
+  /** A built-in provider is reset to its defaults instead. */
+  reset: boolean;
+  active_provider?: string;
+  /** Absent before 0.3.20, and `null` when the instance kept no directory of its own. */
+  state_dir?: RemovedStateDir | null;
 }
 
 /** Credential source of a provider profile (the key itself is never sent to the dashboard). */
@@ -135,6 +160,8 @@ export interface ProviderProfile {
   command?: string | null;
   command_args?: string[];
   data_dir?: string | null;
+  /** Signs in with the CLI's default state, like the built-in instance (set on its forks). */
+  cli_default_state?: boolean;
   auth: ProviderAuth;
   proxy?: string | null;
   force_direct_proxy: boolean;
@@ -157,6 +184,27 @@ export interface ProviderDetail {
   catalog: ProviderModelEntry[];
   /** `catalog` without `custom_models` overrides; absent on older gateways. */
   default_catalog?: ProviderModelEntry[];
+}
+
+/** Where a dashboard sign-in stands (`GET /api/telemetry/providers/login/{session}`). */
+export type LoginState = "waiting" | "signing_in" | "testing" | "ready" | "disabled" | "failed" | "cancelled";
+
+export interface LoginStatus {
+  provider_id: string;
+  driver: ProviderDriverKind;
+  /** A new instance, created only once its sign-in succeeds. */
+  new_instance: boolean;
+  state: LoginState;
+  message?: string | null;
+  updated_at_unix_ms: number;
+}
+
+/** `POST /api/telemetry/providers/login` (`202`). */
+export interface LoginStarted {
+  opened: boolean;
+  session: string;
+  provider_id: string;
+  new_instance: boolean;
 }
 
 /** `GET /api/telemetry/provider-templates`. */
@@ -274,6 +322,8 @@ export interface TaskSnapshot {
   spilled_tool_results?: number;
   prompt_preview: string;
   output_preview: string;
+  /** The latest part of the answer while the turn runs (its last 2 KB); absent once it ends. */
+  output_tail?: string | null;
   stop_reason: string | null;
   error_message: string | null;
   usage: AcpUsage | null;
@@ -564,7 +614,21 @@ export interface AutoUpdateTargetTelemetry {
   last_updated_to?: string | null;
   last_status: AutoUpdateLastOutcome;
   note?: string | null;
+  /** A gateway start flag decides `enabled`; changing the switch takes effect after a restart without it. */
+  pinned?: boolean;
 }
+
+/** A change to the fleet's idle auto-update settings (`POST /api/telemetry/auto-update`). */
+export interface AutoUpdateChange {
+  /** Back to the default switches first: `lg` and `agy` on, the harnesses off. */
+  reset?: boolean;
+  targets?: Partial<Record<AutoUpdateTarget, boolean>>;
+  /** Minutes between idle sweeps, `5..=1440`. */
+  interval_mins?: number;
+}
+
+/** What asking a scheduler job to run now did. */
+export type SchedulerRunNow = "queued" | "pending" | "paused" | "unknown";
 
 export interface AutoUpdateTelemetrySummary {
   interval_mins: number;
@@ -1171,4 +1235,28 @@ export interface ProviderQuota {
 
 export interface QuotaReport {
   providers: ProviderQuota[];
+}
+
+/** One probe turn: a prompt sent through an instance's own route (`/p/<id>`). */
+export interface ProbeSpec {
+  providerId: string;
+  model: string;
+  protocol: TaskProtocol;
+  prompt: string;
+}
+
+/** What a probe's stream reports: its gateway task, answer and reasoning as they arrive, and how it ended. */
+export type ProbeEvent =
+  | { kind: "task"; taskId: string }
+  | { kind: "text"; delta: string }
+  | { kind: "thinking"; chars: number }
+  | { kind: "done" }
+  | { kind: "error"; message: string };
+
+/** A model the gateway serves for an instance (`/p/<id>/v1/models`). */
+export interface ProviderModelCard {
+  id: string;
+  name: string;
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
 }

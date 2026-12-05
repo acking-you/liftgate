@@ -21,6 +21,7 @@ use liftgate_server::{
     turn_runner::GatewayRuntimeConfig,
 };
 use liftgate_types::config::{AcpModeId, GatewayLimits, ModelId};
+
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
@@ -301,6 +302,7 @@ async fn serve(
                 limits,
                 agy_proxy: agy_proxy.clone(),
                 auto_update_enabled,
+                home: None,
             })
             .await?,
         )),
@@ -373,15 +375,16 @@ async fn serve(
     };
 
     let backend: Arc<Option<Arc<LiveAcpClient>>> = Arc::new(live_client.clone());
-    let login_bin = maybe_binary_path.clone();
     let login_cwd = isolated_session_cwd.clone();
-    let factory_binary_fallback = maybe_binary_path;
+    let factory_binary_fallback = maybe_binary_path.clone();
+    let factory_state_root = state_paths.root().to_path_buf();
     let factory_session_cwd = isolated_session_cwd.clone();
     let factory_spill_dir = spill_dir.clone();
     let live_factory: AgyBackendFactory<Option<Arc<LiveAcpClient>>> =
         Arc::new(move |profile, data_dir, proxy| {
             let fallback_bin = factory_binary_fallback.clone();
             let session_cwd = factory_session_cwd.clone();
+            let state_root = factory_state_root.clone();
             let spill_dir = factory_spill_dir.clone();
             Box::pin(async move {
                 if let Some(ref dir) = data_dir {
@@ -406,7 +409,11 @@ async fn serve(
                             "agy binary not found",
                         ),
                     })?;
-                let extra_args = build_agy_extra_args(&profile, data_dir.as_deref());
+                let root = Some(state_root.as_path());
+                let extra_args = build_agy_extra_args(&profile, data_dir.as_deref(), root);
+                // An isolated instance runs in its own home, with its own sign-in.
+                let home =
+                    liftgate_provider_instances::agy_home(&profile, data_dir.as_deref(), root);
                 let client = LiveAcpClient::spawn_and_init(LiveAcpConfig {
                     binary_path,
                     extra_args,
@@ -415,6 +422,7 @@ async fn serve(
                     limits,
                     agy_proxy: proxy,
                     auto_update_enabled: false,
+                    home,
                 })
                 .await?;
                 Ok(Arc::new(Some(Arc::new(client))))
@@ -457,25 +465,48 @@ async fn serve(
             .ok()
     });
     let login_paths = state_paths.clone();
-    let router = liftgate_server::routes::DashboardLogin::install(router, move |dir, proxy| {
-        let Some(bin) = login_bin.clone() else {
+    // Dashboard sign-ins run this installation's own `provider login` in a terminal, which signs
+    // the instance in, creates a new one only once that succeeds, tests it and reports back.
+    let login_exe = std::env::current_exe().ok();
+    let login_root = state_paths.root().to_path_buf();
+    // The sign-in runs the `agy` binary and the proxy this gateway runs the instance with.
+    let login_agy_bin = maybe_binary_path;
+    let login_proxy = agy_proxy
+        .as_ref()
+        .map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned());
+    let router = liftgate_server::routes::DashboardLogin::install(router, move |launch| {
+        let Some(exe) = login_exe.clone() else {
             return false;
         };
-        let mut args = vec![std::ffi::OsString::from("acp"), "--login".into()];
-        if let Some(dir) = dir {
-            if liftgate_provider_instances::ensure_instance_dir(&dir).is_err() {
-                return false;
-            }
-            args.push("--gemini-dir".into());
-            args.push(dir.into_os_string());
+        let mut args: Vec<std::ffi::OsString> = vec![
+            "--state-dir".into(),
+            login_root.clone().into_os_string(),
+            "provider".into(),
+            "login".into(),
+            launch.provider_id.as_str().into(),
+        ];
+        if let Some(driver) = launch.new_driver {
+            args.push("--driver".into());
+            args.push(driver.as_str().into());
         }
-        let mut spec = crate::agy_manager::prepare_agy_terminal_spec_with_proxy(
-            bin,
-            &args,
-            proxy.as_ref(),
-            true,
-        );
-        spec.cwd = Some(login_cwd.clone());
+        // A dashboard sign-in is always the CLI's own (`agy` signs in no other way).
+        args.push("--cli".into());
+        if let Some(bin) = &login_agy_bin {
+            args.push("--agy-bin".into());
+            args.push(bin.clone().into_os_string());
+        }
+        args.push("--session".into());
+        args.push(launch.session.as_str().into());
+        let spec = crate::terminal::TerminalLaunchSpec {
+            title: format!("Liftgate · sign in {}", launch.provider_id),
+            program: exe,
+            args,
+            cwd: Some(login_cwd.clone()),
+            env_set: vec![("LIFTGATE_GATEWAY_PROXY".to_owned(), login_proxy.clone())],
+            env_remove: Vec::new(),
+            cleanup_files: Vec::new(),
+            hold_open_on_exit: true,
+        };
         crate::terminal::spawn_in_system_terminal(&login_paths, &spec).is_ok()
     });
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);

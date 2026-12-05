@@ -47,7 +47,7 @@ use crate::{
 
 const MAX_STDERR_LINES: usize = 100;
 
-/// How a backend launches `agy`, so `agy /usage` quota reads run the same program behind the
+/// How a backend launches `agy`, so `agy usage` quota reads run the same program behind the
 /// same proxy as its turns.
 #[derive(Clone, Debug)]
 pub struct AgyLaunch {
@@ -60,7 +60,7 @@ pub struct AgyLaunch {
 pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 'static {
     fn available_models(&self) -> Vec<AvailableModel>;
 
-    /// How this backend starts `agy acp`, reused for `agy /usage` quota reads.
+    /// How this backend starts `agy acp`, reused for `agy usage` quota reads.
     fn agy_launch(&self) -> Option<AgyLaunch> {
         None
     }
@@ -365,6 +365,9 @@ pub struct LiveAcpConfig {
     pub limits: GatewayLimits,
     pub agy_proxy: Option<ProxyUrl>,
     pub auto_update_enabled: bool,
+    /// The home an isolated instance runs in, with its own sign-in: made ready before every
+    /// (re)start and set as `HOME`. `None` keeps the user's own `agy` state.
+    pub home: Option<liftgate_provider_instances::AgyHome>,
 }
 
 #[derive(Clone, Debug, Default)]

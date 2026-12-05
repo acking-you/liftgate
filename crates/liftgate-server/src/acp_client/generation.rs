@@ -7,6 +7,19 @@ impl LiveAcpGeneration {
     ) -> Result<Self, AcpError> {
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
+        if let Some(home) = &cfg.home {
+            // Off the async workers: on macOS this unlocks the home's own keychain, which a
+            // restart locks.
+            let ready = home.clone();
+            tokio::task::spawn_blocking(move || ready.prepare())
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|prepared| prepared.map_err(std::io::Error::other))
+                .map_err(|source| AcpError::SpawnProcess {
+                    path: home.dir().to_path_buf(),
+                    source,
+                })?;
+        }
 
         let mut cmd = Command::new(&cfg.binary_path);
         cmd.arg("acp")
@@ -27,6 +40,9 @@ impl LiveAcpGeneration {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         configure_acp_child_env(&mut cmd, cfg.agy_proxy.as_ref());
+        if let Some(home) = &cfg.home {
+            home.apply_env(cmd.as_std_mut());
+        }
         configure_command_group(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|source| AcpError::SpawnProcess {

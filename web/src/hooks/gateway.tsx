@@ -74,13 +74,9 @@ function initialConnection(): ConnectionConfig {
   return bootstrapped;
 }
 
-/** What the dashboard shows of the providers; a heartbeat that changes it is never skipped. */
+/** The providers as the dashboard shows them: a heartbeat that changes any of it is never skipped. */
 function providersKey(snapshot: GatewayTelemetrySnapshot): string {
-  return (snapshot.providers ?? [])
-    .map((p) =>
-      [p.id, p.enabled, p.active, p.status, p.driver, p.auth_source, p.endpoint, p.launch_revision].join("|"),
-    )
-    .join("\n");
+  return JSON.stringify(snapshot.providers ?? []);
 }
 
 /** Skip re-renders for heartbeat snapshots that carry nothing new. */

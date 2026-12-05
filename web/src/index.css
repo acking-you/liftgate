@@ -1090,6 +1090,39 @@
     background: var(--lg-accent-soft);
   }
 
+  /* A row's expanded detail, such as a probe's live answer, reads as part of the row above. */
+  .lg-table tbody tr[data-detail="true"] > td {
+    padding-top: 0;
+    padding-bottom: 12px;
+  }
+
+  .lg-table tbody tr:has(+ tr[data-detail="true"]) > td {
+    border-bottom: 0;
+  }
+
+  /* The point a streaming answer is being written at. */
+  .lg-caret {
+    display: inline-block;
+    width: 0.45em;
+    height: 1.05em;
+    margin-left: 2px;
+    vertical-align: text-bottom;
+    background: var(--lg-accent);
+    animation: lg-caret-blink 1s steps(2, start) infinite;
+  }
+
+  @keyframes lg-caret-blink {
+    to {
+      visibility: hidden;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lg-caret {
+      animation: none;
+    }
+  }
+
   /* ---------- Meters & bars ---------- */
   .lg-meter {
     width: 100%;
@@ -1831,6 +1864,14 @@
     border: 1px solid var(--lg-line);
     border-radius: 8px;
   }
+}
+
+/* Dotted canvas behind the instance flow. */
+.lg-dotgrid {
+  background-color: var(--lg-canvas);
+  background-image: radial-gradient(circle, var(--lg-line-strong) 1px, transparent 1.4px);
+  background-size: 18px 18px;
+  background-position: 9px 9px;
 }
 
 /* Dotted routing wires that carry a request in flight. */

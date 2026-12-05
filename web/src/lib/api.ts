@@ -1,4 +1,6 @@
 import type {
+  AutoUpdateChange,
+  AutoUpdateTelemetrySummary,
   CacheTelemetrySummary,
   ContextCaptureConfigUpdate,
   ContextCaptureDetailResponse,
@@ -17,14 +19,22 @@ import type {
   ProviderProbeReport,
   ProviderProfile,
   ProviderTemplate,
+  RemoveProviderResult,
+  LoginStarted,
+  LoginStatus,
+  ProbeEvent,
+  ProbeSpec,
+  ProviderModelCard,
+  SchedulerRunNow,
+  ProviderDriverKind,
   SessionToolCatalog,
-  TaskProtocol,
   ToolCallDetail,
   ToolCallsResponse,
   UsageResponse,
   UsageSeriesResponse,
   UsageSummary,
 } from "@/types/telemetry";
+import { MAX_SSE_PENDING_CHARS, probeEvents, splitSseFrames } from "@/lib/probe-sse";
 import type { Edit as SchedulerEdit, SchedulerReport } from "@/types/scheduler";
 
 export type StreamConnectionState = "connecting" | "live" | "reconnecting";
@@ -118,8 +128,16 @@ export interface GatewayClient {
   closeSession(sessionId: string): Promise<boolean>;
   setVisionOffload(enabled: boolean): Promise<void>;
   setMcpToolBridge(enabled: boolean): Promise<void>;
-  addDriverInstance(driver: string): Promise<{ provider_id: string }>;
-  openInstanceLogin(providerId: string): Promise<{ opened: boolean }>;
+  /** Copies an instance under a new ID that signs in to the same account. */
+  forkProvider(providerId: string, fork?: { new_id?: string; display_name?: string }): Promise<{ provider_id: string }>;
+  /**
+   * Opens `lg provider login` in a terminal on the gateway host for an instance, or for a new
+   * one of `driver` (created only once its sign-in succeeds); follow it with `loginStatus`.
+   */
+  startLogin(request: { provider_id?: string; driver?: ProviderDriverKind }): Promise<LoginStarted>;
+  loginStatus(session: string): Promise<LoginStatus>;
+  /** Cancels a sign-in; a new instance it was signing in is never created. */
+  cancelLogin(session: string): Promise<LoginStatus>;
   /** Makes `providerId` the default for new sessions; running sessions keep their provider. */
   setActiveProvider(providerId: string): Promise<{ ok: boolean; active_provider: string }>;
   /** Applies a preset (`mode`) or a complete policy. */
@@ -132,8 +150,11 @@ export interface GatewayClient {
   providerTemplates(): Promise<{ templates: ProviderTemplate[] }>;
   /** Creates or replaces a provider. `apiKey`: `undefined` keeps, `""` removes, else stores. */
   upsertProvider(profile: ProviderProfile, apiKey: string | undefined, create: boolean): Promise<{ ok: boolean }>;
-  /** Removes a custom provider or resets a built-in one. */
-  removeProvider(providerId: string): Promise<{ ok: boolean; removed: boolean; reset: boolean }>;
+  /**
+   * Removes a custom provider or resets a built-in one. `purge` also deletes the instance's own
+   * sign-in directory, never a shared one or one the person chose.
+   */
+  removeProvider(providerId: string, purge?: boolean): Promise<RemoveProviderResult>;
   setProviderEnabled(providerId: string, enabled: boolean): Promise<{ ok: boolean }>;
 
   /** Calls changed after `since` (every retained call when omitted). */
@@ -152,6 +173,10 @@ export interface GatewayClient {
   usage(range?: UsageRange): Promise<UsageResponse>;
   /** The timing wheel, its jobs and recent events, after applying `edit` when given. */
   scheduler(edit?: SchedulerEdit): Promise<SchedulerReport>;
+  /** Queues one run of a scheduler job now, ahead of its next deadline. */
+  runSchedulerJob(id: string): Promise<{ run: SchedulerRunNow }>;
+  /** Saves a change to the fleet's idle auto-update settings; answers the summary that follows. */
+  setAutoUpdate(change: AutoUpdateChange): Promise<{ auto_update: AutoUpdateTelemetrySummary | null }>;
   /**
    * Plan quota of every enabled stateful provider, or only `provider`. `refresh` asks the
    * gateway to skip its short cache (it still reuses an answer a few seconds old); `cacheOnly`
@@ -165,7 +190,14 @@ export interface GatewayClient {
   /** `null` restores the default price of `key`. */
   setModelPrice(key: string, price: ModelPrice | null): Promise<PricingResponse>;
 
-  probe(protocol: TaskProtocol, model: string, prompt: string): Promise<string>;
+  /** The models the gateway serves for an instance: its `/p/<id>/v1/models`. */
+  providerModels(providerId: string): Promise<ProviderModelCard[]>;
+  /**
+   * Streams one probe turn through an instance's own route (`/p/<id>/v1/responses` or
+   * `/v1/messages`), reporting what the stream says as it arrives. Resolves when the stream
+   * ends and rejects when the request fails or `signal` aborts it.
+   */
+  streamProbe(spec: ProbeSpec, signal: AbortSignal, onEvent: (event: ProbeEvent) => void): Promise<void>;
 }
 
 /** A half-open time range `[from, to)` in unix ms. */
@@ -211,16 +243,7 @@ export class HttpGatewayClient implements GatewayClient {
       headers: { ...this.headers(hasBody), ...init?.headers },
       body: hasBody ? JSON.stringify(init?.body) : undefined,
     });
-    if (!resp.ok) {
-      let detail = `HTTP ${resp.status}`;
-      try {
-        const body = (await resp.json()) as { error?: { message?: string } };
-        if (body.error?.message) detail = body.error.message;
-      } catch {
-        // Non-JSON error body: the status line is all we have.
-      }
-      throw new ApiError(resp.status, detail);
-    }
+    if (!resp.ok) throw await failureOf(resp);
     return (await resp.json()) as T;
   }
 
@@ -362,6 +385,14 @@ export class HttpGatewayClient implements GatewayClient {
     return this.request("/api/telemetry/launchers", { headers: { "X-Liftgate-Client": "dashboard" } });
   }
 
+  runSchedulerJob(id: string): Promise<{ run: SchedulerRunNow }> {
+    return this.request("/api/telemetry/scheduler/run", { method: "POST", body: { id } });
+  }
+
+  setAutoUpdate(change: AutoUpdateChange): Promise<{ auto_update: AutoUpdateTelemetrySummary | null }> {
+    return this.request("/api/telemetry/auto-update", { method: "POST", body: change });
+  }
+
   scheduler(edit?: SchedulerEdit): Promise<SchedulerReport> {
     return this.request("/api/telemetry/scheduler", {
       headers: { "X-Liftgate-Client": "dashboard" },
@@ -398,11 +429,17 @@ export class HttpGatewayClient implements GatewayClient {
     return this.request("/api/telemetry/pricing", { method: "POST", body: { key, price } });
   }
 
-  addDriverInstance(driver: string): Promise<{ provider_id: string }> {
-    return this.request("/api/telemetry/providers/instances", { method: "POST", body: { driver } });
+  forkProvider(providerId: string, fork: { new_id?: string; display_name?: string } = {}): Promise<{ provider_id: string }> {
+    return this.request(`/api/telemetry/providers/${encodeURIComponent(providerId)}/fork`, { method: "POST", body: fork });
   }
-  openInstanceLogin(providerId: string): Promise<{ opened: boolean }> {
-    return this.request("/api/telemetry/providers/login", { method: "POST", headers: { "X-Liftgate-Client": "dashboard" }, body: { provider_id: providerId } });
+  startLogin(request: { provider_id?: string; driver?: ProviderDriverKind }): Promise<LoginStarted> {
+    return this.request("/api/telemetry/providers/login", { method: "POST", headers: { "X-Liftgate-Client": "dashboard" }, body: request });
+  }
+  loginStatus(session: string): Promise<LoginStatus> {
+    return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}`, { headers: { "X-Liftgate-Client": "dashboard" } });
+  }
+  cancelLogin(session: string): Promise<LoginStatus> {
+    return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}`, { method: "DELETE", headers: { "X-Liftgate-Client": "dashboard" } });
   }
 
   setActiveProvider(providerId: string): Promise<{ ok: boolean; active_provider: string }> {
@@ -430,8 +467,10 @@ export class HttpGatewayClient implements GatewayClient {
     return this.request("/api/telemetry/providers/upsert", { method: "POST", body });
   }
 
-  removeProvider(providerId: string): Promise<{ ok: boolean; removed: boolean; reset: boolean }> {
-    return this.request("/api/telemetry/providers/remove", { method: "POST", body: { provider_id: providerId } });
+  removeProvider(providerId: string, purge = false): Promise<RemoveProviderResult> {
+    const body: Record<string, unknown> = { provider_id: providerId };
+    if (purge) body.purge = true;
+    return this.request("/api/telemetry/providers/remove", { method: "POST", body });
   }
 
   setProviderEnabled(providerId: string, enabled: boolean): Promise<{ ok: boolean }> {
@@ -454,29 +493,70 @@ export class HttpGatewayClient implements GatewayClient {
     throw new ApiError(resp.status, `HTTP ${resp.status}`);
   }
 
-  async probe(protocol: TaskProtocol, model: string, prompt: string): Promise<string> {
-    if (protocol === "openai_responses") {
-      const data = await this.request<{
-        id?: string;
-        output?: Array<{ type?: string; content?: Array<{ text?: string }> }>;
-      }>("/v1/responses", { method: "POST", body: { model, stream: false, input: prompt } });
-      const text =
-        data.output?.find((o) => o.type === "message")?.content?.[0]?.text ?? JSON.stringify(data);
-      return `[${data.id ?? "ok"}] ${text}`;
-    }
-    const data = await this.request<{
-      id?: string;
-      content?: Array<{ type?: string; text?: string }>;
-    }>("/v1/messages", {
-      method: "POST",
-      body: {
-        model,
-        max_tokens: 1024,
-        stream: false,
-        messages: [{ role: "user", content: prompt }],
-      },
-    });
-    const text = data.content?.find((c) => c.type === "text")?.text ?? JSON.stringify(data);
-    return `[${data.id ?? "ok"}] ${text}`;
+  async providerModels(providerId: string): Promise<ProviderModelCard[]> {
+    const data = await this.request<{ data?: Array<Record<string, unknown>> }>(
+      `/p/${encodeURIComponent(providerId)}/v1/models`,
+    );
+    const count = (value: unknown): number | null => (typeof value === "number" && value > 0 ? value : null);
+    return (data.data ?? []).flatMap((card) =>
+      typeof card.id === "string"
+        ? [
+            {
+              id: card.id,
+              name: typeof card.display_name === "string" && card.display_name !== card.id ? card.display_name : "",
+              contextWindow: count(card.context_window),
+              maxOutputTokens: count(card.max_output_tokens),
+            },
+          ]
+        : [],
+    );
   }
+
+  async streamProbe(spec: ProbeSpec, signal: AbortSignal, onEvent: (event: ProbeEvent) => void): Promise<void> {
+    const responses = spec.protocol === "openai_responses";
+    const body = responses
+      ? { model: spec.model, stream: true, input: spec.prompt }
+      : { model: spec.model, stream: true, max_tokens: 1024, messages: [{ role: "user", content: spec.prompt }] };
+    const resp = await fetch(
+      `${this.base}/p/${encodeURIComponent(spec.providerId)}${responses ? "/v1/responses" : "/v1/messages"}`,
+      {
+        method: "POST",
+        headers: { ...this.headers(true), Accept: "text/event-stream" },
+        body: JSON.stringify(body),
+        signal,
+      },
+    );
+    if (!resp.ok) throw await failureOf(resp);
+    const reader = resp.body?.getReader();
+    if (!reader) throw new Error("the gateway sent no stream");
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let ended = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const split = splitSseFrames(buffer + decoder.decode(value, { stream: true }));
+      buffer = split.rest;
+      if (buffer.length > MAX_SSE_PENDING_CHARS) throw new Error("the stream sent an oversized event");
+      for (const frame of split.frames) {
+        for (const event of probeEvents(spec.protocol, frame)) {
+          if (event.kind === "done" || event.kind === "error") ended = true;
+          onEvent(event);
+        }
+      }
+    }
+    if (!ended) onEvent({ kind: "error", message: "the stream ended before the turn finished" });
+  }
+}
+
+/** The gateway's error message for a failed response, or its status line. */
+async function failureOf(resp: Response): Promise<ApiError> {
+  let detail = `HTTP ${resp.status}`;
+  try {
+    const body = (await resp.json()) as { error?: { message?: string } };
+    if (body.error?.message) detail = body.error.message;
+  } catch {
+    // Non-JSON error body: the status line is all we have.
+  }
+  return new ApiError(resp.status, detail);
 }

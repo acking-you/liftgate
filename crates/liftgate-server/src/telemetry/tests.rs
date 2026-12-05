@@ -91,6 +91,40 @@ fn set_tool_context_attributes_harness_to_active_and_recent_task() {
 }
 
 #[test]
+fn a_running_task_shows_its_latest_output_until_it_ends() {
+    let hub = Arc::new(TelemetryHub::new());
+    let guard = hub.begin_task(
+        "task_tail".to_owned(),
+        TaskProtocol::OpenaiResponses,
+        true,
+        "gemini-4-carbon-high".to_owned(),
+        None,
+        &[],
+    );
+    let tail = |hub: &TelemetryHub| {
+        let (_, _, active, _) = hub.snapshot_tasks();
+        active.first().and_then(|t| t.output_tail.clone())
+    };
+    assert_eq!(tail(&hub), None);
+    guard.record_text("Hello, ");
+    guard.record_text("world");
+    assert_eq!(tail(&hub).as_deref(), Some("Hello, world"));
+
+    // A long answer keeps its newest part, cut between characters.
+    guard.record_text(&"é".repeat(MAX_OUTPUT_TAIL_BYTES));
+    guard.record_text("end");
+    let latest = tail(&hub).unwrap_or_default();
+    assert!(latest.len() <= MAX_OUTPUT_TAIL_BYTES);
+    assert!(latest.ends_with("éend"));
+
+    guard.complete("end_turn".to_owned(), AcpUsage::default());
+    let (_, _, _, recent) = hub.snapshot_tasks();
+    let done = recent.first().expect("finished task");
+    assert_eq!(done.output_tail, None);
+    assert!(done.output_preview.starts_with("Hello, world"));
+}
+
+#[test]
 fn reconcile_cascade_usage_drift_keeps_cold_step_cached_reads_out_of_warm_totals() {
     let hub = Arc::new(TelemetryHub::new());
     let guard = hub.begin_task(

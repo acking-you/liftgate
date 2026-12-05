@@ -1,6 +1,7 @@
 import * as React from "react";
 import { ArrowRight, CircleAlert, LoaderCircle, ScrollText, TrendingDown, Wrench } from "lucide-react";
 import { ProseBlock } from "@/components/CodeBlock";
+import { LiveOutput } from "@/components/LiveOutput";
 import { SegmentedBar } from "@/components/charts";
 import { ToolGlyph } from "@/components/ToolExchange";
 import { Sheet } from "@/components/ui/dialog";
@@ -337,8 +338,18 @@ export function TaskSheet({
           )}
 
           {task.prompt_preview && <ProseBlock text={task.prompt_preview} title={t.prompt} maxHeight={220} />}
-          {task.output_preview && (
-            <ProseBlock text={task.output_preview} title={t.outputPreview} maxHeight={220} />
+          {live ? (
+            // A running turn shows its latest output as it streams (older gateways: the preview).
+            <LiveOutput
+              title={t.liveOutput}
+              text={task.output_tail ?? task.output_preview}
+              live
+              clipped={task.output_tail != null && task.output_chars > [...task.output_tail].length}
+              placeholder={t.waitingOutput}
+              maxHeight={260}
+            />
+          ) : (
+            task.output_preview && <ProseBlock text={task.output_preview} title={t.outputPreview} maxHeight={220} />
           )}
         </>
       )}

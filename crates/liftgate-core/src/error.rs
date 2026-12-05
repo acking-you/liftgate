@@ -378,6 +378,40 @@ pub enum CliError {
     #[error("provider `{id}` (`{driver}`) does not support `--cli` sign-in")]
     ProviderCliLoginUnsupported { id: String, driver: &'static str },
 
+    #[error("`{id}` is not signed in: its CLI reports no signed-in account after the sign-in")]
+    ProviderNotSignedIn { id: String },
+
+    #[error("the sign-in of `{id}` was cancelled from the dashboard")]
+    LoginCancelled { id: String },
+
+    #[error("`{id}` signs in to Antigravity on its own, in its own home")]
+    AgySignsInOnItsOwn { id: String },
+
+    #[error(
+        "`{id}` cannot keep an Antigravity sign-in of its own here, and signing it in would replace the sign-in `agy` uses"
+    )]
+    AgySignInUnavailable { id: String },
+
+    #[error(
+        "agy found a sign-in in a new, empty home, so on this computer `{id}` cannot keep one of its own; nothing was signed in"
+    )]
+    AgySignInShared { id: String },
+
+    #[error(
+        "agy saved the sign-in of `{id}` where every agy on this computer finds it, so it may now be the sign-in `agy` uses"
+    )]
+    AgySignInLeaked { id: String },
+
+    #[error("`agy usage` answered neither signed in nor signed out")]
+    AgyUsageNoAnswer,
+
+    #[error("failed to prepare the agy home `{}`", path.display())]
+    AgyHome {
+        path: PathBuf,
+        #[source]
+        source: liftgate_provider_instances::HomeError,
+    },
+
     #[error("invalid optimization mode `{raw}`")]
     InvalidOptimizationMode { raw: String },
 
@@ -407,6 +441,9 @@ pub enum CliError {
 
     #[error("provider `{id}` was created elsewhere while this command ran; run it again")]
     ProviderIdTaken { id: String },
+
+    #[error("provider ID `{id}` is already in use or has a removed instance's retained sign-in")]
+    ProviderExists { id: String },
 
     #[error("provider connectivity test failed")]
     ProviderProbe {
@@ -800,7 +837,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             | ProviderRegistryError::ReadStateFile { .. } => {
                 "Fix the JSON by hand, or move the file away to start from defaults.".to_owned()
             }
-            ProviderRegistryError::Persist(_) => {
+            ProviderRegistryError::Persist(_) | ProviderRegistryError::DeleteStateDir { .. } => {
                 "Check permissions and free space of the Liftgate state directory (`~/.liftgate`)."
                     .to_owned()
             }
@@ -827,6 +864,24 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::ProviderUsesCliLogin { command, .. } => {
             Some(format!("Sign in with `{command}` instead."))
         }
+        CliError::ProviderNotSignedIn { id } => Some(format!(
+            "Run `{bin} provider login {id}` again and finish the sign-in in the browser it opens."
+        )),
+        CliError::AgySignsInOnItsOwn { id } => Some(format!(
+            "Run `{bin} provider login {id}`: it signs `{id}` in there, then tests it."
+        )),
+        CliError::AgySignInUnavailable { .. } | CliError::AgySignInShared { .. } => Some(format!(
+            "Sign in `agy` itself with `{bin} agy login`; `{bin} provider fork agy` adds an instance that shares that sign-in."
+        )),
+        CliError::AgyUsageNoAnswer => Some(
+            "Check the network and the proxy `agy` uses, then try again.".to_owned(),
+        ),
+        CliError::AgySignInLeaked { .. } => Some(format!(
+            "Run `agy` to see which account it uses now, and `{bin} agy login` to sign it in again if needed."
+        )),
+        CliError::ProviderExists { .. } => Some(format!(
+            "Pick another ID (`{bin} provider` lists the IDs in use). To reuse a removed instance's sign-in on purpose, pass its directory with `--data-dir`."
+        )),
         CliError::ProviderProbe { .. } => Some(format!(
             "Check the key with `{bin} provider login <id>`, the endpoint with `{bin} provider show <id>`, or a proxy with `{bin} provider add <id> --proxy ...`."
         )),

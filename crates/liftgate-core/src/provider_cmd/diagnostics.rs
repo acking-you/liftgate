@@ -47,12 +47,38 @@ pub(super) async fn probe_one(
         .filter(|p| p.driver == ProviderDriverKind::AgyAcp)
         .cloned();
     if let Some(profile) = agy_profile {
-        // Without a running gateway there is no `agy acp` process to ask; check discovery only.
+        // Without a running gateway there is no `agy acp` process to ask: an instance with a
+        // sign-in of its own answers `agy usage` in its home, others are only found.
         let settings = state_paths.read_settings().unwrap_or_default();
+        let home = liftgate_provider_instances::agy_home(
+            &profile,
+            reg.resolved_data_dir(&profile).as_deref(),
+            reg.state_root().as_deref(),
+        );
+        let proxy = reg.effective_proxy_for(&profile);
         let bin = profile
             .command
             .and_then(|p| resolve_effective_agy_bin(Some(p), &settings))
             .or_else(|| resolve_effective_agy_bin(None, &settings));
+        if let (Some(bin), Some(home)) = (&bin, &home) {
+            match crate::agy_manager::agy_usage_answers(bin, proxy.as_ref(), Some(home)).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return probe_failure_row(
+                        id,
+                        "signed_out",
+                        format!("`{id}` is not signed in: run `lg provider login {id}`"),
+                    );
+                }
+                Err(err) => {
+                    return probe_failure_row(
+                        id,
+                        "provider_state_error",
+                        liftgate_types::error::format_error_chain(&err),
+                    );
+                }
+            }
+        }
         return match bin {
             Some(bin) => ProviderTestRow {
                 provider_id: id.as_str().to_owned(),

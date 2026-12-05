@@ -1,7 +1,7 @@
 //! Provider plan-quota wire types served by `GET /api/telemetry/quota`.
 //!
 //! Every stateful provider reports its remaining allowance through its own official CLI
-//! (`agy /usage`, `codex app-server` `account/rateLimits/read`, `grok` `_x.ai/billing`); the
+//! (`agy usage`, `codex app-server` `account/rateLimits/read`, `grok usage --json`); the
 //! adapters in `liftgate-provider-quota` normalize those answers into [`QuotaSnapshot`].
 
 use serde::{Deserialize, Serialize};

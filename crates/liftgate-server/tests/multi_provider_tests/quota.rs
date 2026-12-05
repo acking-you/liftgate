@@ -72,34 +72,45 @@ async fn quota_endpoint_reads_each_stateful_provider_through_its_cli() {
     // Guarded only once created here, so a failed creation removes nothing.
     let private = PrivateDir(path);
     let dir = private.0.clone();
-    // Exits non-zero unless invoked exactly as `agy -p /usage --output-format json`.
+    // Exits non-zero unless invoked exactly as `agy usage --json`.
     let fake_agy = dir.join("fake-agy");
     std::fs::write(
         &fake_agy,
         r#"#!/bin/sh
-[ "$*" = "-p /usage --output-format json" ] || { echo "unexpected args: $*" >&2; exit 2; }
+[ "$*" = "usage --json" ] || { echo "unexpected args: $*" >&2; exit 2; }
 echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.5}]}]}}}'
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&fake_agy, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    // Grok Build 2 answers `grok usage --json` and nothing else here.
+    let fake_grok = dir.join("fake-grok");
+    std::fs::write(
+        &fake_grok,
+        r#"#!/bin/sh
+[ "$*" = "usage --json" ] || { echo "unexpected args: $*" >&2; exit 2; }
+echo '{"status":"ok","plan":"SuperGrok","period":"weekly","usedPercent":25,"resetsAt":"2026-12-16T17:58:29Z"}'
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_grok, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let codex_script = r#"read -r a; echo '{"id":1,"result":{}}'; read -r b; read -r c; echo '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'; sleep 5"#;
-    let grok_script = r#"read -r a; echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'; read -r b; echo '{"jsonrpc":"2.0","id":2,"result":{"config":{"creditUsagePercent":25,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY"}},"subscription_tier":"SuperGrok"}}'; sleep 5"#;
     let mut reg_cfg = ProviderRegistryConfig::default();
-    for (id, driver, script) in [
-        (
-            "codex-app-server",
-            ProviderDriverKind::CodexAppServer,
-            codex_script,
-        ),
-        ("grok-acp", ProviderDriverKind::GrokAcp, grok_script),
-    ] {
-        let mut profile = ProviderProfileConfig::builtin(ProviderId::try_new(id).unwrap(), driver);
-        profile.command = Some(std::path::PathBuf::from("/bin/sh"));
-        profile.command_args = vec!["-c".to_owned(), script.to_owned()];
-        reg_cfg.upsert(profile);
-    }
+    let mut codex = ProviderProfileConfig::builtin(
+        ProviderId::try_new("codex-app-server").unwrap(),
+        ProviderDriverKind::CodexAppServer,
+    );
+    codex.command = Some(std::path::PathBuf::from("/bin/sh"));
+    codex.command_args = vec!["-c".to_owned(), codex_script.to_owned()];
+    reg_cfg.upsert(codex);
+    let mut grok = ProviderProfileConfig::builtin(
+        ProviderId::try_new("grok-acp").unwrap(),
+        ProviderDriverKind::GrokAcp,
+    );
+    grok.command = Some(fake_grok);
+    reg_cfg.upsert(grok);
 
     let telemetry = Arc::new(TelemetryHub::new());
     telemetry.set_provider_registry(Arc::new(ProviderRuntimeRegistry::in_memory(reg_cfg, None)));
@@ -161,9 +172,16 @@ echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","
     let (_, cold) = get("/api/telemetry/quota?cache_only=1&refresh=1").await;
     assert_eq!(cold["providers"], serde_json::json!([]));
     if std::env::var("LIFTGATE_QUOTA_WARMUP").as_deref() != Ok("0") {
-        use liftgate_server::scheduler::{Completion, Details, UpdateJob};
-        struct BusyUpdater;
+        use liftgate_server::scheduler::{Completion, Details, FleetChange, UpdateJob};
+        #[derive(Default)]
+        struct BusyUpdater {
+            changes: std::sync::Mutex<Vec<FleetChange>>,
+        }
         impl UpdateJob for BusyUpdater {
+            fn configure(&self, change: &FleetChange) -> Result<(), String> {
+                self.changes.lock().unwrap().push(change.clone());
+                Ok(())
+            }
             fn initial_secs(&self) -> u32 {
                 0
             }
@@ -189,10 +207,11 @@ echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","
           "session-cleanup":{"enabled":true,"period_secs":90,"jitter_secs":0}},"overrides":{}});
         std::fs::write(dir.join("scheduler.json"), legacy.to_string()).unwrap();
         let (stop, stopped) = tokio::sync::watch::channel(false);
+        let updater = Arc::new(BusyUpdater::default());
         let worker = tokio::spawn(liftgate_server::scheduler::run(
             state.clone(),
             stopped,
-            Some(Arc::new(BusyUpdater)),
+            Some(Arc::clone(&updater) as Arc<dyn UpdateJob>),
         ));
         // Warming fills the cache with no dashboard read. Profiles with a custom
         // command stay on demand, so only the installation's agy appears.
@@ -276,6 +295,100 @@ echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","
             get("/api/telemetry/scheduler").await.1["wheel"]["config"],
             config
         );
+
+        // The dashboard saves fleet settings through the updater; a refused request never
+        // reaches it.
+        let send = |uri: &'static str, origin: &'static str, body: Value| {
+            let router = router.clone();
+            async move {
+                let resp = router
+                    .oneshot(
+                        Request::builder()
+                            .method("POST")
+                            .uri(uri)
+                            .header("host", "127.0.0.1:8787")
+                            .header("origin", origin)
+                            .header("content-type", "application/json")
+                            .body(Body::from(body.to_string()))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = resp.status();
+                let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let own = "http://127.0.0.1:8787";
+        let fleet =
+            serde_json::json!({"targets": {"codex": true, "liftgate": false}, "interval_mins": 60});
+        assert_eq!(
+            send(
+                "/api/telemetry/auto-update",
+                "https://other.invalid",
+                fleet.clone()
+            )
+            .await
+            .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            send(
+                "/api/telemetry/auto-update",
+                own,
+                serde_json::json!({"interval_mins": 3})
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST,
+            "the interval stays within 5..=1440 minutes"
+        );
+        assert_eq!(updater.changes.lock().unwrap().len(), 0);
+        let (status, saved_fleet) = send("/api/telemetry/auto-update", own, fleet).await;
+        assert_eq!(status, StatusCode::OK, "{saved_fleet}");
+        assert!(saved_fleet.get("auto_update").is_some());
+        {
+            use liftgate_types::config::{AutoUpdateIntervalMins, AutoUpdateTarget};
+            let changes = updater.changes.lock().unwrap();
+            assert_eq!(
+                changes.as_slice(),
+                [FleetChange {
+                    reset: false,
+                    targets: [
+                        (AutoUpdateTarget::Codex, true),
+                        (AutoUpdateTarget::Liftgate, false)
+                    ]
+                    .into(),
+                    interval_mins: AutoUpdateIntervalMins::try_new(60).ok(),
+                }]
+            );
+        }
+
+        // Run now queues the sweep once; an unknown job is not found.
+        let (status, run) = send(
+            "/api/telemetry/scheduler/run",
+            own,
+            serde_json::json!({"id": "auto-update"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{run}");
+        assert!(
+            matches!(run["run"].as_str(), Some("queued" | "pending")),
+            "{run}"
+        );
+        assert_eq!(
+            send(
+                "/api/telemetry/scheduler/run",
+                own,
+                serde_json::json!({"id": "nope"})
+            )
+            .await
+            .0,
+            StatusCode::NOT_FOUND
+        );
         let _ = stop.send_replace(true);
         assert!(worker.await.is_ok());
     }
@@ -319,22 +432,18 @@ echo '{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","
     assert!(codex.get("snapshot").is_none());
     assert_eq!(codex["error"]["kind"], "signed_out");
 
+    // Grok Build prefers its own sign-in to an exported `XAI_API_KEY`, so its plan is read
+    // whatever the gateway's environment holds.
     let grok = &providers[2];
-    // The login gate reads the gateway's own environment: with `XAI_API_KEY` exported, `grok`
-    // would sign in with that key, so the CLI-login profile answers `unsupported` unstarted.
-    if std::env::var("XAI_API_KEY").is_ok_and(|key| !key.trim().is_empty()) {
-        assert_eq!(grok["error"]["kind"], "unsupported", "{grok}");
-    } else {
-        assert_eq!(grok["snapshot"]["plan"], "SuperGrok");
-        assert_eq!(
-            grok["snapshot"]["groups"][0]["meters"][0]["remaining"],
-            0.75
-        );
-        assert_eq!(
-            grok["snapshot"]["groups"][0]["meters"][0]["window_mins"],
-            10080
-        );
-    }
+    assert_eq!(grok["snapshot"]["plan"], "SuperGrok", "{grok}");
+    assert_eq!(
+        grok["snapshot"]["groups"][0]["meters"][0]["remaining"],
+        0.75
+    );
+    assert_eq!(
+        grok["snapshot"]["groups"][0]["meters"][0]["window_mins"],
+        10080
+    );
     assert_eq!(grok["cached"], false);
 
     let (_, again) = get("/api/telemetry/quota?provider=grok-acp").await;

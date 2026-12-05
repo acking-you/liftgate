@@ -187,18 +187,20 @@ pub fn persist_target_result_file(
 pub fn build_target_telemetry_rows(
     switches: FleetSwitchSnapshot,
     ledger: &AutoUpdateLedger,
-    probed: &[ProbedTargetInfo; AutoUpdateTarget::ALL.len()],
+    probed: Option<&[ProbedTargetInfo; AutoUpdateTarget::ALL.len()]>,
     cli_overrides: AutoUpdateCliOverrides,
 ) -> Vec<AutoUpdateTargetTelemetry> {
     AutoUpdateTarget::ALL
         .into_iter()
         .map(|target| {
             let info = probed
-                .get(target_slot_index(target))
+                .and_then(|probed| probed.get(target_slot_index(target)))
                 .cloned()
                 .unwrap_or_default();
             let rec = ledger.targets.get(&target).cloned().unwrap_or_default();
-            let status = if info.binary_path.is_none()
+            // Before the first probe nothing is known to be missing.
+            let status = if probed.is_some()
+                && info.binary_path.is_none()
                 && rec.last_status == AutoUpdateLastOutcome::NeverChecked
             {
                 AutoUpdateLastOutcome::NotInstalled
@@ -217,6 +219,11 @@ pub fn build_target_telemetry_rows(
                 last_updated_to: rec.last_updated_to,
                 last_status: status,
                 note: rec.note,
+                pinned: match target {
+                    AutoUpdateTarget::Liftgate => cli_overrides.lg.is_some(),
+                    AutoUpdateTarget::Agy => cli_overrides.agy.is_some(),
+                    _ => false,
+                },
             }
         })
         .collect()

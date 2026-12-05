@@ -614,6 +614,96 @@ pub(super) fn telemetry_error(status: StatusCode, kind: &'static str, message: S
         .into_response()
 }
 
+#[derive(Deserialize)]
+struct RunJobPayload {
+    id: String,
+}
+
+/// `POST /api/telemetry/scheduler/run` `{"id"}`: queues one run of a job now, ahead of its next
+/// deadline, which stays. Answers what happened: `queued`, `pending` (already queued or
+/// running), `paused` or `unknown` (`404`).
+pub(super) async fn handle_scheduler_run<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    req: Request,
+) -> Response {
+    if let Some(response) =
+        private_dashboard_denial(req.headers(), req.uri(), state.config.api_key.as_deref())
+    {
+        return response;
+    }
+    let payload: RunJobPayload = match read_authenticated_json_body(&state, req).await {
+        Ok(payload) => payload,
+        Err(err) => return err.into_openai_response(),
+    };
+    let registry = state.telemetry.provider_registry();
+    let Some(service) = registry.scheduler.get() else {
+        let message = "the scheduler has not started".to_owned();
+        return telemetry_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "scheduler_unavailable",
+            message,
+        );
+    };
+    let run = service.run_now(&payload.id);
+    let status = if run == crate::scheduler::RunNow::Unknown {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::OK
+    };
+    (status, Json(json!({ "run": run }))).into_response()
+}
+
+/// `POST /api/telemetry/auto-update` `{"targets"?, "interval_mins"?, "reset"?}`: saves a change to
+/// the fleet's idle auto-update settings, as `lg auto-update` does, and answers with the
+/// summary that follows (`{"auto_update"}`).
+pub(super) async fn handle_auto_update<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    req: Request,
+) -> Response {
+    if let Some(response) =
+        private_dashboard_denial(req.headers(), req.uri(), state.config.api_key.as_deref())
+    {
+        return response;
+    }
+    let change: crate::scheduler::FleetChange =
+        match read_authenticated_json_body(&state, req).await {
+            Ok(change) => change,
+            Err(err) => return err.into_openai_response(),
+        };
+    let registry = state.telemetry.provider_registry();
+    let Some(updater) = registry
+        .scheduler
+        .get()
+        .and_then(|service| service.updater())
+    else {
+        let message = "this gateway runs no auto-update".to_owned();
+        return telemetry_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "auto_update_unavailable",
+            message,
+        );
+    };
+    let saved = tokio::task::spawn_blocking(move || {
+        updater.configure(&change)?;
+        // Publishes the new summary now rather than at the next reconcile.
+        let _ = updater.refresh_period();
+        Ok::<(), String>(())
+    })
+    .await;
+    match saved {
+        Ok(Ok(())) => {
+            state.telemetry.notify_change();
+            Json(json!({ "auto_update": state.telemetry.auto_update_summary() })).into_response()
+        }
+        Ok(Err(message)) => telemetry_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "auto_update_save_failed",
+            message,
+        ),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
 pub(super) async fn handle_scheduler<B: AcpBackend>(
     State(state): State<AppState<B>>,
     req: Request,

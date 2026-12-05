@@ -1,12 +1,14 @@
 //! Plan-quota readers for Liftgate's stateful providers.
 //!
-//! Each provider is read only through its own official CLI and that CLI's login:
+//! Each provider is read only through its own official CLI and that CLI's login. [`check_sign_in`]
+//! asks the same CLIs whether they are signed in at all (`codex login status`,
+//! `grok whoami --format json`):
 //!
 //! | driver | source | interface |
 //! | --- | --- | --- |
-//! | `agy_acp` | [`AgyUsage`] | `agy -p /usage --output-format json` (answered locally, no model turn) |
+//! | `agy_acp` | [`AgyUsage`] | `agy usage --json` (no model turn; signed out it fails instead of starting a sign-in), under an isolated instance's own `HOME` |
 //! | `codex_app_server` | [`CodexRateLimits`] | `codex app-server` JSON-RPC `account/read` + `account/rateLimits/read` |
-//! | `grok_acp` | [`GrokBilling`] | `grok agent stdio` ACP extension `_x.ai/billing` |
+//! | `grok_acp` | [`GrokUsage`] | `grok usage --json` (Grok Build 2) |
 //!
 //! [`QuotaSource`] is the shared contract. Each source is a zero-sized type, and the
 //! one-byte [`QuotaDriver`] enum dispatches to them with a `match` (no vtables, no boxing);
@@ -29,8 +31,8 @@ pub use agy::{AGY_USAGE_ARGS, parse_agy_usage};
 pub use cache::{LastGood, PendingQuota, QuotaCache, QuotaFailed, QuotaReading};
 pub use codex::{parse_codex_account, parse_codex_rate_limits};
 pub use error::{JsonFault, QuotaError};
-pub use grok::parse_grok_billing;
+pub use grok::{GROK_USAGE_ARGS, GROK_WHOAMI_ARGS, parse_grok_usage, parse_grok_whoami};
 pub use probe::{
-    AgyUsage, CodexRateLimits, GrokBilling, LoginSeen, ProbeLogin, QuotaDriver, QuotaLimits,
-    QuotaProbe, QuotaSource, read_quota,
+    AgyUsage, CodexRateLimits, GrokUsage, LoginSeen, ProbeLogin, QuotaDriver, QuotaLimits,
+    QuotaProbe, QuotaSource, check_sign_in, read_quota,
 };

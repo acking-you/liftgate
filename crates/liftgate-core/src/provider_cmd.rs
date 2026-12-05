@@ -1,5 +1,5 @@
-//! Headless engine behind `lg provider`: list, show, add, login, logout, use, enable, disable,
-//! test, models, opt and remove.
+//! Headless engine behind `lg provider`: list, show, add, fork, login, logout, use, enable,
+//! disable, test, models, opt and remove.
 //!
 //! Provider profiles and keys live with the gateway. Against a local gateway the CLI edits
 //! `~/.liftgate/providers.json` / `credentials.json` and hot-reloads a running daemon; against a
@@ -12,6 +12,7 @@ use std::time::Duration;
 use liftgate_server::acp_client::LiveAcpClient;
 use liftgate_server::provider_runtime::{
     ProviderProbeReport, ProviderRegistryError, ProviderRuntimeRegistry, ProviderSnapshot,
+    RemovedStateDir,
 };
 use liftgate_types::config::{ModelId, ProxyUrl};
 use liftgate_types::provider::{
@@ -24,7 +25,8 @@ use liftgate_types::telemetry::{
 use serde::Serialize;
 
 use crate::cli::{
-    ProviderAddArgs, ProviderCommand, ProviderLoginArgs, ProviderOptArgs, ProviderRemoveArgs,
+    ProviderAddArgs, ProviderCommand, ProviderForkArgs, ProviderLoginArgs, ProviderOptArgs,
+    ProviderRemoveArgs,
 };
 use crate::client::GatewayClient;
 use crate::daemon::{is_pid_alive, resolve_client_api_key};
@@ -127,6 +129,14 @@ pub struct ProviderLoginReport {
     pub sync: GatewaySync,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test: Option<ProviderTestRow>,
+    /// The sign-in created this instance.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub created: bool,
+    /// Whether the instance is enabled now: a failing test disables it.
+    pub enabled: bool,
+    /// Why a failing test left the instance enabled (the default provider cannot be disabled).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -247,6 +257,9 @@ pub async fn execute_provider_command(
         Some(ProviderCommand::Add(args)) => Ok(ProviderCommandOutcome::Mutated(
             add_provider(state_paths, &link, *args, secret).await?,
         )),
+        Some(ProviderCommand::Fork(args)) => Ok(ProviderCommandOutcome::Mutated(
+            fork_provider(state_paths, &link, args).await?,
+        )),
         Some(ProviderCommand::Login(args)) => Ok(ProviderCommandOutcome::Login(
             login_provider(state_paths, &link, args, secret).await?,
         )),
@@ -317,8 +330,17 @@ pub(crate) async fn gateway_link(state_paths: &StatePaths) -> Result<GatewayLink
 pub(crate) fn load_local_registry(
     state_paths: &StatePaths,
 ) -> Result<ProviderRuntimeRegistry, CliError> {
+    load_local_registry_with_proxy(state_paths, None)
+}
+
+/// The local registry, with `proxy` (as `--agy-proxy` takes it, `off` for none) in place of
+/// the saved default proxy.
+fn load_local_registry_with_proxy(
+    state_paths: &StatePaths,
+    proxy: Option<&str>,
+) -> Result<ProviderRuntimeRegistry, CliError> {
     let settings = state_paths.read_settings()?;
-    let default_proxy = resolve_effective_agy_proxy(None, &settings)?;
+    let default_proxy = resolve_effective_agy_proxy(proxy, &settings)?;
     ProviderRuntimeRegistry::load_from_dir(
         state_paths.root(),
         &ModelId::fallback_primary(),
@@ -470,6 +492,9 @@ async fn show_provider(
 
 mod mutations;
 use mutations::*;
+
+mod login;
+use login::*;
 
 mod diagnostics;
 use diagnostics::*;

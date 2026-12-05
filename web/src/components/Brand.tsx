@@ -2,7 +2,7 @@ import type * as React from "react";
 import { useId, useMemo } from "react";
 import { BRAND_SVG, type Brand, ID_SUFFIX } from "@/lib/brands";
 import { harnessMeta } from "@/lib/harness";
-import { providerMeta } from "@/lib/provider";
+import { providerMeta, usesVendorEndpoint } from "@/lib/provider";
 import { cn } from "@/lib/utils";
 import type { ProviderDriverKind } from "@/types/telemetry";
 
@@ -14,10 +14,10 @@ const DRIVER_BRAND: Partial<Record<ProviderDriverKind, Brand>> = {
 };
 
 /** HTTP drivers show the vendor mark only for the vendor's own endpoint. */
-const HTTP_BRAND: Partial<Record<ProviderDriverKind, readonly [Brand, RegExp]>> = {
-  openai_responses: ["openai", /(^|\.)openai\.com$/],
-  anthropic_messages: ["anthropic", /(^|\.)anthropic\.com$/],
-  google_gemini: ["gemini", /(^|\.)googleapis\.com$/],
+const HTTP_BRAND: Partial<Record<ProviderDriverKind, Brand>> = {
+  openai_responses: "openai",
+  anthropic_messages: "anthropic",
+  google_gemini: "gemini",
 };
 
 const HARNESS_BRAND: Readonly<Record<string, Brand>> = {
@@ -32,13 +32,7 @@ export function providerBrand(p: { driver: ProviderDriverKind; endpoint?: string
   const fixed = DRIVER_BRAND[p.driver];
   if (fixed) return fixed;
   const http = HTTP_BRAND[p.driver];
-  if (!http) return null;
-  if (!p.endpoint) return http[0];
-  try {
-    return http[1].test(new URL(p.endpoint).hostname) ? http[0] : null;
-  } catch {
-    return null;
-  }
+  return http && usesVendorEndpoint(p) ? http : null;
 }
 
 export function harnessBrand(id: string | null | undefined): Brand | null {

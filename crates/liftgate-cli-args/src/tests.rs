@@ -763,6 +763,18 @@ fn multi_instance_provider_and_agy_login_flags_parse() {
         })) if a.id.is_none() && a.from.as_deref() == Some("agy") && a.name.as_deref() == Some("Work Agy")
     ));
 
+    let fork = parse_strs(&[
+        "lg", "provider", "fork", "agy", "agy-fast", "--name", "Fast agy", "--use",
+    ]);
+    assert!(matches!(
+        fork.command,
+        Some(Commands::Provider(ProviderArgs {
+            action: Some(ProviderCommand::Fork(f)),
+            ..
+        })) if f.source == "agy" && f.id.as_deref() == Some("agy-fast")
+            && f.name.as_deref() == Some("Fast agy") && f.make_active
+    ));
+
     let agy_login = parse_strs(&["lg", "provider", "login", "agy-2"]);
     assert!(matches!(
         agy_login.command,

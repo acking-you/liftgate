@@ -1,4 +1,6 @@
-//! `grok agent stdio` ACP extension `_x.ai/billing` (Grok Build plan period and spend cap).
+//! Grok Build's own commands: `grok usage --json` (the plan's usage limit) and
+//! `grok whoami --format json` (whether the CLI is signed in). Grok Build 2 dropped the
+//! `_x.ai/billing` ACP method the quota used to come from.
 
 use liftgate_types::quota::{
     MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot, RemainingFraction,
@@ -8,147 +10,104 @@ use serde_json::Value;
 
 use crate::{error::QuotaError, rfc3339};
 
-#[derive(Deserialize)]
-struct BillingResponse {
-    #[serde(default)]
-    config: Option<BillingConfig>,
-    #[serde(default)]
-    subscription_tier: Option<String>,
-}
+/// Arguments that print the plan's usage limit as JSON.
+pub const GROK_USAGE_ARGS: [&str; 2] = ["usage", "--json"];
+
+/// Arguments that print whether the CLI is signed in, as JSON.
+pub const GROK_WHOAMI_ARGS: [&str; 3] = ["whoami", "--format", "json"];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct BillingConfig {
+struct Usage {
     #[serde(default)]
-    current_period: Option<UsagePeriod>,
+    status: Option<String>,
     #[serde(default)]
-    credit_usage_percent: Option<Value>,
+    plan: Option<String>,
     #[serde(default)]
-    on_demand_cap: Option<Wrapped>,
+    period: Option<String>,
     #[serde(default)]
-    on_demand_used: Option<Wrapped>,
+    used_percent: Option<Value>,
     #[serde(default)]
-    billing_period_end: Option<String>,
+    resets_at: Option<String>,
 }
 
+/// Only the verdict is kept: the rest of the answer names the account.
 #[derive(Deserialize)]
-struct UsagePeriod {
-    #[serde(rename = "type", default)]
-    kind: Option<String>,
+#[serde(rename_all = "camelCase")]
+struct WhoAmI {
     #[serde(default)]
-    end: Option<String>,
-}
-
-/// Protobuf wrapper (`{"val": 0}`); int64 values may arrive as JSON strings.
-#[derive(Deserialize)]
-struct Wrapped {
-    #[serde(default)]
-    val: Option<Value>,
+    is_authenticated: Option<bool>,
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(n) => n.as_f64(),
         Value::String(s) => s.trim().parse().ok(),
-        Value::Object(map) => number(map.get("val")),
         _ => None,
     }
 }
 
-/// A proto3 JSON scalar, which the backend omits when it is zero: absent (or `null`) is `0`,
-/// while a present value that is not a number is `None`, never silently zero.
-fn proto_scalar(value: Option<&Value>) -> Option<f64> {
-    match value {
-        None | Some(Value::Null) => Some(0.0),
-        Some(value) => number(Some(value)),
+/// Parses `grok usage --json` (`{"status":"ok","plan":"Ultra","period":"monthly",
+/// "usedPercent":3.4,"resetsAt":"…"}`) into one plan meter. A usage value it cannot read leaves
+/// the remaining share unknown; a status other than `ok` fails the read.
+pub fn parse_grok_usage(stdout: &str) -> Result<QuotaSnapshot, QuotaError> {
+    let usage: Usage = serde_json::from_str(stdout.trim())
+        .map_err(|e| QuotaError::malformed("`grok usage --json`", &e))?;
+    match usage.status.as_deref() {
+        Some(status) if status.trim().eq_ignore_ascii_case("ok") => {}
+        Some(status) => return Err(QuotaError::reported("`grok usage`", status)),
+        None => {
+            return Err(QuotaError::Malformed {
+                what: "`grok usage --json` gave no status",
+                fault: None,
+            });
+        }
     }
-}
-
-/// Converts `_x.ai/billing` into a plan-period meter plus an optional pay-as-you-go cap meter.
-/// A usage value it cannot read leaves that meter's remaining share unknown.
-pub fn parse_grok_billing(result: Value) -> Result<QuotaSnapshot, QuotaError> {
-    let parsed: BillingResponse = serde_json::from_value(result)
-        .map_err(|e| QuotaError::malformed("`_x.ai/billing` result", &e))?;
-    let config = parsed.config.ok_or(QuotaError::Malformed {
-        what: "`_x.ai/billing` returned no billing config",
-        fault: None,
-    })?;
-
-    let mut meters = Vec::with_capacity(2);
-    // An absent `creditUsagePercent` means 0% used, exactly as Grok's own `/usage` shows it.
-    let period_remaining = proto_scalar(config.credit_usage_percent.as_ref())
-        .and_then(RemainingFraction::from_used_percent);
-    let period_kind = config
-        .current_period
-        .as_ref()
-        .and_then(|p| p.kind.as_deref());
-    // The plan window and the spend cap's billing period end on their own dates.
-    let period_end = config
-        .current_period
-        .as_ref()
-        .and_then(|p| p.end.as_deref())
-        .and_then(rfc3339::parse_unix_ms);
-    let billing_end = config
-        .billing_period_end
-        .as_deref()
-        .and_then(rfc3339::parse_unix_ms);
-    meters.push(QuotaMeter {
+    let remaining =
+        number(usage.used_percent.as_ref()).and_then(RemainingFraction::from_used_percent);
+    let meter = QuotaMeter {
         id: "period".to_owned(),
         label: None,
-        window_mins: period_kind.and_then(period_minutes),
-        remaining: period_remaining,
-        resets_at_unix_ms: period_end,
-        status: status_of(period_remaining),
+        window_mins: usage.period.as_deref().and_then(period_minutes),
+        remaining,
+        resets_at_unix_ms: usage.resets_at.as_deref().and_then(rfc3339::parse_unix_ms),
+        status: if remaining == Some(RemainingFraction::EMPTY) {
+            MeterStatus::Exhausted
+        } else {
+            MeterStatus::Active
+        },
         note: None,
-    });
-
-    let cap = config
-        .on_demand_cap
-        .as_ref()
-        .and_then(|w| number(w.val.as_ref()));
-    if let Some(cap) = cap.filter(|&c| c > 0.0) {
-        let used = config
-            .on_demand_used
-            .as_ref()
-            .map_or(Some(0.0), |w| proto_scalar(w.val.as_ref()));
-        let remaining = used.and_then(|used| RemainingFraction::saturating(1.0 - used / cap));
-        meters.push(QuotaMeter {
-            id: "on_demand".to_owned(),
-            label: Some("Pay as you go".to_owned()),
-            window_mins: None,
-            remaining,
-            resets_at_unix_ms: billing_end,
-            status: status_of(remaining),
-            note: None,
-        });
-    }
-
+    };
     Ok(QuotaSnapshot {
-        plan: parsed.subscription_tier.filter(|t| !t.trim().is_empty()),
+        plan: usage.plan.filter(|p| !p.trim().is_empty()),
         note: None,
         groups: vec![QuotaGroup {
             id: "grok-build".to_owned(),
             label: "Grok Build".to_owned(),
             models: None,
-            meters,
+            meters: vec![meter],
         }],
         credits: None,
         blocked: false,
     })
 }
 
-fn status_of(remaining: Option<RemainingFraction>) -> MeterStatus {
-    if remaining == Some(RemainingFraction::EMPTY) {
-        MeterStatus::Exhausted
-    } else {
-        MeterStatus::Active
-    }
+/// Reads `grok whoami --format json`: `true` when the CLI is signed in to an account.
+pub fn parse_grok_whoami(stdout: &str) -> Result<bool, QuotaError> {
+    let whoami: WhoAmI = serde_json::from_str(stdout.trim())
+        .map_err(|e| QuotaError::malformed("`grok whoami --format json`", &e))?;
+    whoami.is_authenticated.ok_or(QuotaError::Malformed {
+        what: "`grok whoami` did not say whether it is signed in",
+        fault: None,
+    })
 }
 
-fn period_minutes(kind: &str) -> Option<u32> {
-    match kind.trim_start_matches("USAGE_PERIOD_TYPE_") {
-        "WEEKLY" => Some(7 * 24 * 60),
-        "DAILY" => Some(24 * 60),
+/// A month is shown as one (30 days); a period this build does not know has no fixed length.
+fn period_minutes(period: &str) -> Option<u32> {
+    match period.trim().to_ascii_lowercase().as_str() {
+        "monthly" | "month" => Some(30 * 24 * 60),
+        "weekly" | "week" => Some(7 * 24 * 60),
+        "daily" | "day" => Some(24 * 60),
         _ => None,
     }
 }
@@ -156,45 +115,56 @@ fn period_minutes(kind: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use liftgate_types::quota::QuotaFailureKind;
 
     #[test]
-    fn an_absent_usage_percent_is_zero_used() {
-        // Real `grok 1.0.92` response; its TUI shows it as "Weekly limit (SuperGrok Heavy) 0%".
-        let snap = parse_grok_billing(json!({"config":{"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","start":"2026-11-29T17:33:23.896707+00:00","end":"2026-12-06T17:33:23.896707+00:00"},"onDemandCap":{"val":0},"onDemandUsed":{"val":0},"prepaidBalance":{"val":0},"isUnifiedBillingUser":true},"subscription_tier":"SuperGrok Heavy"})).unwrap();
-        assert_eq!(snap.plan.as_deref(), Some("SuperGrok Heavy"));
-        let meters = &snap.groups[0].meters;
-        assert_eq!(meters.len(), 1);
-        assert_eq!(meters[0].window_mins, Some(10_080));
-        assert_eq!(meters[0].remaining, Some(RemainingFraction::FULL));
-        assert!(meters[0].resets_at_unix_ms.is_some());
+    fn reads_the_plan_period_and_its_reset() {
+        // Real `grok 2.0.9 usage --json` output.
+        let snap = parse_grok_usage(r#"{"status":"ok","plan":"Ultra","period":"monthly","usedPercent":3.362258064516129,"resetsAt":"2026-12-16T17:58:29Z","payAsYouGo":{"mode":"disabled"},"partialFailure":null}"#).unwrap();
+        assert_eq!(snap.plan.as_deref(), Some("Ultra"));
+        let meter = &snap.groups[0].meters[0];
+        assert_eq!(meter.window_mins, Some(43_200));
+        assert!((meter.remaining.unwrap().get() - 0.966_377).abs() < 1e-5);
+        assert_eq!(meter.resets_at_unix_ms, Some(1_797_443_909_000));
+        assert_eq!(meter.status, MeterStatus::Active);
     }
 
     #[test]
-    fn reads_usage_percent_and_spend_cap() {
-        let snap = parse_grok_billing(json!({"config":{"creditUsagePercent":40,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_WEEKLY","end":"2026-12-06T17:33:23Z"},"onDemandCap":{"val":"2000"},"onDemandUsed":{"val":2000},"billingPeriodEnd":"2026-12-31T00:00:00Z"}})).unwrap();
-        let meters = &snap.groups[0].meters;
-        assert!((meters[0].remaining.unwrap().get() - 0.6).abs() < 1e-9);
-        assert_eq!(meters[0].resets_at_unix_ms, Some(1_796_578_403_000));
-        assert_eq!(meters[1].status, MeterStatus::Exhausted);
-        assert_eq!(meters[1].resets_at_unix_ms, Some(1_798_675_200_000));
-        assert!(parse_grok_billing(json!({"subscription_tier": "x"})).is_err());
-    }
-
-    #[test]
-    fn an_unreadable_usage_value_is_unknown_not_unused() {
-        let snap = parse_grok_billing(json!({"config":{"creditUsagePercent":"n/a","onDemandCap":{"val":100},"onDemandUsed":{"val":[1]}}})).unwrap();
-        let meters = &snap.groups[0].meters;
-        assert_eq!(meters[0].remaining, None);
-        assert_eq!(meters[0].status, MeterStatus::Active);
-        assert_eq!(meters[1].remaining, None);
-        // An omitted wrapper value is proto3's zero.
+    fn a_used_up_plan_is_exhausted_and_odd_answers_fail_safely() {
         let snap =
-            parse_grok_billing(json!({"config":{"onDemandCap":{"val":100},"onDemandUsed":{}}}))
-                .unwrap();
+            parse_grok_usage(r#"{"status":"ok","period":"weekly","usedPercent":"100"}"#).unwrap();
+        let meter = &snap.groups[0].meters[0];
         assert_eq!(
-            snap.groups[0].meters[1].remaining,
-            Some(RemainingFraction::FULL)
+            (meter.window_mins, meter.status),
+            (Some(10_080), MeterStatus::Exhausted)
         );
+        let unknown =
+            parse_grok_usage(r#"{"status":"ok","period":"quarterly","usedPercent":[1]}"#).unwrap();
+        assert_eq!(unknown.groups[0].meters[0].remaining, None);
+        assert_eq!(unknown.groups[0].meters[0].window_mins, None);
+        let err = parse_grok_usage(r#"{"status":"error"}"#).unwrap_err();
+        assert_eq!(err.kind(), QuotaFailureKind::Upstream);
+        for odd in [
+            "Error: Not signed in",
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+        ] {
+            assert_eq!(
+                parse_grok_usage(odd).unwrap_err().kind(),
+                QuotaFailureKind::Malformed
+            );
+        }
+    }
+
+    #[test]
+    fn whoami_keeps_only_whether_it_is_signed_in() {
+        assert!(parse_grok_whoami(r#"{"status":"authenticated","isAuthenticated":true,"userInfo":{"email":"a@example.com"}}"#).unwrap());
+        assert!(
+            !parse_grok_whoami(
+                r#"{"status":"unauthenticated","isAuthenticated":false,"message":"Not logged in"}"#
+            )
+            .unwrap()
+        );
+        let err = parse_grok_whoami(r#"{"status":"authenticated"}"#).unwrap_err();
+        assert!(!err.to_failure().message.contains("authenticated\""));
     }
 }

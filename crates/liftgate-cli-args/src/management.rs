@@ -165,7 +165,8 @@ pub struct AgyLoginArgs {
     #[arg(long)]
     pub no_restart: bool,
 
-    /// Target a specific `agy-acp` provider instance (defaults to `agy`).
+    /// Target a specific `agy-acp` provider instance on your own sign-in (defaults to `agy`). An
+    /// instance with a sign-in of its own signs in with `lg provider login <id>`.
     #[arg(short = 'P', long, value_name = "PROVIDER_ID")]
     pub provider: Option<String>,
 }
@@ -384,7 +385,8 @@ impl Default for UpgradeArgs {
   lg provider                          List providers, readiness and the active default
   lg provider login openai             Store an API key (hidden prompt) and test it
   lg provider use anthropic            Make a provider the default for new sessions
-  lg provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1 -m qwen3-coder
+  lg provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1 -m qwen3-coder --clear-auth
+  lg provider fork agy agy-fast        Same account under another name, e.g. for another default model
   lg cx -P openai                      Run one Codex session on a provider (no global change)
   lg cc -P anthropic@passthrough       ...and forward the harness context verbatim")]
 pub struct ProviderArgs {
@@ -406,9 +408,14 @@ pub enum ProviderCommand {
     #[command(visible_alias = "info")]
     Show(ProviderIdArg),
 
-    /// Register a custom provider or reconfigure a built-in one.
+    /// Register a custom provider or reconfigure a built-in one. A new instance signs in on its
+    /// own: a new CLI login, or a key of its own.
     #[command(visible_alias = "set")]
     Add(Box<ProviderAddArgs>),
+
+    /// Copy an instance under a new ID that signs in to the same account: the same CLI login,
+    /// environment variable or stored key.
+    Fork(ProviderForkArgs),
 
     /// Store an API key in the owner-only vault (hidden prompt, or stdin when piped) and test it.
     #[command(visible_alias = "key")]
@@ -447,7 +454,8 @@ pub struct ProviderRemoveArgs {
     /// Provider id (`agy`, `openai`, `anthropic`, `gemini`, `codex-app-server`, `grok-acp`, or a custom id).
     pub id: String,
 
-    /// Also delete the managed isolated profile directory under `~/.liftgate/providers/<id>/`.
+    /// Also delete the instance's own sign-in directory, `~/.liftgate/providers/<id>/`, unless
+    /// another instance signs in with it.
     #[arg(long)]
     pub purge: bool,
 }
@@ -473,7 +481,8 @@ pub struct ProviderAddArgs {
     #[arg(long)]
     pub driver: Option<String>,
 
-    /// Clone settings from an existing provider instance (excluding stored keys and data directory).
+    /// Start from another instance's settings; the new instance still signs in on its own (its own
+    /// login directory or key). `lg provider fork` shares a sign-in instead.
     #[arg(long, value_name = "PROVIDER_ID")]
     pub from: Option<String>,
 
@@ -531,21 +540,55 @@ pub struct ProviderAddArgs {
 }
 
 #[derive(Clone, Debug, Args)]
+pub struct ProviderForkArgs {
+    /// Instance to copy.
+    pub source: String,
+
+    /// The fork's ID (default: `<source>-fork`, then `<source>-fork-2`, and so on).
+    pub id: Option<String>,
+
+    /// Friendly display name.
+    #[arg(long)]
+    pub name: Option<String>,
+
+    /// Also make the fork the default for new sessions.
+    #[arg(long = "use", visible_alias = "activate")]
+    pub make_active: bool,
+}
+
+#[derive(Clone, Debug, Args)]
 pub struct ProviderLoginArgs {
     /// Provider id to store a key or run CLI sign-in for.
     pub id: String,
+
+    /// Sign in a new instance of this driver (`agy-acp`, `codex-app-server`, `grok-acp`, `openai`, …); it is created only once the sign-in succeeds.
+    #[arg(long, value_name = "DRIVER")]
+    pub driver: Option<String>,
 
     /// Bind the key to an environment variable instead of storing it (e.g. `OPENAI_API_KEY`).
     #[arg(long, value_name = "VAR")]
     pub env: Option<String>,
 
-    /// Run interactive CLI sign-in (`agy acp --login` or `codex login`) instead of storing an API key.
+    /// Run the CLI's own interactive sign-in (`agy acp --login`, `codex login` or `grok login`) instead of storing an API key.
     #[arg(long)]
     pub cli: bool,
 
-    /// Skip the connectivity test after storing the key.
+    /// Skip the test after signing in (a failing test disables the instance).
     #[arg(long)]
     pub no_test: bool,
+
+    /// Dashboard sign-in session to report each step to (set by the gateway).
+    #[arg(long, hide = true, value_name = "ID")]
+    pub session: Option<String>,
+
+    /// The `agy` binary the gateway runs (set by the gateway).
+    #[arg(long, hide = true, value_name = "PATH")]
+    pub agy_bin: Option<std::path::PathBuf>,
+
+    /// The proxy the gateway runs instances with, `off` for none (set by the gateway, through
+    /// the environment so that it never shows in a process listing).
+    #[arg(long, hide = true, env = "LIFTGATE_GATEWAY_PROXY", value_name = "URL")]
+    pub gateway_proxy: Option<String>,
 }
 
 #[derive(Clone, Debug, Args)]

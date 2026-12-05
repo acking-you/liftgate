@@ -1,17 +1,26 @@
 import type * as React from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert, CircleCheck, Plus } from "lucide-react";
-import { type EditorTarget, ProviderEditor, type RemovalAction } from "@/components/ProviderEditor";
+import { CircleAlert, CircleCheck } from "lucide-react";
+import { type EditorTarget, ProviderEditor } from "@/components/ProviderEditor";
 import { AddProviderSheet } from "@/components/providers/AddProviderSheet";
-import { clientsByProvider, liveRequests, traffic } from "@/components/providers/model";
-import { ProviderRows } from "@/components/providers/ProviderRows";
-import { ProviderSheet } from "@/components/providers/ProviderSheet";
+import { DeleteInstanceDialog, ForkDialog, NewInstanceDialog } from "@/components/providers/InstanceDialogs";
+import { InstanceFlow } from "@/components/providers/InstanceFlow";
+import { InstancePanel } from "@/components/providers/InstancePanel";
+import {
+  type Lane,
+  clientsByProvider,
+  laneOf,
+  leadInstance,
+  liveRequests,
+  signsInWithCli,
+  traffic,
+} from "@/components/providers/model";
 import { Button, Card, EmptyState, Note } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { isBuiltinProvider, providerReadiness, sortProviders } from "@/lib/provider";
-import type { ProviderDriverKind } from "@/types/telemetry";
+import { isBuiltinProvider, providerLoginCommand, providerReadiness, sortProviders } from "@/lib/provider";
+import type { ProviderDriverKind, ProviderTelemetrySummary, RemovedStateDir } from "@/types/telemetry";
 
 type Flash = { tone: "ok" | "err"; text: string; undoTo?: string };
 
@@ -19,11 +28,14 @@ export function ProvidersView({
   selectedId,
   open,
   close,
+  openTask,
 }: {
-  /** Instance named in the URL (`#/providers/<id>`); its sheet is open. */
+  /** Instance named in the URL (`#/providers/<id>`); it is selected in the flow. */
   selectedId: string | null;
   open: (id: string) => void;
   close: () => void;
+  /** Opens a gateway task in the Overview (a model test's turn). */
+  openTask: (taskId: string) => void;
 }): React.JSX.Element {
   const { client, snapshot, refresh } = useGateway();
   const { m } = useI18n();
@@ -32,7 +44,13 @@ export function ProvidersView({
   const [busy, setBusy] = useState(false);
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [adding, setAdding] = useState(false);
+  const [newDriver, setNewDriver] = useState<ProviderDriverKind | null>(null);
+  const [forking, setForking] = useState<ProviderTelemetrySummary | null>(null);
+  const [deleting, setDeleting] = useState<ProviderTelemetrySummary | null>(null);
+  // The tab picked last; an instance in the URL decides instead, so it only matters without one.
+  const [picked, setPicked] = useState<Lane | null>(null);
   const flashTimer = useRef<number | null>(null);
+  const mounted = useRef(true);
 
   const providers = useMemo(() => sortProviders(snapshot?.providers ?? []), [snapshot?.providers]);
   const routed = useMemo(
@@ -43,13 +61,18 @@ export function ProvidersView({
   const clients = useMemo(() => clientsByProvider(routed), [routed]);
   const active = providers.find((p) => p.active) ?? null;
   const selected = selectedId ? providers.find((p) => p.id === selectedId) : undefined;
+  const fallback = active ?? providers[0];
+  const lane: Lane | undefined = selected ? laneOf(selected) : (picked ?? (fallback ? laneOf(fallback) : undefined));
+  // Without an instance in the URL, the lane's default (or first) instance is shown.
+  const shown = selected ?? (selectedId || !lane ? undefined : leadInstance(providers, lane));
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       if (flashTimer.current !== null) window.clearTimeout(flashTimer.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   const showFlash = (next: Flash): void => {
     setFlash(next);
@@ -63,25 +86,51 @@ export function ProvidersView({
     setBusy(true);
     action()
       .then((text) => {
-        refresh();
+        void refresh();
         showFlash({ tone: "ok", text, undoTo });
       })
       .catch((err: unknown) => showFlash({ tone: "err", text: t.failed(errorMessage(err)) }))
       .finally(() => setBusy(false));
   };
 
+  /**
+   * Selects `id` once the snapshot lists it, so a new instance is never reported missing, unless
+   * the person has left this view meanwhile.
+   */
+  const reveal = (id: string): void => {
+    void refresh().finally(() => {
+      if (mounted.current) open(id);
+    });
+  };
+
   const makeDefault = (id: string, undoTo?: string) =>
     run(() => client.setActiveProvider(id).then(() => t.switched(id)), undoTo);
-  const addInstance = (driver: ProviderDriverKind) =>
-    run(async () => {
-      const { provider_id } = await client.addDriverInstance(driver);
-      await refresh();
-      setAdding(false);
-      open(provider_id);
-      return t.saved(provider_id);
-    });
+  // A CLI instance signs in to a new account; an API instance gets its own key, at the vendor's
+  // endpoint or a URL of the person's choosing.
+  const addInstance = (next: Lane): void => {
+    if (next === "custom") setEditor({ kind: "new", initialDriver: "openai_responses", customEndpoint: true });
+    else if (signsInWithCli(next)) setNewDriver(next);
+    else setEditor({ kind: "new", initialDriver: next });
+  };
+  /** What the gateway did with a deleted instance's sign-in directory, as a flash. */
+  const deletedNotice = (id: string, dir: RemovedStateDir | null | undefined): Flash => {
+    const w = t.removedWith;
+    if (!dir) return { tone: "ok", text: t.removed(id) };
+    switch (dir.outcome) {
+      case "deleted":
+        return { tone: "ok", text: w.deleted(id) };
+      case "shared":
+        return { tone: "ok", text: w.shared(id, dir.shared_with ?? "") };
+      case "custom":
+        return { tone: "ok", text: w.custom(id, dir.path ?? "") };
+      case "kept":
+        return { tone: "ok", text: w.kept(id, dir.path ?? "") };
+      default:
+        return { tone: "err", text: w.failed(id, dir.path ?? "") };
+    }
+  };
 
-  if (!snapshot || providers.length === 0) {
+  if (!snapshot || providers.length === 0 || !lane) {
     return (
       <Card>
         <EmptyState title={m.shell.views.providers} hint={t.noProviders} />
@@ -91,44 +140,37 @@ export function ProvidersView({
 
   const usage = new Map((snapshot.usage?.by_provider ?? []).map((u) => [u.provider_id, u]));
   const editing = editor?.kind === "edit" ? providers.find((p) => p.id === editor.id) : undefined;
-  const removal: RemovalAction | null =
-    editing && !editing.active
-      ? {
-          kind: isBuiltinProvider(editing) ? "reset" : "remove",
-          onConfirm: () => {
-            const { id } = editing;
-            const builtin = isBuiltinProvider(editing);
-            setEditor(null);
-            if (!builtin) close();
-            run(() => client.removeProvider(id).then(() => (builtin ? t.resetDone(id) : t.removed(id))));
-          },
+  // Built-in instances are reset to their defaults rather than deleted; never the default one.
+  const reset =
+    editing && !editing.active && isBuiltinProvider(editing)
+      ? () => {
+          const { id } = editing;
+          setEditor(null);
+          run(() => client.removeProvider(id).then(() => t.resetDone(id)));
         }
       : null;
 
-  // Shown on the page and inside an open sheet, which would otherwise cover it.
-  const notice = flash && (
-    <Note tone={flash.tone} icon={flash.tone === "ok" ? <CircleCheck /> : <CircleAlert />}>
-      <span className="inline-flex flex-wrap items-center gap-2">
-        {flash.text}
-        {flash.undoTo && (
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => flash.undoTo && makeDefault(flash.undoTo)}>
-            {t.undo}
-          </Button>
-        )}
-      </span>
-    </Note>
-  );
-
   return (
     <>
-      {notice}
+      {flash && (
+        <Note tone={flash.tone} icon={flash.tone === "ok" ? <CircleCheck /> : <CircleAlert />}>
+          <span className="inline-flex flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
+            {flash.text}
+            {flash.undoTo && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => flash.undoTo && makeDefault(flash.undoTo)}>
+                {t.undo}
+              </Button>
+            )}
+          </span>
+        </Note>
+      )}
       {active && providerReadiness(active) !== "ready" && (
         <Note tone="warn" icon={<CircleAlert />}>
           <span className="[overflow-wrap:anywhere]">
             {t.defaultNotReady(
               active.id,
               <code>
-                {providerReadiness(active) === "disabled" ? `lg provider enable ${active.id}` : `lg provider login ${active.id}`}
+                {providerReadiness(active) === "disabled" ? `lg provider enable ${active.id}` : providerLoginCommand(active)}
               </code>,
             )}
           </span>
@@ -140,55 +182,81 @@ export function ProvidersView({
         </Note>
       )}
 
-      <div className="flex flex-col gap-2.5">
-        <p className="lg-hint m-0 px-1">{t.page.hint}</p>
-        <ProviderRows providers={providers} live={live} clients={clients} openId={selected?.id ?? null} onOpen={open} />
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => setAdding(true)}
-          className="inline-flex w-fit items-center gap-1.5 px-1 py-1 text-[13px] text-fg-3 transition-colors hover:text-fg disabled:opacity-50"
-        >
-          <Plus className="size-4" aria-hidden="true" />
-          {t.page.add}
-        </button>
-      </div>
-
-      <ProviderSheet
-        p={selected}
-        notice={notice}
-        onClose={close}
-        origin={client.origin}
+      <InstanceFlow
+        providers={providers}
+        lane={lane}
+        selectedId={shown?.id ?? null}
+        live={live}
         busy={busy}
-        usage={selected && usage.get(selected.id)}
-        clients={(selected && clients.get(selected.id)) ?? []}
-        onMakeDefault={() => selected && makeDefault(selected.id, active?.id)}
-        onEdit={() => selected && setEditor({ kind: "edit", id: selected.id })}
-        onToggle={(enabled) =>
-          selected && run(() => client.setProviderEnabled(selected.id, enabled).then(() => t.saved(selected.id)))
-        }
-        onAddAnother={() => selected && addInstance(selected.driver)}
+        onLane={(next) => {
+          setPicked(next);
+          const lead = leadInstance(providers, next);
+          if (lead) open(lead.id);
+          else close();
+        }}
+        onSelect={open}
+        onAdd={addInstance}
+        onAddProvider={() => setAdding(true)}
       />
+      {shown && (
+        <InstancePanel
+          key={shown.id}
+          p={shown}
+          origin={client.origin}
+          busy={busy}
+          usage={usage.get(shown.id)}
+          clients={clients.get(shown.id) ?? []}
+          onMakeDefault={() => makeDefault(shown.id, active?.id)}
+          onEdit={() => setEditor({ kind: "edit", id: shown.id })}
+          onFork={() => setForking(shown)}
+          onDelete={() => setDeleting(shown)}
+          onOpenTask={openTask}
+          onToggle={(enabled) => run(() => client.setProviderEnabled(shown.id, enabled).then(() => t.saved(shown.id)))}
+        />
+      )}
+
       <AddProviderSheet
         open={adding}
-        notice={notice}
         onOpenChange={setAdding}
         providers={providers}
         busy={busy}
-        onQuickAdd={addInstance}
-        onForm={(driver) => {
+        onPick={(kind) => {
           setAdding(false);
-          setEditor({ kind: "new", initialDriver: driver });
+          addInstance(kind);
+        }}
+        onCustom={() => {
+          setAdding(false);
+          addInstance("custom");
+        }}
+      />
+      <NewInstanceDialog driver={newDriver} onClose={() => setNewDriver(null)} onCreated={reveal} />
+      <ForkDialog
+        source={forking}
+        onClose={() => setForking(null)}
+        onForked={(source, id) => {
+          reveal(id);
+          showFlash({ tone: "ok", text: t.fork.done(source, id) });
+        }}
+      />
+      <DeleteInstanceDialog
+        target={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={(p, dir) => {
+          // Stay on its tab, which then opens on another of its instances, if any.
+          setPicked(laneOf(p));
+          close();
+          void refresh();
+          showFlash(deletedNotice(p.id, dir));
         }}
       />
       <ProviderEditor
         target={editor}
-        removal={removal}
+        reset={reset}
         onClose={() => setEditor(null)}
-        onSaved={(id) => {
-          open(id);
-          refresh();
-          showFlash({ tone: "ok", text: t.saved(id) });
+        onSaved={(id, failed, disabled) => {
+          reveal(id);
+          const tested = disabled ? t.editor.testedDisabled : t.editor.testedEnabled;
+          showFlash(failed ? { tone: "err", text: tested(id, failed) } : { tone: "ok", text: t.saved(id) });
         }}
       />
     </>

@@ -57,6 +57,8 @@ use crate::usage_ledger::{PreparedLedger, PriceBook, PriceUpdate, UsageLedger};
 const MAX_RECENT_TASKS: usize = 100;
 const MAX_PROMPT_PREVIEW_CHARS: usize = 180;
 const MAX_OUTPUT_PREVIEW_CHARS: usize = 240;
+/// Bytes of a running turn's latest answer kept for the dashboard (`TaskSnapshot::output_tail`).
+const MAX_OUTPUT_TAIL_BYTES: usize = 2048;
 const PERSISTED_CACHE_SCHEMA_VERSION: u32 = 1;
 const MAX_INLINE_SYSTEM_APPEND_BYTES: usize = 16 * 1024;
 const MAX_INLINE_TOOLS_DELTA_BYTES: usize = 8 * 1024;

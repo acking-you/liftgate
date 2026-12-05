@@ -38,6 +38,36 @@ export function driverLabel(driver: ProviderDriverKind): string {
   return DRIVER_LABELS[driver] ?? driver;
 }
 
+/** Hosts of each API vendor's own endpoint; any other host serves a compatible API. */
+const VENDOR_HOSTS: Readonly<Record<string, RegExp>> = {
+  openai_responses: /(^|\.)openai\.com$/,
+  anthropic_messages: /(^|\.)anthropic\.com$/,
+  google_gemini: /(^|\.)googleapis\.com$/,
+};
+
+/** The host of an endpoint URL, or `null` when there is none or it does not parse. */
+export function endpointHost(endpoint: string | null | undefined): string | null {
+  if (!endpoint) return null;
+  try {
+    return new URL(endpoint).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether an API provider talks to its vendor's own endpoint; no endpoint means the driver's
+ * default, which is. `false` for a driver without a vendor endpoint (a local CLI, or one this
+ * build does not know).
+ */
+export function usesVendorEndpoint(p: { driver: ProviderDriverKind; endpoint?: string | null }): boolean {
+  const hosts = VENDOR_HOSTS[p.driver];
+  if (!hosts) return false;
+  if (!p.endpoint) return true;
+  const host = endpointHost(p.endpoint);
+  return host !== null && hosts.test(host);
+}
+
 const KNOWN_PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
   agy: { id: "agy", label: "Antigravity (agy)", short: "agy", color: "#06b6d4" },
   openai: { id: "openai", label: "OpenAI Platform", short: "openai", color: "#10b981" },
@@ -116,9 +146,42 @@ export function isStatefulProvider(p: ProviderTelemetrySummary): boolean {
   return p.family === "stateful_session";
 }
 
-/** Codex --cli opts out of API-key auth and can clear a stored key. Only suggest it for CLI logins. */
-export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" | "id" | "auth_source">): string | null {
-  if (p.driver === "agy_acp") return `lg provider login ${p.id}`;
-  if (p.driver === "codex_app_server") return `lg provider login ${p.id}${p.auth_source === "cli/none" ? " --cli" : ""}`;
-  return null;
+/** Provider IDs: lowercase letters, digits, `-` and `_`, starting with a letter or digit. */
+export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+/**
+ * The terminal command that signs an instance in: the CLI's own login for agy and for Codex
+ * without a key, otherwise a hidden key prompt. Codex `--cli` opts out of API-key auth and can
+ * clear a stored key, so only CLI logins get it.
+ */
+export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" | "id" | "auth_source">): string {
+  return loginCommand(p.id, p.driver, p.auth_source === "cli/none");
+}
+
+/** `lg provider login <id>`, with `--cli` for a Codex or Grok instance that signs in without a key. */
+export function loginCommand(id: string, driver: ProviderDriverKind, withoutKey: boolean): string {
+  const cliLogin = (driver === "codex_app_server" || driver === "grok_acp") && withoutKey;
+  return `lg provider login ${id}${cliLogin ? " --cli" : ""}`;
+}
+
+/** Whether this kind of instance signs in through its CLI's login, which the gateway can open in a terminal. */
+export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source">): boolean {
+  return p.driver === "agy_acp" || ((p.driver === "codex_app_server" || p.driver === "grok_acp") && p.auth_source === "cli/none");
+}
+
+/** How an instance signs in: its CLI's own login, a key, or nothing at all (a keyless endpoint). */
+export function signInKind(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "family">): "login" | "key" | null {
+  if (opensLoginTerminal(p)) return "login";
+  if (p.auth_source !== "cli/none") return "key";
+  return p.family === "stateful_session" ? "login" : null;
+}
+
+/** A dashboard served from a loopback address, where the gateway may open a terminal for it. */
+export function isLoopbackPage(origin: string): boolean {
+  return (
+    typeof window !== "undefined" &&
+    origin === window.location.origin &&
+    window.location.protocol === "http:" &&
+    /^(localhost|127(?:\.\d+){3}|\[::1\])$/.test(window.location.hostname)
+  );
 }

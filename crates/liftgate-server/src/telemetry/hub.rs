@@ -318,6 +318,7 @@ impl TelemetryHub {
             spilled_tool_results: 0,
             prompt_preview,
             output_preview: String::new(),
+            output_tail: None,
             stop_reason: None,
             error_message: None,
             usage: None,
@@ -767,6 +768,15 @@ impl TelemetryHub {
         remove_capture_files(Some(&dir), &evicted);
         self.flush_context_index(prepared);
         self.notify_change();
+    }
+
+    /// Whether a turn routed to `provider_id` still runs.
+    #[must_use]
+    pub fn provider_busy(&self, provider_id: &str) -> bool {
+        self.lock_inner()
+            .active_tasks
+            .values()
+            .any(|task| task.provider_id == provider_id)
     }
 
     /// Returns `(metrics, cache_telemetry, active_tasks, recent_tasks)` with live `elapsed_ms`.

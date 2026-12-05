@@ -21,6 +21,8 @@ members = [
     "crates/liftgate-provider-stateful",
     "crates/liftgate-provider-http",
     "crates/liftgate-provider-registry",
+    "crates/liftgate-login-sessions",
+    "crates/liftgate-agy-home",
     "crates/liftgate-provider-instances",
     "crates/liftgate-agy-instances",
     "crates/liftgate-provider-quota",
@@ -45,7 +47,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.19"
+version = "0.3.20"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -74,6 +76,8 @@ liftgate-context-capture = { path = "crates/liftgate-context-capture", default-f
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }
 liftgate-provider-http = { path = "crates/liftgate-provider-http", default-features = false }
 liftgate-provider-registry = { path = "crates/liftgate-provider-registry", default-features = false }
+liftgate-login-sessions = { path = "crates/liftgate-login-sessions" }
+liftgate-agy-home = { path = "crates/liftgate-agy-home" }
 liftgate-provider-instances = { path = "crates/liftgate-provider-instances" }
 liftgate-agy-instances = { path = "crates/liftgate-agy-instances", default-features = false }
 liftgate-provider-quota = { path = "crates/liftgate-provider-quota", default-features = false }
