@@ -1,52 +1,42 @@
-//! Headless engine behind `lg route`: list, show, add, enable, disable, remove, and
-//! clear-cooldown for weighted/priority model orchestration routes (`route:<id>`).
+//! Headless engine behind `lg route`: list, show, add, enable, disable and remove model
+//! orchestration routes (`route:<id>`), and end member cooldowns on the running gateway.
 
 use liftgate_server::provider_runtime::ProviderRegistryError;
 use liftgate_types::config::ModelId;
 use liftgate_types::provider::{OptimizationPolicy, ProviderId};
 use liftgate_types::route::{
-    FallbackCondition, ROUTE_SPEC_PREFIX, RouteConfig, RouteCooldownSnapshot, RouteFallbackEvent,
-    RouteId, RouteMemberConfig, RouteMemberRole, RouteStrategy,
+    FallbackCondition, RouteConfig, RouteDetail, RouteId, RouteMemberConfig, RouteMemberRole,
+    RouteStrategy, RoutesOverview,
 };
 use serde::Serialize;
 
 use crate::cli::{RouteAddArgs, RouteClearCooldownArgs, RouteCommand};
-use crate::error::CliError;
+use crate::error::{CliError, RouteMemberSpecError};
 use crate::provider_cmd::{
-    GatewayLink, GatewaySync, RegistrySource, gateway_link, load_local_registry, parse_provider_id,
-    registry_error,
+    GatewayLink, GatewaySync, ProviderUsageHints, RegistrySource, gateway_link,
+    load_local_registry, parse_provider_id, registry_error, usage_hints,
 };
 use crate::state::StatePaths;
-
-/// Ready-to-paste ways to route traffic to one orchestration route.
-#[derive(Clone, Debug, Serialize)]
-pub struct RouteUsageHints {
-    pub launch: String,
-    pub openai_base_url: String,
-    pub anthropic_base_url: String,
-}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RouteListReport {
     pub source: RegistrySource,
-    pub routes: Vec<RouteConfig>,
-    pub cooldowns: Vec<RouteCooldownSnapshot>,
-    pub recent_fallbacks: Vec<RouteFallbackEvent>,
+    #[serde(flatten)]
+    pub overview: RoutesOverview,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RouteDetailReport {
     pub source: RegistrySource,
-    pub route: RouteConfig,
-    pub cooldowns: Vec<RouteCooldownSnapshot>,
-    pub recent_fallbacks: Vec<RouteFallbackEvent>,
-    pub usage: RouteUsageHints,
+    #[serde(flatten)]
+    pub detail: RouteDetail,
+    pub usage: ProviderUsageHints,
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RouteMutationReport {
     pub headline: String,
-    pub route_id: String,
+    pub route_id: RouteId,
     pub sync: GatewaySync,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
@@ -54,9 +44,9 @@ pub struct RouteMutationReport {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RouteCooldownClearedReport {
-    pub provider_id: String,
+    pub provider_id: ProviderId,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
+    pub model: Option<ModelId>,
     pub cleared: bool,
 }
 
@@ -68,80 +58,48 @@ pub enum RouteCommandOutcome {
     CooldownCleared(RouteCooldownClearedReport),
 }
 
-/// Parses a route id, accepting either a bare id (`coding`) or a prefixed spec (`route:coding`).
+/// Parses a route id, bare (`coding`) or as a spec (`route:coding`).
 pub fn parse_route_id(raw: &str) -> Result<RouteId, CliError> {
     let trimmed = raw.trim();
-    let bare = trimmed.strip_prefix(ROUTE_SPEC_PREFIX).unwrap_or(trimmed);
-    RouteId::try_new(bare).map_err(|source| CliError::InvalidRouteId {
-        raw: raw.to_owned(),
-        source,
+    RouteId::try_new(RouteId::strip_prefix(trimmed).unwrap_or(trimmed)).map_err(|source| {
+        CliError::InvalidRouteId {
+            raw: raw.to_owned(),
+            source,
+        }
     })
 }
 
-/// Parses a member spec of the form `<provider>[:<model>][=<weight>]`.
+/// Parses a member spec, `<provider>[:<model>][=<weight>]`.
 pub fn parse_member_spec(raw: &str, role: RouteMemberRole) -> Result<RouteMemberConfig, CliError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(CliError::InvalidRouteArgument {
-            message: "member spec cannot be empty (expected `<provider>[:<model>][=<weight>]`)"
-                .to_owned(),
-        });
-    }
-
-    let (target, weight) = match trimmed.split_once('=') {
-        Some((lhs, rhs)) => {
-            let weight_str = rhs.trim();
-            let parsed = weight_str
-                .parse::<u32>()
-                .map_err(|_| CliError::InvalidRouteArgument {
-                    message: format!(
-                        "invalid weight `{weight_str}` in member spec `{raw}` (expected positive integer)"
-                    ),
-                })?;
-            if parsed == 0 {
-                return Err(CliError::InvalidRouteArgument {
-                    message: format!("weight must be >= 1 in member spec `{raw}`"),
-                });
-            }
-            (lhs.trim(), parsed)
-        }
-        None => (trimmed, 1),
+    let invalid = |source: RouteMemberSpecError| CliError::InvalidRouteMember {
+        raw: raw.to_owned(),
+        source,
     };
-
-    let (provider_raw, model_raw) = match target.split_once(':') {
-        Some((p, m)) => {
-            let m = m.trim();
-            if m.is_empty() {
-                return Err(CliError::InvalidRouteArgument {
-                    message: format!("empty model after `:` in member spec `{raw}`"),
-                });
-            }
-            (p.trim(), Some(m))
+    let (target, weight) = match raw.trim().split_once('=') {
+        Some((target, weight)) => {
+            let weight = weight
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|w| *w > 0)
+                .ok_or_else(|| invalid(RouteMemberSpecError::Weight))?;
+            (target.trim(), weight)
+        }
+        None => (raw.trim(), 1),
+    };
+    let (provider, model) = match target.split_once(':') {
+        Some((provider, model)) => {
+            let model = ModelId::try_new(model.trim())
+                .map_err(|e| invalid(RouteMemberSpecError::Model(e)))?;
+            (provider.trim(), Some(model))
         }
         None => (target, None),
     };
-
     let provider =
-        ProviderId::try_new(provider_raw).map_err(|source| CliError::InvalidProviderId {
-            raw: provider_raw.to_owned(),
-            source,
-        })?;
-
-    let model = match model_raw {
-        Some(m) => Some(
-            ModelId::try_new(m).map_err(|err| CliError::InvalidRouteArgument {
-                message: format!("invalid model `{m}` in member spec `{raw}`: {err}"),
-            })?,
-        ),
-        None => None,
-    };
-
+        ProviderId::try_new(provider).map_err(|e| invalid(RouteMemberSpecError::Provider(e)))?;
     Ok(RouteMemberConfig {
-        provider,
-        model,
         weight,
-        role,
-        budget: None,
+        ..RouteMemberConfig::new(provider, model, role)
     })
 }
 
@@ -175,35 +133,24 @@ pub async fn execute_route_command(
     }
 }
 
-fn route_usage_hints(base_url: &str, id: &RouteId) -> RouteUsageHints {
-    let base = base_url.trim_end_matches('/');
-    let spec = id.to_prefixed();
-    RouteUsageHints {
-        launch: format!("lg cx -P {spec}"),
-        openai_base_url: format!("{base}/p/{spec}/v1"),
-        anthropic_base_url: format!("{base}/p/{spec}"),
-    }
+fn unknown_route(id: &RouteId) -> CliError {
+    registry_error(ProviderRegistryError::UnknownRoute {
+        route_id: id.as_str().to_owned(),
+    })
 }
 
+/// The gateway's routes with their cooldowns and fallbacks; offline, `routes.json` alone.
 async fn list_routes(
     state_paths: &StatePaths,
     link: &GatewayLink,
 ) -> Result<RouteListReport, CliError> {
-    if let Some(client) = link.client() {
-        let resp = client.fetch_routes().await?;
-        return Ok(RouteListReport {
-            source: link.source(),
-            routes: resp.routes,
-            cooldowns: resp.cooldowns,
-            recent_fallbacks: resp.recent_fallbacks,
-        });
-    }
-    let registry = load_local_registry(state_paths)?;
+    let overview = match link.client() {
+        Some(client) => client.fetch_routes().await?,
+        None => load_local_registry(state_paths)?.routes_overview(),
+    };
     Ok(RouteListReport {
-        source: RegistrySource::LocalFile,
-        routes: registry.routes(),
-        cooldowns: Vec::new(),
-        recent_fallbacks: Vec::new(),
+        source: link.source(),
+        overview,
     })
 }
 
@@ -213,31 +160,16 @@ async fn show_route(
     raw_id: &str,
 ) -> Result<RouteDetailReport, CliError> {
     let id = parse_route_id(raw_id)?;
-    let usage = route_usage_hints(&link.base_url(), &id);
-
-    if let Some(client) = link.client() {
-        let resp = client.fetch_route_detail(id.as_str()).await?;
-        return Ok(RouteDetailReport {
-            source: link.source(),
-            route: resp.route,
-            cooldowns: resp.cooldowns,
-            recent_fallbacks: resp.recent_fallbacks,
-            usage,
-        });
-    }
-
-    let registry = load_local_registry(state_paths)?;
-    let route = registry.route(&id).ok_or_else(|| {
-        registry_error(ProviderRegistryError::UnknownRoute {
-            route_id: id.as_str().to_owned(),
-        })
-    })?;
+    let detail = match link.client() {
+        Some(client) => client.fetch_route_detail(&id).await?,
+        None => load_local_registry(state_paths)?
+            .route_detail(&id)
+            .ok_or_else(|| unknown_route(&id))?,
+    };
     Ok(RouteDetailReport {
-        source: RegistrySource::LocalFile,
-        route,
-        cooldowns: Vec::new(),
-        recent_fallbacks: Vec::new(),
-        usage,
+        source: link.source(),
+        usage: usage_hints(&link.base_url(), id.to_prefixed()),
+        detail,
     })
 }
 
@@ -249,83 +181,60 @@ async fn add_route(
     link.require_local()?;
     let id = parse_route_id(&args.id)?;
     let strategy =
-        RouteStrategy::from_slug(&args.strategy).ok_or_else(|| CliError::InvalidRouteArgument {
-            message: format!(
-                "unknown strategy `{}` (expected `weighted` or `priority`)",
-                args.strategy
-            ),
+        RouteStrategy::from_slug(&args.strategy).ok_or_else(|| CliError::UnknownRouteStrategy {
+            raw: args.strategy.clone(),
         })?;
-
-    if args.members.is_empty() {
-        return Err(CliError::InvalidRouteArgument {
-            message: "at least one `--member <provider>[:<model>][=<weight>]` is required"
-                .to_owned(),
-        });
-    }
-
-    let mut members = Vec::with_capacity(args.members.len() + args.fallbacks.len());
-    for raw in &args.members {
-        members.push(parse_member_spec(raw, RouteMemberRole::Primary)?);
-    }
-    for raw in &args.fallbacks {
-        members.push(parse_member_spec(raw, RouteMemberRole::Fallback)?);
-    }
-
+    let primaries = args
+        .members
+        .iter()
+        .map(|raw| parse_member_spec(raw, RouteMemberRole::Primary));
+    let fallbacks = args
+        .fallbacks
+        .iter()
+        .map(|raw| parse_member_spec(raw, RouteMemberRole::Fallback));
+    let members = primaries.chain(fallbacks).collect::<Result<Vec<_>, _>>()?;
     let fallback_on = if args.fallback_on.is_empty() {
-        vec![
-            FallbackCondition::QuotaExhausted,
-            FallbackCondition::BudgetExceeded,
-        ]
+        RouteConfig::default_fallback_on()
     } else {
-        let mut conditions = Vec::with_capacity(args.fallback_on.len());
-        for raw in &args.fallback_on {
-            let cond = FallbackCondition::from_slug(raw).ok_or_else(|| {
-                CliError::InvalidRouteArgument {
-                    message: format!(
-                        "unknown fallback condition `{raw}` (expected `quota_exhausted`, `budget_exceeded`, or `rate_limited`)"
-                    ),
-                }
-            })?;
-            conditions.push(cond);
-        }
-        conditions
+        args.fallback_on
+            .iter()
+            .map(|raw| {
+                FallbackCondition::from_slug(raw)
+                    .ok_or_else(|| CliError::UnknownFallbackCondition { raw: raw.clone() })
+            })
+            .collect::<Result<_, _>>()?
     };
-
-    let optimization = match args.opt.as_deref() {
-        Some(raw) => {
-            let policy = OptimizationPolicy::from_slug(raw).ok_or_else(|| {
-                CliError::InvalidRouteArgument {
-                    message: format!(
-                        "unknown optimization preset `{raw}` (expected `optimized` or `passthrough`)"
-                    ),
-                }
-            })?;
-            Some(policy)
-        }
-        None => None,
-    };
-
+    let optimization = args
+        .opt
+        .as_deref()
+        .map(|raw| {
+            OptimizationPolicy::from_slug(raw).ok_or_else(|| CliError::InvalidOptimizationMode {
+                raw: raw.to_owned(),
+            })
+        })
+        .transpose()?;
     let route = RouteConfig {
-        id: id.clone(),
         strategy,
-        members,
         fallback_on,
         optimization,
         cooldown_secs: args.cooldown,
         enabled: !args.disabled,
+        ..RouteConfig::new(id.clone(), members)
     };
 
     let registry = load_local_registry(state_paths)?;
-    let existed = registry.route(&id).is_some();
+    let verb = if registry.route(&id).is_some() {
+        "Updated"
+    } else {
+        "Saved"
+    };
     registry.upsert_route(route).map_err(registry_error)?;
-    let sync = link.sync_local_change().await;
-
-    let verb = if existed { "Updated" } else { "Saved" };
+    let spec = id.to_prefixed();
     Ok(RouteMutationReport {
-        headline: format!("{verb} route `{}`", id.to_prefixed()),
-        route_id: id.as_str().to_owned(),
-        sync,
-        hint: Some(format!("lg cx -P {}", id.to_prefixed())),
+        headline: format!("{verb} route `{spec}`"),
+        hint: Some(format!("lg cx -P {spec}")),
+        route_id: id,
+        sync: link.sync_local_change().await,
     })
 }
 
@@ -337,16 +246,14 @@ async fn set_route_enabled(
 ) -> Result<RouteMutationReport, CliError> {
     link.require_local()?;
     let id = parse_route_id(raw_id)?;
-    let registry = load_local_registry(state_paths)?;
-    registry
+    load_local_registry(state_paths)?
         .set_route_enabled(&id, enabled)
         .map_err(registry_error)?;
-    let sync = link.sync_local_change().await;
     let verb = if enabled { "Enabled" } else { "Disabled" };
     Ok(RouteMutationReport {
         headline: format!("{verb} route `{}`", id.to_prefixed()),
-        route_id: id.as_str().to_owned(),
-        sync,
+        route_id: id,
+        sync: link.sync_local_change().await,
         hint: None,
     })
 }
@@ -358,22 +265,21 @@ async fn remove_route(
 ) -> Result<RouteMutationReport, CliError> {
     link.require_local()?;
     let id = parse_route_id(raw_id)?;
-    let registry = load_local_registry(state_paths)?;
-    let removed = registry.remove_route(&id).map_err(registry_error)?;
-    if !removed {
-        return Err(registry_error(ProviderRegistryError::UnknownRoute {
-            route_id: id.as_str().to_owned(),
-        }));
+    if !load_local_registry(state_paths)?
+        .remove_route(&id)
+        .map_err(registry_error)?
+    {
+        return Err(unknown_route(&id));
     }
-    let sync = link.sync_local_change().await;
     Ok(RouteMutationReport {
         headline: format!("Removed route `{}`", id.to_prefixed()),
-        route_id: id.as_str().to_owned(),
-        sync,
+        route_id: id,
+        sync: link.sync_local_change().await,
         hint: None,
     })
 }
 
+/// Cooldowns live in the gateway's memory, so only a running gateway can end one.
 async fn clear_cooldown(
     link: &GatewayLink,
     args: RouteClearCooldownArgs,
@@ -382,22 +288,26 @@ async fn clear_cooldown(
         .client()
         .ok_or(CliError::RouteCooldownRequiresGateway)?;
     let provider_id = parse_provider_id(&args.provider_id)?;
-    let model = match args.model.as_deref().map(str::trim) {
-        Some(raw) if !raw.is_empty() => {
-            Some(
-                ModelId::try_new(raw).map_err(|err| CliError::InvalidRouteArgument {
-                    message: format!("invalid model `{raw}`: {err}"),
-                })?,
-            )
-        }
-        _ => None,
+    let model = match args
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+    {
+        Some(raw) => Some(
+            ModelId::try_new(raw).map_err(|source| CliError::InvalidModelId {
+                raw: raw.to_owned(),
+                source,
+            })?,
+        ),
+        None => None,
     };
     let cleared = client
-        .clear_route_cooldown(provider_id.as_str(), model.as_ref().map(ModelId::as_str))
+        .clear_route_cooldowns(&provider_id, model.as_ref())
         .await?;
     Ok(RouteCooldownClearedReport {
-        provider_id: provider_id.as_str().to_owned(),
-        model: model.map(|m| m.as_str().to_owned()),
+        provider_id,
+        model,
         cleared,
     })
 }
@@ -446,6 +356,17 @@ mod tests {
         assert!(parse_member_spec("bad id=10", RouteMemberRole::Primary).is_err());
     }
 
+    #[test]
+    fn route_ids_take_the_spec_prefix_in_any_case() {
+        for raw in ["coding", "route:coding", " ROUTE:Coding "] {
+            assert_eq!(
+                parse_route_id(raw).map(|id| id.to_prefixed()).ok(),
+                Some("route:coding".to_owned())
+            );
+        }
+        assert!(parse_route_id("route:").is_err());
+    }
+
     #[tokio::test]
     async fn offline_route_lifecycle_add_list_show_toggle_remove() {
         let unique = format!(
@@ -475,7 +396,7 @@ mod tests {
             .expect("add route");
         match added {
             RouteCommandOutcome::Mutated(r) => {
-                assert_eq!(r.route_id, "coding");
+                assert_eq!(r.route_id.as_str(), "coding");
                 assert_eq!(r.sync, GatewaySync::Offline);
             }
             other => panic!("expected Mutated, got {other:?}"),
@@ -488,9 +409,11 @@ mod tests {
         match listed {
             RouteCommandOutcome::List(r) => {
                 assert_eq!(r.source, RegistrySource::LocalFile);
-                assert_eq!(r.routes.len(), 1);
-                assert_eq!(r.routes[0].id.as_str(), "coding");
-                assert_eq!(r.routes[0].members.len(), 3);
+                let routes = &r.overview.routes;
+                assert_eq!(routes.len(), 1);
+                assert_eq!(routes[0].id.as_str(), "coding");
+                assert_eq!(routes[0].members.len(), 3);
+                assert_eq!(routes[0].fallback_on, RouteConfig::default_fallback_on());
             }
             other => panic!("expected List, got {other:?}"),
         }
@@ -506,9 +429,9 @@ mod tests {
         .expect("show route");
         match shown {
             RouteCommandOutcome::Show(r) => {
-                assert_eq!(r.route.id.as_str(), "coding");
-                assert!(r.route.enabled);
-                assert_eq!(r.route.cooldown_secs, 120);
+                assert_eq!(r.detail.route.id.as_str(), "coding");
+                assert!(r.detail.route.enabled);
+                assert_eq!(r.detail.route.cooldown_secs, 120);
                 assert_eq!(r.usage.launch, "lg cx -P route:coding");
             }
             other => panic!("expected Show, got {other:?}"),
@@ -532,7 +455,7 @@ mod tests {
         .await
         .expect("show disabled");
         match disabled {
-            RouteCommandOutcome::Show(r) => assert!(!r.route.enabled),
+            RouteCommandOutcome::Show(r) => assert!(!r.detail.route.enabled),
             other => panic!("expected Show, got {other:?}"),
         }
 
@@ -559,7 +482,7 @@ mod tests {
             .await
             .expect("list after remove");
         match after_remove {
-            RouteCommandOutcome::List(r) => assert!(r.routes.is_empty()),
+            RouteCommandOutcome::List(r) => assert!(r.overview.routes.is_empty()),
             other => panic!("expected List, got {other:?}"),
         }
 

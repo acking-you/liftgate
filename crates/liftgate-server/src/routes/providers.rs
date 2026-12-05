@@ -605,11 +605,17 @@ fn probe_failure(id: &liftgate_types::provider::ProviderId, kind: &str, error: S
 }
 
 pub(super) fn invalid_provider_id_response() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "error": { "type": "invalid_request_error", "code": "invalid_provider_id", "message": "invalid provider_id" } })),
-    )
-        .into_response()
+    invalid_id_response("provider")
+}
+
+/// `400` for a request whose `kind` id (`provider`, `route`, `model`) is not a valid one.
+pub(super) fn invalid_id_response(kind: &str) -> Response {
+    let error = json!({
+        "type": "invalid_request_error",
+        "code": format!("invalid_{kind}_id"),
+        "message": format!("invalid {kind} id"),
+    });
+    (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response()
 }
 
 /// Runs a registry write on the blocking pool: it re-reads and fsyncs the state files.

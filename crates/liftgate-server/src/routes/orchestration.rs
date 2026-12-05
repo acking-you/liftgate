@@ -1,3 +1,6 @@
+//! `/api/telemetry/routes*`: model orchestration routes, their members' cooldowns and the latest
+//! fallbacks.
+
 use liftgate_types::{
     config::ModelId,
     provider::ProviderId,
@@ -24,34 +27,6 @@ struct ClearRouteCooldownPayload {
     model: Option<String>,
 }
 
-fn invalid_route_id_response() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({
-            "error": {
-                "type": "invalid_request_error",
-                "code": "invalid_route_id",
-                "message": "invalid route_id",
-            }
-        })),
-    )
-        .into_response()
-}
-
-fn invalid_model_id_response() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({
-            "error": {
-                "type": "invalid_request_error",
-                "code": "invalid_model_id",
-                "message": "invalid model",
-            }
-        })),
-    )
-        .into_response()
-}
-
 pub(super) async fn handle_get_routes<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
@@ -59,13 +34,7 @@ pub(super) async fn handle_get_routes<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let registry = state.telemetry.provider_registry();
-    Json(json!({
-        "routes": registry.routes(),
-        "cooldowns": registry.active_route_cooldowns(),
-        "recent_fallbacks": registry.recent_route_fallbacks(),
-    }))
-    .into_response()
+    Json(state.telemetry.provider_registry().routes_overview()).into_response()
 }
 
 pub(super) async fn handle_get_route_detail<B: AcpBackend>(
@@ -77,36 +46,15 @@ pub(super) async fn handle_get_route_detail<B: AcpBackend>(
         return err.into_openai_response();
     }
     let Ok(id) = RouteId::try_new(&route_id) else {
-        return invalid_route_id_response();
+        return invalid_id_response("route");
     };
-    let registry = state.telemetry.provider_registry();
-    let Some(route) = registry.route(&id) else {
-        return GatewayError::NotFound {
-            resource: format!("route:{id}"),
+    match state.telemetry.provider_registry().route_detail(&id) {
+        Some(detail) => Json(detail).into_response(),
+        None => GatewayError::NotFound {
+            resource: id.to_prefixed(),
         }
-        .into_openai_response();
-    };
-    let cooldowns: Vec<_> = registry
-        .active_route_cooldowns()
-        .into_iter()
-        .filter(|cd| {
-            route
-                .members
-                .iter()
-                .any(|m| m.provider == cd.provider && (cd.model.is_none() || m.model == cd.model))
-        })
-        .collect();
-    let recent_fallbacks: Vec<_> = registry
-        .recent_route_fallbacks()
-        .into_iter()
-        .filter(|ev| ev.route_id == id)
-        .collect();
-    Json(json!({
-        "route": route,
-        "cooldowns": cooldowns,
-        "recent_fallbacks": recent_fallbacks,
-    }))
-    .into_response()
+        .into_openai_response(),
+    }
 }
 
 pub(super) async fn handle_upsert_route<B: AcpBackend>(
@@ -117,20 +65,18 @@ pub(super) async fn handle_upsert_route<B: AcpBackend>(
         return forbidden_origin_response();
     }
     let route: RouteConfig = match read_authenticated_json_body(&state, http_req).await {
-        Ok(r) => r,
+        Ok(route) => route,
         Err(err) => return err.into_openai_response(),
     };
-    match state
-        .telemetry
-        .provider_registry()
-        .upsert_route(route.clone())
+    let id = route.id.clone();
+    let registry = state.telemetry.provider_registry();
+    if let Err(response) =
+        write_off_workers(Arc::clone(&registry), move |r| r.upsert_route(route)).await
     {
-        Ok(()) => {
-            state.telemetry.notify_change();
-            Json(json!({ "ok": true, "route": route })).into_response()
-        }
-        Err(err) => registry_error_response(err),
+        return response;
     }
+    state.telemetry.notify_change();
+    Json(json!({ "ok": true, "route": registry.route(&id) })).into_response()
 }
 
 pub(super) async fn handle_remove_route<B: AcpBackend>(
@@ -141,18 +87,19 @@ pub(super) async fn handle_remove_route<B: AcpBackend>(
         return forbidden_origin_response();
     }
     let payload: RemoveRoutePayload = match read_authenticated_json_body(&state, http_req).await {
-        Ok(p) => p,
+        Ok(payload) => payload,
         Err(err) => return err.into_openai_response(),
     };
     let Ok(id) = RouteId::try_new(&payload.route_id) else {
-        return invalid_route_id_response();
+        return invalid_id_response("route");
     };
-    match state.telemetry.provider_registry().remove_route(&id) {
+    let registry = state.telemetry.provider_registry();
+    match write_off_workers(registry, move |r| r.remove_route(&id)).await {
         Ok(removed) => {
             state.telemetry.notify_change();
             Json(json!({ "ok": true, "removed": removed })).into_response()
         }
-        Err(err) => registry_error_response(err),
+        Err(response) => response,
     }
 }
 
@@ -165,30 +112,26 @@ pub(super) async fn handle_set_route_enabled<B: AcpBackend>(
     }
     let payload: SetRouteEnabledPayload = match read_authenticated_json_body(&state, http_req).await
     {
-        Ok(p) => p,
+        Ok(payload) => payload,
         Err(err) => return err.into_openai_response(),
     };
     let Ok(id) = RouteId::try_new(&payload.route_id) else {
-        return invalid_route_id_response();
+        return invalid_id_response("route");
     };
-    match state
-        .telemetry
-        .provider_registry()
-        .set_route_enabled(&id, payload.enabled)
-    {
+    let enabled = payload.enabled;
+    let registry = state.telemetry.provider_registry();
+    let route_id = id.as_str().to_owned();
+    match write_off_workers(registry, move |r| r.set_route_enabled(&id, enabled)).await {
         Ok(()) => {
             state.telemetry.notify_change();
-            Json(json!({
-                "ok": true,
-                "route_id": id.as_str(),
-                "enabled": payload.enabled,
-            }))
-            .into_response()
+            Json(json!({ "ok": true, "route_id": route_id, "enabled": enabled })).into_response()
         }
-        Err(err) => registry_error_response(err),
+        Err(response) => response,
     }
 }
 
+/// Ends a provider's member cooldowns (every one, or only `model`'s); `cleared` says whether
+/// any was active.
 pub(super) async fn handle_clear_route_cooldown<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
@@ -198,7 +141,7 @@ pub(super) async fn handle_clear_route_cooldown<B: AcpBackend>(
     }
     let payload: ClearRouteCooldownPayload =
         match read_authenticated_json_body(&state, http_req).await {
-            Ok(p) => p,
+            Ok(payload) => payload,
             Err(err) => return err.into_openai_response(),
         };
     let Ok(provider_id) = ProviderId::try_new(&payload.provider_id) else {
@@ -206,15 +149,17 @@ pub(super) async fn handle_clear_route_cooldown<B: AcpBackend>(
     };
     let model = match payload.model.as_deref().map(str::trim) {
         Some(raw) if !raw.is_empty() => match ModelId::try_new(raw) {
-            Ok(m) => Some(m),
-            Err(_) => return invalid_model_id_response(),
+            Ok(model) => Some(model),
+            Err(_) => return invalid_id_response("model"),
         },
         _ => None,
     };
-    state
+    let cleared = state
         .telemetry
         .provider_registry()
-        .clear_route_cooldown(&provider_id, model.as_ref());
-    state.telemetry.notify_change();
-    Json(json!({ "ok": true })).into_response()
+        .clear_route_cooldowns(&provider_id, model.as_ref());
+    if cleared {
+        state.telemetry.notify_change();
+    }
+    Json(json!({ "ok": true, "cleared": cleared })).into_response()
 }

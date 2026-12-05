@@ -11,6 +11,7 @@ use liftgate_types::{
     anthropic::{AnthropicErrorBody, AnthropicErrorEnvelope},
     error::{ProtocolError, format_error_chain},
     openai::{OpenAiErrorBody, OpenAiErrorEnvelope},
+    route::FallbackCondition,
 };
 use thiserror::Error;
 use tokio_util::codec::LinesCodecError;
@@ -211,6 +212,51 @@ pub enum GatewayError {
         #[source]
         source: ProviderRegistryError,
     },
+
+    /// A `route:<id>` request its route cannot take.
+    #[error("route `{route_id}` {refusal}")]
+    Route {
+        route_id: String,
+        refusal: RouteRefusal,
+    },
+}
+
+/// Why a route takes no request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteRefusal {
+    /// It is switched off.
+    Disabled,
+    /// It names no member.
+    NoMembers,
+    /// None of its members' providers is enabled and holds its key.
+    NoReadyMember,
+}
+
+impl std::fmt::Display for RouteRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Disabled => "is disabled",
+            Self::NoMembers => "names no member",
+            Self::NoReadyMember => "has no member ready",
+        })
+    }
+}
+
+impl RouteRefusal {
+    const fn status(self) -> StatusCode {
+        match self {
+            Self::Disabled | Self::NoMembers => StatusCode::BAD_REQUEST,
+            Self::NoReadyMember => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    const fn kind(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Disabled => ("invalid_request_error", "route_disabled"),
+            Self::NoMembers => ("invalid_request_error", "route_without_members"),
+            Self::NoReadyMember => ("api_error", "no_eligible_route_member"),
+        }
+    }
 }
 
 impl From<ProviderRegistryError> for GatewayError {
@@ -229,33 +275,17 @@ impl From<ProviderRegistryError> for GatewayError {
             | ProviderRegistryError::ActiveProviderCannotBeDisabled { provider_id } => {
                 Self::ProviderDisabled { provider_id }
             }
-            ProviderRegistryError::RouteDisabled { route_id } => Self::ProviderDisabled {
-                provider_id: format!("route:{route_id}"),
+            ProviderRegistryError::RouteDisabled { route_id } => Self::Route {
+                route_id,
+                refusal: RouteRefusal::Disabled,
             },
-            ProviderRegistryError::NoEligibleRouteMember { route_id } => {
-                Self::UpstreamProviderHttp {
-                    status: StatusCode::SERVICE_UNAVAILABLE,
-                    openai_type: "api_error",
-                    openai_code: "no_eligible_route_member",
-                    anthropic_type: "api_error",
-                    message: format!("no eligible member available in route `{route_id}`"),
-                }
-            }
-            ProviderRegistryError::FallbackNotAllowed { route_id, reason } => {
-                Self::UpstreamProviderHttp {
-                    status: StatusCode::SERVICE_UNAVAILABLE,
-                    openai_type: "api_error",
-                    openai_code: "fallback_not_allowed",
-                    anthropic_type: "api_error",
-                    message: format!("route `{route_id}` does not allow fallback on {reason}"),
-                }
-            }
-            ProviderRegistryError::InvalidRouteConfig { detail } => Self::UpstreamProviderHttp {
-                status: StatusCode::BAD_REQUEST,
-                openai_type: "invalid_request_error",
-                openai_code: "invalid_route_config",
-                anthropic_type: "invalid_request_error",
-                message: format!("invalid route configuration: {detail}"),
+            ProviderRegistryError::RouteWithoutMembers { route_id } => Self::Route {
+                route_id,
+                refusal: RouteRefusal::NoMembers,
+            },
+            ProviderRegistryError::NoEligibleRouteMember { route_id } => Self::Route {
+                route_id,
+                refusal: RouteRefusal::NoReadyMember,
             },
             ProviderRegistryError::PreviousResponseNotFound { response_id } => {
                 Self::PreviousResponseNotFound { response_id }
@@ -284,6 +314,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_status(source),
             Self::UpstreamProviderHttp { status, .. } => *status,
             Self::ProviderState { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Route { refusal, .. } => refusal.status(),
         }
     }
 
@@ -306,6 +337,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_anthropic_status(source),
             Self::UpstreamProviderHttp { status, .. } => *status,
             Self::ProviderState { .. } => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::Route { refusal, .. } => refusal.status(),
         }
     }
 
@@ -383,6 +415,7 @@ impl GatewayError {
                 ..
             } => (*openai_type, *openai_code),
             Self::ProviderState { .. } => ("api_error", "provider_state_error"),
+            Self::Route { refusal, .. } => refusal.kind(),
         }
     }
 
@@ -401,6 +434,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_anthropic_error_type(source),
             Self::UpstreamProviderHttp { anthropic_type, .. } => anthropic_type,
             Self::ProviderState { .. } => "api_error",
+            Self::Route { refusal, .. } => refusal.kind().0,
         }
     }
 
@@ -474,7 +508,51 @@ impl GatewayError {
             | Self::PreviousResponseNotFound { .. }
             | Self::InvalidBody { .. }
             | Self::UpstreamProviderHttp { .. }
-            | Self::ProviderState { .. } => None,
+            | Self::ProviderState { .. }
+            | Self::Route { .. } => None,
+        }
+    }
+
+    /// The route fallback condition this failure meets: an upstream quota running out or a rate
+    /// limit, as the upstream reported them. Any other failure is the turn's to report.
+    #[must_use]
+    pub fn fallback_condition(&self) -> Option<FallbackCondition> {
+        match self {
+            Self::Acp { source } => Self::acp_fallback_condition(source),
+            Self::SharedAcp { source } => Self::acp_fallback_condition(source),
+            Self::Unauthorized
+            | Self::PayloadTooLarge { .. }
+            | Self::NotFound { .. }
+            | Self::ProviderDisabled { .. }
+            | Self::PreviousResponseNotFound { .. }
+            | Self::InvalidBody { .. }
+            | Self::Protocol { .. }
+            | Self::UpstreamProviderHttp { .. }
+            | Self::ProviderState { .. }
+            | Self::Route { .. } => None,
+        }
+    }
+
+    const fn acp_fallback_condition(source: &AcpError) -> Option<FallbackCondition> {
+        match source {
+            AcpError::UpstreamQuotaExhausted { .. } => Some(FallbackCondition::QuotaExhausted),
+            AcpError::UpstreamRateLimited { .. } => Some(FallbackCondition::RateLimited),
+            AcpError::ContextLengthExceeded { .. }
+            | AcpError::SpawnProcess { .. }
+            | AcpError::ProcessGroup { .. }
+            | AcpError::MissingStdioPipe { .. }
+            | AcpError::TransportClosed
+            | AcpError::LineCodec { .. }
+            | AcpError::EncodeJson { .. }
+            | AcpError::DecodeJson { .. }
+            | AcpError::Rpc { .. }
+            | AcpError::TurnTimeout { .. }
+            | AcpError::UpstreamAgentTerminated { .. }
+            | AcpError::CorruptedToolCallStream { .. }
+            | AcpError::UnclosedToolCallStream { .. }
+            | AcpError::EmptyUpstreamResponse { .. }
+            | AcpError::LocalContinuationLimit { .. }
+            | AcpError::Cancelled => None,
         }
     }
 
@@ -544,6 +622,7 @@ impl GatewayError {
             Self::SharedAcp { source } => format_error_chain(source.as_ref()),
             Self::UpstreamProviderHttp { message, .. } => message.clone(),
             Self::ProviderState { source } => format_error_chain(source),
+            Self::Route { route_id, refusal } => format!("Route `{route_id}` {refusal}."),
         }
     }
 

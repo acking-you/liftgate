@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Model orchestration routes. A route (`route:<id>`, kept in `~/.liftgate/routes.json`) spreads new sessions over several providers and models, by weight or in priority order, with fallback members behind them. Pick one like a provider: `lg cx -P route:coding`, `/p/route:coding/v1` or `x-liftgate-provider: route:coding`. A session stays on the member it started on. When a member runs out of quota before its first byte (or hits a rate limit, if the route's `fallback_on` lists `rate_limited`), the request moves to another member, and the failed one is passed over for the route's cooldown (5 minutes by default); after the first byte, and on any other error, the error reaches the client as before. `lg route` lists, shows, adds, enables, disables and removes routes, and `lg route clear-cooldown <provider>` ends a member's cooldown on the running gateway. `GET /api/telemetry/routes[/<id>]` reports routes with their cooldowns and latest fallbacks; `POST /api/telemetry/routes/{upsert,remove,enabled,cooldown/clear}` change them, with the same origin checks as the provider endpoints.
+
 ## [0.3.20] - 2026-12-06
 
 ### Added

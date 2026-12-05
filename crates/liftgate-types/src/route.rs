@@ -1,10 +1,11 @@
-//! Model orchestration route configuration, fallback condition, and runtime telemetry types.
+//! Model orchestration routes: several provider/model members behind one `route:<id>`
+//! selector. A session picks a member when it starts (by weight or priority) and stays pinned to
+//! it; it moves to another member only before its first byte, and only on a condition its route
+//! lists in `fallback_on`.
 //!
-//! This module contains zero async runtime, HTTP, or I/O dependencies. Routes compose multiple
-//! provider/model members behind a single `route:<id>` selector with weighted or priority
-//! selection, passive cooldowns, and configurable fallback triggers.
+//! Pure data: no async runtime, HTTP or I/O.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -12,19 +13,18 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::ModelId;
-use crate::provider::{OptimizationPolicy, ProviderId};
+use crate::provider::{
+    MAX_PROVIDER_ID_BYTES, OptimizationPolicy, ProviderId, SlugFault, check_id_slug,
+};
 
 /// URL and header prefix that selects an orchestrated route instead of a single provider.
 pub const ROUTE_SPEC_PREFIX: &str = "route:";
 
-/// Maximum length in ASCII bytes of a validated [`RouteId`].
-pub const MAX_ROUTE_ID_BYTES: usize = 64;
+/// Maximum length in ASCII bytes of a [`RouteId`]: the same as a provider ID's.
+pub const MAX_ROUTE_ID_BYTES: usize = MAX_PROVIDER_ID_BYTES;
 
 /// Default passive cooldown duration (5 minutes) applied to a failed route member.
 pub use liftgate_config_defaults::DEFAULT_ROUTE_COOLDOWN_SECS;
-
-/// Current schema version for [`RouteRegistryConfig`].
-pub const DEFAULT_ROUTE_REGISTRY_VERSION: u32 = 1;
 
 /// Syntax failure when parsing or constructing a [`RouteId`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -41,33 +41,27 @@ pub enum RouteIdError {
     InvalidCharacters,
 }
 
-/// Validated lowercase ASCII route identifier (`^[a-z0-9][a-z0-9_-]{0,63}$`).
+impl From<SlugFault> for RouteIdError {
+    fn from(fault: SlugFault) -> Self {
+        match fault {
+            SlugFault::Empty => Self::Empty,
+            SlugFault::TooLong => Self::TooLong,
+            SlugFault::InvalidCharacters => Self::InvalidCharacters,
+        }
+    }
+}
+
+/// Validated lowercase ASCII route identifier (`^[a-z0-9][a-z0-9_-]{0,63}$`, as for providers).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RouteId(Arc<str>);
 
 impl RouteId {
-    /// Normalizes case and validates slug syntax (`^[a-z0-9][a-z0-9_-]{0,63}$`).
+    /// Lowercases and validates the slug.
     pub fn try_new(raw: impl AsRef<str>) -> Result<Self, RouteIdError> {
-        let trimmed = raw.as_ref().trim();
-        if trimmed.is_empty() {
-            return Err(RouteIdError::Empty);
-        }
-        let normalized = trimmed.to_ascii_lowercase();
-        if normalized.len() > MAX_ROUTE_ID_BYTES {
-            return Err(RouteIdError::TooLong);
-        }
-        let mut bytes = normalized.bytes();
-        let Some(first) = bytes.next() else {
-            return Err(RouteIdError::Empty);
-        };
-        if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
-            return Err(RouteIdError::InvalidCharacters);
-        }
-        if !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
-            return Err(RouteIdError::InvalidCharacters);
-        }
-        Ok(Self(Arc::from(normalized.as_str())))
+        let normalized = raw.as_ref().trim().to_ascii_lowercase();
+        check_id_slug(&normalized)?;
+        Ok(Self(Arc::from(normalized)))
     }
 
     /// Returns the validated lowercase route slug.
@@ -76,15 +70,20 @@ impl RouteId {
         &self.0
     }
 
-    /// Parses a prefixed route selector (`route:<id>`, case-insensitive prefix).
+    /// What follows the `route:` prefix (in any case), or `None` without it.
+    #[must_use]
+    pub fn strip_prefix(raw: &str) -> Option<&str> {
+        let (prefix, rest) = raw.trim().split_at_checked(ROUTE_SPEC_PREFIX.len())?;
+        prefix
+            .eq_ignore_ascii_case(ROUTE_SPEC_PREFIX)
+            .then_some(rest)
+    }
+
+    /// Parses a `route:<id>` selector; `route: <id>` is not one.
     #[must_use]
     pub fn parse_prefixed(raw: &str) -> Option<Self> {
-        let trimmed = raw.trim();
-        let (prefix, rest) = trimmed.split_at_checked(ROUTE_SPEC_PREFIX.len())?;
-        if !prefix.eq_ignore_ascii_case(ROUTE_SPEC_PREFIX) {
-            return None;
-        }
-        if rest.is_empty() || rest.bytes().next().is_some_and(|b| b.is_ascii_whitespace()) {
+        let rest = Self::strip_prefix(raw)?;
+        if rest.starts_with(char::is_whitespace) {
             return None;
         }
         Self::try_new(rest).ok()
@@ -123,15 +122,18 @@ impl From<RouteId> for String {
     }
 }
 
-/// Strategy used to pick among eligible [`RouteMemberRole::Primary`] members of a route.
+/// How a route picks among its ready primary members.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteStrategy {
-    /// Distribute new sessions across eligible primary members proportionally to their weights.
+    /// In proportion to their weights.
     #[default]
     Weighted,
-    /// Pick the first eligible primary member in configuration order.
+    /// The first in configuration order.
     Priority,
+    /// A strategy a newer version wrote; picks as [`Self::Priority`] does.
+    #[serde(other)]
+    Unknown,
 }
 
 impl RouteStrategy {
@@ -141,6 +143,7 @@ impl RouteStrategy {
         match self {
             Self::Weighted => "weighted",
             Self::Priority => "priority",
+            Self::Unknown => "unknown",
         }
     }
 
@@ -165,11 +168,14 @@ impl fmt::Display for RouteStrategy {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RouteMemberRole {
-    /// Selected first according to [`RouteConfig::strategy`].
+    /// Picked first, according to [`RouteConfig::strategy`].
     #[default]
     Primary,
-    /// Used in configuration order when no primary member is ready and uncooled.
+    /// Picked, in configuration order, when no primary member is ready and uncooled.
     Fallback,
+    /// A role a newer version wrote: the member is never picked.
+    #[serde(other)]
+    Unknown,
 }
 
 impl RouteMemberRole {
@@ -179,16 +185,7 @@ impl RouteMemberRole {
         match self {
             Self::Primary => "primary",
             Self::Fallback => "fallback",
-        }
-    }
-
-    /// Parses a member role slug case-insensitively.
-    #[must_use]
-    pub fn from_slug(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "primary" => Some(Self::Primary),
-            "fallback" => Some(Self::Fallback),
-            _ => None,
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -199,16 +196,17 @@ impl fmt::Display for RouteMemberRole {
     }
 }
 
-/// Failure or limit condition that can trigger a route fallback.
+/// What may move a session to another member of its route, before its first byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FallbackCondition {
-    /// Upstream plan or account quota is exhausted.
+    /// The member's plan or account quota is used up.
     QuotaExhausted,
-    /// Configured spend budget for the route member has been reached.
-    BudgetExceeded,
-    /// Upstream returned HTTP 429 / capacity rate limiting.
+    /// The member is rate limited (HTTP 429). Opt-in: a passing burst is not a reason to move.
     RateLimited,
+    /// A condition a newer version wrote: never met here.
+    #[serde(other)]
+    Unknown,
 }
 
 impl FallbackCondition {
@@ -217,18 +215,17 @@ impl FallbackCondition {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::QuotaExhausted => "quota_exhausted",
-            Self::BudgetExceeded => "budget_exceeded",
             Self::RateLimited => "rate_limited",
+            Self::Unknown => "unknown",
         }
     }
 
     /// Parses a fallback condition slug case-insensitively (accepting `_` or `-` separators).
     #[must_use]
     pub fn from_slug(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "quota_exhausted" | "quota-exhausted" => Some(Self::QuotaExhausted),
-            "budget_exceeded" | "budget-exceeded" => Some(Self::BudgetExceeded),
-            "rate_limited" | "rate-limited" => Some(Self::RateLimited),
+        match raw.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "quota_exhausted" => Some(Self::QuotaExhausted),
+            "rate_limited" => Some(Self::RateLimited),
             _ => None,
         }
     }
@@ -240,40 +237,49 @@ impl fmt::Display for FallbackCondition {
     }
 }
 
-/// Optional spend budget caps for a route member (schema placeholder for budget enforcement).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct RouteMemberBudget {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daily_usd: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub monthly_usd: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rolling_24h_usd: Option<f64>,
-}
-
 const fn default_member_weight() -> u32 {
     1
 }
 
-/// One provider (and optional model pin) participating in a [`RouteConfig`].
+/// One provider, and the model it runs, in a [`RouteConfig`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RouteMemberConfig {
     pub provider: ProviderId,
+    /// The model the member runs; without one, the model the caller asks for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelId>,
+    /// Share of new sessions under [`RouteStrategy::Weighted`]; `0` starts none.
     #[serde(default = "default_member_weight")]
     pub weight: u32,
     #[serde(default)]
     pub role: RouteMemberRole,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub budget: Option<RouteMemberBudget>,
+    /// Keys a newer version wrote, kept when `routes.json` is rewritten.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-fn default_fallback_conditions() -> Vec<FallbackCondition> {
-    vec![
-        FallbackCondition::QuotaExhausted,
-        FallbackCondition::BudgetExceeded,
-    ]
+impl RouteMemberConfig {
+    /// A member with weight 1.
+    #[must_use]
+    pub fn new(provider: ProviderId, model: Option<ModelId>, role: RouteMemberRole) -> Self {
+        Self {
+            provider,
+            model,
+            weight: default_member_weight(),
+            role,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// `provider`, or `provider:model`.
+impl fmt::Display for RouteMemberConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.model {
+            Some(model) => write!(f, "{}:{}", self.provider, model.as_str()),
+            None => write!(f, "{}", self.provider),
+        }
+    }
 }
 
 const fn default_cooldown_secs() -> u64 {
@@ -284,7 +290,7 @@ const fn default_route_enabled() -> bool {
     true
 }
 
-/// Configuration for one named model orchestration route (`route:<id>`).
+/// One model orchestration route (`route:<id>`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RouteConfig {
     pub id: RouteId,
@@ -292,63 +298,60 @@ pub struct RouteConfig {
     pub strategy: RouteStrategy,
     #[serde(default)]
     pub members: Vec<RouteMemberConfig>,
-    #[serde(default = "default_fallback_conditions")]
+    /// What moves a session to another member, before its first byte.
+    #[serde(default = "RouteConfig::default_fallback_on")]
     pub fallback_on: Vec<FallbackCondition>,
+    /// Overrides the members' optimization policy for this route's sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimization: Option<OptimizationPolicy>,
+    /// How long a failed member is passed over.
     #[serde(default = "default_cooldown_secs")]
     pub cooldown_secs: u64,
     #[serde(default = "default_route_enabled")]
     pub enabled: bool,
+    /// Keys a newer version wrote, kept when `routes.json` is rewritten.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl RouteConfig {
+    /// An enabled route over `members`, with the defaults a `routes.json` entry gets.
+    #[must_use]
+    pub fn new(id: RouteId, members: Vec<RouteMemberConfig>) -> Self {
+        Self {
+            id,
+            strategy: RouteStrategy::default(),
+            members,
+            fallback_on: Self::default_fallback_on(),
+            optimization: None,
+            cooldown_secs: DEFAULT_ROUTE_COOLDOWN_SECS,
+            enabled: true,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    /// What a route that names no condition falls back on: quota exhaustion only, never a
+    /// passing rate limit.
+    #[must_use]
+    pub fn default_fallback_on() -> Vec<FallbackCondition> {
+        vec![FallbackCondition::QuotaExhausted]
+    }
+
     /// Returns `true` when this route permits falling back on `reason`.
     #[must_use]
     pub fn allows_fallback(&self, reason: FallbackCondition) -> bool {
-        self.fallback_on.contains(&reason)
-    }
-
-    /// Finds a route member matching `provider` and (when `model` is `Some`) preferring an exact
-    /// model match before falling back to the first member configured for `provider`.
-    #[must_use]
-    pub fn find_member(
-        &self,
-        provider: &ProviderId,
-        model: Option<&ModelId>,
-    ) -> Option<&RouteMemberConfig> {
-        if let Some(target_model) = model
-            && let Some(exact) = self
-                .members
-                .iter()
-                .find(|m| &m.provider == provider && m.model.as_ref() == Some(target_model))
-        {
-            return Some(exact);
-        }
-        self.members.iter().find(|m| &m.provider == provider)
+        reason != FallbackCondition::Unknown && self.fallback_on.contains(&reason)
     }
 }
 
-const fn default_route_registry_version() -> u32 {
-    DEFAULT_ROUTE_REGISTRY_VERSION
-}
-
-/// Top-level persisted collection of model orchestration routes (`routes.json`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// `routes.json`: every model orchestration route.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RouteRegistryConfig {
-    #[serde(default = "default_route_registry_version")]
-    pub version: u32,
     #[serde(default)]
     pub routes: Vec<RouteConfig>,
-}
-
-impl Default for RouteRegistryConfig {
-    fn default() -> Self {
-        Self {
-            version: default_route_registry_version(),
-            routes: Vec::new(),
-        }
-    }
+    /// Keys a newer version wrote, kept when the file is rewritten.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl RouteRegistryConfig {
@@ -379,26 +382,20 @@ impl RouteRegistryConfig {
         self.routes.len() != before
     }
 
-    /// Normalizes schema version, deduplicates route identifiers in order, and deduplicates each
-    /// route's `fallback_on` condition list.
+    /// Keeps the first route of each ID and each condition of a route once.
     #[must_use]
     pub fn normalized(mut self) -> Self {
-        if self.version == 0 {
-            self.version = default_route_registry_version();
-        }
         let mut seen_routes = HashSet::with_capacity(self.routes.len());
         self.routes.retain(|r| seen_routes.insert(r.id.clone()));
         for route in &mut self.routes {
-            let mut seen_conditions = HashSet::with_capacity(route.fallback_on.len());
-            route
-                .fallback_on
-                .retain(|cond| seen_conditions.insert(*cond));
+            let mut seen = HashSet::with_capacity(route.fallback_on.len());
+            route.fallback_on.retain(|cond| seen.insert(*cond));
         }
         self
     }
 }
 
-/// Telemetry record emitted when an orchestrated session falls back from one member to another.
+/// A session moved from one member of its route to another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteFallbackEvent {
     pub timestamp_secs: u64,
@@ -413,7 +410,7 @@ pub struct RouteFallbackEvent {
     pub reason: FallbackCondition,
 }
 
-/// Point-in-time snapshot of one active passive cooldown entry.
+/// A member passed over until `expires_at_secs`: one model of a provider, or all of them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteCooldownSnapshot {
     pub provider: ProviderId,
@@ -421,6 +418,40 @@ pub struct RouteCooldownSnapshot {
     pub model: Option<ModelId>,
     pub reason: FallbackCondition,
     pub expires_at_secs: u64,
+}
+
+impl RouteCooldownSnapshot {
+    /// Whether this cooldown holds `member` back: the same provider, and the same model or every
+    /// model of it.
+    #[must_use]
+    pub fn applies_to(&self, member: &RouteMemberConfig) -> bool {
+        self.provider == member.provider && (self.model.is_none() || self.model == member.model)
+    }
+}
+
+/// Every route with its members' cooldowns and the latest fallbacks
+/// (`GET /api/telemetry/routes`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoutesOverview {
+    #[serde(default)]
+    pub routes: Vec<RouteConfig>,
+    #[serde(default)]
+    pub cooldowns: Vec<RouteCooldownSnapshot>,
+    /// Newest first.
+    #[serde(default)]
+    pub recent_fallbacks: Vec<RouteFallbackEvent>,
+}
+
+/// One route with its members' cooldowns and its latest fallbacks
+/// (`GET /api/telemetry/routes/{route_id}`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RouteDetail {
+    pub route: RouteConfig,
+    #[serde(default)]
+    pub cooldowns: Vec<RouteCooldownSnapshot>,
+    /// Newest first.
+    #[serde(default)]
+    pub recent_fallbacks: Vec<RouteFallbackEvent>,
 }
 
 #[cfg(test)]
@@ -431,31 +462,24 @@ mod tests {
     fn route_id_validates_normalizes_and_formats() {
         let id = RouteId::try_new("Coding-Team_1").unwrap();
         assert_eq!(id.as_str(), "coding-team_1");
-        assert_eq!(id.as_ref(), "coding-team_1");
         assert_eq!(id.to_string(), "coding-team_1");
         assert_eq!(id.to_prefixed(), "route:coding-team_1");
 
         assert_eq!(RouteId::try_new(""), Err(RouteIdError::Empty));
         assert_eq!(RouteId::try_new("   "), Err(RouteIdError::Empty));
-        assert_eq!(
-            RouteId::try_new("-leading-dash"),
-            Err(RouteIdError::InvalidCharacters)
-        );
-        assert_eq!(
-            RouteId::try_new("_leading_underscore"),
-            Err(RouteIdError::InvalidCharacters)
-        );
-        assert_eq!(
-            RouteId::try_new("has space"),
-            Err(RouteIdError::InvalidCharacters)
-        );
-        assert_eq!(
-            RouteId::try_new("has:colon"),
-            Err(RouteIdError::InvalidCharacters)
-        );
-
-        let max_len = "a".repeat(MAX_ROUTE_ID_BYTES);
-        assert!(RouteId::try_new(&max_len).is_ok());
+        for bad in [
+            "-leading-dash",
+            "_leading_underscore",
+            "has space",
+            "has:colon",
+        ] {
+            assert_eq!(
+                RouteId::try_new(bad),
+                Err(RouteIdError::InvalidCharacters),
+                "{bad}"
+            );
+        }
+        assert!(RouteId::try_new("a".repeat(MAX_ROUTE_ID_BYTES)).is_ok());
         let too_long = "a".repeat(MAX_ROUTE_ID_BYTES + 1);
         assert_eq!(RouteId::try_new(&too_long), Err(RouteIdError::TooLong));
     }
@@ -472,11 +496,17 @@ mod tests {
                 .as_str(),
             "fast_lane-2"
         );
-        assert!(RouteId::parse_prefixed("coding").is_none());
-        assert!(RouteId::parse_prefixed("route:").is_none());
-        assert!(RouteId::parse_prefixed("route: coding").is_none());
-        assert!(RouteId::parse_prefixed("route:-bad").is_none());
-        assert!(RouteId::parse_prefixed("route:bad/path").is_none());
+        assert_eq!(RouteId::strip_prefix("Route:x"), Some("x"));
+        assert_eq!(RouteId::strip_prefix("coding"), None);
+        for bad in [
+            "coding",
+            "route:",
+            "route: coding",
+            "route:-bad",
+            "route:bad/path",
+        ] {
+            assert!(RouteId::parse_prefixed(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]
@@ -489,43 +519,63 @@ mod tests {
     }
 
     #[test]
-    fn strategy_role_and_condition_slugs_round_trip() {
+    fn slugs_round_trip_and_unknown_values_from_newer_versions_load() {
         for strategy in [RouteStrategy::Weighted, RouteStrategy::Priority] {
             assert_eq!(RouteStrategy::from_slug(strategy.as_str()), Some(strategy));
-            let val = serde_json::to_value(strategy).unwrap();
-            assert_eq!(val.as_str(), Some(strategy.as_str()));
+            assert_eq!(serde_json::to_value(strategy).unwrap(), strategy.as_str());
         }
         assert_eq!(RouteStrategy::from_slug("unknown"), None);
-
-        for role in [RouteMemberRole::Primary, RouteMemberRole::Fallback] {
-            assert_eq!(RouteMemberRole::from_slug(role.as_str()), Some(role));
-            let val = serde_json::to_value(role).unwrap();
-            assert_eq!(val.as_str(), Some(role.as_str()));
-        }
-
         for cond in [
             FallbackCondition::QuotaExhausted,
-            FallbackCondition::BudgetExceeded,
             FallbackCondition::RateLimited,
         ] {
             assert_eq!(FallbackCondition::from_slug(cond.as_str()), Some(cond));
-            let val = serde_json::to_value(cond).unwrap();
-            assert_eq!(val.as_str(), Some(cond.as_str()));
         }
         assert_eq!(
-            FallbackCondition::from_slug("rate-limited"),
+            FallbackCondition::from_slug("Rate-Limited"),
             Some(FallbackCondition::RateLimited)
         );
         assert_eq!(FallbackCondition::from_slug("timeout"), None);
+
+        // A route a newer version wrote still loads, and keeps what this one cannot read.
+        let raw = r#"{
+            "version": 2,
+            "routes": [{
+                "id": "coding",
+                "strategy": "cheapest",
+                "fallback_on": ["quota_exhausted", "budget_exceeded"],
+                "members": [{ "provider": "openai", "role": "shadow", "budget": { "daily_usd": 5 } }],
+                "label": "Coding"
+            }]
+        }"#;
+        let reg: RouteRegistryConfig = serde_json::from_str(raw).unwrap();
+        let route = reg.routes.first().unwrap();
+        assert_eq!(route.strategy, RouteStrategy::Unknown);
+        assert_eq!(
+            route.fallback_on,
+            [
+                FallbackCondition::QuotaExhausted,
+                FallbackCondition::Unknown
+            ]
+        );
+        assert!(!route.allows_fallback(FallbackCondition::Unknown));
+        let member = route.members.first().unwrap();
+        assert_eq!(member.role, RouteMemberRole::Unknown);
+        let rewritten = serde_json::to_value(&reg).unwrap();
+        assert_eq!(rewritten["version"], 2);
+        assert_eq!(rewritten["routes"][0]["label"], "Coding");
+        assert_eq!(
+            rewritten["routes"][0]["members"][0]["budget"]["daily_usd"],
+            5
+        );
     }
 
     #[test]
-    fn route_config_defaults_and_member_lookup() {
+    fn route_config_defaults_and_member_labels() {
         let raw = r#"{
             "id": "coding",
             "members": [
                 { "provider": "openai", "model": "gpt-5.4" },
-                { "provider": "openai", "model": "gpt-5.4-mini" },
                 { "provider": "anthropic" }
             ]
         }"#;
@@ -534,77 +584,51 @@ mod tests {
         assert_eq!(cfg.cooldown_secs, DEFAULT_ROUTE_COOLDOWN_SECS);
         assert!(cfg.enabled);
         assert!(cfg.allows_fallback(FallbackCondition::QuotaExhausted));
-        assert!(cfg.allows_fallback(FallbackCondition::BudgetExceeded));
         assert!(!cfg.allows_fallback(FallbackCondition::RateLimited));
-        assert_eq!(cfg.members[0].weight, 1);
-        assert_eq!(cfg.members[0].role, RouteMemberRole::Primary);
-
-        let mini = ModelId::try_new("gpt-5.4-mini").unwrap();
-        let other = ModelId::try_new("o3").unwrap();
-        let exact = cfg.find_member(&ProviderId::openai(), Some(&mini)).unwrap();
-        assert_eq!(exact.model.as_ref(), Some(&mini));
-
-        // Unmatched model falls back to first member for that provider.
-        let fallback_first = cfg
-            .find_member(&ProviderId::openai(), Some(&other))
-            .unwrap();
-        assert_eq!(
-            fallback_first.model.as_ref().map(ModelId::as_str),
-            Some("gpt-5.4")
+        let labels: Vec<String> = cfg.members.iter().map(ToString::to_string).collect();
+        assert_eq!(labels, ["openai:gpt-5.4", "anthropic"]);
+        assert!(
+            cfg.members
+                .iter()
+                .all(|m| m.weight == 1 && m.role == RouteMemberRole::Primary)
         );
 
-        let none_model = cfg.find_member(&ProviderId::anthropic(), None).unwrap();
-        assert_eq!(none_model.model, None);
-        assert!(cfg.find_member(&ProviderId::gemini(), None).is_none());
+        let cooldown = |model: Option<&str>| RouteCooldownSnapshot {
+            provider: ProviderId::openai(),
+            model: model.map(|m| ModelId::try_new(m).unwrap()),
+            reason: FallbackCondition::QuotaExhausted,
+            expires_at_secs: 1,
+        };
+        let [gpt, anthropic] = [&cfg.members[0], &cfg.members[1]];
+        assert!(cooldown(None).applies_to(gpt));
+        assert!(cooldown(Some("gpt-5.4")).applies_to(gpt));
+        assert!(!cooldown(Some("o3")).applies_to(gpt));
+        assert!(!cooldown(None).applies_to(anthropic));
     }
 
     #[test]
     fn route_registry_crud_and_normalize() {
-        let mut reg = RouteRegistryConfig {
-            version: 0,
-            routes: vec![],
-        };
         let coding_id = RouteId::try_new("coding").unwrap();
         let fast_id = RouteId::try_new("fast").unwrap();
-
-        reg.upsert(RouteConfig {
-            id: coding_id.clone(),
-            strategy: RouteStrategy::Weighted,
+        let route = |id: &RouteId, fallback_on: Vec<FallbackCondition>| RouteConfig {
+            id: id.clone(),
+            strategy: RouteStrategy::Priority,
             members: vec![],
-            fallback_on: vec![
-                FallbackCondition::QuotaExhausted,
-                FallbackCondition::QuotaExhausted,
-            ],
+            fallback_on,
             optimization: None,
             cooldown_secs: DEFAULT_ROUTE_COOLDOWN_SECS,
             enabled: true,
-        });
-        reg.routes.push(RouteConfig {
-            id: coding_id.clone(),
-            strategy: RouteStrategy::Priority,
-            members: vec![],
-            fallback_on: vec![],
-            optimization: None,
-            cooldown_secs: 60,
-            enabled: false,
-        });
-        reg.upsert(RouteConfig {
-            id: fast_id.clone(),
-            strategy: RouteStrategy::Priority,
-            members: vec![],
-            fallback_on: vec![FallbackCondition::RateLimited],
-            optimization: None,
-            cooldown_secs: 120,
-            enabled: true,
-        });
+            extra: BTreeMap::new(),
+        };
+        let mut reg = RouteRegistryConfig::default();
+        let quota = FallbackCondition::QuotaExhausted;
+        reg.upsert(route(&coding_id, vec![quota, quota]));
+        reg.routes.push(route(&coding_id, vec![]));
+        reg.upsert(route(&fast_id, vec![FallbackCondition::RateLimited]));
 
         let mut norm = reg.normalized();
-        assert_eq!(norm.version, DEFAULT_ROUTE_REGISTRY_VERSION);
         assert_eq!(norm.routes.len(), 2);
-        assert_eq!(
-            norm.get(&coding_id).unwrap().fallback_on,
-            vec![FallbackCondition::QuotaExhausted]
-        );
+        assert_eq!(norm.get(&coding_id).unwrap().fallback_on, vec![quota]);
         assert!(norm.remove(&fast_id));
         assert!(!norm.remove(&fast_id));
         assert!(norm.get(&fast_id).is_none());

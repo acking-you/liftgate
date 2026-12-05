@@ -127,16 +127,14 @@ impl<B: AcpBackend> AppState<B> {
         profile: &ProviderProfileConfig,
     ) -> Result<Arc<B>, AcpError> {
         let registry = self.telemetry.provider_registry();
-        let data_dir = registry.resolved_data_dir(profile);
-        let proxy = registry
-            .profiles_with_effective_proxy()
-            .into_iter()
-            .find(|(p, _)| p.id == profile.id)
-            .and_then(|(_, proxy)| proxy);
-        self.agy_backends
-            .resolve(profile, data_dir.as_deref(), proxy.as_ref())
-            .await
-            .map_err(AcpError::from)
+        let proxy = registry.effective_proxy_for(profile);
+        crate::provider_runtime::resolve_agy_instance(
+            &self.agy_backends,
+            &registry,
+            profile,
+            proxy.as_ref(),
+        )
+        .await
     }
 }
 

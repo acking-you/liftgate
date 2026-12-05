@@ -10,6 +10,17 @@ use liftgate_types::provider::ProviderIdError;
 use liftgate_types::route::RouteIdError;
 use thiserror::Error;
 
+/// Why a `lg route add` member is not `<provider>[:<model>][=<weight>]`.
+#[derive(Debug, Error)]
+pub enum RouteMemberSpecError {
+    #[error("invalid provider id")]
+    Provider(#[source] ProviderIdError),
+    #[error("invalid model id")]
+    Model(#[source] ValidationError),
+    #[error("the weight is not a whole number from 1 up")]
+    Weight,
+}
+
 /// Structured validation failure for self-upgrade CLI arguments.
 #[derive(Debug, Error)]
 pub enum UpgradeInputError {
@@ -348,8 +359,25 @@ pub enum CliError {
         source: RouteIdError,
     },
 
-    #[error("invalid route argument: {message}")]
-    InvalidRouteArgument { message: String },
+    #[error("invalid route member `{raw}`")]
+    InvalidRouteMember {
+        raw: String,
+        #[source]
+        source: RouteMemberSpecError,
+    },
+
+    #[error("unknown route strategy `{raw}`")]
+    UnknownRouteStrategy { raw: String },
+
+    #[error("unknown fallback condition `{raw}`")]
+    UnknownFallbackCondition { raw: String },
+
+    #[error("invalid model id `{raw}`")]
+    InvalidModelId {
+        raw: String,
+        #[source]
+        source: ValidationError,
+    },
 
     #[error("clearing route cooldowns requires a running gateway (cooldowns are held in memory)")]
     RouteCooldownRequiresGateway,
@@ -798,6 +826,15 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::InvalidRouteId { .. } => Some(format!(
             "Run `{bin} route` to list routes; route ids are lowercase letters, digits, `-` and `_` (optional `route:` prefix)."
         )),
+        CliError::InvalidRouteMember { .. } => Some(format!(
+            "Write a member as `<provider>[:<model>][=<weight>]`, e.g. `openai:gpt-5.4=30`; `{bin} provider` lists ids."
+        )),
+        CliError::UnknownRouteStrategy { .. } => {
+            Some("Use `weighted` (the default) or `priority`.".to_owned())
+        }
+        CliError::UnknownFallbackCondition { .. } => {
+            Some("Use `quota_exhausted` (the default) or `rate_limited`.".to_owned())
+        }
         CliError::RouteCooldownRequiresGateway => Some(format!(
             "Start the gateway first with `{bin} start`, or select a remote gateway with `{bin} remote`."
         )),
@@ -819,13 +856,9 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             ProviderRegistryError::NoEligibleRouteMember { route_id } => format!(
                 "Ensure at least one member provider of route `{route_id}` is enabled and configured."
             ),
-            ProviderRegistryError::FallbackNotAllowed { .. } => {
-                "Update the route's `fallback_on` policy if automatic fallback is desired for this failure."
-                    .to_owned()
-            }
-            ProviderRegistryError::InvalidRouteConfig { .. } => {
-                "Provide a valid route id and at least one configured member provider.".to_owned()
-            }
+            ProviderRegistryError::RouteWithoutMembers { route_id } => format!(
+                "Give route `{route_id}` a member: `{bin} route add {route_id} --member <provider>`."
+            ),
             ProviderRegistryError::ActiveProviderCannotBeDisabled { .. } => {
                 format!("Switch the default first: `{bin} provider use <other-id>`.")
             }

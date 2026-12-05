@@ -72,7 +72,7 @@ pub struct ProviderListReport {
     pub snapshot: ProviderSnapshot,
 }
 
-/// Ready-to-paste ways to route traffic to one provider.
+/// Ready-to-paste ways to route traffic to one provider or route.
 #[derive(Clone, Debug, Serialize)]
 pub struct ProviderUsageHints {
     pub launch: String,
@@ -398,11 +398,12 @@ async fn inspect_providers(
     })
 }
 
-fn usage_hints(base_url: &str, id: &ProviderId) -> ProviderUsageHints {
+/// Ways to send traffic to `target`: a provider id, or `route:<id>`.
+pub(crate) fn usage_hints(base_url: &str, target: impl std::fmt::Display) -> ProviderUsageHints {
     ProviderUsageHints {
-        launch: format!("lg cx -P {id}"),
-        openai_base_url: format!("{base_url}/p/{id}/v1"),
-        anthropic_base_url: format!("{base_url}/p/{id}"),
+        launch: format!("lg cx -P {target}"),
+        openai_base_url: format!("{base_url}/p/{target}/v1"),
+        anthropic_base_url: format!("{base_url}/p/{target}"),
     }
 }
 

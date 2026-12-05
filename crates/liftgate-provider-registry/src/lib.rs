@@ -28,9 +28,7 @@ pub use continuation::{
 };
 pub use conversation::ConversationTurn;
 pub use error::ProviderRegistryError;
-pub use liftgate_route_orchestrator::{
-    RouteOrchestrator, RouteOrchestratorError, SelectedRouteMember,
-};
+pub use liftgate_route_orchestrator::RouteFailure;
 pub use persist::PersistError;
 pub use registry::{
     ProviderRegistry, ProviderSnapshot, RemovedStateDir, ResolvedProvider, RouteHints,

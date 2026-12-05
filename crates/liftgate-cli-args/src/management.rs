@@ -696,18 +696,19 @@ pub struct RouteAddArgs {
     pub strategy: String,
 
     /// Primary member spec: `<provider>[:<model>][=<weight>]` (repeatable, default weight 1).
-    #[arg(short = 'm', long = "member")]
+    #[arg(short = 'm', long = "member", required = true)]
     pub members: Vec<String>,
 
     /// Fallback member spec: `<provider>[:<model>]` (repeatable).
     #[arg(short = 'f', long = "fallback")]
     pub fallbacks: Vec<String>,
 
-    /// Conditions that trigger fallback (`quota_exhausted`, `budget_exceeded`, `rate_limited`).
+    /// What moves a session to another member before its first byte: `quota_exhausted` (the
+    /// default) and/or `rate_limited`.
     #[arg(long = "fallback-on", value_delimiter = ',')]
     pub fallback_on: Vec<String>,
 
-    /// Passive cooldown duration in seconds after a fallback trigger.
+    /// How long, in seconds, a member that failed is passed over.
     #[arg(long, default_value_t = liftgate_config_defaults::DEFAULT_ROUTE_COOLDOWN_SECS)]
     pub cooldown: u64,
 

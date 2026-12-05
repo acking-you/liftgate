@@ -20,26 +20,25 @@ pub const SESSION_AFFINITY_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 /// Longest accepted affinity key, prefix included.
 const MAX_AFFINITY_KEY_BYTES: usize = 320;
 
-/// Persisted provider/route/model binding for a caller session key.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct SessionAffinityEntry {
-    key: String,
-    provider_id: ProviderId,
-    optimization: OptimizationPolicy,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    route_id: Option<RouteId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model: Option<ModelId>,
-    updated_at_secs: u64,
-}
-
-/// Live session affinity binding returned by [`SessionAffinityStore::lookup`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a caller session is pinned to: a provider and its policy, and for a route's session the
+/// route and the member's model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SessionAffinityBinding {
     pub(crate) provider_id: ProviderId,
     pub(crate) optimization: OptimizationPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) route_id: Option<RouteId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model: Option<ModelId>,
+}
+
+/// One persisted pin of a caller session key.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SessionAffinityEntry {
+    key: String,
+    #[serde(flatten)]
+    binding: SessionAffinityBinding,
+    updated_at_secs: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -92,12 +91,7 @@ impl SessionAffinityStore {
             }
             if let Some(entry) = self.entries.get_mut(key) {
                 entry.updated_at_secs = now;
-                let out = SessionAffinityBinding {
-                    provider_id: entry.provider_id.clone(),
-                    optimization: entry.optimization.clone(),
-                    route_id: entry.route_id.clone(),
-                    model: entry.model.clone(),
-                };
+                let out = entry.binding.clone();
                 self.order.retain(|k| k != key);
                 self.order.push_back(key.clone());
                 return Some(out);
@@ -110,10 +104,7 @@ impl SessionAffinityStore {
     pub(crate) fn bind_keys(
         &mut self,
         keys: &[String],
-        provider_id: &ProviderId,
-        optimization: &OptimizationPolicy,
-        route_id: Option<&RouteId>,
-        model: Option<&ModelId>,
+        binding: &SessionAffinityBinding,
         overwrite_existing: bool,
     ) -> Option<(PathBuf, StoredSessionAffinityFile)> {
         let now = unix_now_secs();
@@ -126,19 +117,14 @@ impl SessionAffinityStore {
                 existing.updated_at_secs = now;
                 continue;
             }
-            let changed = self.entries.get(key).is_none_or(|prev| {
-                &prev.provider_id != provider_id
-                    || &prev.optimization != optimization
-                    || prev.route_id.as_ref() != route_id
-                    || prev.model.as_ref() != model
-            });
+            let changed = self
+                .entries
+                .get(key)
+                .is_none_or(|prev| prev.binding != *binding);
             self.insert_in_memory(
                 SessionAffinityEntry {
                     key: key.clone(),
-                    provider_id: provider_id.clone(),
-                    optimization: optimization.clone(),
-                    route_id: route_id.cloned(),
-                    model: model.cloned(),
+                    binding: binding.clone(),
                     updated_at_secs: now,
                 },
                 overwrite_existing,
@@ -204,25 +190,19 @@ mod tests {
         let route_id = RouteId::try_new("coding").unwrap();
         let model = ModelId::try_new("gpt-5.4").unwrap();
         assert!(store.lookup(&keys).is_none());
-        store.bind_keys(
-            &keys,
-            &ProviderId::openai(),
-            &opt,
-            Some(&route_id),
-            Some(&model),
-            false,
-        );
-        store.bind_keys(&keys, &ProviderId::anthropic(), &opt, None, None, false);
-        assert_eq!(
-            store.lookup(&keys),
-            Some(SessionAffinityBinding {
-                provider_id: ProviderId::openai(),
+        let pin = |provider: ProviderId, route: Option<&RouteId>, model: Option<&ModelId>| {
+            SessionAffinityBinding {
+                provider_id: provider,
                 optimization: opt.clone(),
-                route_id: Some(route_id),
-                model: Some(model),
-            })
-        );
-        store.bind_keys(&keys, &ProviderId::anthropic(), &opt, None, None, true);
+                route_id: route.cloned(),
+                model: model.cloned(),
+            }
+        };
+        let routed = pin(ProviderId::openai(), Some(&route_id), Some(&model));
+        store.bind_keys(&keys, &routed, false);
+        store.bind_keys(&keys, &pin(ProviderId::anthropic(), None, None), false);
+        assert_eq!(store.lookup(&keys), Some(routed));
+        store.bind_keys(&keys, &pin(ProviderId::anthropic(), None, None), true);
         assert_eq!(
             store.lookup(&keys).map(|b| b.provider_id),
             Some(ProviderId::anthropic())
@@ -231,10 +211,7 @@ mod tests {
         for i in 0..(MAX_SESSION_AFFINITY_ENTRIES + 10) {
             store.bind_keys(
                 &[format!("k{i}")],
-                &ProviderId::agy(),
-                &opt,
-                None,
-                None,
+                &pin(ProviderId::agy(), None, None),
                 false,
             );
         }

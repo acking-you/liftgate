@@ -592,7 +592,8 @@ pub(super) fn upgrade_gateway_error(err: GatewayError, model: &ModelId) -> Gatew
         | GatewayError::Protocol { .. }
         | GatewayError::UpstreamProviderHttp { .. }
         | GatewayError::PreviousResponseNotFound { .. }
-        | GatewayError::ProviderState { .. } => err,
+        | GatewayError::ProviderState { .. }
+        | GatewayError::Route { .. } => err,
     }
 }
 

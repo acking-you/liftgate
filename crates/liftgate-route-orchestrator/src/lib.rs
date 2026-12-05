@@ -1,154 +1,163 @@
-//! Pure synchronous model route orchestrator for Liftgate.
-//!
-//! Coordinates weighted or priority member selection, passive per-member cooldown tracking, and
-//! bounded fallback history for `route:<id>` configurations without any async runtime, HTTP, or
-//! filesystem dependencies.
+//! Member selection for model orchestration routes: weighted or priority picks among ready
+//! members, passive cooldowns on members that failed, and a bounded history of the moves those
+//! failures caused. Pure and synchronous: no async runtime, HTTP or I/O.
 
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
 use std::collections::hash_map::RandomState;
-use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use liftgate_types::config::ModelId;
-use liftgate_types::provider::{OptimizationPolicy, ProviderId};
+use liftgate_types::provider::ProviderId;
 use liftgate_types::route::{
     FallbackCondition, RouteConfig, RouteCooldownSnapshot, RouteFallbackEvent, RouteId,
     RouteMemberConfig, RouteMemberRole, RouteStrategy,
 };
-use thiserror::Error;
 
-/// Maximum number of recent [`RouteFallbackEvent`] entries retained in memory.
+/// Fallback events kept, the newest ones.
 pub const MAX_FALLBACK_HISTORY: usize = 256;
 
-/// Errors returned by [`RouteOrchestrator`] selection and fallback methods.
-#[derive(Clone, Debug, PartialEq, Eq, Error)]
-pub enum RouteOrchestratorError {
-    #[error("no eligible member available in route '{route_id}'")]
-    NoEligibleMember { route_id: RouteId },
-
-    #[error("route '{route_id}' is disabled")]
-    RouteDisabled { route_id: RouteId },
-
-    #[error("route '{route_id}' does not allow fallback on {reason}")]
-    FallbackNotAllowed {
-        route_id: RouteId,
-        reason: FallbackCondition,
-    },
-}
-
-/// Concrete provider/model target selected by [`RouteOrchestrator`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SelectedRouteMember {
-    pub route_id: RouteId,
-    pub provider: ProviderId,
-    pub model: Option<ModelId>,
-    pub role: RouteMemberRole,
-    pub optimization: Option<OptimizationPolicy>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct CooldownKey {
-    provider: ProviderId,
-    model: Option<ModelId>,
-}
-
-impl CooldownKey {
-    fn new(provider: &ProviderId, model: Option<&ModelId>) -> Self {
-        Self {
-            provider: provider.clone(),
-            model: model.cloned(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct CooldownEntry {
-    reason: FallbackCondition,
-    expires_at_secs: u64,
+/// A member's failure that may move its session to another member of the route.
+#[derive(Clone, Copy, Debug)]
+pub struct RouteFailure<'a> {
+    pub provider: &'a ProviderId,
+    pub model: Option<&'a ModelId>,
+    pub reason: FallbackCondition,
+    /// The session that moves, as the fallback history names it.
+    pub session_key: &'a str,
 }
 
 #[derive(Debug)]
-struct OrchestratorState {
-    cooldowns: HashMap<CooldownKey, CooldownEntry>,
-    fallback_history: VecDeque<RouteFallbackEvent>,
-    rng_state: u64,
+struct State {
+    /// Unexpired after each prune; one entry per provider and model.
+    cooldowns: Vec<RouteCooldownSnapshot>,
+    history: VecDeque<RouteFallbackEvent>,
+    rng: u64,
 }
 
-impl OrchestratorState {
-    fn new() -> Self {
-        Self {
-            cooldowns: HashMap::new(),
-            fallback_history: VecDeque::new(),
-            rng_state: seed_from_random_state(),
-        }
+impl State {
+    fn prune(&mut self, now_secs: u64) {
+        self.cooldowns.retain(|c| c.expires_at_secs > now_secs);
     }
 
-    fn prune_expired_cooldowns(&mut self, now_secs: u64) {
+    /// When the cooldowns that hold `member` back end, the latest of them.
+    fn cooled_until(&self, member: &RouteMemberConfig) -> Option<u64> {
         self.cooldowns
-            .retain(|_, entry| entry.expires_at_secs > now_secs);
+            .iter()
+            .filter(|c| c.applies_to(member))
+            .map(|c| c.expires_at_secs)
+            .max()
     }
 
-    fn active_cooldown_expiry(
-        &self,
-        provider: &ProviderId,
-        model: Option<&ModelId>,
-        now_secs: u64,
-    ) -> Option<u64> {
-        let exact = self
-            .cooldowns
-            .get(&CooldownKey::new(provider, model))
-            .filter(|e| e.expires_at_secs > now_secs)
-            .map(|e| e.expires_at_secs);
-        if model.is_none() {
-            return exact;
-        }
-        let provider_wide = self
-            .cooldowns
-            .get(&CooldownKey::new(provider, None))
-            .filter(|e| e.expires_at_secs > now_secs)
-            .map(|e| e.expires_at_secs);
-        match (exact, provider_wide) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
-    }
-
-    fn record_cooldown(
-        &mut self,
-        provider: &ProviderId,
-        model: Option<&ModelId>,
-        reason: FallbackCondition,
-        now_secs: u64,
-        cooldown_secs: u64,
-    ) {
-        self.prune_expired_cooldowns(now_secs);
-        let key = CooldownKey::new(provider, model);
-        if cooldown_secs == 0 {
-            self.cooldowns.remove(&key);
-            return;
-        }
-        self.cooldowns.insert(
-            key,
-            CooldownEntry {
-                reason,
+    fn cool_down(&mut self, failure: &RouteFailure<'_>, now_secs: u64, cooldown_secs: u64) {
+        self.prune(now_secs);
+        self.cooldowns
+            .retain(|c| !(&c.provider == failure.provider && c.model.as_ref() == failure.model));
+        if cooldown_secs > 0 {
+            self.cooldowns.push(RouteCooldownSnapshot {
+                provider: failure.provider.clone(),
+                model: failure.model.cloned(),
+                reason: failure.reason,
                 expires_at_secs: now_secs.saturating_add(cooldown_secs),
-            },
-        );
+            });
+        }
     }
 
-    fn next_roll_u64(&mut self) -> u64 {
-        next_splitmix64(&mut self.rng_state)
+    fn record(&mut self, event: RouteFallbackEvent) {
+        if self.history.len() >= MAX_FALLBACK_HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(event);
+    }
+
+    /// Among `members` (already ready): a primary member without a cooldown, by weight or the
+    /// first by priority; else the first such fallback member; else the one whose cooldown ends
+    /// first, primaries before fallbacks. `roll` replaces the random draw.
+    fn pick<'r>(
+        &mut self,
+        route: &RouteConfig,
+        members: impl Iterator<Item = &'r RouteMemberConfig>,
+        now_secs: u64,
+        roll: Option<u64>,
+    ) -> Option<&'r RouteMemberConfig> {
+        self.prune(now_secs);
+        let candidates: Vec<(&RouteMemberConfig, Option<u64>)> = members
+            .filter(|m| match m.role {
+                RouteMemberRole::Primary => {
+                    route.strategy != RouteStrategy::Weighted || m.weight > 0
+                }
+                RouteMemberRole::Fallback => true,
+                RouteMemberRole::Unknown => false,
+            })
+            .map(|m| (m, self.cooled_until(m)))
+            .collect();
+        let uncooled = |role: RouteMemberRole| {
+            candidates
+                .iter()
+                .filter(move |(m, until)| m.role == role && until.is_none())
+                .map(|(m, _)| *m)
+        };
+        let primary = match route.strategy {
+            RouteStrategy::Weighted => {
+                let total = uncooled(RouteMemberRole::Primary)
+                    .fold(0u64, |sum, m| sum.saturating_add(u64::from(m.weight)));
+                if total == 0 {
+                    None
+                } else {
+                    let target = roll.unwrap_or_else(|| self.next_roll()) % total;
+                    pick_weighted(uncooled(RouteMemberRole::Primary), target)
+                }
+            }
+            RouteStrategy::Priority | RouteStrategy::Unknown => {
+                uncooled(RouteMemberRole::Primary).next()
+            }
+        };
+        primary
+            .or_else(|| uncooled(RouteMemberRole::Fallback).next())
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .min_by_key(|(m, until)| {
+                        (
+                            until.unwrap_or(u64::MAX),
+                            m.role != RouteMemberRole::Primary,
+                        )
+                    })
+                    .map(|(m, _)| *m)
+            })
+    }
+
+    fn next_roll(&mut self) -> u64 {
+        // SplitMix64.
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
     }
 }
 
-/// Thread-safe, interior-mutable route orchestrator tracking passive cooldowns and fallback events.
+/// The member `target` (below the members' total weight) falls on.
+fn pick_weighted<'r>(
+    members: impl Iterator<Item = &'r RouteMemberConfig>,
+    mut target: u64,
+) -> Option<&'r RouteMemberConfig> {
+    for member in members {
+        let weight = u64::from(member.weight);
+        if target < weight {
+            return Some(member);
+        }
+        target -= weight;
+    }
+    None
+}
+
+/// Cooldowns and fallback history shared by every route; thread-safe.
 #[derive(Debug)]
 pub struct RouteOrchestrator {
-    state: Mutex<OrchestratorState>,
+    state: Mutex<State>,
 }
 
 impl Default for RouteOrchestrator {
@@ -158,328 +167,140 @@ impl Default for RouteOrchestrator {
 }
 
 impl RouteOrchestrator {
-    /// Creates an empty orchestrator with a freshly seeded internal PRNG.
     #[must_use]
     pub fn new() -> Self {
+        let mut seed = RandomState::new().build_hasher();
+        seed.write_u64(0x9e37_79b9_7f4a_7c15);
         Self {
-            state: Mutex::new(OrchestratorState::new()),
+            state: Mutex::new(State {
+                cooldowns: Vec::new(),
+                history: VecDeque::new(),
+                rng: seed.finish(),
+            }),
         }
     }
 
-    /// Selects an initial route member for a new session using the route's configured strategy.
-    ///
-    /// Preference order among members where `is_ready(&member.provider)` returns `true`:
-    /// 1. Non-cooled [`RouteMemberRole::Primary`] members (weighted random for
-    ///    [`RouteStrategy::Weighted`] with `weight > 0`, or config order for
-    ///    [`RouteStrategy::Priority`]).
-    /// 2. Non-cooled [`RouteMemberRole::Fallback`] members in config order.
-    /// 3. The eligible ready member whose cooldown expires soonest (graceful degradation).
-    pub fn select_initial(
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The member a new session of `route` starts on, among those `is_ready` accepts: a primary
+    /// member without a cooldown (by weight, or the first by priority), else the first such
+    /// fallback member, else the one whose cooldown ends first. `None` when no member is ready.
+    pub fn select_initial<'r>(
         &self,
-        route: &RouteConfig,
+        route: &'r RouteConfig,
         now_secs: u64,
         is_ready: impl Fn(&ProviderId) -> bool,
-    ) -> Result<SelectedRouteMember, RouteOrchestratorError> {
-        self.select_from_route(route, now_secs, None, is_ready)
+    ) -> Option<&'r RouteMemberConfig> {
+        // Readiness is the caller's to decide, outside this lock.
+        let ready: Vec<&RouteMemberConfig> = route
+            .members
+            .iter()
+            .filter(|m| is_ready(&m.provider))
+            .collect();
+        self.lock().pick(route, ready.into_iter(), now_secs, None)
     }
 
-    /// Deterministic variant of [`Self::select_initial`] that uses `roll_u64` instead of the
-    /// internal PRNG when [`RouteStrategy::Weighted`] picks among multiple primary members.
-    pub fn select_initial_with_roll(
+    /// After `failure`, passes its member over for the route's cooldown and picks, as
+    /// [`Self::select_initial`] does, the member its session moves to: never the failed provider
+    /// or one in `excluded`. The move is recorded. `None` when the route does not fall back on
+    /// that failure (no cooldown is recorded then) or no member is left.
+    pub fn select_fallback<'r>(
         &self,
-        route: &RouteConfig,
+        route: &'r RouteConfig,
+        failure: &RouteFailure<'_>,
+        excluded: &[ProviderId],
         now_secs: u64,
-        roll_u64: u64,
         is_ready: impl Fn(&ProviderId) -> bool,
-    ) -> Result<SelectedRouteMember, RouteOrchestratorError> {
-        self.select_from_route(route, now_secs, Some(roll_u64), is_ready)
+    ) -> Option<&'r RouteMemberConfig> {
+        if !route.enabled || !route.allows_fallback(failure.reason) {
+            return None;
+        }
+        let ready: Vec<&RouteMemberConfig> = route
+            .members
+            .iter()
+            .filter(|m| {
+                &m.provider != failure.provider
+                    && !excluded.contains(&m.provider)
+                    && is_ready(&m.provider)
+            })
+            .collect();
+        let mut state = self.lock();
+        state.cool_down(failure, now_secs, route.cooldown_secs);
+        let next = state.pick(route, ready.into_iter(), now_secs, None)?;
+        state.record(RouteFallbackEvent {
+            timestamp_secs: now_secs,
+            session_key: failure.session_key.to_owned(),
+            route_id: route.id.clone(),
+            from_provider: failure.provider.clone(),
+            from_model: failure.model.cloned(),
+            to_provider: next.provider.clone(),
+            to_model: next.model.clone(),
+            reason: failure.reason,
+        });
+        Some(next)
     }
 
-    /// Records a passive cooldown on `(provider, model)` until `now_secs + cooldown_secs`.
-    pub fn mark_cooldown(
-        &self,
-        provider: &ProviderId,
-        model: Option<&ModelId>,
-        reason: FallbackCondition,
-        now_secs: u64,
-        cooldown_secs: u64,
-    ) {
-        let mut guard = lock(&self.state);
-        guard.record_cooldown(provider, model, reason, now_secs, cooldown_secs);
-    }
-
-    /// Returns `true` if `(provider, model)` (or a provider-wide `(provider, None)` entry) has an
-    /// active cooldown at `now_secs`.
+    /// Active cooldowns, soonest expiry first: all of them, or those that hold back a member of
+    /// `route`.
     #[must_use]
-    pub fn is_in_cooldown(
+    pub fn cooldowns(
+        &self,
+        now_secs: u64,
+        route: Option<&RouteConfig>,
+    ) -> Vec<RouteCooldownSnapshot> {
+        let mut state = self.lock();
+        state.prune(now_secs);
+        let mut out: Vec<RouteCooldownSnapshot> = state
+            .cooldowns
+            .iter()
+            .filter(|c| route.is_none_or(|r| r.members.iter().any(|m| c.applies_to(m))))
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            (
+                a.expires_at_secs,
+                &a.provider,
+                a.model.as_ref().map(ModelId::as_str),
+            )
+                .cmp(&(
+                    b.expires_at_secs,
+                    &b.provider,
+                    b.model.as_ref().map(ModelId::as_str),
+                ))
+        });
+        out
+    }
+
+    /// Recorded fallbacks, newest first: all of them, or those of `route`.
+    #[must_use]
+    pub fn fallbacks(&self, route: Option<&RouteId>) -> Vec<RouteFallbackEvent> {
+        self.lock()
+            .history
+            .iter()
+            .rev()
+            .filter(|e| route.is_none_or(|id| &e.route_id == id))
+            .cloned()
+            .collect()
+    }
+
+    /// Ends the cooldowns of `provider`: every one of them, or only `model`'s. Whether any was
+    /// active.
+    pub fn clear_cooldowns(
         &self,
         provider: &ProviderId,
         model: Option<&ModelId>,
         now_secs: u64,
     ) -> bool {
-        let guard = lock(&self.state);
-        guard
-            .active_cooldown_expiry(provider, model, now_secs)
-            .is_some()
-    }
-
-    /// Attempts to fall back to another eligible route member after `failed_provider` fails with
-    /// `reason`.
-    ///
-    /// Rejects with [`RouteOrchestratorError::RouteDisabled`] if `route.enabled` is `false`, or
-    /// [`RouteOrchestratorError::FallbackNotAllowed`] if `route.allows_fallback(reason)` is
-    /// `false`. Otherwise records a passive cooldown on `(failed_provider, failed_model)` for
-    /// `route.cooldown_secs` and selects the next eligible member excluding `failed_provider` and
-    /// `excluded_providers`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "fallback selection accepts route, failed provider/model, reason, exclusions, clock, and readiness predicate"
-    )]
-    pub fn select_fallback(
-        &self,
-        route: &RouteConfig,
-        failed_provider: &ProviderId,
-        failed_model: Option<&ModelId>,
-        reason: FallbackCondition,
-        excluded_providers: &[ProviderId],
-        now_secs: u64,
-        is_ready: impl Fn(&ProviderId) -> bool,
-    ) -> Result<SelectedRouteMember, RouteOrchestratorError> {
-        if !route.enabled {
-            return Err(RouteOrchestratorError::RouteDisabled {
-                route_id: route.id.clone(),
-            });
-        }
-        if !route.allows_fallback(reason) {
-            return Err(RouteOrchestratorError::FallbackNotAllowed {
-                route_id: route.id.clone(),
-                reason,
-            });
-        }
-
-        // Evaluate caller readiness outside the state mutex to avoid lock-ordering hazards.
-        let ready_members: Vec<&RouteMemberConfig> = route
-            .members
-            .iter()
-            .filter(|m| {
-                &m.provider != failed_provider
-                    && !excluded_providers.contains(&m.provider)
-                    && is_ready(&m.provider)
-            })
-            .collect();
-
-        let mut guard = lock(&self.state);
-        guard.record_cooldown(
-            failed_provider,
-            failed_model,
-            reason,
-            now_secs,
-            route.cooldown_secs,
-        );
-        pick_candidate(route, &ready_members, &mut guard, now_secs, None)
-    }
-
-    /// Appends a fallback telemetry event, evicting the oldest entry if the bounded ring exceeds
-    /// [`MAX_FALLBACK_HISTORY`].
-    pub fn record_fallback_event(&self, event: RouteFallbackEvent) {
-        let mut guard = lock(&self.state);
-        guard.fallback_history.push_back(event);
-        while guard.fallback_history.len() > MAX_FALLBACK_HISTORY {
-            guard.fallback_history.pop_front();
-        }
-    }
-
-    /// Returns recorded fallback events ordered newest first.
-    #[must_use]
-    pub fn recent_fallback_events(&self) -> Vec<RouteFallbackEvent> {
-        let guard = lock(&self.state);
-        guard.fallback_history.iter().rev().cloned().collect()
-    }
-
-    /// Prunes expired cooldown entries at `now_secs` and returns active cooldown snapshots sorted
-    /// by soonest expiry first.
-    #[must_use]
-    pub fn active_cooldowns(&self, now_secs: u64) -> Vec<RouteCooldownSnapshot> {
-        let mut guard = lock(&self.state);
-        guard.prune_expired_cooldowns(now_secs);
-        let mut snapshots: Vec<RouteCooldownSnapshot> = guard
-            .cooldowns
-            .iter()
-            .map(|(key, entry)| RouteCooldownSnapshot {
-                provider: key.provider.clone(),
-                model: key.model.clone(),
-                reason: entry.reason,
-                expires_at_secs: entry.expires_at_secs,
-            })
-            .collect();
-        snapshots.sort_by(|a, b| {
-            a.expires_at_secs
-                .cmp(&b.expires_at_secs)
-                .then_with(|| a.provider.cmp(&b.provider))
-                .then_with(|| {
-                    a.model
-                        .as_ref()
-                        .map(ModelId::as_str)
-                        .cmp(&b.model.as_ref().map(ModelId::as_str))
-                })
+        let mut state = self.lock();
+        state.prune(now_secs);
+        let before = state.cooldowns.len();
+        state.cooldowns.retain(|c| {
+            !(&c.provider == provider && model.is_none_or(|m| c.model.as_ref() == Some(m)))
         });
-        snapshots
+        state.cooldowns.len() != before
     }
-
-    /// Clears any passive cooldown recorded for the exact `(provider, model)` key.
-    pub fn clear_cooldown(&self, provider: &ProviderId, model: Option<&ModelId>) {
-        let mut guard = lock(&self.state);
-        guard.cooldowns.remove(&CooldownKey::new(provider, model));
-    }
-
-    fn select_from_route(
-        &self,
-        route: &RouteConfig,
-        now_secs: u64,
-        explicit_roll: Option<u64>,
-        is_ready: impl Fn(&ProviderId) -> bool,
-    ) -> Result<SelectedRouteMember, RouteOrchestratorError> {
-        if !route.enabled {
-            return Err(RouteOrchestratorError::RouteDisabled {
-                route_id: route.id.clone(),
-            });
-        }
-        let ready_members: Vec<&RouteMemberConfig> = route
-            .members
-            .iter()
-            .filter(|m| is_ready(&m.provider))
-            .collect();
-        let mut guard = lock(&self.state);
-        pick_candidate(route, &ready_members, &mut guard, now_secs, explicit_roll)
-    }
-}
-
-fn pick_candidate(
-    route: &RouteConfig,
-    ready_members: &[&RouteMemberConfig],
-    state: &mut OrchestratorState,
-    now_secs: u64,
-    explicit_roll: Option<u64>,
-) -> Result<SelectedRouteMember, RouteOrchestratorError> {
-    state.prune_expired_cooldowns(now_secs);
-
-    let mut primaries: Vec<&RouteMemberConfig> = Vec::new();
-    let mut fallbacks: Vec<&RouteMemberConfig> = Vec::new();
-    for member in ready_members {
-        match member.role {
-            RouteMemberRole::Primary => {
-                if route.strategy != RouteStrategy::Weighted || member.weight > 0 {
-                    primaries.push(member);
-                }
-            }
-            RouteMemberRole::Fallback => fallbacks.push(member),
-        }
-    }
-
-    let uncooled_primaries: Vec<&RouteMemberConfig> = primaries
-        .iter()
-        .copied()
-        .filter(|m| {
-            state
-                .active_cooldown_expiry(&m.provider, m.model.as_ref(), now_secs)
-                .is_none()
-        })
-        .collect();
-
-    if !uncooled_primaries.is_empty() {
-        let chosen = match route.strategy {
-            RouteStrategy::Priority => uncooled_primaries.first().copied(),
-            RouteStrategy::Weighted => {
-                let roll = explicit_roll.unwrap_or_else(|| state.next_roll_u64());
-                pick_weighted(&uncooled_primaries, roll)
-            }
-        };
-        if let Some(member) = chosen {
-            return Ok(to_selected(route, member));
-        }
-    }
-
-    if let Some(member) = fallbacks.iter().copied().find(|m| {
-        state
-            .active_cooldown_expiry(&m.provider, m.model.as_ref(), now_secs)
-            .is_none()
-    }) {
-        return Ok(to_selected(route, member));
-    }
-
-    // All eligible ready members are currently cooling down: degrade gracefully to the one whose
-    // cooldown expires soonest (breaking ties toward primaries and config order).
-    let soonest = primaries
-        .iter()
-        .chain(fallbacks.iter())
-        .copied()
-        .min_by_key(|m| {
-            state
-                .active_cooldown_expiry(&m.provider, m.model.as_ref(), now_secs)
-                .unwrap_or(u64::MAX)
-        });
-
-    soonest
-        .map(|member| to_selected(route, member))
-        .ok_or_else(|| RouteOrchestratorError::NoEligibleMember {
-            route_id: route.id.clone(),
-        })
-}
-
-fn to_selected(route: &RouteConfig, member: &RouteMemberConfig) -> SelectedRouteMember {
-    SelectedRouteMember {
-        route_id: route.id.clone(),
-        provider: member.provider.clone(),
-        model: member.model.clone(),
-        role: member.role,
-        optimization: route.optimization.clone(),
-    }
-}
-
-fn pick_weighted<'a>(
-    candidates: &[&'a RouteMemberConfig],
-    roll_u64: u64,
-) -> Option<&'a RouteMemberConfig> {
-    let total_weight: u64 = candidates
-        .iter()
-        .fold(0u64, |acc, m| acc.saturating_add(u64::from(m.weight)));
-    if total_weight == 0 {
-        return None;
-    }
-    let mut target = roll_u64 % total_weight;
-    for &member in candidates {
-        let weight = u64::from(member.weight);
-        if target < weight {
-            return Some(member);
-        }
-        target -= weight;
-    }
-    candidates.last().copied()
-}
-
-fn seed_from_random_state() -> u64 {
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u64(0x9e37_79b9_7f4a_7c15);
-    let seed = hasher.finish();
-    if seed == 0 {
-        0x243f_6a88_85a3_08d3
-    } else {
-        seed
-    }
-}
-
-fn next_splitmix64(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

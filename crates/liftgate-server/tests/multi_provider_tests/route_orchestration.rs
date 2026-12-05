@@ -1,3 +1,4 @@
+use liftgate_provider_registry::{RouteFailure, RouteHints};
 use liftgate_types::route::{
     FallbackCondition, RouteConfig, RouteId, RouteMemberConfig, RouteMemberRole, RouteStrategy,
 };
@@ -158,29 +159,14 @@ fn build_two_member_route_router(
         ProviderProfileConfig::builtin(backup_id.clone(), ProviderDriverKind::AgyAcp);
     cfg.upsert(backup_profile);
     let registry = ProviderRuntimeRegistry::in_memory(cfg, None);
+    let members = vec![
+        RouteMemberConfig::new(ProviderId::agy(), None, RouteMemberRole::Primary),
+        RouteMemberConfig::new(backup_id, None, RouteMemberRole::Fallback),
+    ];
     let route = RouteConfig {
-        id: RouteId::try_new("coding").unwrap(),
         strategy: RouteStrategy::Priority,
-        members: vec![
-            RouteMemberConfig {
-                provider: ProviderId::agy(),
-                model: None,
-                weight: 1,
-                role: RouteMemberRole::Primary,
-                budget: None,
-            },
-            RouteMemberConfig {
-                provider: backup_id,
-                model: None,
-                weight: 1,
-                role: RouteMemberRole::Fallback,
-                budget: None,
-            },
-        ],
         fallback_on,
-        optimization: None,
-        cooldown_secs: 300,
-        enabled: true,
+        ..RouteConfig::new(RouteId::try_new("coding").unwrap(), members)
     };
     registry.upsert_route(route).unwrap();
 
@@ -296,28 +282,23 @@ async fn route_pre_first_byte_failover_recovers_records_cooldown_and_repins_sess
     assert_eq!(fallback_calls.load(Ordering::SeqCst), 1);
 
     // Verify fallback event and passive cooldown were recorded.
-    let fallbacks = telemetry.provider_registry().recent_route_fallbacks();
+    let overview = telemetry.provider_registry().routes_overview();
+    let fallbacks = overview.recent_fallbacks;
     assert_eq!(fallbacks.len(), 1);
     assert_eq!(fallbacks[0].route_id.as_str(), "coding");
     assert_eq!(fallbacks[0].from_provider.as_str(), "agy");
     assert_eq!(fallbacks[0].to_provider.as_str(), "agy-backup");
     assert_eq!(fallbacks[0].reason, FallbackCondition::QuotaExhausted);
 
-    let cooldowns = telemetry.provider_registry().active_route_cooldowns();
+    let cooldowns = overview.cooldowns;
     assert_eq!(cooldowns.len(), 1);
     assert_eq!(cooldowns[0].provider.as_str(), "agy");
     assert_eq!(cooldowns[0].reason, FallbackCondition::QuotaExhausted);
 
     // Clear the cooldown so Turn 2 proves session affinity re-pinning (not just cooldown avoidance).
-    telemetry
-        .provider_registry()
-        .clear_route_cooldown(&ProviderId::agy(), None);
-    assert!(
-        telemetry
-            .provider_registry()
-            .active_route_cooldowns()
-            .is_empty()
-    );
+    let registry = telemetry.provider_registry();
+    assert!(registry.clear_route_cooldowns(&ProviderId::agy(), None));
+    assert!(registry.routes_overview().cooldowns.is_empty());
 
     // Turn 2 on the same session routes directly to agy-backup without hitting primary again.
     let resp2 = router
@@ -350,10 +331,7 @@ async fn route_does_not_fail_over_on_429_with_default_fallback_conditions() {
     let (router, telemetry, primary_calls, fallback_calls) = build_two_member_route_router(
         MockPromptBehavior::FailBeforeFirstByte(MockFailureKind::RateLimited),
         MockPromptBehavior::Succeed("should not be used".to_owned()),
-        vec![
-            FallbackCondition::QuotaExhausted,
-            FallbackCondition::BudgetExceeded,
-        ],
+        RouteConfig::default_fallback_on(),
     );
 
     let resp = router
@@ -380,7 +358,8 @@ async fn route_does_not_fail_over_on_429_with_default_fallback_conditions() {
     assert!(
         telemetry
             .provider_registry()
-            .recent_route_fallbacks()
+            .routes_overview()
+            .recent_fallbacks
             .is_empty()
     );
 }
@@ -430,7 +409,8 @@ async fn route_does_not_fail_over_after_first_content_byte() {
     assert!(
         telemetry
             .provider_registry()
-            .recent_route_fallbacks()
+            .routes_overview()
+            .recent_fallbacks
             .is_empty()
     );
 }
@@ -561,26 +541,37 @@ async fn route_http_crud_and_snapshot_endpoints_enforce_origin_and_persist_state
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    // Seed a cooldown and verify GET /api/telemetry/snapshot surfaces routes + cooldowns.
-    let _ = telemetry.provider_registry().resolve_route_fallback(
-        &RouteId::try_new("coding").unwrap(),
-        &ProviderId::agy(),
-        None,
-        FallbackCondition::QuotaExhausted,
-        &[],
-        None,
+    // A member that runs out of quota is cooled down, and the overview shows it.
+    let registry = telemetry.provider_registry();
+    let (running, _) = registry
+        .resolve(&RouteHints {
+            url_spec: Some("route:coding"),
+            ..RouteHints::default()
+        })
+        .unwrap();
+    let failure = RouteFailure {
+        provider: &running.profile.id,
+        model: None,
+        reason: FallbackCondition::QuotaExhausted,
+        session_key: "sess:id:crud",
+    };
+    let coding = RouteId::try_new("coding").unwrap();
+    assert!(
+        registry
+            .resolve_route_fallback(&coding, &failure, &[], &running)
+            .is_some()
     );
-    let (status, snap) = read(
+    let (status, overview) = read(
         router
             .clone()
-            .oneshot(call("GET", "/api/telemetry/snapshot", None, Value::Null))
+            .oneshot(call("GET", "/api/telemetry/routes", None, Value::Null))
             .await
             .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(snap["routes"].as_array().unwrap().len(), 1);
-    assert_eq!(snap["route_cooldowns"].as_array().unwrap().len(), 1);
+    assert_eq!(overview["cooldowns"].as_array().unwrap().len(), 1);
+    assert_eq!(overview["recent_fallbacks"].as_array().unwrap().len(), 1);
 
     // Clear cooldown via HTTP endpoint.
     let (status, body) = read(
@@ -597,12 +588,8 @@ async fn route_http_crud_and_snapshot_endpoints_enforce_origin_and_persist_state
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        telemetry
-            .provider_registry()
-            .active_route_cooldowns()
-            .is_empty()
-    );
+    assert_eq!(body["cleared"], true);
+    assert!(registry.routes_overview().cooldowns.is_empty());
 
     // Disable route via HTTP endpoint.
     let (status, body) = read(

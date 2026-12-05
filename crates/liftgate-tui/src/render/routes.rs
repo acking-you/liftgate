@@ -1,11 +1,18 @@
 use liftgate_core::cli::RouteArgs;
-use liftgate_core::provider_cmd::{GatewaySync, RegistrySource};
+use liftgate_core::provider_cmd::RegistrySource;
 use liftgate_core::route_cmd::{
     RouteCommandOutcome, RouteDetailReport, RouteListReport, execute_route_command,
 };
-use liftgate_types::route::{RouteCooldownSnapshot, RouteMemberConfig, RouteMemberRole};
+use liftgate_core::state::now_unix_ms;
+use liftgate_types::config::ModelId;
+use liftgate_types::provider::ProviderId;
+use liftgate_types::route::{RouteDetail, RouteMemberConfig, RouteMemberRole};
 
+use super::providers::gateway_sync_label;
 use super::*;
+
+/// Fallbacks `lg route show` lists, newest first.
+const SHOWN_FALLBACKS: usize = 10;
 
 pub async fn run_route(state_paths: &StatePaths, args: RouteArgs) -> Result<(), CliError> {
     let RouteArgs { action, json } = args;
@@ -27,17 +34,14 @@ pub async fn run_route(state_paths: &StatePaths, args: RouteArgs) -> Result<(), 
         RouteCommandOutcome::Show(report) => render_route_detail(&report),
         RouteCommandOutcome::Mutated(report) => {
             ui::headline(Tone::Ok, &report.headline);
-            ui::kv("Route", &format!("route:{}", report.route_id));
-            ui::kv("Gateway", route_sync_label(report.sync));
+            ui::kv("Route", &report.route_id.to_prefixed());
+            ui::kv("Gateway", gateway_sync_label(report.sync));
             if let Some(hint) = &report.hint {
                 ui::cmd_hint("Start a session on it", hint);
             }
         }
         RouteCommandOutcome::CooldownCleared(report) => {
-            let target = match &report.model {
-                Some(model) => format!("{}:{model}", report.provider_id),
-                None => report.provider_id.clone(),
-            };
+            let target = target_label(&report.provider_id, report.model.as_ref());
             if report.cleared {
                 ui::headline(Tone::Ok, &format!("Cleared cooldown for `{target}`"));
             } else {
@@ -56,7 +60,8 @@ fn render_route_list(report: &RouteListReport, bin: &str) {
     };
     ui::headline(Tone::Info, &format!("Orchestration routes ({source})"));
 
-    if report.routes.is_empty() {
+    let overview = &report.overview;
+    if overview.routes.is_empty() {
         ui::note(Tone::Muted, "No orchestration routes configured yet.");
         ui::cmd_hint(
             "Create one",
@@ -68,7 +73,7 @@ fn render_route_list(report: &RouteListReport, bin: &str) {
     }
 
     let mut table = ui::new_table(&["Route", "Strategy", "Status", "Members", "Cooldowns"]);
-    for route in &report.routes {
+    for route in &overview.routes {
         let status = if route.enabled {
             ui::status_cell("enabled", Tone::Ok)
         } else {
@@ -77,20 +82,16 @@ fn render_route_list(report: &RouteListReport, bin: &str) {
         let members = route
             .members
             .iter()
-            .map(format_member_brief)
+            .map(member_brief)
             .collect::<Vec<_>>()
             .join(", ");
-        let active_cooldowns = report
+        let cooling = overview
             .cooldowns
             .iter()
-            .filter(|cd| {
-                route.members.iter().any(|m| {
-                    m.provider == cd.provider && (cd.model.is_none() || m.model == cd.model)
-                })
-            })
+            .filter(|cd| route.members.iter().any(|m| cd.applies_to(m)))
             .count();
-        let cooldown_cell = if active_cooldowns > 0 {
-            ui::status_cell(&format!("{active_cooldowns} active"), Tone::Warn)
+        let cooldown_cell = if cooling > 0 {
+            ui::status_cell(&format!("{cooling} active"), Tone::Warn)
         } else {
             ui::status_cell("none", Tone::Muted)
         };
@@ -106,11 +107,15 @@ fn render_route_list(report: &RouteListReport, bin: &str) {
 }
 
 fn render_route_detail(report: &RouteDetailReport) {
-    let route = &report.route;
+    let RouteDetail {
+        route,
+        cooldowns,
+        recent_fallbacks,
+    } = &report.detail;
     ui::headline(Tone::Info, &format!("Route `{}`", route.id.to_prefixed()));
     ui::kv("Strategy", route.strategy.as_str());
     ui::kv("Status", if route.enabled { "enabled" } else { "disabled" });
-    ui::kv("Cooldown", &format!("{}s", route.cooldown_secs));
+    ui::kv("Cooldown", &ui::format_duration_secs(route.cooldown_secs));
     let fallback_on = route
         .fallback_on
         .iter()
@@ -129,16 +134,24 @@ fn render_route_detail(report: &RouteDetailReport) {
         ui::kv("Optimization", opt.mode().as_str());
     }
 
+    let now_ms = now_unix_ms();
     let mut table = ui::new_table(&["Provider", "Model", "Role", "Weight", "Health"]);
     for member in &route.members {
-        let cooldown = member_cooldown(member, &report.cooldowns);
-        let health = match cooldown {
-            Some(cd) => ui::status_cell(&format!("cooldown ({})", cd.reason.as_str()), Tone::Warn),
+        let health = match cooldowns.iter().find(|cd| cd.applies_to(member)) {
+            Some(cd) => {
+                let left = cd.expires_at_secs.saturating_sub(now_ms / 1_000);
+                let label = format!(
+                    "{} · {} left",
+                    cd.reason.as_str(),
+                    ui::format_duration_secs(left)
+                );
+                ui::status_cell(&label, Tone::Warn)
+            }
             None => ui::status_cell("ready", Tone::Ok),
         };
         table.add_row(vec![
             Cell::new(member.provider.as_str()),
-            Cell::new(member.model.as_ref().map_or("(default)", |m| m.as_str())),
+            Cell::new(member.model.as_ref().map_or("(requested)", ModelId::as_str)),
             Cell::new(member.role.as_str()),
             ui::right_cell(member.weight.to_string()),
             health,
@@ -146,40 +159,17 @@ fn render_route_detail(report: &RouteDetailReport) {
     }
     println!("{table}");
 
-    if !report.cooldowns.is_empty() {
-        ui::note(Tone::Warn, "Active cooldowns:");
-        for cd in &report.cooldowns {
-            let target = match &cd.model {
-                Some(m) => format!("{}:{}", cd.provider.as_str(), m.as_str()),
-                None => cd.provider.as_str().to_owned(),
-            };
-            ui::kv(
-                &target,
-                &format!(
-                    "{} (expires unix {})",
-                    cd.reason.as_str(),
-                    cd.expires_at_secs
-                ),
-            );
-        }
-    }
-
-    if !report.recent_fallbacks.is_empty() {
+    if !recent_fallbacks.is_empty() {
         ui::note(Tone::Info, "Recent fallbacks:");
-        let mut fb_table = ui::new_table(&["Timestamp", "From", "To", "Reason"]);
-        for ev in report.recent_fallbacks.iter().rev().take(10) {
-            let from = match &ev.from_model {
-                Some(m) => format!("{}:{}", ev.from_provider.as_str(), m.as_str()),
-                None => ev.from_provider.as_str().to_owned(),
-            };
-            let to = match &ev.to_model {
-                Some(m) => format!("{}:{}", ev.to_provider.as_str(), m.as_str()),
-                None => ev.to_provider.as_str().to_owned(),
-            };
+        let mut fb_table = ui::new_table(&["When", "From", "To", "Reason"]);
+        for ev in recent_fallbacks.iter().take(SHOWN_FALLBACKS) {
             fb_table.add_row(vec![
-                Cell::new(ev.timestamp_secs.to_string()),
-                Cell::new(from),
-                Cell::new(to),
+                Cell::new(ui::format_relative_ms(
+                    ev.timestamp_secs.saturating_mul(1_000),
+                    now_ms,
+                )),
+                Cell::new(target_label(&ev.from_provider, ev.from_model.as_ref())),
+                Cell::new(target_label(&ev.to_provider, ev.to_model.as_ref())),
                 Cell::new(ev.reason.as_str()),
             ]);
         }
@@ -191,31 +181,19 @@ fn render_route_detail(report: &RouteDetailReport) {
     ui::kv("Anthropic base URL", &report.usage.anthropic_base_url);
 }
 
-fn format_member_brief(member: &RouteMemberConfig) -> String {
-    let target = match &member.model {
-        Some(m) => format!("{}:{}", member.provider.as_str(), m.as_str()),
-        None => member.provider.as_str().to_owned(),
-    };
-    match member.role {
-        RouteMemberRole::Primary => format!("{target}={}", member.weight),
-        RouteMemberRole::Fallback => format!("{target} [fallback]"),
+/// `provider`, or `provider:model`.
+fn target_label(provider: &ProviderId, model: Option<&ModelId>) -> String {
+    match model {
+        Some(model) => format!("{provider}:{}", model.as_str()),
+        None => provider.to_string(),
     }
 }
 
-fn member_cooldown<'a>(
-    member: &RouteMemberConfig,
-    cooldowns: &'a [RouteCooldownSnapshot],
-) -> Option<&'a RouteCooldownSnapshot> {
-    cooldowns.iter().find(|cd| {
-        cd.provider == member.provider && (cd.model.is_none() || cd.model == member.model)
-    })
-}
-
-const fn route_sync_label(sync: GatewaySync) -> &'static str {
-    match sync {
-        GatewaySync::Reloaded => "reloaded live",
-        GatewaySync::ReloadFailed => "saved locally (restart gateway to apply)",
-        GatewaySync::Offline => "saved locally (applies on next start)",
-        GatewaySync::Remote => "applied on remote gateway",
+fn member_brief(member: &RouteMemberConfig) -> String {
+    match member.role {
+        RouteMemberRole::Primary => format!("{member}={}", member.weight),
+        RouteMemberRole::Fallback | RouteMemberRole::Unknown => {
+            format!("{member} [{}]", member.role.as_str())
+        }
     }
 }

@@ -403,9 +403,6 @@ async fn remote_endpoint_mode_connects_without_spawning_local_daemon_and_resets_
                         active_tasks: Vec::new(),
                         recent_tasks: Vec::new(),
                         available_models: Vec::new(),
-                        routes: Vec::new(),
-                        route_cooldowns: Vec::new(),
-                        route_fallbacks: Vec::new(),
                     })
                     .unwrap(),
                 )

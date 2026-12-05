@@ -90,119 +90,67 @@ fn native_tool_output_replay_keeps_a_stable_prefix_and_serves_the_omitted_middle
 }
 
 #[test]
-fn classify_fallback_condition_maps_quota_and_rate_limit_and_rejects_others() {
+fn only_an_upstream_quota_or_rate_limit_moves_a_route_session() {
     use liftgate_types::route::FallbackCondition;
 
+    let acp = |source| GatewayError::Acp { source };
+    let quota = AcpError::UpstreamQuotaExhausted {
+        model: "m".to_owned(),
+        detail: "d".to_owned(),
+    };
     assert_eq!(
-        classify_acp_fallback_condition(&AcpError::UpstreamQuotaExhausted {
-            model: "gemini-4-carbon-high".to_owned(),
-            detail: "quota exhausted".to_owned(),
-        }),
+        acp(quota).fallback_condition(),
         Some(FallbackCondition::QuotaExhausted)
     );
+    let limited = AcpError::UpstreamRateLimited {
+        model: "m".to_owned(),
+        detail: "d".to_owned(),
+    };
     assert_eq!(
-        classify_acp_fallback_condition(&AcpError::UpstreamRateLimited {
-            model: "gemini-4-carbon-high".to_owned(),
-            detail: "429".to_owned(),
-        }),
+        GatewayError::SharedAcp {
+            source: Arc::new(limited)
+        }
+        .fallback_condition(),
         Some(FallbackCondition::RateLimited)
     );
+    // An HTTP provider's quota and rate limit arrive as the same typed errors.
+    let http_quota = PlatformApiError::QuotaExhausted {
+        status: 402,
+        message: "billing".to_owned(),
+    };
     assert_eq!(
-        classify_acp_fallback_condition(&AcpError::ContextLengthExceeded {
-            model: "gemini-4-carbon-high".to_owned(),
+        map_platform_error_to_gateway(http_quota, "m").fallback_condition(),
+        Some(FallbackCondition::QuotaExhausted)
+    );
+    let http_limited = PlatformApiError::RateLimited {
+        status: 429,
+        retry_after_ms: None,
+        message: "slow down".to_owned(),
+    };
+    assert_eq!(
+        map_platform_error_to_gateway(http_limited, "m").fallback_condition(),
+        Some(FallbackCondition::RateLimited)
+    );
+
+    for err in [
+        acp(AcpError::ContextLengthExceeded {
+            model: "m".to_owned(),
             detail: "too long".to_owned(),
         }),
-        None
-    );
-    assert_eq!(classify_acp_fallback_condition(&AcpError::Cancelled), None);
-    assert_eq!(
-        classify_acp_fallback_condition(&AcpError::TransportClosed),
-        None
-    );
-
-    // GatewayError::Acp & SharedAcp delegate to classify_acp_fallback_condition.
-    assert_eq!(
-        classify_fallback_condition(&GatewayError::Acp {
-            source: AcpError::UpstreamQuotaExhausted {
-                model: "m".to_owned(),
-                detail: "d".to_owned(),
+        acp(AcpError::Cancelled),
+        acp(AcpError::TransportClosed),
+        map_platform_error_to_gateway(
+            PlatformApiError::UpstreamServer {
+                status: 503,
+                message: "overloaded".to_owned(),
             },
-        }),
-        Some(FallbackCondition::QuotaExhausted)
-    );
-    assert_eq!(
-        classify_fallback_condition(&GatewayError::SharedAcp {
-            source: Arc::new(AcpError::UpstreamRateLimited {
-                model: "m".to_owned(),
-                detail: "d".to_owned(),
-            }),
-        }),
-        Some(FallbackCondition::RateLimited)
-    );
-
-    // HTTP 402 and HTTP 429 with insufficient_quota map to QuotaExhausted.
-    assert_eq!(
-        classify_fallback_condition(&GatewayError::UpstreamProviderHttp {
-            status: StatusCode::PAYMENT_REQUIRED,
-            openai_type: "insufficient_quota",
-            openai_code: "payment_required",
-            anthropic_type: "billing_error",
-            message: "billing".to_owned(),
-        }),
-        Some(FallbackCondition::QuotaExhausted)
-    );
-    assert_eq!(
-        classify_fallback_condition(&GatewayError::UpstreamProviderHttp {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            openai_type: "insufficient_quota",
-            openai_code: "insufficient_quota",
-            anthropic_type: "rate_limit_error",
-            message: "quota".to_owned(),
-        }),
-        Some(FallbackCondition::QuotaExhausted)
-    );
-
-    // Plain HTTP 429 maps to RateLimited.
-    assert_eq!(
-        classify_fallback_condition(&GatewayError::UpstreamProviderHttp {
-            status: StatusCode::TOO_MANY_REQUESTS,
-            openai_type: "rate_limit_error",
-            openai_code: "rate_limit_exceeded",
-            anthropic_type: "rate_limit_error",
-            message: "slow down".to_owned(),
-        }),
-        Some(FallbackCondition::RateLimited)
-    );
-
-    // Non-fallback HTTP and local gateway errors return None.
-    for status in [
-        StatusCode::BAD_REQUEST,
-        StatusCode::UNAUTHORIZED,
-        StatusCode::FORBIDDEN,
-        StatusCode::INTERNAL_SERVER_ERROR,
-        StatusCode::BAD_GATEWAY,
-        StatusCode::SERVICE_UNAVAILABLE,
-    ] {
-        assert_eq!(
-            classify_fallback_condition(&GatewayError::UpstreamProviderHttp {
-                status,
-                openai_type: "api_error",
-                openai_code: "upstream_error",
-                anthropic_type: "api_error",
-                message: "err".to_owned(),
-            }),
-            None,
-            "unexpected fallback classification for HTTP {status}"
-        );
-    }
-    assert_eq!(
-        classify_fallback_condition(&GatewayError::Unauthorized),
-        None
-    );
-    assert_eq!(
-        classify_fallback_condition(&GatewayError::NotFound {
+            "m",
+        ),
+        GatewayError::Unauthorized,
+        GatewayError::NotFound {
             resource: "route:missing".to_owned(),
-        }),
-        None
-    );
+        },
+    ] {
+        assert_eq!(err.fallback_condition(), None, "{err:?}");
+    }
 }

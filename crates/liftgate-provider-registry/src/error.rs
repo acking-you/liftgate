@@ -26,17 +26,11 @@ pub enum ProviderRegistryError {
     #[error("route `{route_id}` is disabled")]
     RouteDisabled { route_id: String },
 
-    #[error("no eligible member available in route `{route_id}`")]
+    #[error("no member of route `{route_id}` is ready")]
     NoEligibleRouteMember { route_id: String },
 
-    #[error("route `{route_id}` does not allow fallback on {reason}")]
-    FallbackNotAllowed {
-        route_id: String,
-        reason: liftgate_types::route::FallbackCondition,
-    },
-
-    #[error("invalid route configuration: {detail}")]
-    InvalidRouteConfig { detail: String },
+    #[error("route `{route_id}` names no member")]
+    RouteWithoutMembers { route_id: String },
 
     #[error("provider `{provider_id}` is disabled")]
     ProviderDisabled { provider_id: String },
