@@ -96,7 +96,10 @@ async fn run_responses_ws<B: AcpBackend>(
                 }
             }
             Message::Pong(_) => {}
-            Message::Close(_) => break,
+            Message::Close(_) => {
+                drain_ws_close(&mut socket).await;
+                break;
+            }
         }
     }
 }
@@ -203,7 +206,11 @@ async fn forward_ws_json_frames(socket: &mut WebSocket, mut ws_rx: mpsc::Receive
                         }
                     }
                     Some(Ok(Message::Pong(_))) => {}
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return false,
+                    Some(Ok(Message::Close(_))) => {
+                        drain_ws_close(socket).await;
+                        return false;
+                    }
+                    Some(Err(_)) | None => return false,
                     Some(Ok(Message::Text(_) | Message::Binary(_))) => {
                         if !send_ws_custom_error(
                             socket,
@@ -219,6 +226,16 @@ async fn forward_ws_json_frames(socket: &mut WebSocket, mut ws_rx: mpsc::Receive
             }
         }
     }
+}
+
+/// Drives `tokio-tungstenite`'s underlying `read()` loop once more after receiving a peer
+/// `Close` frame so the automatically queued RFC 6455 close reply is flushed before dropping
+/// the upgraded socket.
+async fn drain_ws_close(socket: &mut WebSocket) {
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while matches!(socket.recv().await, Some(Ok(_))) {}
+    })
+    .await;
 }
 
 async fn send_ws_error(socket: &mut WebSocket, err: &GatewayError) -> bool {
