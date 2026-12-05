@@ -125,6 +125,25 @@ pub(super) fn record_unroutable_turn(
     );
 }
 
+pub(super) struct PreparedResponseTurn {
+    pub(super) turn_stream: ActiveTurnStream,
+    pub(super) base_resp: ResponseObject,
+    pub(super) render_opts: OpenAiRenderOptions,
+    pub(super) codex_rollover: Option<CodexRollover>,
+    pub(super) is_stream: bool,
+    pub(super) channel_cap: usize,
+}
+
+pub(super) enum PreparedResponseOutcome {
+    Ready(Box<PreparedResponseTurn>),
+    Rollover {
+        base_resp: Box<ResponseObject>,
+        usage: ResponsesUsage,
+        is_stream: bool,
+        channel_cap: usize,
+    },
+}
+
 pub(super) async fn handle_create_response<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
@@ -135,19 +154,57 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
         Ok(body) => body,
         Err(err) => return err.into_openai_response(),
     };
-    let req: CreateResponseRequest = match serde_json::from_slice(&raw_body) {
+    match prepare_openai_response_turn(&state, &req_uri_path, &req_headers, &raw_body).await {
+        Ok(PreparedResponseOutcome::Ready(prepared)) => {
+            if prepared.is_stream {
+                stream_openai_responses(
+                    prepared.turn_stream,
+                    prepared.base_resp,
+                    prepared.render_opts,
+                    Arc::clone(&state.pool),
+                    prepared.channel_cap,
+                    prepared.codex_rollover,
+                )
+            } else {
+                collect_openai_response(
+                    prepared.turn_stream,
+                    prepared.base_resp,
+                    prepared.render_opts,
+                    &state.pool,
+                    prepared.codex_rollover,
+                )
+                .await
+            }
+        }
+        Ok(PreparedResponseOutcome::Rollover {
+            base_resp,
+            usage,
+            is_stream,
+            channel_cap,
+        }) => openai_rollover_response(*base_resp, usage, is_stream, channel_cap),
+        Err(err) => err.into_openai_response(),
+    }
+}
+
+pub(super) async fn prepare_openai_response_turn<B: AcpBackend>(
+    state: &AppState<B>,
+    req_uri_path: &str,
+    req_headers: &HeaderMap,
+    raw_body: &[u8],
+) -> Result<PreparedResponseOutcome, GatewayError> {
+    let req: CreateResponseRequest = match serde_json::from_slice(raw_body) {
         Ok(parsed) => parsed,
         Err(source) => {
             let err = GatewayError::from(RequestBodyError::from(source));
             record_unparsed_turn(
                 &state.telemetry,
                 TaskProtocol::OpenaiResponses,
-                sniff_requested_model(&raw_body),
+                sniff_requested_model(raw_body),
                 None,
-                &raw_body,
+                raw_body,
                 &err,
             );
-            return err.into_openai_response();
+            return Err(err);
         }
     };
     let body_session_keys = extract_openai_body_session_keys(&req);
@@ -155,8 +212,8 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
         .telemetry
         .provider_registry()
         .resolve_for_turn_request(
-            &req_uri_path,
-            &req_headers,
+            req_uri_path,
+            req_headers,
             &body_session_keys,
             req.previous_response_id.as_deref(),
             None,
@@ -168,10 +225,10 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
                 TaskProtocol::OpenaiResponses,
                 req.model.clone(),
                 normalize_responses_request_with_options(&req, true),
-                &raw_body,
+                raw_body,
                 &err,
             );
-            return err.into_openai_response();
+            return Err(err);
         }
     };
 
@@ -187,14 +244,12 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
                 TaskProtocol::OpenaiResponses,
                 req.model.clone(),
                 Some(resolved_provider.profile.id.as_str()),
-                &raw_body,
+                raw_body,
                 &err,
             );
-            return err.into_openai_response();
+            return Err(err);
         }
     };
-    // Kept only to save requests that fail before normalization; free it before the turn runs.
-    drop(raw_body);
     let conv_anchor =
         compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
     if !is_explicit_override
@@ -205,8 +260,8 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
             .telemetry
             .provider_registry()
             .resolve_for_turn_request(
-                &req_uri_path,
-                &req_headers,
+                req_uri_path,
+                req_headers,
                 &body_session_keys,
                 None,
                 conv_anchor.as_deref(),
@@ -247,7 +302,7 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
     drop((model, input, reasoning, include));
 
     let is_stream = normalized.stream;
-    normalized.interactive_codex_ui = is_interactive_codex_ui(&req_headers);
+    normalized.interactive_codex_ui = is_interactive_codex_ui(req_headers);
     if matches!(
         resolved_provider.optimization.mode(),
         liftgate_types::provider::OptimizationMode::Passthrough
@@ -255,14 +310,14 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
         normalized.clear_injected_web_tools();
     }
     let codex_rollover = CodexRollover::plan(
-        &req_headers,
+        req_headers,
         &normalized,
         body_session_keys
             .first()
             .map(String::as_str)
             .or(conv_anchor.as_deref()),
         || {
-            ProviderModelMeta::new(&state, &resolved_provider.profile)
+            ProviderModelMeta::new(state, &resolved_provider.profile)
                 .limits(normalized.requested_model.as_deref().unwrap_or_default())
         },
     );
@@ -302,10 +357,9 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
 
     let channel_cap = state.config.limits.channel_capacity().get();
     let agy_backend = if resolved_provider.profile.driver == ProviderDriverKind::AgyAcp {
-        match state.resolve_agy_backend(&resolved_provider.profile).await {
-            Ok(b) => b,
-            Err(err) => return GatewayError::from(err).into_openai_response(),
-        }
+        state
+            .resolve_agy_backend(&resolved_provider.profile)
+            .await?
     } else {
         Arc::clone(&state.backend)
     };
@@ -319,7 +373,7 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
         TaskProtocol::OpenaiResponses,
         normalized,
         resp_id,
-        &req_headers,
+        req_headers,
         &body_session_keys,
         conv_anchor.as_deref(),
         is_explicit_override,
@@ -333,32 +387,28 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
                 .and_then(|rollover| rollover.claim(&err, state.pool.codex_rollovers()))
             {
                 log_codex_rollover(&err, usage);
-                return openai_rollover_response(base_resp, usage, is_stream, channel_cap);
+                return Ok(PreparedResponseOutcome::Rollover {
+                    base_resp: Box::new(base_resp),
+                    usage,
+                    is_stream,
+                    channel_cap,
+                });
             }
-            return err.into_openai_response();
+            return Err(err);
         }
     };
     base_resp.model = turn_stream.resolved_model.as_str().to_owned();
 
-    if is_stream {
-        stream_openai_responses(
+    Ok(PreparedResponseOutcome::Ready(Box::new(
+        PreparedResponseTurn {
             turn_stream,
             base_resp,
             render_opts,
-            Arc::clone(&state.pool),
+            codex_rollover,
+            is_stream,
             channel_cap,
-            codex_rollover,
-        )
-    } else {
-        collect_openai_response(
-            turn_stream,
-            base_resp,
-            render_opts,
-            &state.pool,
-            codex_rollover,
-        )
-        .await
-    }
+        },
+    )))
 }
 
 pub(super) fn log_codex_rollover(err: &GatewayError, usage: ResponsesUsage) {
@@ -367,6 +417,42 @@ pub(super) fn log_codex_rollover(err: &GatewayError, usage: ResponsesUsage) {
         reported_input_tokens = usage.input_tokens,
         "upstream context overflow answered with an end_turn=false completion so Codex compacts and samples again"
     );
+}
+
+pub(super) async fn emit_openai_rollover_frames(
+    sink: &ResponseFrameTx,
+    mut resp: ResponseObject,
+    usage: ResponsesUsage,
+) {
+    let mut seq: u64 = 0;
+    for event in ["response.created", "response.in_progress"] {
+        if !send_sse_frame(
+            sink,
+            event,
+            &json!({
+                "type": event,
+                "sequence_number": next_seq(&mut seq),
+                "response": &resp,
+            }),
+        )
+        .await
+        {
+            return;
+        }
+    }
+    resp.status = Cow::Borrowed("completed");
+    resp.usage = Some(usage);
+    resp.end_turn = Some(false);
+    let _ = send_sse_frame(
+        sink,
+        "response.completed",
+        &json!({
+            "type": "response.completed",
+            "sequence_number": next_seq(&mut seq),
+            "response": &resp,
+        }),
+    )
+    .await;
 }
 
 /// Completes a Codex turn that overflowed the context window with `end_turn: false` and a
@@ -384,36 +470,9 @@ fn openai_rollover_response(
         return Json(resp).into_response();
     }
     let (sse_tx, sse_rx) = mpsc::channel::<Result<Bytes, Infallible>>(channel_cap.max(3));
+    let sink = ResponseFrameTx::Sse(sse_tx);
     tokio::spawn(async move {
-        let mut seq: u64 = 0;
-        for event in ["response.created", "response.in_progress"] {
-            if !send_sse_frame(
-                &sse_tx,
-                event,
-                &json!({
-                    "type": event,
-                    "sequence_number": next_seq(&mut seq),
-                    "response": &resp,
-                }),
-            )
-            .await
-            {
-                return;
-            }
-        }
-        resp.status = Cow::Borrowed("completed");
-        resp.usage = Some(usage);
-        resp.end_turn = Some(false);
-        let _ = send_sse_frame(
-            &sse_tx,
-            "response.completed",
-            &json!({
-                "type": "response.completed",
-                "sequence_number": next_seq(&mut seq),
-                "response": &resp,
-            }),
-        )
-        .await;
+        emit_openai_rollover_frames(&sink, resp, usage).await;
     });
     sse_body_response(sse_rx)
 }

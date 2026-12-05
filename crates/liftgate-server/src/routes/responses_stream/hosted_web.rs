@@ -3,7 +3,7 @@ use super::*;
 impl ResponseItems {
     pub(super) async fn web_search(
         &mut self,
-        tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+        tx: &ResponseFrameTx,
         opts: &OpenAiRenderOptions,
         call_id: String,
         status: String,
@@ -187,7 +187,7 @@ impl ResponseItems {
     }
     pub(super) async fn web_fetch_start(
         &mut self,
-        tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+        tx: &ResponseFrameTx,
         opts: &OpenAiRenderOptions,
         call_id: String,
         url: String,
@@ -261,7 +261,7 @@ impl ResponseItems {
     }
     pub(super) async fn web_fetch_complete(
         &mut self,
-        tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+        tx: &ResponseFrameTx,
         opts: &OpenAiRenderOptions,
         call_id: String,
         pattern: Option<String>,

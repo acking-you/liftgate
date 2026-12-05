@@ -4,6 +4,11 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- OpenAI Chat Completions endpoint (`POST /v1/chat/completions`, `/chat/completions`, and provider-scoped variants) with streaming (`stream_options.include_usage`) and non-streaming support, tool calling, inline base64 images, and `response_format` directives.
+- WebSocket transport on `/v1/responses` (`GET` upgrade on `/v1/responses`, `/responses`, and `/p/{provider_spec}/v1/responses`) for `response.create` turns over a persistent socket with gateway authentication and bounded frame sizes.
+
 ## [0.3.18] - 2026-12-04
 
 ### Fixed

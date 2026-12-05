@@ -169,18 +169,84 @@ pub(super) const fn next_seq(seq: &mut u64) -> u64 {
     cur
 }
 
-pub(super) async fn send_sse_frame<T: serde::Serialize>(
-    tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+pub(super) trait EventFrameTx: Sync {
+    async fn send_event_frame<T: serde::Serialize + Sync>(
+        &self,
+        event_name: &str,
+        payload: &T,
+    ) -> bool;
+}
+
+impl EventFrameTx for mpsc::Sender<Result<Bytes, Infallible>> {
+    async fn send_event_frame<T: serde::Serialize + Sync>(
+        &self,
+        event_name: &str,
+        payload: &T,
+    ) -> bool {
+        let Ok(json_str) = serde_json::to_string(payload) else {
+            return false;
+        };
+        let mut frame = String::with_capacity(event_name.len() + json_str.len() + 16);
+        frame.push_str("event: ");
+        frame.push_str(event_name);
+        frame.push_str("\ndata: ");
+        frame.push_str(&json_str);
+        frame.push_str("\n\n");
+        self.send(Ok(Bytes::from(frame))).await.is_ok()
+    }
+}
+
+/// Sink for OpenAI `/v1/responses` streaming events (HTTP SSE or WebSocket JSON frames).
+#[derive(Clone)]
+pub(super) enum ResponseFrameTx {
+    Sse(mpsc::Sender<Result<Bytes, Infallible>>),
+    WsJson(mpsc::Sender<String>),
+}
+
+impl ResponseFrameTx {
+    pub(super) async fn closed(&self) {
+        match self {
+            Self::Sse(tx) => tx.closed().await,
+            Self::WsJson(tx) => tx.closed().await,
+        }
+    }
+}
+
+impl EventFrameTx for ResponseFrameTx {
+    async fn send_event_frame<T: serde::Serialize + Sync>(
+        &self,
+        event_name: &str,
+        payload: &T,
+    ) -> bool {
+        match self {
+            Self::Sse(tx) => tx.send_event_frame(event_name, payload).await,
+            Self::WsJson(tx) => {
+                let Ok(json_str) = serde_json::to_string(payload) else {
+                    return false;
+                };
+                tx.send(json_str).await.is_ok()
+            }
+        }
+    }
+}
+
+pub(super) async fn send_sse_frame<S: EventFrameTx, T: serde::Serialize + Sync>(
+    tx: &S,
     event_name: &str,
+    payload: &T,
+) -> bool {
+    tx.send_event_frame(event_name, payload).await
+}
+
+pub(super) async fn send_data_only_sse_frame<T: serde::Serialize>(
+    tx: &mpsc::Sender<Result<Bytes, Infallible>>,
     payload: &T,
 ) -> bool {
     let Ok(json_str) = serde_json::to_string(payload) else {
         return false;
     };
-    let mut frame = String::with_capacity(event_name.len() + json_str.len() + 16);
-    frame.push_str("event: ");
-    frame.push_str(event_name);
-    frame.push_str("\ndata: ");
+    let mut frame = String::with_capacity(json_str.len() + 8);
+    frame.push_str("data: ");
     frame.push_str(&json_str);
     frame.push_str("\n\n");
     tx.send(Ok(Bytes::from(frame))).await.is_ok()

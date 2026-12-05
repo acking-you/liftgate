@@ -265,7 +265,7 @@ pub(super) fn convert_message_content(
             let mut out = Vec::with_capacity(parts.len());
             for part in parts {
                 match part.part_type.as_str() {
-                    "input_image" => {
+                    "input_image" | "image_url" => {
                         if let Some(img) = &part.image_url {
                             let url = img.as_url();
                             if url.starts_with("data:") {

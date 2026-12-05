@@ -334,3 +334,6 @@ pub use output::*;
 
 mod catalog;
 pub use catalog::*;
+
+mod chat_completions;
+pub use chat_completions::*;
