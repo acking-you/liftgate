@@ -2277,6 +2277,7 @@ export function createDemoClient(): GatewayClient {
 
   return {
     demo: true,
+    routing: null,
     origin: "http://127.0.0.1:8787",
 
     subscribe(handlers: SnapshotHandlers): () => void {

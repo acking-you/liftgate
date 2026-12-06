@@ -296,7 +296,13 @@ export interface TaskSnapshot {
   task_id: string;
   provider_id?: string;
   /** Which routing rule chose `provider_id`; absent before routing and on older gateways. */
-  route?: "path" | "header" | "session_pin" | "default" | "unknown";
+  route?: "path" | "header" | "session_pin" | "overlay" | "session" | "harness" | "default" | "unknown";
+  /** The route graph the turn was routed with (`instance:<id>` for an explicit instance). */
+  route_graph?: string | null;
+  /** The route trace of the turn. */
+  route_trace?: string | null;
+  /** The routing session (`ses_…`) the turn belongs to. */
+  routing_session?: string | null;
   optimization_mode?: OptimizationMode | null;
   protocol: TaskProtocol;
   stream: boolean;

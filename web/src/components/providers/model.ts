@@ -100,8 +100,8 @@ export function routeCounts(tasks: readonly TaskSnapshot[]): Record<"explicit" |
     if (!route) continue;
     reported = true;
     if (route === "path" || route === "header") counts.explicit += 1;
-    else if (route === "session_pin") counts.session_pin += 1;
-    else if (route === "default") counts.default += 1;
+    else if (route === "session_pin" || route === "overlay" || route === "session") counts.session_pin += 1;
+    else if (route === "default" || route === "harness") counts.default += 1;
   }
   return reported ? counts : null;
 }

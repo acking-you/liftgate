@@ -209,7 +209,7 @@ const zh = {
   route: {
     live: "实时 · 网关正在做的决定",
     defaultTo: "默认",
-    rule: "没有指定 Provider 的新会话使用默认实例；会话开始后固定在原实例，切换默认不会迁移运行中的会话。",
+    rule: "没有指定实例的新会话按模型交给能服务它的实例（由路由图决定）；会话开始后固定在原实例，改动规则不会迁移运行中的会话。",
     noTraffic: "还没有请求经过网关。启动一个客户端后，这里会实时显示它被路由到哪个实例。",
     state: { live: "回答中…", idle: "空闲", missing: "缺少密钥", disabled: "已停用" },
     latest: (client: string, provider: string, reason: string) =>
@@ -218,9 +218,12 @@ const zh = {
       path: (id: string) => `请求地址里的 /p/${id} 指定了它`,
       header: "请求头 x-liftgate-provider 指定了它",
       session_pin: (id: string) => `这个会话已固定在 ${id}`,
-      default: "没有指定 Provider，使用默认实例",
+      overlay: "这个会话有自己特调过的路由图",
+      session: "这个会话被改用了另一张路由图",
+      harness: "这个 harness 绑定的路由图选了它",
+      default: "全局默认路由图选了它",
     },
-    short: { path: "/p/ 指定", header: "请求头指定", session_pin: "会话固定", default: "默认" },
+    short: { path: "/p/ 指定", header: "请求头指定", session_pin: "会话固定", overlay: "会话特调", session: "会话改图", harness: "harness 绑定", default: "默认" },
     stats: { requests: "请求", live: "进行中", failed: "失败" },
     recent: "最近的请求是怎么路由的",
     ago: (ms: number) =>
@@ -545,7 +548,7 @@ const en: ProvidersMessages = {
   route: {
     live: "Live · what the gateway is deciding",
     defaultTo: "Default",
-    rule: "New sessions without a provider use the default instance. A session stays on the instance it started with, so changing the default never moves a running session.",
+    rule: "New sessions without an instance go, by model, to an instance that serves it (the route graph decides). A session stays on the instance it started with, so changing the rules never moves a running session.",
     noTraffic: "No requests yet. Start a client and this map shows, live, which instance each request goes to.",
     state: { live: "Answering…", idle: "Idle", missing: "Missing key", disabled: "Disabled" },
     latest: (client, provider, reason) =>
@@ -554,9 +557,12 @@ const en: ProvidersMessages = {
       path: (id) => `/p/${id} in the request URL named it`,
       header: "the x-liftgate-provider header named it",
       session_pin: (id) => `the session is pinned to ${id}`,
-      default: "no provider was named, so the default answered",
+      overlay: "the session has its own tuned route graph",
+      session: "the session was moved to another route graph",
+      harness: "the route graph its harness is bound to chose it",
+      default: "the default route graph chose it",
     },
-    short: { path: "/p/ route", header: "Header", session_pin: "Pinned", default: "Default" },
+    short: { path: "/p/ route", header: "Header", session_pin: "Pinned", overlay: "Tuned", session: "Moved", harness: "Harness", default: "Default" },
     stats: { requests: "Requests", live: "In flight", failed: "Failed" },
     recent: "How recent requests were routed",
     ago: (ms) =>

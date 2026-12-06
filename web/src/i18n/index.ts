@@ -5,6 +5,7 @@ import context from "./context";
 import infra from "./infra";
 import overview from "./overview";
 import providers from "./providers";
+import routing from "./routing";
 import scheduler from "./scheduler";
 import shell from "./shell";
 import tools from "./tools";
@@ -22,6 +23,7 @@ const zh = {
   cache: cache.zh,
   infra: infra.zh,
   providers: providers.zh,
+  routing: routing.zh,
   scheduler: scheduler.zh,
 };
 
@@ -38,6 +40,7 @@ const en: Messages = {
   cache: cache.en,
   infra: infra.en,
   providers: providers.en,
+  routing: routing.en,
   scheduler: scheduler.en,
 };
 

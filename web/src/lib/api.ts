@@ -36,6 +36,7 @@ import type {
 } from "@/types/telemetry";
 import { MAX_SSE_PENDING_CHARS, probeEvents, splitSseFrames } from "@/lib/probe-sse";
 import type { Edit as SchedulerEdit, SchedulerReport } from "@/types/scheduler";
+import { RoutingApi, RoutingError } from "@/lib/routing";
 
 export type StreamConnectionState = "connecting" | "live" | "reconnecting";
 
@@ -116,6 +117,8 @@ export interface GatewayClient {
   readonly demo: boolean;
   /** Origin harnesses should be pointed at, used by the integration snippets. */
   readonly origin: string;
+  /** Liftgate's routing API (graphs, changesets, sessions, traces); `null` in the demo. */
+  readonly routing: RoutingApi | null;
 
   subscribe(handlers: SnapshotHandlers): () => void;
   snapshot(): Promise<GatewayTelemetrySnapshot>;
@@ -213,9 +216,41 @@ export class HttpGatewayClient implements GatewayClient {
   private readonly base: string;
   private readonly key: string;
 
+  readonly routing: RoutingApi;
+
   constructor(baseUrl: string, apiKey: string) {
     this.base = baseUrl.trim().replace(/\/+$/, "");
     this.key = apiKey.trim();
+    this.routing = new RoutingApi((path, init) => this.routingCall(path, init));
+  }
+
+  /** A routing API call as the dashboard: refusals keep their code and envelope. */
+  private async routingCall(path: string, init?: { method?: string; body?: unknown }): Promise<unknown> {
+    const hasBody = init?.body !== undefined;
+    const resp = await fetch(`${this.base}${path}`, {
+      method: init?.method ?? "GET",
+      headers: { ...this.headers(hasBody), "X-Liftgate-Client": "dashboard" },
+      body: hasBody ? JSON.stringify(init?.body) : undefined,
+    });
+    const text = await resp.text();
+    let body: unknown = null;
+    if (text.trim().length > 0) {
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = text;
+      }
+    }
+    if (!resp.ok) {
+      const error = (body as { error?: Record<string, unknown> } | null)?.error;
+      if (error && typeof error.code === "string") {
+        const { code, message, type: _type, ...detail } = error;
+        throw new RoutingError(resp.status, code, typeof message === "string" ? message : code, detail);
+      }
+      if (resp.status === 404 || resp.status === 405) throw new ApiError(resp.status, `HTTP ${resp.status}`);
+      throw new ApiError(resp.status, typeof body === "string" && body ? body : `HTTP ${resp.status}`);
+    }
+    return body;
   }
 
   get origin(): string {

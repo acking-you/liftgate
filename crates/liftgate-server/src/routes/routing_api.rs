@@ -880,6 +880,8 @@ struct InstanceView {
     display_name: String,
     driver: ProviderDriverKind,
     ready: bool,
+    /// Automatic pools (the default graph) take it in.
+    automatic: bool,
     enabled: bool,
     stateful: bool,
     models: usize,
@@ -899,6 +901,7 @@ pub(super) async fn handle_list_instances<B: AcpBackend>(
     let now = unix_timestamp_ms();
     let views: Vec<InstanceView> = state.with_directory(|registry, dir| {
         let cooldowns = registry.routing().cooldowns(now);
+        let automatic = dir.automatic();
         registry
             .instance_ids()
             .into_iter()
@@ -908,6 +911,7 @@ pub(super) async fn handle_list_instances<B: AcpBackend>(
                     display_name: profile.display_name.clone(),
                     driver: profile.driver,
                     ready: dir.ready(&id),
+                    automatic: automatic.contains(&id),
                     enabled: profile.enabled,
                     stateful: dir.stateful(&id),
                     models: dir.models(&id).len(),
