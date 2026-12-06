@@ -33,8 +33,9 @@ A route graph arranges **instances** (provider instances, by id). It is a JSON d
 | `instance` | `instance`, `models` | one instance (a leaf) |
 | `pool` | `members` or `auto_members` | side by side (horizontal): more models, more instances per model |
 | `chain` | `stages` | one below the other (vertical): fallback |
+| `route` | `route` | another graph, used in place (below) |
 
-At most 64 nodes, 4 levels of nesting and 8 stages per chain; at most 64 graphs.
+At most 64 nodes, 4 levels of nesting and 8 stages per chain; at most 64 graphs. With the graphs it uses expanded, a graph holds at most 512 nodes.
 
 ### Instance leaves
 
@@ -46,7 +47,7 @@ At most 64 nodes, 4 levels of nesting and 8 stages per chain; at most 64 graphs.
 
 A pool offers the union of its members' models; a model several members serve is **one** model (a request can still name an instance: `gpt-5.4@codex`; `catalog.qualified` also lists those names).
 
-- `select`: `weighted` (default, random by weight), `priority` (first in order), `least_busy` (fewest requests in flight), `quota` (most plan quota left).
+- `select`: `weighted` (default, random by weight), `priority` (first in order), `least_busy` (fewest requests in flight), `quota` (most plan quota left, as the gateway's quota cache last read it: an instance's tightest meter; an answer older than 15 minutes counts as unknown).
 - `stick`: `session` (default: a session keeps the member it got) or `request` (pick for every request; a stateful instance there loses its warm context — validation warns).
 - `failover`: a transition (below) that moves a failed request to **another member of the same pool**.
 - `when_all_cooling`: `soonest` (default: use the member recovering first) or `fail` (take nothing, leaving the request to the next stage).
@@ -61,6 +62,19 @@ Every stage but the first has a `when`: the failures it takes over. A request st
 When an attempt fails **before its first byte**, the failure goes up from the failed leaf to the nearest pool `failover` or later chain stage whose condition takes its class; instances already tried are skipped. After the first byte, nothing moves: the error reaches the client. `max_attempts` (default 8) and `max_failover_ms` (default 60000) bound one request.
 
 `return`: `stay` (default: a session that moved down stays there, keeping its context and cache) or `when_recovered` (back up at its next user turn once the stage above has a member out of cooldown).
+
+### Graphs inside graphs
+
+A `route` node uses another graph where it stands, as a member of a pool or as a stage of a chain:
+
+```json
+{ "kind": "route", "id": "fallback", "route": "backup",
+  "when": { "errors": ["quota_exhausted", "rate_limited"] } }
+```
+
+The graph is expanded when this one is compiled: its root takes the node's place with the node's `id`, `weight` and `when`, and the nodes inside keep their ids behind the node's (`fallback:n3`), which is how traces and session bindings name them. A commit to `backup` therefore reaches every graph that uses it, at the same moment.
+
+Graphs may use one another 4 levels deep; a loop (`a` uses `b`, `b` uses `a`) is an error. A graph another graph uses cannot be deleted: `delete_route` names the graphs that use it.
 
 ## Transitions and error classes
 
@@ -101,4 +115,4 @@ There is no silent failover: without a transition naming the class, the error re
 
 ## Validation
 
-Errors (refuse a commit): missing or duplicate node ids, unknown instances, empty pools or chains, a weighted pool with no positive weight, too deep / too many nodes / too many stages, a later stage without `when` or with an empty one, bindings to unknown graphs or harnesses. Warnings (allowed): instances not ready, stateful instances in per-request pools, `any` including `invalid_request`, `when` on a first stage, an unknown `preferred`, values this version does not know.
+Errors (refuse a commit): missing or duplicate node ids, unknown instances, empty pools or chains, a weighted pool with no positive weight, too deep / too many nodes / too many stages, a later stage without `when` or with an empty one, bindings to unknown graphs or harnesses, a `route` node naming no graph or an unknown one, graphs that use one another in a loop or more than 4 levels deep. Warnings (allowed): instances not ready, stateful instances in per-request pools, `any` including `invalid_request`, `when` on a first stage, an unknown `preferred`, values this version does not know.

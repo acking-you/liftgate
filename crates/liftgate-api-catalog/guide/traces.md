@@ -35,3 +35,7 @@ GET /api/traces/stream            server-sent "trace" events as requests are rou
 - `result.status`: `ok`, `failed`, `rejected` or `running`.
 
 Traces carry no prompt content and no credentials.
+
+## Failure counts
+
+`GET /api/traces/stats?route=coding&window_ms=86400000` counts failed attempts in the kept traces (a day by default): `classes` by error class and `instances` by instance, then class. It shows what a condition would catch before you add one.

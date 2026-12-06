@@ -134,7 +134,8 @@ by weight (or taken in order, by load or by plan quota), each session staying on
 the instance it got. A **chain** puts stages one below the other: when an
 attempt fails before its first byte with an error class the next stage's
 condition names (say `quota_exhausted`), the request moves down. Pools and
-chains nest.
+chains nest, and a graph can use another graph as a member or a stage
+(`{"kind": "route", "route": "backup"}`), so one fallback serves many graphs.
 
 ```bash
 lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
@@ -143,6 +144,9 @@ lg cx -P route:coding                    # or /p/route:coding/v1, or x-liftgate-
 lg route show coding                     # the graph as a tree, its models and bindings
 lg route edit coding                     # the JSON in $EDITOR, staged in a draft
 lg route diff && lg route commit -m "why"
+lg route compare coding 3                # how a graph changed since revision 3
+lg route fragment save claude-backup --from coding --node backup
+lg route fragment paste claude-backup writing --axis vertical   # as a fallback stage
 lg session rebind self anthropic --commit  # inside a launched harness: move this session
 lg trace --follow                        # why each request went where it went
 ```
@@ -157,13 +161,21 @@ cooldown (quota until it resets, rate limits by `Retry-After`, …) that
 `lg cooldown clear <instance>` ends early. After the first byte nothing moves.
 The default graph takes in an instance you added, one with a stored key, or a
 built-in that passed a test (`lg provider test`); a built-in that only finds a
-key in your environment stays out until then. Graphs, bindings and revisions are
-saved under `~/.liftgate/routing/`.
+key in your environment stays out until then. Graphs, bindings, revisions and
+saved fragments are kept under `~/.liftgate/routing/`.
+
+Agents can change routing too. To decide each of their changes yourself, turn on
+**Agents' commits wait for me** under **Routing settings** (or
+`lg route settings --agent-commits review`): an agent's commit then waits among
+the uncommitted changes until you commit or drop it. Only you can turn it off.
 
 The dashboard's **Routing** page edits the same graphs (stages, members,
-conditions, copy and paste), harness bindings and sessions, and shows traces.
-Agents read `GET /api/guide` and can tune their own session through the REST
-API or MCP (`lg cx --mcp`); see [api.md](api.md).
+conditions, copy and paste, drag and drop, graphs inside graphs, saved
+fragments), shows which instance serves each model, harness bindings, sessions
+and traces, and tells you when someone else commits. Agents read
+`GET /api/guide` and can tune their own session through the REST API or MCP
+(`--mcp` on `lg cx`, `lg cc`, `lg oc`, `lg omp`, `lg pi` and `lg dsh`); see
+[api.md](api.md).
 
 ### Launchers
 

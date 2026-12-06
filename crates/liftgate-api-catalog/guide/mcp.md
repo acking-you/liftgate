@@ -3,12 +3,20 @@
 Liftgate offers its operations as MCP tools.
 
 - **HTTP**: `POST /mcp` on the gateway (Streamable HTTP, JSON answers). Send the gateway key like any API call; send `X-Liftgate-Launch: $LIFTGATE_LAUNCH_ID` so `liftgate_session_self` and `{"session": "self"}` mean your session.
-- **stdio**: `lg mcp` bridges stdio to the gateway, reading the gateway address and key from the local Liftgate state (no key on the command line) and `LIFTGATE_LAUNCH_ID` from the environment. Launchers add it to a harness's session-only MCP configuration with `--mcp`.
+- **stdio**: `lg mcp` bridges stdio to the gateway, reading the gateway address and key from the local Liftgate state (no key on the command line) and `LIFTGATE_LAUNCH_ID` from the environment. Launchers (`lg cx`, `lg cc`, `lg oc`, `lg omp`, `lg pi`, `lg dsh`) add it to the harness's MCP configuration for that session only with `--mcp`.
 
 Tools are named `liftgate_<operation id>` (`GET /api/guide` lists them). Arguments are the operation's path and query parameters plus the fields of its JSON body (`body` for whole documents). A tool's result is the operation's JSON answer; refusals come back as tool errors carrying the API's error envelope.
 
 Annotations: reads are `readOnlyHint`; commits, deletions and immediate changes are `destructiveHint`. Drafts are neither: editing a changeset changes nothing until `liftgate_changeset_commit`.
 
-Resources: `liftgate://guide/<topic>` (Markdown) for every guide topic.
+Resources:
+
+- `liftgate://guide/<topic>` (Markdown): every guide topic.
+- `liftgate://routes` (every graph) and `liftgate://routes/{id}` (one graph in effect), JSON.
+- `liftgate://sessions/self/route` (your session's routing: its graph, bindings, tuned copy and timeline; needs the launch scope) and `liftgate://sessions/{id}/route`.
+
+They are read when asked for, so they always show the routing in effect.
+
+The routing settings (whether agents' commits wait for a person) are not a tool: only the person changes them.
 
 Work in a changeset, simulate, and commit once at the end (topic `self-tuning`).

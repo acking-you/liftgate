@@ -94,18 +94,22 @@ commits name their author.
 | Endpoint | What it does |
 | --- | --- |
 | `GET /api/routing`, `GET /api/routing/history` | the whole picture (revision, default graph, graphs, harness bindings, cooldowns, open changesets, latest commits); the commit history |
-| `GET /api/routes`, `GET /api/routes/{id}`, `…/catalog`, `…/revisions[/{rev}]` | graphs; one graph in effect; the models it serves and each instance's share; saved revisions |
+| `GET`/`PUT /api/routing/settings` | whether an agent's commit waits for a person: `{"agent_commits": "direct" \| "review"}`. Only the dashboard or the CLI can change it (`403 person_only`) |
+| `GET /api/routing/events` | routing changes as server-sent `routing` events: commits, drafts opened, edited, submitted for review, committed or dropped, settings and fragments |
+| `GET /api/routes`, `GET /api/routes/{id}`, `…/catalog`, `…/revisions[/{rev}]`, `…/diff?from=&to=` | graphs; one graph in effect (`ETag: "r<revision>"`, `If-None-Match` answers `304`); the models it serves and each instance's share; saved revisions; how it changed between two revisions |
 | `GET /api/harnesses` | each harness, its binding, the graph it uses, its launchers and sessions |
-| `POST /api/changesets` | open a draft: `{"scope": "config"}` or `{"scope": {"session": "ses_… \| self"}}` |
-| `GET /api/changesets[/{id}]`, `DELETE /api/changesets/{id}` | open drafts; one draft with its validation; drop one |
-| `POST /api/changesets/{id}/ops`, `…/undo`, `…/redo` | edit the draft (`{"ops": [...]}`, all or nothing); undo or redo a batch |
-| `GET …/diff`, `POST …/validate`, `POST …/simulate` | what changes (and a `conflict` when others committed since); errors and warnings; the trace an imagined request would get (`{"model", "harness", "failures": [{"instance", "error"}]}`) |
-| `POST …/commit` | apply the draft: `{"message", "apply": "next_user_turn" \| "next_request", "rebase"}`; `409 conflict` when the configuration moved on, `422 invalid_draft` with the report |
+| `POST /api/changesets` | open a draft: `{"scope": "config"}` or `{"scope": {"session": "ses_… \| self"}}`; `"from": {"route", "revision"}` opens it on a kept revision of a graph (a rollback, committed like any change) |
+| `GET /api/changesets[/{id}]`, `DELETE /api/changesets/{id}` | open drafts; one draft with its validation (`ETag: "v<version>"`); drop one |
+| `POST /api/changesets/{id}/ops`, `…/undo`, `…/redo` | edit the draft (`{"ops": [...]}`, all or nothing; `If-Match: "v<version>"` applies it only to that version, `412 precondition_failed` otherwise); undo or redo a batch |
+| `GET …/diff`, `POST …/validate`, `POST …/simulate`, `GET …/catalog[?route=]` | what changes (and a `conflict` when others committed since); errors and warnings; the trace an imagined request would get (`{"model", "harness", "failures": [{"instance", "error"}]}`); the models the draft graph would serve |
+| `POST …/commit` | apply the draft: `{"message", "apply": "next_user_turn" \| "next_request", "rebase", "expect_version"}`; `409 conflict` when the configuration moved on, `422 invalid_draft` with the report, `412 precondition_failed` for another version; `202` with `awaiting_review` when an agent's commit waits for a person |
 | `POST …/save-as` | save a session draft's graph as a graph of its own (`{"id", "name", "switch_session", "bind_harness"}`) |
 | `GET /api/sessions[?harness&route&instance&active&launch&limit]`, `GET /api/sessions/self`, `GET /api/sessions/{id}`, `…/traces`, `POST …/end` | sessions; the caller's own (by `x-liftgate-launch`); one session's routing; its traces; end it |
-| `GET /api/traces[?session&route&instance&status&before_ms&limit]`, `GET /api/traces/{id}`, `GET /api/traces/stream` | route traces: the graph and why, every pool and chain decision, attempts and moves; live as server-sent `trace` events |
+| `GET /api/traces[?session&route&instance&status&before_ms&limit]`, `GET /api/traces/{id}`, `GET /api/traces/stream`, `GET /api/traces/stats[?route&window_ms]` | route traces: the graph and why, every pool and chain decision, attempts and moves; live as server-sent `trace` events; failed attempts by error class and instance (a day by default) |
+| `GET /api/fragments`, `GET`/`PUT`/`DELETE /api/fragments/{name}` | the fragment library: pieces of graphs to paste by name (`{"description", "fragment"}` or `{"from": {"route", "nodes"}}`; at most 64). Saving one never changes routing; `paste` takes `library: <name>` |
 | `GET /api/instances`, `DELETE /api/instances/{id}/cooldowns[?model=]` | instances as routing sees them (readiness, automatic membership, models, requests in flight, cooldowns); end cooldowns |
-| `POST /mcp` | MCP (Streamable HTTP, JSON answers): the operations above as `liftgate_<operation>` tools, guide topics as `liftgate://guide/<topic>` resources; `lg mcp` bridges it to stdio |
+| `GET`/`PUT /api/settings/default-model`, `GET`/`PUT /api/settings/proxy` | the model requests that name none get (`{"model", "force"}`; `404 model_not_found` when no ready instance serves it); the outbound proxy (`{"proxy": "http://…" \| null}`, credentials hidden in answers). Both take effect at once and are kept in `settings.json` |
+| `POST /mcp` | MCP (Streamable HTTP, JSON answers): the operations above as `liftgate_<operation>` tools (except changing the routing settings and the event streams), guide topics as `liftgate://guide/<topic>` resources, and the routing in effect as `liftgate://routes[/{id}]`, `liftgate://sessions/self/route` and `liftgate://sessions/{id}/route`; `lg mcp` bridges it to stdio |
 
 ## Authentication
 

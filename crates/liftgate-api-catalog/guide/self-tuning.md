@@ -8,6 +8,7 @@ You are an agent running inside a harness that Liftgate routes. You can change h
 2. **Simulate before you commit.** `simulate` shows which instance a request would reach and where it moves when instances fail.
 3. **Commit with a message** saying what and why. The change reaches your session at its next user turn.
 4. A session's tuned graph lives as long as the session, in memory. Save it as a graph (`save-as`) only when the person wants it kept.
+5. If the person reviews agents' commits (`GET /api/routing/settings` → `agent_commits: review`), your commit answers `202` with `awaiting_review`: nothing changes until the person commits it. Tell them what you submitted; do not commit again.
 
 ## Step by step
 
@@ -49,7 +50,11 @@ Prefer one instance for one model:
 {"ops": [{"op": "update", "node": "root.codex", "set": {"model_weights": {"gpt-5.4": 10}}}]}
 ```
 
-Undo a batch: `POST /api/changesets/cs_…/undo`. Give up: `DELETE /api/changesets/cs_…`. Go back to the shared graph later: a changeset with `{"op": "reset_overlay"}`, committed.
+Undo a batch: `POST /api/changesets/cs_…/undo`. Give up: `DELETE /api/changesets/cs_…`. Go back to the shared graph later: a changeset with `{"op": "reset_overlay"}`, committed. When the graph your copy was made from changes, `{"op": "rebase_overlay"}` makes your copy again on its new version.
+
+Paste a piece the person saved: `GET /api/fragments` lists them, and `{"op": "paste", "library": "<name>", "axis": "vertical"}` adds one as a fallback stage.
+
+With MCP, the resource `liftgate://sessions/self/route` is your session's routing at any moment (`liftgate_routing_settings` says whether your commits are reviewed).
 
 ## Do not
 

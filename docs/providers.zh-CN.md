@@ -86,7 +86,7 @@ Liftgate 从不自行在实例或模型之间切换：所选实例返回的 `429
 
 ### 路由图
 
-路由图把实例组织起来。**并列组**让实例横向并列：合起来提供它们服务的所有模型；同一个模型有多个实例能服务时按权重分配（也可以按顺序、按负载或按剩余额度），每个会话固定在分到的实例上。**兜底链**让各层纵向排列：一次尝试在首字节之前失败、而错误类别命中下一层的条件（例如 `quota_exhausted`）时，请求转到下一层。并列组和兜底链可以互相嵌套。
+路由图把实例组织起来。**并列组**让实例横向并列：合起来提供它们服务的所有模型；同一个模型有多个实例能服务时按权重分配（也可以按顺序、按负载或按剩余额度），每个会话固定在分到的实例上。**兜底链**让各层纵向排列：一次尝试在首字节之前失败、而错误类别命中下一层的条件（例如 `quota_exhausted`）时，请求转到下一层。并列组和兜底链可以互相嵌套；一张图还可以把另一张图当作成员或一层（`{"kind": "route", "route": "backup"}`），同一套兜底可以给多张图共用。
 
 ```bash
 lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
@@ -95,13 +95,18 @@ lg cx -P route:coding                    # 或 /p/route:coding/v1，或 x-liftga
 lg route show coding                     # 以树形显示这张图、它的模型和绑定
 lg route edit coding                     # 在 $EDITOR 里编辑 JSON，改动进入草稿
 lg route diff && lg route commit -m "原因"
+lg route compare coding 3                # 这张图从修订 3 以来改了什么
+lg route fragment save claude-backup --from coding --node backup
+lg route fragment paste claude-backup writing --axis vertical   # 作为兜底层
 lg session rebind self anthropic --commit  # 在启动器打开的 harness 里：改绑当前会话
 lg trace --follow                        # 每个请求为什么去了那个实例
 ```
 
-改动先进入草稿（变更集），提交后才生效；`--commit` 一步完成。提交后进行中的会话在下一个用户轮次切换（`--now`：下一个请求）。条件按错误类别选择：`quota_exhausted`、`rate_limited`、`auth_failed`、`model_unavailable`、`context_overflow`、`upstream_unavailable`、`timeout`、`connection`、`protocol`、`invalid_request`、`slow_start` 或 `any`；失败的实例会按类别自动冷却（额度到重置为止、限流按 `Retry-After` 等），可用 `lg cooldown clear <instance>` 提前结束。首字节之后不会切换。默认图只收你添加的实例、存了密钥的实例，以及通过测试（`lg provider test`）的内置实例；只是在环境变量里找到密钥的内置实例，测试通过前不会加入。路由图、绑定和修订保存在 `~/.liftgate/routing/`。
+改动先进入草稿（变更集），提交后才生效；`--commit` 一步完成。提交后进行中的会话在下一个用户轮次切换（`--now`：下一个请求）。条件按错误类别选择：`quota_exhausted`、`rate_limited`、`auth_failed`、`model_unavailable`、`context_overflow`、`upstream_unavailable`、`timeout`、`connection`、`protocol`、`invalid_request`、`slow_start` 或 `any`；失败的实例会按类别自动冷却（额度到重置为止、限流按 `Retry-After` 等），可用 `lg cooldown clear <instance>` 提前结束。首字节之后不会切换。默认图只收你添加的实例、存了密钥的实例，以及通过测试（`lg provider test`）的内置实例；只是在环境变量里找到密钥的内置实例，测试通过前不会加入。路由图、绑定、修订和保存的片段都在 `~/.liftgate/routing/`。
 
-面板的 **路由** 页面可以编辑同样的图（分层、成员、条件、复制粘贴）、harness 绑定和会话，并查看轨迹。agent 读 `GET /api/guide` 后，可以通过 REST 接口或 MCP（`lg cx --mcp`）调整自己会话的路由；见 [api.md](api.md)。
+agent 也能修改路由。想逐个确认它们的改动，就在路由总览的 **路由设置** 里打开 **agent 的提交需要我确认**（或 `lg route settings --agent-commits review`）：agent 的提交会停在未提交的变更里，由你提交或丢弃。只有你能关掉这个开关。
+
+面板的 **路由** 页面可以编辑同样的图（分层、成员、条件、复制粘贴、拖动、图中引用图、保存的片段），查看每个模型由哪些实例服务，管理 harness 绑定和会话，查看轨迹；别人提交时会通知你。agent 读 `GET /api/guide` 后，可以通过 REST 接口或 MCP（`lg cx`、`lg cc`、`lg oc`、`lg omp`、`lg pi`、`lg dsh` 加 `--mcp`）调整自己会话的路由；见 [api.md](api.md)。
 
 ### 启动器
 

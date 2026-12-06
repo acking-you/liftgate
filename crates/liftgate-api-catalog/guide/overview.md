@@ -6,7 +6,7 @@ Which instance takes a request is decided by a **route graph** (topic `routing`)
 
 - A **pool** puts instances side by side. Together they offer every model any of them serves; for a model several of them serve, the pool picks one by weight (or priority, load, quota). By default a session stays on the instance it started on.
 - A **chain** puts stages one below the other: when a stage fails with an error its successor's condition names (say `quota_exhausted`), the request moves down to that stage before any byte was streamed.
-- Pools and chains nest.
+- Pools and chains nest, and a graph can use another graph as a member or a stage.
 
 The **default graph** pools every instance. Each harness can be bound to a graph of its own; a request can name an instance or graph explicitly (`/p/<instance>/...`, `/p/route:<id>/...`); and a single **session** can be moved to another instance or given its own tuned copy of its graph (topic `sessions`).
 
@@ -30,4 +30,4 @@ Instance configuration (`/api/telemetry/providers/*`), settings, clearing a cool
 - `GET /api/sessions/self`: your own session (send `X-Liftgate-Launch: $LIFTGATE_LAUNCH_ID`).
 - `GET /api/traces?session=<id>`: why your requests went where they went.
 
-Authentication: when the gateway has a key, send `Authorization: Bearer $LIFTGATE_API_KEY`. Send `X-Liftgate-Client: agent` so commits name you as their author. No operation ever returns a key.
+Authentication: when the gateway has a key, send `Authorization: Bearer $LIFTGATE_API_KEY`. Send `X-Liftgate-Client: agent` so commits name you as their author; when the person reviews agents' commits, yours wait for them (topic `changesets`). No operation ever returns a key.

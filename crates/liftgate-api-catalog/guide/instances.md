@@ -10,10 +10,10 @@ After a failure (topic `routing`, error classes), an instance — or one of its 
 
 ## Quota
 
-`GET /api/telemetry/quota` reads plan quota through each CLI's official interface (`agy usage`, Codex `account/rateLimits/read`, `grok usage`). A pool with `select: quota` prefers the member with the most left.
+`GET /api/telemetry/quota` reads plan quota through each CLI's official interface (`agy usage`, Codex `account/rateLimits/read`, `grok usage`). A pool with `select: quota` prefers the member with the most left, as the gateway's quota cache last read it (an instance's tightest meter; an answer older than 15 minutes counts as unknown), and a `quota_exhausted` cooldown lasts until the reset time the CLI reported.
 
 ## Configuration
 
-Instance configuration takes effect at once (no changeset): `provider_upsert`, `provider_set_enabled`, `provider_remove`, `provider_add_instance`, `provider_fork`, `provider_test`, `provider_set_active` (the preferred instance for models no graph serves), `optimization_set`. Signing an instance in is for the person (`lg provider login` or the dashboard). Keys are write-only.
+Instance configuration takes effect at once (no changeset): `provider_upsert`, `provider_set_enabled`, `provider_remove`, `provider_add_instance`, `provider_fork`, `provider_test`, `provider_set_active` (the preferred instance for models no graph serves), `optimization_set`, `settings_default_model_set` (the model requests that name none get) and `settings_proxy_set` (the outbound proxy; an `agy` instance whose proxy changed starts a new process at its next request, and turns already running finish as they started). Signing an instance in is for the person (`lg provider login` or the dashboard). Keys are write-only.
 
 A disabled or removed instance takes no requests: graphs keep naming it (validation warns) and pools skip it.

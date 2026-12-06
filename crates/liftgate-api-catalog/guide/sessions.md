@@ -21,6 +21,7 @@ Open a session changeset: `POST /api/changesets {"scope": {"session": "ses_…"}
 - `{"op": "use_route", "route": "coding"}` — run it on another graph.
 - Node edits (`update`, `add`, `wrap`, …) without `route` — tune its own copy of its graph: a different weight, an extra fallback stage, another `select`. The copy lives as long as the session, in memory only.
 - `{"op": "reset_overlay"}` — drop the tuned copy.
+- `{"op": "rebase_overlay"}` — the graph the copy was made from has changed since (`overlay_base_revision` is behind `overlay_base_live` in `GET /api/sessions/{id}`): make the copy again on the current version by replaying the edits that made it. If an edit no longer applies, the batch is refused (`edit_refused`) and nothing changes.
 
 Commit to apply (`apply: next_user_turn` by default). Nothing changes for the session before the commit.
 
@@ -29,3 +30,7 @@ Commit to apply (`apply: next_user_turn` by default). Nothing changes for the se
 `POST /api/changesets/{id}/save-as` `{"id": "coding-tuned", "switch_session": true, "bind_harness": "codex"}` commits the session's draft graph as a graph of its own (optionally binding a harness to it); with `switch_session` the session moves onto it.
 
 `POST /api/sessions/{id}/end` forgets a session: its next request starts a new one.
+
+## Timeline
+
+`GET /api/sessions/{id}` lists `notes`: the latest 16 commits to the session's own routing, each with its author, the turn it was committed at, what it did (`tuned`, `reset`, `rebound`, `moved_graph`, `saved_as`), its message, when it applies and, for a commit a person approved, the agent that proposed it (`proposed_by`). Notes live in memory, like tuned copies.
