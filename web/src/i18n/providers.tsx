@@ -214,7 +214,9 @@ const zh = {
       reason ? `${client} 的最新请求由 ${provider} 处理：${reason}。` : `${client} 的最新请求由 ${provider} 处理。`,
     reason: {
       path: (id: string) => `请求地址里的 /p/${id} 指定了它`,
+      pathGraph: (graph: string) => `请求地址里的 /p/route:${graph} 选了路由图 ${graph}`,
       header: "请求头 x-liftgate-provider 指定了它",
+      headerGraph: (graph: string) => `请求头 x-liftgate-provider 选了路由图 ${graph}`,
       session_pin: (id: string) => `这个会话已固定在 ${id}`,
       overlay: "这个会话有自己特调过的路由图",
       session: "这个会话被改用了另一张路由图",
@@ -543,7 +545,9 @@ const en: ProvidersMessages = {
       reason ? `${client}'s latest request went to ${provider}: ${reason}.` : `${client}'s latest request went to ${provider}.`,
     reason: {
       path: (id) => `/p/${id} in the request URL named it`,
+      pathGraph: (graph) => `/p/route:${graph} in the request URL chose the graph ${graph}`,
       header: "the x-liftgate-provider header named it",
+      headerGraph: (graph) => `the x-liftgate-provider header chose the graph ${graph}`,
       session_pin: (id) => `the session is pinned to ${id}`,
       overlay: "the session has its own tuned route graph",
       session: "the session was moved to another route graph",

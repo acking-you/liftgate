@@ -1,7 +1,7 @@
 //! What the dashboard, the CLI and agents read: graphs, harness bindings, sessions, catalogs,
 //! traces and cooldowns.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use liftgate_route_graph::{
     AttemptOutcome, CKind, CNode, CompiledGraph, HARNESSES, InstanceDirectory, NodeId, RouteGraph,
@@ -632,7 +632,7 @@ pub fn catalog_of(graph: &CompiledGraph, dir: &impl InstanceDirectory) -> GraphC
     let mut models: Vec<CatalogModel> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     let leaves = graph.leaves_under(CompiledGraph::ROOT);
-    let offered: BTreeMap<usize, Vec<(String, Option<String>)>> = leaves
+    let mut offered: BTreeMap<usize, Vec<(String, Option<String>)>> = leaves
         .iter()
         .filter_map(|&leaf| {
             let node = graph.node(leaf)?;
@@ -661,6 +661,37 @@ pub fn catalog_of(graph: &CompiledGraph, dir: &impl InstanceDirectory) -> GraphC
             Some((leaf, out))
         })
         .collect();
+    // A leaf that maps `*` serves every model the graph lists (as its own model), so it takes
+    // its share of each of them, as the planner gives it one; it adds no names of its own.
+    let listed: BTreeSet<String> = offered
+        .values()
+        .flatten()
+        .map(|(name, _)| name.clone())
+        .collect();
+    for (&leaf, names) in &mut offered {
+        let Some(CKind::Instance {
+            instance,
+            models: rule,
+        }) = graph.node(leaf).map(|n| &n.kind)
+        else {
+            continue;
+        };
+        if !rule.map.contains_key("*") {
+            continue;
+        }
+        let catalog = dir.models(instance);
+        let known = !catalog.is_empty();
+        for name in &listed {
+            if names.iter().any(|(n, _)| n == name) {
+                continue;
+            }
+            let native = known.then(|| catalog.iter().any(|m| m == name));
+            if let Some(served) = leaf_serves(rule, native, name) {
+                let mapped = (served != name.as_str()).then(|| served.to_owned());
+                names.push((name.clone(), mapped));
+            }
+        }
+    }
     for (&leaf, names) in &offered {
         let Some(node) = graph.node(leaf) else {
             continue;
@@ -718,21 +749,14 @@ pub fn catalog_of(graph: &CompiledGraph, dir: &impl InstanceDirectory) -> GraphC
 }
 
 /// A leaf's share of `model` among the members of its pool that offer it.
+/// The share of new sessions for `model` that `leaf` gets within its stage: its share in its pool,
+/// times that pool's share in the pool above it, up to the chain stage (or the root).
 fn share_of(
     graph: &CompiledGraph,
     leaf: usize,
     model: &str,
     offered: &BTreeMap<usize, Vec<(String, Option<String>)>>,
 ) -> f64 {
-    let Some(node) = graph.node(leaf) else {
-        return 0.0;
-    };
-    let Some(parent) = node.parent.and_then(|p| graph.node(p)) else {
-        return 1.0;
-    };
-    let CKind::Pool { members, .. } = &parent.kind else {
-        return 1.0;
-    };
     let offers = |member: usize| {
         graph.leaves_under(member).iter().any(|l| {
             offered
@@ -740,16 +764,26 @@ fn share_of(
                 .is_some_and(|names| names.iter().any(|(n, _)| n == model))
         })
     };
-    let total: u64 = members
-        .iter()
-        .filter(|&&m| offers(m))
-        .filter_map(|&m| graph.node(m))
-        .map(|m| u64::from(m.weight_for(Some(model))))
-        .sum();
-    if total == 0 {
-        return 0.0;
+    let mut share = 1.0;
+    let mut at = leaf;
+    while let Some(node) = graph.node(at)
+        && let Some(parent_at) = node.parent
+        && let Some(parent) = graph.node(parent_at)
+        && let CKind::Pool { members, .. } = &parent.kind
+    {
+        let total: u64 = members
+            .iter()
+            .filter(|&&m| offers(m))
+            .filter_map(|&m| graph.node(m))
+            .map(|m| u64::from(m.weight_for(Some(model))))
+            .sum();
+        if total == 0 {
+            return 0.0;
+        }
+        share *= f64::from(node.weight_for(Some(model))) / total as f64;
+        at = parent_at;
     }
-    f64::from(node.weight_for(Some(model))) / total as f64
+    share
 }
 
 impl Routing {

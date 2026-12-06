@@ -184,8 +184,15 @@ pub(super) async fn catalog_view<B: AcpBackend>(
     );
     let mut entries = Vec::with_capacity(catalog.models.len());
     for model in catalog.models {
-        // Models only instances that cannot take requests serve stay out of harness pickers.
-        let Some(serve) = model.served_by.iter().find(|s| s.ready) else {
+        // Models only instances that cannot take requests serve stay out of harness pickers. A
+        // member that serves the model under its own name gives it its display name; one that
+        // maps every model (`*`) does only when nothing else can take it.
+        let Some(serve) = model
+            .served_by
+            .iter()
+            .filter(|s| s.ready)
+            .min_by_key(|s| s.served_as.is_some())
+        else {
             continue;
         };
         if !instances.contains_key(&serve.instance) {

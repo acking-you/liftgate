@@ -891,6 +891,70 @@ fn catalogs_list_models_with_their_instances_and_shares() {
     let overview = routing.overview(NOW);
     assert_eq!(overview.graphs.len(), 1);
     assert!(overview.graphs[0].automatic && overview.graphs[0].default);
+
+    // A member that maps every model takes its share of each model the others list.
+    commit_ops(
+        &routing,
+        &[Op::CreateRoute {
+            id: rid("star"),
+            name: None,
+            from: None,
+            root: Some(Node::pool(
+                NodeId::root(),
+                vec![
+                    {
+                        let mut agy =
+                            Node::instance(NodeId::try_new("star.agy").unwrap(), pid("agy"));
+                        agy.weight = Some(3);
+                        agy
+                    },
+                    {
+                        let mut any =
+                            Node::instance(NodeId::try_new("star.any").unwrap(), pid("anthropic"));
+                        any.models
+                            .map
+                            .insert("*".into(), "claude-sonnet-4-6".into());
+                        any
+                    },
+                    Node::pool(
+                        NodeId::try_new("grp").unwrap(),
+                        vec![Node::instance(
+                            NodeId::try_new("grp.openai").unwrap(),
+                            pid("openai"),
+                        )],
+                    ),
+                ],
+            )),
+        }],
+        Apply::NextRequest,
+    );
+    let star = routing.catalog(&rid("star"), &dir()).unwrap();
+    let gemini = star
+        .models
+        .iter()
+        .find(|m| m.id == "gemini-4-carbon-high")
+        .unwrap();
+    let share = |instance: &str| {
+        gemini
+            .served_by
+            .iter()
+            .find(|s| s.instance == pid(instance))
+            .map(|s| (s.share, s.served_as.clone()))
+    };
+    assert_eq!(share("agy").map(|s| s.0), Some(0.75));
+    assert_eq!(
+        share("anthropic"),
+        Some((0.25, Some("claude-sonnet-4-6".to_owned())))
+    );
+    // A member of a nested pool gets its share of the stage, not of its pool.
+    let gpt = star.models.iter().find(|m| m.id == "gpt-5.4").unwrap();
+    let total: f64 = gpt.served_by.iter().map(|s| s.share).sum();
+    assert!((total - 1.0).abs() < 1e-9, "{gpt:?}");
+    assert!(
+        gpt.served_by
+            .iter()
+            .any(|s| s.instance == pid("openai") && (s.share - 0.5).abs() < 1e-9)
+    );
     assert_eq!(
         overview.harnesses.len(),
         liftgate_route_graph::HARNESSES.len()

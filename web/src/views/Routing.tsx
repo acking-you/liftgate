@@ -32,11 +32,13 @@ function useReason(): (task: Routed) => string {
   const r = m.providers.route.reason;
   return (task) => {
     const route: RouteSource | undefined = task.route;
+    // An explicit target names an instance (`instance:<id>`, its one-instance graph) or a graph.
+    const graph = task.route_graph && !task.route_graph.startsWith("instance:") ? task.route_graph : null;
     switch (route) {
       case "path":
-        return r.path(task.provider_id);
+        return graph ? r.pathGraph(graph) : r.path(task.provider_id);
       case "header":
-        return r.header;
+        return graph ? r.headerGraph(graph) : r.header;
       case "session_pin":
         return r.session_pin(task.provider_id);
       case "overlay":

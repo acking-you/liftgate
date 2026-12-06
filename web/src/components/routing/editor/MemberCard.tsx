@@ -202,7 +202,7 @@ export function MemberCard({ member, env }: { member: Member; env: CardEnv }): R
         <span className="lg-num text-[11.5px] text-fg-3">
           {view ? t.models(view.models) : ""}
           {weight !== 1 ? " · w" + String(weight) : ""}
-          {node.models?.map?.["*"] ? " · * → " + node.models.map["*"] : ""}
+          {node.models?.map?.["*"] ? <span className="whitespace-nowrap">{" · * → " + node.models.map["*"]}</span> : ""}
         </span>
         {status === "missing" && !member.auto && (
           <button
