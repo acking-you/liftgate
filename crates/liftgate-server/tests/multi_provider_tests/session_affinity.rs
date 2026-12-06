@@ -385,6 +385,9 @@ async fn switching_default_provider_preserves_inflight_sessions_across_all_harne
         .unwrap();
 
     let (app, telemetry1) = build_test_router(registry, None);
+    // The default graph pools both instances; both serve `gpt-6.2-astra`. Weight 0 keeps new
+    // sessions off `prov-beta` for now. Models neither serves go to the preferred instance.
+    set_default_graph_weights(&app, json!({ "prov-beta": 0 })).await;
 
     // 1. Start active sessions across ALL supported harnesses while `prov-alpha` is default:
     //    (a) Codex CLI / App (`thread-id` + `prompt_cache_key`)
@@ -510,16 +513,21 @@ async fn switching_default_provider_preserves_inflight_sessions_across_all_harne
     let cd_reply_1 = cd_b1["content"][0]["text"].as_str().unwrap().to_owned();
     assert!(cd_reply_1.contains("[ALPHA#"));
 
-    // Give Turn-1 async anchor task a brief tick to persist `session-affinity.json`
-    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert_eq!(hits_alpha.load(Ordering::SeqCst), 5);
     assert_eq!(hits_beta.load(Ordering::SeqCst), 0);
 
-    // 2. User switches global default provider from `prov-alpha` to `prov-beta` AND restarts gateway!
+    // 2. User makes `prov-beta` the preferred instance, moves new sessions to it in the default
+    //    graph, AND restarts the gateway (sessions are written first, as the gateway does).
     telemetry1
         .provider_registry()
         .set_active_provider(&ProviderId::try_new("prov-beta").unwrap())
         .unwrap();
+    set_default_graph_weights(&app, json!({ "prov-alpha": 0 })).await;
+    telemetry1
+        .provider_registry()
+        .routing()
+        .flush_sessions()
+        .expect("write sessions");
     let reloaded_registry = ProviderRuntimeRegistry::load_from_dir(&tmp_dir, &fallback_m, None)
         .expect("load provider registry");
     let (app2, _telemetry2) = build_test_router(reloaded_registry, None);
@@ -711,4 +719,45 @@ async fn switching_default_provider_preserves_inflight_sessions_across_all_harne
     assert_eq!(hits_alpha.load(Ordering::SeqCst), 10);
     assert_eq!(hits_beta.load(Ordering::SeqCst), 2);
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+/// Commits automatic-member weights for the default graph through the routing API.
+async fn set_default_graph_weights(app: &axum::Router, weights: Value) {
+    let call = |method: &'static str, uri: String, body: Value| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("host", "127.0.0.1:8787")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+            assert!(status.is_success(), "{status}: {body}");
+            body
+        }
+    };
+    let opened = call(
+        "POST",
+        "/api/changesets".to_owned(),
+        json!({ "scope": "config" }),
+    )
+    .await;
+    let id = opened["id"].as_str().unwrap().to_owned();
+    call(
+        "POST",
+        format!("/api/changesets/{id}/ops"),
+        json!({ "ops": [{ "op": "update", "route": "default", "node": "root",
+            "set": { "auto_members": { "weights": weights } } }] }),
+    )
+    .await;
+    call("POST", format!("/api/changesets/{id}/commit"), json!({})).await;
 }

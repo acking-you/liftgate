@@ -5,12 +5,7 @@ use std::time::Duration;
 pub use liftgate_harness::DiscoveredModel;
 use liftgate_server::provider_runtime::ProviderProbeReport;
 use liftgate_server::routes::ADMIN_SHUTDOWN_HEADER;
-use liftgate_types::{
-    config::{GatewayEndpoint, ModelId},
-    provider::ProviderId,
-    route::{RouteDetail, RouteId, RoutesOverview},
-    telemetry::GatewayTelemetrySnapshot,
-};
+use liftgate_types::{config::GatewayEndpoint, telemetry::GatewayTelemetrySnapshot};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -24,6 +19,8 @@ const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Provider probes can wait on a slow upstream `/models` call.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
+/// An MCP tool can run a provider probe.
+const MCP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Typed failure body of `POST /api/telemetry/providers/test`.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
@@ -269,35 +266,223 @@ impl GatewayClient {
         .await
     }
 
-    pub async fn fetch_routes(&self) -> Result<RoutesOverview, CliError> {
-        self.get_json("/api/telemetry/routes").await
+    /// What the routing API answers a refused call with.
+    fn routing_refusal(url: String, status: u16, body: &[u8]) -> CliError {
+        #[derive(Deserialize)]
+        struct Envelope {
+            error: Refusal,
+        }
+        #[derive(Deserialize)]
+        struct Refusal {
+            #[serde(default)]
+            code: String,
+            #[serde(default)]
+            message: String,
+            #[serde(flatten)]
+            detail: serde_json::Map<String, serde_json::Value>,
+        }
+        match serde_json::from_slice::<Envelope>(body) {
+            Ok(Envelope { error }) if !error.code.is_empty() => {
+                CliError::RoutingRefused(Box::new(crate::error::RoutingRefusal {
+                    status,
+                    code: error.code,
+                    message: error.message,
+                    detail: error
+                        .detail
+                        .into_iter()
+                        .filter(|(k, _)| k != "type")
+                        .collect(),
+                }))
+            }
+            _ => CliError::GatewayHttpStatus {
+                url,
+                status,
+                body: String::from_utf8_lossy(body).into_owned(),
+            },
+        }
     }
 
-    pub async fn fetch_route_detail(&self, id: &RouteId) -> Result<RouteDetail, CliError> {
-        self.get_json(&format!("/api/telemetry/routes/{}", id.as_str()))
+    /// Calls the routing API as `lg` (commits name the CLI as their author). `launch` is the
+    /// `<harness>/<launch>` scope of the caller, for `/api/sessions/self`.
+    async fn routing_call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        launch: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), CliError> {
+        let url = format!("{}{path}", self.base_url());
+        let payload = body.map(serde_json::to_vec).transpose().map_err(|source| {
+            CliError::GatewayBadJson {
+                url: url.clone(),
+                source,
+            }
+        })?;
+        let mut headers: Vec<(&str, String)> = vec![("X-Liftgate-Client", "cli".to_owned())];
+        if let Some(key) = &self.api_key {
+            headers.push(("Authorization", format!("Bearer {key}")));
+        }
+        if payload.is_some() {
+            headers.push(("Content-Type", "application/json".to_owned()));
+        }
+        if let Some(launch) = launch {
+            headers.push(("X-Liftgate-Launch", launch.to_owned()));
+        }
+        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.raw_request_with_body(method, path, &borrowed, payload.as_deref(), DEFAULT_TIMEOUT)
             .await
     }
 
-    /// Ends the route cooldowns of `provider`: every one, or only `model`'s. Whether any was
-    /// active.
-    pub async fn clear_route_cooldowns(
+    /// Posts one MCP message to the gateway's `/mcp`, as the launch `launch`; the status and
+    /// answer.
+    pub async fn post_mcp(
         &self,
-        provider: &ProviderId,
-        model: Option<&ModelId>,
-    ) -> Result<bool, CliError> {
-        #[derive(Deserialize)]
-        struct Cleared {
-            cleared: bool,
+        message: &[u8],
+        launch: Option<&str>,
+    ) -> Result<(u16, Vec<u8>), CliError> {
+        let mut headers: Vec<(&str, String)> = vec![
+            ("Content-Type", "application/json".to_owned()),
+            ("Accept", "application/json, text/event-stream".to_owned()),
+            ("X-Liftgate-Client", "agent".to_owned()),
+        ];
+        if let Some(key) = &self.api_key {
+            headers.push(("Authorization", format!("Bearer {key}")));
         }
-        let path = "/api/telemetry/routes/cooldown/clear";
-        let payload = serde_json::json!({ "provider_id": provider, "model": model });
-        let value = self.post_json(path, &payload).await?;
-        serde_json::from_value::<Cleared>(value)
-            .map(|c| c.cleared)
-            .map_err(|source| CliError::GatewayBadJson {
-                url: format!("{}{path}", self.base_url()),
-                source,
-            })
+        if let Some(launch) = launch {
+            headers.push(("X-Liftgate-Launch", launch.to_owned()));
+        }
+        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        self.raw_request_with_body("POST", "/mcp", &borrowed, Some(message), MCP_TIMEOUT)
+            .await
+    }
+
+    /// A routing API call whose answer is `T` (an empty answer reads as `null`).
+    pub async fn routing<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+    ) -> Result<T, CliError> {
+        self.routing_as(method, path, body, None).await
+    }
+
+    /// [`Self::routing`] for the caller's launch scope.
+    pub async fn routing_as<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        launch: Option<&str>,
+    ) -> Result<T, CliError> {
+        let url = format!("{}{path}", self.base_url());
+        let (status, bytes) = self.routing_call(method, path, body, launch).await?;
+        if !(200..300).contains(&status) {
+            return Err(Self::routing_refusal(url, status, &bytes));
+        }
+        let bytes: &[u8] = if bytes.iter().all(u8::is_ascii_whitespace) {
+            b"null"
+        } else {
+            &bytes
+        };
+        serde_json::from_slice(bytes).map_err(|source| CliError::GatewayBadJson { url, source })
+    }
+
+    /// A routing API read that answers `None` for `404`.
+    pub async fn routing_find<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<Option<T>, CliError> {
+        match self.routing::<T>("GET", path, None).await {
+            Ok(value) => Ok(Some(value)),
+            Err(CliError::RoutingRefused(refusal)) if refusal.status == 404 => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Follows a server-sent event stream, calling `on_event` with each `event` frame's data
+    /// until it returns `false`, `cancel` turns true or the stream ends.
+    pub async fn follow_events<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        event: &str,
+        mut cancel: tokio::sync::watch::Receiver<bool>,
+        mut on_event: impl FnMut(T) -> bool,
+    ) -> Result<(), CliError> {
+        let full_url = format!("{}{path}", self.base_url());
+        let mut req_buf = String::with_capacity(256);
+        let _ = write!(
+            req_buf,
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Liftgate-Client: cli\r\n",
+            self.endpoint.host_header()
+        );
+        if let Some(key) = &self.api_key {
+            let clean_key: String = key.chars().filter(|&c| c != '\r' && c != '\n').collect();
+            let _ = write!(req_buf, "Authorization: Bearer {clean_key}\r\n");
+        }
+        req_buf.push_str("\r\n");
+        let connect_deadline = Instant::now() + Duration::from_secs(5);
+        let connect_target = (self.endpoint.host(), self.endpoint.port());
+        let mut stream =
+            match timeout_at(connect_deadline, TcpStream::connect(connect_target)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(source)) => {
+                    return Err(CliError::GatewayUnreachable {
+                        url: full_url,
+                        source: GatewayTransportError::Io(source),
+                    });
+                }
+                Err(_) => {
+                    return Err(CliError::GatewayUnreachable {
+                        url: full_url,
+                        source: GatewayTransportError::TimedOut,
+                    });
+                }
+            };
+        let _ = stream.set_nodelay(true);
+        stream
+            .write_all(req_buf.as_bytes())
+            .await
+            .map_err(|source| CliError::GatewayUnreachable {
+                url: full_url.clone(),
+                source: GatewayTransportError::Io(source),
+            })?;
+        let mut decoder = IncrementalSseDecoder::new();
+        let mut read_buf = [0u8; 16_384];
+        loop {
+            if *cancel.borrow() {
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                _ = cancel.wait_for(|&stopped| stopped) => return Ok(()),
+                read_res = stream.read(&mut read_buf) => {
+                    let n = read_res.map_err(|source| CliError::GatewayUnreachable {
+                        url: full_url.clone(),
+                        source: GatewayTransportError::Io(source),
+                    })?;
+                    if n == 0 {
+                        return Ok(());
+                    }
+                    let Some(bytes) = read_buf.get(..n) else {
+                        continue;
+                    };
+                    let (frames, ended) = match decoder.push_bytes(bytes, &full_url)? {
+                        SseFeedOutcome::Continue(frames) => (frames, false),
+                        SseFeedOutcome::EndOfStream(frames) => (frames, true),
+                    };
+                    for frame in &frames {
+                        if let Some(value) = frame.parse::<T>(event)
+                            && !on_event(value)
+                        {
+                            return Ok(());
+                        }
+                    }
+                    if ended {
+                        return Ok(());
+                    }
+                }
+            }
+        }
     }
 
     pub async fn set_optimization_policy(
@@ -426,15 +611,22 @@ impl GatewayClient {
                         continue;
                     };
                     match decoder.push_bytes(bytes, &full_url)? {
-                        SseFeedOutcome::Continue(snapshots) => {
-                            if let Some(latest) = snapshots.into_iter().last()
+                        SseFeedOutcome::Continue(frames) => {
+                            if let Some(latest) = frames
+                                .iter()
+                                .rev()
+                                .find_map(|f| f.parse::<GatewayTelemetrySnapshot>("snapshot"))
                                 && tx.send(Some(latest)).is_err()
                             {
                                 return Ok(());
                             }
                         }
-                        SseFeedOutcome::EndOfStream(snapshots) => {
-                            if let Some(latest) = snapshots.into_iter().last() {
+                        SseFeedOutcome::EndOfStream(frames) => {
+                            if let Some(latest) = frames
+                                .iter()
+                                .rev()
+                                .find_map(|f| f.parse::<GatewayTelemetrySnapshot>("snapshot"))
+                            {
                                 let _ = tx.send(Some(latest));
                             }
                             break;
@@ -463,21 +655,6 @@ impl GatewayClient {
     ) -> Result<(u16, Vec<u8>), CliError> {
         self.authed_request_with_body(method, path_and_query, None, timeout_dur)
             .await
-    }
-
-    async fn get_json<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, CliError> {
-        let url = format!("{}{path_and_query}", self.base_url());
-        let (status, body) = self
-            .authed_request("GET", path_and_query, DEFAULT_TIMEOUT)
-            .await?;
-        if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
-        }
-        serde_json::from_slice(&body).map_err(|source| CliError::GatewayBadJson { url, source })
     }
 
     async fn post_json(
@@ -663,9 +840,23 @@ fn decode_chunked_body(mut rest: &[u8]) -> Result<Vec<u8>, GatewayTransportError
     Ok(out)
 }
 
+/// One server-sent event: its name and its (joined) data lines.
+struct SseFrame {
+    event: String,
+    data: String,
+}
+
+impl SseFrame {
+    fn parse<T: DeserializeOwned>(&self, event: &str) -> Option<T> {
+        (self.event == event)
+            .then(|| serde_json::from_str(&self.data).ok())
+            .flatten()
+    }
+}
+
 enum SseFeedOutcome {
-    Continue(Vec<GatewayTelemetrySnapshot>),
-    EndOfStream(Vec<GatewayTelemetrySnapshot>),
+    Continue(Vec<SseFrame>),
+    EndOfStream(Vec<SseFrame>),
 }
 
 struct IncrementalSseDecoder {
@@ -785,9 +976,9 @@ impl IncrementalSseDecoder {
         while let Some((frame_end, delim_len)) = find_sse_event_boundary(&self.sse_buf) {
             let frame_bytes = self.sse_buf.get(..frame_end).unwrap_or_default();
             if let Ok(frame_str) = std::str::from_utf8(frame_bytes)
-                && let Some(snap) = parse_sse_snapshot_event(frame_str)
+                && let Some(frame) = parse_sse_frame(frame_str)
             {
-                out.push(snap);
+                out.push(frame);
             }
             self.sse_buf.drain(..frame_end + delim_len);
         }
@@ -812,7 +1003,7 @@ fn find_sse_event_boundary(buf: &[u8]) -> Option<(usize, usize)> {
     None
 }
 
-fn parse_sse_snapshot_event(frame: &str) -> Option<GatewayTelemetrySnapshot> {
+fn parse_sse_frame(frame: &str) -> Option<SseFrame> {
     let mut event_type = "message";
     let mut data_lines: Vec<&str> = Vec::new();
     for raw_line in frame.lines() {
@@ -826,11 +1017,13 @@ fn parse_sse_snapshot_event(frame: &str) -> Option<GatewayTelemetrySnapshot> {
             data_lines.push(d.strip_prefix(' ').unwrap_or(d));
         }
     }
-    if event_type != "snapshot" || data_lines.is_empty() {
+    if data_lines.is_empty() {
         return None;
     }
-    let joined = data_lines.join("\n");
-    serde_json::from_str(&joined).ok()
+    Some(SseFrame {
+        event: event_type.to_owned(),
+        data: data_lines.join("\n"),
+    })
 }
 
 #[cfg(test)]

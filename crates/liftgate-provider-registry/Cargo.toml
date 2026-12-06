@@ -13,7 +13,6 @@ default = []
 [dependencies]
 dunce = { workspace = true }
 liftgate-provider-instances = { workspace = true }
-liftgate-route-orchestrator = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

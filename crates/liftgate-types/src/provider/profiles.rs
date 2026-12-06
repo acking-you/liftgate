@@ -36,6 +36,11 @@ pub struct ProviderProfileConfig {
     pub optimization: Option<OptimizationPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_models: Vec<ProviderModelEntry>,
+    /// When the instance first passed a sign-in or connection test (Unix ms). Automatic pools
+    /// (the default route graph) take in a built-in instance only once it has: a key that merely
+    /// sits in the environment, or a CLI nobody signed in to, is not a choice to use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_ms: Option<u64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
@@ -72,6 +77,7 @@ impl ProviderProfileConfig {
             title_model,
             optimization: None,
             custom_models: Vec::new(),
+            verified_ms: None,
             extra: BTreeMap::new(),
         }
     }

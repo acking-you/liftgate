@@ -1,0 +1,927 @@
+//! One request's way through a compiled graph.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use liftgate_route_graph::{
+    AllCooling, AttemptOutcome, CKind, CNode, CandidateStatus, CompiledGraph, CooldownScope,
+    CooldownSpec, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, ErrorClass, FailoverVia,
+    InstanceDirectory, NodeId, PoolDecision, ReturnPolicy, Select, SessionRoute, Stick,
+    TraceCandidate, TraceStep, UnknownModel, When, leaf_serves, split_qualified_model,
+};
+use liftgate_types::provider::{OptimizationPolicy, ProviderId};
+use thiserror::Error;
+
+use crate::health::{Cooldown, Health, cooldown_until};
+
+/// What a plan starts from.
+#[derive(Clone, Debug)]
+pub struct PlanRequest<'a> {
+    /// The model the request asks for (`model@instance` picks the instance).
+    pub model: Option<&'a str>,
+    /// The session's place in this graph.
+    pub session: SessionRoute,
+    /// The request starts a user turn (not a tool result): a lower stage may hand back.
+    pub new_user_turn: bool,
+    /// Seeds the weighted draws.
+    pub seed: u64,
+    pub now_ms: u64,
+    /// The trace cooldowns this request causes point at.
+    pub trace_id: Option<String>,
+}
+
+/// Where an attempt goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pick {
+    pub instance: ProviderId,
+    /// The leaf.
+    pub node: NodeId,
+    /// The model to send instead of the requested one: a mapping, or the base of
+    /// `model@instance`.
+    pub model: Option<String>,
+    /// The nearest node's optimization policy.
+    pub optimization: Option<OptimizationPolicy>,
+    /// Fail the attempt as `slow_start` when no first byte arrives this soon.
+    pub slow_start_ms: Option<u64>,
+    /// A failure of this attempt could move the request on: hold its first event back.
+    pub can_fail_over: bool,
+    /// Every pool on the way kept the session's member, or a pin.
+    pub sticky: bool,
+}
+
+/// Why a request has nowhere to go.
+#[derive(Clone, Debug, PartialEq, Eq, Error)]
+pub enum NoRoute {
+    #[error("no instance of the route serves model `{model}`")]
+    ModelNotServed { model: String },
+    #[error("no instance of the route can take the request now")]
+    NoEligibleInstance,
+}
+
+/// Whether a subtree can take the request now, and if only after a cooldown, which.
+#[derive(Clone, Copy, Debug)]
+struct Probe {
+    cooling: Option<(u64, ErrorClass)>,
+}
+
+#[derive(Clone, Debug)]
+struct Current {
+    /// Root to leaf.
+    path: Vec<usize>,
+    instance: ProviderId,
+    served: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Normal,
+    Failover,
+}
+
+/// One request's routing state.
+#[derive(Debug)]
+pub struct Plan {
+    graph: Arc<CompiledGraph>,
+    /// As requested.
+    requested: Option<String>,
+    /// Without an `@instance` qualifier.
+    model: Option<String>,
+    only: Option<ProviderId>,
+    unknown_model: bool,
+    session: SessionRoute,
+    bindings: BTreeMap<NodeId, NodeId>,
+    stages: BTreeMap<NodeId, u8>,
+    tried: Vec<ProviderId>,
+    attempts: u8,
+    max_attempts: u8,
+    max_failover_ms: u64,
+    started_ms: u64,
+    now_ms: u64,
+    new_user_turn: bool,
+    rng: u64,
+    current: Option<Current>,
+    steps: Vec<TraceStep>,
+    trace_id: Option<String>,
+    all_sticky: bool,
+    pools_seen: bool,
+}
+
+impl Plan {
+    #[must_use]
+    pub fn new(
+        graph: Arc<CompiledGraph>,
+        req: PlanRequest<'_>,
+        dir: &impl InstanceDirectory,
+    ) -> Self {
+        let requested = req
+            .model
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_owned);
+        let instances = graph.instances();
+        let (model, only) = match requested.as_deref() {
+            Some(raw) => match split_qualified_model(raw, &instances) {
+                Some((base, instance)) => (Some(base.to_owned()), Some(instance)),
+                None => (Some(raw.to_owned()), None),
+            },
+            None => (None, None),
+        };
+        let (max_attempts, max_failover_ms) = match graph.node(CompiledGraph::ROOT).map(|n| &n.kind)
+        {
+            Some(CKind::Chain {
+                max_attempts,
+                max_failover_ms,
+                ..
+            }) => (*max_attempts, *max_failover_ms),
+            _ => (DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS),
+        };
+        let mut plan = Self {
+            graph,
+            requested,
+            model,
+            only,
+            unknown_model: false,
+            session: req.session,
+            bindings: BTreeMap::new(),
+            stages: BTreeMap::new(),
+            tried: Vec::new(),
+            attempts: 0,
+            max_attempts: max_attempts.max(1),
+            max_failover_ms,
+            started_ms: req.now_ms,
+            now_ms: req.now_ms,
+            new_user_turn: req.new_user_turn,
+            rng: req.seed ^ 0x6a09_e667_f3bc_c908,
+            current: None,
+            steps: Vec::new(),
+            trace_id: req.trace_id,
+            all_sticky: true,
+            pools_seen: false,
+        };
+        plan.unknown_model = plan.model.is_some() && !plan.served_anywhere(dir);
+        plan
+    }
+
+    /// The compiled graph this plan routes with.
+    #[must_use]
+    pub const fn graph(&self) -> &Arc<CompiledGraph> {
+        &self.graph
+    }
+
+    /// The session's place in the graph, with this request's choices once it succeeded.
+    #[must_use]
+    pub const fn session(&self) -> &SessionRoute {
+        &self.session
+    }
+
+    pub fn session_mut(&mut self) -> &mut SessionRoute {
+        &mut self.session
+    }
+
+    /// No instance of the graph serves the requested model.
+    #[must_use]
+    pub const fn unknown_model(&self) -> bool {
+        self.unknown_model
+    }
+
+    #[must_use]
+    pub const fn attempts(&self) -> u8 {
+        self.attempts
+    }
+
+    /// The decisions so far.
+    #[must_use]
+    pub fn steps(&self) -> &[TraceStep] {
+        &self.steps
+    }
+
+    pub fn take_steps(&mut self) -> Vec<TraceStep> {
+        std::mem::take(&mut self.steps)
+    }
+
+    /// The instance of the attempt under way.
+    #[must_use]
+    pub fn current_instance(&self) -> Option<&ProviderId> {
+        self.current.as_ref().map(|c| &c.instance)
+    }
+
+    /// The first attempt's destination.
+    pub fn first(
+        &mut self,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> Result<Pick, NoRoute> {
+        if self.unknown_model {
+            let rejected = self.graph.on_unknown_model == UnknownModel::Reject;
+            self.steps.push(TraceStep::UnknownModel {
+                model: self.model.clone().unwrap_or_default(),
+                preferred: self.graph.preferred.clone(),
+                rejected,
+            });
+            if rejected {
+                return Err(NoRoute::ModelNotServed {
+                    model: self.requested.clone().unwrap_or_default(),
+                });
+            }
+        }
+        self.all_sticky = true;
+        self.pools_seen = false;
+        let path = self
+            .choose(CompiledGraph::ROOT, health, dir, Mode::Normal)
+            .ok_or(NoRoute::NoEligibleInstance)?;
+        self.set_current(path, dir)
+            .ok_or(NoRoute::NoEligibleInstance)
+    }
+
+    /// The attempt failed before its first byte with `class`: where the request goes next,
+    /// or `None` when nothing takes it over.
+    pub fn failed(
+        &mut self,
+        class: ErrorClass,
+        retry_after_ms: Option<u64>,
+        elapsed_ms: u64,
+        now_ms: u64,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> Option<Pick> {
+        self.now_ms = now_ms;
+        let current = self.current.take()?;
+        let leaf_id = current
+            .path
+            .last()
+            .and_then(|&i| self.graph.node(i))
+            .map(|n| n.id.clone())
+            .unwrap_or_default();
+        self.steps.push(TraceStep::Attempt {
+            node: leaf_id,
+            instance: current.instance.clone(),
+            model: current.served.clone(),
+            outcome: AttemptOutcome::Failed,
+            error: Some(class),
+            first_byte_ms: None,
+            elapsed_ms,
+        });
+        self.tried.push(current.instance.clone());
+        self.attempts = self.attempts.saturating_add(1);
+        for &idx in &current.path {
+            if let Some(node) = self.graph.node(idx) {
+                self.bindings.remove(&node.id);
+            }
+        }
+        let within_budget = self.attempts < self.max_attempts
+            && now_ms.saturating_sub(self.started_ms) < self.max_failover_ms;
+        if within_budget
+            && let Some(pick) = self.take_over(&current, class, retry_after_ms, health, dir)
+        {
+            return Some(pick);
+        }
+        if class.marks_instance()
+            && let Some(until) = self.cool(None, class, retry_after_ms, &current, health, dir)
+        {
+            self.steps.push(TraceStep::Cooldown {
+                instance: current.instance.clone(),
+                model: None,
+                error: class,
+                until_ms: until,
+            });
+        }
+        None
+    }
+
+    /// The nearest pool or chain above the failed leaf that accepts `class` takes the request.
+    fn take_over(
+        &mut self,
+        current: &Current,
+        class: ErrorClass,
+        retry_after_ms: Option<u64>,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> Option<Pick> {
+        let graph = Arc::clone(&self.graph);
+        let depth_of_leaf = current.path.len().checked_sub(1)?;
+        for depth in (0..depth_of_leaf).rev() {
+            let (Some(&idx), Some(&child)) = (current.path.get(depth), current.path.get(depth + 1))
+            else {
+                continue;
+            };
+            let Some(node) = graph.node(idx) else {
+                continue;
+            };
+            let prefix = current.path.get(..depth)?;
+            match &node.kind {
+                CKind::Pool {
+                    failover: Some(when),
+                    ..
+                } if when.accepts(class) => {
+                    let until = self.cool(Some(when), class, retry_after_ms, current, health, dir);
+                    if let Some(sub) = self.choose(idx, health, dir, Mode::Failover) {
+                        let to = sub
+                            .get(1)
+                            .and_then(|&m| graph.node(m))
+                            .map(|n| n.id.clone())
+                            .unwrap_or_default();
+                        self.steps.push(TraceStep::Failover {
+                            node: node.id.clone(),
+                            via: FailoverVia::Pool,
+                            error: class,
+                            to,
+                            cooldown_until_ms: until,
+                        });
+                        let path = prefix.iter().copied().chain(sub).collect();
+                        return self.set_current(path, dir);
+                    }
+                }
+                CKind::Chain { stages, .. } => {
+                    let Some(slot) = stages.iter().position(|&s| s == child) else {
+                        continue;
+                    };
+                    for (t, &stage) in stages.iter().enumerate().skip(slot.saturating_add(1)) {
+                        let Some(stage_node) = graph.node(stage) else {
+                            continue;
+                        };
+                        let accepts = stage_node.when.as_ref().is_some_and(|w| w.accepts(class));
+                        if !accepts || self.probe(stage, health, dir).is_none() {
+                            continue;
+                        }
+                        let until = self.cool(
+                            stage_node.when.as_ref(),
+                            class,
+                            retry_after_ms,
+                            current,
+                            health,
+                            dir,
+                        );
+                        self.steps.push(TraceStep::Failover {
+                            node: node.id.clone(),
+                            via: FailoverVia::Chain,
+                            error: class,
+                            to: stage_node.id.clone(),
+                            cooldown_until_ms: until,
+                        });
+                        self.stages
+                            .insert(node.id.clone(), u8::try_from(t).unwrap_or(u8::MAX));
+                        let sub = self.choose(stage, health, dir, Mode::Failover)?;
+                        let path = prefix.iter().copied().chain([idx]).chain(sub).collect();
+                        return self.set_current(path, dir);
+                    }
+                }
+                CKind::Pool { .. } | CKind::Instance { .. } | CKind::Inert => {}
+            }
+        }
+        None
+    }
+
+    /// The attempt's first event arrived: the session keeps this request's choices.
+    pub fn succeeded(&mut self, first_byte_ms: u64, elapsed_ms: u64) {
+        let Some(current) = self.current.as_ref() else {
+            return;
+        };
+        let leaf_id = current
+            .path
+            .last()
+            .and_then(|&i| self.graph.node(i))
+            .map(|n| n.id.clone())
+            .unwrap_or_default();
+        self.steps.push(TraceStep::Attempt {
+            node: leaf_id,
+            instance: current.instance.clone(),
+            model: current.served.clone(),
+            outcome: AttemptOutcome::Ok,
+            error: None,
+            first_byte_ms: Some(first_byte_ms),
+            elapsed_ms,
+        });
+        self.session.bindings.append(&mut self.bindings);
+        self.session.stages.append(&mut self.stages);
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        // SplitMix64.
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// Whether any leaf serves the requested model, ready or not.
+    fn served_anywhere(&self, dir: &impl InstanceDirectory) -> bool {
+        let Some(model) = self.model.as_deref() else {
+            return true;
+        };
+        self.graph
+            .leaves_under(CompiledGraph::ROOT)
+            .into_iter()
+            .filter_map(|i| self.graph.node(i))
+            // An instance that cannot take requests (disabled, no credentials) takes no part:
+            // a model only it serves goes to the preferred instance like an unknown one.
+            .any(|leaf| match &leaf.kind {
+                CKind::Instance { instance, models } => {
+                    self.only.as_ref().is_none_or(|only| only == instance)
+                        && dir.ready(instance)
+                        && leaf_serves(models, dir.serves(instance, model), model).is_some()
+                }
+                CKind::Pool { .. } | CKind::Chain { .. } | CKind::Inert => false,
+            })
+    }
+
+    /// The model a leaf serves the request with: `Some(None)` passes the requested one through.
+    fn served(&self, leaf: &CNode, dir: &impl InstanceDirectory) -> Option<Option<String>> {
+        let CKind::Instance { instance, models } = &leaf.kind else {
+            return None;
+        };
+        if self.only.as_ref().is_some_and(|only| only != instance) {
+            return None;
+        }
+        let Some(model) = self.model.as_deref() else {
+            return Some(None);
+        };
+        let served = if self.unknown_model {
+            models
+                .map
+                .get(model)
+                .or_else(|| models.map.get("*"))
+                .cloned()
+                .unwrap_or_else(|| model.to_owned())
+        } else {
+            leaf_serves(models, dir.serves(instance, model), model)?
+        };
+        Some((self.requested.as_deref() != Some(served.as_str())).then_some(served))
+    }
+
+    fn probe(&self, idx: usize, health: &Health, dir: &impl InstanceDirectory) -> Option<Probe> {
+        let node = self.graph.node(idx)?;
+        match &node.kind {
+            CKind::Instance { instance, .. } => {
+                if self.tried.contains(instance) || !dir.ready(instance) {
+                    return None;
+                }
+                let served = self.served(node, dir)?;
+                let key = served.as_deref().or(self.model.as_deref());
+                let cooling = health
+                    .reason(instance, key, self.now_ms)
+                    .map(|c| (c.until_ms, c.error));
+                Some(Probe { cooling })
+            }
+            CKind::Pool {
+                members,
+                all_cooling,
+                ..
+            } => {
+                let probes: Vec<Probe> = members
+                    .iter()
+                    .filter_map(|&m| self.probe(m, health, dir))
+                    .collect();
+                Self::merge_probes(&probes, *all_cooling == AllCooling::Fail)
+            }
+            CKind::Chain { stages, .. } => {
+                let start = self.chain_start(&node.id, stages.len());
+                let probes: Vec<Probe> = stages
+                    .iter()
+                    .skip(start)
+                    .chain(stages.iter().take(start))
+                    .filter_map(|&s| self.probe(s, health, dir))
+                    .collect();
+                Self::merge_probes(&probes, false)
+            }
+            CKind::Inert => None,
+        }
+    }
+
+    fn merge_probes(probes: &[Probe], fail_when_all_cooling: bool) -> Option<Probe> {
+        if probes.is_empty() {
+            return None;
+        }
+        if probes.iter().any(|p| p.cooling.is_none()) {
+            return Some(Probe { cooling: None });
+        }
+        if fail_when_all_cooling {
+            return None;
+        }
+        probes
+            .iter()
+            .filter_map(|p| p.cooling)
+            .min_by_key(|(until, _)| *until)
+            .map(|cooling| Probe {
+                cooling: Some(cooling),
+            })
+    }
+
+    fn chain_start(&self, chain: &NodeId, len: usize) -> usize {
+        let stage = self
+            .stages
+            .get(chain)
+            .or_else(|| self.session.stages.get(chain))
+            .copied()
+            .map_or(0, usize::from);
+        stage.min(len.saturating_sub(1))
+    }
+
+    /// Decides down from `idx` to a leaf; the path from `idx` to it.
+    fn choose(
+        &mut self,
+        idx: usize,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+        mode: Mode,
+    ) -> Option<Vec<usize>> {
+        let graph = Arc::clone(&self.graph);
+        let node = graph.node(idx)?;
+        match &node.kind {
+            CKind::Instance { .. } => self.probe(idx, health, dir).map(|_| vec![idx]),
+            CKind::Pool {
+                members,
+                select,
+                stick,
+                all_cooling,
+                ..
+            } => {
+                let chosen = self.choose_member(
+                    node,
+                    members,
+                    *select,
+                    *stick,
+                    *all_cooling,
+                    health,
+                    dir,
+                    mode,
+                )?;
+                let mut path = vec![idx];
+                path.extend(self.choose(chosen, health, dir, Mode::Normal)?);
+                Some(path)
+            }
+            CKind::Chain { stages, ret, .. } => {
+                let stage = self.choose_stage(node, stages, *ret, health, dir)?;
+                let mut path = vec![idx];
+                path.extend(self.choose(stage, health, dir, Mode::Normal)?);
+                Some(path)
+            }
+            CKind::Inert => None,
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a pool's decision reads its node, members and policies with the shared state"
+    )]
+    fn choose_member(
+        &mut self,
+        node: &CNode,
+        members: &[usize],
+        select: Select,
+        stick: Stick,
+        all_cooling: AllCooling,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+        mode: Mode,
+    ) -> Option<usize> {
+        let graph = Arc::clone(&self.graph);
+        let model = self.model.clone();
+        let mut candidates = Vec::with_capacity(members.len());
+        let mut probes = Vec::with_capacity(members.len());
+        for &m in members {
+            let member = graph.node(m)?;
+            let weight = member.weight_for(model.as_deref());
+            let probe = self.probe(m, health, dir);
+            let status = match (&probe, &member.kind) {
+                (Some(p), _) if p.cooling.is_some() => CandidateStatus::Cooling,
+                (Some(_), _) if select == Select::Weighted && weight == 0 => {
+                    CandidateStatus::ZeroWeight
+                }
+                (Some(_), _) => CandidateStatus::Eligible,
+                (None, CKind::Instance { instance, .. }) => {
+                    if self.tried.contains(instance) {
+                        CandidateStatus::Tried
+                    } else if !dir.ready(instance) {
+                        CandidateStatus::NotReady
+                    } else {
+                        CandidateStatus::NoModel
+                    }
+                }
+                (None, _) => CandidateStatus::Unavailable,
+            };
+            candidates.push(TraceCandidate {
+                node: member.id.clone(),
+                instance: member.instance().cloned(),
+                weight,
+                status,
+            });
+            probes.push((m, probe));
+        }
+        let viable = |target: usize| probes.iter().any(|(m, p)| *m == target && p.is_some());
+        let mut roll = None;
+        let pinned = self
+            .session
+            .pins
+            .get(&node.id)
+            .and_then(|id| graph.index_of(id))
+            .filter(|&m| mode == Mode::Normal && viable(m));
+        let bound = self
+            .session
+            .bindings
+            .get(&node.id)
+            .and_then(|id| graph.index_of(id))
+            .filter(|&m| mode == Mode::Normal && stick == Stick::Session && viable(m));
+        let preferred = self
+            .graph
+            .preferred
+            .clone()
+            .filter(|_| self.unknown_model && mode == Mode::Normal)
+            .and_then(|preferred| {
+                probes.iter().find_map(|(m, p)| {
+                    p.as_ref()?;
+                    graph
+                        .leaves_under(*m)
+                        .into_iter()
+                        .any(|leaf| {
+                            graph.node(leaf).and_then(CNode::instance) == Some(&preferred)
+                                && self.probe(leaf, health, dir).is_some()
+                        })
+                        .then_some(*m)
+                })
+            });
+        let (decision, chosen) = if let Some(m) = pinned {
+            (PoolDecision::Pinned, m)
+        } else if let Some(m) = bound {
+            (PoolDecision::Sticky, m)
+        } else if let Some(m) = preferred {
+            (PoolDecision::Preferred, m)
+        } else {
+            let eligible: Vec<(usize, u32)> = probes
+                .iter()
+                .zip(&candidates)
+                .filter(|(_, c)| c.status == CandidateStatus::Eligible)
+                .map(|((m, _), c)| (*m, c.weight))
+                .collect();
+            let draining: Vec<usize> = probes
+                .iter()
+                .zip(&candidates)
+                .filter(|(_, c)| c.status == CandidateStatus::ZeroWeight)
+                .map(|((m, _), _)| *m)
+                .collect();
+            if let Some((decision, m)) = self.by_policy(select, &eligible, dir, &graph, &mut roll) {
+                (decision, m)
+            } else if let Some(&m) = draining.first() {
+                (PoolDecision::Priority, m)
+            } else if all_cooling == AllCooling::Fail {
+                return None;
+            } else {
+                let soonest = probes
+                    .iter()
+                    .filter_map(|(m, p)| p.and_then(|p| p.cooling).map(|(until, _)| (*m, until)))
+                    .min_by_key(|(_, until)| *until)?;
+                (PoolDecision::Soonest, soonest.0)
+            }
+        };
+        let decision = if mode == Mode::Failover {
+            PoolDecision::Failover
+        } else {
+            decision
+        };
+        self.pools_seen = true;
+        if !matches!(decision, PoolDecision::Sticky | PoolDecision::Pinned) {
+            self.all_sticky = false;
+        }
+        let chosen_node = graph.node(chosen)?;
+        self.steps.push(TraceStep::Pool {
+            node: node.id.clone(),
+            decision,
+            chosen: chosen_node.id.clone(),
+            instance: chosen_node.instance().cloned(),
+            roll,
+            candidates,
+        });
+        if stick == Stick::Session {
+            self.bindings
+                .insert(node.id.clone(), chosen_node.id.clone());
+        }
+        Some(chosen)
+    }
+
+    fn by_policy(
+        &mut self,
+        select: Select,
+        eligible: &[(usize, u32)],
+        dir: &impl InstanceDirectory,
+        graph: &CompiledGraph,
+        roll: &mut Option<u64>,
+    ) -> Option<(PoolDecision, usize)> {
+        let first = eligible.first().map(|(m, _)| *m)?;
+        let leaf_instances = |m: usize| -> Vec<ProviderId> {
+            graph
+                .leaves_under(m)
+                .into_iter()
+                .filter_map(|l| graph.node(l).and_then(CNode::instance).cloned())
+                .collect()
+        };
+        match select {
+            Select::Weighted => {
+                let total: u64 = eligible
+                    .iter()
+                    .map(|(_, w)| u64::from(*w))
+                    .fold(0, u64::saturating_add);
+                if total == 0 {
+                    return Some((PoolDecision::Priority, first));
+                }
+                let mut target = self.next_u64() % total;
+                *roll = Some(target);
+                for (m, w) in eligible {
+                    let w = u64::from(*w);
+                    if target < w {
+                        return Some((PoolDecision::Weighted, *m));
+                    }
+                    target -= w;
+                }
+                Some((PoolDecision::Weighted, first))
+            }
+            Select::LeastBusy => eligible
+                .iter()
+                .min_by_key(|(m, w)| {
+                    let busy = leaf_instances(*m)
+                        .iter()
+                        .map(|i| dir.in_flight(i))
+                        .min()
+                        .unwrap_or(0);
+                    (busy, std::cmp::Reverse(*w))
+                })
+                .map(|(m, _)| (PoolDecision::LeastBusy, *m)),
+            Select::Quota => eligible
+                .iter()
+                .max_by(|(a, _), (b, _)| {
+                    let left = |m: usize| {
+                        leaf_instances(m)
+                            .iter()
+                            .filter_map(|i| dir.quota_remaining(i))
+                            .fold(-1.0_f64, f64::max)
+                    };
+                    left(*a).total_cmp(&left(*b)).then(b.cmp(a))
+                })
+                .map(|(m, _)| (PoolDecision::Quota, *m)),
+            Select::Priority | Select::Unknown => Some((PoolDecision::Priority, first)),
+        }
+    }
+
+    fn choose_stage(
+        &mut self,
+        node: &CNode,
+        stages: &[usize],
+        ret: ReturnPolicy,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> Option<usize> {
+        let graph = Arc::clone(&self.graph);
+        let start = if ret == ReturnPolicy::WhenRecovered && self.new_user_turn {
+            0
+        } else {
+            self.chain_start(&node.id, stages.len())
+        };
+        let order: Vec<usize> = (start..stages.len()).chain(0..start).collect();
+        let mut skipped = Vec::new();
+        let mut chosen = None;
+        for (pos, &s) in order.iter().enumerate() {
+            let Some(&stage) = stages.get(s) else {
+                continue;
+            };
+            match self.probe(stage, health, dir) {
+                None => skipped.push(u8::try_from(s).unwrap_or(u8::MAX)),
+                Some(Probe { cooling: None }) => {
+                    chosen = Some(s);
+                    break;
+                }
+                Some(Probe {
+                    cooling: Some((_, class)),
+                }) => {
+                    let lower_takes_it = order.iter().skip(pos.saturating_add(1)).any(|&t| {
+                        t > s
+                            && stages.get(t).is_some_and(|&later| {
+                                graph
+                                    .node(later)
+                                    .and_then(|n| n.when.as_ref())
+                                    .is_some_and(|w| w.accepts(class))
+                                    && self
+                                        .probe(later, health, dir)
+                                        .is_some_and(|p| p.cooling.is_none())
+                            })
+                    });
+                    if lower_takes_it {
+                        skipped.push(u8::try_from(s).unwrap_or(u8::MAX));
+                    } else {
+                        chosen = Some(s);
+                        break;
+                    }
+                }
+            }
+        }
+        let chosen = chosen?;
+        let stage_no = u8::try_from(chosen).unwrap_or(u8::MAX);
+        self.steps.push(TraceStep::Stage {
+            node: node.id.clone(),
+            stage: stage_no,
+            skipped,
+        });
+        self.stages.insert(node.id.clone(), stage_no);
+        stages.get(chosen).copied()
+    }
+
+    fn set_current(&mut self, path: Vec<usize>, dir: &impl InstanceDirectory) -> Option<Pick> {
+        let graph = Arc::clone(&self.graph);
+        let &leaf = path.last()?;
+        let leaf_node = graph.node(leaf)?;
+        let instance = leaf_node.instance()?.clone();
+        let served = self.served(leaf_node, dir).flatten();
+        let optimization = path
+            .iter()
+            .rev()
+            .filter_map(|&i| graph.node(i))
+            .find_map(|n| n.optimization.clone());
+        let mut can_fail_over = false;
+        let mut slow_start_ms = None;
+        for pair in path.windows(2).rev() {
+            let &[parent, child] = pair else {
+                continue;
+            };
+            let Some(parent_node) = graph.node(parent) else {
+                continue;
+            };
+            match &parent_node.kind {
+                CKind::Pool {
+                    failover: Some(when),
+                    members,
+                    ..
+                } if members.len() > 1 => {
+                    can_fail_over = true;
+                    slow_start_ms = slow_start_ms.or(when.slow_start_ms);
+                }
+                CKind::Chain { stages, .. } => {
+                    let slot = stages
+                        .iter()
+                        .position(|&s| s == child)
+                        .unwrap_or(usize::MAX);
+                    let later: Vec<&When> = stages
+                        .iter()
+                        .skip(slot.saturating_add(1))
+                        .filter_map(|&s| graph.node(s).and_then(|n| n.when.as_ref()))
+                        .collect();
+                    if !later.is_empty() {
+                        can_fail_over = true;
+                    }
+                    slow_start_ms =
+                        slow_start_ms.or_else(|| later.iter().find_map(|w| w.slow_start_ms));
+                }
+                CKind::Pool { .. } | CKind::Instance { .. } | CKind::Inert => {}
+            }
+        }
+        let pick = Pick {
+            instance: instance.clone(),
+            node: leaf_node.id.clone(),
+            model: served.clone(),
+            optimization,
+            slow_start_ms,
+            can_fail_over: can_fail_over || slow_start_ms.is_some(),
+            sticky: self.all_sticky && self.pools_seen,
+        };
+        self.current = Some(Current {
+            path,
+            instance,
+            served,
+        });
+        Some(pick)
+    }
+
+    /// Passes the failed instance over as `when` says (automatically without one); when it
+    /// ends.
+    fn cool(
+        &self,
+        when: Option<&When>,
+        class: ErrorClass,
+        retry_after_ms: Option<u64>,
+        current: &Current,
+        health: &Health,
+        dir: &impl InstanceDirectory,
+    ) -> Option<u64> {
+        let spec = when.map_or(CooldownSpec::Auto, |w| w.cooldown);
+        let scope = when.map_or(CooldownScope::Instance, |w| w.cooldown_scope);
+        let model = (class == ErrorClass::ModelUnavailable
+            || scope == CooldownScope::InstanceModel)
+            .then(|| current.served.clone().or_else(|| self.model.clone()))
+            .flatten();
+        let until = cooldown_until(
+            spec,
+            class,
+            self.now_ms,
+            retry_after_ms,
+            dir.quota_resets_at_ms(&current.instance),
+        )?;
+        health.cool_down(
+            Cooldown {
+                instance: current.instance.clone(),
+                model,
+                error: class,
+                until_ms: until,
+                trace: self.trace_id.clone(),
+            },
+            self.now_ms,
+        );
+        Some(until)
+    }
+}

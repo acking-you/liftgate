@@ -187,9 +187,27 @@ pub enum Commands {
     #[command(visible_aliases = ["pv", "providers"])]
     Provider(ProviderArgs),
 
-    /// Configure and inspect weighted/priority model orchestration routes (`route:<id>`).
+    /// Route graphs: pool instances side by side, chain fallbacks, bind graphs to harnesses.
     #[command(visible_aliases = ["routes", "rt"])]
     Route(RouteArgs),
+
+    /// Live sessions' routing: rebind, switch graph, tune, save as a graph, end.
+    #[command(visible_aliases = ["sessions", "ses"])]
+    Session(SessionArgs),
+
+    /// Route traces: which instance each request went to, and why.
+    #[command(visible_alias = "traces")]
+    Trace(TraceArgs),
+
+    /// Instances passed over after an error: list, or clear early.
+    #[command(visible_alias = "cooldowns")]
+    Cooldown(CooldownArgs),
+
+    /// The guide to Liftgate's API for agents (also served at `/api/guide`).
+    Guide(GuideArgs),
+
+    /// Liftgate's routing tools over MCP on stdio (bridges to the gateway's `/mcp`).
+    Mcp(McpArgs),
 
     /// View, set (`lg proxy 7890`), or clear (`lg proxy off`) the outbound proxy forced into `agy` (default: none).
     #[command(visible_alias = "px")]

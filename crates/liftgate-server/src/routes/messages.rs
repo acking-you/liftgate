@@ -57,12 +57,9 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         }
     };
     let body_session_keys = extract_anthropic_body_session_keys(&req);
-    let (mut resolved_provider, mut is_explicit_override) = match state
-        .telemetry
-        .provider_registry()
-        .resolve_for_turn_request(&req_uri_path, &req_headers, &body_session_keys, None, None)
-    {
-        Ok(r) => r,
+    let registry = state.telemetry.provider_registry();
+    let scope = match RequestScope::from_request(&req_uri_path, &req_headers) {
+        Ok(scope) => scope,
         Err(err) => {
             record_unroutable_turn(
                 &state.telemetry,
@@ -75,55 +72,76 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
             return err.into_anthropic_response();
         }
     };
-
     let requested_model_echo = req.model.clone();
-
-    let mut normalized =
-        match normalize_anthropic_request_with_policy(req, &resolved_provider.optimization) {
-            Ok(n) => n,
-            Err(err) => {
-                let err = GatewayError::from(err);
-                record_unparsed_turn(
-                    &state.telemetry,
-                    TaskProtocol::AnthropicMessages,
-                    Some(requested_model_echo.clone()),
-                    Some(resolved_provider.profile.id.as_str()),
-                    &raw_body,
-                    &err,
-                );
-                return err.into_anthropic_response();
-            }
-        };
+    // Normalized with the policy the request names (else the global one); again below only when
+    // the instance routing picks has another.
+    let provisional = scope
+        .optimization
+        .clone()
+        .unwrap_or_else(|| registry.global_optimization());
+    let mut normalized = match normalize_anthropic_request_with_policy(req, &provisional) {
+        Ok(n) => n,
+        Err(err) => {
+            let err = GatewayError::from(err);
+            // Not routed yet: kept under the instance the request names, else the preferred one.
+            let likely = scope
+                .instance()
+                .cloned()
+                .unwrap_or_else(|| registry.active_provider());
+            record_unparsed_turn(
+                &state.telemetry,
+                TaskProtocol::AnthropicMessages,
+                Some(requested_model_echo.clone()),
+                Some(likely.as_str()),
+                &raw_body,
+                &err,
+            );
+            return err.into_anthropic_response();
+        }
+    };
     let conv_anchor =
         compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
-    if (!is_explicit_override || resolved_provider.route_id.is_some())
-        && body_session_keys.is_empty()
-        && conv_anchor.is_some()
-        && let Ok((anchored, explicit)) = state
-            .telemetry
-            .provider_registry()
-            .resolve_for_turn_request(
-                &req_uri_path,
-                &req_headers,
-                &body_session_keys,
-                None,
-                conv_anchor.as_deref(),
-            )
-    {
-        // The conversation anchor can select a different policy after normalization.
-        if anchored.optimization != resolved_provider.optimization {
-            let renormalized = serde_json::from_slice(&raw_body)
-                .map_err(ProtocolError::from)
-                .and_then(|req| {
-                    normalize_anthropic_request_with_policy(req, &anchored.optimization)
-                });
-            match renormalized {
-                Ok(turn) => normalized = turn,
-                Err(err) => return GatewayError::from(err).into_anthropic_response(),
-            }
+    let keys = TurnKeys::collect(
+        &req_headers,
+        &body_session_keys,
+        None,
+        conv_anchor.as_deref(),
+    );
+    let turn = state.with_directory(|registry, dir| {
+        registry.route_turn(
+            &scope,
+            keys,
+            normalized.detected_harness,
+            normalized.requested_model.as_deref(),
+            starts_user_turn(&normalized),
+            None,
+            dir,
+        )
+    });
+    let turn = match turn {
+        Ok(turn) => turn,
+        Err(err) => {
+            record_unroutable_turn(
+                &state.telemetry,
+                TaskProtocol::AnthropicMessages,
+                Some(requested_model_echo.clone()),
+                Ok(normalized),
+                &raw_body,
+                &err,
+            );
+            return err.into_anthropic_response();
         }
-        resolved_provider = anchored;
-        is_explicit_override = explicit;
+    };
+    if turn.resolved.optimization != provisional {
+        let renormalized = serde_json::from_slice(&raw_body)
+            .map_err(ProtocolError::from)
+            .and_then(|req| {
+                normalize_anthropic_request_with_policy(req, &turn.resolved.optimization)
+            });
+        match renormalized {
+            Ok(again) => normalized = again,
+            Err(err) => return GatewayError::from(err).into_anthropic_response(),
+        }
     }
 
     drop(raw_body);
@@ -131,11 +149,10 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         && normalized.auxiliary_task.is_none()
         && let Some(req_model) = normalized.requested_model.as_deref()
     {
-        let (_, available) =
-            claude_desktop_available_models(&state, &resolved_provider.profile).await;
+        let (_, available) = claude_desktop_available_models(&state, &turn.resolved.profile).await;
         match desktop_model(
             &state,
-            &resolved_provider.profile,
+            &turn.resolved.profile,
             req_model,
             normalized.model_selection_effort(),
             &available,
@@ -148,7 +165,7 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
     }
     let is_stream = normalized.stream;
     if matches!(
-        resolved_provider.optimization.mode(),
+        turn.resolved.optimization.mode(),
         liftgate_types::provider::OptimizationMode::Passthrough
     ) {
         normalized.clear_injected_web_tools();
@@ -159,8 +176,8 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         query_hint: extract_search_query_hint(&normalized.messages),
     };
     let msg_id = format!("msg_{}", generate_short_nonce());
-    let agy_backend = if resolved_provider.profile.driver == ProviderDriverKind::AgyAcp {
-        match state.resolve_agy_backend(&resolved_provider.profile).await {
+    let agy_backend = if turn.resolved.profile.driver == ProviderDriverKind::AgyAcp {
+        match state.resolve_agy_backend(&turn.resolved.profile).await {
             Ok(b) => b,
             Err(err) => return GatewayError::from(err).into_anthropic_response(),
         }
@@ -174,14 +191,10 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         Arc::clone(&state.pool),
         &state.telemetry,
         &state.config,
-        resolved_provider,
+        turn,
         TaskProtocol::AnthropicMessages,
         normalized,
         msg_id.clone(),
-        &req_headers,
-        &body_session_keys,
-        conv_anchor.as_deref(),
-        is_explicit_override,
     )
     .await
     {

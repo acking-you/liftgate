@@ -122,7 +122,7 @@ pub(super) async fn handle_telemetry_events<B: AcpBackend>(
     sse_body_response(sse_rx)
 }
 
-async fn wait_shutdown_signal(rx: &mut tokio::sync::watch::Receiver<bool>) {
+pub(super) async fn wait_shutdown_signal(rx: &mut tokio::sync::watch::Receiver<bool>) {
     let _ = rx.wait_for(|&stop| stop).await;
 }
 

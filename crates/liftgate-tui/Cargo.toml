@@ -16,11 +16,14 @@ liftgate-auto-update-tui = { workspace = true }
 liftgate-core = { workspace = true }
 liftgate-server = { workspace = true }
 liftgate-types = { workspace = true }
+liftgate-route-graph = { workspace = true }
+liftgate-routing = { workspace = true }
 clap = { workspace = true }
 comfy-table = { workspace = true }
 crossterm = { workspace = true }
 owo-colors = { workspace = true }
 ratatui = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "fs", "signal"] }

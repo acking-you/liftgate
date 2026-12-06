@@ -1,3 +1,7 @@
+use liftgate_types::acp::AvailableModel;
+use liftgate_types::config::ModelId;
+use liftgate_types::provider::ProviderId;
+
 use super::*;
 
 /// Per-provider model metadata source for `/v1/models`-style listings: the provider's merged
@@ -38,6 +42,144 @@ impl ProviderModelMeta {
             driver => driver.as_str(),
         }
     }
+}
+
+/// A catalog request's models: an explicit instance's, else the union over the graph the request
+/// would be routed with, each model with the profile of an instance that serves it.
+pub(super) struct CatalogView {
+    pub(super) default_model: ModelId,
+    pub(super) entries: Vec<(AvailableModel, ProviderProfileConfig)>,
+    /// The graph's name, when the models come from several instances.
+    pub(super) graph: Option<String>,
+}
+
+/// One instance's models; `start` starts its `agy` backend when it is not running yet.
+pub(super) async fn instance_models<B: AcpBackend>(
+    state: &AppState<B>,
+    profile: &ProviderProfileConfig,
+    start: bool,
+) -> Result<(ModelId, Vec<AvailableModel>), GatewayError> {
+    let agy_models = if profile.driver == ProviderDriverKind::AgyAcp {
+        if start {
+            state
+                .resolve_agy_backend(profile)
+                .await?
+                .refresh_models_if_empty()
+                .await
+        } else {
+            state
+                .agy_backends
+                .cached_backend(profile.id.as_str())
+                .map(|b| b.available_models())
+                .unwrap_or_default()
+        }
+    } else {
+        Vec::new()
+    };
+    Ok(state.telemetry.provider_registry().models_for_provider(
+        &profile.id,
+        &agy_models,
+        &state.config.default_model,
+    ))
+}
+
+/// The instance a request's graph prefers (an explicit instance, else the graph's preferred,
+/// else the active provider): Claude Desktop's picker lists its models.
+pub(super) fn preferred_profile<B: AcpBackend>(
+    state: &AppState<B>,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Result<ProviderProfileConfig, GatewayError> {
+    let registry = state.telemetry.provider_registry();
+    let scope = RequestScope::from_request(uri.path(), headers)?;
+    let id = match scope.instance() {
+        Some(id) => id.clone(),
+        None => registry
+            .routing()
+            .graph_for(&scope.catalog_request(headers), unix_timestamp_ms())
+            .ok()
+            .and_then(|g| {
+                g.preferred
+                    .clone()
+                    .or_else(|| g.instances().into_iter().next())
+            })
+            .unwrap_or_else(|| registry.active_provider()),
+    };
+    let profile = registry
+        .profile(&id)
+        .ok_or_else(|| GatewayError::NotFound {
+            resource: format!("provider:{id}"),
+        })?;
+    if !profile.enabled {
+        return Err(GatewayError::ProviderDisabled {
+            provider_id: profile.id.as_str().to_owned(),
+        });
+    }
+    Ok(profile)
+}
+
+pub(super) async fn catalog_view<B: AcpBackend>(
+    state: &AppState<B>,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Result<CatalogView, GatewayError> {
+    let registry = state.telemetry.provider_registry();
+    let scope = RequestScope::from_request(uri.path(), headers)?;
+    let preferred = preferred_profile(state, uri, headers)?;
+    let (default_model, preferred_models) = instance_models(state, &preferred, true).await?;
+    if scope.instance().is_some() {
+        return Ok(CatalogView {
+            default_model,
+            entries: preferred_models
+                .into_iter()
+                .map(|m| (m, preferred.clone()))
+                .collect(),
+            graph: None,
+        });
+    }
+    let catalog = state
+        .with_directory(|registry, dir| {
+            registry.routing().instances_changed(dir);
+            registry.routing().catalog_for(
+                &scope.catalog_request(headers),
+                dir,
+                unix_timestamp_ms(),
+            )
+        })
+        .map_err(GatewayError::from)?;
+    let mut names: HashMap<ProviderId, Vec<AvailableModel>> = HashMap::new();
+    names.insert(preferred.id.clone(), preferred_models);
+    let mut entries = Vec::with_capacity(catalog.models.len());
+    for model in catalog.models {
+        // Models only instances that cannot take requests serve stay out of harness pickers.
+        let Some(serve) = model.served_by.iter().find(|s| s.ready) else {
+            continue;
+        };
+        let Some(profile) = registry.profile(&serve.instance) else {
+            continue;
+        };
+        if !names.contains_key(&profile.id) {
+            let (_, list) = instance_models(state, &profile, false).await?;
+            names.insert(profile.id.clone(), list);
+        }
+        let name = names
+            .get(&profile.id)
+            .and_then(|list| list.iter().find(|m| m.model_id == model.id))
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        entries.push((
+            AvailableModel {
+                model_id: model.id,
+                name,
+            },
+            profile,
+        ));
+    }
+    Ok(CatalogView {
+        default_model,
+        entries,
+        graph: Some(catalog.route),
+    })
 }
 
 fn build_model_card(
@@ -84,51 +226,35 @@ pub(super) async fn handle_list_models<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let resolved_prov = match state
-        .telemetry
-        .provider_registry()
-        .resolve_for_request(uri.path(), &headers)
-    {
-        Ok(r) => r,
+    let view = match catalog_view(&state, &uri, &headers).await {
+        Ok(view) => view,
         Err(err) => return err.into_openai_response(),
     };
     let now = unix_timestamp_secs();
-    let agy_models = if matches!(
-        resolved_prov.profile.driver,
-        liftgate_types::provider::ProviderDriverKind::AgyAcp
-    ) {
-        match state.resolve_agy_backend(&resolved_prov.profile).await {
-            Ok(backend) => backend.refresh_models_if_empty().await,
-            Err(err) => return GatewayError::from(err).into_openai_response(),
-        }
-    } else {
-        Vec::new()
-    };
-    let (default_model_id, models) = state.telemetry.provider_registry().models_for_provider(
-        &resolved_prov.profile.id,
-        &agy_models,
-        &state.config.default_model,
-    );
-    let meta = ProviderModelMeta::new(&state, &resolved_prov.profile);
-    let mut data: Vec<ModelCard> = models
-        .into_iter()
-        .map(|m| {
-            let display = if m.name.is_empty() {
-                m.model_id.clone()
-            } else {
-                m.name
-            };
-            build_model_card(m.model_id, display, now, &meta)
-        })
-        .collect();
-
+    let mut metas: HashMap<ProviderId, ProviderModelMeta> = HashMap::new();
+    let mut data: Vec<ModelCard> = Vec::with_capacity(view.entries.len());
+    for (model, profile) in &view.entries {
+        let meta = metas
+            .entry(profile.id.clone())
+            .or_insert_with(|| ProviderModelMeta::new(&state, profile));
+        let display = if model.name.is_empty() {
+            model.model_id.clone()
+        } else {
+            model.name.clone()
+        };
+        data.push(build_model_card(model.model_id.clone(), display, now, meta));
+    }
     if data.is_empty() {
-        let fallback_id = default_model_id.as_str().to_owned();
+        let profile = match preferred_profile(&state, &uri, &headers) {
+            Ok(profile) => profile,
+            Err(err) => return err.into_openai_response(),
+        };
+        let fallback_id = view.default_model.as_str().to_owned();
         data.push(build_model_card(
             fallback_id.clone(),
             fallback_id,
             now,
-            &meta,
+            &ProviderModelMeta::new(&state, &profile),
         ));
     }
 
@@ -161,41 +287,44 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let resolved_prov = match state
-        .telemetry
-        .provider_registry()
-        .resolve_for_request(uri.path(), &headers)
-    {
-        Ok(r) => r,
+    let view = match catalog_view(&state, &uri, &headers).await {
+        Ok(view) => view,
         Err(err) => return err.into_openai_response(),
     };
-    let agy_models = if matches!(
-        resolved_prov.profile.driver,
-        liftgate_types::provider::ProviderDriverKind::AgyAcp
-    ) {
-        match state.resolve_agy_backend(&resolved_prov.profile).await {
-            Ok(backend) => backend.refresh_models_if_empty().await,
-            Err(err) => return GatewayError::from(err).into_openai_response(),
-        }
-    } else {
-        Vec::new()
-    };
-    let (prov_default, available) = state.telemetry.provider_registry().models_for_provider(
-        &resolved_prov.profile.id,
-        &agy_models,
-        &state.config.default_model,
-    );
     let preferred_default =
-        query_param(&uri, "default_model").unwrap_or_else(|| prov_default.as_str());
+        query_param(&uri, "default_model").unwrap_or_else(|| view.default_model.as_str());
     let tool_mode = query_param(&uri, "tool_mode");
-    let meta = ProviderModelMeta::new(&state, &resolved_prov.profile);
+    let mut metas: HashMap<String, ProviderModelMeta> = HashMap::new();
+    let mut by_profile: HashMap<ProviderId, ProviderModelMeta> = HashMap::new();
+    for (model, profile) in &view.entries {
+        let meta = by_profile
+            .entry(profile.id.clone())
+            .or_insert_with(|| ProviderModelMeta::new(&state, profile));
+        metas.insert(
+            model.model_id.clone(),
+            ProviderModelMeta {
+                driver: meta.driver,
+                catalog: meta.catalog.clone(),
+                label: meta.label.clone(),
+            },
+        );
+    }
+    let label = match (&view.graph, view.entries.first()) {
+        (None, Some((_, profile))) => ProviderModelMeta::new(&state, profile).label,
+        (Some(graph), _) => format!("Liftgate route {graph}"),
+        (None, None) => "Liftgate".to_owned(),
+    };
+    let available: Vec<AvailableModel> = view.entries.iter().map(|(m, _)| m.clone()).collect();
     let catalog = build_codex_model_catalog_with_limits(
         &available,
         preferred_default,
         tool_mode,
-        &meta.label,
+        &label,
         |id| {
-            let limits = meta.limits(id);
+            let limits = metas.get(id).map_or_else(
+                || ModelContextLimits::for_model(id, ProviderDriverKind::AgyAcp, &[]),
+                |meta| meta.limits(id),
+            );
             CodexCatalogLimits {
                 context_window: limits.harness_context_window,
                 max_context_window: limits.context_window,
@@ -233,35 +362,42 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         Ok(plan) => plan,
         Err(err) => return err.into_openai_response(),
     };
-    let resolved_prov = match state
-        .telemetry
-        .provider_registry()
-        .resolve_for_request(uri.path(), &headers)
-    {
-        Ok(r) => r,
-        Err(err) => return err.into_openai_response(),
-    };
     let now = unix_timestamp_secs();
-    let agy_models = if matches!(
-        resolved_prov.profile.driver,
-        liftgate_types::provider::ProviderDriverKind::AgyAcp
-    ) {
-        match state.resolve_agy_backend(&resolved_prov.profile).await {
-            Ok(backend) => backend.refresh_models_if_empty().await,
-            Err(err) => return GatewayError::from(err).into_openai_response(),
+    let desktop = is_claude_desktop_request_path(uri.path());
+    let view = if desktop {
+        match preferred_profile(&state, &uri, &headers) {
+            Ok(profile) => match instance_models(&state, &profile, true).await {
+                Ok((default_model, models)) => CatalogView {
+                    default_model,
+                    entries: models.into_iter().map(|m| (m, profile.clone())).collect(),
+                    graph: None,
+                },
+                Err(err) => return err.into_openai_response(),
+            },
+            Err(err) => return err.into_openai_response(),
         }
     } else {
-        Vec::new()
+        match catalog_view(&state, &uri, &headers).await {
+            Ok(view) => view,
+            Err(err) => return err.into_openai_response(),
+        }
     };
-    let (prov_default, available) = state.telemetry.provider_registry().models_for_provider(
-        &resolved_prov.profile.id,
-        &agy_models,
-        &state.config.default_model,
-    );
+    let resolved_prov = match view
+        .entries
+        .iter()
+        .find(|(m, _)| m.model_id.eq_ignore_ascii_case(&model_id))
+        .map(|(_, profile)| profile.clone())
+        .map_or_else(|| preferred_profile(&state, &uri, &headers), Ok)
+    {
+        Ok(profile) => profile,
+        Err(err) => return err.into_openai_response(),
+    };
+    let prov_default = view.default_model.clone();
+    let available: Vec<AvailableModel> = view.entries.iter().map(|(m, _)| m.clone()).collect();
     let effective_lookup = if is_claude_desktop_request_path(uri.path()) {
         match desktop_model(
             &state,
-            &resolved_prov.profile,
+            &resolved_prov,
             &model_id,
             None,
             &available,
@@ -285,7 +421,7 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         } else {
             exact.name.clone()
         };
-        let meta = ProviderModelMeta::new(&state, &resolved_prov.profile);
+        let meta = ProviderModelMeta::new(&state, &resolved_prov);
         return Json(build_model_card(
             exact.model_id.clone(),
             display,
@@ -303,7 +439,7 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         .filter(|m| !m.name.is_empty())
         .map_or_else(|| resolved.as_str().to_owned(), |m| m.name.clone());
 
-    let meta = ProviderModelMeta::new(&state, &resolved_prov.profile);
+    let meta = ProviderModelMeta::new(&state, &resolved_prov);
     let mut card = build_model_card(resolved.as_str().to_owned(), display, now, &meta);
     card.id = model_id;
     Json(card).into_response()

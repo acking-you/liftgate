@@ -202,6 +202,26 @@ async fn dispatch(
             render::run_route(&state_paths, args).await?;
             Ok(0)
         }
+        Some(Commands::Session(args)) => {
+            render::run_session(&state_paths, args).await?;
+            Ok(0)
+        }
+        Some(Commands::Trace(args)) => {
+            render::run_trace(&state_paths, args).await?;
+            Ok(0)
+        }
+        Some(Commands::Cooldown(args)) => {
+            render::run_cooldown(&state_paths, args).await?;
+            Ok(0)
+        }
+        Some(Commands::Guide(args)) => {
+            render::run_guide(&state_paths, args).await?;
+            Ok(0)
+        }
+        Some(Commands::Mcp(args)) => {
+            render::run_mcp(&state_paths, args).await?;
+            Ok(0)
+        }
         Some(Commands::Agy(args)) => render::run_agy(&state_paths, args).await,
         Some(Commands::Proxy(args)) => {
             render::run_proxy(&state_paths, args).await?;

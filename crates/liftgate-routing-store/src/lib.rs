@@ -1,0 +1,331 @@
+//! The routing configuration on disk, under `<state root>/routing/`:
+//!
+//! - `graphs/<id>.json`: one graph each (the built-in default graph only once it was changed);
+//! - `bindings.json`: the global default graph and harness bindings;
+//! - `revisions/<id>/<revision>.json`: the last 50 revisions of each graph;
+//! - `meta.json`: the configuration revision and the last 200 commits;
+//! - `changesets/<id>.json`: drafts not yet committed.
+//!
+//! Every file is written atomically and readable by its owner only. A graph or bindings file
+//! that does not parse is reported, never replaced. No async runtime or HTTP.
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use liftgate_route_graph::{Bindings, RouteGraph, RouteId, RoutingConfig, diff_graphs};
+use liftgate_state_file::{
+    StateFileError, read_json_lenient, read_json_strict, remove_if_exists, write_json_private,
+};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Revisions kept per graph.
+pub const MAX_REVISIONS: usize = 50;
+/// Commits kept in the log.
+pub const MAX_HISTORY: usize = 200;
+
+/// Who made a commit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthorKind {
+    Dashboard,
+    Cli,
+    Agent,
+    #[default]
+    #[serde(other)]
+    Unknown,
+}
+
+impl AuthorKind {
+    /// Reads `X-Liftgate-Client`.
+    #[must_use]
+    pub fn from_client(raw: Option<&str>) -> Self {
+        match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("dashboard") => Self::Dashboard,
+            Some("cli" | "lg") => Self::Cli,
+            Some("agent" | "mcp") => Self::Agent,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Author {
+    pub kind: AuthorKind,
+    /// The session of an agent that committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+/// One commit in the log.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitRecord {
+    pub revision: u64,
+    pub at_ms: u64,
+    pub author: Author,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Graphs it changed.
+    #[serde(default)]
+    pub routes: Vec<RouteId>,
+    /// It changed the default graph or a harness binding.
+    #[serde(default)]
+    pub bindings: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Meta {
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    history: Vec<CommitRecord>,
+}
+
+/// What [`RoutingStore::load`] found.
+#[derive(Debug, Default)]
+pub struct Loaded {
+    pub config: RoutingConfig,
+    pub revision: u64,
+    pub history: Vec<CommitRecord>,
+}
+
+/// Why the routing configuration could not be read or written.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    File(#[from] StateFileError),
+    #[error("`{}` holds route `{found}`, not the one its name says", path.display())]
+    Misfiled { path: PathBuf, found: RouteId },
+    #[error("failed to list `{}`", path.display())]
+    List {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// The routing directory; `None` keeps everything in memory (tests, offline previews).
+#[derive(Clone, Debug, Default)]
+pub struct RoutingStore {
+    root: Option<PathBuf>,
+}
+
+impl RoutingStore {
+    #[must_use]
+    pub const fn new(root: Option<PathBuf>) -> Self {
+        Self { root }
+    }
+
+    /// `<state root>/routing`.
+    #[must_use]
+    pub fn under_state_root(state_root: &Path) -> Self {
+        Self::new(Some(state_root.join("routing")))
+    }
+
+    #[must_use]
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    fn graph_path(root: &Path, id: &RouteId) -> PathBuf {
+        root.join("graphs").join(format!("{id}.json"))
+    }
+
+    fn revision_dir(root: &Path, id: &RouteId) -> PathBuf {
+        root.join("revisions").join(id.as_str())
+    }
+
+    /// The configuration on disk, with the built-in default graph when none is stored.
+    pub fn load(&self) -> Result<Loaded, StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(Loaded {
+                config: RoutingConfig::builtin(),
+                ..Loaded::default()
+            });
+        };
+        let mut config = RoutingConfig::default();
+        let graphs = root.join("graphs");
+        match fs::read_dir(&graphs) {
+            Ok(entries) => {
+                let mut paths: Vec<PathBuf> = entries
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().is_some_and(|e| e == "json"))
+                    .collect();
+                paths.sort();
+                for path in paths {
+                    let Some(graph) = read_json_strict::<RouteGraph>(&path)? else {
+                        continue;
+                    };
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default();
+                    if graph.id.as_str() != stem {
+                        return Err(StoreError::Misfiled {
+                            path,
+                            found: graph.id,
+                        });
+                    }
+                    config.graphs.insert(graph.id.clone(), graph);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(StoreError::List {
+                    path: graphs,
+                    source,
+                });
+            }
+        }
+        if let Some(bindings) = read_json_strict::<Bindings>(&root.join("bindings.json"))? {
+            config.bindings = bindings;
+        }
+        config.ensure_default();
+        let meta = read_json_lenient::<Meta>(&root.join("meta.json")).unwrap_or_default();
+        Ok(Loaded {
+            config,
+            revision: meta.revision,
+            history: meta.history,
+        })
+    }
+
+    /// Writes what changed from `before` to `after`: changed graphs (and a revision copy of
+    /// each), removed graphs, the bindings, then the log entry `record` on top of `history`.
+    pub fn commit(
+        &self,
+        before: &RoutingConfig,
+        after: &RoutingConfig,
+        record: &CommitRecord,
+        history: &[CommitRecord],
+    ) -> Result<(), StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(());
+        };
+        for (id, graph) in &after.graphs {
+            if diff_graphs(before.graphs.get(id), Some(graph)).is_none() {
+                continue;
+            }
+            write_json_private(&Self::graph_path(root, id), graph)?;
+            let dir = Self::revision_dir(root, id);
+            write_json_private(&dir.join(format!("{}.json", graph.revision)), graph)?;
+            prune_revisions(&dir)?;
+        }
+        for id in before.graphs.keys() {
+            if !after.graphs.contains_key(id) {
+                remove_if_exists(&Self::graph_path(root, id))?;
+                let dir = Self::revision_dir(root, id);
+                if dir.exists() {
+                    let _ = fs::remove_dir_all(&dir);
+                }
+            }
+        }
+        let bindings = root.join("bindings.json");
+        if after.bindings != before.bindings || bindings.exists() {
+            if after.bindings == Bindings::default() {
+                remove_if_exists(&bindings)?;
+            } else {
+                write_json_private(&bindings, &after.bindings)?;
+            }
+        }
+        let mut log: Vec<CommitRecord> = history.to_vec();
+        log.push(record.clone());
+        let skip = log.len().saturating_sub(MAX_HISTORY);
+        let meta = Meta {
+            revision: record.revision,
+            history: log.into_iter().skip(skip).collect(),
+        };
+        write_json_private(&root.join("meta.json"), &meta)?;
+        Ok(())
+    }
+
+    /// The revisions kept of graph `id`, newest first.
+    pub fn revisions(&self, id: &RouteId) -> Result<Vec<u64>, StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(Vec::new());
+        };
+        list_revisions(&Self::revision_dir(root, id))
+    }
+
+    /// Revision `revision` of graph `id`, when kept.
+    pub fn revision(&self, id: &RouteId, revision: u64) -> Result<Option<RouteGraph>, StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(None);
+        };
+        Ok(read_json_strict(
+            &Self::revision_dir(root, id).join(format!("{revision}.json")),
+        )?)
+    }
+
+    /// Saves a draft.
+    pub fn save_draft<T: Serialize>(&self, id: &str, draft: &T) -> Result<(), StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(());
+        };
+        Ok(write_json_private(
+            &root.join("changesets").join(format!("{id}.json")),
+            draft,
+        )?)
+    }
+
+    /// Every saved draft that still parses.
+    #[must_use]
+    pub fn drafts<T: DeserializeOwned>(&self) -> Vec<T> {
+        let Some(root) = &self.root else {
+            return Vec::new();
+        };
+        let Ok(entries) = fs::read_dir(root.join("changesets")) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|e| read_json_lenient(&e.path()))
+            .collect()
+    }
+
+    pub fn delete_draft(&self, id: &str) -> Result<(), StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(());
+        };
+        Ok(remove_if_exists(
+            &root.join("changesets").join(format!("{id}.json")),
+        )?)
+    }
+}
+
+fn list_revisions(dir: &Path) -> Result<Vec<u64>, StoreError> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(StoreError::List {
+                path: dir.to_path_buf(),
+                source,
+            });
+        }
+    };
+    let mut revisions: Vec<u64> = entries
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            e.path()
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.parse().ok())
+        })
+        .collect();
+    revisions.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(revisions)
+}
+
+fn prune_revisions(dir: &Path) -> Result<(), StoreError> {
+    for old in list_revisions(dir)?.into_iter().skip(MAX_REVISIONS) {
+        remove_if_exists(&dir.join(format!("{old}.json")))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

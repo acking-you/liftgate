@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/liftgate-mcp-gateway",
+    "crates/liftgate-api-catalog",
     "crates/liftgate-process-group",
     "crates/liftgate-acp-banners",
     "crates/liftgate-v4a",
@@ -15,7 +17,12 @@ members = [
     "crates/liftgate-tool-virtualizer",
     "crates/liftgate-tool-failures",
     "crates/liftgate-media-retention",
+    "crates/liftgate-route-graph",
     "crates/liftgate-route-orchestrator",
+    "crates/liftgate-state-file",
+    "crates/liftgate-session-registry",
+    "crates/liftgate-routing-store",
+    "crates/liftgate-routing",
     "crates/liftgate-usage-ledger",
     "crates/liftgate-context-capture",
     "crates/liftgate-provider-stateful",
@@ -54,6 +61,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
+liftgate-mcp-gateway = { path = "crates/liftgate-mcp-gateway" }
+liftgate-api-catalog = { path = "crates/liftgate-api-catalog" }
 indexmap = { version = "2.14.2", features = ["serde"] }
 liftgate-process-group = { path = "crates/liftgate-process-group" }
 liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
@@ -70,7 +79,12 @@ liftgate-types = { path = "crates/liftgate-types", default-features = false }
 liftgate-tool-virtualizer = { path = "crates/liftgate-tool-virtualizer", default-features = false }
 liftgate-tool-failures = { path = "crates/liftgate-tool-failures", default-features = false }
 liftgate-media-retention = { path = "crates/liftgate-media-retention", default-features = false }
+liftgate-route-graph = { path = "crates/liftgate-route-graph", default-features = false }
 liftgate-route-orchestrator = { path = "crates/liftgate-route-orchestrator", default-features = false }
+liftgate-state-file = { path = "crates/liftgate-state-file", default-features = false }
+liftgate-session-registry = { path = "crates/liftgate-session-registry", default-features = false }
+liftgate-routing-store = { path = "crates/liftgate-routing-store", default-features = false }
+liftgate-routing = { path = "crates/liftgate-routing", default-features = false }
 liftgate-usage-ledger = { path = "crates/liftgate-usage-ledger", default-features = false }
 liftgate-context-capture = { path = "crates/liftgate-context-capture", default-features = false }
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }

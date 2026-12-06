@@ -219,6 +219,15 @@ pub struct TaskSnapshot {
     /// Which routing rule chose `provider_id`; absent for turns that failed before routing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<ProviderRouteSource>,
+    /// The route graph the turn was routed with (`instance:<id>` for an explicit instance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_graph: Option<String>,
+    /// The route trace of the turn (`GET /api/traces/{id}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_trace: Option<String>,
+    /// The routing session (`ses_…`) the turn belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_session: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optimization_mode: Option<OptimizationMode>,
     pub protocol: TaskProtocol,

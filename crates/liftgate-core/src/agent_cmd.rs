@@ -1,0 +1,142 @@
+//! `lg guide` and `lg mcp`: the agent guide, printed from the operation registry, and the
+//! stdio bridge to the gateway's MCP endpoint.
+
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+
+use crate::cli::{GuideArgs, McpArgs};
+use crate::error::CliError;
+use crate::provider_cmd::{GatewayLink, gateway_link};
+use crate::route_cmd::LAUNCH_ID_ENV;
+use crate::state::StatePaths;
+
+/// The longest MCP message read from standard input.
+const MAX_MCP_LINE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// What `lg guide` prints.
+#[derive(Clone, Debug)]
+pub enum GuideOutcome {
+    /// The index: topics and operations.
+    Index(serde_json::Value),
+    /// A topic's Markdown.
+    Topic(&'static str),
+    /// The OpenAPI document.
+    OpenApi(serde_json::Value),
+    UnknownTopic(String),
+}
+
+pub async fn execute_guide_command(state_paths: &StatePaths, args: &GuideArgs) -> GuideOutcome {
+    let base_url = match gateway_link(state_paths).await {
+        Ok(GatewayLink::Local(c) | GatewayLink::Remote(c)) => c.base_url().to_owned(),
+        _ => "http://127.0.0.1:8787".to_owned(),
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    if args.openapi {
+        return GuideOutcome::OpenApi(liftgate_api_catalog::openapi(version, &base_url));
+    }
+    match &args.topic {
+        Some(topic) => liftgate_api_catalog::topic(topic.trim()).map_or_else(
+            || GuideOutcome::UnknownTopic(topic.clone()),
+            |t| GuideOutcome::Topic(t.markdown),
+        ),
+        None => GuideOutcome::Index(liftgate_api_catalog::guide_index(version, &base_url, false)),
+    }
+}
+
+/// Every guide topic: id and summary.
+#[must_use]
+pub fn guide_topics() -> Vec<(&'static str, &'static str)> {
+    liftgate_api_catalog::topics()
+        .iter()
+        .map(|t| (t.id, t.summary))
+        .collect()
+}
+
+/// A JSON-RPC error for a message the bridge could not deliver.
+fn bridge_error(message: &[u8], text: &str) -> Option<Vec<u8>> {
+    let parsed: serde_json::Value = serde_json::from_slice(message).ok()?;
+    let id = parsed.get("id")?.clone();
+    parsed.get("method")?;
+    serde_json::to_vec(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": -32000, "message": text }
+    }))
+    .ok()
+}
+
+/// Bridges MCP on stdio to the gateway's `/mcp` until standard input closes. Only MCP messages
+/// go to standard output.
+pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<(), CliError> {
+    let client = match gateway_link(state_paths).await? {
+        GatewayLink::Local(c) | GatewayLink::Remote(c) => c,
+        GatewayLink::Offline => {
+            return Err(CliError::RoutingNeedsGateway {
+                what: "Liftgate's MCP server",
+            });
+        }
+    };
+    let launch = args
+        .launch
+        .clone()
+        .or_else(|| std::env::var(LAUNCH_ID_ENV).ok())
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty());
+    let mut input = BufReader::new(tokio::io::stdin());
+    let mut output = tokio::io::stdout();
+    let mut line = Vec::with_capacity(4096);
+    loop {
+        line.clear();
+        let read = (&mut input)
+            .take(MAX_MCP_LINE_BYTES)
+            .read_until(b'\n', &mut line)
+            .await
+            .map_err(CliError::McpStdio)?;
+        if read == 0 {
+            return Ok(());
+        }
+        let message = line.trim_ascii();
+        if message.is_empty() {
+            continue;
+        }
+        let answer = match client.post_mcp(message, launch.as_deref()).await {
+            Ok((200, body)) if !body.trim_ascii().is_empty() => Some(body),
+            Ok((200 | 202, _)) => None,
+            Ok((status, _)) => bridge_error(
+                message,
+                &format!("the Liftgate gateway answered HTTP {status}"),
+            ),
+            Err(_) => bridge_error(message, "the Liftgate gateway is unreachable"),
+        };
+        if let Some(mut answer) = answer {
+            answer.retain(|b| *b != b'\n' && *b != b'\r');
+            answer.push(b'\n');
+            output
+                .write_all(&answer)
+                .await
+                .map_err(CliError::McpStdio)?;
+            output.flush().await.map_err(CliError::McpStdio)?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undeliverable_requests_get_a_json_rpc_error_and_notifications_none() {
+        let err = bridge_error(br#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, "down")
+            .expect("a request gets an answer");
+        let parsed: serde_json::Value = serde_json::from_slice(&err).expect("json");
+        assert_eq!(parsed["id"], 4);
+        assert_eq!(parsed["error"]["code"], -32000);
+        assert!(
+            bridge_error(
+                br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                "down"
+            )
+            .is_none()
+        );
+        assert!(bridge_error(b"not json", "down").is_none());
+    }
+}

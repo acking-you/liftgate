@@ -30,6 +30,10 @@ liftgate-provider-quota = { workspace = true }
 liftgate-scheduler = { workspace = true }
 liftgate-task-runner = { workspace = true }
 liftgate-provider-registry = { workspace = true }
+liftgate-route-graph = { workspace = true }
+liftgate-routing = { workspace = true }
+liftgate-api-catalog = { workspace = true }
+liftgate-mcp-gateway = { workspace = true }
 liftgate-login-sessions = { workspace = true }
 liftgate-provider-stateful = { workspace = true }
 liftgate-tool-failures = { workspace = true }
@@ -59,6 +63,7 @@ windows-sys = { workspace = true, features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 
 [dev-dependencies]
 liftgate-grounding-redirect = { workspace = true, features = ["test-support"] }

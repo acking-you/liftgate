@@ -552,6 +552,10 @@ async fn serve(
         stop_rx.clone(),
         updater,
     ));
+    bg_tasks.spawn(liftgate_server::provider_runtime::run_routing_maintenance(
+        Arc::clone(&provider_registry),
+        stop_rx.clone(),
+    ));
 
     if let Some((launch, ready)) = managed {
         launch.publish(state_paths, DaemonPhase::Ready)?;

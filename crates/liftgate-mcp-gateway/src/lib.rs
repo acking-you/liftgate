@@ -1,0 +1,324 @@
+//! Liftgate's MCP server logic (Streamable HTTP, JSON answers). A JSON-RPC message goes in; out
+//! comes the reply, nothing (a notification), or the API call a tool makes — which the gateway
+//! runs through its own router and hands back to [`ApiCall::finish`]. Tools and resources are
+//! generated from the operation registry. No async runtime, HTTP or I/O.
+
+use liftgate_api_catalog::{
+    Body, Kind, Location, Method, Operation, ParamType, operations, topic, topics,
+};
+use serde_json::{Map, Value, json};
+
+/// Protocol versions spoken, newest first.
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
+
+/// The `MCP-Protocol-Version` a client may send.
+#[must_use]
+pub fn supports_version(version: &str) -> bool {
+    PROTOCOL_VERSIONS.contains(&version.trim())
+}
+
+const RESOURCE_PREFIX: &str = "liftgate://guide/";
+
+const INSTRUCTIONS: &str = "Liftgate routes this harness's model requests to provider instances through route graphs. Read liftgate://guide/self-tuning (or call liftgate_guide_topic with topic self-tuning) before changing routing. Routing rules change only when a changeset is committed: open one (liftgate_changeset_open, scope {\"session\": \"self\"} for your own session), apply all edits (liftgate_changeset_edit), check them (liftgate_changeset_simulate, liftgate_changeset_diff), then commit once (liftgate_changeset_commit). Do not commit after every edit. Your requests keep the old routing until the commit, and pick up the change at the next user turn.";
+
+/// What to do with a message.
+#[derive(Debug)]
+pub enum Outcome {
+    /// Answer this JSON-RPC message.
+    Reply(Value),
+    /// A notification or a response: `202 Accepted`, no body.
+    Accepted,
+    /// Run this API call, then answer [`ApiCall::finish`].
+    Call(ApiCall),
+}
+
+/// The API call a tool makes.
+#[derive(Debug)]
+pub struct ApiCall {
+    id: Value,
+    pub operation: &'static Operation,
+    pub method: Method,
+    /// The path with its parameters filled in, and the query string.
+    pub path_and_query: String,
+    pub body: Option<Value>,
+}
+
+impl ApiCall {
+    /// The JSON-RPC reply carrying the API's answer as the tool result.
+    #[must_use]
+    pub fn finish(self, status: u16, body: &[u8]) -> Value {
+        let ok = (200..300).contains(&status);
+        let text = if body.iter().all(u8::is_ascii_whitespace) {
+            if ok {
+                "{\"ok\":true}".to_owned()
+            } else {
+                format!("{{\"status\":{status}}}")
+            }
+        } else {
+            String::from_utf8_lossy(body).into_owned()
+        };
+        let mut result = json!({
+            "content": [{ "type": "text", "text": text }],
+            "isError": !ok,
+        });
+        if let (Ok(Value::Object(structured)), Some(obj)) = (
+            serde_json::from_slice::<Value>(body),
+            result.as_object_mut(),
+        ) {
+            obj.insert("structuredContent".to_owned(), Value::Object(structured));
+        }
+        reply(self.id, result)
+    }
+}
+
+fn reply(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn error(id: Value, code: i64, message: impl Into<String>) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
+}
+
+/// JSON-RPC: the message is not a valid request.
+pub const INVALID_REQUEST: i64 = -32600;
+/// JSON-RPC: no such method.
+pub const METHOD_NOT_FOUND: i64 = -32601;
+/// JSON-RPC: invalid parameters.
+pub const INVALID_PARAMS: i64 = -32602;
+/// JSON-RPC: the body is not JSON.
+pub const PARSE_ERROR: i64 = -32700;
+/// MCP: no such resource.
+pub const RESOURCE_NOT_FOUND: i64 = -32002;
+
+/// The reply to a body that is not JSON.
+#[must_use]
+pub fn parse_error() -> Value {
+    error(Value::Null, PARSE_ERROR, "the body is not JSON")
+}
+
+/// Handles one JSON-RPC message.
+#[must_use]
+pub fn handle(message: &Value, version: &str) -> Outcome {
+    let Some(obj) = message.as_object() else {
+        return Outcome::Reply(error(
+            Value::Null,
+            INVALID_REQUEST,
+            "expected a JSON-RPC object",
+        ));
+    };
+    let id = obj.get("id").cloned();
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        // A response to a request of ours (we send none), or garbage without an id.
+        return match id {
+            Some(id) if obj.get("result").is_none() && obj.get("error").is_none() => {
+                Outcome::Reply(error(id, INVALID_REQUEST, "missing method"))
+            }
+            _ => Outcome::Accepted,
+        };
+    };
+    let Some(id) = id else {
+        // Notifications (`notifications/initialized`, `notifications/cancelled`, ...).
+        return Outcome::Accepted;
+    };
+    let params = obj.get("params").cloned().unwrap_or(Value::Null);
+    match method {
+        "initialize" => Outcome::Reply(reply(id, initialize(&params, version))),
+        "ping" => Outcome::Reply(reply(id, json!({}))),
+        "tools/list" => Outcome::Reply(reply(id, json!({ "tools": tools() }))),
+        "tools/call" => call(id, &params),
+        "resources/list" => Outcome::Reply(reply(id, json!({ "resources": resources() }))),
+        "resources/templates/list" => Outcome::Reply(reply(id, json!({ "resourceTemplates": [] }))),
+        "resources/read" => Outcome::Reply(read_resource(id, &params)),
+        _ => Outcome::Reply(error(
+            id,
+            METHOD_NOT_FOUND,
+            format!("method `{method}` not found"),
+        )),
+    }
+}
+
+fn initialize(params: &Value, version: &str) -> Value {
+    let requested = params
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let protocol = if supports_version(requested) {
+        requested
+    } else {
+        PROTOCOL_VERSIONS.first().copied().unwrap_or("2025-11-25")
+    };
+    json!({
+        "protocolVersion": protocol,
+        "capabilities": {
+            "tools": { "listChanged": false },
+            "resources": { "listChanged": false },
+        },
+        "serverInfo": { "name": "liftgate", "title": "Liftgate", "version": version },
+        "instructions": INSTRUCTIONS,
+    })
+}
+
+/// Every tool.
+#[must_use]
+pub fn tools() -> Vec<Value> {
+    operations()
+        .iter()
+        .filter(|op| op.tool)
+        .map(|op| {
+            let description = if op.description.is_empty() {
+                op.summary.to_owned()
+            } else {
+                format!("{}. {}", op.summary, op.description)
+            };
+            json!({
+                "name": op.tool_name(),
+                "title": op.summary,
+                "description": description,
+                "inputSchema": op.input_schema(),
+                "annotations": {
+                    "title": op.summary,
+                    "readOnlyHint": op.kind == Kind::Read,
+                    "destructiveHint": op.destructive || matches!(op.kind, Kind::Commit | Kind::Immediate),
+                    "idempotentHint": op.kind == Kind::Read,
+                    "openWorldHint": false,
+                },
+            })
+        })
+        .collect()
+}
+
+fn resources() -> Vec<Value> {
+    topics()
+        .iter()
+        .map(|t| {
+            json!({
+                "uri": format!("{RESOURCE_PREFIX}{}", t.id),
+                "name": t.id,
+                "title": t.title,
+                "description": t.summary,
+                "mimeType": "text/markdown",
+            })
+        })
+        .collect()
+}
+
+fn read_resource(id: Value, params: &Value) -> Value {
+    let uri = params
+        .get("uri")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    match uri.strip_prefix(RESOURCE_PREFIX).and_then(topic) {
+        Some(t) => reply(
+            id,
+            json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": t.markdown }] }),
+        ),
+        None => error(
+            id,
+            RESOURCE_NOT_FOUND,
+            format!("resource `{uri}` not found"),
+        ),
+    }
+}
+
+/// Percent-encodes a path segment or query value.
+fn encode(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b':' | b'@') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn scalar(value: &Value, kind: ParamType) -> Option<String> {
+    match (value, kind) {
+        (Value::String(s), _) => Some(s.clone()),
+        (Value::Number(n), ParamType::Integer | ParamType::String) => Some(n.to_string()),
+        (Value::Bool(b), ParamType::Boolean | ParamType::String) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn call(id: Value, params: &Value) -> Outcome {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let Some(op) = liftgate_api_catalog::by_tool(name) else {
+        return Outcome::Reply(error(id, INVALID_PARAMS, format!("unknown tool `{name}`")));
+    };
+    let mut args: Map<String, Value> = match params.get("arguments") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return Outcome::Reply(error(id, INVALID_PARAMS, "`arguments` must be an object"));
+        }
+    };
+    let mut path = op.path.to_owned();
+    let mut query: Vec<String> = Vec::new();
+    for p in op.params {
+        let Some(value) = args.remove(p.name) else {
+            if p.required {
+                return Outcome::Reply(error(
+                    id,
+                    INVALID_PARAMS,
+                    format!("missing argument `{}`", p.name),
+                ));
+            }
+            continue;
+        };
+        if value.is_null() && !p.required {
+            continue;
+        }
+        let Some(text) = scalar(&value, p.kind) else {
+            return Outcome::Reply(error(
+                id,
+                INVALID_PARAMS,
+                format!("argument `{}` must be a {:?}", p.name, p.kind).to_lowercase(),
+            ));
+        };
+        match p.location {
+            Location::Path => {
+                path = path.replace(&format!("{{{}}}", p.name), &encode(&text));
+            }
+            Location::Query => query.push(format!("{}={}", p.name, encode(&text))),
+        }
+    }
+    let body = match op.body {
+        Body::None => {
+            if let Some(extra) = args.keys().next() {
+                return Outcome::Reply(error(
+                    id,
+                    INVALID_PARAMS,
+                    format!("unknown argument `{extra}`"),
+                ));
+            }
+            None
+        }
+        Body::Fields(_) => Some(Value::Object(args)),
+        Body::Document(_) => match args.remove("body") {
+            Some(body) => Some(body),
+            None => {
+                return Outcome::Reply(error(id, INVALID_PARAMS, "missing argument `body`"));
+            }
+        },
+    };
+    let path_and_query = if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", query.join("&"))
+    };
+    Outcome::Call(ApiCall {
+        id,
+        operation: op,
+        method: op.method,
+        path_and_query,
+        body,
+    })
+}
+
+#[cfg(test)]
+mod tests;

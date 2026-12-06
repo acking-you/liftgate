@@ -212,6 +212,45 @@ impl TelemetryHub {
         let _ = self.shutdown_tx.send_replace(true);
     }
 
+    /// Tags an active task with the route graph, trace and session routing gave it; `None` keeps
+    /// what the task already has.
+    pub fn tag_task_route(
+        &self,
+        task_id: &str,
+        graph: Option<String>,
+        trace: Option<String>,
+        session: Option<String>,
+    ) {
+        {
+            let mut guard = self.lock_inner();
+            let Some(task) = guard.active_tasks.get_mut(task_id) else {
+                return;
+            };
+            if graph.is_some() {
+                task.route_graph = graph;
+            }
+            if trace.is_some() {
+                task.route_trace = trace;
+            }
+            if session.is_some() {
+                task.routing_session = session;
+            }
+        }
+        self.notify_change();
+    }
+
+    /// Turns running on provider `provider_id` now.
+    #[must_use]
+    pub fn active_turns_on(&self, provider_id: &str) -> u32 {
+        let guard = self.lock_inner();
+        let count = guard
+            .active_tasks
+            .values()
+            .filter(|t| t.provider_id == provider_id)
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+
     /// Records a turn rejected before its driver started (unroutable provider, unknown
     /// continuation, missing endpoint or key, unsupported dialect) as a failed task so failure
     /// capture keeps its request. `route` and `opt_mode` are `None` when no provider was resolved.
@@ -294,6 +333,9 @@ impl TelemetryHub {
             task_id: task_id.clone(),
             provider_id: "agy".to_owned(),
             route: None,
+            route_graph: None,
+            route_trace: None,
+            routing_session: None,
             optimization_mode: None,
             protocol,
             stream,

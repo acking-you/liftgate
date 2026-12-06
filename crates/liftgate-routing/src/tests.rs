@@ -1,0 +1,718 @@
+use liftgate_route_graph::{
+    Axis, ErrorClass, Fragment, Node, NodeId, NodeKind, Op, RouteSource, StaticDirectory,
+    TraceStatus, When,
+};
+use liftgate_types::provider::ProviderId;
+
+use super::*;
+
+const NOW: u64 = 1_800_000_000_000;
+
+fn pid(s: &str) -> ProviderId {
+    ProviderId::try_new(s).unwrap()
+}
+
+fn rid(s: &str) -> RouteId {
+    RouteId::try_new(s).unwrap()
+}
+
+fn dir() -> StaticDirectory {
+    let mut dir = StaticDirectory::default()
+        .with(pid("agy"), &["gemini-4-carbon-high"])
+        .with(pid("agy-2"), &["gemini-4-carbon-high"])
+        .with(pid("openai"), &["gpt-5.4"])
+        .with(pid("anthropic"), &["claude-sonnet-4-6"]);
+    dir.preferred = Some(pid("agy"));
+    dir
+}
+
+fn keys(k: &str) -> Vec<String> {
+    vec![k.to_owned()]
+}
+
+fn request(model: &str, key: &str, new_user_turn: bool) -> RouteRequest {
+    RouteRequest {
+        keys: keys(key),
+        model: Some(model.to_owned()),
+        new_user_turn,
+        ..RouteRequest::default()
+    }
+}
+
+/// Routes and succeeds at once; the instance it went to.
+fn run(
+    routing: &Routing,
+    req: RouteRequest,
+    now: u64,
+) -> (ProviderId, Option<SessionId>, RouteSource) {
+    let (routed, pick) = routing.route(req, &dir(), now).unwrap();
+    let source = routed.graph.source;
+    let outcome = routing.succeeded(routed, Some(10), now, None);
+    (pick.instance, outcome.session, source)
+}
+
+/// Commits a config draft of \`ops\`.
+fn commit_ops(routing: &Routing, ops: &[Op], apply: Apply) -> CommitOutcome {
+    let cs = routing
+        .open_changeset(Scope::Config, Author::default(), NOW)
+        .unwrap();
+    routing.apply(&cs.summary.id, ops, NOW, &dir()).unwrap();
+    routing
+        .commit(
+            &cs.summary.id,
+            &CommitOptions {
+                message: None,
+                apply,
+                rebase: false,
+            },
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap()
+}
+
+/// chain[ pool(agy), quota → pool(anthropic, any → sonnet) ]
+fn coding_root() -> Node {
+    let mut fallback = Node::instance(NodeId::default(), pid("anthropic"));
+    fallback
+        .models
+        .map
+        .insert("*".into(), "claude-sonnet-4-6".into());
+    let mut stage2 = Node::pool(NodeId::default(), vec![fallback]);
+    stage2.when = Some(When::on(vec![ErrorClass::QuotaExhausted]));
+    Node::chain(
+        NodeId::default(),
+        vec![
+            Node::pool(
+                NodeId::default(),
+                vec![Node::instance(NodeId::default(), pid("agy"))],
+            ),
+            stage2,
+        ],
+    )
+}
+
+#[test]
+fn the_default_graph_routes_by_model_and_sessions_stick() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (instance, session, source) = run(&routing, request("gpt-5.4", "sess:id:a", true), NOW);
+    assert_eq!(instance, pid("openai"));
+    assert_eq!(source, RouteSource::Default);
+    let session = session.unwrap();
+
+    let (first, _, _) = run(
+        &routing,
+        request("gemini-4-carbon-high", "sess:id:b", true),
+        NOW,
+    );
+    for _ in 0..10 {
+        let (again, _, _) = run(
+            &routing,
+            request("gemini-4-carbon-high", "sess:id:b", false),
+            NOW + 1,
+        );
+        assert_eq!(again, first);
+    }
+    let view = routing.session_view(&session, NOW).unwrap();
+    assert_eq!(view.last.unwrap().instance, pid("openai"));
+    assert_eq!(view.turns, 1);
+    let traces = routing.traces(&TraceFilter::default());
+    assert!(traces.iter().all(|t| t.result.status == TraceStatus::Ok));
+    assert_eq!(traces.len(), 12);
+}
+
+#[test]
+fn explicit_targets_win_and_unknown_routes_are_errors() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (routed, pick) = routing
+        .route(
+            RouteRequest {
+                target: Some((Target::Instance(pid("anthropic")), RouteSource::Path)),
+                model: Some("gpt-5.4".into()),
+                ..RouteRequest::default()
+            },
+            &dir(),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(pick.instance, pid("anthropic"));
+    assert_eq!(routed.graph.id, "instance:anthropic");
+    routing.gave_up(routed, Some(ErrorClass::Protocol), NOW);
+    let missing = routing.route(
+        RouteRequest {
+            target: Some((Target::Route(rid("nope")), RouteSource::Header)),
+            ..RouteRequest::default()
+        },
+        &dir(),
+        NOW,
+    );
+    assert!(matches!(missing, Err(RouteError::UnknownRoute(_))));
+}
+
+#[test]
+fn harness_bindings_commits_and_the_next_user_turn() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (_, session, _) = run(
+        &routing,
+        request("gemini-4-carbon-high", "sess:id:codex", true),
+        NOW,
+    );
+    assert!(session.is_some());
+    let outcome = commit_ops(
+        &routing,
+        &[
+            Op::CreateRoute {
+                id: rid("coding"),
+                name: Some("Coding".into()),
+                from: None,
+                root: Some(coding_root()),
+            },
+            Op::BindHarness {
+                harness: "codex".into(),
+                route: Some(rid("coding")),
+            },
+        ],
+        Apply::NextUserTurn,
+    );
+    assert!(outcome.committed);
+    assert_eq!(outcome.revision, 1);
+    assert_eq!(routing.graph(&rid("coding")).unwrap().revision, 1);
+
+    // The running session finishes its turn on the configuration it started with.
+    let mid_turn = RouteRequest {
+        harness: Some("codex".into()),
+        ..request("gemini-4-carbon-high", "sess:id:codex", false)
+    };
+    let (_, _, source) = run(&routing, mid_turn, NOW + 1);
+    assert_eq!(source, RouteSource::Default);
+    // Its next user turn uses the harness's graph.
+    let next_turn = RouteRequest {
+        harness: Some("codex".into()),
+        ..request("gemini-4-carbon-high", "sess:id:codex", true)
+    };
+    let (instance, _, source) = run(&routing, next_turn, NOW + 2);
+    assert_eq!((instance, source), (pid("agy"), RouteSource::Harness));
+    // A new session uses it at once.
+    let fresh = RouteRequest {
+        harness: Some("codex".into()),
+        ..request("gemini-4-carbon-high", "sess:id:new", false)
+    };
+    assert_eq!(run(&routing, fresh, NOW + 3).2, RouteSource::Harness);
+
+    // A commit that asks for it moves sessions at their next request.
+    commit_ops(
+        &routing,
+        &[Op::BindHarness {
+            harness: "codex".into(),
+            route: None,
+        }],
+        Apply::NextRequest,
+    );
+    let mid_turn = RouteRequest {
+        harness: Some("codex".into()),
+        ..request("gemini-4-carbon-high", "sess:id:codex", false)
+    };
+    assert_eq!(run(&routing, mid_turn, NOW + 4).2, RouteSource::Default);
+}
+
+#[test]
+fn concurrent_drafts_conflict_and_rebase_by_replaying_their_edits() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let a = routing
+        .open_changeset(Scope::Config, Author::default(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    let b = routing
+        .open_changeset(Scope::Config, Author::default(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    routing
+        .apply(
+            &a,
+            &[Op::CreateRoute {
+                id: rid("one"),
+                name: None,
+                from: Some(rid("default")),
+                root: None,
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    routing
+        .apply(
+            &b,
+            &[Op::CreateRoute {
+                id: rid("two"),
+                name: None,
+                from: Some(rid("default")),
+                root: None,
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    routing
+        .commit(
+            &a,
+            &CommitOptions::default(),
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    assert!(routing.diff(&b).unwrap().conflict.is_some());
+    let refused = routing.commit(
+        &b,
+        &CommitOptions::default(),
+        Author::default(),
+        NOW,
+        &dir(),
+    );
+    assert!(matches!(refused, Err(ManageError::Conflict(_))));
+    let rebased = routing
+        .commit(
+            &b,
+            &CommitOptions {
+                rebase: true,
+                ..CommitOptions::default()
+            },
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    assert_eq!(rebased.revision, 2);
+    let config = routing.config();
+    assert!(config.graphs.contains_key(&rid("one")) && config.graphs.contains_key(&rid("two")));
+    assert_eq!(routing.history().len(), 2);
+}
+
+#[test]
+fn invalid_drafts_are_not_committed_and_batches_are_all_or_nothing() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let cs = routing
+        .open_changeset(Scope::Config, Author::default(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    let view = routing
+        .apply(
+            &cs,
+            &[
+                Op::CreateRoute {
+                    id: rid("x"),
+                    name: None,
+                    from: None,
+                    root: None,
+                },
+                Op::Add {
+                    route: Some(rid("x")),
+                    parent: NodeId::root(),
+                    index: None,
+                    node: Node::instance(NodeId::default(), pid("ghost")),
+                },
+            ],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    assert!(!view.report.is_ok());
+    assert!(matches!(
+        routing.commit(
+            &cs,
+            &CommitOptions::default(),
+            Author::default(),
+            NOW,
+            &dir()
+        ),
+        Err(ManageError::Invalid(_))
+    ));
+    // A batch whose second edit fails leaves the draft as it was.
+    let before = routing.changeset(&cs).unwrap().summary.ops;
+    let refused = routing.apply(
+        &cs,
+        &[
+            Op::CreateRoute {
+                id: rid("y"),
+                name: None,
+                from: None,
+                root: None,
+            },
+            Op::Remove {
+                route: Some(rid("y")),
+                node: NodeId::root(),
+            },
+        ],
+        NOW,
+        &dir(),
+    );
+    assert!(matches!(refused, Err(ManageError::Op { index: 1, .. })));
+    let after = routing.changeset(&cs).unwrap();
+    assert_eq!(after.summary.ops, before);
+    assert!(!after.config.unwrap().graphs.contains_key(&rid("y")));
+    // Undo and redo.
+    routing.undo(&cs, &dir()).unwrap();
+    assert!(
+        !routing
+            .changeset(&cs)
+            .unwrap()
+            .config
+            .unwrap()
+            .graphs
+            .contains_key(&rid("x"))
+    );
+    routing.redo(&cs, &dir()).unwrap();
+    assert!(
+        routing
+            .changeset(&cs)
+            .unwrap()
+            .config
+            .unwrap()
+            .graphs
+            .contains_key(&rid("x"))
+    );
+    routing.discard(&cs).unwrap();
+    assert!(routing.changesets().is_empty());
+}
+
+#[test]
+fn a_session_is_tuned_rebound_and_saved_as_a_graph() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (first, session, _) = run(
+        &routing,
+        request("gemini-4-carbon-high", "sess:id:t", true),
+        NOW,
+    );
+    let session = session.unwrap();
+
+    // Rebind to the other account, at the next request.
+    let other = if first == pid("agy") {
+        pid("agy-2")
+    } else {
+        pid("agy")
+    };
+    let cs = routing
+        .open_changeset(Scope::Session(session.clone()), Author::default(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    routing
+        .apply(
+            &cs,
+            &[Op::Rebind {
+                instance: Some(other.clone()),
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    routing
+        .commit(
+            &cs,
+            &CommitOptions {
+                apply: Apply::NextRequest,
+                ..CommitOptions::default()
+            },
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    let (now_on, _, _) = run(
+        &routing,
+        request("gemini-4-carbon-high", "sess:id:t", false),
+        NOW + 1,
+    );
+    assert_eq!(now_on, other);
+
+    // Tune: add a fallback stage below the pool (paste vertical), from the next user turn.
+    let cs = routing
+        .open_changeset(Scope::Session(session.clone()), Author::default(), NOW)
+        .unwrap();
+    let draft_graph = cs.session.unwrap().graph;
+    let fragment = Fragment::of(vec![{
+        let mut n = Node::instance(NodeId::default(), pid("anthropic"));
+        n.models.map.insert("*".into(), "claude-sonnet-4-6".into());
+        n
+    }]);
+    routing
+        .apply(
+            &cs.summary.id,
+            &[Op::Paste {
+                route: None,
+                fragment,
+                at: Some(draft_graph.root.id.clone()),
+                axis: Axis::Vertical,
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    assert!(routing.diff(&cs.summary.id).unwrap().graph.is_some());
+    routing
+        .commit(
+            &cs.summary.id,
+            &CommitOptions::default(),
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    let pending = routing
+        .session_view(&session, NOW)
+        .unwrap()
+        .pending
+        .unwrap();
+    assert_eq!(pending.overlay, Some(true));
+    let (routed, _) = routing
+        .route(
+            request("gemini-4-carbon-high", "sess:id:t", false),
+            &dir(),
+            NOW + 2,
+        )
+        .unwrap();
+    assert_eq!(
+        routed.graph.source,
+        RouteSource::Default,
+        "mid-turn: not yet"
+    );
+    routing.gave_up(routed, None, NOW + 2);
+    let (routed, pick) = routing
+        .route(
+            request("gemini-4-carbon-high", "sess:id:t", true),
+            &dir(),
+            NOW + 3,
+        )
+        .unwrap();
+    assert_eq!(routed.graph.source, RouteSource::Overlay);
+    assert_eq!(
+        pick.instance, other,
+        "the overlay keeps the session's binding"
+    );
+    assert!(pick.can_fail_over);
+    routing.succeeded(routed, Some(5), NOW + 3, None);
+
+    // Save the tuned graph and move the session onto it.
+    let cs = routing
+        .open_changeset(Scope::Session(session.clone()), Author::default(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    let saved = routing
+        .save_as(
+            &cs,
+            &SaveAs {
+                id: rid("tuned"),
+                name: Some("Tuned".into()),
+                switch_session: true,
+                bind_harness: Some("pi".into()),
+                message: None,
+            },
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    assert!(saved.committed);
+    assert_eq!(
+        routing.graph(&rid("tuned")).unwrap().root.kind,
+        NodeKind::Chain
+    );
+    assert_eq!(
+        routing.config().bindings.harness.get("pi"),
+        Some(&rid("tuned"))
+    );
+    let (routed, _) = routing
+        .route(
+            request("gemini-4-carbon-high", "sess:id:t", true),
+            &dir(),
+            NOW + 4,
+        )
+        .unwrap();
+    assert_eq!(
+        (routed.graph.source, routed.graph.id.as_str()),
+        (RouteSource::Session, "tuned")
+    );
+}
+
+#[test]
+fn simulations_try_failures_without_touching_live_cooldowns() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let cs = routing
+        .open_changeset(Scope::Config, Author::default(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    routing
+        .apply(
+            &cs,
+            &[Op::CreateRoute {
+                id: rid("coding"),
+                name: None,
+                from: None,
+                root: Some(coding_root()),
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    let trace = routing
+        .simulate(
+            &cs,
+            &SimulateInput {
+                harness: None,
+                model: Some("gemini-4-carbon-high".into()),
+                session: None,
+                route: Some(rid("coding")),
+                failures: vec![SimulateFailure {
+                    instance: pid("agy"),
+                    error: ErrorClass::QuotaExhausted,
+                }],
+                seed: Some(3),
+                new_user_turn: true,
+            },
+            &dir(),
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(trace.result.status, TraceStatus::Ok);
+    assert_eq!(trace.result.instance, Some(pid("anthropic")));
+    assert_eq!(trace.result.model.as_deref(), Some("claude-sonnet-4-6"));
+    assert!(
+        routing.cooldowns(NOW).is_empty(),
+        "the live cooldowns are untouched"
+    );
+}
+
+#[test]
+fn failures_nothing_takes_over_cool_the_instance_and_fail_the_trace() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (mut routed, pick) = routing
+        .route(request("gpt-5.4", "sess:id:f", true), &dir(), NOW)
+        .unwrap();
+    assert!(!pick.can_fail_over);
+    assert!(
+        routing
+            .failed(
+                &mut routed,
+                ErrorClass::QuotaExhausted,
+                None,
+                NOW + 5,
+                &dir()
+            )
+            .is_none()
+    );
+    routing.gave_up(routed, Some(ErrorClass::QuotaExhausted), NOW + 5);
+    assert_eq!(routing.cooldowns(NOW + 5).len(), 1);
+    let trace = routing
+        .traces(&TraceFilter::default())
+        .into_iter()
+        .next()
+        .unwrap();
+    assert_eq!(trace.result.status, TraceStatus::Failed);
+    assert_eq!(trace.result.error, Some(ErrorClass::QuotaExhausted));
+    assert!(routing.clear_cooldowns(&pid("openai"), None, NOW + 6));
+}
+
+#[test]
+fn a_keyless_request_is_remembered_once_it_has_a_key() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (routed, _) = routing
+        .route(
+            RouteRequest {
+                model: Some("gpt-5.4".into()),
+                new_user_turn: true,
+                ..RouteRequest::default()
+            },
+            &dir(),
+            NOW,
+        )
+        .unwrap();
+    let outcome = routing.succeeded(routed, Some(1), NOW, None);
+    assert!(outcome.session.is_none());
+    let remember = outcome.remember.unwrap();
+    let session = routing.remember(&remember, &keys("conv:abc"), NOW).unwrap();
+    assert_eq!(
+        routing
+            .sessions()
+            .find(&keys("conv:abc"), NOW)
+            .map(|s| s.id),
+        Some(session)
+    );
+}
+
+#[test]
+fn the_configuration_and_drafts_survive_a_restart() {
+    let root = std::env::temp_dir().join(format!("lg-routing-svc-{}", uuid::Uuid::new_v4()));
+    {
+        let routing = Routing::open(Some(&root), &dir(), NOW);
+        commit_ops(
+            &routing,
+            &[Op::CreateRoute {
+                id: rid("coding"),
+                name: None,
+                from: None,
+                root: Some(coding_root()),
+            }],
+            Apply::NextUserTurn,
+        );
+        let cs = routing
+            .open_changeset(Scope::Config, Author::default(), NOW)
+            .unwrap()
+            .summary
+            .id;
+        routing
+            .apply(
+                &cs,
+                &[Op::SetDefault {
+                    route: rid("coding"),
+                }],
+                NOW,
+                &dir(),
+            )
+            .unwrap();
+        run(&routing, request("gpt-5.4", "sess:id:keep", true), NOW);
+        let (path, stored) = routing.take_sessions_to_write().unwrap();
+        liftgate_state_file::write_json_private(&path, &stored).unwrap();
+    }
+    let routing = Routing::open(Some(&root), &dir(), NOW);
+    assert_eq!(routing.revision(), 1);
+    assert!(routing.graph(&rid("coding")).is_some());
+    assert_eq!(routing.changesets().len(), 1, "the draft is still there");
+    assert!(
+        routing
+            .sessions()
+            .find(&keys("sess:id:keep"), NOW)
+            .is_some()
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn catalogs_list_models_with_their_instances_and_shares() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let catalog = routing.catalog(&RouteId::default_route(), &dir()).unwrap();
+    let gemini = catalog
+        .models
+        .iter()
+        .find(|m| m.id == "gemini-4-carbon-high")
+        .unwrap();
+    assert_eq!(gemini.served_by.len(), 2);
+    assert!(
+        gemini
+            .served_by
+            .iter()
+            .all(|s| (s.share - 0.5).abs() < 1e-9)
+    );
+    let gpt = catalog.models.iter().find(|m| m.id == "gpt-5.4").unwrap();
+    assert_eq!(gpt.served_by.len(), 1);
+    assert!((gpt.served_by[0].share - 1.0).abs() < 1e-9);
+    let overview = routing.overview(NOW);
+    assert_eq!(overview.graphs.len(), 1);
+    assert!(overview.graphs[0].automatic && overview.graphs[0].default);
+    assert_eq!(overview.harnesses.len(), 8);
+}

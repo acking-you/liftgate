@@ -104,13 +104,17 @@ pub(super) async fn probe_one(
     }
     let no_agy: Option<Arc<LiveAcpClient>> = None;
     match reg.probe_provider(id, &no_agy).await {
-        Ok(report) => ProviderTestRow {
-            provider_id: id.as_str().to_owned(),
-            ok: true,
-            report: Some(report),
-            error_kind: None,
-            error: None,
-        },
+        Ok(report) => {
+            // A passed test lets automatic pools (the default route graph) take the instance in.
+            let _ = reg.mark_verified(id, liftgate_server::telemetry::unix_timestamp_ms());
+            ProviderTestRow {
+                provider_id: id.as_str().to_owned(),
+                ok: true,
+                report: Some(report),
+                error_kind: None,
+                error: None,
+            }
+        }
         Err(err) => probe_failure_row(
             id,
             err.kind(),

@@ -27,6 +27,8 @@ use liftgate_provider_stateful::{
     },
     stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig},
 };
+use liftgate_route_graph::ErrorClass;
+use liftgate_routing::{Remember, Routed};
 use liftgate_tool_virtualizer::{
     LocalReplyKind, McpSessionCatalog, McpSessionOptions, ProtocolHint, VirtualizationTargetMode,
     VirtualizedCallDecision, VirtualizerBudget, VirtualizerPlanConfig, normalize_mcp_object_schema,
@@ -43,9 +45,9 @@ use liftgate_types::{
     harness_prompt::detect_harness_by_tools,
     model::{resolve_model_id, strip_model_effort_and_window_tags},
     provider::{
-        ApiKeySource, OptimizationMode, PromptCacheSemantics, ProviderDriverKind, ProviderFamily,
-        ProviderId, ProviderModelEntry, ProviderProfileConfig, ProviderRegistryConfig,
-        build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
+        ApiKeySource, OptimizationMode, OptimizationPolicy, PromptCacheSemantics,
+        ProviderDriverKind, ProviderFamily, ProviderId, ProviderModelEntry, ProviderProfileConfig,
+        ProviderRegistryConfig, build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
         build_native_api_bridge_rules, context_limits_for_driver,
     },
     session_key::{
@@ -85,7 +87,7 @@ const MAX_LOCAL_CONTINUATION_STEPS: usize = 8;
 
 pub use liftgate_provider_registry::{
     ProviderRegistry, ProviderRegistryError, ProviderSnapshot, RemovedStateDir,
-    ResolvedProvider as ResolvedRequestProvider, RouteHints, StoredResponseContinuation,
+    ResolvedProvider as ResolvedRequestProvider, StoredResponseContinuation,
     resolve_data_dir_against,
 };
 
@@ -107,6 +109,10 @@ pub struct ProviderRuntimeRegistry {
     /// requests never silently shift previously advertised slots after background catalog refreshes.
     claude_desktop_slots:
         std::sync::Mutex<HashMap<String, liftgate_desktop_catalog::ClaudeDesktopSlotPlan>>,
+    /// Route graphs, sessions, cooldowns and traces.
+    routing: liftgate_routing::Routing,
+    /// Every route trace as it is kept (`GET /api/traces/stream`).
+    traces: tokio::sync::broadcast::Sender<Arc<liftgate_route_graph::RouteTrace>>,
 }
 
 impl std::fmt::Debug for ProviderRuntimeRegistry {
@@ -225,7 +231,19 @@ impl ProviderRuntimeRegistry {
 
     #[must_use]
     pub fn from_registry(core: ProviderRegistry) -> Self {
+        let routing = liftgate_routing::Routing::open(
+            core.state_root().as_deref(),
+            &GatewayDirectory::new(&core, None, None),
+            crate::telemetry::unix_timestamp_ms(),
+        );
+        let (traces, _) = tokio::sync::broadcast::channel(256);
+        let sender = traces.clone();
+        routing.set_trace_listener(Arc::new(move |trace| {
+            let _ = sender.send(Arc::new(trace.clone()));
+        }));
         Self {
+            routing,
+            traces,
             core,
             scheduler: Default::default(),
             stateful_pool: StatefulSessionPool::default(),
@@ -327,49 +345,6 @@ impl ProviderRuntimeRegistry {
     /// Evicts all pooled stateful sessions across every provider.
     pub fn evict_all_stateful_providers(&self) -> usize {
         self.stateful_pool.evict_all()
-    }
-
-    /// Resolves the provider for a non-turn request (model catalogs, token counting).
-    pub fn resolve_for_request(
-        &self,
-        uri_path: &str,
-        headers: &HeaderMap,
-    ) -> Result<ResolvedRequestProvider, GatewayError> {
-        let (resolved, _) = self.resolve_for_turn_request(uri_path, headers, &[], None, None)?;
-        Ok(resolved)
-    }
-
-    /// Resolves the provider for a turn: explicit `/p/<spec>` or `x-liftgate-provider` overrides
-    /// first, then the provider the caller session is pinned to, then the active provider.
-    /// The flag is `true` when the caller chose the provider explicitly.
-    pub fn resolve_for_turn_request(
-        &self,
-        uri_path: &str,
-        headers: &HeaderMap,
-        body_session_keys: &[String],
-        previous_response_id: Option<&str>,
-        conv_anchor: Option<&str>,
-    ) -> Result<(ResolvedRequestProvider, bool), GatewayError> {
-        let session_keys = collect_all_session_lookup_keys(
-            headers,
-            body_session_keys,
-            previous_response_id,
-            conv_anchor,
-        );
-        let header_value = |name: &str| {
-            headers
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        };
-        let hints = RouteHints {
-            url_spec: extract_url_provider_spec(uri_path),
-            provider_header: header_value(HEADER_PROVIDER_ID),
-            optimization_header: header_value(HEADER_OPTIMIZATION_MODE),
-            session_keys: &session_keys,
-        };
-        Ok(self.core.resolve(&hints)?)
     }
 
     /// Live connectivity check behind `POST /api/telemetry/providers/test` and `lg provider test`.
@@ -488,6 +463,9 @@ mod tests;
 
 mod dispatch;
 pub use dispatch::*;
+
+mod routing;
+pub use routing::*;
 
 mod request;
 pub(crate) use request::*;

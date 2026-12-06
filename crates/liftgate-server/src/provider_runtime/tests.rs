@@ -90,18 +90,15 @@ fn native_tool_output_replay_keeps_a_stable_prefix_and_serves_the_omitted_middle
 }
 
 #[test]
-fn only_an_upstream_quota_or_rate_limit_moves_a_route_session() {
-    use liftgate_types::route::FallbackCondition;
+fn upstream_failures_are_classified_for_routing() {
+    use liftgate_route_graph::ErrorClass;
 
     let acp = |source| GatewayError::Acp { source };
     let quota = AcpError::UpstreamQuotaExhausted {
         model: "m".to_owned(),
         detail: "d".to_owned(),
     };
-    assert_eq!(
-        acp(quota).fallback_condition(),
-        Some(FallbackCondition::QuotaExhausted)
-    );
+    assert_eq!(acp(quota).error_class(), Some(ErrorClass::QuotaExhausted));
     let limited = AcpError::UpstreamRateLimited {
         model: "m".to_owned(),
         detail: "d".to_owned(),
@@ -110,8 +107,8 @@ fn only_an_upstream_quota_or_rate_limit_moves_a_route_session() {
         GatewayError::SharedAcp {
             source: Arc::new(limited)
         }
-        .fallback_condition(),
-        Some(FallbackCondition::RateLimited)
+        .error_class(),
+        Some(ErrorClass::RateLimited)
     );
     // An HTTP provider's quota and rate limit arrive as the same typed errors.
     let http_quota = PlatformApiError::QuotaExhausted {
@@ -119,8 +116,8 @@ fn only_an_upstream_quota_or_rate_limit_moves_a_route_session() {
         message: "billing".to_owned(),
     };
     assert_eq!(
-        map_platform_error_to_gateway(http_quota, "m").fallback_condition(),
-        Some(FallbackCondition::QuotaExhausted)
+        map_platform_error_to_gateway(http_quota, "m").error_class(),
+        Some(ErrorClass::QuotaExhausted)
     );
     let http_limited = PlatformApiError::RateLimited {
         status: 429,
@@ -128,29 +125,36 @@ fn only_an_upstream_quota_or_rate_limit_moves_a_route_session() {
         message: "slow down".to_owned(),
     };
     assert_eq!(
-        map_platform_error_to_gateway(http_limited, "m").fallback_condition(),
-        Some(FallbackCondition::RateLimited)
+        map_platform_error_to_gateway(http_limited, "m").error_class(),
+        Some(ErrorClass::RateLimited)
     );
-
-    for err in [
+    assert_eq!(
         acp(AcpError::ContextLengthExceeded {
             model: "m".to_owned(),
             detail: "too long".to_owned(),
-        }),
-        acp(AcpError::Cancelled),
-        acp(AcpError::TransportClosed),
+        })
+        .error_class(),
+        Some(ErrorClass::ContextOverflow)
+    );
+    assert_eq!(
         map_platform_error_to_gateway(
             PlatformApiError::UpstreamServer {
                 status: 503,
                 message: "overloaded".to_owned(),
             },
             "m",
-        ),
+        )
+        .error_class(),
+        Some(ErrorClass::UpstreamUnavailable)
+    );
+    // What the gateway itself refused is never an upstream failure to route around.
+    for err in [
+        acp(AcpError::Cancelled),
         GatewayError::Unauthorized,
         GatewayError::NotFound {
             resource: "route:missing".to_owned(),
         },
     ] {
-        assert_eq!(err.fallback_condition(), None, "{err:?}");
+        assert_eq!(err.error_class(), None, "{err:?}");
     }
 }

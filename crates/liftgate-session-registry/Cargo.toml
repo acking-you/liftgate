@@ -1,0 +1,19 @@
+[package]
+name = "liftgate-session-registry"
+description = "Liftgate's sessions: stable ids, caller keys as aliases, launch scope, the session's place in each route graph, its tuned graph and pending changes; bounded and persisted"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-route-graph = { workspace = true }
+liftgate-state-file = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }

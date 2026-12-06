@@ -7,11 +7,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use liftgate_provider_registry::ProviderRegistryError;
+use liftgate_route_graph::ErrorClass;
 use liftgate_types::{
     anthropic::{AnthropicErrorBody, AnthropicErrorEnvelope},
     error::{ProtocolError, format_error_chain},
     openai::{OpenAiErrorBody, OpenAiErrorEnvelope},
-    route::FallbackCondition,
 };
 use thiserror::Error;
 use tokio_util::codec::LinesCodecError;
@@ -213,49 +213,66 @@ pub enum GatewayError {
         source: ProviderRegistryError,
     },
 
-    /// A `route:<id>` request its route cannot take.
-    #[error("route `{route_id}` {refusal}")]
-    Route {
-        route_id: String,
-        refusal: RouteRefusal,
-    },
+    /// No graph or instance takes the request.
+    #[error("{0}")]
+    Route(RouteRefusal),
 }
 
-/// Why a route takes no request.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why routing found nowhere to send a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteRefusal {
-    /// It is switched off.
-    Disabled,
-    /// It names no member.
-    NoMembers,
-    /// None of its members' providers is enabled and holds its key.
-    NoReadyMember,
+    /// `route:<id>` names no graph.
+    UnknownRoute { route: String },
+    /// No instance of the graph serves the model, and the graph rejects unknown models.
+    ModelNotServed { model: String },
+    /// No instance of the graph can take the request now.
+    NoEligibleInstance,
 }
 
 impl std::fmt::Display for RouteRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Disabled => "is disabled",
-            Self::NoMembers => "names no member",
-            Self::NoReadyMember => "has no member ready",
-        })
+        match self {
+            Self::UnknownRoute { route } => write!(f, "unknown route `{route}`"),
+            Self::ModelNotServed { model } => {
+                write!(f, "no instance of the route serves model `{model}`")
+            }
+            Self::NoEligibleInstance => {
+                f.write_str("no instance of the route can take the request now")
+            }
+        }
     }
 }
 
 impl RouteRefusal {
-    const fn status(self) -> StatusCode {
+    const fn status(&self) -> StatusCode {
         match self {
-            Self::Disabled | Self::NoMembers => StatusCode::BAD_REQUEST,
-            Self::NoReadyMember => StatusCode::SERVICE_UNAVAILABLE,
+            Self::UnknownRoute { .. } | Self::ModelNotServed { .. } => StatusCode::NOT_FOUND,
+            Self::NoEligibleInstance => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
-    const fn kind(self) -> (&'static str, &'static str) {
+    const fn kind(&self) -> (&'static str, &'static str) {
         match self {
-            Self::Disabled => ("invalid_request_error", "route_disabled"),
-            Self::NoMembers => ("invalid_request_error", "route_without_members"),
-            Self::NoReadyMember => ("api_error", "no_eligible_route_member"),
+            Self::UnknownRoute { .. } => ("not_found_error", "route_not_found"),
+            Self::ModelNotServed { .. } => ("invalid_request_error", "model_not_found"),
+            Self::NoEligibleInstance => ("api_error", "no_eligible_instance"),
         }
+    }
+}
+
+impl From<liftgate_routing::RouteError> for GatewayError {
+    fn from(err: liftgate_routing::RouteError) -> Self {
+        Self::Route(match err {
+            liftgate_routing::RouteError::UnknownRoute(route) => RouteRefusal::UnknownRoute {
+                route: route.to_string(),
+            },
+            liftgate_routing::RouteError::NoRoute(liftgate_routing::NoRoute::ModelNotServed {
+                model,
+            }) => RouteRefusal::ModelNotServed { model },
+            liftgate_routing::RouteError::NoRoute(
+                liftgate_routing::NoRoute::NoEligibleInstance,
+            ) => RouteRefusal::NoEligibleInstance,
+        })
     }
 }
 
@@ -265,9 +282,6 @@ impl From<ProviderRegistryError> for GatewayError {
             ProviderRegistryError::UnknownProvider { provider_id } => Self::NotFound {
                 resource: format!("provider:{provider_id}"),
             },
-            ProviderRegistryError::UnknownRoute { route_id } => Self::NotFound {
-                resource: format!("route:{route_id}"),
-            },
             ProviderRegistryError::InvalidRouteSpec { spec } => Self::NotFound {
                 resource: format!("provider:{spec}"),
             },
@@ -275,18 +289,6 @@ impl From<ProviderRegistryError> for GatewayError {
             | ProviderRegistryError::ActiveProviderCannotBeDisabled { provider_id } => {
                 Self::ProviderDisabled { provider_id }
             }
-            ProviderRegistryError::RouteDisabled { route_id } => Self::Route {
-                route_id,
-                refusal: RouteRefusal::Disabled,
-            },
-            ProviderRegistryError::RouteWithoutMembers { route_id } => Self::Route {
-                route_id,
-                refusal: RouteRefusal::NoMembers,
-            },
-            ProviderRegistryError::NoEligibleRouteMember { route_id } => Self::Route {
-                route_id,
-                refusal: RouteRefusal::NoReadyMember,
-            },
             ProviderRegistryError::PreviousResponseNotFound { response_id } => {
                 Self::PreviousResponseNotFound { response_id }
             }
@@ -314,7 +316,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_status(source),
             Self::UpstreamProviderHttp { status, .. } => *status,
             Self::ProviderState { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Route { refusal, .. } => refusal.status(),
+            Self::Route(refusal) => refusal.status(),
         }
     }
 
@@ -337,7 +339,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_anthropic_status(source),
             Self::UpstreamProviderHttp { status, .. } => *status,
             Self::ProviderState { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Route { refusal, .. } => refusal.status(),
+            Self::Route(refusal) => refusal.status(),
         }
     }
 
@@ -415,7 +417,7 @@ impl GatewayError {
                 ..
             } => (*openai_type, *openai_code),
             Self::ProviderState { .. } => ("api_error", "provider_state_error"),
-            Self::Route { refusal, .. } => refusal.kind(),
+            Self::Route(refusal) => refusal.kind(),
         }
     }
 
@@ -434,7 +436,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_anthropic_error_type(source),
             Self::UpstreamProviderHttp { anthropic_type, .. } => anthropic_type,
             Self::ProviderState { .. } => "api_error",
-            Self::Route { refusal, .. } => refusal.kind().0,
+            Self::Route(refusal) => refusal.kind().0,
         }
     }
 
@@ -509,17 +511,34 @@ impl GatewayError {
             | Self::InvalidBody { .. }
             | Self::UpstreamProviderHttp { .. }
             | Self::ProviderState { .. }
-            | Self::Route { .. } => None,
+            | Self::Route(_) => None,
         }
     }
 
-    /// The route fallback condition this failure meets: an upstream quota running out or a rate
-    /// limit, as the upstream reported them. Any other failure is the turn's to report.
+    /// The class of this failure as routing sees it, judged from typed errors only: what a
+    /// route graph's conditions match. `None` for failures that are the caller's or the
+    /// gateway's own.
     #[must_use]
-    pub fn fallback_condition(&self) -> Option<FallbackCondition> {
+    pub fn error_class(&self) -> Option<ErrorClass> {
         match self {
-            Self::Acp { source } => Self::acp_fallback_condition(source),
-            Self::SharedAcp { source } => Self::acp_fallback_condition(source),
+            Self::Acp { source } => acp_error_class(source),
+            Self::SharedAcp { source } => acp_error_class(source),
+            Self::UpstreamProviderHttp {
+                status,
+                openai_code,
+                ..
+            } => Some(match (*status, *openai_code) {
+                (_, "upstream_transport_error") => ErrorClass::Connection,
+                (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _) => ErrorClass::AuthFailed,
+                (StatusCode::PAYMENT_REQUIRED, _) => ErrorClass::QuotaExhausted,
+                (StatusCode::TOO_MANY_REQUESTS, _) => ErrorClass::RateLimited,
+                (StatusCode::NOT_FOUND, _) => ErrorClass::ModelUnavailable,
+                (StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY, _) => {
+                    ErrorClass::InvalidRequest
+                }
+                (s, _) if s.is_server_error() => ErrorClass::UpstreamUnavailable,
+                _ => return None,
+            }),
             Self::Unauthorized
             | Self::PayloadTooLarge { .. }
             | Self::NotFound { .. }
@@ -527,32 +546,8 @@ impl GatewayError {
             | Self::PreviousResponseNotFound { .. }
             | Self::InvalidBody { .. }
             | Self::Protocol { .. }
-            | Self::UpstreamProviderHttp { .. }
             | Self::ProviderState { .. }
-            | Self::Route { .. } => None,
-        }
-    }
-
-    const fn acp_fallback_condition(source: &AcpError) -> Option<FallbackCondition> {
-        match source {
-            AcpError::UpstreamQuotaExhausted { .. } => Some(FallbackCondition::QuotaExhausted),
-            AcpError::UpstreamRateLimited { .. } => Some(FallbackCondition::RateLimited),
-            AcpError::ContextLengthExceeded { .. }
-            | AcpError::SpawnProcess { .. }
-            | AcpError::ProcessGroup { .. }
-            | AcpError::MissingStdioPipe { .. }
-            | AcpError::TransportClosed
-            | AcpError::LineCodec { .. }
-            | AcpError::EncodeJson { .. }
-            | AcpError::DecodeJson { .. }
-            | AcpError::Rpc { .. }
-            | AcpError::TurnTimeout { .. }
-            | AcpError::UpstreamAgentTerminated { .. }
-            | AcpError::CorruptedToolCallStream { .. }
-            | AcpError::UnclosedToolCallStream { .. }
-            | AcpError::EmptyUpstreamResponse { .. }
-            | AcpError::LocalContinuationLimit { .. }
-            | AcpError::Cancelled => None,
+            | Self::Route(_) => None,
         }
     }
 
@@ -622,7 +617,7 @@ impl GatewayError {
             Self::SharedAcp { source } => format_error_chain(source.as_ref()),
             Self::UpstreamProviderHttp { message, .. } => message.clone(),
             Self::ProviderState { source } => format_error_chain(source),
-            Self::Route { route_id, refusal } => format!("Route `{route_id}` {refusal}."),
+            Self::Route(refusal) => format!("{refusal}."),
         }
     }
 
@@ -679,5 +674,30 @@ impl GatewayError {
             },
         };
         (status, Json(body)).into_response()
+    }
+}
+
+/// The class of an upstream ACP failure as routing sees it.
+#[must_use]
+pub const fn acp_error_class(source: &AcpError) -> Option<ErrorClass> {
+    match source {
+        AcpError::UpstreamQuotaExhausted { .. } => Some(ErrorClass::QuotaExhausted),
+        AcpError::UpstreamRateLimited { .. } => Some(ErrorClass::RateLimited),
+        AcpError::ContextLengthExceeded { .. } => Some(ErrorClass::ContextOverflow),
+        AcpError::TurnTimeout { .. } => Some(ErrorClass::Timeout),
+        AcpError::SpawnProcess { .. }
+        | AcpError::ProcessGroup { .. }
+        | AcpError::MissingStdioPipe { .. }
+        | AcpError::TransportClosed
+        | AcpError::UpstreamAgentTerminated { .. } => Some(ErrorClass::Connection),
+        AcpError::CorruptedToolCallStream { .. }
+        | AcpError::UnclosedToolCallStream { .. }
+        | AcpError::EmptyUpstreamResponse { .. }
+        | AcpError::LineCodec { .. }
+        | AcpError::EncodeJson { .. }
+        | AcpError::DecodeJson { .. } => Some(ErrorClass::Protocol),
+        AcpError::Rpc { .. } | AcpError::LocalContinuationLimit { .. } | AcpError::Cancelled => {
+            None
+        }
     }
 }

@@ -23,6 +23,9 @@ liftgate-desktop-catalog.workspace = true
 liftgate-auto-update = { workspace = true }
 liftgate-harness = { workspace = true }
 liftgate-server = { workspace = true }
+liftgate-route-graph = { workspace = true }
+liftgate-routing = { workspace = true }
+liftgate-api-catalog = { workspace = true }
 liftgate-types = { workspace = true }
 dunce = { workspace = true }
 flate2 = { workspace = true }
@@ -31,7 +34,7 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tar = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process", "io-util", "sync", "time", "fs", "signal"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process", "io-util", "io-std", "sync", "time", "fs", "signal"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
 zip = { workspace = true }

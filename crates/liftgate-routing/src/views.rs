@@ -1,0 +1,717 @@
+//! What the dashboard, the CLI and agents read: graphs, harness bindings, sessions, catalogs,
+//! traces and cooldowns.
+
+use std::collections::{BTreeMap, HashMap};
+
+use liftgate_route_graph::{
+    CKind, CNode, CompiledGraph, HARNESSES, InstanceDirectory, NodeId, RouteGraph, RouteId,
+    RouteSource, RouteTrace, SessionRoute, TraceGraphRef, TraceStatus, leaf_serves,
+};
+use liftgate_route_orchestrator::Cooldown;
+use liftgate_routing_store::{CommitRecord, StoreError};
+use liftgate_session_registry::{LastRoute, SessionId, SessionRecord};
+use liftgate_types::provider::ProviderId;
+use serde::{Deserialize, Serialize};
+
+use crate::changeset::ChangesetSummary;
+use crate::request::{RouteError, RouteRequest};
+use crate::{ACTIVE_WINDOW_MS, Routing, lock};
+
+/// The whole routing picture.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Overview {
+    pub revision: u64,
+    pub default: RouteId,
+    pub graphs: Vec<GraphSummary>,
+    pub harnesses: Vec<HarnessInfo>,
+    pub cooldowns: Vec<Cooldown>,
+    pub changesets: Vec<ChangesetSummary>,
+    /// The latest commits, newest first.
+    pub history: Vec<CommitRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_error: Option<String>,
+}
+
+/// One graph in a list.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GraphSummary {
+    pub id: RouteId,
+    pub name: String,
+    pub revision: u64,
+    /// The global default graph.
+    pub default: bool,
+    /// Harnesses bound to it.
+    pub harnesses: Vec<String>,
+    /// Its instances, in order (automatic members expanded).
+    pub instances: Vec<ProviderId>,
+    pub nodes: usize,
+    /// Stages of its root chain (1 when the root is not a chain).
+    pub stages: usize,
+    /// It lists every instance by itself.
+    pub automatic: bool,
+    /// Sessions whose latest request used it.
+    pub sessions: usize,
+}
+
+/// A harness and the graph it uses.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HarnessInfo {
+    pub id: String,
+    pub label: String,
+    /// The graph it is bound to; `None` follows the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteId>,
+    /// The graph its requests use.
+    pub effective: RouteId,
+    pub sessions: usize,
+    /// The launchers that start it.
+    pub launchers: Vec<String>,
+}
+
+/// A pool's member a session sticks to (or was pinned to).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundMember {
+    pub pool: NodeId,
+    pub member: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<ProviderId>,
+    pub pinned: bool,
+}
+
+/// Changes a session waits to take.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PendingView {
+    pub on_user_turn: bool,
+    pub committed_ms: u64,
+    /// `Some(true)` sets a tuned graph, `Some(false)` drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<Option<RouteId>>,
+    #[serde(default)]
+    pub routes: Vec<String>,
+}
+
+/// One session as the API shows it. Its keys are shortened: they can name accounts.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SessionView {
+    pub id: SessionId,
+    pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<String>,
+    pub created_ms: u64,
+    pub last_active_ms: u64,
+    pub turns: u64,
+    pub active: bool,
+    /// The graph its next request uses.
+    pub graph: TraceGraphRef,
+    /// The graph it was moved to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_graph: Option<RouteId>,
+    /// The graph its tuned copy was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_base: Option<String>,
+    pub place: SessionRoute,
+    pub bound: Vec<BoundMember>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastRoute>,
+    pub config_revision: u64,
+    /// A newer configuration waits for its next user turn.
+    pub stale: bool,
+    /// The graph document (detail views only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<RouteGraph>,
+}
+
+/// Which sessions to list.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SessionFilter {
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
+    pub instance: Option<ProviderId>,
+    #[serde(default)]
+    pub active: Option<bool>,
+    #[serde(default)]
+    pub launch: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// Which traces to list.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TraceFilter {
+    #[serde(default)]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
+    pub instance: Option<ProviderId>,
+    #[serde(default)]
+    pub status: Option<TraceStatus>,
+    #[serde(default)]
+    pub before_ms: Option<u64>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+/// A graph's models and who serves them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GraphCatalog {
+    pub route: String,
+    pub revision: u64,
+    pub models: Vec<CatalogModel>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CatalogModel {
+    pub id: String,
+    pub served_by: Vec<CatalogServe>,
+    /// A `model@instance` entry.
+    #[serde(default)]
+    pub qualified: bool,
+}
+
+/// One leaf serving a model.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CatalogServe {
+    pub instance: ProviderId,
+    pub node: NodeId,
+    /// The model it sends instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_as: Option<String>,
+    /// Its share of new sessions for the model among the members of its pool.
+    pub share: f64,
+    pub ready: bool,
+}
+
+const HISTORY_SHOWN: usize = 20;
+
+fn launchers_of(harness: &str) -> Vec<String> {
+    let names: &[&str] = match harness {
+        "codex" => &["lg cx", "lg cxa"],
+        "claude-code" => &["lg cc"],
+        "claude-desktop" => &["lg cd"],
+        "opencode" => &["lg oc"],
+        "omp" => &["lg omp"],
+        "pi" => &["lg pi"],
+        "dsh" => &["lg dsh"],
+        _ => &[],
+    };
+    names.iter().map(|n| (*n).to_owned()).collect()
+}
+
+/// A key, cut short: keys can carry account ids.
+fn hint(alias: &str) -> String {
+    let cut: String = alias.chars().take(20).collect();
+    if cut.len() < alias.len() {
+        format!("{cut}…")
+    } else {
+        cut
+    }
+}
+
+impl Routing {
+    /// Everything at once.
+    #[must_use]
+    pub fn overview(&self, now_ms: u64) -> Overview {
+        let (revision, default, mut history) = {
+            let live = self.read_live();
+            (
+                live.current.revision,
+                live.current.config.bindings.default.clone(),
+                live.history.clone(),
+            )
+        };
+        history.reverse();
+        history.truncate(HISTORY_SHOWN);
+        Overview {
+            revision,
+            default,
+            graphs: self.graphs(now_ms),
+            harnesses: self.harnesses(now_ms),
+            cooldowns: self.health.list(now_ms),
+            changesets: self.changesets(),
+            history,
+            load_error: self.load_error.clone(),
+        }
+    }
+
+    /// Every graph.
+    #[must_use]
+    pub fn graphs(&self, now_ms: u64) -> Vec<GraphSummary> {
+        let snapshot = self.read_live().current.clone();
+        let sessions = self.sessions.list(now_ms);
+        snapshot
+            .config
+            .graphs
+            .values()
+            .map(|graph| {
+                let compiled = snapshot.compiled.get(&graph.id);
+                GraphSummary {
+                    id: graph.id.clone(),
+                    name: graph.name.clone(),
+                    revision: graph.revision,
+                    default: graph.id == snapshot.config.bindings.default,
+                    harnesses: snapshot.config.harnesses_of(&graph.id),
+                    instances: compiled.map(|c| c.instances()).unwrap_or_default(),
+                    nodes: graph.root.count(),
+                    stages: if graph.root.kind == liftgate_route_graph::NodeKind::Chain {
+                        graph.root.stages.len()
+                    } else {
+                        1
+                    },
+                    automatic: graph.root.auto_members.is_some(),
+                    sessions: sessions
+                        .iter()
+                        .filter(|s| {
+                            s.last
+                                .as_ref()
+                                .is_some_and(|l| l.graph == graph.id.as_str())
+                        })
+                        .count(),
+                }
+            })
+            .collect()
+    }
+
+    /// Every harness and its graph.
+    #[must_use]
+    pub fn harnesses(&self, now_ms: u64) -> Vec<HarnessInfo> {
+        let config = self.config();
+        let sessions = self.sessions.list(now_ms);
+        HARNESSES
+            .iter()
+            .map(|(id, label)| {
+                let route = config.bindings.harness.get(*id).cloned();
+                HarnessInfo {
+                    id: (*id).to_owned(),
+                    label: (*label).to_owned(),
+                    effective: route
+                        .clone()
+                        .unwrap_or_else(|| config.bindings.default.clone()),
+                    route,
+                    sessions: sessions
+                        .iter()
+                        .filter(|s| {
+                            liftgate_route_graph::normalize_harness(
+                                s.harness.as_deref().unwrap_or("other"),
+                            ) == *id
+                        })
+                        .count(),
+                    launchers: launchers_of(id),
+                }
+            })
+            .collect()
+    }
+
+    /// A graph's models.
+    #[must_use]
+    pub fn catalog(&self, id: &RouteId, dir: &impl InstanceDirectory) -> Option<GraphCatalog> {
+        let compiled = self.compiled(id)?;
+        Some(catalog_of(&compiled, dir))
+    }
+
+    /// The models a request would see: of the graph it would be routed with.
+    pub fn catalog_for(
+        &self,
+        req: &RouteRequest,
+        dir: &impl InstanceDirectory,
+        now_ms: u64,
+    ) -> Result<GraphCatalog, RouteError> {
+        let session = self.sessions.find(&req.keys, now_ms);
+        let harness = req
+            .harness
+            .clone()
+            .or_else(|| session.as_ref().and_then(|s| s.harness.clone()));
+        let snapshot = self.snapshot_for(session.as_ref(), true);
+        let (compiled, _, _) =
+            self.pick_graph(req, session.as_ref(), harness.as_deref(), &snapshot)?;
+        Ok(catalog_of(&compiled, dir))
+    }
+
+    /// The compiled graph a request would be routed with.
+    pub fn graph_for(
+        &self,
+        req: &RouteRequest,
+        now_ms: u64,
+    ) -> Result<std::sync::Arc<CompiledGraph>, RouteError> {
+        let session = self.sessions.find(&req.keys, now_ms);
+        let harness = req
+            .harness
+            .clone()
+            .or_else(|| session.as_ref().and_then(|s| s.harness.clone()));
+        let snapshot = self.snapshot_for(session.as_ref(), true);
+        let (compiled, _, _) =
+            self.pick_graph(req, session.as_ref(), harness.as_deref(), &snapshot)?;
+        Ok(compiled)
+    }
+
+    /// Revisions of graph `id`, newest first.
+    pub fn revisions(&self, id: &RouteId) -> Result<Vec<u64>, StoreError> {
+        let mut out = self.store.revisions(id)?;
+        if let Some(current) = self.graph(id).map(|g| g.revision)
+            && !out.contains(&current)
+        {
+            out.insert(0, current);
+        }
+        Ok(out)
+    }
+
+    /// Revision `revision` of graph `id`.
+    pub fn revision_graph(
+        &self,
+        id: &RouteId,
+        revision: u64,
+    ) -> Result<Option<RouteGraph>, StoreError> {
+        if let Some(graph) = self.graph(id).filter(|g| g.revision == revision) {
+            return Ok(Some(graph));
+        }
+        self.store.revision(id, revision)
+    }
+
+    /// The commit log, newest first.
+    #[must_use]
+    pub fn history(&self) -> Vec<CommitRecord> {
+        let mut out = self.read_live().history.clone();
+        out.reverse();
+        out
+    }
+
+    /// Sessions, most recently active first.
+    #[must_use]
+    pub fn session_views(&self, filter: &SessionFilter, now_ms: u64) -> Vec<SessionView> {
+        let snapshot = self.read_live().current.clone();
+        let mut out: Vec<SessionView> = self
+            .sessions
+            .list(now_ms)
+            .iter()
+            .map(|s| self.session_view_of(s, &snapshot, now_ms, false))
+            .filter(|v| {
+                filter
+                    .harness
+                    .as_ref()
+                    .is_none_or(|h| v.harness.as_ref() == Some(h))
+                    && filter.route.as_ref().is_none_or(|r| &v.graph.id == r)
+                    && filter
+                        .instance
+                        .as_ref()
+                        .is_none_or(|i| v.last.as_ref().is_some_and(|l| &l.instance == i))
+                    && filter.active.is_none_or(|a| v.active == a)
+                    && filter
+                        .launch
+                        .as_ref()
+                        .is_none_or(|l| v.launch.as_ref() == Some(l))
+            })
+            .collect();
+        out.truncate(filter.limit.unwrap_or(500).min(2_048));
+        out
+    }
+
+    /// One session, with the graph document it runs on.
+    #[must_use]
+    pub fn session_view(&self, id: &SessionId, now_ms: u64) -> Option<SessionView> {
+        let snapshot = self.read_live().current.clone();
+        let session = self.sessions.get(id)?;
+        Some(self.session_view_of(&session, &snapshot, now_ms, true))
+    }
+
+    fn session_view_of(
+        &self,
+        session: &SessionRecord,
+        snapshot: &crate::Snapshot,
+        now_ms: u64,
+        detail: bool,
+    ) -> SessionView {
+        let effective = self.effective_graph(session, snapshot);
+        let (graph, document) = match &effective {
+            Some((graph, source, revision)) => (
+                TraceGraphRef {
+                    id: graph.id.to_string(),
+                    revision: *revision,
+                    overlay: *source == RouteSource::Overlay,
+                    source: *source,
+                },
+                detail.then(|| graph.clone()),
+            ),
+            None => (
+                TraceGraphRef {
+                    id: snapshot.config.bindings.default.to_string(),
+                    revision: 0,
+                    overlay: false,
+                    source: RouteSource::Default,
+                },
+                None,
+            ),
+        };
+        let key = if graph.overlay {
+            "overlay".to_owned()
+        } else {
+            graph.id.clone()
+        };
+        let place = session.routes.get(&key).cloned().unwrap_or_default();
+        let compiled = if graph.overlay {
+            session
+                .overlay
+                .as_ref()
+                .map(|o| std::sync::Arc::clone(&o.compiled))
+        } else {
+            RouteId::try_new(&graph.id)
+                .ok()
+                .and_then(|id| snapshot.compiled.get(&id).cloned())
+        };
+        let member_instance = |member: &NodeId| {
+            compiled
+                .as_ref()
+                .and_then(|c| c.index_of(member).and_then(|i| c.node(i)))
+                .and_then(CNode::instance)
+                .cloned()
+        };
+        let mut bound: Vec<BoundMember> = place
+            .bindings
+            .iter()
+            .filter(|(pool, _)| !place.pins.contains_key(*pool))
+            .map(|(pool, member)| BoundMember {
+                pool: pool.clone(),
+                member: member.clone(),
+                instance: member_instance(member),
+                pinned: false,
+            })
+            .collect();
+        bound.extend(place.pins.iter().map(|(pool, member)| BoundMember {
+            pool: pool.clone(),
+            member: member.clone(),
+            instance: member_instance(member),
+            pinned: true,
+        }));
+        SessionView {
+            id: session.id.clone(),
+            aliases: session
+                .aliases
+                .iter()
+                .rev()
+                .take(3)
+                .map(|a| hint(a))
+                .collect(),
+            harness: session.harness.clone(),
+            launch: session.launch.clone(),
+            created_ms: session.created_ms,
+            last_active_ms: session.last_active_ms,
+            turns: session.turns,
+            active: now_ms.saturating_sub(session.last_active_ms) <= ACTIVE_WINDOW_MS,
+            chosen_graph: session.graph.clone(),
+            overlay_base: session.overlay.as_ref().map(|o| o.base.clone()),
+            graph,
+            place,
+            bound,
+            pending: session.pending.as_ref().map(|p| PendingView {
+                on_user_turn: p.on_user_turn,
+                committed_ms: p.committed_ms,
+                overlay: p.overlay.as_ref().map(Option::is_some),
+                graph: p.graph.clone(),
+                routes: p.routes.keys().cloned().collect(),
+            }),
+            last: session.last.clone(),
+            config_revision: session.config_revision,
+            stale: session.config_revision < snapshot.revision,
+            document,
+        }
+    }
+
+    /// The sessions of one launch, most recently active first: the caller's own comes first.
+    #[must_use]
+    pub fn launch_sessions(&self, launch: &str, now_ms: u64) -> Vec<SessionView> {
+        self.session_views(
+            &SessionFilter {
+                launch: Some(launch.to_owned()),
+                ..SessionFilter::default()
+            },
+            now_ms,
+        )
+    }
+
+    /// Ends a session.
+    pub fn end_session(&self, id: &SessionId) -> bool {
+        lock(&self.changesets).retain(|_, cs| cs.scope != crate::Scope::Session(id.clone()));
+        self.sessions.end(id)
+    }
+
+    /// Traces, newest first.
+    #[must_use]
+    pub fn traces(&self, filter: &TraceFilter) -> Vec<RouteTrace> {
+        lock(&self.traces)
+            .iter()
+            .rev()
+            .filter(|t| {
+                filter
+                    .session
+                    .as_ref()
+                    .is_none_or(|s| t.session.as_ref() == Some(s))
+                    && filter.route.as_ref().is_none_or(|r| &t.graph.id == r)
+                    && filter
+                        .instance
+                        .as_ref()
+                        .is_none_or(|i| t.result.instance.as_ref() == Some(i))
+                    && filter.status.is_none_or(|s| t.result.status == s)
+                    && filter.before_ms.is_none_or(|b| t.started_ms < b)
+            })
+            .take(filter.limit.unwrap_or(100).min(crate::MAX_TRACES))
+            .cloned()
+            .collect()
+    }
+
+    #[must_use]
+    pub fn trace(&self, id: &str) -> Option<RouteTrace> {
+        lock(&self.traces)
+            .iter()
+            .rev()
+            .find(|t| t.id == id)
+            .cloned()
+    }
+
+    #[must_use]
+    pub fn cooldowns(&self, now_ms: u64) -> Vec<Cooldown> {
+        self.health.list(now_ms)
+    }
+
+    /// Ends `instance`'s cooldowns (every one, or only `model`'s); whether any was active.
+    pub fn clear_cooldowns(&self, instance: &ProviderId, model: Option<&str>, now_ms: u64) -> bool {
+        self.health.clear(instance, model, now_ms)
+    }
+}
+
+/// The models of a compiled graph, by first appearance.
+#[must_use]
+pub fn catalog_of(graph: &CompiledGraph, dir: &impl InstanceDirectory) -> GraphCatalog {
+    let mut models: Vec<CatalogModel> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    let leaves = graph.leaves_under(CompiledGraph::ROOT);
+    let offered: BTreeMap<usize, Vec<(String, Option<String>)>> = leaves
+        .iter()
+        .filter_map(|&leaf| {
+            let node = graph.node(leaf)?;
+            let CKind::Instance {
+                instance,
+                models: rule,
+            } = &node.kind
+            else {
+                return None;
+            };
+            let catalog = dir.models(instance);
+            let mut names: Vec<String> = if catalog.is_empty() {
+                rule.only.clone()
+            } else {
+                catalog
+            };
+            names.extend(rule.map.keys().filter(|k| *k != "*").cloned());
+            let mut out = Vec::new();
+            for name in names {
+                let native = dir.serves(instance, &name);
+                if let Some(served) = leaf_serves(rule, native, &name)
+                    && !out
+                        .iter()
+                        .any(|(n, _): &(String, Option<String>)| n == &name)
+                {
+                    let mapped = (served != name).then_some(served);
+                    out.push((name, mapped));
+                }
+            }
+            Some((leaf, out))
+        })
+        .collect();
+    for (&leaf, names) in &offered {
+        let Some(node) = graph.node(leaf) else {
+            continue;
+        };
+        let Some(instance) = node.instance().cloned() else {
+            continue;
+        };
+        for (name, served_as) in names {
+            let share = share_of(graph, leaf, name, &offered);
+            let serve = CatalogServe {
+                instance: instance.clone(),
+                node: node.id.clone(),
+                served_as: served_as.clone(),
+                share,
+                ready: dir.ready(&instance),
+            };
+            match index.get(name) {
+                Some(&i) => {
+                    if let Some(model) = models.get_mut(i) {
+                        model.served_by.push(serve);
+                    }
+                }
+                None => {
+                    index.insert(name.clone(), models.len());
+                    models.push(CatalogModel {
+                        id: name.clone(),
+                        served_by: vec![serve],
+                        qualified: false,
+                    });
+                }
+            }
+        }
+    }
+    if graph.qualified {
+        let qualified: Vec<CatalogModel> = models
+            .iter()
+            .flat_map(|m| {
+                m.served_by.iter().map(|s| CatalogModel {
+                    id: format!("{}@{}", m.id, s.instance),
+                    served_by: vec![CatalogServe {
+                        share: 1.0,
+                        ..s.clone()
+                    }],
+                    qualified: true,
+                })
+            })
+            .collect();
+        models.extend(qualified);
+    }
+    GraphCatalog {
+        route: graph.id.clone(),
+        revision: graph.revision,
+        models,
+    }
+}
+
+/// A leaf's share of `model` among the members of its pool that offer it.
+fn share_of(
+    graph: &CompiledGraph,
+    leaf: usize,
+    model: &str,
+    offered: &BTreeMap<usize, Vec<(String, Option<String>)>>,
+) -> f64 {
+    let Some(node) = graph.node(leaf) else {
+        return 0.0;
+    };
+    let Some(parent) = node.parent.and_then(|p| graph.node(p)) else {
+        return 1.0;
+    };
+    let CKind::Pool { members, .. } = &parent.kind else {
+        return 1.0;
+    };
+    let offers = |member: usize| {
+        graph.leaves_under(member).iter().any(|l| {
+            offered
+                .get(l)
+                .is_some_and(|names| names.iter().any(|(n, _)| n == model))
+        })
+    };
+    let total: u64 = members
+        .iter()
+        .filter(|&&m| offers(m))
+        .filter_map(|&m| graph.node(m))
+        .map(|m| u64::from(m.weight_for(Some(model))))
+        .sum();
+    if total == 0 {
+        return 0.0;
+    }
+    f64::from(node.weight_for(Some(model))) / total as f64
+}

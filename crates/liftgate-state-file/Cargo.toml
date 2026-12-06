@@ -1,0 +1,17 @@
+[package]
+name = "liftgate-state-file"
+description = "Owner-only atomic JSON state files for Liftgate: lenient and strict reads, sibling temp file + fsync + rename writes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }

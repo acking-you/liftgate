@@ -923,6 +923,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-api-catalog"
+version = "0.3.20"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "liftgate-auto-update"
 version = "0.3.20"
 dependencies = [
@@ -986,6 +994,7 @@ dependencies = [
  "dunce",
  "flate2",
  "libc",
+ "liftgate-api-catalog",
  "liftgate-auto-update",
  "liftgate-cli-args",
  "liftgate-desktop-catalog",
@@ -996,6 +1005,8 @@ dependencies = [
  "liftgate-provider-instances",
  "liftgate-provider-quota",
  "liftgate-proxy-env",
+ "liftgate-route-graph",
+ "liftgate-routing",
  "liftgate-server",
  "liftgate-transfer-progress",
  "liftgate-types",
@@ -1093,6 +1104,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-mcp-gateway"
+version = "0.3.20"
+dependencies = [
+ "liftgate-api-catalog",
+ "serde_json",
+]
+
+[[package]]
 name = "liftgate-media-retention"
 version = "0.3.20"
 dependencies = [
@@ -1157,7 +1176,6 @@ version = "0.3.20"
 dependencies = [
  "dunce",
  "liftgate-provider-instances",
- "liftgate-route-orchestrator",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -1185,10 +1203,53 @@ name = "liftgate-proxy-env"
 version = "0.3.20"
 
 [[package]]
-name = "liftgate-route-orchestrator"
+name = "liftgate-route-graph"
 version = "0.3.20"
 dependencies = [
  "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "liftgate-route-orchestrator"
+version = "0.3.20"
+dependencies = [
+ "liftgate-route-graph",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "liftgate-routing"
+version = "0.3.20"
+dependencies = [
+ "liftgate-route-graph",
+ "liftgate-route-orchestrator",
+ "liftgate-routing-store",
+ "liftgate-session-registry",
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-routing-store"
+version = "0.3.20"
+dependencies = [
+ "liftgate-route-graph",
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -1210,12 +1271,14 @@ dependencies = [
  "libc",
  "liftgate-acp-banners",
  "liftgate-agy-instances",
+ "liftgate-api-catalog",
  "liftgate-context-capture",
  "liftgate-desktop-catalog",
  "liftgate-executable-path",
  "liftgate-grounding-redirect",
  "liftgate-launcher-history",
  "liftgate-login-sessions",
+ "liftgate-mcp-gateway",
  "liftgate-media-retention",
  "liftgate-provider-http",
  "liftgate-provider-instances",
@@ -1223,6 +1286,8 @@ dependencies = [
  "liftgate-provider-registry",
  "liftgate-provider-stateful",
  "liftgate-proxy-env",
+ "liftgate-route-graph",
+ "liftgate-routing",
  "liftgate-scheduler",
  "liftgate-task-runner",
  "liftgate-tool-failures",
@@ -1245,6 +1310,28 @@ dependencies = [
 [[package]]
 name = "liftgate-session-aliases"
 version = "0.3.20"
+
+[[package]]
+name = "liftgate-session-registry"
+version = "0.3.20"
+dependencies = [
+ "liftgate-route-graph",
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-state-file"
+version = "0.3.20"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
 
 [[package]]
 name = "liftgate-task-runner"
@@ -1311,11 +1398,14 @@ dependencies = [
  "liftgate-cli-args",
  "liftgate-core",
  "liftgate-display-format",
+ "liftgate-route-graph",
+ "liftgate-routing",
  "liftgate-server",
  "liftgate-transfer-progress",
  "liftgate-types",
  "owo-colors",
  "ratatui",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",

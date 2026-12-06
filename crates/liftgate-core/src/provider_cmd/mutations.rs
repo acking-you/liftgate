@@ -754,11 +754,13 @@ mod tests {
         let after_stored = reg.profile(&stored_id).unwrap();
         assert_eq!(after_stored.auth, ApiKeySource::None);
         assert!(!reg.has_stored_key(&stored_id));
-        let (resolved_stored, _) = reg
-            .resolve(&liftgate_server::provider_runtime::RouteHints {
-                url_spec: Some("codex-stored"),
-                ..Default::default()
-            })
+        let resolved_stored = reg
+            .resolve_instance(
+                &stored_id,
+                liftgate_types::provider::ProviderRouteSource::Path,
+                None,
+                None,
+            )
             .unwrap();
         assert!(resolved_stored.api_key.is_none());
 
@@ -774,11 +776,13 @@ mod tests {
         select_cli_auth(&reg, env_prof).unwrap();
         let after_env = reg.profile(&env_id).unwrap();
         assert_eq!(after_env.auth, ApiKeySource::None);
-        let (resolved_env, _) = reg
-            .resolve(&liftgate_server::provider_runtime::RouteHints {
-                url_spec: Some("codex-env"),
-                ..Default::default()
-            })
+        let resolved_env = reg
+            .resolve_instance(
+                &env_id,
+                liftgate_types::provider::ProviderRouteSource::Path,
+                None,
+                None,
+            )
             .unwrap();
         assert!(resolved_env.api_key.is_none());
 

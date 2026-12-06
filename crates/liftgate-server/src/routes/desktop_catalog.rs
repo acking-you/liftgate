@@ -176,22 +176,18 @@ pub(super) async fn handle_claude_desktop_models<B: AcpBackend>(
         Ok(plan) => plan,
         Err(err) => return err.into_anthropic_response(),
     };
-    let resolved_prov = match state
-        .telemetry
-        .provider_registry()
-        .resolve_for_request(uri.path(), &headers)
-    {
-        Ok(r) => r,
+    let resolved_prov = match preferred_profile(&state, &uri, &headers) {
+        Ok(profile) => profile,
         Err(err) => return err.into_anthropic_response(),
     };
     let (default_model_id, available) =
-        claude_desktop_available_models(&state, &resolved_prov.profile).await;
+        claude_desktop_available_models(&state, &resolved_prov).await;
     let default_base = liftgate_types::model::strip_known_effort_suffix(default_model_id.as_str());
 
-    let meta = ProviderModelMeta::new(&state, &resolved_prov.profile);
+    let meta = ProviderModelMeta::new(&state, &resolved_prov);
     let mut families = desktop_families(
         &state,
-        &resolved_prov.profile,
+        &resolved_prov,
         &available,
         session_slot_plan.as_ref(),
     );

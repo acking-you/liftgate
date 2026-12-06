@@ -101,9 +101,15 @@ pub enum ProviderRouteSource {
     Path,
     /// The `x-liftgate-provider` request header.
     Header,
-    /// The provider the caller's session is pinned to.
+    /// The member the caller's session sticks to in its graph.
     SessionPin,
-    /// The active provider, used when nothing else applies.
+    /// The session's own tuned graph.
+    Overlay,
+    /// A graph the session was moved to.
+    Session,
+    /// The graph the request's harness is bound to.
+    Harness,
+    /// The global default graph, used when nothing else applies.
     #[default]
     Default,
     /// A rule this build does not know, reported by a newer gateway.

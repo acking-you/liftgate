@@ -1,0 +1,357 @@
+//! The compiled, read-only form of a graph that requests are routed with: automatic members
+//! expanded, every node in one indexed arena.
+
+use std::collections::{BTreeMap, HashMap};
+
+use liftgate_types::provider::{OptimizationPolicy, ProviderId};
+
+use crate::ids::NodeId;
+use crate::model::{
+    AllCooling, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, ModelRule, Node, NodeKind,
+    ReturnPolicy, RouteGraph, Select, Stick, UnknownModel, When,
+};
+
+/// A compiled graph.
+#[derive(Clone, Debug)]
+pub struct CompiledGraph {
+    /// The graph's id; `instance:<id>` for the one-instance graph of an explicit request.
+    pub id: String,
+    pub name: String,
+    pub revision: u64,
+    pub preferred: Option<ProviderId>,
+    pub on_unknown_model: UnknownModel,
+    pub qualified: bool,
+    nodes: Vec<CNode>,
+    index: HashMap<NodeId, usize>,
+}
+
+/// One node of a [`CompiledGraph`].
+#[derive(Clone, Debug)]
+pub struct CNode {
+    pub id: NodeId,
+    pub parent: Option<usize>,
+    /// Position among the parent's children.
+    pub slot: usize,
+    pub weight: Option<u32>,
+    pub model_weights: BTreeMap<String, u32>,
+    pub when: Option<When>,
+    pub optimization: Option<OptimizationPolicy>,
+    pub kind: CKind,
+}
+
+/// What a compiled node does.
+#[derive(Clone, Debug)]
+pub enum CKind {
+    Instance {
+        instance: ProviderId,
+        models: ModelRule,
+    },
+    Pool {
+        members: Vec<usize>,
+        select: Select,
+        stick: Stick,
+        failover: Option<When>,
+        all_cooling: AllCooling,
+    },
+    Chain {
+        stages: Vec<usize>,
+        ret: ReturnPolicy,
+        max_attempts: u8,
+        max_failover_ms: u64,
+    },
+    /// A kind this version does not know, or a leaf without an instance: never routed to.
+    Inert,
+}
+
+impl CNode {
+    /// The weight in the parent pool for `model`.
+    #[must_use]
+    pub fn weight_for(&self, model: Option<&str>) -> u32 {
+        model
+            .and_then(|m| self.model_weights.get(m).copied())
+            .or(self.weight)
+            .unwrap_or(1)
+    }
+
+    #[must_use]
+    pub const fn instance(&self) -> Option<&ProviderId> {
+        match &self.kind {
+            CKind::Instance { instance, .. } => Some(instance),
+            CKind::Pool { .. } | CKind::Chain { .. } | CKind::Inert => None,
+        }
+    }
+
+    #[must_use]
+    pub fn children(&self) -> &[usize] {
+        match &self.kind {
+            CKind::Pool { members, .. } => members,
+            CKind::Chain { stages, .. } => stages,
+            CKind::Instance { .. } | CKind::Inert => &[],
+        }
+    }
+}
+
+impl CompiledGraph {
+    /// The arena index of the root.
+    pub const ROOT: usize = 0;
+
+    /// Compiles `graph`; `instances` (in order) become the members of automatic pools and
+    /// `preferred_fallback` the preferred instance when the graph names none.
+    #[must_use]
+    pub fn compile(
+        graph: &RouteGraph,
+        instances: &[ProviderId],
+        preferred_fallback: Option<ProviderId>,
+    ) -> Self {
+        let mut out = Self {
+            id: graph.id.as_str().to_owned(),
+            name: graph.name.clone(),
+            revision: graph.revision,
+            preferred: graph.preferred.clone().or(preferred_fallback),
+            on_unknown_model: graph.unknown_model(),
+            qualified: graph.catalog.qualified,
+            nodes: Vec::new(),
+            index: HashMap::new(),
+        };
+        out.push(&graph.root, None, 0, instances);
+        out
+    }
+
+    /// The graph of a request that named `instance`: that instance alone.
+    #[must_use]
+    pub fn single(instance: &ProviderId) -> Self {
+        let leaf = Node::instance(NodeId::root(), instance.clone());
+        let mut out = Self {
+            id: format!("instance:{instance}"),
+            name: instance.as_str().to_owned(),
+            revision: 0,
+            preferred: Some(instance.clone()),
+            on_unknown_model: UnknownModel::Preferred,
+            qualified: false,
+            nodes: Vec::new(),
+            index: HashMap::new(),
+        };
+        out.push(&leaf, None, 0, &[]);
+        out
+    }
+
+    fn push(
+        &mut self,
+        node: &Node,
+        parent: Option<usize>,
+        slot: usize,
+        instances: &[ProviderId],
+    ) -> usize {
+        let idx = self.nodes.len();
+        self.nodes.push(CNode {
+            id: node.id.clone(),
+            parent,
+            slot,
+            weight: node.weight,
+            model_weights: node.model_weights.clone(),
+            when: node.when.clone(),
+            optimization: node.optimization.clone(),
+            kind: CKind::Inert,
+        });
+        if !node.id.is_unset() {
+            self.index.entry(node.id.clone()).or_insert(idx);
+        }
+        let kind = match node.kind {
+            NodeKind::Instance => match &node.instance {
+                Some(instance) => CKind::Instance {
+                    instance: instance.clone(),
+                    models: node.models.clone(),
+                },
+                None => CKind::Inert,
+            },
+            NodeKind::Pool => {
+                let mut members: Vec<usize> = node
+                    .members
+                    .iter()
+                    .enumerate()
+                    .map(|(i, child)| self.push(child, Some(idx), i, instances))
+                    .collect();
+                if let Some(auto) = &node.auto_members {
+                    let explicit = node
+                        .members
+                        .iter()
+                        .filter_map(|m| m.instance.as_ref())
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    for instance in instances {
+                        if auto.exclude.contains(instance) || explicit.contains(instance) {
+                            continue;
+                        }
+                        let mut leaf = Node::instance(
+                            NodeId::synthetic(format!("{}.{instance}", node.id)),
+                            instance.clone(),
+                        );
+                        leaf.weight = auto.weights.get(instance).copied();
+                        let slot = members.len();
+                        members.push(self.push(&leaf, Some(idx), slot, instances));
+                    }
+                }
+                CKind::Pool {
+                    members,
+                    select: node.select_or_default(),
+                    stick: node.stick_or_default(),
+                    failover: node.failover.clone(),
+                    all_cooling: node.when_all_cooling.unwrap_or_default(),
+                }
+            }
+            NodeKind::Chain => CKind::Chain {
+                stages: node
+                    .stages
+                    .iter()
+                    .enumerate()
+                    .map(|(i, child)| self.push(child, Some(idx), i, instances))
+                    .collect(),
+                ret: node.return_policy.unwrap_or_default(),
+                max_attempts: node.max_attempts.unwrap_or(DEFAULT_MAX_ATTEMPTS).max(1),
+                max_failover_ms: node.max_failover_ms.unwrap_or(DEFAULT_MAX_FAILOVER_MS),
+            },
+            NodeKind::Unknown => CKind::Inert,
+        };
+        if let Some(slot) = self.nodes.get_mut(idx) {
+            slot.kind = kind;
+        }
+        idx
+    }
+
+    #[must_use]
+    pub fn nodes(&self) -> &[CNode] {
+        &self.nodes
+    }
+
+    #[must_use]
+    pub fn node(&self, idx: usize) -> Option<&CNode> {
+        self.nodes.get(idx)
+    }
+
+    #[must_use]
+    pub fn index_of(&self, id: &NodeId) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    /// Indices from the root down to `idx`, both included.
+    #[must_use]
+    pub fn path_to(&self, idx: usize) -> Vec<usize> {
+        let mut path = Vec::new();
+        let mut cursor = Some(idx);
+        while let Some(i) = cursor {
+            path.push(i);
+            cursor = self.nodes.get(i).and_then(|n| n.parent);
+            if path.len() > self.nodes.len() {
+                break;
+            }
+        }
+        path.reverse();
+        path
+    }
+
+    /// Leaves at and below `idx`, in tree order.
+    #[must_use]
+    pub fn leaves_under(&self, idx: usize) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut stack = vec![idx];
+        while let Some(i) = stack.pop() {
+            let Some(node) = self.nodes.get(i) else {
+                continue;
+            };
+            match &node.kind {
+                CKind::Instance { .. } => out.push(i),
+                CKind::Pool { .. } | CKind::Chain { .. } => {
+                    stack.extend(node.children().iter().rev().copied());
+                }
+                CKind::Inert => {}
+            }
+        }
+        out
+    }
+
+    /// The distinct instances of the graph, in tree order.
+    #[must_use]
+    pub fn instances(&self) -> Vec<ProviderId> {
+        let mut out: Vec<ProviderId> = Vec::new();
+        for leaf in self.leaves_under(Self::ROOT) {
+            if let Some(instance) = self.nodes.get(leaf).and_then(CNode::instance)
+                && !out.contains(instance)
+            {
+                out.push(instance.clone());
+            }
+        }
+        out
+    }
+
+    /// The pins and stages that send a session to the first leaf of `instance`: what a rebind
+    /// commits. `None` when the graph has no such leaf.
+    #[must_use]
+    pub fn route_to_instance(
+        &self,
+        instance: &ProviderId,
+    ) -> Option<(BTreeMap<NodeId, NodeId>, BTreeMap<NodeId, u8>)> {
+        let leaf = self
+            .leaves_under(Self::ROOT)
+            .into_iter()
+            .find(|&i| self.nodes.get(i).and_then(CNode::instance) == Some(instance))?;
+        let path = self.path_to(leaf);
+        let mut pins = BTreeMap::new();
+        let mut stages = BTreeMap::new();
+        for pair in path.windows(2) {
+            let &[parent, child] = pair else {
+                continue;
+            };
+            let (Some(parent), Some(child)) = (self.nodes.get(parent), self.nodes.get(child))
+            else {
+                continue;
+            };
+            match parent.kind {
+                CKind::Pool { .. } => {
+                    pins.insert(parent.id.clone(), child.id.clone());
+                }
+                CKind::Chain { .. } => {
+                    stages.insert(
+                        parent.id.clone(),
+                        u8::try_from(child.slot).unwrap_or(u8::MAX),
+                    );
+                }
+                CKind::Instance { .. } | CKind::Inert => {}
+            }
+        }
+        Some((pins, stages))
+    }
+}
+
+/// The model leaf `rule` serves for `model`, given whether the instance's catalog lists it
+/// (`None` when the catalog is not known); `None` when the leaf does not take `model`.
+#[must_use]
+pub fn leaf_serves(rule: &ModelRule, native: Option<bool>, model: &str) -> Option<String> {
+    if let Some(mapped) = rule.map.get(model) {
+        return Some(mapped.clone());
+    }
+    let listed = match native {
+        Some(listed) => listed,
+        None => rule.only.iter().any(|m| m == model),
+    };
+    let allowed = (rule.only.is_empty() || rule.only.iter().any(|m| m == model))
+        && !rule.except.iter().any(|m| m == model);
+    if listed && allowed {
+        return Some(model.to_owned());
+    }
+    rule.map.get("*").cloned()
+}
+
+/// Splits `model@instance` when `instance` is one of `instances`; any other `@` is part of a
+/// model id (a Vertex-style `model@version`, say).
+#[must_use]
+pub fn split_qualified_model<'m>(
+    model: &'m str,
+    instances: &[ProviderId],
+) -> Option<(&'m str, ProviderId)> {
+    let (base, suffix) = model.rsplit_once('@')?;
+    if base.is_empty() {
+        return None;
+    }
+    let instance = ProviderId::try_new(suffix).ok()?;
+    instances.contains(&instance).then_some((base, instance))
+}

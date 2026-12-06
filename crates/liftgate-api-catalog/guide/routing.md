@@ -1,0 +1,104 @@
+# Route graphs
+
+A route graph arranges **instances** (provider instances, by id). It is a JSON document:
+
+```json
+{
+  "id": "coding",
+  "name": "Coding",
+  "preferred": "agy",
+  "on_unknown_model": "preferred",
+  "catalog": { "qualified": false },
+  "root": {
+    "kind": "chain", "id": "root",
+    "stages": [
+      { "kind": "pool", "id": "main", "select": "weighted", "stick": "session",
+        "failover": { "errors": ["quota_exhausted"] },
+        "members": [
+          { "kind": "instance", "id": "main.agy", "instance": "agy", "weight": 70 },
+          { "kind": "instance", "id": "main.codex", "instance": "codex", "weight": 30 }
+        ] },
+      { "kind": "pool", "id": "backup",
+        "when": { "errors": ["quota_exhausted", "rate_limited"], "cooldown": "auto" },
+        "members": [ { "kind": "instance", "id": "backup.anthropic", "instance": "anthropic" } ] }
+    ]
+  }
+}
+```
+
+## Nodes
+
+| kind | holds | meaning |
+|---|---|---|
+| `instance` | `instance`, `models` | one instance (a leaf) |
+| `pool` | `members` or `auto_members` | side by side (horizontal): more models, more instances per model |
+| `chain` | `stages` | one below the other (vertical): fallback |
+
+At most 64 nodes, 4 levels of nesting and 8 stages per chain; at most 64 graphs.
+
+### Instance leaves
+
+- `models.only` / `models.except`: which of the instance's models the leaf offers.
+- `models.map`: requested model → model served. `"*"` maps every model the instance does not serve itself (`{"*": "gpt-5.4"}` serves any request with `gpt-5.4`).
+- `weight` (default 1, 0 takes no new sessions) and `model_weights` (`{"gpt-5.4": 5}`): the leaf's share in its pool.
+
+### Pools (horizontal)
+
+A pool offers the union of its members' models; a model several members serve is **one** model (a request can still name an instance: `gpt-5.4@codex`; `catalog.qualified` also lists those names).
+
+- `select`: `weighted` (default, random by weight), `priority` (first in order), `least_busy` (fewest requests in flight), `quota` (most plan quota left).
+- `stick`: `session` (default: a session keeps the member it got) or `request` (pick for every request; a stateful instance there loses its warm context — validation warns).
+- `failover`: a transition (below) that moves a failed request to **another member of the same pool**.
+- `when_all_cooling`: `soonest` (default: use the member recovering first) or `fail` (take nothing, leaving the request to the next stage).
+- `auto_members`: every instance, kept current as instances come and go (`{"exclude": [...], "weights": {"codex": 3}}`). Instances that are disabled, not signed in or not ready take no requests.
+
+A pool picks in this order: the member a session was **pinned** to (a rebind), the member the session **sticks** to, the graph's `preferred` instance for a model nobody serves, then the `select` policy among eligible members, and the soonest-recovering member when all are cooling down.
+
+### Chains (vertical)
+
+Every stage but the first has a `when`: the failures it takes over. A request starts at the first stage that serves its model and is not cooling down (a cooling stage is skipped when a later stage would take that failure anyway).
+
+When an attempt fails **before its first byte**, the failure goes up from the failed leaf to the nearest pool `failover` or later chain stage whose condition takes its class; instances already tried are skipped. After the first byte, nothing moves: the error reaches the client. `max_attempts` (default 8) and `max_failover_ms` (default 60000) bound one request.
+
+`return`: `stay` (default: a session that moved down stays there, keeping its context and cache) or `when_recovered` (back up at its next user turn once the stage above has a member out of cooldown).
+
+## Transitions and error classes
+
+```json
+{ "errors": ["quota_exhausted", "rate_limited"], "slow_start_ms": 20000, "cooldown": "auto", "cooldown_scope": "instance" }
+```
+
+| class | meaning | automatic cooldown |
+|---|---|---|
+| `quota_exhausted` | plan or credit quota used up | until the quota resets (else 300 s) |
+| `rate_limited` | 429 / too many requests | `Retry-After` (else 30 s) |
+| `auth_failed` | key or sign-in refused | until cleared |
+| `model_unavailable` | the instance does not offer the model | 600 s, that model only |
+| `context_overflow` | the request does not fit the model's window | none |
+| `upstream_unavailable` | 5xx, overloaded | 30 s |
+| `timeout` | no answer in time | 30 s |
+| `connection` | could not connect | 30 s |
+| `protocol` | malformed upstream answer | none |
+| `invalid_request` | the upstream refused the request itself | none |
+| `slow_start` | no first byte within `slow_start_ms` | none |
+| `any` | every class above (`invalid_request` too — validation warns) | — |
+
+`cooldown`: `auto` (the table), `none`, or seconds. `cooldown_scope`: `instance` (default) or `instance_model`. `quota_exhausted`, `rate_limited` and `auth_failed` cool the instance even when nothing takes the request over, so new sessions start elsewhere.
+
+There is no silent failover: without a transition naming the class, the error reaches the client (a `429` stays a `429`).
+
+## Which graph a request uses
+
+1. An explicit target: `/p/<instance>/...` (that instance alone, no failover), `/p/route:<id>/...` or the `x-liftgate-provider` header.
+2. The session's tuned copy of its graph (topic `sessions`).
+3. The graph the session was moved to (`use_route`).
+4. The graph the harness is bound to.
+5. The default graph.
+
+## The default graph
+
+`default` pools every instance (`auto_members`), weighted, sticky per session, with no fallback stage. A model no instance serves goes to its `preferred` instance, else the active provider (`provider_set_active`). Edit it like any graph, or bind harnesses to graphs of their own.
+
+## Validation
+
+Errors (refuse a commit): missing or duplicate node ids, unknown instances, empty pools or chains, a weighted pool with no positive weight, too deep / too many nodes / too many stages, a later stage without `when` or with an empty one, bindings to unknown graphs or harnesses. Warnings (allowed): instances not ready, stateful instances in per-request pools, `any` including `invalid_request`, `when` on a first stage, an unknown `preferred`, values this version does not know.

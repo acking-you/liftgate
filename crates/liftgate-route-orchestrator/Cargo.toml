@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-route-orchestrator"
-description = "Member selection for Liftgate model orchestration routes: weighted or priority picks, passive cooldowns and fallback history"
+description = "Routes Liftgate requests through compiled route graphs: member selection, session stickiness, failover along pools and chains, instance cooldowns and route traces"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,4 +11,10 @@ repository.workspace = true
 default = []
 
 [dependencies]
+liftgate-route-graph = { workspace = true }
 liftgate-types = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

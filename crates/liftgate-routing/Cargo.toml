@@ -1,0 +1,24 @@
+[package]
+name = "liftgate-routing"
+description = "Liftgate's routing coordinator: picks each request's graph, plans it, keeps sessions, traces and cooldowns, and edits the rules through changesets that only a commit applies"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-route-graph = { workspace = true }
+liftgate-route-orchestrator = { workspace = true }
+liftgate-routing-store = { workspace = true }
+liftgate-session-registry = { workspace = true }
+liftgate-state-file = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+

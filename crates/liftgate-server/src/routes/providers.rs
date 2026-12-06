@@ -170,6 +170,16 @@ pub(super) async fn handle_test_provider<B: AcpBackend>(
             }
         }
     }
+    // A passed test is the person's choice to use the instance: automatic pools take it in.
+    let marked = write_off_workers(Arc::clone(&registry), {
+        let id = id.clone();
+        move |r| r.mark_verified(&id, unix_timestamp_ms())
+    })
+    .await;
+    if matches!(marked, Ok(true)) {
+        state.with_directory(|registry, dir| registry.routing().instances_changed(dir));
+        state.telemetry.notify_change();
+    }
     Json(report).into_response()
 }
 

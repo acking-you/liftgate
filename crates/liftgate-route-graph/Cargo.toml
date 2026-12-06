@@ -1,0 +1,17 @@
+[package]
+name = "liftgate-route-graph"
+description = "Route graphs for Liftgate: instance orchestration documents (pools side by side, fallback chains stacked), validation, edit operations, fragments, diffs and compiled snapshots"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

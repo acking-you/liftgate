@@ -14,6 +14,7 @@ pub mod daemon;
 pub mod desktop;
 pub mod error;
 pub use liftgate_display_format as format;
+pub mod agent_cmd;
 pub mod harness;
 pub mod provider_cmd;
 pub mod route_cmd;

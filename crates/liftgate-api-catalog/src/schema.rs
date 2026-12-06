@@ -1,0 +1,394 @@
+//! JSON Schemas of the operations' bodies.
+
+use serde_json::{Value, json};
+
+/// Every error class a transition can name.
+pub(crate) const ERROR_CLASSES: &[&str] = &[
+    "quota_exhausted",
+    "rate_limited",
+    "auth_failed",
+    "model_unavailable",
+    "context_overflow",
+    "upstream_unavailable",
+    "timeout",
+    "connection",
+    "protocol",
+    "invalid_request",
+    "slow_start",
+    "any",
+];
+
+const DRIVERS: &[&str] = &[
+    "agy_acp",
+    "codex_app_server",
+    "grok_acp",
+    "openai_responses",
+    "anthropic_messages",
+    "google_gemini",
+];
+
+fn when() -> Value {
+    json!({
+        "type": "object",
+        "description": "A transition: which failures move a request here (into a chain stage, or to another member of a pool), and how long the failed instance is passed over.",
+        "properties": {
+            "errors": {
+                "type": "array",
+                "items": { "type": "string", "enum": ERROR_CLASSES },
+                "description": "Error classes taken; `any` takes every class."
+            },
+            "slow_start_ms": {
+                "type": "integer",
+                "description": "Also take attempts with no first byte after this many ms (as `slow_start`)."
+            },
+            "cooldown": {
+                "description": "`auto` (by class: quota until its reset, rate limits by Retry-After, ...), `none`, or seconds.",
+                "oneOf": [{ "type": "string", "enum": ["auto", "none"] }, { "type": "integer", "minimum": 0 }]
+            },
+            "cooldown_scope": {
+                "type": "string",
+                "enum": ["instance", "instance_model"],
+                "description": "Pass over the whole instance (default) or only the model that failed."
+            }
+        }
+    })
+}
+
+fn node() -> Value {
+    json!({
+        "type": "object",
+        "description": "A node. `instance`: one instance (leaf). `pool`: members side by side (horizontal). `chain`: stages one below the other, each later stage taking the failures its `when` names (vertical). Ids are generated when left out.",
+        "required": ["kind"],
+        "properties": {
+            "kind": { "type": "string", "enum": ["instance", "pool", "chain"] },
+            "id": { "type": "string", "description": "Node id, unique in the graph ([A-Za-z0-9][A-Za-z0-9_.:-]*, at most 64)." },
+            "label": { "type": "string" },
+            "weight": { "type": "integer", "minimum": 0, "description": "Share of new sessions in the parent pool (default 1; 0 takes none)." },
+            "model_weights": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 }, "description": "`weight` for one model." },
+            "when": { "$ref": "#/$defs/when", "description": "In a chain: what moves a request into this stage (every stage but the first)." },
+            "optimization": { "type": "object", "description": "Optimization policy for requests routed through this node." },
+            "instance": { "type": "string", "description": "(instance) The instance id." },
+            "models": {
+                "type": "object",
+                "description": "(instance) Which models it offers: `only`, `except`, and `map` (requested → served; `*` maps any model it does not serve itself).",
+                "properties": {
+                    "only": { "type": "array", "items": { "type": "string" } },
+                    "except": { "type": "array", "items": { "type": "string" } },
+                    "map": { "type": "object", "additionalProperties": { "type": "string" } }
+                }
+            },
+            "members": { "type": "array", "items": { "$ref": "#/$defs/node" }, "description": "(pool) Members." },
+            "auto_members": { "type": "object", "description": "(pool) Every instance as a member: `{\"exclude\": [...], \"weights\": {\"id\": n}}`." },
+            "select": { "type": "string", "enum": ["weighted", "priority", "least_busy", "quota"], "description": "(pool) How a member is picked (default weighted)." },
+            "stick": { "type": "string", "enum": ["session", "request"], "description": "(pool) Keep a session on its member (default) or pick for every request." },
+            "failover": { "$ref": "#/$defs/when", "description": "(pool) Move a failed request to another member on these failures." },
+            "when_all_cooling": { "type": "string", "enum": ["soonest", "fail"], "description": "(pool) With every member cooling down: use the one recovering first (default), or take nothing." },
+            "stages": { "type": "array", "items": { "$ref": "#/$defs/node" }, "description": "(chain) Stages, the first one first." },
+            "return": { "type": "string", "enum": ["stay", "when_recovered"], "description": "(chain) Whether a session that fell to a later stage goes back up." },
+            "max_attempts": { "type": "integer", "minimum": 1, "description": "(chain) Attempts per request (default 8)." },
+            "max_failover_ms": { "type": "integer", "minimum": 0, "description": "(chain) No new attempt after this long (default 60000)." }
+        }
+    })
+}
+
+fn graph() -> Value {
+    json!({
+        "type": "object",
+        "description": "A route graph document.",
+        "required": ["id", "root"],
+        "properties": {
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "preferred": { "type": "string", "description": "Instance that takes requests for models no member serves." },
+            "on_unknown_model": { "type": "string", "enum": ["preferred", "reject"] },
+            "catalog": { "type": "object", "properties": { "qualified": { "type": "boolean", "description": "Also list `model@instance` entries." } } },
+            "root": { "$ref": "#/$defs/node" }
+        }
+    })
+}
+
+fn defs() -> Value {
+    json!({ "node": node(), "when": when(), "graph": graph() })
+}
+
+fn op_item() -> Value {
+    json!({
+        "type": "object",
+        "required": ["op"],
+        "description": "One edit. In a config changeset, node edits name their graph with `route`; in a session changeset they edit the session's own graph and `route` is left out.",
+        "properties": {
+            "op": {
+                "type": "string",
+                "enum": [
+                    "create_route", "delete_route", "set_route", "add", "remove", "move", "update",
+                    "wrap", "unwrap", "paste", "replace", "set_default", "bind_harness",
+                    "rebind", "reset_overlay", "use_route"
+                ],
+                "description": "create_route {id, name?, from?, root?}; delete_route {id}; set_route {route?, set: {name?, preferred?, on_unknown_model?, qualified?}, clear?}; add {route?, parent, index?, node}; remove {route?, node}; move {route?, node, parent, index?}; update {route?, node, set: {<node fields>}, clear?: [field]}; wrap {route?, nodes, kind: pool|chain, id?}; unwrap {route?, node}; paste {route?, fragment, at?, axis: horizontal|vertical|inside}; replace {route?, document}; set_default {route}; bind_harness {harness, route|null}; (session) rebind {instance|null}; (session) reset_overlay; (session) use_route {route|null}."
+            },
+            "route": { "type": ["string", "null"], "description": "Graph id." },
+            "id": { "type": "string" },
+            "name": { "type": "string" },
+            "from": { "type": "string", "description": "(create_route) Copy this graph." },
+            "root": { "$ref": "#/$defs/node" },
+            "parent": { "type": "string", "description": "Node id of the pool or chain." },
+            "index": { "type": "integer", "minimum": 0 },
+            "node": {
+                "description": "(add) The node to add; (remove, move, update, unwrap) the node id.",
+                "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/node" }]
+            },
+            "nodes": { "type": "array", "items": { "type": "string" } },
+            "kind": { "type": "string", "enum": ["pool", "chain"] },
+            "set": { "type": "object", "description": "(update) Node fields to set; (set_route) graph settings." },
+            "clear": { "type": "array", "items": { "type": "string" }, "description": "Fields to unset." },
+            "fragment": { "type": "object", "description": "(paste) `{\"liftgate\": \"route-fragment\", \"version\": 1, \"nodes\": [node, ...]}`." },
+            "at": { "type": "string", "description": "(paste) Node to paste beside (horizontal), below (vertical) or into (inside)." },
+            "axis": { "type": "string", "enum": ["horizontal", "vertical", "inside"] },
+            "document": { "$ref": "#/$defs/graph" },
+            "harness": { "type": "string", "description": "codex, claude-code, claude-desktop, opencode, omp, pi, dsh or other." },
+            "instance": { "type": ["string", "null"] }
+        }
+    })
+}
+
+pub(crate) fn open_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["scope"],
+        "properties": {
+            "scope": {
+                "description": "`config`, or `{\"session\": \"<ses_... or self>\"}`.",
+                "oneOf": [
+                    { "type": "string", "enum": ["config"] },
+                    {
+                        "type": "object",
+                        "required": ["session"],
+                        "properties": { "session": { "type": "string" } },
+                        "additionalProperties": false
+                    }
+                ]
+            }
+        }
+    })
+}
+
+pub(crate) fn ops_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["ops"],
+        "properties": {
+            "ops": { "type": "array", "minItems": 1, "items": op_item(), "description": "Edits, applied in order, all or nothing." }
+        },
+        "$defs": defs()
+    })
+}
+
+pub(crate) fn simulate_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "model": { "type": "string", "description": "The requested model." },
+            "harness": { "type": "string", "description": "Route as this harness's request." },
+            "session": { "type": "string", "description": "Route as this session (its place in the graph); a session changeset's own by default." },
+            "route": { "type": "string", "description": "Route with this draft graph instead of the harness's." },
+            "failures": {
+                "type": "array",
+                "description": "Instances that fail, and how.",
+                "items": {
+                    "type": "object",
+                    "required": ["instance", "error"],
+                    "properties": {
+                        "instance": { "type": "string" },
+                        "error": { "type": "string", "enum": ERROR_CLASSES }
+                    }
+                }
+            },
+            "seed": { "type": "integer", "description": "Seed of weighted picks." },
+            "new_user_turn": { "type": "boolean", "description": "The request starts a user turn (default true)." }
+        }
+    })
+}
+
+pub(crate) fn commit_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "message": { "type": "string", "description": "What the commit does and why." },
+            "apply": {
+                "type": "string",
+                "enum": ["next_user_turn", "next_request"],
+                "description": "When running sessions take the change (default next_user_turn: a tool loop never changes instance half way)."
+            },
+            "rebase": { "type": "boolean", "description": "When others committed since the changeset was opened, replay its edits on top." }
+        }
+    })
+}
+
+pub(crate) fn save_as_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+            "id": { "type": "string", "description": "Id of the new graph." },
+            "name": { "type": "string" },
+            "switch_session": { "type": "boolean", "description": "Move the session onto the new graph (its tuned copy goes)." },
+            "bind_harness": { "type": "string", "description": "Also bind this harness to the new graph." },
+            "message": { "type": "string" }
+        }
+    })
+}
+
+pub(crate) fn provider_id_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["provider_id"],
+        "properties": { "provider_id": { "type": "string", "description": "Instance id." } }
+    })
+}
+
+pub(crate) fn provider_enabled_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["provider_id", "enabled"],
+        "properties": {
+            "provider_id": { "type": "string" },
+            "enabled": { "type": "boolean" }
+        }
+    })
+}
+
+pub(crate) fn provider_upsert_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["profile"],
+        "properties": {
+            "profile": { "type": "object", "description": "The instance profile, as `providers_list` shows it." },
+            "api_key": { "type": "string", "description": "Write-only: absent keeps the stored key, empty removes it." },
+            "create": { "type": "boolean", "description": "Refuse when the id exists." }
+        }
+    })
+}
+
+pub(crate) fn provider_remove_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["provider_id"],
+        "properties": {
+            "provider_id": { "type": "string" },
+            "purge": { "type": "boolean", "description": "Also delete the instance's own state directory (its sign-in)." }
+        }
+    })
+}
+
+pub(crate) fn add_instance_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["driver"],
+        "properties": {
+            "driver": { "type": "string", "enum": DRIVERS },
+            "provider_id": { "type": "string", "description": "A free id is chosen when absent." }
+        }
+    })
+}
+
+pub(crate) fn fork_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "new_id": { "type": "string", "description": "`<source>-fork` (or the next free number) when absent." },
+            "display_name": { "type": "string" }
+        }
+    })
+}
+
+pub(crate) fn login_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "provider_id": { "type": "string" },
+            "driver": { "type": "string", "enum": DRIVERS, "description": "Sign in a new instance of this driver." }
+        }
+    })
+}
+
+pub(crate) fn optimization_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "mode": { "type": "string", "enum": ["optimized", "passthrough"] },
+            "policy": {
+                "type": "object",
+                "properties": {
+                    "prompt_distillation": { "type": "boolean" },
+                    "tool_virtualization": { "type": "boolean" },
+                    "code_mode_enhancements": { "type": "boolean" },
+                    "strip_billing_noise": { "type": "boolean" },
+                    "spill_truncation": { "type": "boolean" },
+                    "media_retention": { "type": "boolean" }
+                }
+            }
+        }
+    })
+}
+
+pub(crate) fn enabled_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["enabled"],
+        "properties": { "enabled": { "type": "boolean" } }
+    })
+}
+
+pub(crate) fn cache_config_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "max_low_cache_records": { "type": "integer", "minimum": 0 },
+            "low_cache_threshold_bps": { "type": "integer", "minimum": 0, "maximum": 10000 },
+            "low_cache_threshold_pct": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "capture_request_details": { "type": "boolean" }
+        }
+    })
+}
+
+pub(crate) fn context_capture_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "enabled": { "type": "boolean" },
+            "capture_failures": { "type": "boolean" },
+            "max_records": { "type": "integer", "minimum": 1 },
+            "max_total_mib": { "type": "integer", "minimum": 1 }
+        }
+    })
+}
+
+pub(crate) fn job_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["id"],
+        "properties": { "id": { "type": "string", "description": "Job id, from `scheduler_get`." } }
+    })
+}
+
+pub(crate) fn reset_totals_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": { "reset_totals": { "type": "boolean" } }
+    })
+}
+
+pub(crate) fn price_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["key"],
+        "properties": {
+            "key": { "type": "string", "description": "Model (pricing key)." },
+            "price": { "type": "object", "description": "USD per million tokens; absent clears the price." }
+        }
+    })
+}
+
+pub(crate) fn any_object() -> Value {
+    json!({ "type": "object", "additionalProperties": true })
+}

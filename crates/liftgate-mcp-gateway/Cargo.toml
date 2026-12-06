@@ -1,0 +1,15 @@
+[package]
+name = "liftgate-mcp-gateway"
+description = "Liftgate's MCP server logic: JSON-RPC messages in, the API calls their tools make out, tool results back; tools and resources generated from the operation registry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-api-catalog = { workspace = true }
+serde_json = { workspace = true }

@@ -528,4 +528,4 @@ mod providers;
 pub use providers::*;
 
 mod routes;
-pub use routes::run_route;
+pub use routes::{run_cooldown, run_guide, run_mcp, run_route, run_session, run_trace};

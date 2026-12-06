@@ -21,8 +21,6 @@ pub const DEFAULT_AUTO_UPDATE_INTERVAL_MINS: u64 = 30;
 pub const MIN_AUTO_UPDATE_INTERVAL_MINS: u64 = 5;
 pub const MAX_AUTO_UPDATE_INTERVAL_MINS: u64 = 24 * 60;
 pub const DEFAULT_GATEWAY_PORT: u16 = 8787;
-/// Default passive cooldown duration (5 minutes) applied to a failed route member.
-pub const DEFAULT_ROUTE_COOLDOWN_SECS: u64 = 300;
 
 const _: () = assert!(
     DEFAULT_MAX_LINE_BYTES > DEFAULT_MAX_BODY_BYTES,

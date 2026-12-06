@@ -1,327 +1,559 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use liftgate_types::config::ModelId;
-use liftgate_types::provider::{OptimizationPolicy, ProviderId};
-use liftgate_types::route::{
-    DEFAULT_ROUTE_COOLDOWN_SECS, FallbackCondition, RouteConfig, RouteId, RouteMemberConfig,
-    RouteMemberRole, RouteStrategy,
+use liftgate_route_graph::{
+    CompiledGraph, ErrorClass, FailoverVia, InstanceDirectory, Node, NodeId, PoolDecision,
+    ReturnPolicy, RouteGraph, Select, SessionRoute, StaticDirectory, Stick, TraceStep, When,
 };
+use liftgate_types::provider::ProviderId;
+use liftgate_types::route::RouteId;
+use serde_json::json;
 
 use super::*;
 
-fn model(slug: &str) -> ModelId {
-    ModelId::try_new(slug).unwrap()
+const NOW: u64 = 1_800_000_000_000;
+
+fn pid(s: &str) -> ProviderId {
+    ProviderId::try_new(s).unwrap()
 }
 
-fn member(
-    provider: ProviderId,
-    model_slug: Option<&str>,
-    weight: u32,
-    role: RouteMemberRole,
-) -> RouteMemberConfig {
-    RouteMemberConfig {
-        weight,
-        ..RouteMemberConfig::new(provider, model_slug.map(model), role)
+fn nid(s: &str) -> NodeId {
+    NodeId::try_new(s).unwrap()
+}
+
+fn dir() -> StaticDirectory {
+    StaticDirectory::default()
+        .with(
+            pid("agy"),
+            &["gemini-4-carbon-high", "gemini-4-hydrogen-low"],
+        )
+        .with(pid("agy-2"), &["gemini-4-carbon-high"])
+        .with(pid("openai"), &["gpt-5.4", "gpt-5-mini"])
+        .with(pid("anthropic"), &["claude-sonnet-4-6"])
+}
+
+fn graph(value: serde_json::Value) -> Arc<CompiledGraph> {
+    let graph: RouteGraph = serde_json::from_value(value).unwrap();
+    Arc::new(CompiledGraph::compile(
+        &graph,
+        &dir().instances(),
+        Some(pid("agy")),
+    ))
+}
+
+/// The default graph: every instance in one weighted, sticky pool.
+fn default_graph() -> Arc<CompiledGraph> {
+    Arc::new(CompiledGraph::compile(
+        &RouteGraph::builtin_default(),
+        &dir().instances(),
+        Some(pid("agy")),
+    ))
+}
+
+/// chain[ pool(agy, agy-2) , quota → pool(anthropic, any model → sonnet) ]
+fn coding() -> Arc<CompiledGraph> {
+    graph(json!({
+        "id": "coding",
+        "root": { "id": "c", "kind": "chain", "stages": [
+            { "id": "p1", "kind": "pool", "members": [
+                { "id": "a", "kind": "instance", "instance": "agy" },
+                { "id": "b", "kind": "instance", "instance": "agy-2" }
+            ]},
+            { "id": "p2", "kind": "pool", "when": { "errors": ["quota_exhausted"] }, "members": [
+                { "id": "z", "kind": "instance", "instance": "anthropic",
+                  "models": { "map": { "*": "claude-sonnet-4-6" } } }
+            ]}
+        ]}
+    }))
+}
+
+fn request(model: &str, session: SessionRoute, seed: u64) -> PlanRequest<'_> {
+    PlanRequest {
+        model: Some(model),
+        session,
+        new_user_turn: true,
+        seed,
+        now_ms: NOW,
+        trace_id: Some("tr_test".to_owned()),
     }
 }
 
-fn coding_route(strategy: RouteStrategy, members: Vec<RouteMemberConfig>) -> RouteConfig {
-    RouteConfig {
-        id: RouteId::try_new("coding").unwrap(),
-        strategy,
-        members,
-        fallback_on: RouteConfig::default_fallback_on(),
-        optimization: Some(OptimizationPolicy::passthrough()),
-        cooldown_secs: DEFAULT_ROUTE_COOLDOWN_SECS,
-        enabled: true,
-        extra: BTreeMap::new(),
-    }
-}
-
-fn failure<'a>(
-    provider: &'a ProviderId,
-    model: Option<&'a ModelId>,
-    reason: FallbackCondition,
-) -> RouteFailure<'a> {
-    RouteFailure {
-        provider,
-        model,
-        reason,
-        session_key: "sess:id:s1",
-    }
-}
-
-/// Puts `provider` (and `model`) on cooldown for `secs` from `now`, as a failure would.
-fn cool(
-    orch: &RouteOrchestrator,
-    provider: &ProviderId,
-    model: Option<&ModelId>,
-    now: u64,
-    secs: u64,
-) {
-    orch.lock().cool_down(
-        &failure(provider, model, FallbackCondition::QuotaExhausted),
-        now,
-        secs,
-    );
+fn pool_decisions(plan: &Plan) -> Vec<PoolDecision> {
+    plan.steps()
+        .iter()
+        .filter_map(|s| match s {
+            TraceStep::Pool { decision, .. } => Some(*decision),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
-fn orchestrator_is_send_and_sync() {
-    fn assert_send_sync<T: Send + Sync>() {}
-    assert_send_sync::<RouteOrchestrator>();
-}
-
-#[test]
-fn weighted_selection_follows_weights_and_skips_zero_weight() {
-    let orch = RouteOrchestrator::new();
-    let route = coding_route(
-        RouteStrategy::Weighted,
-        vec![
-            member(
-                ProviderId::openai(),
-                Some("gpt-5.4"),
-                70,
-                RouteMemberRole::Primary,
-            ),
-            member(
-                ProviderId::anthropic(),
-                Some("claude-sonnet-4"),
-                30,
-                RouteMemberRole::Primary,
-            ),
-            member(
-                ProviderId::gemini(),
-                Some("gemini-2.5-pro"),
-                0,
-                RouteMemberRole::Primary,
-            ),
-            member(ProviderId::agy(), None, 1, RouteMemberRole::Fallback),
-        ],
+fn models_pick_the_instances_that_serve_them() {
+    let health = Health::new();
+    let g = default_graph();
+    let mut plan = Plan::new(
+        Arc::clone(&g),
+        request("gpt-5.4", SessionRoute::default(), 1),
+        &dir(),
     );
-    let mut hits = BTreeMap::new();
-    for roll in 0..100u64 {
-        let picked = orch
-            .lock()
-            .pick(&route, route.members.iter(), 1_000, Some(roll))
-            .unwrap();
-        *hits.entry(picked.provider.as_str().to_owned()).or_insert(0) += 1;
-    }
-    assert_eq!(
-        hits,
-        BTreeMap::from([("anthropic".to_owned(), 30), ("openai".to_owned(), 70)])
-    );
-    // The random draw also lands on a primary member with weight.
-    let live = orch.select_initial(&route, 1_000, |_| true).unwrap();
-    assert!([ProviderId::openai(), ProviderId::anthropic()].contains(&live.provider));
-}
-
-#[test]
-fn priority_selection_follows_config_order_and_skips_unready_and_unknown_roles() {
-    let orch = RouteOrchestrator::new();
-    let route = coding_route(
-        RouteStrategy::Priority,
-        vec![
-            member(ProviderId::grok_acp(), None, 1, RouteMemberRole::Unknown),
-            member(ProviderId::openai(), None, 1, RouteMemberRole::Primary),
-            member(ProviderId::anthropic(), None, 1, RouteMemberRole::Primary),
-            member(ProviderId::gemini(), None, 1, RouteMemberRole::Fallback),
-        ],
-    );
-    let pick = |ready: &dyn Fn(&ProviderId) -> bool| {
-        orch.select_initial(&route, 1_000, ready)
-            .map(|m| m.provider.clone())
-    };
-    assert_eq!(pick(&|_| true), Some(ProviderId::openai()));
-    assert_eq!(
-        pick(&|p| p != &ProviderId::openai()),
-        Some(ProviderId::anthropic())
-    );
-    assert_eq!(
-        pick(&|p| p == &ProviderId::gemini()),
-        Some(ProviderId::gemini())
-    );
-    // A role this version does not know is never picked.
-    assert_eq!(pick(&|p| p == &ProviderId::grok_acp()), None);
-    assert_eq!(pick(&|_| false), None);
-}
-
-#[test]
-fn a_cooled_primary_yields_to_a_fallback_until_its_cooldown_ends() {
-    let orch = RouteOrchestrator::new();
-    let route = coding_route(
-        RouteStrategy::Priority,
-        vec![
-            member(
-                ProviderId::openai(),
-                Some("gpt-5.4"),
-                1,
-                RouteMemberRole::Primary,
-            ),
-            member(
-                ProviderId::anthropic(),
-                Some("claude-sonnet-4"),
-                1,
-                RouteMemberRole::Fallback,
-            ),
-            member(ProviderId::gemini(), None, 1, RouteMemberRole::Fallback),
-        ],
-    );
-    let gpt = model("gpt-5.4");
-    cool(&orch, &ProviderId::openai(), Some(&gpt), 1_000, 300);
-    let first = |now| {
-        orch.select_initial(&route, now, |_| true)
-            .map(|m| m.provider.clone())
-    };
-    assert_eq!(first(1_100), Some(ProviderId::anthropic()));
-    assert_eq!(first(1_300), Some(ProviderId::openai()));
-    assert!(orch.cooldowns(1_300, None).is_empty());
-}
-
-#[test]
-fn when_every_member_cools_down_the_soonest_back_is_picked() {
-    let orch = RouteOrchestrator::new();
-    let route = coding_route(
-        RouteStrategy::Priority,
-        vec![
-            member(ProviderId::openai(), None, 1, RouteMemberRole::Primary),
-            member(ProviderId::anthropic(), None, 1, RouteMemberRole::Fallback),
-            member(ProviderId::gemini(), None, 1, RouteMemberRole::Fallback),
-        ],
-    );
-    cool(&orch, &ProviderId::openai(), None, 1_000, 500);
-    cool(&orch, &ProviderId::anthropic(), None, 1_000, 200);
-    cool(&orch, &ProviderId::gemini(), None, 1_000, 100);
-    let first = || {
-        orch.select_initial(&route, 1_050, |_| true)
-            .map(|m| m.provider.clone())
-    };
-    assert_eq!(first(), Some(ProviderId::gemini()));
-    assert!(orch.clear_cooldowns(&ProviderId::anthropic(), None, 1_050));
-    assert_eq!(first(), Some(ProviderId::anthropic()));
-    assert!(!orch.clear_cooldowns(&ProviderId::anthropic(), None, 1_050));
-}
-
-#[test]
-fn a_provider_wide_cooldown_holds_back_every_model_and_clearing_it_frees_them() {
-    let orch = RouteOrchestrator::new();
-    let gpt = model("gpt-5.4");
-    let o3 = model("o3");
-    cool(&orch, &ProviderId::openai(), None, 1_000, 120);
-    cool(&orch, &ProviderId::openai(), Some(&o3), 1_000, 120);
-    let held = |m: Option<&ModelId>| {
-        orch.lock()
-            .cooled_until(&RouteMemberConfig::new(
-                ProviderId::openai(),
-                m.cloned(),
-                RouteMemberRole::Primary,
-            ))
-            .is_some()
-    };
-    assert!(held(None) && held(Some(&gpt)) && held(Some(&o3)));
-    // Clearing one model leaves the provider-wide cooldown; clearing the provider ends both.
-    assert!(orch.clear_cooldowns(&ProviderId::openai(), Some(&o3), 1_000));
-    assert!(held(Some(&o3)));
-    assert!(orch.clear_cooldowns(&ProviderId::openai(), None, 1_000));
-    assert!(!held(Some(&o3)) && !held(None));
-}
-
-#[test]
-fn fallback_only_on_the_conditions_the_route_lists() {
-    let orch = RouteOrchestrator::new();
-    let mut route = coding_route(
-        RouteStrategy::Priority,
-        vec![
-            member(ProviderId::openai(), None, 1, RouteMemberRole::Primary),
-            member(ProviderId::anthropic(), None, 1, RouteMemberRole::Fallback),
-        ],
-    );
-    let openai = ProviderId::openai();
-    let rate_limited = failure(&openai, None, FallbackCondition::RateLimited);
-    // Quota exhaustion only by default: a rate limit moves nothing and cools nothing down.
+    let pick = plan.first(&health, &dir()).unwrap();
+    assert_eq!(pick.instance, pid("openai"));
+    assert_eq!(pick.model, None, "the requested model passes through");
     assert!(
-        orch.select_fallback(&route, &rate_limited, &[], 1_000, |_| true)
-            .is_none()
+        !pick.can_fail_over,
+        "the default graph never moves a request"
     );
-    assert!(orch.cooldowns(1_000, None).is_empty());
 
-    route.fallback_on.push(FallbackCondition::RateLimited);
-    let next = orch
-        .select_fallback(&route, &rate_limited, &[], 1_000, |_| true)
+    for seed in 0..20 {
+        let mut plan = Plan::new(
+            Arc::clone(&g),
+            request("gemini-4-carbon-high", SessionRoute::default(), seed),
+            &dir(),
+        );
+        let pick = plan.first(&health, &dir()).unwrap();
+        assert!(pick.instance == pid("agy") || pick.instance == pid("agy-2"));
+    }
+
+    // Served nowhere: the preferred instance decides.
+    let mut plan = Plan::new(
+        Arc::clone(&g),
+        request("llama-9", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert!(plan.unknown_model());
+    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy"));
+    assert_eq!(pool_decisions(&plan), [PoolDecision::Preferred]);
+
+    // A graph that rejects unknown models says so.
+    let strict = graph(json!({
+        "id": "strict", "on_unknown_model": "reject",
+        "root": { "id": "r", "kind": "pool", "members": [
+            { "id": "o", "kind": "instance", "instance": "openai" }
+        ]}
+    }));
+    let mut plan = Plan::new(
+        strict,
+        request("llama-9", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert_eq!(
+        plan.first(&health, &dir()),
+        Err(NoRoute::ModelNotServed {
+            model: "llama-9".to_owned()
+        })
+    );
+
+    // model@instance picks the instance and sends the plain model.
+    let mut plan = Plan::new(
+        Arc::clone(&g),
+        request("gemini-4-carbon-high@agy-2", SessionRoute::default(), 1),
+        &dir(),
+    );
+    let pick = plan.first(&health, &dir()).unwrap();
+    assert_eq!(pick.instance, pid("agy-2"));
+    assert_eq!(pick.model.as_deref(), Some("gemini-4-carbon-high"));
+}
+
+#[test]
+fn a_session_keeps_its_member_and_a_pin_moves_it() {
+    let health = Health::new();
+    let g = default_graph();
+    let mut plan = Plan::new(
+        Arc::clone(&g),
+        request("gemini-4-carbon-high", SessionRoute::default(), 7),
+        &dir(),
+    );
+    let first = plan.first(&health, &dir()).unwrap();
+    assert!(!first.sticky);
+    plan.succeeded(120, 150);
+    let session = plan.session().clone();
+    assert_eq!(session.bindings.len(), 1);
+
+    // Later requests keep it, even while it cools down.
+    health.cool_down(
+        Cooldown {
+            instance: first.instance.clone(),
+            model: None,
+            error: ErrorClass::RateLimited,
+            until_ms: NOW + 60_000,
+            trace: None,
+        },
+        NOW,
+    );
+    for seed in 0..10 {
+        let mut again = Plan::new(
+            Arc::clone(&g),
+            request("gemini-4-carbon-high", session.clone(), seed),
+            &dir(),
+        );
+        let pick = again.first(&health, &dir()).unwrap();
+        assert_eq!(pick.instance, first.instance);
+        assert!(pick.sticky);
+        assert_eq!(pool_decisions(&again), [PoolDecision::Sticky]);
+    }
+
+    // A pin wins over the binding.
+    let other = if first.instance == pid("agy") {
+        "agy-2"
+    } else {
+        "agy"
+    };
+    let (pins, _) = g.route_to_instance(&pid(other)).unwrap();
+    let pinned = SessionRoute { pins, ..session };
+    let mut plan = Plan::new(
+        Arc::clone(&g),
+        request("gemini-4-carbon-high", pinned, 3),
+        &dir(),
+    );
+    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid(other));
+    assert_eq!(pool_decisions(&plan), [PoolDecision::Pinned]);
+}
+
+#[test]
+fn a_chain_moves_a_failed_request_down_and_keeps_the_session_there() {
+    let health = Health::new();
+    let g = coding();
+    let mut plan = Plan::new(
+        Arc::clone(&g),
+        request("gemini-4-carbon-high", SessionRoute::default(), 2),
+        &dir(),
+    );
+    let first = plan.first(&health, &dir()).unwrap();
+    assert!(first.can_fail_over);
+    let next = plan
+        .failed(
+            ErrorClass::QuotaExhausted,
+            None,
+            40,
+            NOW + 40,
+            &health,
+            &dir(),
+        )
         .unwrap();
-    assert_eq!(next.provider, ProviderId::anthropic());
-    assert_eq!(orch.cooldowns(1_000, Some(&route)).len(), 1);
-    let moved = orch.fallbacks(Some(&route.id));
-    assert_eq!(moved.len(), 1);
-    assert_eq!(moved[0].to_provider, ProviderId::anthropic());
-    assert_eq!(moved[0].session_key, "sess:id:s1");
+    assert_eq!(next.instance, pid("anthropic"));
+    assert_eq!(next.model.as_deref(), Some("claude-sonnet-4-6"));
+    assert!(!next.can_fail_over, "the last stage has nothing below it");
+    let cooled = health.list(NOW + 40);
+    assert_eq!(cooled.len(), 1);
+    assert_eq!(cooled[0].instance, first.instance);
+    assert_eq!(cooled[0].until_ms, NOW + 40 + 300_000);
+    assert_eq!(cooled[0].trace.as_deref(), Some("tr_test"));
+    assert!(plan.steps().iter().any(|s| matches!(
+        s,
+        TraceStep::Failover {
+            via: FailoverVia::Chain,
+            error: ErrorClass::QuotaExhausted,
+            ..
+        }
+    )));
+    plan.succeeded(300, 340);
+    let session = plan.session().clone();
+    assert_eq!(session.stages.get(&nid("c")), Some(&1));
 
-    route.enabled = false;
-    let quota = failure(&openai, None, FallbackCondition::QuotaExhausted);
-    assert!(
-        orch.select_fallback(&route, &quota, &[], 1_000, |_| true)
-            .is_none()
+    // The next request starts where the session moved to.
+    let mut later = Plan::new(
+        Arc::clone(&g),
+        request("gemini-4-carbon-high", session, 5),
+        &dir(),
+    );
+    assert_eq!(
+        later.first(&health, &dir()).unwrap().instance,
+        pid("anthropic")
     );
 }
 
 #[test]
-fn falling_back_through_every_member_ends_with_none() {
-    let orch = RouteOrchestrator::new();
-    let route = coding_route(
-        RouteStrategy::Priority,
-        vec![
-            member(ProviderId::openai(), None, 1, RouteMemberRole::Primary),
-            member(ProviderId::anthropic(), None, 1, RouteMemberRole::Fallback),
-            member(ProviderId::gemini(), None, 1, RouteMemberRole::Fallback),
-        ],
+fn failures_the_route_does_not_list_are_returned_but_still_cool_the_instance() {
+    let health = Health::new();
+    let mut plan = Plan::new(
+        coding(),
+        request("gemini-4-carbon-high", SessionRoute::default(), 2),
+        &dir(),
     );
-    let [openai, anthropic, gemini] = [
-        ProviderId::openai(),
-        ProviderId::anthropic(),
-        ProviderId::gemini(),
-    ];
-    let quota = |p| failure(p, None, FallbackCondition::QuotaExhausted);
-    let next = |p, excluded: &[ProviderId], now| {
-        orch.select_fallback(&route, &quota(p), excluded, now, |_| true)
-            .map(|m| m.provider.clone())
-    };
-    assert_eq!(next(&openai, &[], 1_000), Some(anthropic.clone()));
+    let first = plan.first(&health, &dir()).unwrap();
     assert_eq!(
-        next(&anthropic, std::slice::from_ref(&openai), 1_001),
-        Some(gemini.clone())
-    );
-    assert_eq!(
-        next(&gemini, &[openai.clone(), anthropic.clone()], 1_002),
+        plan.failed(
+            ErrorClass::RateLimited,
+            Some(5_000),
+            10,
+            NOW + 10,
+            &health,
+            &dir()
+        ),
         None
     );
-    assert_eq!(orch.cooldowns(1_002, None).len(), 3);
-    assert_eq!(orch.fallbacks(None).len(), 2);
+    let cooled = health.list(NOW + 10);
+    assert_eq!(cooled.len(), 1);
+    assert_eq!(cooled[0].instance, first.instance);
+    assert_eq!(
+        cooled[0].until_ms,
+        NOW + 10 + 5_000,
+        "Retry-After sets the length"
+    );
+
+    let mut plan = Plan::new(
+        coding(),
+        request("gemini-4-carbon-high", SessionRoute::default(), 2),
+        &dir(),
+    );
+    plan.first(&health, &dir()).unwrap();
+    assert_eq!(
+        plan.failed(ErrorClass::Protocol, None, 10, NOW + 10, &health, &dir()),
+        None
+    );
+    assert_eq!(
+        health.list(NOW + 10).len(),
+        1,
+        "a protocol error cools nothing"
+    );
 }
 
 #[test]
-fn fallback_history_keeps_the_newest_and_lists_them_first() {
-    let orch = RouteOrchestrator::new();
-    let total = MAX_FALLBACK_HISTORY + 17;
-    for idx in 0..total {
-        orch.lock().record(RouteFallbackEvent {
-            timestamp_secs: idx as u64,
-            session_key: format!("sess-{idx}"),
-            route_id: RouteId::try_new("coding").unwrap(),
-            from_provider: ProviderId::openai(),
-            from_model: None,
-            to_provider: ProviderId::anthropic(),
-            to_model: None,
-            reason: FallbackCondition::QuotaExhausted,
-        });
+fn a_pool_with_failover_tries_its_other_members_first() {
+    let health = Health::new();
+    let g = graph(json!({
+        "id": "accounts",
+        "root": { "id": "p", "kind": "pool", "select": "priority",
+          "failover": { "errors": ["quota_exhausted", "rate_limited"] },
+          "members": [
+            { "id": "a", "kind": "instance", "instance": "agy" },
+            { "id": "b", "kind": "instance", "instance": "agy-2" }
+        ]}
+    }));
+    let mut plan = Plan::new(
+        g,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    let first = plan.first(&health, &dir()).unwrap();
+    assert_eq!(first.instance, pid("agy"));
+    assert!(first.can_fail_over);
+    let next = plan
+        .failed(ErrorClass::RateLimited, None, 5, NOW + 5, &health, &dir())
+        .unwrap();
+    assert_eq!(next.instance, pid("agy-2"));
+    assert!(pool_decisions(&plan).contains(&PoolDecision::Failover));
+    assert_eq!(
+        plan.failed(ErrorClass::RateLimited, None, 5, NOW + 9, &health, &dir()),
+        None
+    );
+    plan.succeeded(1, 1);
+}
+
+#[test]
+fn a_pool_copied_below_itself_catches_one_more_failure() {
+    let health = Health::new();
+    let pool = json!({ "kind": "pool", "select": "priority", "members": [
+        { "kind": "instance", "instance": "agy" },
+        { "kind": "instance", "instance": "agy-2" }
+    ]});
+    let mut p1 = pool.clone();
+    p1["id"] = json!("p1");
+    p1["members"][0]["id"] = json!("a1");
+    p1["members"][1]["id"] = json!("b1");
+    let mut p2 = pool;
+    p2["id"] = json!("p2");
+    p2["members"][0]["id"] = json!("a2");
+    p2["members"][1]["id"] = json!("b2");
+    p2["when"] = json!({ "errors": ["quota_exhausted"] });
+    let g =
+        graph(json!({ "id": "twice", "root": { "id": "c", "kind": "chain", "stages": [p1, p2] } }));
+    let mut plan = Plan::new(
+        g,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy"));
+    let next = plan
+        .failed(
+            ErrorClass::QuotaExhausted,
+            None,
+            1,
+            NOW + 1,
+            &health,
+            &dir(),
+        )
+        .unwrap();
+    assert_eq!(
+        next.instance,
+        pid("agy-2"),
+        "the tried instance is left out"
+    );
+}
+
+#[test]
+fn new_sessions_avoid_cooling_instances_and_skip_cooling_stages() {
+    let health = Health::new();
+    let cool = |instance: &str, error| Cooldown {
+        instance: pid(instance),
+        model: None,
+        error,
+        until_ms: NOW + 60_000,
+        trace: None,
+    };
+    health.cool_down(cool("agy", ErrorClass::QuotaExhausted), NOW);
+    for seed in 0..20 {
+        let mut plan = Plan::new(
+            default_graph(),
+            request("gemini-4-carbon-high", SessionRoute::default(), seed),
+            &dir(),
+        );
+        assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy-2"));
     }
-    let events = orch.fallbacks(None);
-    assert_eq!(events.len(), MAX_FALLBACK_HISTORY);
-    assert_eq!(
-        events.first().map(|e| e.timestamp_secs),
-        Some((total - 1) as u64)
+    // Every candidate cooling: the one back first.
+    let mut later = cool("agy-2", ErrorClass::RateLimited);
+    later.until_ms = NOW + 120_000;
+    health.cool_down(later, NOW);
+    let mut plan = Plan::new(
+        default_graph(),
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy"));
+    assert_eq!(pool_decisions(&plan), [PoolDecision::Soonest]);
+
+    // A chain whose first stage is all quota-exhausted starts new requests below it.
+    let mut plan = Plan::new(
+        coding(),
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
     );
     assert_eq!(
-        events.last().map(|e| e.timestamp_secs),
-        Some((total - MAX_FALLBACK_HISTORY) as u64)
+        plan.first(&health, &dir()).unwrap().instance,
+        pid("anthropic")
     );
+    assert!(
+        plan.steps()
+            .iter()
+            .any(|s| matches!(s, TraceStep::Stage { stage: 1, skipped, .. } if skipped == &[0]))
+    );
+}
+
+#[test]
+fn a_recovering_chain_takes_a_session_back_at_its_next_user_turn() {
+    let health = Health::new();
+    let raw: RouteGraph = serde_json::from_value(json!({
+        "id": "back",
+        "root": { "id": "c", "kind": "chain", "return": "when_recovered", "stages": [
+            { "id": "a", "kind": "instance", "instance": "agy" },
+            { "id": "z", "kind": "instance", "instance": "anthropic",
+              "when": { "errors": ["quota_exhausted"] }, "models": { "map": { "*": "claude-sonnet-4-6" } } }
+        ]}
+    }))
+    .unwrap();
+    assert_eq!(raw.root.return_policy, Some(ReturnPolicy::WhenRecovered));
+    let g = Arc::new(CompiledGraph::compile(&raw, &dir().instances(), None));
+    let session = SessionRoute {
+        stages: BTreeMap::from([(nid("c"), 1)]),
+        ..SessionRoute::default()
+    };
+    let mut mid_turn = Plan::new(
+        Arc::clone(&g),
+        PlanRequest {
+            new_user_turn: false,
+            ..request("gemini-4-carbon-high", session.clone(), 1)
+        },
+        &dir(),
+    );
+    assert_eq!(
+        mid_turn.first(&health, &dir()).unwrap().instance,
+        pid("anthropic")
+    );
+    let mut next_turn = Plan::new(g, request("gemini-4-carbon-high", session, 1), &dir());
+    assert_eq!(
+        next_turn.first(&health, &dir()).unwrap().instance,
+        pid("agy")
+    );
+}
+
+#[test]
+fn attempts_stop_at_the_chain_budget() {
+    let health = Health::new();
+    let g = graph(json!({
+        "id": "short", "root": { "id": "c", "kind": "chain", "max_attempts": 2, "stages": [
+            { "id": "a", "kind": "instance", "instance": "agy" },
+            { "id": "b", "kind": "instance", "instance": "agy-2", "when": { "errors": ["any"] } },
+            { "id": "z", "kind": "instance", "instance": "anthropic", "when": { "errors": ["any"] } }
+        ]}
+    }));
+    let mut plan = Plan::new(
+        g,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    plan.first(&health, &dir()).unwrap();
+    assert!(
+        plan.failed(ErrorClass::Timeout, None, 1, NOW + 1, &health, &dir())
+            .is_some()
+    );
+    assert!(
+        plan.failed(ErrorClass::Timeout, None, 1, NOW + 2, &health, &dir())
+            .is_none()
+    );
+    assert_eq!(plan.attempts(), 2);
+}
+
+struct Busy {
+    inner: StaticDirectory,
+    busy: BTreeMap<ProviderId, u32>,
+    quota: BTreeMap<ProviderId, f64>,
+}
+
+impl InstanceDirectory for Busy {
+    fn instances(&self) -> Vec<ProviderId> {
+        self.inner.instances()
+    }
+    fn ready(&self, id: &ProviderId) -> bool {
+        self.inner.ready(id)
+    }
+    fn models(&self, id: &ProviderId) -> Vec<String> {
+        self.inner.models(id)
+    }
+    fn in_flight(&self, id: &ProviderId) -> u32 {
+        self.busy.get(id).copied().unwrap_or(0)
+    }
+    fn quota_remaining(&self, id: &ProviderId) -> Option<f64> {
+        self.quota.get(id).copied()
+    }
+}
+
+#[test]
+fn least_busy_and_quota_policies_read_the_directory() {
+    let health = Health::new();
+    let busy = Busy {
+        inner: dir(),
+        busy: BTreeMap::from([(pid("agy"), 4), (pid("agy-2"), 1)]),
+        quota: BTreeMap::from([(pid("agy"), 0.9), (pid("agy-2"), 0.2)]),
+    };
+    for (select, expected) in [(Select::LeastBusy, "agy-2"), (Select::Quota, "agy")] {
+        let mut root = Node::pool(
+            nid("p"),
+            vec![
+                Node::instance(nid("a"), pid("agy")),
+                Node::instance(nid("b"), pid("agy-2")),
+            ],
+        );
+        root.select = Some(select);
+        root.stick = Some(Stick::Request);
+        let mut raw = RouteGraph::empty(RouteId::try_new("x").unwrap(), String::new());
+        raw.root = root;
+        let g = Arc::new(CompiledGraph::compile(&raw, &busy.instances(), None));
+        let mut plan = Plan::new(
+            g,
+            request("gemini-4-carbon-high", SessionRoute::default(), 1),
+            &busy,
+        );
+        assert_eq!(
+            plan.first(&health, &busy).unwrap().instance,
+            pid(expected),
+            "{select:?}"
+        );
+        plan.succeeded(1, 1);
+        assert!(
+            plan.session().bindings.is_empty(),
+            "per-request pools bind nothing"
+        );
+    }
+    let _ = When::default();
 }

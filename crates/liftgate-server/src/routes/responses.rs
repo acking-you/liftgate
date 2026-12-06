@@ -152,17 +152,9 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
         }
     };
     let body_session_keys = extract_openai_body_session_keys(&req);
-    let (mut resolved_provider, mut is_explicit_override) = match state
-        .telemetry
-        .provider_registry()
-        .resolve_for_turn_request(
-            &req_uri_path,
-            &req_headers,
-            &body_session_keys,
-            req.previous_response_id.as_deref(),
-            None,
-        ) {
-        Ok(r) => r,
+    let registry = state.telemetry.provider_registry();
+    let scope = match RequestScope::from_request(&req_uri_path, &req_headers) {
+        Ok(scope) => scope,
         Err(err) => {
             record_unroutable_turn(
                 &state.telemetry,
@@ -175,56 +167,76 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
             return err.into_openai_response();
         }
     };
-
-    let mut normalized = match normalize_responses_request_with_options(
-        &req,
-        resolved_provider.optimization.strip_billing_noise,
-    ) {
-        Ok(n) => n,
+    // Normalized with the policy the request names (else the global one); again below only when
+    // the instance routing picks has another.
+    let provisional = scope
+        .optimization
+        .clone()
+        .unwrap_or_else(|| registry.global_optimization());
+    let mut normalized =
+        match normalize_responses_request_with_options(&req, provisional.strip_billing_noise) {
+            Ok(n) => n,
+            Err(err) => {
+                let err = GatewayError::from(err);
+                // Not routed yet: kept under the instance the request names, else the preferred one.
+                let likely = scope
+                    .instance()
+                    .cloned()
+                    .unwrap_or_else(|| registry.active_provider());
+                record_unparsed_turn(
+                    &state.telemetry,
+                    TaskProtocol::OpenaiResponses,
+                    req.model.clone(),
+                    Some(likely.as_str()),
+                    &raw_body,
+                    &err,
+                );
+                return err.into_openai_response();
+            }
+        };
+    let conv_anchor =
+        compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
+    let keys = TurnKeys::collect(
+        &req_headers,
+        &body_session_keys,
+        req.previous_response_id.as_deref(),
+        conv_anchor.as_deref(),
+    );
+    let turn = state.with_directory(|registry, dir| {
+        registry.route_turn(
+            &scope,
+            keys,
+            normalized.detected_harness,
+            normalized.requested_model.as_deref(),
+            starts_user_turn(&normalized),
+            None,
+            dir,
+        )
+    });
+    let turn = match turn {
+        Ok(turn) => turn,
         Err(err) => {
-            let err = GatewayError::from(err);
-            record_unparsed_turn(
+            record_unroutable_turn(
                 &state.telemetry,
                 TaskProtocol::OpenaiResponses,
                 req.model.clone(),
-                Some(resolved_provider.profile.id.as_str()),
+                Ok(normalized),
                 &raw_body,
                 &err,
             );
             return err.into_openai_response();
         }
     };
+    if turn.resolved.optimization.strip_billing_noise != provisional.strip_billing_noise
+        && let Ok(renorm) = normalize_responses_request_with_options(
+            &req,
+            turn.resolved.optimization.strip_billing_noise,
+        )
+    {
+        normalized = renorm;
+    }
     // Kept only to save requests that fail before normalization; free it before the turn runs.
     drop(raw_body);
-    let conv_anchor =
-        compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
-    if (!is_explicit_override || resolved_provider.route_id.is_some())
-        && body_session_keys.is_empty()
-        && req.previous_response_id.is_none()
-        && conv_anchor.is_some()
-        && let Ok((anchored, explicit)) = state
-            .telemetry
-            .provider_registry()
-            .resolve_for_turn_request(
-                &req_uri_path,
-                &req_headers,
-                &body_session_keys,
-                None,
-                conv_anchor.as_deref(),
-            )
-    {
-        if anchored.optimization.strip_billing_noise
-            != resolved_provider.optimization.strip_billing_noise
-            && let Ok(renorm) = normalize_responses_request_with_options(
-                &req,
-                anchored.optimization.strip_billing_noise,
-            )
-        {
-            normalized = renorm;
-        }
-        resolved_provider = anchored;
-        is_explicit_override = explicit;
-    }
     let CreateResponseRequest {
         model,
         input,
@@ -250,7 +262,7 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
     let is_stream = normalized.stream;
     normalized.interactive_codex_ui = is_interactive_codex_ui(&req_headers);
     if matches!(
-        resolved_provider.optimization.mode(),
+        turn.resolved.optimization.mode(),
         liftgate_types::provider::OptimizationMode::Passthrough
     ) {
         normalized.clear_injected_web_tools();
@@ -263,7 +275,7 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
             .map(String::as_str)
             .or(conv_anchor.as_deref()),
         || {
-            ProviderModelMeta::new(&state, &resolved_provider.profile)
+            ProviderModelMeta::new(&state, &turn.resolved.profile)
                 .limits(normalized.requested_model.as_deref().unwrap_or_default())
         },
     );
@@ -302,8 +314,8 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
     };
 
     let channel_cap = state.config.limits.channel_capacity().get();
-    let agy_backend = if resolved_provider.profile.driver == ProviderDriverKind::AgyAcp {
-        match state.resolve_agy_backend(&resolved_provider.profile).await {
+    let agy_backend = if turn.resolved.profile.driver == ProviderDriverKind::AgyAcp {
+        match state.resolve_agy_backend(&turn.resolved.profile).await {
             Ok(b) => b,
             Err(err) => return GatewayError::from(err).into_openai_response(),
         }
@@ -316,14 +328,10 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
         Arc::clone(&state.pool),
         &state.telemetry,
         &state.config,
-        resolved_provider,
+        turn,
         TaskProtocol::OpenaiResponses,
         normalized,
         resp_id,
-        &req_headers,
-        &body_session_keys,
-        conv_anchor.as_deref(),
-        is_explicit_override,
     )
     .await
     {
