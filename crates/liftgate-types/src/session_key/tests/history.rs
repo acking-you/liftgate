@@ -323,6 +323,16 @@ fn codex_compaction_summary_guard_stops_at_new_model_activity() {
         summary.clone(),
         tool_result,
     ]));
+    // A turn resumed after compacting is no new turn; a prompt sent after `/compact` is.
+    assert!(crate::session_key::resumes_codex_compacted_turn(&[
+        user("fix the loader"),
+        summary.clone(),
+        user("<developer_instructions>\nsandbox: workspace-write\n</developer_instructions>"),
+    ]));
+    assert!(!crate::session_key::resumes_codex_compacted_turn(&[
+        summary.clone(),
+        user("now add a test"),
+    ]));
     // A tool result after the summary inside one message also counts as new activity.
     let mut mixed = summary;
     mixed.parts.push(CanonicalPart::ToolResult {

@@ -359,7 +359,7 @@ fn append_omitted_archival_run_notice<S: TruncationSpillSink>(
     }
 }
 
-fn is_conversational_user_message(msg: &CanonicalMessage) -> bool {
+pub(crate) fn is_conversational_user_message(msg: &CanonicalMessage) -> bool {
     if msg.role != CanonicalRole::User {
         return false;
     }

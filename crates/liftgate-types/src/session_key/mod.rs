@@ -574,6 +574,23 @@ pub fn ends_with_codex_compaction_summary(messages: &[CanonicalMessage]) -> bool
     false
 }
 
+/// Returns `true` when the request carries on a turn Codex compacted: past the context Codex
+/// re-injects (developer instructions, environment context), its latest message is the user
+/// message with the summary. A prompt the person sends after `/compact` starts a new turn.
+#[must_use]
+pub fn resumes_codex_compacted_turn(messages: &[CanonicalMessage]) -> bool {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role != CanonicalRole::User || prompt_plan::is_conversational_user_message(m))
+        .is_some_and(|m| {
+            m.role == CanonicalRole::User
+                && m.parts.iter().any(|p| {
+                    matches!(p, CanonicalPart::Text(t) if t.contains(CODEX_COMPACTION_SUMMARY_PREFIX))
+                })
+        })
+}
+
 /// Fingerprints what a client resends when it retries a request unchanged: the conversation
 /// key, the model, the message count, the retained size and the normalized last message.
 /// Cheap on megabyte histories, and it changes as soon as the conversation gains or loses a

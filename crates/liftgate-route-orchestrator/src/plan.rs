@@ -92,6 +92,8 @@ pub struct Plan {
     bindings: BTreeMap<NodeId, NodeId>,
     stages: BTreeMap<NodeId, u8>,
     tried: Vec<ProviderId>,
+    /// Chains whose own budget is spent: nothing in them is picked again.
+    spent: Vec<usize>,
     attempts: u8,
     max_attempts: u8,
     max_failover_ms: u64,
@@ -147,6 +149,7 @@ impl Plan {
             bindings: BTreeMap::new(),
             stages: BTreeMap::new(),
             tried: Vec::new(),
+            spent: Vec::new(),
             attempts: 0,
             max_attempts: max_attempts.max(1),
             max_failover_ms,
@@ -299,6 +302,12 @@ impl Plan {
             self.attempts,
             now_ms.saturating_sub(self.started_ms),
         );
+        // Nor is anything in that chain picked again, by a pool above it either.
+        if let Some(&chain) = current.path.get(spent_from)
+            && !self.spent.contains(&chain)
+        {
+            self.spent.push(chain);
+        }
         for depth in (0..depth_of_leaf.min(spent_from)).rev() {
             let (Some(&idx), Some(&child)) = (current.path.get(depth), current.path.get(depth + 1))
             else {
@@ -453,6 +462,9 @@ impl Plan {
     }
 
     fn probe(&self, idx: usize, health: &Health, dir: &impl InstanceDirectory) -> Option<Probe> {
+        if self.spent.contains(&idx) {
+            return None;
+        }
         let node = self.graph.node(idx)?;
         match &node.kind {
             CKind::Instance { instance, .. } => {
@@ -831,6 +843,37 @@ impl Plan {
             .unwrap_or(path.len())
     }
 
+    /// Whether a `slow_start` failure of the attempt at the end of `path`, with `attempts` made
+    /// and `elapsed_ms` gone, would still move: a pool failover or a later chain stage takes the
+    /// class, within the request's budget and outside any chain whose own budget is spent.
+    fn takes_slow_start(&self, path: &[usize], attempts: u8, elapsed_ms: u64) -> bool {
+        if attempts >= self.max_attempts || elapsed_ms >= self.max_failover_ms {
+            return false;
+        }
+        let movable = self.spent_from(path, attempts, elapsed_ms);
+        path.windows(2).enumerate().any(|(depth, pair)| {
+            let &[parent, child] = pair else {
+                return false;
+            };
+            depth < movable
+                && match self.graph.node(parent).map(|n| &n.kind) {
+                    Some(CKind::Pool {
+                        failover: Some(when),
+                        ..
+                    }) => {
+                        when.accepts(ErrorClass::SlowStart) && offers_another(&self.graph, parent)
+                    }
+                    Some(CKind::Chain { stages, .. }) => stages
+                        .iter()
+                        .skip_while(|&&s| s != child)
+                        .skip(1)
+                        .filter_map(|&s| self.graph.node(s).and_then(|n| n.when.as_ref()))
+                        .any(|w| w.accepts(ErrorClass::SlowStart)),
+                    _ => false,
+                }
+        })
+    }
+
     fn set_current(&mut self, path: Vec<usize>, dir: &impl InstanceDirectory) -> Option<Pick> {
         let graph = Arc::clone(&self.graph);
         let &leaf = path.last()?;
@@ -851,14 +894,6 @@ impl Plan {
         } else {
             0
         };
-        // A slow start cuts the attempt off only when the move after it is still in time.
-        let in_time = |depth: usize, after_ms: &u64| {
-            let at = elapsed_ms.saturating_add(*after_ms);
-            at < self.max_failover_ms
-                && path
-                    .get(..=depth)
-                    .is_some_and(|above| self.spent_from(above, next, at) > depth)
-        };
         let mut can_fail_over = false;
         let mut slow_start_ms = None;
         for (depth, pair) in path.windows(2).enumerate().rev() {
@@ -874,12 +909,10 @@ impl Plan {
             match &parent_node.kind {
                 CKind::Pool {
                     failover: Some(when),
-                    members,
                     ..
-                } if members.len() > 1 => {
+                } if offers_another(&graph, parent) => {
                     can_fail_over = true;
-                    slow_start_ms =
-                        slow_start_ms.or(when.slow_start_ms.filter(|ms| in_time(depth, ms)));
+                    slow_start_ms = slow_start_ms.or(when.slow_start_ms);
                 }
                 CKind::Chain { stages, .. } => {
                     let slot = stages
@@ -894,16 +927,15 @@ impl Plan {
                     if !later.is_empty() {
                         can_fail_over = true;
                     }
-                    slow_start_ms = slow_start_ms.or_else(|| {
-                        later
-                            .iter()
-                            .find_map(|w| w.slow_start_ms)
-                            .filter(|ms| in_time(depth, ms))
-                    });
+                    slow_start_ms =
+                        slow_start_ms.or_else(|| later.iter().find_map(|w| w.slow_start_ms));
                 }
                 CKind::Pool { .. } | CKind::Instance { .. } | CKind::Inert => {}
             }
         }
+        // A slow start cut only helps when, by then, something still takes the failure.
+        let slow_start_ms = slow_start_ms
+            .filter(|&ms| self.takes_slow_start(&path, next, elapsed_ms.saturating_add(ms)));
         let pick = Pick {
             instance: instance.clone(),
             node: leaf_node.id.clone(),
@@ -978,4 +1010,23 @@ fn merge_probes(probes: impl Iterator<Item = Probe>, fail_when_all_cooling: bool
         .map(|cooling| Probe {
             cooling: Some(cooling),
         })
+}
+
+/// Whether the subtree at `idx` holds more than one instance, so a failover there can move.
+fn offers_another(graph: &CompiledGraph, idx: usize) -> bool {
+    let mut stack = vec![idx];
+    let mut seen_one = false;
+    while let Some(i) = stack.pop() {
+        let Some(node) = graph.node(i) else {
+            continue;
+        };
+        if node.instance().is_some() {
+            if seen_one {
+                return true;
+            }
+            seen_one = true;
+        }
+        stack.extend_from_slice(node.children());
+    }
+    false
 }

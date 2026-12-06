@@ -553,6 +553,123 @@ fn a_nested_chain_without_a_budget_of_its_own_moves_within_the_request_budget() 
 }
 
 #[test]
+fn a_pool_above_a_spent_chain_moves_past_it_and_a_one_member_pool_can_move() {
+    let health = Health::new();
+    let spent = graph(json!({
+        "id": "spent",
+        "root": { "id": "p", "kind": "pool", "select": "priority",
+                  "failover": { "errors": ["quota_exhausted"] }, "members": [
+            { "id": "c", "kind": "chain", "max_attempts": 1, "stages": [
+                { "id": "s1", "kind": "instance", "instance": "agy" },
+                { "id": "s2", "kind": "instance", "instance": "anthropic",
+                  "when": { "errors": ["quota_exhausted"] },
+                  "models": { "map": { "*": "claude-sonnet-4-6" } } }
+            ]},
+            { "id": "b", "kind": "instance", "instance": "agy-2" }
+        ]}
+    }));
+    let mut plan = Plan::new(
+        spent,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy"));
+    let next = plan.failed(
+        ErrorClass::QuotaExhausted,
+        None,
+        10,
+        NOW + 10,
+        &health,
+        &dir(),
+    );
+    assert_eq!(
+        next.map(|p| p.instance),
+        Some(pid("agy-2")),
+        "not back into c"
+    );
+
+    // A failover pool whose one member holds two instances can still move.
+    let single = graph(json!({
+        "id": "single",
+        "root": { "id": "p", "kind": "pool", "failover": { "errors": ["quota_exhausted"] }, "members": [
+            { "id": "q", "kind": "pool", "members": [
+                { "id": "a", "kind": "instance", "instance": "agy" },
+                { "id": "b", "kind": "instance", "instance": "agy-2" }
+            ]}
+        ]}
+    }));
+    let mut plan = Plan::new(
+        single,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    let first = plan.first(&Health::new(), &dir()).unwrap();
+    assert!(first.can_fail_over);
+    let next = plan
+        .failed(
+            ErrorClass::QuotaExhausted,
+            None,
+            10,
+            NOW + 10,
+            &Health::new(),
+            &dir(),
+        )
+        .unwrap();
+    assert_ne!(next.instance, first.instance);
+}
+
+#[test]
+fn a_slow_start_cut_stays_when_a_stage_outside_a_spent_chain_takes_it() {
+    let health = Health::new();
+    let outer = graph(json!({
+        "id": "outer",
+        "root": { "id": "r", "kind": "chain", "stages": [
+            { "id": "n", "kind": "chain", "max_failover_ms": 20000, "stages": [
+                { "id": "p", "kind": "pool", "select": "priority",
+                  "failover": { "errors": [], "slow_start_ms": 10000 }, "members": [
+                    { "id": "a", "kind": "instance", "instance": "agy" },
+                    { "id": "b", "kind": "instance", "instance": "agy-2" }
+                ]}
+            ]},
+            { "id": "s", "kind": "instance", "instance": "anthropic",
+              "when": { "errors": ["any"] },
+              "models": { "map": { "*": "claude-sonnet-4-6" } } }
+        ]}
+    }));
+    let mut plan = Plan::new(
+        outer,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert_eq!(
+        plan.first(&health, &dir()).unwrap().slow_start_ms,
+        Some(10_000)
+    );
+    let second = plan
+        .failed(
+            ErrorClass::SlowStart,
+            None,
+            10_000,
+            NOW + 10_000,
+            &health,
+            &dir(),
+        )
+        .unwrap();
+    assert_eq!(second.instance, pid("agy-2"));
+    // Cut again at 20 s, n's budget is spent, but r's next stage still takes it.
+    assert_eq!(second.slow_start_ms, Some(10_000));
+    let third = plan.failed(
+        ErrorClass::SlowStart,
+        None,
+        10_000,
+        NOW + 20_000,
+        &health,
+        &dir(),
+    );
+    assert_eq!(third.map(|p| p.instance), Some(pid("anthropic")));
+}
+
+#[test]
 fn a_recovering_chain_takes_a_session_back_at_its_next_user_turn() {
     let health = Health::new();
     let raw: RouteGraph = serde_json::from_value(json!({
