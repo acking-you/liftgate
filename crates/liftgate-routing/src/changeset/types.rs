@@ -75,12 +75,16 @@ pub(crate) struct SessionDraft {
     pub(crate) stages: Option<BTreeMap<NodeId, u8>>,
 }
 
-/// A draft as it was before a batch of edits; memory only.
+/// A draft as it was before a batch of edits, or before one was taken back; memory only.
 #[derive(Debug)]
 struct DraftState {
     config: Option<ConfigDraft>,
     session: Option<SessionDraft>,
+    /// How many edits its log held.
     ops: usize,
+    /// The edits taking a batch back removed from the log: applying the batch again puts them
+    /// back, so a rebase replays them.
+    tail: Vec<Op>,
 }
 
 /// A draft. This is what `routing/changesets/<id>.json` holds; its undo history stays in
@@ -111,13 +115,17 @@ impl Changeset {
             config: self.config.clone(),
             session: self.session.clone(),
             ops: self.ops.len(),
+            tail: Vec::new(),
         }
     }
 
-    fn restore(&mut self, state: DraftState) {
+    /// Puts the draft back as `state` has it; returns the edits that leaves out of its log.
+    fn restore(&mut self, state: DraftState) -> Vec<Op> {
         self.config = state.config;
         self.session = state.session;
-        self.ops.truncate(state.ops);
+        let cut = self.ops.split_off(state.ops.min(self.ops.len()));
+        self.ops.extend(state.tail);
+        cut
     }
 
     /// Refuses a draft that is not at version `expected` (`If-Match`), when one is expected.
@@ -231,8 +239,9 @@ impl Entry {
     /// Takes back the last batch of edits.
     pub(super) fn undo(&mut self) -> Result<(), ManageError> {
         let previous = self.undo.pop().ok_or(ManageError::NothingToUndo)?;
-        let now = self.cs.state();
-        self.cs.restore(previous);
+        let mut now = self.cs.state();
+        now.tail = self.cs.restore(previous);
+        now.ops = self.cs.ops.len();
         self.redo.push(now);
         Ok(())
     }

@@ -55,9 +55,34 @@ pub(super) struct CatalogView {
     /// The instance the request's graph prefers ([`preferred_profile`]).
     pub(super) preferred: Arc<ProviderProfileConfig>,
     /// Each model with the instance that serves it; an instance's profile is shared by its models.
-    pub(super) entries: Vec<(AvailableModel, Arc<ProviderProfileConfig>)>,
+    pub(super) entries: Vec<CatalogEntry>,
     /// The graph's name, when the models come from several instances.
     pub(super) graph: Option<String>,
+}
+
+/// One model of a catalog and the instance that serves it.
+pub(super) struct CatalogEntry {
+    pub(super) model: AvailableModel,
+    /// The name the instance serves it under, when a graph maps it to another model: what its
+    /// limits are looked up by.
+    pub(super) served_as: Option<String>,
+    pub(super) profile: Arc<ProviderProfileConfig>,
+}
+
+impl CatalogEntry {
+    /// A model the instance of `profile` serves under its own name.
+    fn native(model: AvailableModel, profile: &Arc<ProviderProfileConfig>) -> Self {
+        Self {
+            model,
+            served_as: None,
+            profile: Arc::clone(profile),
+        }
+    }
+
+    /// The name the instance knows the model by.
+    fn served(&self) -> &str {
+        self.served_as.as_deref().unwrap_or(&self.model.model_id)
+    }
 }
 
 /// One instance's models; `start` starts its `agy` backend when it is not running yet.
@@ -158,7 +183,7 @@ pub(super) async fn catalog_view<B: AcpBackend>(
             default_model,
             entries: preferred_models
                 .into_iter()
-                .map(|m| (m, Arc::clone(&preferred)))
+                .map(|model| CatalogEntry::native(model, &preferred))
                 .collect(),
             preferred,
             graph: None,
@@ -213,13 +238,14 @@ pub(super) async fn catalog_view<B: AcpBackend>(
             .find(|m| m.model_id == model.id)
             .map(|m| m.name.clone())
             .unwrap_or_default();
-        entries.push((
-            AvailableModel {
+        entries.push(CatalogEntry {
+            served_as: serve.served_as.clone(),
+            model: AvailableModel {
                 model_id: model.id,
                 name,
             },
-            Arc::clone(profile),
-        ));
+            profile: Arc::clone(profile),
+        });
     }
     Ok(CatalogView {
         default_model,
@@ -239,13 +265,15 @@ async fn request_catalog_view<B: AcpBackend>(
     catalog_view(state, &scope, headers).await
 }
 
+/// `served` is the name the instance serves `id` under: its limits are that model's.
 fn build_model_card(
     id: String,
+    served: &str,
     display_name: String,
     created: u64,
     meta: &ProviderModelMeta,
 ) -> ModelCard {
-    let limits = meta.limits(&id);
+    let limits = meta.limits(served);
     let description = format!(
         "{}k ctx \u{00b7} {} ({id})",
         limits.context_window / 1_000,
@@ -290,22 +318,30 @@ pub(super) async fn handle_list_models<B: AcpBackend>(
     let now = unix_timestamp_secs();
     let mut metas: HashMap<&ProviderId, ProviderModelMeta> = HashMap::new();
     let mut data: Vec<ModelCard> = Vec::with_capacity(view.entries.len());
-    for (model, profile) in &view.entries {
+    for entry in &view.entries {
         let meta = metas
-            .entry(&profile.id)
-            .or_insert_with(|| ProviderModelMeta::new(&state, profile));
+            .entry(&entry.profile.id)
+            .or_insert_with(|| ProviderModelMeta::new(&state, &entry.profile));
+        let model = &entry.model;
         let display = if model.name.is_empty() {
             model.model_id.clone()
         } else {
             model.name.clone()
         };
-        data.push(build_model_card(model.model_id.clone(), display, now, meta));
+        data.push(build_model_card(
+            model.model_id.clone(),
+            entry.served(),
+            display,
+            now,
+            meta,
+        ));
     }
     if data.is_empty() {
-        let fallback_id = view.default_model.as_str().to_owned();
+        let fallback_id = view.default_model.as_str();
         data.push(build_model_card(
-            fallback_id.clone(),
+            fallback_id.to_owned(),
             fallback_id,
+            fallback_id.to_owned(),
             now,
             &ProviderModelMeta::new(&state, &view.preferred),
         ));
@@ -349,24 +385,26 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
     let tool_mode = query_param(&uri, "tool_mode");
     // One metadata per instance; each model refers to its instance's.
     let mut by_profile: HashMap<&ProviderId, ProviderModelMeta> = HashMap::new();
-    for (_, profile) in &view.entries {
+    for entry in &view.entries {
         by_profile
-            .entry(&profile.id)
-            .or_insert_with(|| ProviderModelMeta::new(&state, profile));
+            .entry(&entry.profile.id)
+            .or_insert_with(|| ProviderModelMeta::new(&state, &entry.profile));
     }
-    let metas: HashMap<&str, &ProviderModelMeta> = view
+    // Each model's metadata, and the name its limits are looked up by.
+    let metas: HashMap<&str, (&ProviderModelMeta, &str)> = view
         .entries
         .iter()
-        .filter_map(|(model, profile)| {
-            Some((model.model_id.as_str(), by_profile.get(&profile.id)?))
+        .filter_map(|entry| {
+            let meta = by_profile.get(&entry.profile.id)?;
+            Some((entry.model.model_id.as_str(), (meta, entry.served())))
         })
         .collect();
     let label = match (&view.graph, view.entries.first()) {
-        (None, Some((_, profile))) => ProviderModelMeta::label_of(profile),
+        (None, Some(entry)) => ProviderModelMeta::label_of(&entry.profile),
         (Some(graph), _) => format!("Liftgate route {graph}"),
         (None, None) => "Liftgate".to_owned(),
     };
-    let available: Vec<AvailableModel> = view.entries.iter().map(|(m, _)| m.clone()).collect();
+    let available: Vec<AvailableModel> = view.entries.iter().map(|e| e.model.clone()).collect();
     let catalog = build_codex_model_catalog_with_limits(
         &available,
         preferred_default,
@@ -375,7 +413,7 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
         |id| {
             let limits = metas.get(id).map_or_else(
                 || ModelContextLimits::for_model(id, ProviderDriverKind::AgyAcp, &[]),
-                |meta| meta.limits(id),
+                |(meta, served)| meta.limits(served),
             );
             CodexCatalogLimits {
                 context_window: limits.harness_context_window,
@@ -430,7 +468,7 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
                 default_model,
                 entries: models
                     .into_iter()
-                    .map(|m| (m, Arc::clone(&profile)))
+                    .map(|model| CatalogEntry::native(model, &profile))
                     .collect(),
                 preferred: profile,
                 graph: None,
@@ -443,13 +481,13 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
             Err(err) => return err.into_openai_response(),
         }
     };
-    let resolved_prov: &ProviderProfileConfig = view
+    let requested = view
         .entries
         .iter()
-        .find(|(m, _)| m.model_id.eq_ignore_ascii_case(&model_id))
-        .map_or(&view.preferred, |(_, profile)| profile);
+        .find(|e| e.model.model_id.eq_ignore_ascii_case(&model_id));
+    let resolved_prov: &ProviderProfileConfig = requested.map_or(&view.preferred, |e| &e.profile);
     let prov_default = view.default_model.clone();
-    let available: Vec<AvailableModel> = view.entries.iter().map(|(m, _)| m.clone()).collect();
+    let available: Vec<AvailableModel> = view.entries.iter().map(|e| e.model.clone()).collect();
     let effective_lookup = if desktop {
         match desktop_model(
             &state,
@@ -478,8 +516,10 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
             exact.name.clone()
         };
         let meta = ProviderModelMeta::new(&state, resolved_prov);
+        let served = requested.map_or(exact.model_id.as_str(), CatalogEntry::served);
         return Json(build_model_card(
             exact.model_id.clone(),
+            served,
             display,
             now,
             &meta,
@@ -496,7 +536,12 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         .map_or_else(|| resolved.as_str().to_owned(), |m| m.name.clone());
 
     let meta = ProviderModelMeta::new(&state, resolved_prov);
-    let mut card = build_model_card(resolved.as_str().to_owned(), display, now, &meta);
+    let served = view
+        .entries
+        .iter()
+        .find(|e| e.model.model_id == resolved.as_str())
+        .map_or(resolved.as_str(), CatalogEntry::served);
+    let mut card = build_model_card(resolved.as_str().to_owned(), served, display, now, &meta);
     card.id = model_id;
     Json(card).into_response()
 }

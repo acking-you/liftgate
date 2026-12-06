@@ -640,14 +640,17 @@ impl ProviderRegistry {
         self.read_guard().config.active_provider.clone()
     }
 
-    /// Records that `id` passed a sign-in or connection test; only the first time writes.
-    /// Whether it wrote.
+    /// Records that `id` passed a sign-in or connection test at `now_ms`. Every pass is
+    /// recorded, so a sign-in failure's cooldown ends with the next one. Whether it wrote.
     pub fn mark_verified(
         &self,
         id: &ProviderId,
         now_ms: u64,
     ) -> Result<bool, ProviderRegistryError> {
-        if self.profile(id).is_none_or(|p| p.verified_ms.is_some()) {
+        if self
+            .profile(id)
+            .is_none_or(|p| p.verified_ms.is_some_and(|at| at >= now_ms))
+        {
             return Ok(false);
         }
         self.commit(|next| {
@@ -655,7 +658,7 @@ impl ProviderRegistry {
                 .config
                 .get_mut(id)
                 .ok_or_else(|| unknown_provider(id))?;
-            profile.verified_ms.get_or_insert(now_ms);
+            profile.verified_ms = Some(profile.verified_ms.map_or(now_ms, |at| at.max(now_ms)));
             Ok(())
         })
         .map(|()| true)
@@ -1451,6 +1454,17 @@ mod tests {
             ..ProviderRegistryConfig::default()
         };
         ProviderRegistry::in_memory(cfg, None)
+    }
+
+    #[test]
+    fn every_passed_test_is_recorded_as_a_new_verification() {
+        let reg = registry_with("gemini");
+        let id = reg.active_provider();
+        assert!(reg.mark_verified(&id, 1_000).unwrap());
+        // A later pass is news: it is what ends a sign-in failure's cooldown.
+        assert!(reg.mark_verified(&id, 2_000).unwrap());
+        assert_eq!(reg.profile(&id).and_then(|p| p.verified_ms), Some(2_000));
+        assert!(!reg.mark_verified(&id, 1_500).unwrap(), "never earlier");
     }
 
     #[test]

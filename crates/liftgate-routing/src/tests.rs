@@ -274,6 +274,22 @@ fn concurrent_drafts_conflict_and_rebase_by_replaying_their_edits() {
         &dir(),
     );
     assert!(matches!(refused, Err(ManageError::Conflict(_))));
+    // A batch taken back and applied again is replayed too.
+    routing
+        .apply(
+            &b,
+            &[Op::CreateRoute {
+                id: rid("three"),
+                name: None,
+                from: Some(rid("default")),
+                root: None,
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    routing.step_back(&b, true, None, NOW, &dir()).unwrap();
+    routing.step_back(&b, false, None, NOW, &dir()).unwrap();
     let rebased = routing
         .commit(
             &b,
@@ -288,7 +304,11 @@ fn concurrent_drafts_conflict_and_rebase_by_replaying_their_edits() {
         .unwrap();
     assert_eq!(rebased.revision, 2);
     let config = routing.config();
-    assert!(config.graphs.contains_key(&rid("one")) && config.graphs.contains_key(&rid("two")));
+    assert!(
+        ["one", "two", "three"]
+            .iter()
+            .all(|id| config.graphs.contains_key(&rid(id)))
+    );
     assert_eq!(routing.history().len(), 2);
 }
 
@@ -748,6 +768,43 @@ fn a_commit_due_now_does_not_bring_a_later_one_waiting_for_the_user_turn() {
     routing.gave_up(routed, None, NOW + 1);
     let (routed, _) = routing.route(codex(true), &dir(), NOW + 2).unwrap();
     assert_eq!((routed.revision, routed.graph.id.as_str()), (2, "coding"));
+}
+
+#[test]
+fn a_session_keeps_its_configuration_until_its_user_turn_however_many_commits_come() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let codex = |new_user_turn| RouteRequest {
+        harness: Some("codex".into()),
+        ..request("gemini-4-carbon-high", "sess:id:long", new_user_turn)
+    };
+    run(&routing, codex(true), NOW);
+    let create = |id: &str| Op::CreateRoute {
+        id: rid(id),
+        name: None,
+        from: None,
+        root: Some(coding_root()),
+    };
+    commit_ops(&routing, &[create("coding")], Apply::NextUserTurn);
+    commit_ops(
+        &routing,
+        &[Op::BindHarness {
+            harness: "codex".into(),
+            route: Some(rid("coding")),
+        }],
+        Apply::NextUserTurn,
+    );
+    for i in 0..MAX_SNAPSHOTS {
+        commit_ops(
+            &routing,
+            &[create(&format!("more{i}"))],
+            Apply::NextUserTurn,
+        );
+    }
+    let (routed, _) = routing.route(codex(false), &dir(), NOW + 1).unwrap();
+    assert_eq!((routed.revision, routed.graph.id.as_str()), (0, "default"));
+    routing.gave_up(routed, None, NOW + 1);
+    let (routed, _) = routing.route(codex(true), &dir(), NOW + 2).unwrap();
+    assert_eq!(routed.graph.id, "coding");
 }
 
 #[test]

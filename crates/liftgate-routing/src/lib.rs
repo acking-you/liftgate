@@ -51,8 +51,11 @@ pub use views::{
 
 /// Traces kept, the newest.
 pub const MAX_TRACES: usize = 2_048;
-/// Earlier configurations kept for sessions that have not reached their next user turn.
+/// The newest earlier configurations, always kept.
 pub const MAX_SNAPSHOTS: usize = 8;
+/// Earlier configurations kept at most: beyond the newest, the ones sessions that have not
+/// reached their next user turn still route by.
+pub const MAX_KEPT_SNAPSHOTS: usize = 64;
 /// Config changesets open at once.
 pub const MAX_CONFIG_CHANGESETS: usize = 32;
 /// A draft untouched this long is dropped (7 days).

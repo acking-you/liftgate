@@ -443,7 +443,8 @@ async fn a_graph_lists_its_models_when_its_first_instance_is_disabled() {
                 "id": "cat",
                 "root": {"kind": "pool", "id": "main", "members": [
                     {"kind": "instance", "id": "main.backup", "instance": "agy-backup"},
-                    {"kind": "instance", "id": "main.agy", "instance": "agy"}
+                    {"kind": "instance", "id": "main.agy", "instance": "agy",
+                     "models": {"map": {"fast": "gemini-4-carbon-high"}}}
                 ]}
             }}
         ]),
@@ -464,6 +465,15 @@ async fn a_graph_lists_its_models_when_its_first_instance_is_disabled() {
         models.to_string().contains("gemini-4-carbon-high"),
         "{models}"
     );
+    // A name the graph maps has the limits of the model it is served as.
+    let window = |id: &str| {
+        models["data"]
+            .as_array()
+            .and_then(|cards| cards.iter().find(|card| card["id"] == id))
+            .map(|card| card["context_window"].clone())
+    };
+    assert!(window("fast").is_some(), "{models}");
+    assert_eq!(window("fast"), window("gemini-4-carbon-high"), "{models}");
 }
 
 #[tokio::test]

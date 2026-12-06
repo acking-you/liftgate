@@ -1,7 +1,7 @@
 //! Making a draft live: commits, agents' commits put up for review, and a session's tuned graph
 //! saved as a graph of its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use liftgate_route_graph::{
@@ -18,7 +18,9 @@ use super::{
 };
 use crate::events::{ChangesetChange, NoteKind, RoutingEvent, SessionNote};
 use crate::request::apply_pending;
-use crate::{ACTIVE_WINDOW_MS, MAX_SNAPSHOTS, Routing, Snapshot, compile_all, lock};
+use crate::{
+    ACTIVE_WINDOW_MS, MAX_KEPT_SNAPSHOTS, MAX_SNAPSHOTS, Routing, Snapshot, compile_all, lock,
+};
 
 impl Routing {
     /// Makes a draft live.
@@ -195,6 +197,12 @@ impl Routing {
         self.store
             .commit(before, &draft, &diff, revision, &history)?;
         let mut compiled = compile_all(&draft, &compiled_for.0, compiled_for.1.as_ref());
+        // The configurations sessions route by until their next user turn, read before the
+        // routing lock is taken.
+        let mut in_use = BTreeSet::new();
+        self.sessions.for_each(now_ms, |s| {
+            in_use.insert(s.config_revision);
+        });
         let mut live = self.write_live();
         if live.compiled_for != compiled_for {
             // Instances changed while the files were written.
@@ -210,7 +218,7 @@ impl Routing {
             },
         );
         live.older.push_front(previous);
-        live.older.truncate(MAX_SNAPSHOTS.saturating_sub(1));
+        keep_snapshots(&mut live.older, &in_use);
         live.history = history;
         drop(live);
         let switching = self.sessions.count(now_ms, |s| {
@@ -520,4 +528,24 @@ fn overlay_ops(draft: &SessionDraft, session: &SessionRecord, ops: &[Op]) -> Vec
         }];
     }
     acc
+}
+
+/// Trims the earlier configurations, newest first: the newest [`MAX_SNAPSHOTS`] stay, as do the
+/// newest one committed to apply at the next request and the ones sessions still route by until
+/// their next user turn, [`MAX_KEPT_SNAPSHOTS`] at most.
+fn keep_snapshots(older: &mut VecDeque<Snapshot>, in_use: &BTreeSet<u64>) {
+    let mut immediate_seen = false;
+    *older = std::mem::take(older)
+        .into_iter()
+        .enumerate()
+        .filter(|(position, snapshot)| {
+            let newest_immediate = snapshot.immediate && !immediate_seen;
+            immediate_seen |= snapshot.immediate;
+            *position < MAX_SNAPSHOTS.saturating_sub(1)
+                || newest_immediate
+                || in_use.contains(&snapshot.revision)
+        })
+        .map(|(_, snapshot)| snapshot)
+        .take(MAX_KEPT_SNAPSHOTS.saturating_sub(1))
+        .collect();
 }
