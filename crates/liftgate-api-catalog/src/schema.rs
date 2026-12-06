@@ -86,8 +86,8 @@ fn node() -> Value {
             "when_all_cooling": { "type": "string", "enum": ["soonest", "fail"], "description": "(pool) With every member cooling down: use the one recovering first (default), or take nothing." },
             "stages": { "type": "array", "items": { "$ref": "#/$defs/node" }, "description": "(chain) Stages, the first one first." },
             "return": { "type": "string", "enum": ["stay", "when_recovered"], "description": "(chain) Whether a session that fell to a later stage goes back up." },
-            "max_attempts": { "type": "integer", "minimum": 1, "description": "(chain) Attempts per request (default 8)." },
-            "max_failover_ms": { "type": "integer", "minimum": 0, "description": "(chain) No new attempt after this long (default 60000)." }
+            "max_attempts": { "type": "integer", "minimum": 1, "description": "(chain) Attempts per request (default 8); on a nested chain, also the moves inside it." },
+            "max_failover_ms": { "type": "integer", "minimum": 0, "description": "(chain) No new attempt after this long (default 60000); on a nested chain, also the moves inside it." }
         }
     })
 }

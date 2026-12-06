@@ -441,6 +441,7 @@ async fn a_graph_lists_its_models_when_its_first_instance_is_disabled() {
             {"op": "create_route", "id": "cat"},
             {"op": "replace", "route": "cat", "document": {
                 "id": "cat",
+                "catalog": {"qualified": true},
                 "root": {"kind": "pool", "id": "main", "members": [
                     {"kind": "instance", "id": "main.backup", "instance": "agy-backup"},
                     {"kind": "instance", "id": "main.agy", "instance": "agy",
@@ -474,6 +475,12 @@ async fn a_graph_lists_its_models_when_its_first_instance_is_disabled() {
     };
     assert!(window("fast").is_some(), "{models}");
     assert_eq!(window("fast"), window("gemini-4-carbon-high"), "{models}");
+    assert!(window("gemini-4-carbon-high@agy").is_some(), "{models}");
+    assert_eq!(
+        window("gemini-4-carbon-high@agy"),
+        window("gemini-4-carbon-high"),
+        "{models}"
+    );
 }
 
 #[tokio::test]

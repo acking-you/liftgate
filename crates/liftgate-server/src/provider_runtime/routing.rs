@@ -180,6 +180,8 @@ pub fn starts_user_turn(req: &NormalizedTurnRequest) -> bool {
             &req.messages,
             &[],
         )
+        // Nor is the request that carries the turn on after Codex compacted mid-turn.
+        && !liftgate_types::session_key::ends_with_codex_compaction_summary(&req.messages)
         && req.messages.last().is_none_or(|last| {
             last.role == CanonicalRole::User
                 && !last

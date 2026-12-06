@@ -8,9 +8,8 @@ use liftgate_types::route::RouteId;
 
 use crate::ids::NodeId;
 use crate::model::{
-    AllCooling, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, MAX_EXPANDED_NODES,
-    MAX_REFERENCE_DEPTH, ModelRule, Node, NodeKind, ReturnPolicy, RouteGraph, Select, Stick,
-    UnknownModel, When, pool_weight,
+    AllCooling, MAX_EXPANDED_NODES, MAX_REFERENCE_DEPTH, ModelRule, Node, NodeKind, ReturnPolicy,
+    RouteGraph, Select, Stick, UnknownModel, When, pool_weight,
 };
 
 /// A compiled graph.
@@ -64,8 +63,10 @@ pub enum CKind {
     Chain {
         stages: Vec<usize>,
         ret: ReturnPolicy,
-        max_attempts: u8,
-        max_failover_ms: u64,
+        /// The budget set on the chain. A root chain without one takes the request's defaults;
+        /// a nested one without one moves within the budget around it.
+        max_attempts: Option<u8>,
+        max_failover_ms: Option<u64>,
     },
     /// A kind this version does not know, a leaf without an instance, or a `route` node whose
     /// graph is missing, refers back to itself or nests too deep: never routed to.
@@ -284,8 +285,8 @@ impl CompiledGraph {
                     .map(|(i, child)| self.push(child, Some(idx), i, prefix, ctx))
                     .collect(),
                 ret: node.return_policy.unwrap_or_default(),
-                max_attempts: node.max_attempts.unwrap_or(DEFAULT_MAX_ATTEMPTS).max(1),
-                max_failover_ms: node.max_failover_ms.unwrap_or(DEFAULT_MAX_FAILOVER_MS),
+                max_attempts: node.max_attempts.map(|n| n.max(1)),
+                max_failover_ms: node.max_failover_ms,
             },
             NodeKind::Route => self.expand(node, idx, id, ctx),
             NodeKind::Unknown => CKind::Inert,

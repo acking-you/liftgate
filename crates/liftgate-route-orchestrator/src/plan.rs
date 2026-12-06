@@ -131,7 +131,10 @@ impl Plan {
                 max_attempts,
                 max_failover_ms,
                 ..
-            }) => (*max_attempts, *max_failover_ms),
+            }) => (
+                max_attempts.unwrap_or(DEFAULT_MAX_ATTEMPTS),
+                max_failover_ms.unwrap_or(DEFAULT_MAX_FAILOVER_MS),
+            ),
             _ => (DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS),
         };
         let mut plan = Self {
@@ -289,7 +292,14 @@ impl Plan {
     ) -> Option<Pick> {
         let graph = Arc::clone(&self.graph);
         let depth_of_leaf = current.path.len().checked_sub(1)?;
-        for depth in (0..depth_of_leaf).rev() {
+        // Nothing inside a chain whose own budget is spent moves the request (the request's
+        // budget is checked before).
+        let spent_from = self.spent_from(
+            &current.path,
+            self.attempts,
+            now_ms.saturating_sub(self.started_ms),
+        );
+        for depth in (0..depth_of_leaf.min(spent_from)).rev() {
             let (Some(&idx), Some(&child)) = (current.path.get(depth), current.path.get(depth + 1))
             else {
                 continue;
@@ -321,19 +331,7 @@ impl Plan {
                         return self.set_current(path, dir);
                     }
                 }
-                CKind::Chain {
-                    stages,
-                    max_attempts,
-                    max_failover_ms,
-                    ..
-                } => {
-                    // A chain nested under a pool (or reached through a graph reference) keeps
-                    // its own budget; the root's is checked before.
-                    if self.attempts >= (*max_attempts).max(1)
-                        || now_ms.saturating_sub(self.started_ms) >= *max_failover_ms
-                    {
-                        continue;
-                    }
+                CKind::Chain { stages, .. } => {
                     let Some(slot) = stages.iter().position(|&s| s == child) else {
                         continue;
                     };
@@ -817,6 +815,22 @@ impl Plan {
         stages.get(chosen).copied()
     }
 
+    /// The shallowest depth of `path` holding a chain whose own budget (set on it, not the
+    /// request's defaults) is spent with `attempts` made and `elapsed_ms` gone: nothing there or
+    /// below it moves the request again. `path.len()` when there is none.
+    fn spent_from(&self, path: &[usize], attempts: u8, elapsed_ms: u64) -> usize {
+        path.iter()
+            .position(|&idx| {
+                matches!(
+                    self.graph.node(idx).map(|n| &n.kind),
+                    Some(CKind::Chain { max_attempts, max_failover_ms, .. })
+                        if max_attempts.is_some_and(|max| attempts >= max)
+                            || max_failover_ms.is_some_and(|max| elapsed_ms >= max)
+                )
+            })
+            .unwrap_or(path.len())
+    }
+
     fn set_current(&mut self, path: Vec<usize>, dir: &impl InstanceDirectory) -> Option<Pick> {
         let graph = Arc::clone(&self.graph);
         let &leaf = path.last()?;
@@ -828,9 +842,29 @@ impl Plan {
             .rev()
             .filter_map(|&i| graph.node(i))
             .find_map(|n| n.optimization.clone());
+        let elapsed_ms = self.now_ms.saturating_sub(self.started_ms);
+        let next = self.attempts.saturating_add(1);
+        // Moves this attempt's failure could still make: none once the request's budget is
+        // spent, and none inside a chain whose own budget is.
+        let movable = if next < self.max_attempts && elapsed_ms < self.max_failover_ms {
+            self.spent_from(&path, next, elapsed_ms)
+        } else {
+            0
+        };
+        // A slow start cuts the attempt off only when the move after it is still in time.
+        let in_time = |depth: usize, after_ms: &u64| {
+            let at = elapsed_ms.saturating_add(*after_ms);
+            at < self.max_failover_ms
+                && path
+                    .get(..=depth)
+                    .is_some_and(|above| self.spent_from(above, next, at) > depth)
+        };
         let mut can_fail_over = false;
         let mut slow_start_ms = None;
-        for pair in path.windows(2).rev() {
+        for (depth, pair) in path.windows(2).enumerate().rev() {
+            if depth >= movable {
+                continue;
+            }
             let &[parent, child] = pair else {
                 continue;
             };
@@ -844,7 +878,8 @@ impl Plan {
                     ..
                 } if members.len() > 1 => {
                     can_fail_over = true;
-                    slow_start_ms = slow_start_ms.or(when.slow_start_ms);
+                    slow_start_ms =
+                        slow_start_ms.or(when.slow_start_ms.filter(|ms| in_time(depth, ms)));
                 }
                 CKind::Chain { stages, .. } => {
                     let slot = stages
@@ -859,8 +894,12 @@ impl Plan {
                     if !later.is_empty() {
                         can_fail_over = true;
                     }
-                    slow_start_ms =
-                        slow_start_ms.or_else(|| later.iter().find_map(|w| w.slow_start_ms));
+                    slow_start_ms = slow_start_ms.or_else(|| {
+                        later
+                            .iter()
+                            .find_map(|w| w.slow_start_ms)
+                            .filter(|ms| in_time(depth, ms))
+                    });
                 }
                 CKind::Pool { .. } | CKind::Instance { .. } | CKind::Inert => {}
             }

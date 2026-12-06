@@ -238,8 +238,16 @@ pub(super) async fn catalog_view<B: AcpBackend>(
             .find(|m| m.model_id == model.id)
             .map(|m| m.name.clone())
             .unwrap_or_default();
+        // A `model@instance` entry is the model its instance serves under the bare name.
+        let served_as = serve.served_as.clone().or_else(|| {
+            let bare = model
+                .id
+                .strip_suffix(serve.instance.as_str())?
+                .strip_suffix('@')?;
+            model.qualified.then(|| bare.to_owned())
+        });
         entries.push(CatalogEntry {
-            served_as: serve.served_as.clone(),
+            served_as,
             model: AvailableModel {
                 model_id: model.id,
                 name,

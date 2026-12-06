@@ -43,18 +43,10 @@ impl Routing {
         if review {
             return self.submit(&cs, opts, author, now_ms);
         }
-        let committed = match &cs.scope {
-            Scope::Config => self.commit_config(&cs, opts, author.clone(), now_ms, dir),
-            Scope::Session(_) => self.commit_session(&cs, opts, &author, now_ms, dir),
-        };
-        let outcome = match committed {
-            Ok(outcome) => outcome,
-            Err(err) => {
-                if let Some(entry) = lock(&self.changesets).get_mut(id) {
-                    entry.committing = false;
-                }
-                return Err(err);
-            }
+        let _claim = Claim { routing: self, id };
+        let outcome = match &cs.scope {
+            Scope::Config => self.commit_config(&cs, opts, author.clone(), now_ms, dir)?,
+            Scope::Session(_) => self.commit_session(&cs, opts, &author, now_ms, dir)?,
         };
         lock(&self.changesets).remove(id);
         let _ = self.store.delete_draft(id);
@@ -528,6 +520,21 @@ fn overlay_ops(draft: &SessionDraft, session: &SessionRecord, ops: &[Op]) -> Vec
         }];
     }
     acc
+}
+
+/// A draft's commit running: when it ends without removing the draft (an error, or a panic), the
+/// draft takes edits again.
+struct Claim<'a> {
+    routing: &'a Routing,
+    id: &'a str,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if let Some(entry) = lock(&self.routing.changesets).get_mut(self.id) {
+            entry.committing = false;
+        }
+    }
 }
 
 /// Trims the earlier configurations, newest first: the newest [`MAX_SNAPSHOTS`] stay, as do the

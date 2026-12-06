@@ -482,10 +482,12 @@ fn a_chain_nested_under_a_pool_keeps_its_attempt_budget() {
         "id": "nested",
         "root": { "id": "p", "kind": "pool", "members": [
             { "id": "c", "kind": "chain", "max_attempts": 1, "stages": [
-                { "id": "s1", "kind": "pool", "members": [
-                    { "id": "a", "kind": "instance", "instance": "agy" }
+                { "id": "s1", "kind": "pool", "failover": { "errors": ["quota_exhausted"] }, "members": [
+                    { "id": "a", "kind": "instance", "instance": "agy" },
+                    { "id": "b", "kind": "instance", "instance": "agy-2" }
                 ]},
-                { "id": "s2", "kind": "pool", "when": { "errors": ["quota_exhausted"] }, "members": [
+                { "id": "s2", "kind": "pool",
+                  "when": { "errors": ["quota_exhausted"], "slow_start_ms": 5000 }, "members": [
                     { "id": "z", "kind": "instance", "instance": "anthropic",
                       "models": { "map": { "*": "claude-sonnet-4-6" } } }
                 ]}
@@ -498,8 +500,11 @@ fn a_chain_nested_under_a_pool_keeps_its_attempt_budget() {
         request("gemini-4-carbon-high", SessionRoute::default(), 1),
         &dir(),
     );
-    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy"));
-    // One attempt is the chain's whole budget: its second stage takes nothing over.
+    let first = plan.first(&health, &dir()).unwrap();
+    // One attempt is the chain's whole budget: nothing inside it takes a failure over, so the
+    // attempt is not cut off for a slow start either.
+    assert!(!first.can_fail_over);
+    assert_eq!(first.slow_start_ms, None);
     assert!(
         plan.failed(
             ErrorClass::QuotaExhausted,
@@ -511,6 +516,40 @@ fn a_chain_nested_under_a_pool_keeps_its_attempt_budget() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn a_nested_chain_without_a_budget_of_its_own_moves_within_the_request_budget() {
+    let long = graph(json!({
+        "id": "long",
+        "root": { "id": "c", "kind": "chain", "max_failover_ms": 180000, "stages": [
+            { "id": "n", "kind": "chain", "stages": [
+                { "id": "s1", "kind": "pool", "members": [
+                    { "id": "a", "kind": "instance", "instance": "agy" }
+                ]},
+                { "id": "s2", "kind": "pool", "when": { "errors": ["quota_exhausted"] }, "members": [
+                    { "id": "b", "kind": "instance", "instance": "agy-2" }
+                ]}
+            ]}
+        ]}
+    }));
+    let health = Health::new();
+    let mut plan = Plan::new(
+        long,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy"));
+    // 70 s in: past the default 60 s, within the root's 180 s.
+    let next = plan.failed(
+        ErrorClass::QuotaExhausted,
+        None,
+        70_000,
+        NOW + 70_000,
+        &health,
+        &dir(),
+    );
+    assert_eq!(next.map(|p| p.instance), Some(pid("agy-2")));
 }
 
 #[test]

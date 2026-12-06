@@ -13,6 +13,11 @@ fn compaction_and_auxiliary_requests_start_no_user_turn() {
     assert!(!routing::starts_user_turn(&turn(
         "Create a detailed summary of the conversation so far, paying attention to what was asked."
     )));
+    // Nor does the request Codex carries the turn on with after compacting.
+    assert!(!routing::starts_user_turn(&turn(&format!(
+        "{} We were fixing the parser.",
+        liftgate_types::session_key::CODEX_COMPACTION_SUMMARY_PREFIX
+    ))));
 }
 
 #[test]
