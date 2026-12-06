@@ -366,8 +366,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             .agy_backends
             .as_deref()
             .map(|pool| pool as &dyn LiveCatalogs);
-        let dir = GatewayDirectory::new(registry, live, Some(self.telemetry))
-            .with_quota(registry.quota_cache());
+        let dir = GatewayDirectory::current(registry, live, self.telemetry);
         registry.routing().failed(
             routed,
             class,
@@ -409,8 +408,7 @@ impl RouteObserver {
                 let class = crate::error::acp_error_class(source);
                 let mut routed = self.routed;
                 if let Some(class) = class {
-                    let dir = GatewayDirectory::new(&self.registry, None, Some(&self.telemetry))
-                        .with_quota(self.registry.quota_cache());
+                    let dir = GatewayDirectory::current(&self.registry, None, &self.telemetry);
                     let _ = routing.failed(&mut routed, class, None, now, &dir);
                 }
                 routing.gave_up(routed, class, now);
@@ -873,7 +871,6 @@ pub(super) fn collect_all_session_lookup_keys(
     headers: &HeaderMap,
     body_session_keys: &[String],
     previous_response_id: Option<&str>,
-    conv_anchor: Option<&str>,
 ) -> Vec<String> {
     let mut out = extract_header_session_keys(headers);
     for k in body_session_keys {
@@ -886,12 +883,6 @@ pub(super) fn collect_all_session_lookup_keys(
         .filter(|s| !s.is_empty())
     {
         push_affinity_key(&mut out, "resp:", prev);
-    }
-    if let Some(anchor) = conv_anchor.map(str::trim).filter(|s| !s.is_empty()) {
-        let owned = anchor.to_owned();
-        if !out.contains(&owned) {
-            out.push(owned);
-        }
     }
     out
 }

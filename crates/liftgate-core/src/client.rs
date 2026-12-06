@@ -16,11 +16,12 @@ use crate::error::{CliError, GatewayTransportError};
 
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an ordinary control-plane request may take.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Provider probes can wait on a slow upstream `/models` call.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
-/// An MCP tool can run a provider probe.
-const MCP_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long connecting to an event stream may take.
+const EVENTS_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The environment variable a launcher sets to the `<harness>/<launch>` scope of the harness it
 /// starts.
@@ -280,232 +281,6 @@ impl GatewayClient {
         .await
     }
 
-    /// What the routing API answers a refused call with.
-    fn routing_refusal(url: String, status: u16, body: &[u8]) -> CliError {
-        #[derive(Deserialize)]
-        struct Envelope {
-            error: Refusal,
-        }
-        #[derive(Deserialize)]
-        struct Refusal {
-            #[serde(default)]
-            code: String,
-            #[serde(default)]
-            message: String,
-            #[serde(flatten)]
-            detail: serde_json::Map<String, serde_json::Value>,
-        }
-        match serde_json::from_slice::<Envelope>(body) {
-            Ok(Envelope { error }) if !error.code.is_empty() => {
-                CliError::RoutingRefused(Box::new(crate::error::RoutingRefusal {
-                    status,
-                    code: error.code,
-                    message: error.message,
-                    detail: error
-                        .detail
-                        .into_iter()
-                        .filter(|(k, _)| k != "type")
-                        .collect(),
-                }))
-            }
-            _ => CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(body).into_owned(),
-            },
-        }
-    }
-
-    /// Calls the routing API as `lg` (commits name the CLI as their author). `launch` is the
-    /// `<harness>/<launch>` scope of the caller, for `/api/sessions/self`.
-    async fn routing_call(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&serde_json::Value>,
-        launch: Option<&str>,
-    ) -> Result<(u16, Vec<u8>), CliError> {
-        let url = format!("{}{path}", self.base_url());
-        let payload = body.map(serde_json::to_vec).transpose().map_err(|source| {
-            CliError::GatewayBadJson {
-                url: url.clone(),
-                source,
-            }
-        })?;
-        // Run inside a launched harness, `lg` acts for its agent: a commit then waits for
-        // review when the routing settings ask for it.
-        let own_launch = std::env::var(LAUNCH_ID_ENV)
-            .ok()
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty());
-        let client = if own_launch.is_some() { "agent" } else { "cli" };
-        let mut headers: Vec<(&str, String)> = vec![("X-Liftgate-Client", client.to_owned())];
-        if let Some(key) = &self.api_key {
-            headers.push(("Authorization", format!("Bearer {key}")));
-        }
-        if payload.is_some() {
-            headers.push(("Content-Type", "application/json".to_owned()));
-        }
-        if let Some(launch) = launch.map(str::to_owned).or(own_launch) {
-            headers.push(("X-Liftgate-Launch", launch));
-        }
-        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        self.raw_request_with_body(method, path, &borrowed, payload.as_deref(), DEFAULT_TIMEOUT)
-            .await
-    }
-
-    /// Posts one MCP message to the gateway's `/mcp`, as the launch `launch`; the status and
-    /// answer.
-    pub async fn post_mcp(
-        &self,
-        message: &[u8],
-        launch: Option<&str>,
-    ) -> Result<(u16, Vec<u8>), CliError> {
-        let mut headers: Vec<(&str, String)> = vec![
-            ("Content-Type", "application/json".to_owned()),
-            ("Accept", "application/json, text/event-stream".to_owned()),
-            ("X-Liftgate-Client", "agent".to_owned()),
-        ];
-        if let Some(key) = &self.api_key {
-            headers.push(("Authorization", format!("Bearer {key}")));
-        }
-        if let Some(launch) = launch {
-            headers.push(("X-Liftgate-Launch", launch.to_owned()));
-        }
-        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        self.raw_request_with_body("POST", "/mcp", &borrowed, Some(message), MCP_TIMEOUT)
-            .await
-    }
-
-    /// A routing API call whose answer is `T` (an empty answer reads as `null`).
-    pub async fn routing<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&serde_json::Value>,
-    ) -> Result<T, CliError> {
-        self.routing_as(method, path, body, None).await
-    }
-
-    /// [`Self::routing`] for the caller's launch scope.
-    pub async fn routing_as<T: DeserializeOwned>(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&serde_json::Value>,
-        launch: Option<&str>,
-    ) -> Result<T, CliError> {
-        let url = format!("{}{path}", self.base_url());
-        let (status, bytes) = self.routing_call(method, path, body, launch).await?;
-        if !(200..300).contains(&status) {
-            return Err(Self::routing_refusal(url, status, &bytes));
-        }
-        let bytes: &[u8] = if bytes.iter().all(u8::is_ascii_whitespace) {
-            b"null"
-        } else {
-            &bytes
-        };
-        serde_json::from_slice(bytes).map_err(|source| CliError::GatewayBadJson { url, source })
-    }
-
-    /// A routing API read that answers `None` for `404`.
-    pub async fn routing_find<T: DeserializeOwned>(
-        &self,
-        path: &str,
-    ) -> Result<Option<T>, CliError> {
-        match self.routing::<T>("GET", path, None).await {
-            Ok(value) => Ok(Some(value)),
-            Err(CliError::RoutingRefused(refusal)) if refusal.status == 404 => Ok(None),
-            Err(err) => Err(err),
-        }
-    }
-
-    /// Follows a server-sent event stream, calling `on_event` with each `event` frame's data
-    /// until it returns `false`, `cancel` turns true or the stream ends.
-    pub async fn follow_events<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        event: &str,
-        mut cancel: tokio::sync::watch::Receiver<bool>,
-        mut on_event: impl FnMut(T) -> bool,
-    ) -> Result<(), CliError> {
-        let full_url = format!("{}{path}", self.base_url());
-        let mut req_buf = String::with_capacity(256);
-        let _ = write!(
-            req_buf,
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\nX-Liftgate-Client: cli\r\n",
-            self.endpoint.host_header()
-        );
-        if let Some(key) = &self.api_key {
-            let clean_key: String = key.chars().filter(|&c| c != '\r' && c != '\n').collect();
-            let _ = write!(req_buf, "Authorization: Bearer {clean_key}\r\n");
-        }
-        req_buf.push_str("\r\n");
-        let connect_deadline = Instant::now() + Duration::from_secs(5);
-        let connect_target = (self.endpoint.host(), self.endpoint.port());
-        let mut stream =
-            match timeout_at(connect_deadline, TcpStream::connect(connect_target)).await {
-                Ok(Ok(s)) => s,
-                Ok(Err(source)) => {
-                    return Err(CliError::GatewayUnreachable {
-                        url: full_url,
-                        source: GatewayTransportError::Io(source),
-                    });
-                }
-                Err(_) => {
-                    return Err(CliError::GatewayUnreachable {
-                        url: full_url,
-                        source: GatewayTransportError::TimedOut,
-                    });
-                }
-            };
-        let _ = stream.set_nodelay(true);
-        stream
-            .write_all(req_buf.as_bytes())
-            .await
-            .map_err(|source| CliError::GatewayUnreachable {
-                url: full_url.clone(),
-                source: GatewayTransportError::Io(source),
-            })?;
-        let mut decoder = IncrementalSseDecoder::new();
-        let mut read_buf = [0u8; 16_384];
-        loop {
-            if *cancel.borrow() {
-                return Ok(());
-            }
-            tokio::select! {
-                biased;
-                _ = cancel.wait_for(|&stopped| stopped) => return Ok(()),
-                read_res = stream.read(&mut read_buf) => {
-                    let n = read_res.map_err(|source| CliError::GatewayUnreachable {
-                        url: full_url.clone(),
-                        source: GatewayTransportError::Io(source),
-                    })?;
-                    if n == 0 {
-                        return Ok(());
-                    }
-                    let Some(bytes) = read_buf.get(..n) else {
-                        continue;
-                    };
-                    let (frames, ended) = match decoder.push_bytes(bytes, &full_url)? {
-                        SseFeedOutcome::Continue(frames) => (frames, false),
-                        SseFeedOutcome::EndOfStream(frames) => (frames, true),
-                    };
-                    for frame in &frames {
-                        if let Some(value) = frame.parse::<T>(event)
-                            && !on_event(value)
-                        {
-                            return Ok(());
-                        }
-                    }
-                    if ended {
-                        return Ok(());
-                    }
-                }
-            }
-        }
-    }
-
     pub async fn set_optimization_policy(
         &self,
         payload: &serde_json::Value,
@@ -527,7 +302,7 @@ impl GatewayClient {
                 source,
             })?;
         let (status, body) = self
-            .authed_request_with_body("POST", path, Some(&payload), PROBE_TIMEOUT)
+            .request("POST", path, &[], Some(&payload), PROBE_TIMEOUT)
             .await?;
         if (200..300).contains(&status) {
             return serde_json::from_slice(&body)
@@ -561,104 +336,6 @@ impl GatewayClient {
         Ok(())
     }
 
-    /// Subscribes to `/api/telemetry/events` over TCP SSE, streaming parsed
-    /// latest [`GatewayTelemetrySnapshot`] frames into `tx` (coalescing bursts in O(1) memory)
-    /// until `cancel` triggers, all receivers drop, or the connection closes.
-    pub async fn subscribe_telemetry_events(
-        &self,
-        tx: tokio::sync::watch::Sender<Option<GatewayTelemetrySnapshot>>,
-        mut cancel: tokio::sync::watch::Receiver<bool>,
-    ) -> Result<(), CliError> {
-        let path = "/api/telemetry/events";
-        let full_url = format!("{}{path}", self.base_url());
-        let mut req_buf = String::with_capacity(256);
-        let _ = write!(
-            req_buf,
-            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n",
-            self.endpoint.host_header()
-        );
-        if let Some(key) = &self.api_key {
-            let clean_key: String = key.chars().filter(|&c| c != '\r' && c != '\n').collect();
-            let _ = write!(req_buf, "Authorization: Bearer {clean_key}\r\n");
-        }
-        req_buf.push_str("\r\n");
-
-        let connect_deadline = Instant::now() + Duration::from_secs(5);
-        let connect_target = (self.endpoint.host(), self.endpoint.port());
-        let mut stream =
-            match timeout_at(connect_deadline, TcpStream::connect(connect_target)).await {
-                Ok(Ok(s)) => s,
-                Ok(Err(source)) => {
-                    return Err(CliError::GatewayUnreachable {
-                        url: full_url,
-                        source: GatewayTransportError::Io(source),
-                    });
-                }
-                Err(_) => {
-                    return Err(CliError::GatewayUnreachable {
-                        url: full_url,
-                        source: GatewayTransportError::TimedOut,
-                    });
-                }
-            };
-        let _ = stream.set_nodelay(true);
-        stream
-            .write_all(req_buf.as_bytes())
-            .await
-            .map_err(|source| CliError::GatewayUnreachable {
-                url: full_url.clone(),
-                source: GatewayTransportError::Io(source),
-            })?;
-
-        let mut decoder = IncrementalSseDecoder::new();
-        let mut read_buf = [0u8; 16_384];
-        loop {
-            if *cancel.borrow() || tx.is_closed() {
-                break;
-            }
-            tokio::select! {
-                biased;
-                _ = cancel.wait_for(|&stopped| stopped) => break,
-                () = tx.closed() => break,
-                read_res = stream.read(&mut read_buf) => {
-                    let n = read_res.map_err(|source| CliError::GatewayUnreachable {
-                        url: full_url.clone(),
-                        source: GatewayTransportError::Io(source),
-                    })?;
-                    if n == 0 {
-                        break;
-                    }
-                    let Some(bytes) = read_buf.get(..n) else {
-                        continue;
-                    };
-                    match decoder.push_bytes(bytes, &full_url)? {
-                        SseFeedOutcome::Continue(frames) => {
-                            if let Some(latest) = frames
-                                .iter()
-                                .rev()
-                                .find_map(|f| f.parse::<GatewayTelemetrySnapshot>("snapshot"))
-                                && tx.send(Some(latest)).is_err()
-                            {
-                                return Ok(());
-                            }
-                        }
-                        SseFeedOutcome::EndOfStream(frames) => {
-                            if let Some(latest) = frames
-                                .iter()
-                                .rev()
-                                .find_map(|f| f.parse::<GatewayTelemetrySnapshot>("snapshot"))
-                            {
-                                let _ = tx.send(Some(latest));
-                            }
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     async fn authed_get(
         &self,
         path_and_query: &str,
@@ -674,7 +351,7 @@ impl GatewayClient {
         path_and_query: &str,
         timeout_dur: Duration,
     ) -> Result<(u16, Vec<u8>), CliError> {
-        self.authed_request_with_body(method, path_and_query, None, timeout_dur)
+        self.request(method, path_and_query, &[], None, timeout_dur)
             .await
     }
 
@@ -690,7 +367,13 @@ impl GatewayClient {
                 source,
             })?;
         let (status, body) = self
-            .authed_request_with_body("POST", path_and_query, Some(&body_bytes), DEFAULT_TIMEOUT)
+            .request(
+                "POST",
+                path_and_query,
+                &[],
+                Some(&body_bytes),
+                DEFAULT_TIMEOUT,
+            )
             .await?;
         if !(200..300).contains(&status) {
             return Err(CliError::GatewayHttpStatus {
@@ -702,23 +385,84 @@ impl GatewayClient {
         serde_json::from_slice(&body).map_err(|source| CliError::GatewayBadJson { url, source })
     }
 
-    async fn authed_request_with_body(
+    /// One request to the gateway, with its API key (when it has one), `headers` and a JSON
+    /// `body` when given: the answer's status and body.
+    pub async fn request(
         &self,
         method: &str,
         path_and_query: &str,
+        headers: &[(&str, &str)],
         body: Option<&[u8]>,
         timeout_dur: Duration,
     ) -> Result<(u16, Vec<u8>), CliError> {
-        let mut headers: Vec<(&str, String)> = Vec::new();
-        if let Some(key) = &self.api_key {
-            headers.push(("Authorization", format!("Bearer {key}")));
+        let auth = self.api_key.as_ref().map(|key| format!("Bearer {key}"));
+        let mut all: Vec<(&str, &str)> = Vec::with_capacity(headers.len() + 2);
+        if let Some(auth) = &auth {
+            all.push(("Authorization", auth));
         }
         if body.is_some() {
-            headers.push(("Content-Type", "application/json".to_owned()));
+            all.push(("Content-Type", "application/json"));
         }
-        let borrowed: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
-        self.raw_request_with_body(method, path_and_query, &borrowed, body, timeout_dur)
+        all.extend_from_slice(headers);
+        self.raw_request_with_body(method, path_and_query, &all, body, timeout_dur)
             .await
+    }
+
+    /// Opens the server-sent event stream at `path`, sending `headers` and the API key.
+    pub async fn open_events(
+        &self,
+        path: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<EventStream, CliError> {
+        let url = format!("{}{path}", self.base_url());
+        let mut req_buf = String::with_capacity(256);
+        let _ = write!(
+            req_buf,
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n",
+            self.endpoint.host_header()
+        );
+        for (name, value) in headers {
+            let clean: String = value.chars().filter(|&c| c != '\r' && c != '\n').collect();
+            let _ = write!(req_buf, "{name}: {clean}\r\n");
+        }
+        if let Some(key) = &self.api_key {
+            let clean_key: String = key.chars().filter(|&c| c != '\r' && c != '\n').collect();
+            let _ = write!(req_buf, "Authorization: Bearer {clean_key}\r\n");
+        }
+        req_buf.push_str("\r\n");
+        let connect_deadline = Instant::now() + EVENTS_CONNECT_TIMEOUT;
+        let connect_target = (self.endpoint.host(), self.endpoint.port());
+        let mut stream =
+            match timeout_at(connect_deadline, TcpStream::connect(connect_target)).await {
+                Ok(Ok(s)) => s,
+                Ok(Err(source)) => {
+                    return Err(CliError::GatewayUnreachable {
+                        url,
+                        source: GatewayTransportError::Io(source),
+                    });
+                }
+                Err(_) => {
+                    return Err(CliError::GatewayUnreachable {
+                        url,
+                        source: GatewayTransportError::TimedOut,
+                    });
+                }
+            };
+        let _ = stream.set_nodelay(true);
+        stream
+            .write_all(req_buf.as_bytes())
+            .await
+            .map_err(|source| CliError::GatewayUnreachable {
+                url: url.clone(),
+                source: GatewayTransportError::Io(source),
+            })?;
+        Ok(EventStream {
+            url,
+            stream,
+            decoder: IncrementalSseDecoder::new(),
+            read_buf: vec![0; SSE_READ_CHUNK_BYTES].into_boxed_slice(),
+            ended: false,
+        })
     }
 
     async fn raw_request(
@@ -869,14 +613,57 @@ fn decode_chunked_body(mut rest: &[u8]) -> Result<Vec<u8>, GatewayTransportError
     Ok(out)
 }
 
+/// How much of an event stream is read at a time.
+const SSE_READ_CHUNK_BYTES: usize = 16_384;
+
+/// A server-sent event stream from the gateway ([`GatewayClient::open_events`]).
+pub struct EventStream {
+    url: String,
+    stream: TcpStream,
+    decoder: IncrementalSseDecoder,
+    read_buf: Box<[u8]>,
+    ended: bool,
+}
+
+impl EventStream {
+    /// The frames that arrived next (possibly none yet); `None` once the stream has ended.
+    /// Cancel-safe: a call dropped while it waits for data loses nothing.
+    pub async fn next_frames(&mut self) -> Result<Option<Vec<SseFrame>>, CliError> {
+        if self.ended {
+            return Ok(None);
+        }
+        let n = self
+            .stream
+            .read(&mut self.read_buf)
+            .await
+            .map_err(|source| CliError::GatewayUnreachable {
+                url: self.url.clone(),
+                source: GatewayTransportError::Io(source),
+            })?;
+        let Some(bytes) = self.read_buf.get(..n).filter(|b| !b.is_empty()) else {
+            self.ended = true;
+            return Ok(None);
+        };
+        match self.decoder.push_bytes(bytes, &self.url)? {
+            SseFeedOutcome::Continue(frames) => Ok(Some(frames)),
+            SseFeedOutcome::EndOfStream(frames) => {
+                self.ended = true;
+                Ok(Some(frames))
+            }
+        }
+    }
+}
+
 /// One server-sent event: its name and its (joined) data lines.
-struct SseFrame {
+pub struct SseFrame {
     event: String,
     data: String,
 }
 
 impl SseFrame {
-    fn parse<T: DeserializeOwned>(&self, event: &str) -> Option<T> {
+    /// The frame's data as `T`, when it is an `event` event that parses.
+    #[must_use]
+    pub fn parse<T: DeserializeOwned>(&self, event: &str) -> Option<T> {
         (self.event == event)
             .then(|| serde_json::from_str(&self.data).ok())
             .flatten()

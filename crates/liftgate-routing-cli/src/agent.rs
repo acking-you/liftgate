@@ -6,8 +6,11 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use liftgate_core::cli::{GuideArgs, McpArgs};
 use liftgate_core::client::LAUNCH_ID_ENV;
 use liftgate_core::error::CliError;
-use liftgate_core::provider_cmd::{GatewayLink, gateway_link};
+use liftgate_core::provider_cmd::{DEFAULT_GATEWAY_BASE_URL, GatewayLink, gateway_link};
 use liftgate_core::state::StatePaths;
+
+use crate::error::RoutingError;
+use crate::gateway;
 
 /// The longest MCP message read from standard input.
 const MAX_MCP_LINE_BYTES: u64 = 8 * 1024 * 1024;
@@ -27,7 +30,7 @@ pub enum GuideOutcome {
 pub async fn execute_guide_command(state_paths: &StatePaths, args: &GuideArgs) -> GuideOutcome {
     let base_url = match gateway_link(state_paths).await {
         Ok(GatewayLink::Local(c) | GatewayLink::Remote(c)) => c.base_url().to_owned(),
-        _ => "http://127.0.0.1:8787".to_owned(),
+        _ => DEFAULT_GATEWAY_BASE_URL.to_owned(),
     };
     let version = env!("CARGO_PKG_VERSION");
     if args.openapi {
@@ -70,9 +73,10 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
     let client = match gateway_link(state_paths).await? {
         GatewayLink::Local(c) | GatewayLink::Remote(c) => c,
         GatewayLink::Offline => {
-            return Err(CliError::RoutingNeedsGateway {
+            return Err(RoutingError::NeedsGateway {
                 what: "Liftgate's MCP server",
-            });
+            }
+            .into());
         }
     };
     let launch = args
@@ -90,7 +94,7 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
             .take(MAX_MCP_LINE_BYTES)
             .read_until(b'\n', &mut line)
             .await
-            .map_err(CliError::McpStdio)?;
+            .map_err(RoutingError::McpStdio)?;
         if read == 0 {
             return Ok(());
         }
@@ -98,7 +102,7 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
         if message.is_empty() {
             continue;
         }
-        let answer = match client.post_mcp(message, launch.as_deref()).await {
+        let answer = match gateway::post_mcp(&client, message, launch.as_deref()).await {
             Ok((200, body)) if !body.trim_ascii().is_empty() => Some(body),
             Ok((200 | 202, _)) => None,
             Ok((status, _)) => bridge_error(
@@ -113,8 +117,8 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
             output
                 .write_all(&answer)
                 .await
-                .map_err(CliError::McpStdio)?;
-            output.flush().await.map_err(CliError::McpStdio)?;
+                .map_err(RoutingError::McpStdio)?;
+            output.flush().await.map_err(RoutingError::McpStdio)?;
         }
     }
 }

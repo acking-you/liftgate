@@ -132,12 +132,11 @@ impl<B: AcpBackend> AppState<B> {
     ) -> R {
         let registry = self.telemetry.provider_registry();
         let live: &dyn crate::provider_runtime::LiveCatalogs = &*self.agy_backends;
-        let dir = crate::provider_runtime::GatewayDirectory::new(
+        let dir = crate::provider_runtime::GatewayDirectory::current(
             &registry,
             Some(live),
-            Some(&self.telemetry),
-        )
-        .with_quota(registry.quota_cache());
+            &self.telemetry,
+        );
         f(&registry, &dir)
     }
 

@@ -176,7 +176,9 @@ pub(super) async fn handle_claude_desktop_models<B: AcpBackend>(
         Ok(plan) => plan,
         Err(err) => return err.into_anthropic_response(),
     };
-    let resolved_prov = match preferred_profile(&state, &uri, &headers) {
+    let resolved_prov = match RequestScope::from_request(uri.path(), &headers)
+        .and_then(|scope| preferred_profile(&state, &scope, &headers))
+    {
         Ok(profile) => profile,
         Err(err) => return err.into_anthropic_response(),
     };

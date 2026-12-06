@@ -68,15 +68,6 @@ fn tools_have_object_input_schemas() {
 }
 
 #[test]
-fn literal_segments_win_over_parameters() {
-    let op = by_route(Method::Get, "/api/sessions/self").expect("self");
-    assert_eq!(op.id, "session_self");
-    let op = by_route(Method::Get, "/api/sessions/ses_0123456789ab").expect("one");
-    assert_eq!(op.id, "session_get");
-    assert!(by_route(Method::Put, "/api/sessions/self").is_none());
-}
-
-#[test]
 fn guide_lists_every_topic_and_operation() {
     let index = guide_index("1.2.3", "http://127.0.0.1:8787", false);
     let topic_count = index

@@ -673,6 +673,47 @@ async fn rule_changes_wait_for_their_commit_and_writes_keep_the_origin_guard() {
 }
 
 #[tokio::test]
+async fn validate_and_simulate_keep_the_origin_guard() {
+    let (router, _telemetry, _p, _f) = build_two_instance_router(
+        MockPromptBehavior::Succeed("a".to_owned()),
+        MockPromptBehavior::Succeed("b".to_owned()),
+    );
+    let (status, opened) = api(
+        &router,
+        "POST",
+        "/api/changesets",
+        None,
+        Some(json!({"scope": "config"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{opened}");
+    let cs = opened["id"].as_str().unwrap().to_owned();
+    for (path, body) in [
+        (format!("/api/changesets/{cs}/validate"), None),
+        (
+            format!("/api/changesets/{cs}/simulate"),
+            Some(json!({"model": "gemini-4-carbon-high"})),
+        ),
+    ] {
+        // A page of another web origin cannot run them.
+        let (status, refused) = api(
+            &router,
+            "POST",
+            &path,
+            Some("https://evil.example"),
+            body.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {refused}");
+        assert_eq!(refused["error"]["code"], "cross_origin_rejected");
+        // The dashboard's own origin can.
+        let (status, answer) =
+            api(&router, "POST", &path, Some("http://127.0.0.1:8787"), body).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+}
+
+#[tokio::test]
 async fn a_session_change_waits_for_its_commit() {
     let (router, _telemetry, agy_calls, backup_calls) = build_two_instance_router(
         MockPromptBehavior::Succeed("from agy".to_owned()),

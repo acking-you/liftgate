@@ -901,3 +901,39 @@ fn a_route_node_takes_its_graph_through_edits_and_diffs() {
             .contains(&rid("default"))
     );
 }
+
+#[test]
+fn trace_words_are_their_wire_names() {
+    for status in [
+        TraceStatus::Running,
+        TraceStatus::Ok,
+        TraceStatus::Failed,
+        TraceStatus::Rejected,
+        TraceStatus::Unknown,
+    ] {
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            json!(status.as_str())
+        );
+    }
+    for decision in [
+        PoolDecision::Sticky,
+        PoolDecision::Pinned,
+        PoolDecision::Weighted,
+        PoolDecision::Priority,
+        PoolDecision::LeastBusy,
+        PoolDecision::Quota,
+        PoolDecision::Soonest,
+        PoolDecision::Preferred,
+        PoolDecision::Failover,
+        PoolDecision::Unknown,
+    ] {
+        assert_eq!(
+            serde_json::to_value(decision).unwrap(),
+            json!(decision.as_str())
+        );
+    }
+    for via in [FailoverVia::Pool, FailoverVia::Chain, FailoverVia::Unknown] {
+        assert_eq!(serde_json::to_value(via).unwrap(), json!(via.as_str()));
+    }
+}

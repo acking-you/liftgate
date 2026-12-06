@@ -90,13 +90,13 @@ fn shortcut_graph_pools_members_and_chains_fallbacks() {
     bad.select = "fastest".to_owned();
     assert!(matches!(
         shortcut_graph(&id, &bad),
-        Err(CliError::UnknownSelect { .. })
+        Err(RoutingError::UnknownSelect { .. })
     ));
     let mut bad = add_args("coding", &["agy"], &[]);
     bad.fallback_on = vec!["sometimes".to_owned()];
     assert!(matches!(
         shortcut_graph(&id, &bad),
-        Err(CliError::UnknownErrorClass { .. })
+        Err(RoutingError::UnknownErrorClass { .. })
     ));
 }
 
@@ -220,7 +220,10 @@ async fn offline_edits_go_through_changesets_into_the_local_store() {
     )
     .await;
     assert!(
-        matches!(refused, Err(CliError::RoutingChange { .. })),
+        matches!(
+            refused.as_ref().err().and_then(RoutingError::of),
+            Some(RoutingError::Change { .. })
+        ),
         "{refused:?}"
     );
     let history = execute_route_command(&paths, Some(RouteCommand::History))
@@ -248,7 +251,10 @@ async fn sessions_need_a_running_gateway() {
     let (paths, root) = temp_state("sessions");
     let listed = execute_session_command(&paths, None).await;
     assert!(
-        matches!(listed, Err(CliError::RoutingNeedsGateway { .. })),
+        matches!(
+            listed.as_ref().err().and_then(RoutingError::of),
+            Some(RoutingError::NeedsGateway { .. })
+        ),
         "{listed:?}"
     );
     let _ = std::fs::remove_dir_all(&root);
@@ -400,6 +406,9 @@ async fn fragments_settings_comparisons_and_graph_members_work_offline() {
         })),
     )
     .await;
-    assert!(matches!(bad, Err(CliError::UnknownAgentCommits { .. })));
+    assert!(matches!(
+        bad.as_ref().err().and_then(RoutingError::of),
+        Some(RoutingError::UnknownAgentCommits { .. })
+    ));
     let _ = std::fs::remove_dir_all(&root);
 }

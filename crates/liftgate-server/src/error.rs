@@ -8,6 +8,7 @@ use axum::{
 };
 use liftgate_provider_registry::ProviderRegistryError;
 use liftgate_route_graph::ErrorClass;
+use liftgate_routing::{NoRoute, RouteError};
 use liftgate_types::{
     anthropic::{AnthropicErrorBody, AnthropicErrorEnvelope},
     error::{ProtocolError, format_error_chain},
@@ -231,65 +232,28 @@ pub enum GatewayError {
     },
 
     /// No graph or instance takes the request.
-    #[error("{0}")]
-    Route(RouteRefusal),
+    #[error(transparent)]
+    Route(#[from] RouteError),
 }
 
-/// Why routing found nowhere to send a request.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RouteRefusal {
-    /// `route:<id>` names no graph.
-    UnknownRoute { route: String },
-    /// No instance of the graph serves the model, and the graph rejects unknown models.
-    ModelNotServed { model: String },
-    /// No instance of the graph can take the request now.
-    NoEligibleInstance,
-}
-
-impl std::fmt::Display for RouteRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UnknownRoute { route } => write!(f, "unknown route `{route}`"),
-            Self::ModelNotServed { model } => {
-                write!(f, "no instance of the route serves model `{model}`")
-            }
-            Self::NoEligibleInstance => {
-                f.write_str("no instance of the route can take the request now")
-            }
+/// The HTTP status of a routing refusal: `liftgate-routing` has no HTTP.
+const fn route_status(err: &RouteError) -> StatusCode {
+    match err {
+        RouteError::UnknownRoute(_) | RouteError::NoRoute(NoRoute::ModelNotServed { .. }) => {
+            StatusCode::NOT_FOUND
         }
+        RouteError::NoRoute(NoRoute::NoEligibleInstance) => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
-impl RouteRefusal {
-    const fn status(&self) -> StatusCode {
-        match self {
-            Self::UnknownRoute { .. } | Self::ModelNotServed { .. } => StatusCode::NOT_FOUND,
-            Self::NoEligibleInstance => StatusCode::SERVICE_UNAVAILABLE,
+/// The wire `(type, code)` of a routing refusal.
+const fn route_kind(err: &RouteError) -> (&'static str, &'static str) {
+    match err {
+        RouteError::UnknownRoute(_) => ("not_found_error", "route_not_found"),
+        RouteError::NoRoute(NoRoute::ModelNotServed { .. }) => {
+            ("invalid_request_error", "model_not_found")
         }
-    }
-
-    const fn kind(&self) -> (&'static str, &'static str) {
-        match self {
-            Self::UnknownRoute { .. } => ("not_found_error", "route_not_found"),
-            Self::ModelNotServed { .. } => ("invalid_request_error", "model_not_found"),
-            Self::NoEligibleInstance => ("api_error", "no_eligible_instance"),
-        }
-    }
-}
-
-impl From<liftgate_routing::RouteError> for GatewayError {
-    fn from(err: liftgate_routing::RouteError) -> Self {
-        Self::Route(match err {
-            liftgate_routing::RouteError::UnknownRoute(route) => RouteRefusal::UnknownRoute {
-                route: route.to_string(),
-            },
-            liftgate_routing::RouteError::NoRoute(liftgate_routing::NoRoute::ModelNotServed {
-                model,
-            }) => RouteRefusal::ModelNotServed { model },
-            liftgate_routing::RouteError::NoRoute(
-                liftgate_routing::NoRoute::NoEligibleInstance,
-            ) => RouteRefusal::NoEligibleInstance,
-        })
+        RouteError::NoRoute(NoRoute::NoEligibleInstance) => ("api_error", "no_eligible_instance"),
     }
 }
 
@@ -333,7 +297,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_status(source),
             Self::UpstreamProviderHttp { status, .. } => *status,
             Self::ProviderState { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Route(refusal) => refusal.status(),
+            Self::Route(err) => route_status(err),
         }
     }
 
@@ -356,7 +320,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_anthropic_status(source),
             Self::UpstreamProviderHttp { status, .. } => *status,
             Self::ProviderState { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::Route(refusal) => refusal.status(),
+            Self::Route(err) => route_status(err),
         }
     }
 
@@ -446,7 +410,7 @@ impl GatewayError {
                 ..
             } => (*openai_type, *openai_code),
             Self::ProviderState { .. } => ("api_error", "provider_state_error"),
-            Self::Route(refusal) => refusal.kind(),
+            Self::Route(err) => route_kind(err),
         }
     }
 
@@ -465,7 +429,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_anthropic_error_type(source),
             Self::UpstreamProviderHttp { anthropic_type, .. } => anthropic_type,
             Self::ProviderState { .. } => "api_error",
-            Self::Route(refusal) => refusal.kind().0,
+            Self::Route(err) => route_kind(err).0,
         }
     }
 
@@ -559,9 +523,6 @@ impl GatewayError {
         }
     }
 
-    /// The class of this failure as routing sees it, judged from typed errors only: what a
-    /// route graph's conditions match. `None` for failures that are the caller's or the
-    /// gateway's own.
     /// How long the upstream asked to be left alone (`Retry-After`), when it said.
     #[must_use]
     pub fn retry_after_ms(&self) -> Option<u64> {
@@ -576,6 +537,9 @@ impl GatewayError {
         }
     }
 
+    /// The class of this failure as routing sees it, judged from typed errors only: what a
+    /// route graph's conditions match. `None` for failures that are the caller's or the
+    /// gateway's own.
     #[must_use]
     pub fn error_class(&self) -> Option<ErrorClass> {
         match self {
@@ -677,7 +641,7 @@ impl GatewayError {
             Self::SharedAcp { source } => format_error_chain(source.as_ref()),
             Self::UpstreamProviderHttp { message, .. } => message.clone(),
             Self::ProviderState { source } => format_error_chain(source),
-            Self::Route(refusal) => format!("{refusal}."),
+            Self::Route(err) => format!("{err}."),
         }
     }
 

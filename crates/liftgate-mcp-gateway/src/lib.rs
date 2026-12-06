@@ -40,7 +40,6 @@ pub enum Outcome {
 #[derive(Debug)]
 pub struct ApiCall {
     id: Value,
-    pub operation: &'static Operation,
     pub method: Method,
     /// The path with its parameters filled in, and the query string.
     pub path_and_query: String,
@@ -307,7 +306,6 @@ fn read_resource(id: Value, params: &Value) -> Outcome {
     match live.and_then(|(op, path)| operation(op).map(|op| (op, path))) {
         Some((operation, path_and_query)) => Outcome::Call(ApiCall {
             id,
-            operation,
             method: operation.method,
             path_and_query,
             body: None,
@@ -414,7 +412,6 @@ fn call(id: Value, params: &Value) -> Outcome {
     };
     Outcome::Call(ApiCall {
         id,
-        operation: op,
         method: op.method,
         path_and_query,
         body,

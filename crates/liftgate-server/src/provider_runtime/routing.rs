@@ -149,7 +149,7 @@ impl TurnKeys {
         previous_response_id: Option<&str>,
         conv_anchor: Option<&str>,
     ) -> Self {
-        let keys = collect_all_session_lookup_keys(headers, body_keys, previous_response_id, None);
+        let keys = collect_all_session_lookup_keys(headers, body_keys, previous_response_id);
         if !keys.is_empty() {
             return Self {
                 keys,
@@ -210,6 +210,8 @@ pub struct GatewayDirectory<'a> {
 }
 
 impl<'a> GatewayDirectory<'a> {
+    /// The instances as `registry` has them, with `live` catalogs and the turns in flight
+    /// `telemetry` counts when given, but no plan quota (the CLI's offline routing store).
     #[must_use]
     pub fn new(
         registry: &'a ProviderRegistry,
@@ -225,11 +227,18 @@ impl<'a> GatewayDirectory<'a> {
         }
     }
 
-    /// Reads plan quota from `cache` (never starting a read).
+    /// The instances as the running gateway sees them now: `live` catalogs, the turns in flight
+    /// `telemetry` counts, and plan quota as last read (never starting a read).
     #[must_use]
-    pub const fn with_quota(mut self, cache: &'a liftgate_provider_quota::QuotaCache) -> Self {
-        self.quota = Some(cache);
-        self
+    pub fn current(
+        registry: &'a ProviderRuntimeRegistry,
+        live: Option<&'a dyn LiveCatalogs>,
+        telemetry: &'a TelemetryHub,
+    ) -> Self {
+        Self {
+            quota: Some(registry.quota_cache()),
+            ..Self::new(registry, live, Some(telemetry))
+        }
     }
 }
 
@@ -252,8 +261,8 @@ impl InstanceDirectory for GatewayDirectory<'_> {
 
     fn stateful(&self, id: &ProviderId) -> bool {
         self.registry
-            .profile(id)
-            .is_some_and(|p| p.driver.family() != ProviderFamily::StatelessHttp)
+            .driver(id)
+            .is_some_and(|driver| driver.family() != ProviderFamily::StatelessHttp)
     }
 
     fn models(&self, id: &ProviderId) -> Arc<[String]> {
@@ -299,7 +308,7 @@ impl InstanceDirectory for GatewayDirectory<'_> {
     }
 
     fn verified_ms(&self, id: &ProviderId) -> Option<u64> {
-        self.registry.profile(id).and_then(|p| p.verified_ms)
+        self.registry.verified_ms(id)
     }
 }
 
@@ -540,9 +549,11 @@ impl ProviderRuntimeRegistry {
         };
         let (routed, pick) = match routed {
             Ok(routed) => routed,
-            Err(liftgate_routing::RouteError::NoRoute(
-                liftgate_routing::NoRoute::NoEligibleInstance,
-            )) => {
+            Err(
+                err @ liftgate_routing::RouteError::NoRoute(
+                    liftgate_routing::NoRoute::NoEligibleInstance,
+                ),
+            ) => {
                 // Nothing could take the request. When the instance it falls back to is
                 // disabled, that is the reason, as it was before routing graphs.
                 let preferred = fallback
@@ -554,9 +565,7 @@ impl ProviderRuntimeRegistry {
                         provider_id: preferred.as_str().to_owned(),
                     });
                 }
-                return Err(GatewayError::from(liftgate_routing::RouteError::NoRoute(
-                    liftgate_routing::NoRoute::NoEligibleInstance,
-                )));
+                return Err(GatewayError::Route(err));
             }
             Err(err) => return Err(GatewayError::from(err)),
         };

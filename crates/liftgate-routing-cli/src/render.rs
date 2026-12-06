@@ -14,8 +14,8 @@ use liftgate_core::cli::{CooldownArgs, GuideArgs, McpArgs, RouteArgs, SessionArg
 use liftgate_core::provider_cmd::RegistrySource;
 use liftgate_core::state::now_unix_ms;
 use liftgate_route_graph::{
-    AttemptOutcome, ConfigDiff, CooldownSpec, GraphDiff, Node, NodeKind, RouteTrace, TraceStep,
-    ValidationReport, When,
+    AttemptOutcome, ConfigDiff, CooldownSpec, GraphDiff, Node, NodeKind, RouteTrace, TraceStatus,
+    TraceStep, ValidationReport, When,
 };
 use liftgate_routing::{Apply, AuthorKind, CommitOutcome, SessionView};
 
@@ -909,16 +909,13 @@ fn render_traces(traces: &[RouteTrace]) {
 }
 
 fn trace_status_cell(t: &RouteTrace) -> Cell {
-    let status = serde_json::to_value(t.result.status)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    let tone = match status.as_str() {
-        "ok" => Tone::Ok,
-        "running" => Tone::Info,
-        _ => Tone::Err,
+    let status = t.result.status;
+    let tone = match status {
+        TraceStatus::Ok => Tone::Ok,
+        TraceStatus::Running => Tone::Info,
+        TraceStatus::Failed | TraceStatus::Rejected | TraceStatus::Unknown => Tone::Err,
     };
-    ui::status_cell(&status, tone)
+    ui::status_cell(status.as_str(), tone)
 }
 
 fn render_trace(t: &RouteTrace) {
@@ -985,10 +982,7 @@ fn render_trace(t: &RouteTrace) {
                 ..
             } => format!(
                 "{node}: {} → {chosen}{}",
-                serde_json::to_value(decision)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default(),
+                decision.as_str(),
                 instance
                     .as_ref()
                     .map(|i| format!(" ({i})"))
@@ -1027,10 +1021,7 @@ fn render_trace(t: &RouteTrace) {
             } => format!(
                 "{node}: {} moves the request to {to} ({})",
                 error.as_str(),
-                serde_json::to_value(via)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .unwrap_or_default()
+                via.as_str()
             ),
             TraceStep::Cooldown {
                 instance, error, ..
@@ -1045,10 +1036,7 @@ fn render_trace(t: &RouteTrace) {
         "Result",
         &format!(
             "{} on {} in {} ms",
-            serde_json::to_value(t.result.status)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default(),
+            t.result.status.as_str(),
             t.result
                 .instance
                 .as_ref()
@@ -1079,10 +1067,7 @@ pub async fn run_trace(state_paths: &StatePaths, args: TraceArgs) -> Result<(), 
                     trace.session.clone().unwrap_or_else(|| "-".to_owned()),
                     trace.model.clone().unwrap_or_else(|| "-".to_owned()),
                     trace_path(&trace),
-                    serde_json::to_value(trace.result.status)
-                        .ok()
-                        .and_then(|v| v.as_str().map(str::to_owned))
-                        .unwrap_or_default()
+                    trace.result.status.as_str()
                 );
             }
             true

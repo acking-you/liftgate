@@ -166,6 +166,17 @@ pub enum FailoverVia {
     Unknown,
 }
 
+impl FailoverVia {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pool => "pool",
+            Self::Chain => "chain",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// How a pool decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -186,6 +197,24 @@ pub enum PoolDecision {
     Failover,
     #[serde(other)]
     Unknown,
+}
+
+impl PoolDecision {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sticky => "sticky",
+            Self::Pinned => "pinned",
+            Self::Weighted => "weighted",
+            Self::Priority => "priority",
+            Self::LeastBusy => "least_busy",
+            Self::Quota => "quota",
+            Self::Soonest => "soonest",
+            Self::Preferred => "preferred",
+            Self::Failover => "failover",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// A member a pool considered.
@@ -251,4 +280,17 @@ pub enum TraceStatus {
     Rejected,
     #[serde(other)]
     Unknown,
+}
+
+impl TraceStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Ok => "ok",
+            Self::Failed => "failed",
+            Self::Rejected => "rejected",
+            Self::Unknown => "unknown",
+        }
+    }
 }

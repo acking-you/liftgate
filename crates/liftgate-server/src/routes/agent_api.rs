@@ -49,11 +49,7 @@ pub(super) async fn handle_guide_topic(Path(topic): Path<String>) -> Response {
             t.markdown,
         )
             .into_response(),
-        None => (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": { "type": "not_found_error", "code": "not_found", "message": format!("guide topic {topic} not found") } })),
-        )
-            .into_response(),
+        None => not_found(format!("guide topic {topic}")),
     }
 }
 
@@ -93,11 +89,13 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
         .and_then(|v| v.to_str().ok())
         && !liftgate_mcp_gateway::supports_version(version)
     {
-        return (
+        return error_response(
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": { "type": "invalid_request_error", "code": "unsupported_protocol_version", "message": format!("MCP protocol version {version} is not supported") } })),
-        )
-            .into_response();
+            "invalid_request_error",
+            "unsupported_protocol_version",
+            format!("MCP protocol version {version} is not supported"),
+            None,
+        );
     }
     let forwarded: Vec<(header::HeaderName, HeaderValue)> = [
         header::AUTHORIZATION,

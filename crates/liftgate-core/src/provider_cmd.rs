@@ -37,7 +37,8 @@ use crate::state::{
 };
 
 const MAX_STDIN_SECRET_BYTES: u64 = 16 * 1024;
-const DEFAULT_GATEWAY_BASE_URL: &str = "http://127.0.0.1:8787";
+/// The gateway's address when none is configured or running.
+pub const DEFAULT_GATEWAY_BASE_URL: &str = "http://127.0.0.1:8787";
 
 /// Where a report's provider data came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -984,6 +984,19 @@ impl ProviderRegistry {
         self.read_guard().config.get(id).cloned()
     }
 
+    /// The driver of `id`, or `None` when unknown. Reads one field: no profile is cloned.
+    #[must_use]
+    pub fn driver(&self, id: &ProviderId) -> Option<ProviderDriverKind> {
+        self.read_guard().config.get(id).map(|p| p.driver)
+    }
+
+    /// When `id` first passed a sign-in or connection test (Unix ms); `None` when it never did
+    /// or is unknown. Reads one field: no profile is cloned.
+    #[must_use]
+    pub fn verified_ms(&self, id: &ProviderId) -> Option<u64> {
+        self.read_guard().config.get(id)?.verified_ms
+    }
+
     /// Whether a key for `id` is stored in the vault (the key itself is never returned).
     #[must_use]
     pub fn has_stored_key(&self, id: &ProviderId) -> bool {

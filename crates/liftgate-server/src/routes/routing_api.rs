@@ -9,11 +9,13 @@
 
 use liftgate_route_graph::{Fragment, NodeId, Op, RouteId, TraceStatus};
 use liftgate_routing::{
-    Author, AuthorKind, CommitOptions, Cooldown, FragmentError, ManageError, RoutingSettings,
-    SaveAs, SavedFragment, Scope, SessionFilter, SessionId, SimulateInput, TraceFilter,
+    Author, AuthorKind, ChangesetView, CommitOptions, Cooldown, FragmentError, ManageError,
+    RoutingSettings, SaveAs, SavedFragment, Scope, SessionFilter, SessionId, SimulateInput,
+    TraceFilter,
 };
 use liftgate_types::provider::ProviderId;
 use serde::Serialize;
+use tokio::sync::broadcast;
 
 use super::*;
 use crate::provider_runtime::{GatewayDirectory, LaunchScope, LiveCatalogs};
@@ -100,30 +102,6 @@ fn bad_scope() -> Response {
         "invalid_request_error",
         "invalid_scope",
         "scope is \"config\" or {\"session\": \"<ses_... or self>\"}".to_owned(),
-        None,
-    )
-}
-
-pub(super) fn error_response(
-    status: StatusCode,
-    kind: &str,
-    code: &str,
-    message: String,
-    extra: Option<(&str, Value)>,
-) -> Response {
-    let mut error = json!({ "type": kind, "code": code, "message": message });
-    if let (Some((key, value)), Some(map)) = (extra, error.as_object_mut()) {
-        map.insert(key.to_owned(), value);
-    }
-    (status, Json(json!({ "error": error }))).into_response()
-}
-
-fn not_found(what: String) -> Response {
-    error_response(
-        StatusCode::NOT_FOUND,
-        "not_found_error",
-        "not_found",
-        format!("{what} not found"),
         None,
     )
 }
@@ -259,8 +237,7 @@ where
     let telemetry = Arc::clone(&state.telemetry);
     match tokio::task::spawn_blocking(move || {
         let live: &dyn LiveCatalogs = &*agy;
-        let dir = GatewayDirectory::new(&registry, Some(live), Some(&telemetry))
-            .with_quota(registry.quota_cache());
+        let dir = GatewayDirectory::current(&registry, Some(live), &telemetry);
         registry.routing().instances_changed(&dir);
         f(registry.routing(), &dir)
     })
@@ -270,18 +247,6 @@ where
         Ok(Err(err)) => Err(manage_error_response(err)),
         Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()),
     }
-}
-
-/// Auth for every read; also the same-origin guard for writes.
-pub(super) fn guard<B: AcpBackend>(
-    state: &AppState<B>,
-    headers: &HeaderMap,
-    write: bool,
-) -> Result<(), Response> {
-    if write && !dashboard_origin_ok(headers, state.config.api_key.is_some()) {
-        return Err(forbidden_origin_response());
-    }
-    check_auth(headers, state.config.api_key.as_deref()).map_err(|err| err.into_openai_response())
 }
 
 fn precondition_failed(detail: &str) -> Response {
@@ -361,133 +326,162 @@ fn session_id(raw: &str) -> Result<SessionId, Response> {
     SessionId::parse(raw).ok_or_else(|| invalid_id_response("session"))
 }
 
+/// A changed draft's answer: the draft with its `ETag`, once watchers are told it changed.
+fn draft_answer<B: AcpBackend>(
+    state: &AppState<B>,
+    status: StatusCode,
+    view: ChangesetView,
+) -> Response {
+    state.telemetry.notify_change();
+    let tag = draft_tag(view.summary.version);
+    with_etag((status, Json(view)).into_response(), &tag)
+}
+
+/// An agent's commit that waits for review is accepted (`202`), not done (`200`).
+const fn review_status(awaiting_review: bool) -> StatusCode {
+    if awaiting_review {
+        StatusCode::ACCEPTED
+    } else {
+        StatusCode::OK
+    }
+}
+
+/// Streams every `rx` item as a server-sent `event_name` event until the client goes away or the
+/// gateway shuts down. A client that lags skips what it missed.
+fn broadcast_sse<B, T>(
+    state: &AppState<B>,
+    mut rx: broadcast::Receiver<Arc<T>>,
+    event_name: &'static str,
+) -> Response
+where
+    B: AcpBackend,
+    T: Serialize + Send + Sync + 'static,
+{
+    let cap = state.config.limits.channel_capacity().get();
+    let (sse_tx, sse_rx) = mpsc::channel::<Result<Bytes, Infallible>>(cap);
+    let mut shutdown_rx = state.telemetry.subscribe_shutdown();
+    if *shutdown_rx.borrow() {
+        return sse_body_response(sse_rx);
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                () = sse_tx.closed() => return,
+                () = wait_shutdown_signal(&mut shutdown_rx) => return,
+                next = rx.recv() => match next {
+                    Ok(item) => {
+                        if !send_sse_frame(&sse_tx, event_name, item.as_ref()).await {
+                            return;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(broadcast::error::RecvError::Closed) => return,
+                },
+            }
+        }
+    });
+    sse_body_response(sse_rx)
+}
+
 /// The whole routing picture.
 pub(super) async fn handle_routing_overview<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    Json(
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    Ok(Json(
         state
             .telemetry
             .provider_registry()
             .routing()
             .overview(unix_timestamp_ms()),
     )
-    .into_response()
+    .into_response())
 }
 
 pub(super) async fn handle_routing_history<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    Json(state.telemetry.provider_registry().routing().history()).into_response()
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    Ok(Json(state.telemetry.provider_registry().routing().history()).into_response())
 }
 
 pub(super) async fn handle_list_routes<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    Json(
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    Ok(Json(
         state
             .telemetry
             .provider_registry()
             .routing()
             .graphs(unix_timestamp_ms()),
     )
-    .into_response()
+    .into_response())
 }
 
 pub(super) async fn handle_get_route<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(raw): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let id = match route_id(&raw) {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match state.telemetry.provider_registry().routing().graph(&id) {
-        Some(graph) => tagged(&headers, &graph_tag(graph.revision), &graph),
-        None => not_found(format!("route {id}")),
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let id = route_id(&raw)?;
+    let graph = state
+        .telemetry
+        .provider_registry()
+        .routing()
+        .graph(&id)
+        .ok_or_else(|| not_found(format!("route {id}")))?;
+    Ok(tagged(&headers, &graph_tag(graph.revision), &graph))
 }
 
 pub(super) async fn handle_route_catalog<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(raw): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let id = match route_id(&raw) {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match state.with_directory(|registry, dir| registry.routing().catalog(&id, dir)) {
-        Some(catalog) => Json(catalog).into_response(),
-        None => not_found(format!("route {id}")),
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let id = route_id(&raw)?;
+    let catalog = state
+        .with_directory(|registry, dir| registry.routing().catalog(&id, dir))
+        .ok_or_else(|| not_found(format!("route {id}")))?;
+    Ok(Json(catalog).into_response())
 }
 
 pub(super) async fn handle_route_revisions<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(raw): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let id = match route_id(&raw) {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match manage(&state, move |routing, _| {
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let id = route_id(&raw)?;
+    let revisions = manage(&state, move |routing, _| {
         routing.revisions(&id).map_err(ManageError::from)
     })
-    .await
-    {
-        Ok(revisions) => Json(json!({ "revisions": revisions })).into_response(),
-        Err(resp) => resp,
-    }
+    .await?;
+    Ok(Json(json!({ "revisions": revisions })).into_response())
 }
 
 pub(super) async fn handle_route_revision<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path((raw, revision)): Path<(String, u64)>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let id = match route_id(&raw) {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let id = route_id(&raw)?;
     let lookup = id.clone();
-    match manage(&state, move |routing, _| {
+    let graph = manage(&state, move |routing, _| {
         routing
             .revision_graph(&lookup, revision)
             .map_err(ManageError::from)
     })
-    .await
-    {
-        Ok(Some(graph)) => tagged(&headers, &graph_tag(graph.revision), &graph),
-        Ok(None) => not_found(format!("revision {revision} of route {id}")),
-        Err(resp) => resp,
-    }
+    .await?
+    .ok_or_else(|| not_found(format!("revision {revision} of route {id}")))?;
+    Ok(tagged(&headers, &graph_tag(graph.revision), &graph))
 }
 
 #[derive(Deserialize)]
@@ -512,84 +506,57 @@ fn config_scope() -> Value {
 pub(super) async fn handle_open_changeset<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
-) -> Response {
-    if !dashboard_origin_ok(http_req.headers(), state.config.api_key.is_some()) {
-        return forbidden_origin_response();
-    }
-    let headers = http_req.headers().clone();
+) -> Result<Response, Response> {
+    let (headers, body): (_, OpenBody) = write_json(&state, http_req).await?;
     let author = author(&state, &headers);
-    let body: OpenBody = match read_authenticated_json_body(&state, http_req).await {
-        Ok(body) => body,
-        Err(err) => return err.into_openai_response(),
-    };
-    let scope = match parse_scope(&state, &headers, &body.scope) {
-        Ok(scope) => scope,
-        Err(resp) => return resp,
-    };
+    let scope = parse_scope(&state, &headers, &body.scope)?;
     let from = match body.from {
-        Some(_) if scope != Scope::Config => return bad_scope(),
-        Some(from) => match route_id(&from.route) {
-            Ok(route) => Some((route, from.revision)),
-            Err(resp) => return resp,
-        },
+        Some(_) if scope != Scope::Config => return Err(bad_scope()),
+        Some(from) => Some((route_id(&from.route)?, from.revision)),
         None => None,
     };
-    match manage(&state, move |routing, dir| match from {
+    let view = manage(&state, move |routing, dir| match from {
         Some((route, revision)) => {
             routing.open_at_revision(&route, revision, author, unix_timestamp_ms(), dir)
         }
         None => routing.open_changeset(scope, author, unix_timestamp_ms()),
     })
-    .await
-    {
-        Ok(view) => {
-            state.telemetry.notify_change();
-            let tag = draft_tag(view.summary.version);
-            with_etag((StatusCode::CREATED, Json(view)).into_response(), &tag)
-        }
-        Err(resp) => resp,
-    }
+    .await?;
+    Ok(draft_answer(&state, StatusCode::CREATED, view))
 }
 
 pub(super) async fn handle_list_changesets<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    Json(state.telemetry.provider_registry().routing().changesets()).into_response()
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    Ok(Json(state.telemetry.provider_registry().routing().changesets()).into_response())
 }
 
 pub(super) async fn handle_get_changeset<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    match state.telemetry.provider_registry().routing().changeset(&id) {
-        Ok(view) => tagged(&headers, &draft_tag(view.summary.version), &view),
-        Err(err) => manage_error_response(err),
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let view = state
+        .telemetry
+        .provider_registry()
+        .routing()
+        .changeset(&id)
+        .map_err(manage_error_response)?;
+    Ok(tagged(&headers, &draft_tag(view.summary.version), &view))
 }
 
 pub(super) async fn handle_discard_changeset<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, true) {
-        return resp;
-    }
-    match manage(&state, move |routing, _| routing.discard(&id)).await {
-        Ok(()) => {
-            state.telemetry.notify_change();
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Err(resp) => resp,
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, true)?;
+    manage(&state, move |routing, _| routing.discard(&id)).await?;
+    state.telemetry.notify_change();
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 #[derive(Deserialize)]
@@ -603,40 +570,24 @@ pub(super) async fn handle_changeset_ops<B: AcpBackend>(
     State(state): State<AppState<B>>,
     Path(id): Path<String>,
     http_req: Request,
-) -> Response {
-    if !dashboard_origin_ok(http_req.headers(), state.config.api_key.is_some()) {
-        return forbidden_origin_response();
-    }
-    let expected = match if_match_version(http_req.headers()) {
-        Ok(expected) => expected,
-        Err(resp) => return resp,
-    };
-    let body: OpsBody = match read_authenticated_json_body(&state, http_req).await {
-        Ok(body) => body,
-        Err(err) => return err.into_openai_response(),
-    };
-    let ops = match body {
-        OpsBody::List(ops) | OpsBody::Object { ops } => ops,
-    };
-    match manage(&state, move |routing, dir| {
+) -> Result<Response, Response> {
+    guard(&state, http_req.headers(), true)?;
+    let expected = if_match_version(http_req.headers())?;
+    let (_, raw) = guarded_body(&state, http_req).await?;
+    let body: OpsBody = json_body(&raw)?;
+    let (OpsBody::List(ops) | OpsBody::Object { ops }) = body;
+    let view = manage(&state, move |routing, dir| {
         routing.apply_expecting(&id, &ops, expected, unix_timestamp_ms(), dir)
     })
-    .await
-    {
-        Ok(view) => {
-            state.telemetry.notify_change();
-            let tag = draft_tag(view.summary.version);
-            with_etag(Json(view).into_response(), &tag)
-        }
-        Err(resp) => resp,
-    }
+    .await?;
+    Ok(draft_answer(&state, StatusCode::OK, view))
 }
 
 pub(super) async fn handle_changeset_undo<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Response {
+) -> Result<Response, Response> {
     step_back(&state, &headers, id, true).await
 }
 
@@ -644,7 +595,7 @@ pub(super) async fn handle_changeset_redo<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Response {
+) -> Result<Response, Response> {
     step_back(&state, &headers, id, false).await
 }
 
@@ -654,168 +605,97 @@ async fn step_back<B: AcpBackend>(
     headers: &HeaderMap,
     id: String,
     undo: bool,
-) -> Response {
-    if let Err(resp) = guard(state, headers, true) {
-        return resp;
-    }
-    let expected = match if_match_version(headers) {
-        Ok(expected) => expected,
-        Err(resp) => return resp,
-    };
-    match manage(state, move |routing, dir| {
+) -> Result<Response, Response> {
+    guard(state, headers, true)?;
+    let expected = if_match_version(headers)?;
+    let view = manage(state, move |routing, dir| {
         routing.step_back(&id, undo, expected, unix_timestamp_ms(), dir)
     })
-    .await
-    {
-        Ok(view) => {
-            state.telemetry.notify_change();
-            let tag = draft_tag(view.summary.version);
-            with_etag(Json(view).into_response(), &tag)
-        }
-        Err(resp) => resp,
-    }
+    .await?;
+    Ok(draft_answer(state, StatusCode::OK, view))
 }
 
 pub(super) async fn handle_changeset_diff<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    match state.telemetry.provider_registry().routing().diff(&id) {
-        Ok(diff) => Json(diff).into_response(),
-        Err(err) => manage_error_response(err),
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let diff = state
+        .telemetry
+        .provider_registry()
+        .routing()
+        .diff(&id)
+        .map_err(manage_error_response)?;
+    Ok(Json(diff).into_response())
 }
 
 pub(super) async fn handle_changeset_validate<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    match manage(&state, move |routing, dir| routing.validate(&id, dir)).await {
-        Ok(report) => Json(report).into_response(),
-        Err(resp) => resp,
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, true)?;
+    let report = manage(&state, move |routing, dir| routing.validate(&id, dir)).await?;
+    Ok(Json(report).into_response())
 }
 
 pub(super) async fn handle_changeset_simulate<B: AcpBackend>(
     State(state): State<AppState<B>>,
     Path(id): Path<String>,
     http_req: Request,
-) -> Response {
-    let headers = http_req.headers().clone();
-    let mut raw: Value = match read_authenticated_json_body(&state, http_req).await {
-        Ok(raw) => raw,
-        Err(err) => return err.into_openai_response(),
-    };
+) -> Result<Response, Response> {
+    let (headers, mut raw): (_, Value) = write_json(&state, http_req).await?;
     if raw.get("session").and_then(Value::as_str) == Some("self") {
-        match resolve_session(&state, &headers, "self") {
-            Ok(id) => {
-                if let Some(map) = raw.as_object_mut() {
-                    map.insert("session".to_owned(), json!(id));
-                }
-            }
-            Err(resp) => return resp,
+        let own = resolve_session(&state, &headers, "self")?;
+        if let Some(map) = raw.as_object_mut() {
+            map.insert("session".to_owned(), json!(own));
         }
     }
-    let input: SimulateInput = match serde_json::from_value(raw) {
-        Ok(input) => input,
-        Err(source) => {
-            return GatewayError::from(RequestBodyError::from(source)).into_openai_response();
-        }
-    };
-    match manage(&state, move |routing, dir| {
+    let input: SimulateInput = serde_json::from_value(raw).map_err(malformed_body)?;
+    let trace = manage(&state, move |routing, dir| {
         routing.simulate(&id, &input, dir, unix_timestamp_ms())
     })
-    .await
-    {
-        Ok(trace) => Json(trace).into_response(),
-        Err(resp) => resp,
-    }
+    .await?;
+    Ok(Json(trace).into_response())
 }
 
 pub(super) async fn handle_changeset_commit<B: AcpBackend>(
     State(state): State<AppState<B>>,
     Path(id): Path<String>,
     http_req: Request,
-) -> Response {
-    if !dashboard_origin_ok(http_req.headers(), state.config.api_key.is_some()) {
-        return forbidden_origin_response();
-    }
-    let author = author(&state, http_req.headers());
-    let expected = match if_match_version(http_req.headers()) {
-        Ok(expected) => expected,
-        Err(resp) => return resp,
-    };
-    let raw = match read_authenticated_body(&state, http_req).await {
-        Ok(raw) => raw,
-        Err(err) => return err.into_openai_response(),
-    };
+) -> Result<Response, Response> {
+    guard(&state, http_req.headers(), true)?;
+    let expected = if_match_version(http_req.headers())?;
+    let (headers, raw) = guarded_body(&state, http_req).await?;
+    let author = author(&state, &headers);
     let mut opts: CommitOptions = if raw.iter().all(u8::is_ascii_whitespace) {
         CommitOptions::default()
     } else {
-        match serde_json::from_slice(&raw) {
-            Ok(opts) => opts,
-            Err(source) => {
-                return GatewayError::from(RequestBodyError::from(source)).into_openai_response();
-            }
-        }
+        json_body(&raw)?
     };
     opts.expect_version = opts.expect_version.or(expected);
-    match manage(&state, move |routing, dir| {
+    let outcome = manage(&state, move |routing, dir| {
         routing.commit(&id, &opts, author, unix_timestamp_ms(), dir)
     })
-    .await
-    {
-        Ok(outcome) => {
-            state.telemetry.notify_change();
-            // An agent's commit that waits for review is accepted, not done.
-            let status = if outcome.awaiting_review {
-                StatusCode::ACCEPTED
-            } else {
-                StatusCode::OK
-            };
-            (status, Json(outcome)).into_response()
-        }
-        Err(resp) => resp,
-    }
+    .await?;
+    state.telemetry.notify_change();
+    Ok((review_status(outcome.awaiting_review), Json(outcome)).into_response())
 }
 
 pub(super) async fn handle_changeset_save_as<B: AcpBackend>(
     State(state): State<AppState<B>>,
     Path(id): Path<String>,
     http_req: Request,
-) -> Response {
-    if !dashboard_origin_ok(http_req.headers(), state.config.api_key.is_some()) {
-        return forbidden_origin_response();
-    }
-    let author = author(&state, http_req.headers());
-    let save: SaveAs = match read_authenticated_json_body(&state, http_req).await {
-        Ok(save) => save,
-        Err(err) => return err.into_openai_response(),
-    };
-    match manage(&state, move |routing, dir| {
+) -> Result<Response, Response> {
+    let (headers, save): (_, SaveAs) = write_json(&state, http_req).await?;
+    let author = author(&state, &headers);
+    let outcome = manage(&state, move |routing, dir| {
         routing.save_as(&id, &save, author, unix_timestamp_ms(), dir)
     })
-    .await
-    {
-        Ok(outcome) => {
-            state.telemetry.notify_change();
-            let status = if outcome.awaiting_review {
-                StatusCode::ACCEPTED
-            } else {
-                StatusCode::OK
-            };
-            (status, Json(outcome)).into_response()
-        }
-        Err(resp) => resp,
-    }
+    .await?;
+    state.telemetry.notify_change();
+    Ok((review_status(outcome.awaiting_review), Json(outcome)).into_response())
 }
 
 fn session_filter(uri: &Uri) -> SessionFilter {
@@ -845,19 +725,17 @@ pub(super) async fn handle_list_sessions<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     uri: Uri,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
     let filter = session_filter(&uri);
-    Json(
+    Ok(Json(
         state
             .telemetry
             .provider_registry()
             .routing()
             .session_views(&filter, unix_timestamp_ms()),
     )
-    .into_response()
+    .into_response())
 }
 
 /// The caller's own sessions: those of the launch `x-liftgate-launch` names, the most recently
@@ -865,47 +743,36 @@ pub(super) async fn handle_list_sessions<B: AcpBackend>(
 pub(super) async fn handle_session_self<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let Some(scope) = launch_of(&headers) else {
-        return missing_launch();
-    };
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let scope = launch_of(&headers).ok_or_else(missing_launch)?;
     let sessions = state
         .telemetry
         .provider_registry()
         .routing()
         .launch_sessions(&scope.launch, unix_timestamp_ms());
-    Json(json!({
+    Ok(Json(json!({
         "launch": scope.launch,
         "session": sessions.first(),
         "sessions": sessions,
     }))
-    .into_response()
+    .into_response())
 }
 
 pub(super) async fn handle_get_session<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(raw): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let id = match resolve_session(&state, &headers, &raw) {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    match state
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let id = resolve_session(&state, &headers, &raw)?;
+    let view = state
         .telemetry
         .provider_registry()
         .routing()
         .session_view(&id, unix_timestamp_ms())
-    {
-        Some(view) => Json(view).into_response(),
-        None => not_found(format!("session {id}")),
-    }
+        .ok_or_else(|| not_found(format!("session {id}")))?;
+    Ok(Json(view).into_response())
 }
 
 pub(super) async fn handle_session_traces<B: AcpBackend>(
@@ -913,40 +780,30 @@ pub(super) async fn handle_session_traces<B: AcpBackend>(
     headers: HeaderMap,
     uri: Uri,
     Path(raw): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let id = match resolve_session(&state, &headers, &raw) {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let id = resolve_session(&state, &headers, &raw)?;
     let filter = TraceFilter {
         session: Some(id.to_string()),
         ..trace_filter(&uri)
     };
-    Json(
+    Ok(Json(
         state
             .telemetry
             .provider_registry()
             .routing()
             .traces(&filter),
     )
-    .into_response()
+    .into_response())
 }
 
 pub(super) async fn handle_end_session<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(raw): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, true) {
-        return resp;
-    }
-    let id = match resolve_session(&state, &headers, &raw) {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
+) -> Result<Response, Response> {
+    guard(&state, &headers, true)?;
+    let id = resolve_session(&state, &headers, &raw)?;
     let ended = state
         .telemetry
         .provider_registry()
@@ -955,40 +812,39 @@ pub(super) async fn handle_end_session<B: AcpBackend>(
     if ended {
         state.telemetry.notify_change();
     }
-    Json(json!({ "ended": ended })).into_response()
+    Ok(Json(json!({ "ended": ended })).into_response())
 }
 
 pub(super) async fn handle_list_traces<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     uri: Uri,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
     let filter = trace_filter(&uri);
-    Json(
+    Ok(Json(
         state
             .telemetry
             .provider_registry()
             .routing()
             .traces(&filter),
     )
-    .into_response()
+    .into_response())
 }
 
 pub(super) async fn handle_get_trace<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    match state.telemetry.provider_registry().routing().trace(&id) {
-        Some(trace) => Json(trace).into_response(),
-        None => not_found(format!("trace {id}")),
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let trace = state
+        .telemetry
+        .provider_registry()
+        .routing()
+        .trace(&id)
+        .ok_or_else(|| not_found(format!("trace {id}")))?;
+    Ok(Json(trace).into_response())
 }
 
 /// Every trace as it is kept, as server-sent `trace` events.
@@ -996,36 +852,11 @@ pub(super) async fn handle_trace_stream<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     uri: Uri,
-) -> Response {
-    if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
-        return err.into_openai_response();
-    }
-    let cap = state.config.limits.channel_capacity().get();
-    let (sse_tx, sse_rx) = mpsc::channel::<Result<Bytes, Infallible>>(cap);
-    let mut traces = state.telemetry.provider_registry().subscribe_traces();
-    let mut shutdown_rx = state.telemetry.subscribe_shutdown();
-    if *shutdown_rx.borrow() {
-        return sse_body_response(sse_rx);
-    }
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                () = sse_tx.closed() => return,
-                () = wait_shutdown_signal(&mut shutdown_rx) => return,
-                next = traces.recv() => match next {
-                    Ok(trace) => {
-                        if !send_sse_frame(&sse_tx, "trace", trace.as_ref()).await {
-                            return;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                },
-            }
-        }
-    });
-    sse_body_response(sse_rx)
+) -> Result<Response, Response> {
+    check_auth_with_query(&headers, &uri, state.config.api_key.as_deref())
+        .map_err(GatewayError::into_openai_response)?;
+    let traces = state.telemetry.provider_registry().subscribe_traces();
+    Ok(broadcast_sse(&state, traces, "trace"))
 }
 
 /// An instance as routing sees it.
@@ -1047,12 +878,10 @@ struct InstanceView {
 pub(super) async fn handle_list_instances<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
+) -> Result<Response, Response> {
     use liftgate_route_graph::InstanceDirectory as _;
 
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
+    guard(&state, &headers, false)?;
     let now = unix_timestamp_ms();
     let views: Vec<InstanceView> = state.with_directory(|registry, dir| {
         let cooldowns = registry.routing().cooldowns(now);
@@ -1081,7 +910,7 @@ pub(super) async fn handle_list_instances<B: AcpBackend>(
             })
             .collect()
     });
-    Json(views).into_response()
+    Ok(Json(views).into_response())
 }
 
 pub(super) async fn handle_clear_cooldowns<B: AcpBackend>(
@@ -1089,13 +918,9 @@ pub(super) async fn handle_clear_cooldowns<B: AcpBackend>(
     headers: HeaderMap,
     uri: Uri,
     Path(raw): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, true) {
-        return resp;
-    }
-    let Ok(id) = ProviderId::try_new(&raw) else {
-        return invalid_provider_id_response();
-    };
+) -> Result<Response, Response> {
+    guard(&state, &headers, true)?;
+    let id = ProviderId::try_new(&raw).map_err(|_| invalid_provider_id_response())?;
     let cleared = state
         .telemetry
         .provider_registry()
@@ -1104,24 +929,22 @@ pub(super) async fn handle_clear_cooldowns<B: AcpBackend>(
     if cleared {
         state.telemetry.notify_change();
     }
-    Json(json!({ "cleared": cleared })).into_response()
+    Ok(Json(json!({ "cleared": cleared })).into_response())
 }
 
 pub(super) async fn handle_list_harnesses<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    Json(
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    Ok(Json(
         state
             .telemetry
             .provider_registry()
             .routing()
             .harnesses(unix_timestamp_ms()),
     )
-    .into_response()
+    .into_response())
 }
 
 /// How a graph changed between two kept revisions (`?from=&to=`; `to` defaults to the one in
@@ -1131,32 +954,26 @@ pub(super) async fn handle_route_diff<B: AcpBackend>(
     headers: HeaderMap,
     uri: Uri,
     Path(raw): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let id = match route_id(&raw) {
-        Ok(id) => id,
-        Err(resp) => return resp,
-    };
-    let Some(from) = query_param(&uri, "from").and_then(|v| v.parse::<u64>().ok()) else {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "invalid_request_error",
-            "missing_revision",
-            "`from` names the revision to compare (`?from=12&to=14`)".to_owned(),
-            None,
-        );
-    };
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let id = route_id(&raw)?;
+    let from = query_param(&uri, "from")
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or_else(|| {
+            error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "missing_revision",
+                "`from` names the revision to compare (`?from=12&to=14`)".to_owned(),
+                None,
+            )
+        })?;
     let to = query_param(&uri, "to").and_then(|v| v.parse::<u64>().ok());
-    match manage(&state, move |routing, _| {
+    let diff = manage(&state, move |routing, _| {
         routing.revision_diff(&id, from, to)
     })
-    .await
-    {
-        Ok(diff) => Json(diff).into_response(),
-        Err(resp) => resp,
-    }
+    .await?;
+    Ok(Json(diff).into_response())
 }
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -1167,59 +984,44 @@ pub(super) async fn handle_trace_stats<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     uri: Uri,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
     let window = query_param(&uri, "window_ms")
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(DAY_MS)
         .min(30 * DAY_MS);
     let since = unix_timestamp_ms().saturating_sub(window);
-    Json(
+    Ok(Json(
         state
             .telemetry
             .provider_registry()
             .routing()
             .failure_stats(query_param(&uri, "route"), since),
     )
-    .into_response()
+    .into_response())
 }
 
 pub(super) async fn handle_routing_settings<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    Json(state.telemetry.provider_registry().routing().settings()).into_response()
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    Ok(Json(state.telemetry.provider_registry().routing().settings()).into_response())
 }
 
 /// Changes how routing changes are made. A person only: an agent cannot turn its own review off.
 pub(super) async fn handle_set_routing_settings<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
-) -> Response {
-    if !dashboard_origin_ok(http_req.headers(), state.config.api_key.is_some()) {
-        return forbidden_origin_response();
-    }
-    let author = author(&state, http_req.headers());
-    let settings: RoutingSettings = match read_authenticated_json_body(&state, http_req).await {
-        Ok(settings) => settings,
-        Err(err) => return err.into_openai_response(),
-    };
-    match manage(&state, move |routing, _| {
+) -> Result<Response, Response> {
+    let (headers, settings): (_, RoutingSettings) = write_json(&state, http_req).await?;
+    let author = author(&state, &headers);
+    let settings = manage(&state, move |routing, _| {
         routing.set_settings(settings, &author, unix_timestamp_ms())
     })
-    .await
-    {
-        Ok(settings) => {
-            state.telemetry.notify_change();
-            Json(settings).into_response()
-        }
-        Err(resp) => resp,
-    }
+    .await?;
+    state.telemetry.notify_change();
+    Ok(Json(settings).into_response())
 }
 
 /// Commits, drafts, settings and fragments as they change, as server-sent `routing` events.
@@ -1227,68 +1029,37 @@ pub(super) async fn handle_routing_events<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     uri: Uri,
-) -> Response {
-    if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
-        return err.into_openai_response();
-    }
-    let cap = state.config.limits.channel_capacity().get();
-    let (sse_tx, sse_rx) = mpsc::channel::<Result<Bytes, Infallible>>(cap);
-    let mut events = state
+) -> Result<Response, Response> {
+    check_auth_with_query(&headers, &uri, state.config.api_key.as_deref())
+        .map_err(GatewayError::into_openai_response)?;
+    let events = state
         .telemetry
         .provider_registry()
         .subscribe_routing_events();
-    let mut shutdown_rx = state.telemetry.subscribe_shutdown();
-    if *shutdown_rx.borrow() {
-        return sse_body_response(sse_rx);
-    }
-    tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                biased;
-                () = sse_tx.closed() => return,
-                () = wait_shutdown_signal(&mut shutdown_rx) => return,
-                next = events.recv() => match next {
-                    Ok(event) => {
-                        if !send_sse_frame(&sse_tx, "routing", event.as_ref()).await {
-                            return;
-                        }
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                },
-            }
-        }
-    });
-    sse_body_response(sse_rx)
+    Ok(broadcast_sse(&state, events, "routing"))
 }
 
 pub(super) async fn handle_list_fragments<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    Json(state.telemetry.provider_registry().routing().fragments()).into_response()
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    Ok(Json(state.telemetry.provider_registry().routing().fragments()).into_response())
 }
 
 pub(super) async fn handle_get_fragment<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(name): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    match state
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let saved = state
         .telemetry
         .provider_registry()
         .routing()
         .fragment(&name)
-    {
-        Some(saved) => Json(saved).into_response(),
-        None => not_found(format!("fragment {name}")),
-    }
+        .ok_or_else(|| not_found(format!("fragment {name}")))?;
+    Ok(Json(saved).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1313,25 +1084,16 @@ pub(super) async fn handle_put_fragment<B: AcpBackend>(
     State(state): State<AppState<B>>,
     Path(name): Path<String>,
     http_req: Request,
-) -> Response {
-    if !dashboard_origin_ok(http_req.headers(), state.config.api_key.is_some()) {
-        return forbidden_origin_response();
-    }
-    let author = author(&state, http_req.headers());
-    let body: FragmentBody = match read_authenticated_json_body(&state, http_req).await {
-        Ok(body) => body,
-        Err(err) => return err.into_openai_response(),
-    };
+) -> Result<Response, Response> {
+    let (headers, body): (_, FragmentBody) = write_json(&state, http_req).await?;
+    let author = author(&state, &headers);
     let source = match body.from {
-        Some(source) => match route_id(&source.route) {
-            Ok(route) => Some((route, source.nodes)),
-            Err(resp) => return resp,
-        },
+        Some(source) => Some((route_id(&source.route)?, source.nodes)),
         None => None,
     };
     let description = body.description;
     let given = body.fragment;
-    match manage(&state, move |routing, _| {
+    let saved = manage(&state, move |routing, _| {
         let fragment = match (given, source) {
             (Some(fragment), _) => fragment,
             (None, Some((route, nodes))) => routing.fragment_from(&route, &nodes)?,
@@ -1349,37 +1111,25 @@ pub(super) async fn handle_put_fragment<B: AcpBackend>(
             unix_timestamp_ms(),
         )
     })
-    .await
-    {
-        Ok(saved) => {
-            state.telemetry.notify_change();
-            Json(saved).into_response()
-        }
-        Err(resp) => resp,
-    }
+    .await?;
+    state.telemetry.notify_change();
+    Ok(Json(saved).into_response())
 }
 
 pub(super) async fn handle_delete_fragment<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
     Path(name): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, true) {
-        return resp;
-    }
-    match manage(&state, move |routing, _| {
+) -> Result<Response, Response> {
+    guard(&state, &headers, true)?;
+    let deleted = manage(&state, move |routing, _| {
         routing.delete_fragment(&name, unix_timestamp_ms())
     })
-    .await
-    {
-        Ok(deleted) => {
-            if deleted {
-                state.telemetry.notify_change();
-            }
-            Json(json!({ "deleted": deleted })).into_response()
-        }
-        Err(resp) => resp,
+    .await?;
+    if deleted {
+        state.telemetry.notify_change();
     }
+    Ok(Json(json!({ "deleted": deleted })).into_response())
 }
 
 /// The models a draft graph serves and each instance's share (`?route=` for a config draft;
@@ -1389,20 +1139,12 @@ pub(super) async fn handle_changeset_catalog<B: AcpBackend>(
     headers: HeaderMap,
     uri: Uri,
     Path(id): Path<String>,
-) -> Response {
-    if let Err(resp) = guard(&state, &headers, false) {
-        return resp;
-    }
-    let route = match query_param(&uri, "route").map(route_id).transpose() {
-        Ok(route) => route,
-        Err(resp) => return resp,
-    };
-    match manage(&state, move |routing, dir| {
+) -> Result<Response, Response> {
+    guard(&state, &headers, false)?;
+    let route = query_param(&uri, "route").map(route_id).transpose()?;
+    let catalog = manage(&state, move |routing, dir| {
         routing.draft_catalog(&id, route.as_ref(), dir)
     })
-    .await
-    {
-        Ok(catalog) => Json(catalog).into_response(),
-        Err(resp) => resp,
-    }
+    .await?;
+    Ok(Json(catalog).into_response())
 }

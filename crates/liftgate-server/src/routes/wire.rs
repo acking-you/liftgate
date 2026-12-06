@@ -94,15 +94,24 @@ pub(super) async fn read_authenticated_body<B: AcpBackend>(
     req: Request,
 ) -> Result<Vec<u8>, GatewayError> {
     check_auth(req.headers(), state.config.api_key.as_deref())?;
+    let (parts, body) = req.into_parts();
+    read_body(state, &parts.headers, body).await
+}
 
+/// Reads a request body (its length declared in `headers`) within the configured size and time
+/// limits. The caller has checked the gateway key.
+async fn read_body<B: AcpBackend>(
+    state: &AppState<B>,
+    headers: &HeaderMap,
+    mut body: axum::body::Body,
+) -> Result<Vec<u8>, GatewayError> {
     let max_body = state.config.limits.max_body_bytes().get();
-    let header_length_hint = parse_content_length_hint(req.headers(), max_body)?;
+    let header_length_hint = parse_content_length_hint(headers, max_body)?;
 
     let timeout_secs = state.config.limits.turn_timeout_secs().get();
     let turn_timeout = Duration::from_secs(timeout_secs);
     let read_deadline = tokio::time::Instant::now() + turn_timeout.min(MAX_BODY_READ_TIMEOUT);
 
-    let mut body = req.into_body();
     let body_exact_hint = match axum::body::HttpBody::size_hint(&body).exact() {
         Some(exact_u64) => {
             let exact = usize::try_from(exact_u64).map_err(|_| GatewayError::PayloadTooLarge {
@@ -286,4 +295,97 @@ pub(super) fn check_auth_with_query(
         return Ok(());
     }
     Err(GatewayError::Unauthorized)
+}
+
+// ============================================================================
+// JSON Error Envelopes & Control-Plane Guards
+// ============================================================================
+
+/// The gateway's JSON error envelope: `{"error": {"type", "code", "message"}}`, plus `extra`
+/// (one more field of the error, such as a validation report).
+pub(super) fn error_response(
+    status: StatusCode,
+    kind: &str,
+    code: &str,
+    message: String,
+    extra: Option<(&str, Value)>,
+) -> Response {
+    let mut error = json!({ "type": kind, "code": code, "message": message });
+    if let (Some((key, value)), Some(map)) = (extra, error.as_object_mut()) {
+        map.insert(key.to_owned(), value);
+    }
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
+/// `404`: `what` was not found.
+pub(super) fn not_found(what: String) -> Response {
+    error_response(
+        StatusCode::NOT_FOUND,
+        "not_found_error",
+        "not_found",
+        format!("{what} not found"),
+        None,
+    )
+}
+
+/// The `400` a body that is not the JSON an operation takes gets.
+pub(super) fn malformed_body(source: serde_json::Error) -> Response {
+    GatewayError::from(RequestBodyError::from(source)).into_openai_response()
+}
+
+/// Auth for every read; also the same-origin guard for writes, checked first.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the finished HTTP response, returned unchanged"
+)]
+pub(super) fn guard<B: AcpBackend>(
+    state: &AppState<B>,
+    headers: &HeaderMap,
+    write: bool,
+) -> Result<(), Response> {
+    if write && !dashboard_origin_ok(headers, state.config.api_key.is_some()) {
+        return Err(forbidden_origin_response());
+    }
+    check_auth(headers, state.config.api_key.as_deref()).map_err(GatewayError::into_openai_response)
+}
+
+/// `req`'s headers and body, read within the configured limits. The caller has run [`guard`].
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the finished HTTP response, returned unchanged"
+)]
+pub(super) async fn guarded_body<B: AcpBackend>(
+    state: &AppState<B>,
+    req: Request,
+) -> Result<(HeaderMap, Vec<u8>), Response> {
+    let (parts, body) = req.into_parts();
+    let raw = read_body(state, &parts.headers, body)
+        .await
+        .map_err(GatewayError::into_openai_response)?;
+    Ok((parts.headers, raw))
+}
+
+/// `raw` as the JSON `T` an operation takes.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the finished HTTP response, returned unchanged"
+)]
+pub(super) fn json_body<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T, Response> {
+    serde_json::from_slice(raw).map_err(malformed_body)
+}
+
+/// How a write with a JSON body starts: the same-origin guard and the gateway key, so that a
+/// refused request gets its `403` or `401` before anything else is read, then the body as `T`.
+/// The request's headers come back with it.
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the finished HTTP response, returned unchanged"
+)]
+pub(super) async fn write_json<T: serde::de::DeserializeOwned, B: AcpBackend>(
+    state: &AppState<B>,
+    req: Request,
+) -> Result<(HeaderMap, T), Response> {
+    guard(state, req.headers(), true)?;
+    let (headers, raw) = guarded_body(state, req).await?;
+    Ok((headers, json_body(&raw)?))
 }

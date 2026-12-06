@@ -7,28 +7,56 @@ use liftgate_server::{error::AcpError, platform::SessionCwdError};
 use liftgate_types::config::AutoUpdateTarget;
 use liftgate_types::error::{ValidationError, format_error_chain};
 use liftgate_types::provider::ProviderIdError;
-use liftgate_types::route::RouteIdError;
 use thiserror::Error;
 
-/// Why a `lg route add` member is not `<instance>[:<model>][=<weight>]`.
-#[derive(Debug, Error)]
-pub enum RouteMemberSpecError {
-    #[error("invalid instance id")]
-    Provider(#[source] ProviderIdError),
-    #[error("invalid model id")]
-    Model(#[source] ValidationError),
-    #[error("the weight is not a whole number from 1 up")]
-    Weight,
+/// The error of a command whose engine lives in a crate of its own (`liftgate-routing-cli` runs
+/// `lg route`, `lg session`, `lg trace`, `lg cooldown` and `lg mcp`), which depends on this
+/// one: that crate's own typed error, with the recovery hint it gives.
+pub trait CommandFailure: std::error::Error + Send + Sync + 'static {
+    /// What to do about it, for a CLI invoked as `bin`.
+    fn recovery_hint(&self, bin: &str) -> Option<String>;
 }
 
-/// A refusal from the gateway's routing API: its status and error envelope.
-#[derive(Debug)]
-pub struct RoutingRefusal {
-    pub status: u16,
-    pub code: String,
-    pub message: String,
-    /// The envelope's other fields (`report`, `conflict`, `index`, ...).
-    pub detail: serde_json::Map<String, serde_json::Value>,
+/// A [`CommandFailure`] carried by [`CliError::Command`]; [`Self::downcast_ref`] gives back the
+/// concrete error.
+pub struct CommandError(Box<dyn CommandFailure>);
+
+impl CommandError {
+    #[must_use]
+    pub fn new(failure: impl CommandFailure) -> Self {
+        Self(Box::new(failure))
+    }
+
+    /// The concrete error, when it is a `T`.
+    #[must_use]
+    pub fn downcast_ref<T: CommandFailure>(&self) -> Option<&T> {
+        let failure: &(dyn std::error::Error + 'static) = &*self.0;
+        failure.downcast_ref()
+    }
+
+    /// What to do about it, for a CLI invoked as `bin`.
+    #[must_use]
+    pub fn recovery_hint(&self, bin: &str) -> Option<String> {
+        self.0.recovery_hint(bin)
+    }
+}
+
+impl std::fmt::Debug for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&*self.0, f)
+    }
+}
+
+impl std::error::Error for CommandError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
 }
 
 /// Structured validation failure for self-upgrade CLI arguments.
@@ -362,105 +390,6 @@ pub enum CliError {
         source: ProviderIdError,
     },
 
-    #[error("invalid route id `{raw}`")]
-    InvalidRouteId {
-        raw: String,
-        #[source]
-        source: RouteIdError,
-    },
-
-    #[error("invalid route member `{raw}`")]
-    InvalidRouteMember {
-        raw: String,
-        #[source]
-        source: RouteMemberSpecError,
-    },
-
-    #[error("unknown pool selection `{raw}`")]
-    UnknownSelect { raw: String },
-
-    #[error("unknown stick mode `{raw}`")]
-    UnknownStick { raw: String },
-
-    #[error("unknown error class `{raw}`")]
-    UnknownErrorClass { raw: String },
-
-    #[error("invalid cooldown `{raw}`")]
-    InvalidCooldown { raw: String },
-
-    #[error("`--agent-commits` is `direct` or `review`, not `{raw}`")]
-    UnknownAgentCommits { raw: String },
-
-    #[error("route `{id}` not found")]
-    UnknownRoute { id: String },
-
-    #[error("revision {revision} of route `{id}` not found")]
-    UnknownRouteRevision { id: String, revision: u64 },
-
-    #[error("invalid session id `{raw}`")]
-    InvalidSessionId { raw: String },
-
-    #[error("session `{id}` not found")]
-    UnknownSession { id: String },
-
-    #[error("`self` names the session of this launch, but `LIFTGATE_LAUNCH_ID` is not set")]
-    NoLaunchScope,
-
-    #[error("no session of launch `{launch}` has made a request yet")]
-    NoSessionForLaunch { launch: String },
-
-    #[error("trace `{id}` not found")]
-    UnknownTrace { id: String },
-
-    #[error("there is no open changeset")]
-    NoOpenChangeset,
-
-    #[error("{what} lives in the running gateway's memory")]
-    RoutingNeedsGateway { what: &'static str },
-
-    #[error("the routing change was refused")]
-    RoutingChange {
-        #[source]
-        source: Box<liftgate_routing::ManageError>,
-    },
-
-    #[error("the gateway refused the routing call ({}): {}", .0.code, .0.message)]
-    RoutingRefused(Box<RoutingRefusal>),
-
-    #[error("failed to read or write MCP messages on standard input/output")]
-    McpStdio(#[source] std::io::Error),
-
-    #[error("failed to start the editor `{editor}`")]
-    EditorFailed {
-        editor: String,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("the editor `{editor}` exited with status {status}")]
-    EditorExited { editor: String, status: i32 },
-
-    #[error("failed to prepare the document to edit at `{}`", path.display())]
-    EditDocument {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
-
-    #[error("`{}` is not a valid route graph document", path.display())]
-    GraphDocument {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-
-    #[error("invalid model id `{raw}`")]
-    InvalidModelId {
-        raw: String,
-        #[source]
-        source: ValidationError,
-    },
-
     #[error("unknown provider driver `{raw}`")]
     UnknownProviderDriver { raw: String },
 
@@ -792,6 +721,10 @@ pub enum CliError {
 
     #[error(transparent)]
     HarnessConfig(HarnessError),
+
+    /// The error of a command whose engine lives in a crate of its own, with the hint it gives.
+    #[error(transparent)]
+    Command(#[from] CommandError),
 }
 
 impl CliError {
@@ -902,68 +835,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::InvalidProviderId { .. } => Some(format!(
             "Run `{bin} provider` to list providers; ids are lowercase letters, digits, `-` and `_`."
         )),
-        CliError::InvalidRouteId { .. } => Some(format!(
-            "Run `{bin} route` to list routes; route ids are lowercase letters, digits, `-` and `_` (optional `route:` prefix)."
-        )),
-        CliError::InvalidRouteMember { .. } => Some(format!(
-            "Write a member as `<instance>[:<model>][=<weight>]`, e.g. `openai:gpt-5.4=30`; `{bin} provider` lists instance ids."
-        )),
-        CliError::UnknownSelect { .. } => Some(
-            "Use `weighted` (the default), `priority`, `least_busy` or `quota`.".to_owned(),
-        ),
-        CliError::UnknownStick { .. } => {
-            Some("Use `session` (the default) or `request`.".to_owned())
-        }
-        CliError::UnknownErrorClass { .. } => Some(
-            "Use `quota_exhausted`, `rate_limited`, `auth_failed`, `model_unavailable`, `context_overflow`, `upstream_unavailable`, `timeout`, `connection`, `protocol`, `invalid_request`, `slow_start` or `any`."
-                .to_owned(),
-        ),
-        CliError::InvalidCooldown { .. } => {
-            Some("Use `auto` (by error), `none`, or a number of seconds.".to_owned())
-        }
-        CliError::UnknownAgentCommits { .. } => Some(format!(
-            "`{bin} route settings --agent-commits review` makes an agent's commit wait for you."
-        )),
-        CliError::UnknownRoute { .. } | CliError::UnknownRouteRevision { .. } => Some(format!(
-            "Run `{bin} route` to list route graphs, or `{bin} route revisions <id>` for a graph's revisions."
-        )),
-        CliError::InvalidSessionId { .. }
-        | CliError::UnknownSession { .. }
-        | CliError::NoSessionForLaunch { .. } => Some(format!(
-            "Run `{bin} session` to list sessions; ids look like `ses_0123456789ab`."
-        )),
-        CliError::NoLaunchScope => Some(format!(
-            "Run it from a harness a launcher started (`{bin} cx`, `{bin} cc`, ...), or name the session: `{bin} session` lists them."
-        )),
-        CliError::UnknownTrace { .. } => Some(format!("Run `{bin} trace` to list recent traces.")),
-        CliError::NoOpenChangeset => Some(format!(
-            "Stage an edit with `--draft` first, e.g. `{bin} route bind codex coding --draft`."
-        )),
-        CliError::RoutingNeedsGateway { .. } => Some(format!(
-            "Start the gateway first with `{bin} start`, or select a remote gateway with `{bin} remote`."
-        )),
-        CliError::RoutingChange { source } => routing_change_hint(source, bin),
-        CliError::RoutingRefused(refusal) => match refusal.code.as_str() {
-            "conflict" | "rebase_failed" => Some(format!(
-                "The configuration changed since the changeset was opened: `{bin} route diff` shows both sides; `{bin} route commit --rebase` replays the edits on top."
-            )),
-            "invalid_draft" => Some(format!(
-                "Fix the problems listed, then commit again; `{bin} route discard` drops the changeset."
-            )),
-            _ => None,
-        },
-        CliError::EditorFailed { .. } | CliError::EditorExited { .. } => Some(
-            "Set `VISUAL` or `EDITOR` to your editor (one that waits, e.g. `code --wait`), or pass the document with `--file`."
-                .to_owned(),
-        ),
-        CliError::EditDocument { .. } => Some(
-            "Check permissions and free space of the Liftgate state directory (`~/.liftgate`)."
-                .to_owned(),
-        ),
-        CliError::GraphDocument { path, .. } => Some(format!(
-            "Your edits are kept at `{}`: fix the JSON and pass it back with `--file`.",
-            path.display()
-        )),
+        CliError::Command(err) => err.recovery_hint(bin),
         CliError::ProviderRegistry { source } => Some(match source {
             ProviderRegistryError::UnknownProvider { .. }
             | ProviderRegistryError::InvalidRouteSpec { .. } => format!(
@@ -1031,28 +903,6 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::ProviderProbe { .. } => Some(format!(
             "Check the key with `{bin} provider login <id>`, the endpoint with `{bin} provider show <id>`, or a proxy with `{bin} provider add <id> --proxy ...`."
         )),
-        _ => None,
-    }
-}
-
-/// What to do about a refused routing change.
-fn routing_change_hint(source: &liftgate_routing::ManageError, bin: &str) -> Option<String> {
-    use liftgate_routing::ManageError;
-    match source {
-        ManageError::Conflict(_) | ManageError::Rebase { .. } => Some(format!(
-            "The configuration changed since the changeset was opened: `{bin} route diff` shows both sides; `{bin} route commit --rebase` replays the edits on top."
-        )),
-        ManageError::Invalid(_) => Some(format!(
-            "Fix the problems listed, then commit again; `{bin} route discard` drops the changeset."
-        )),
-        ManageError::UnknownChangeset(_) => Some(format!(
-            "Run `{bin} route changesets` to list open changesets."
-        )),
-        ManageError::UnknownRoute(_) => Some(format!("Run `{bin} route` to list route graphs.")),
-        ManageError::Store(_) | ManageError::StoreUnavailable(_) => Some(
-            "Check permissions and free space of the Liftgate state directory (`~/.liftgate/routing`)."
-                .to_owned(),
-        ),
         _ => None,
     }
 }

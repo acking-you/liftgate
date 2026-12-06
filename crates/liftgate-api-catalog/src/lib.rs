@@ -22,15 +22,5 @@ pub fn by_tool(name: &str) -> Option<&'static Operation> {
     operations().iter().find(|op| op.tool && op.id == id)
 }
 
-/// The operation serving `method` on `path` (a concrete path, parameters filled in).
-#[must_use]
-pub fn by_route(method: Method, path: &str) -> Option<&'static Operation> {
-    operations()
-        .iter()
-        .filter(|op| op.method == method && op.matches(path))
-        // A literal segment wins over a parameter (`/api/sessions/self` over `/{session_id}`).
-        .max_by_key(|op| op.literal_segments())
-}
-
 #[cfg(test)]
 mod tests;

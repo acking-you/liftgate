@@ -1,12 +1,10 @@
 //! The operations.
 
-use serde::Serialize;
 use serde_json::{Map, Value, json};
 
 use crate::schema;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
-#[serde(rename_all = "UPPERCASE")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Method {
     Get,
     Post,
@@ -38,8 +36,7 @@ impl Method {
 }
 
 /// What calling an operation changes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// Nothing.
     Read,
@@ -63,8 +60,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tag {
     Guide,
     Routing,
@@ -98,15 +94,13 @@ impl Tag {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Location {
     Path,
     Query,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParamType {
     String,
     Integer,
@@ -124,10 +118,9 @@ impl ParamType {
 }
 
 /// A path or query parameter.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug)]
 pub struct Param {
     pub name: &'static str,
-    #[serde(rename = "in")]
     pub location: Location,
     pub kind: ParamType,
     pub required: bool,
@@ -172,29 +165,6 @@ pub struct Operation {
 }
 
 impl Operation {
-    /// Whether `path` (parameters filled in) is this operation's path.
-    #[must_use]
-    pub fn matches(&self, path: &str) -> bool {
-        let mut want = self.path.trim_matches('/').split('/');
-        let mut have = path.trim_matches('/').split('/');
-        loop {
-            match (want.next(), have.next()) {
-                (None, None) => return true,
-                (Some(w), Some(h)) if w.starts_with('{') || w == h => {}
-                _ => return false,
-            }
-        }
-    }
-
-    /// Path segments that are not parameters.
-    #[must_use]
-    pub fn literal_segments(&self) -> usize {
-        self.path
-            .split('/')
-            .filter(|s| !s.is_empty() && !s.starts_with('{'))
-            .count()
-    }
-
     /// The MCP tool name.
     #[must_use]
     pub fn tool_name(&self) -> String {

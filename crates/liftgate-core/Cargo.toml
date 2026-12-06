@@ -23,7 +23,6 @@ liftgate-desktop-catalog.workspace = true
 liftgate-auto-update = { workspace = true }
 liftgate-harness = { workspace = true }
 liftgate-server = { workspace = true }
-liftgate-routing = { workspace = true }
 liftgate-types = { workspace = true }
 dunce = { workspace = true }
 flate2 = { workspace = true }

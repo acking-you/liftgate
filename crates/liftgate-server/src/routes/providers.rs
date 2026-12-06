@@ -281,11 +281,13 @@ pub(super) fn rebinding_safe_host(authority: &str) -> bool {
 }
 
 pub(super) fn forbidden_origin_response() -> Response {
-    (
+    error_response(
         StatusCode::FORBIDDEN,
-        Json(json!({ "error": { "type": "permission_error", "code": "cross_origin_rejected", "message": "this request must come from the dashboard origin" } })),
+        "permission_error",
+        "cross_origin_rejected",
+        "this request must come from the dashboard origin".to_owned(),
+        None,
     )
-        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -599,10 +601,13 @@ pub(super) async fn handle_set_provider_enabled<B: AcpBackend>(
 
 /// `409`: the ID names another profile or vault entry, or a removed instance's retained login.
 pub(super) fn provider_exists_response(id: &liftgate_types::provider::ProviderId) -> Response {
-    let message = format!("provider ID `{id}` is already in use or has retained state");
-    let error =
-        json!({ "type": "invalid_request_error", "code": "provider_exists", "message": message });
-    (StatusCode::CONFLICT, Json(json!({ "error": error }))).into_response()
+    error_response(
+        StatusCode::CONFLICT,
+        "invalid_request_error",
+        "provider_exists",
+        format!("provider ID `{id}` is already in use or has retained state"),
+        None,
+    )
 }
 
 /// `502` with the probe failure body the dashboard and `lg provider test` read.
@@ -620,12 +625,13 @@ pub(super) fn invalid_provider_id_response() -> Response {
 
 /// `400` for a request whose `kind` id (`provider`, `route`, `model`) is not a valid one.
 pub(super) fn invalid_id_response(kind: &str) -> Response {
-    let error = json!({
-        "type": "invalid_request_error",
-        "code": format!("invalid_{kind}_id"),
-        "message": format!("invalid {kind} id"),
-    });
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))).into_response()
+    error_response(
+        StatusCode::BAD_REQUEST,
+        "invalid_request_error",
+        &format!("invalid_{kind}_id"),
+        format!("invalid {kind} id"),
+        None,
+    )
 }
 
 /// Runs a registry write on the blocking pool: it re-reads and fsyncs the state files.

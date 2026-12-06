@@ -926,7 +926,6 @@ dependencies = [
 name = "liftgate-api-catalog"
 version = "0.3.20"
 dependencies = [
- "serde",
  "serde_json",
 ]
 
@@ -1017,7 +1016,6 @@ dependencies = [
  "liftgate-provider-instances",
  "liftgate-provider-quota",
  "liftgate-proxy-env",
- "liftgate-routing",
  "liftgate-server",
  "liftgate-transfer-progress",
  "liftgate-types",
@@ -1264,6 +1262,7 @@ dependencies = [
  "liftgate-types",
  "serde",
  "serde_json",
+ "thiserror",
  "tokio",
 ]
 

@@ -1,17 +1,15 @@
 //! The agent guide: an index (JSON) and topics (Markdown).
 
-use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::registry::{Kind, operations};
 
 /// One guide topic.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug)]
 pub struct Topic {
     pub id: &'static str,
     pub title: &'static str,
     pub summary: &'static str,
-    #[serde(skip)]
     pub markdown: &'static str,
 }
 

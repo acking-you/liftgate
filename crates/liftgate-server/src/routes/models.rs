@@ -19,16 +19,20 @@ impl ProviderModelMeta {
             .provider_registry()
             .catalog_for(&profile.id)
             .unwrap_or_default();
-        let label = match profile.driver {
+        Self {
+            driver: profile.driver,
+            catalog,
+            label: Self::label_of(profile),
+        }
+    }
+
+    /// How listings name the provider of `profile`'s models.
+    fn label_of(profile: &ProviderProfileConfig) -> String {
+        match profile.driver {
             // Managed Claude settings detect Liftgate options by this marker.
             ProviderDriverKind::AgyAcp => "Antigravity ACP".to_owned(),
             driver if profile.display_name.trim().is_empty() => driver.display_name().to_owned(),
             _ => profile.display_name.trim().to_owned(),
-        };
-        Self {
-            driver: profile.driver,
-            catalog,
-            label,
         }
     }
 
@@ -48,7 +52,10 @@ impl ProviderModelMeta {
 /// would be routed with, each model with the profile of an instance that serves it.
 pub(super) struct CatalogView {
     pub(super) default_model: ModelId,
-    pub(super) entries: Vec<(AvailableModel, ProviderProfileConfig)>,
+    /// The instance the request's graph prefers ([`preferred_profile`]).
+    pub(super) preferred: Arc<ProviderProfileConfig>,
+    /// Each model with the instance that serves it; an instance's profile is shared by its models.
+    pub(super) entries: Vec<(AvailableModel, Arc<ProviderProfileConfig>)>,
     /// The graph's name, when the models come from several instances.
     pub(super) graph: Option<String>,
 }
@@ -87,11 +94,10 @@ pub(super) async fn instance_models<B: AcpBackend>(
 /// else the active provider): Claude Desktop's picker lists its models.
 pub(super) fn preferred_profile<B: AcpBackend>(
     state: &AppState<B>,
-    uri: &Uri,
+    scope: &RequestScope,
     headers: &HeaderMap,
 ) -> Result<ProviderProfileConfig, GatewayError> {
     let registry = state.telemetry.provider_registry();
-    let scope = RequestScope::from_request(uri.path(), headers)?;
     let id = match scope.instance() {
         Some(id) => id.clone(),
         None => {
@@ -133,12 +139,11 @@ pub(super) fn preferred_profile<B: AcpBackend>(
 
 pub(super) async fn catalog_view<B: AcpBackend>(
     state: &AppState<B>,
-    uri: &Uri,
+    scope: &RequestScope,
     headers: &HeaderMap,
 ) -> Result<CatalogView, GatewayError> {
     let registry = state.telemetry.provider_registry();
-    let scope = RequestScope::from_request(uri.path(), headers)?;
-    let preferred = preferred_profile(state, uri, headers)?;
+    let preferred = Arc::new(preferred_profile(state, scope, headers)?);
     let (default_model, preferred_models) = match instance_models(state, &preferred, true).await {
         Ok(found) => found,
         // A graph's catalog lists its other instances' models even when this one cannot start.
@@ -153,8 +158,9 @@ pub(super) async fn catalog_view<B: AcpBackend>(
             default_model,
             entries: preferred_models
                 .into_iter()
-                .map(|m| (m, preferred.clone()))
+                .map(|m| (m, Arc::clone(&preferred)))
                 .collect(),
+            preferred,
             graph: None,
         });
     }
@@ -168,24 +174,36 @@ pub(super) async fn catalog_view<B: AcpBackend>(
             )
         })
         .map_err(GatewayError::from)?;
-    let mut names: HashMap<ProviderId, Vec<AvailableModel>> = HashMap::new();
-    names.insert(preferred.id.clone(), preferred_models);
+    // Each instance is looked up once: its profile and the names it gives its models (`None`:
+    // no longer in `providers.json`).
+    type Instance = Option<(Arc<ProviderProfileConfig>, Vec<AvailableModel>)>;
+    let mut instances: HashMap<ProviderId, Instance> = HashMap::new();
+    instances.insert(
+        preferred.id.clone(),
+        Some((Arc::clone(&preferred), preferred_models)),
+    );
     let mut entries = Vec::with_capacity(catalog.models.len());
     for model in catalog.models {
         // Models only instances that cannot take requests serve stay out of harness pickers.
         let Some(serve) = model.served_by.iter().find(|s| s.ready) else {
             continue;
         };
-        let Some(profile) = registry.profile(&serve.instance) else {
+        if !instances.contains_key(&serve.instance) {
+            let found = match registry.profile(&serve.instance) {
+                Some(profile) => {
+                    let (_, names) = instance_models(state, &profile, false).await?;
+                    Some((Arc::new(profile), names))
+                }
+                None => None,
+            };
+            instances.insert(serve.instance.clone(), found);
+        }
+        let Some(Some((profile, names))) = instances.get(&serve.instance) else {
             continue;
         };
-        if !names.contains_key(&profile.id) {
-            let (_, list) = instance_models(state, &profile, false).await?;
-            names.insert(profile.id.clone(), list);
-        }
         let name = names
-            .get(&profile.id)
-            .and_then(|list| list.iter().find(|m| m.model_id == model.id))
+            .iter()
+            .find(|m| m.model_id == model.id)
             .map(|m| m.name.clone())
             .unwrap_or_default();
         entries.push((
@@ -193,14 +211,25 @@ pub(super) async fn catalog_view<B: AcpBackend>(
                 model_id: model.id,
                 name,
             },
-            profile,
+            Arc::clone(profile),
         ));
     }
     Ok(CatalogView {
         default_model,
+        preferred,
         entries,
         graph: Some(catalog.route),
     })
+}
+
+/// The catalog a request under `uri` sees: its scope is read once.
+async fn request_catalog_view<B: AcpBackend>(
+    state: &AppState<B>,
+    uri: &Uri,
+    headers: &HeaderMap,
+) -> Result<CatalogView, GatewayError> {
+    let scope = RequestScope::from_request(uri.path(), headers)?;
+    catalog_view(state, &scope, headers).await
 }
 
 fn build_model_card(
@@ -247,16 +276,16 @@ pub(super) async fn handle_list_models<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let view = match catalog_view(&state, &uri, &headers).await {
+    let view = match request_catalog_view(&state, &uri, &headers).await {
         Ok(view) => view,
         Err(err) => return err.into_openai_response(),
     };
     let now = unix_timestamp_secs();
-    let mut metas: HashMap<ProviderId, ProviderModelMeta> = HashMap::new();
+    let mut metas: HashMap<&ProviderId, ProviderModelMeta> = HashMap::new();
     let mut data: Vec<ModelCard> = Vec::with_capacity(view.entries.len());
     for (model, profile) in &view.entries {
         let meta = metas
-            .entry(profile.id.clone())
+            .entry(&profile.id)
             .or_insert_with(|| ProviderModelMeta::new(&state, profile));
         let display = if model.name.is_empty() {
             model.model_id.clone()
@@ -266,16 +295,12 @@ pub(super) async fn handle_list_models<B: AcpBackend>(
         data.push(build_model_card(model.model_id.clone(), display, now, meta));
     }
     if data.is_empty() {
-        let profile = match preferred_profile(&state, &uri, &headers) {
-            Ok(profile) => profile,
-            Err(err) => return err.into_openai_response(),
-        };
         let fallback_id = view.default_model.as_str().to_owned();
         data.push(build_model_card(
             fallback_id.clone(),
             fallback_id,
             now,
-            &ProviderModelMeta::new(&state, &profile),
+            &ProviderModelMeta::new(&state, &view.preferred),
         ));
     }
 
@@ -308,30 +333,29 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let view = match catalog_view(&state, &uri, &headers).await {
+    let view = match request_catalog_view(&state, &uri, &headers).await {
         Ok(view) => view,
         Err(err) => return err.into_openai_response(),
     };
     let preferred_default =
         query_param(&uri, "default_model").unwrap_or_else(|| view.default_model.as_str());
     let tool_mode = query_param(&uri, "tool_mode");
-    let mut metas: HashMap<String, ProviderModelMeta> = HashMap::new();
-    let mut by_profile: HashMap<ProviderId, ProviderModelMeta> = HashMap::new();
-    for (model, profile) in &view.entries {
-        let meta = by_profile
-            .entry(profile.id.clone())
+    // One metadata per instance; each model refers to its instance's.
+    let mut by_profile: HashMap<&ProviderId, ProviderModelMeta> = HashMap::new();
+    for (_, profile) in &view.entries {
+        by_profile
+            .entry(&profile.id)
             .or_insert_with(|| ProviderModelMeta::new(&state, profile));
-        metas.insert(
-            model.model_id.clone(),
-            ProviderModelMeta {
-                driver: meta.driver,
-                catalog: meta.catalog.clone(),
-                label: meta.label.clone(),
-            },
-        );
     }
+    let metas: HashMap<&str, &ProviderModelMeta> = view
+        .entries
+        .iter()
+        .filter_map(|(model, profile)| {
+            Some((model.model_id.as_str(), by_profile.get(&profile.id)?))
+        })
+        .collect();
     let label = match (&view.graph, view.entries.first()) {
-        (None, Some((_, profile))) => ProviderModelMeta::new(&state, profile).label,
+        (None, Some((_, profile))) => ProviderModelMeta::label_of(profile),
         (Some(graph), _) => format!("Liftgate route {graph}"),
         (None, None) => "Liftgate".to_owned(),
     };
@@ -383,42 +407,46 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         Ok(plan) => plan,
         Err(err) => return err.into_openai_response(),
     };
+    let scope = match RequestScope::from_request(uri.path(), &headers) {
+        Ok(scope) => scope,
+        Err(err) => return err.into_openai_response(),
+    };
     let now = unix_timestamp_secs();
     let desktop = is_claude_desktop_request_path(uri.path());
     let view = if desktop {
-        match preferred_profile(&state, &uri, &headers) {
-            Ok(profile) => match instance_models(&state, &profile, true).await {
-                Ok((default_model, models)) => CatalogView {
-                    default_model,
-                    entries: models.into_iter().map(|m| (m, profile.clone())).collect(),
-                    graph: None,
-                },
-                Err(err) => return err.into_openai_response(),
+        let profile = match preferred_profile(&state, &scope, &headers) {
+            Ok(profile) => Arc::new(profile),
+            Err(err) => return err.into_openai_response(),
+        };
+        match instance_models(&state, &profile, true).await {
+            Ok((default_model, models)) => CatalogView {
+                default_model,
+                entries: models
+                    .into_iter()
+                    .map(|m| (m, Arc::clone(&profile)))
+                    .collect(),
+                preferred: profile,
+                graph: None,
             },
             Err(err) => return err.into_openai_response(),
         }
     } else {
-        match catalog_view(&state, &uri, &headers).await {
+        match catalog_view(&state, &scope, &headers).await {
             Ok(view) => view,
             Err(err) => return err.into_openai_response(),
         }
     };
-    let resolved_prov = match view
+    let resolved_prov: &ProviderProfileConfig = view
         .entries
         .iter()
         .find(|(m, _)| m.model_id.eq_ignore_ascii_case(&model_id))
-        .map(|(_, profile)| profile.clone())
-        .map_or_else(|| preferred_profile(&state, &uri, &headers), Ok)
-    {
-        Ok(profile) => profile,
-        Err(err) => return err.into_openai_response(),
-    };
+        .map_or(&view.preferred, |(_, profile)| profile);
     let prov_default = view.default_model.clone();
     let available: Vec<AvailableModel> = view.entries.iter().map(|(m, _)| m.clone()).collect();
-    let effective_lookup = if is_claude_desktop_request_path(uri.path()) {
+    let effective_lookup = if desktop {
         match desktop_model(
             &state,
-            &resolved_prov,
+            resolved_prov,
             &model_id,
             None,
             &available,
@@ -442,7 +470,7 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         } else {
             exact.name.clone()
         };
-        let meta = ProviderModelMeta::new(&state, &resolved_prov);
+        let meta = ProviderModelMeta::new(&state, resolved_prov);
         return Json(build_model_card(
             exact.model_id.clone(),
             display,
@@ -460,7 +488,7 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         .filter(|m| !m.name.is_empty())
         .map_or_else(|| resolved.as_str().to_owned(), |m| m.name.clone());
 
-    let meta = ProviderModelMeta::new(&state, &resolved_prov);
+    let meta = ProviderModelMeta::new(&state, resolved_prov);
     let mut card = build_model_card(resolved.as_str().to_owned(), display, now, &meta);
     card.id = model_id;
     Json(card).into_response()

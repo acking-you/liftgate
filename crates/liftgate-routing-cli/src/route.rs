@@ -34,12 +34,15 @@ use liftgate_core::cli::{
     SessionListArgs, SessionSaveArgs, SessionTuneArgs, StageArgs, TraceArgs,
 };
 use liftgate_core::client::{GatewayClient, LAUNCH_ID_ENV, percent_encode_query_component};
-use liftgate_core::error::{CliError, RouteMemberSpecError};
+use liftgate_core::error::CliError;
 use liftgate_core::provider_cmd::{
-    GatewayLink, ProviderUsageHints, RegistrySource, gateway_link, load_local_registry,
-    parse_provider_id, usage_hints,
+    DEFAULT_GATEWAY_BASE_URL, GatewayLink, ProviderUsageHints, RegistrySource, gateway_link,
+    load_local_registry, parse_provider_id, usage_hints,
 };
 use liftgate_core::state::StatePaths;
+
+use crate::error::{RouteMemberSpecError, RoutingError};
+use crate::gateway;
 
 /// The whole routing picture.
 #[derive(Clone, Debug, Serialize)]
@@ -206,9 +209,10 @@ enum RoutingLink {
 }
 
 fn change_error(source: ManageError) -> CliError {
-    CliError::RoutingChange {
+    RoutingError::Change {
         source: Box::new(source),
     }
+    .into()
 }
 
 fn cli_author() -> Author {
@@ -257,14 +261,14 @@ impl RoutingLink {
     fn base_url(&self) -> String {
         match self {
             Self::Gateway { client, .. } => client.base_url().to_owned(),
-            Self::Local(_) => "http://127.0.0.1:8787".to_owned(),
+            Self::Local(_) => DEFAULT_GATEWAY_BASE_URL.to_owned(),
         }
     }
 
-    fn gateway(&self, what: &'static str) -> Result<&GatewayClient, CliError> {
+    fn gateway(&self, what: &'static str) -> Result<&GatewayClient, RoutingError> {
         match self {
             Self::Gateway { client, .. } => Ok(client),
-            Self::Local(_) => Err(CliError::RoutingNeedsGateway { what }),
+            Self::Local(_) => Err(RoutingError::NeedsGateway { what }),
         }
     }
 
@@ -284,7 +288,7 @@ impl RoutingLink {
         path: &str,
         body: Option<serde_json::Value>,
     ) -> Result<T, CliError> {
-        client.routing(method, path, body.as_ref()).await
+        gateway::call(client, method, path, body.as_ref()).await
     }
 
     async fn overview(&self) -> Result<Overview, CliError> {
@@ -297,23 +301,22 @@ impl RoutingLink {
     async fn graph(&self, id: &RouteId) -> Result<RouteGraph, CliError> {
         let found = match self {
             Self::Gateway { client, .. } => {
-                client
-                    .routing_find(&format!("/api/routes/{}", seg(id.as_str())))
-                    .await?
+                gateway::find(client, &format!("/api/routes/{}", seg(id.as_str()))).await?
             }
             Self::Local(reg) => reg.routing().graph(id),
         };
-        found.ok_or_else(|| CliError::UnknownRoute {
-            id: id.as_str().to_owned(),
+        found.ok_or_else(|| {
+            RoutingError::UnknownRoute {
+                id: id.as_str().to_owned(),
+            }
+            .into()
         })
     }
 
     async fn catalog(&self, id: &RouteId) -> Result<Option<GraphCatalog>, CliError> {
         match self {
             Self::Gateway { client, .. } => {
-                client
-                    .routing_find(&format!("/api/routes/{}/catalog", seg(id.as_str())))
-                    .await
+                gateway::find(client, &format!("/api/routes/{}/catalog", seg(id.as_str()))).await
             }
             Self::Local(reg) => {
                 let dir = GatewayDirectory::new(reg, None, None);
@@ -344,21 +347,23 @@ impl RoutingLink {
     async fn revision_graph(&self, id: &RouteId, revision: u64) -> Result<RouteGraph, CliError> {
         let found = match self {
             Self::Gateway { client, .. } => {
-                client
-                    .routing_find(&format!(
-                        "/api/routes/{}/revisions/{revision}",
-                        seg(id.as_str())
-                    ))
-                    .await?
+                gateway::find(
+                    client,
+                    &format!("/api/routes/{}/revisions/{revision}", seg(id.as_str())),
+                )
+                .await?
             }
             Self::Local(reg) => reg
                 .routing()
                 .revision_graph(id, revision)
                 .map_err(|e| change_error(ManageError::from(e)))?,
         };
-        found.ok_or_else(|| CliError::UnknownRouteRevision {
-            id: id.as_str().to_owned(),
-            revision,
+        found.ok_or_else(|| {
+            RoutingError::UnknownRouteRevision {
+                id: id.as_str().to_owned(),
+                revision,
+            }
+            .into()
         })
     }
 
@@ -486,9 +491,7 @@ impl RoutingLink {
     async fn fragment(&self, name: &str) -> Result<SavedFragment, CliError> {
         let found = match self {
             Self::Gateway { client, .. } => {
-                client
-                    .routing_find(&format!("/api/fragments/{}", seg(name)))
-                    .await?
+                gateway::find(client, &format!("/api/fragments/{}", seg(name))).await?
             }
             Self::Local(reg) => reg.routing().fragment(name),
         };
@@ -586,8 +589,11 @@ impl RoutingLink {
     async fn session_id(&self, raw: &str) -> Result<SessionId, CliError> {
         let client = self.gateway("a session")?;
         if raw.trim() != "self" {
-            return SessionId::parse(raw.trim()).ok_or_else(|| CliError::InvalidSessionId {
-                raw: raw.to_owned(),
+            return SessionId::parse(raw.trim()).ok_or_else(|| {
+                RoutingError::InvalidSessionId {
+                    raw: raw.to_owned(),
+                }
+                .into()
             });
         }
         #[derive(Deserialize)]
@@ -599,46 +605,55 @@ impl RoutingLink {
         let launch = std::env::var(LAUNCH_ID_ENV)
             .ok()
             .filter(|v| !v.trim().is_empty())
-            .ok_or(CliError::NoLaunchScope)?;
-        let own: OwnSessions = client
-            .routing_as("GET", "/api/sessions/self", None, Some(launch.trim()))
-            .await?;
+            .ok_or(RoutingError::NoLaunchScope)?;
+        let own: OwnSessions = gateway::call_as(
+            client,
+            "GET",
+            "/api/sessions/self",
+            None,
+            Some(launch.trim()),
+        )
+        .await?;
         own.session
             .map(|s| s.id)
-            .ok_or(CliError::NoSessionForLaunch { launch: own.launch })
+            .ok_or_else(|| RoutingError::NoSessionForLaunch { launch: own.launch }.into())
     }
 }
 
 /// Parses a route id, bare (`coding`) or as a spec (`route:coding`).
-pub fn parse_route_id(raw: &str) -> Result<RouteId, CliError> {
+pub fn parse_route_id(raw: &str) -> Result<RouteId, RoutingError> {
     let trimmed = raw.trim();
     RouteId::try_new(RouteId::strip_prefix(trimmed).unwrap_or(trimmed)).map_err(|source| {
-        CliError::InvalidRouteId {
+        RoutingError::InvalidRouteId {
             raw: raw.to_owned(),
             source,
         }
     })
 }
 
+/// `<target>=<weight>`: the target and its weight, a whole number from 1 up (1 without one).
+fn split_weight(spec: &str) -> Result<(&str, u32), RouteMemberSpecError> {
+    let Some((target, weight)) = spec.split_once('=') else {
+        return Ok((spec, 1));
+    };
+    let weight = weight
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|w| *w > 0)
+        .ok_or(RouteMemberSpecError::Weight)?;
+    Ok((target, weight))
+}
+
 /// A member spec, `<instance>[:<model>][=<weight>]`, as a leaf. With a model the leaf serves
 /// every request with it.
-pub fn parse_member_spec(raw: &str) -> Result<(ProviderId, Option<ModelId>, u32), CliError> {
-    let invalid = |source: RouteMemberSpecError| CliError::InvalidRouteMember {
+pub fn parse_member_spec(raw: &str) -> Result<(ProviderId, Option<ModelId>, u32), RoutingError> {
+    let invalid = |source: RouteMemberSpecError| RoutingError::InvalidRouteMember {
         raw: raw.to_owned(),
         source,
     };
-    let (target, weight) = match raw.trim().split_once('=') {
-        Some((target, weight)) => {
-            let weight = weight
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|w| *w > 0)
-                .ok_or_else(|| invalid(RouteMemberSpecError::Weight))?;
-            (target.trim(), weight)
-        }
-        None => (raw.trim(), 1),
-    };
+    let (target, weight) = split_weight(raw.trim()).map_err(invalid)?;
+    let target = target.trim();
     let (instance, model) = match target.split_once(':') {
         Some((instance, model)) => {
             let model = ModelId::try_new(model.trim())
@@ -652,26 +667,26 @@ pub fn parse_member_spec(raw: &str) -> Result<(ProviderId, Option<ModelId>, u32)
     Ok((instance, model, weight))
 }
 
-fn parse_select(raw: &str) -> Result<Select, CliError> {
+fn parse_select(raw: &str) -> Result<Select, RoutingError> {
     match serde_json::from_value::<Select>(json!(raw.trim().to_ascii_lowercase().replace('-', "_")))
     {
-        Ok(Select::Unknown) | Err(_) => Err(CliError::UnknownSelect {
+        Ok(Select::Unknown) | Err(_) => Err(RoutingError::UnknownSelect {
             raw: raw.to_owned(),
         }),
         Ok(select) => Ok(select),
     }
 }
 
-fn parse_stick(raw: &str) -> Result<Stick, CliError> {
+fn parse_stick(raw: &str) -> Result<Stick, RoutingError> {
     match serde_json::from_value::<Stick>(json!(raw.trim().to_ascii_lowercase())) {
-        Ok(Stick::Unknown) | Err(_) => Err(CliError::UnknownStick {
+        Ok(Stick::Unknown) | Err(_) => Err(RoutingError::UnknownStick {
             raw: raw.to_owned(),
         }),
         Ok(stick) => Ok(stick),
     }
 }
 
-fn parse_error_classes(raw: &[String]) -> Result<Vec<ErrorClass>, CliError> {
+fn parse_error_classes(raw: &[String]) -> Result<Vec<ErrorClass>, RoutingError> {
     if raw.is_empty() {
         return Ok(vec![ErrorClass::QuotaExhausted]);
     }
@@ -679,19 +694,19 @@ fn parse_error_classes(raw: &[String]) -> Result<Vec<ErrorClass>, CliError> {
         .map(|r| {
             ErrorClass::from_slug(r.trim())
                 .filter(|c| *c != ErrorClass::Unknown)
-                .ok_or_else(|| CliError::UnknownErrorClass { raw: r.clone() })
+                .ok_or_else(|| RoutingError::UnknownErrorClass { raw: r.clone() })
         })
         .collect()
 }
 
-fn parse_cooldown(raw: &str) -> Result<CooldownSpec, CliError> {
+fn parse_cooldown(raw: &str) -> Result<CooldownSpec, RoutingError> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "auto" => Ok(CooldownSpec::Auto),
         "none" | "off" | "0" => Ok(CooldownSpec::Off),
         secs => {
             secs.parse::<u64>()
                 .map(CooldownSpec::Secs)
-                .map_err(|_| CliError::InvalidCooldown {
+                .map_err(|_| RoutingError::InvalidCooldown {
                     raw: raw.to_owned(),
                 })
         }
@@ -731,25 +746,14 @@ enum MemberSpec {
     Graph(RouteId, u32),
 }
 
-fn parse_member(raw: &str) -> Result<MemberSpec, CliError> {
+fn parse_member(raw: &str) -> Result<MemberSpec, RoutingError> {
     let Some(rest) = raw.trim().strip_prefix("route:") else {
         return parse_member_spec(raw).map(MemberSpec::Instance);
     };
-    let (id, weight) = match rest.split_once('=') {
-        Some((id, weight)) => {
-            let weight = weight
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|w| *w > 0)
-                .ok_or_else(|| CliError::InvalidRouteMember {
-                    raw: raw.to_owned(),
-                    source: RouteMemberSpecError::Weight,
-                })?;
-            (id, weight)
-        }
-        None => (rest, 1),
-    };
+    let (id, weight) = split_weight(rest).map_err(|source| RoutingError::InvalidRouteMember {
+        raw: raw.to_owned(),
+        source,
+    })?;
     Ok(MemberSpec::Graph(parse_route_id(id)?, weight))
 }
 
@@ -780,7 +784,7 @@ fn member_node(prefix: &str, spec: MemberSpec, taken: &mut Vec<NodeId>) -> Node 
 
 /// `lg route add`: the members pooled (failing over among themselves on `when`), then the
 /// fallbacks pooled as a second stage taking the same failures.
-fn shortcut_graph(id: &RouteId, args: &RouteAddArgs) -> Result<RouteGraph, CliError> {
+fn shortcut_graph(id: &RouteId, args: &RouteAddArgs) -> Result<RouteGraph, RoutingError> {
     let members = args
         .members
         .iter()
@@ -830,24 +834,24 @@ fn shortcut_graph(id: &RouteId, args: &RouteAddArgs) -> Result<RouteGraph, CliEr
 }
 
 /// Reads a graph document from `path` (`-`: standard input).
-fn read_graph_document(path: &Path) -> Result<RouteGraph, CliError> {
+fn read_graph_document(path: &Path) -> Result<RouteGraph, RoutingError> {
     let text = if path == Path::new("-") {
         let mut buf = String::new();
         std::io::stdin()
             .take(4 * 1024 * 1024)
             .read_to_string(&mut buf)
-            .map_err(|source| CliError::EditDocument {
+            .map_err(|source| RoutingError::EditDocument {
                 path: path.to_owned(),
                 source,
             })?;
         buf
     } else {
-        std::fs::read_to_string(path).map_err(|source| CliError::EditDocument {
+        std::fs::read_to_string(path).map_err(|source| RoutingError::EditDocument {
             path: path.to_owned(),
             source,
         })?
     };
-    serde_json::from_str(&text).map_err(|source| CliError::GraphDocument {
+    serde_json::from_str(&text).map_err(|source| RoutingError::GraphDocument {
         path: path.to_owned(),
         source,
     })
@@ -886,9 +890,9 @@ fn edit_graph(
     state_paths: &StatePaths,
     label: &str,
     graph: &RouteGraph,
-) -> Result<Option<RouteGraph>, CliError> {
+) -> Result<Option<RouteGraph>, RoutingError> {
     let dir = state_paths.root().join("tmp");
-    let prepare = |source| CliError::EditDocument {
+    let prepare = |source| RoutingError::EditDocument {
         path: dir.clone(),
         source,
     };
@@ -909,20 +913,20 @@ fn edit_graph(
         unix_timestamp_ms()
     ));
     let original = serde_json::to_string_pretty(graph).unwrap_or_default() + "\n";
-    write_private(&path, &original).map_err(|source| CliError::EditDocument {
+    write_private(&path, &original).map_err(|source| RoutingError::EditDocument {
         path: path.clone(),
         source,
     })?;
     let command = editor_command();
     let editor = command.join(" ");
     let Some((program, args)) = command.split_first() else {
-        return Err(CliError::EditorExited { editor, status: -1 });
+        return Err(RoutingError::EditorExited { editor, status: -1 });
     };
     let status = std::process::Command::new(program)
         .args(args)
         .arg(&path)
         .status()
-        .map_err(|source| CliError::EditorFailed {
+        .map_err(|source| RoutingError::EditorFailed {
             editor: editor.clone(),
             source,
         });
@@ -935,12 +939,12 @@ fn edit_graph(
     };
     if !status.success() {
         let _ = std::fs::remove_file(&path);
-        return Err(CliError::EditorExited {
+        return Err(RoutingError::EditorExited {
             editor,
             status: status.code().unwrap_or(-1),
         });
     }
-    let edited = std::fs::read_to_string(&path).map_err(|source| CliError::EditDocument {
+    let edited = std::fs::read_to_string(&path).map_err(|source| RoutingError::EditDocument {
         path: path.clone(),
         source,
     })?;
@@ -949,7 +953,7 @@ fn edit_graph(
         return Ok(None);
     }
     let parsed: RouteGraph =
-        serde_json::from_str(&edited).map_err(|source| CliError::GraphDocument {
+        serde_json::from_str(&edited).map_err(|source| RoutingError::GraphDocument {
             path: path.clone(),
             source,
         })?;
@@ -1047,7 +1051,7 @@ async fn changeset_or_newest(link: &RoutingLink, id: Option<String>) -> Result<S
         .into_iter()
         .max_by_key(|c| c.updated_ms)
         .map(|c| c.id)
-        .ok_or(CliError::NoOpenChangeset)
+        .ok_or_else(|| RoutingError::NoOpenChangeset.into())
 }
 
 pub async fn execute_route_command(
@@ -1151,9 +1155,10 @@ pub async fn execute_route_command(
                         "direct" => liftgate_routing::AgentCommits::Direct,
                         "review" => liftgate_routing::AgentCommits::Review,
                         other => {
-                            return Err(CliError::UnknownAgentCommits {
+                            return Err(RoutingError::UnknownAgentCommits {
                                 raw: other.to_owned(),
-                            });
+                            }
+                            .into());
                         }
                     };
                     let mut settings = link.settings().await?;
@@ -1185,6 +1190,11 @@ pub async fn execute_route_command(
     }
 }
 
+/// A node a fragment command names; one whose id is not valid is no node of the graph.
+fn parse_node_id(raw: &str) -> Result<NodeId, CliError> {
+    NodeId::try_new(raw).map_err(|_| change_error(ManageError::UnknownNode(NodeId::default())))
+}
+
 async fn fragment_command(
     link: &RoutingLink,
     action: Option<FragmentCommand>,
@@ -1206,13 +1216,7 @@ async fn fragment_command(
                     nodes: args
                         .node
                         .iter()
-                        .map(|raw| {
-                            liftgate_route_graph::NodeId::try_new(raw).map_err(|_| {
-                                change_error(ManageError::UnknownNode(
-                                    liftgate_route_graph::NodeId::default(),
-                                ))
-                            })
-                        })
+                        .map(|raw| parse_node_id(raw))
                         .collect::<Result<_, _>>()?,
                 },
                 (None, Some(path)) => FragmentSource::Given(read_fragment_file(path)?),
@@ -1246,17 +1250,7 @@ async fn fragment_command(
         }
         Some(FragmentCommand::Paste(args)) => {
             let route = parse_route_id(&args.route)?;
-            let at = args
-                .at
-                .as_deref()
-                .map(|raw| {
-                    liftgate_route_graph::NodeId::try_new(raw).map_err(|_| {
-                        change_error(ManageError::UnknownNode(
-                            liftgate_route_graph::NodeId::default(),
-                        ))
-                    })
-                })
-                .transpose()?;
+            let at = args.at.as_deref().map(parse_node_id).transpose()?;
             let axis = match args.axis.trim() {
                 "vertical" | "below" | "stage" => liftgate_route_graph::Axis::Vertical,
                 "inside" | "into" => liftgate_route_graph::Axis::Inside,
@@ -1404,7 +1398,7 @@ async fn edit_route(
             .await?
             .config
             .and_then(|c| c.graphs.get(&id).cloned())
-            .ok_or_else(|| CliError::UnknownRoute {
+            .ok_or_else(|| RoutingError::UnknownRoute {
                 id: id.as_str().to_owned(),
             })?,
         None => link.graph(&id).await?,
@@ -1464,11 +1458,10 @@ pub async fn execute_session_command(
         Some(SessionCommand::List(args)) => list_sessions(client, args).await,
         Some(SessionCommand::Show(arg)) => {
             let id = link.session_id(&arg.id).await?;
-            let view: Option<SessionView> = client
-                .routing_find(&format!("/api/sessions/{}", seg(id.as_str())))
-                .await?;
+            let view: Option<SessionView> =
+                gateway::find(client, &format!("/api/sessions/{}", seg(id.as_str()))).await?;
             view.map(|v| SessionCommandOutcome::Show(Box::new(v)))
-                .ok_or_else(|| CliError::UnknownSession { id: id.to_string() })
+                .ok_or_else(|| RoutingError::UnknownSession { id: id.to_string() }.into())
         }
         Some(SessionCommand::Rebind(args)) => {
             let id = link.session_id(&args.id).await?;
@@ -1527,7 +1520,7 @@ pub async fn execute_session_command(
                 seg(id.as_str()),
                 args.limit
             );
-            let traces = client.routing("GET", &path, None).await?;
+            let traces = gateway::call(client, "GET", &path, None).await?;
             Ok(SessionCommandOutcome::Traces(TraceListReport { traces }))
         }
         Some(SessionCommand::End(arg)) => {
@@ -1537,7 +1530,7 @@ pub async fn execute_session_command(
             }
             let id = link.session_id(&arg.id).await?;
             let path = format!("/api/sessions/{}/end", seg(id.as_str()));
-            let ended: Ended = client.routing("POST", &path, Some(&json!({}))).await?;
+            let ended: Ended = gateway::call(client, "POST", &path, Some(&json!({}))).await?;
             Ok(SessionCommandOutcome::Ended(SessionEndReport {
                 session: id,
                 ended: ended.ended,
@@ -1567,7 +1560,7 @@ async fn list_sessions(
     } else {
         format!("/api/sessions?{}", query.join("&"))
     };
-    let sessions = client.routing("GET", &path, None).await?;
+    let sessions = gateway::call(client, "GET", &path, None).await?;
     Ok(SessionCommandOutcome::List(SessionListReport { sessions }))
 }
 
@@ -1596,7 +1589,7 @@ async fn tune_session(
     let current = view
         .session
         .map(|s| s.graph)
-        .ok_or_else(|| CliError::UnknownSession { id: id.to_string() })?;
+        .ok_or_else(|| RoutingError::UnknownSession { id: id.to_string() })?;
     let edited = match &args.file {
         Some(path) => Some(read_graph_document(path)?),
         None => edit_graph(state_paths, id.as_str(), &current)?,
@@ -1648,9 +1641,9 @@ async fn save_session(
         RoutingLink::Gateway { client, .. } => {
             let path = format!("/api/changesets/{}/save-as", seg(&changeset));
             let body = serde_json::to_value(&save).unwrap_or_default();
-            client.routing("POST", &path, Some(&body)).await
+            gateway::call(client, "POST", &path, Some(&body)).await
         }
-        RoutingLink::Local(_) => Err(CliError::RoutingNeedsGateway { what: "a session" }),
+        RoutingLink::Local(_) => Err(RoutingError::NeedsGateway { what: "a session" }.into()),
     };
     let commit = match commit {
         Ok(commit) => commit,
@@ -1690,16 +1683,19 @@ pub async fn execute_trace_command(
     let link = RoutingLink::connect(state_paths).await?;
     let client = link.gateway("a route trace")?;
     if let Some(id) = &args.id {
-        let trace: Option<RouteTrace> = client
-            .routing_find(&format!("/api/traces/{}", seg(id)))
-            .await?;
+        let trace: Option<RouteTrace> =
+            gateway::find(client, &format!("/api/traces/{}", seg(id))).await?;
         return trace
             .map(|t| TraceCommandOutcome::One(Box::new(t)))
-            .ok_or_else(|| CliError::UnknownTrace { id: id.clone() });
+            .ok_or_else(|| RoutingError::UnknownTrace { id: id.clone() }.into());
     }
-    let traces = client
-        .routing("GET", &format!("/api/traces?{}", trace_query(args)), None)
-        .await?;
+    let traces = gateway::call(
+        client,
+        "GET",
+        &format!("/api/traces?{}", trace_query(args)),
+        None,
+    )
+    .await?;
     Ok(TraceCommandOutcome::List(TraceListReport { traces }))
 }
 
@@ -1714,33 +1710,29 @@ pub async fn follow_traces(
     let link = RoutingLink::connect(state_paths).await?;
     let client = link.gateway("a route trace")?;
     let instance = args.instance.clone();
-    client
-        .follow_events::<RouteTrace>("/api/traces/stream", "trace", cancel, |trace| {
-            let session = args
-                .session
-                .as_ref()
-                .is_none_or(|s| trace.session.as_deref() == Some(s.as_str()));
-            let route = args
-                .route
-                .as_ref()
-                .is_none_or(|r| trace.graph.id.as_str() == r.as_str());
-            let instance = instance
-                .as_ref()
-                .is_none_or(|i| trace.attempted().any(|a| a.as_str() == i.as_str()));
-            let status = args.status.as_ref().is_none_or(|s| {
-                serde_json::to_value(trace.result.status)
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_owned))
-                    .as_deref()
-                    == Some(s.as_str())
-            });
-            if session && route && instance && status {
-                on_trace(trace)
-            } else {
-                true
-            }
-        })
-        .await
+    gateway::follow_events::<RouteTrace>(client, "/api/traces/stream", "trace", cancel, |trace| {
+        let session = args
+            .session
+            .as_ref()
+            .is_none_or(|s| trace.session.as_deref() == Some(s.as_str()));
+        let route = args
+            .route
+            .as_ref()
+            .is_none_or(|r| trace.graph.id.as_str() == r.as_str());
+        let instance = instance
+            .as_ref()
+            .is_none_or(|i| trace.attempted().any(|a| a.as_str() == i.as_str()));
+        let status = args
+            .status
+            .as_ref()
+            .is_none_or(|s| trace.result.status.as_str() == s.as_str());
+        if session && route && instance && status {
+            on_trace(trace)
+        } else {
+            true
+        }
+    })
+    .await
 }
 
 pub async fn execute_cooldown_command(
@@ -1751,7 +1743,7 @@ pub async fn execute_cooldown_command(
     let client = link.gateway("a cooldown")?;
     match action {
         None | Some(CooldownCommand::List) => {
-            let overview: Overview = client.routing("GET", "/api/routing", None).await?;
+            let overview: Overview = gateway::call(client, "GET", "/api/routing", None).await?;
             Ok(CooldownCommandOutcome::List(CooldownListReport {
                 cooldowns: overview.cooldowns,
             }))
@@ -1762,22 +1754,21 @@ pub async fn execute_cooldown_command(
                 cleared: bool,
             }
             let instance = parse_provider_id(&instance)?;
-            let model = match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-                Some(raw) => {
-                    Some(
-                        ModelId::try_new(raw).map_err(|source| CliError::InvalidModelId {
+            let model =
+                match model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                    Some(raw) => Some(ModelId::try_new(raw).map_err(|source| {
+                        RoutingError::InvalidModelId {
                             raw: raw.to_owned(),
                             source,
-                        })?,
-                    )
-                }
-                None => None,
-            };
+                        }
+                    })?),
+                    None => None,
+                };
             let mut path = format!("/api/instances/{}/cooldowns", seg(instance.as_str()));
             if let Some(model) = &model {
                 path.push_str(&format!("?model={}", seg(model.as_str())));
             }
-            let cleared: Cleared = client.routing("DELETE", &path, None).await?;
+            let cleared: Cleared = gateway::call(client, "DELETE", &path, None).await?;
             Ok(CooldownCommandOutcome::Cleared(CooldownClearedReport {
                 instance,
                 model,
