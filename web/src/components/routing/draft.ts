@@ -21,9 +21,6 @@ export interface Draft {
   redo: () => Promise<void>;
   discard: () => Promise<void>;
   commit: (opts: { message?: string; apply?: Apply; rebase?: boolean }) => Promise<CommitOutcome | null>;
-  /** Picks up an open changeset (after a reload or one the CLI or an agent opened). */
-  adopt: (id: string) => Promise<void>;
-  clearError: () => void;
 }
 
 /**
@@ -131,15 +128,6 @@ export function useDraft(api: RoutingApi | null, scope: Scope | null, open: read
     [api, view, run, onChange],
   );
 
-  const adopt = useCallback(
-    async (id: string) => {
-      if (!api) return;
-      const next = await run(() => api.changeset(id));
-      if (next) setView(next);
-    },
-    [api, run],
-  );
-
   return {
     view,
     busy,
@@ -151,10 +139,5 @@ export function useDraft(api: RoutingApi | null, scope: Scope | null, open: read
     redo: () => step("redo"),
     discard,
     commit,
-    adopt,
-    clearError: () => {
-      setError(null);
-      setRefusal(null);
-    },
   };
 }

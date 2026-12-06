@@ -84,7 +84,7 @@ export function useResource<T>(load: (() => Promise<T>) | null, key: string | ob
  */
 export function useRevisionResource<T>(
   load: (() => Promise<T>) | null,
-  key: string,
+  key: string | object,
   revision: number | string,
 ): Resource<T> {
   const resource = useResource(load, key);

@@ -17,7 +17,7 @@ export interface CoverageColumn {
 }
 
 /** How a serve finds its column: by pool member, or by instance. */
-export type CoverageBy = { members: readonly RouteNode[] } | "instance";
+type CoverageBy = { members: readonly RouteNode[] } | "instance";
 
 /**
  * The model coverage: rows are models, columns members, cells the share each member gets of
@@ -98,7 +98,7 @@ export function Coverage({
     } else {
       models.except = [...except, model];
     }
-    await onEdit([{ op: "update", route: sessionScope ? undefined : graph.id, node: node.id, set: { models } }]);
+    await onEdit([{ op: "update", route: graph.id, node: node.id, set: { models } }]);
     setCell(null);
   };
 
@@ -109,8 +109,8 @@ export function Coverage({
     else weights[model] = Math.max(0, Number(weight));
     const op: Op =
       Object.keys(weights).length > 0
-        ? { op: "update", route: sessionScope ? undefined : graph.id, node: node.id, set: { model_weights: weights } }
-        : { op: "update", route: sessionScope ? undefined : graph.id, node: node.id, clear: ["model_weights"] };
+        ? { op: "update", route: graph.id, node: node.id, set: { model_weights: weights } }
+        : { op: "update", route: graph.id, node: node.id, clear: ["model_weights"] };
     await onEdit([op]);
     setCell(null);
   };

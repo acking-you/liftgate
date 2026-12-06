@@ -12,7 +12,6 @@ import {
   links,
   liveRequests,
   removalPlan,
-  routeCounts,
   traffic,
 } from "../src/components/providers/model";
 import { I18nProvider } from "../src/lib/i18n";
@@ -204,8 +203,6 @@ test("traffic keeps each routed turn once, newest first, and wires clients to in
     ["codex", "agy", 2, true],
     ["", "openai", 1, false],
   ]);
-  expect(routeCounts(routed)).toEqual({ explicit: 1, session_pin: 1, default: 1 });
-  expect(routeCounts([task("9", "agy")])).toBeNull();
 });
 
 test("Codex key-based profiles are not prompted to clear their key by switching to CLI auth", () => {

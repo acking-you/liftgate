@@ -8,6 +8,7 @@ import { errorMessage } from "@/lib/api";
 import { type RoutingApi, sessionsReached } from "@/lib/routing";
 import type { Apply, ChangesetSummary, ConfigDiff, DraftDiff, GraphDiff, Overview, ValidationReport } from "@/types/routing";
 import type { Draft } from "./draft";
+import { authorLabel } from "./labels";
 
 export function GraphDiffLines({ diff }: { diff: GraphDiff }): React.JSX.Element {
   const { m } = useI18n();
@@ -27,7 +28,7 @@ export function GraphDiffLines({ diff }: { diff: GraphDiff }): React.JSX.Element
   );
 }
 
-export function ConfigDiffLines({ diff }: { diff: ConfigDiff }): React.JSX.Element {
+function ConfigDiffLines({ diff }: { diff: ConfigDiff }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.changes;
   const empty = !diff.default && !(diff.harness?.length ?? 0) && !(diff.graphs?.length ?? 0);
@@ -47,7 +48,7 @@ export function ConfigDiffLines({ diff }: { diff: ConfigDiff }): React.JSX.Eleme
   );
 }
 
-export function DraftDiffView({ diff }: { diff: DraftDiff }): React.JSX.Element {
+function DraftDiffView({ diff }: { diff: DraftDiff }): React.JSX.Element {
   const { m } = useI18n();
   return (
     <div className="flex flex-col gap-2">
@@ -225,56 +226,76 @@ export function CommitDialog({
   );
 }
 
-/** The draft's status line with its actions, shown above whatever it edits. */
-export function DraftBar({ draft, api, label }: { draft: Draft; api: RoutingApi; label?: string }): React.JSX.Element | null {
+/**
+ * The draft's status line with its actions, shown above whatever it edits. `commitOpen` opens its
+ * commit dialog from outside (a shortcut); the dialog outlives the draft to say how the commit went.
+ */
+export function DraftBar({
+  draft,
+  api,
+  label,
+  commitOpen,
+  onCommitOpenChange,
+}: {
+  draft: Draft;
+  api: RoutingApi;
+  label?: string;
+  commitOpen?: boolean;
+  onCommitOpenChange?: (open: boolean) => void;
+}): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing;
-  const [commitOpen, setCommitOpen] = useState(false);
+  const [ownCommitOpen, setOwnCommitOpen] = useState(false);
   const [discardOpen, setDiscardOpen] = useState(false);
+  const committing = commitOpen ?? ownCommitOpen;
+  const setCommitting = onCommitOpenChange ?? setOwnCommitOpen;
   const view = draft.view;
-  if (!view) {
-    const text = label ?? t.graph.editHint;
-    return text ? <p className="m-0 text-[12.5px] text-fg-3">{text}</p> : null;
-  }
+  const hint = label ?? t.graph.editHint;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2">
-      <p className="m-0 flex items-center gap-2 text-[12.5px] text-fg-2">
-        <Dot tone="accent" />
-        <span className="font-medium text-fg">{t.graph.draft(view.ops)}</span>
-        <span className="text-fg-3">· {t.graph.base(view.base_revision)}</span>
-        {view.stale && <span className="text-warn">· {t.changes.stale}</span>}
-      </p>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" disabled={!view.can_undo || draft.busy} onClick={() => void draft.undo()} title={t.graph.undo}>
-          <Undo2 aria-hidden="true" /> {t.graph.undo}
-        </button>
-        <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" disabled={!view.can_redo || draft.busy} onClick={() => void draft.redo()} title={t.graph.redo}>
-          <Redo2 aria-hidden="true" /> {t.graph.redo}
-        </button>
-        <button
-          type="button"
-          className="lg-btn"
-          data-size="sm"
-          data-variant="ghost"
-          disabled={draft.busy}
-          onClick={() => setDiscardOpen(true)}
-        >
-          {t.changes.discard}
-        </button>
-        <button type="button" className="lg-btn" data-size="sm" data-variant="primary" disabled={draft.busy} onClick={() => setCommitOpen(true)}>
-          <GitCommitHorizontal aria-hidden="true" /> {t.changes.commit}
-        </button>
-      </div>
-      <CommitDialog open={commitOpen} onOpenChange={setCommitOpen} draft={draft} api={api} />
-      <ConfirmDialog
-        open={discardOpen}
-        onOpenChange={setDiscardOpen}
-        title={t.changes.discard}
-        body={t.changes.discardConfirm}
-        action={t.changes.discard}
-        onConfirm={() => void draft.discard()}
-      />
-    </div>
+    <>
+      {view ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2">
+          <p className="m-0 flex items-center gap-2 text-[12.5px] text-fg-2">
+            <Dot tone="accent" />
+            <span className="font-medium text-fg">{t.graph.draft(view.ops)}</span>
+            <span className="text-fg-3">· {t.graph.base(view.base_revision)}</span>
+            {view.stale && <span className="text-warn">· {t.changes.stale}</span>}
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" disabled={!view.can_undo || draft.busy} onClick={() => void draft.undo()} title={t.graph.undo}>
+              <Undo2 aria-hidden="true" /> {t.graph.undo}
+            </button>
+            <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" disabled={!view.can_redo || draft.busy} onClick={() => void draft.redo()} title={t.graph.redo}>
+              <Redo2 aria-hidden="true" /> {t.graph.redo}
+            </button>
+            <button
+              type="button"
+              className="lg-btn"
+              data-size="sm"
+              data-variant="ghost"
+              disabled={draft.busy}
+              onClick={() => setDiscardOpen(true)}
+            >
+              {t.changes.discard}
+            </button>
+            <button type="button" className="lg-btn" data-size="sm" data-variant="primary" disabled={draft.busy} onClick={() => setCommitting(true)}>
+              <GitCommitHorizontal aria-hidden="true" /> {t.changes.commit}
+            </button>
+          </div>
+          <ConfirmDialog
+            open={discardOpen}
+            onOpenChange={setDiscardOpen}
+            title={t.changes.discard}
+            body={t.changes.discardConfirm}
+            action={t.changes.discard}
+            onConfirm={() => void draft.discard()}
+          />
+        </div>
+      ) : hint ? (
+        <p className="m-0 text-[12.5px] text-fg-3">{hint}</p>
+      ) : null}
+      <CommitDialog open={committing} onOpenChange={setCommitting} draft={draft} api={api} />
+    </>
   );
 }
 
@@ -328,12 +349,12 @@ export function ChangesSheet({
                       {cs.scope === "config" ? t.config : t.session(cs.scope.session)}
                     </p>
                     <p className="m-0 text-[12px] text-fg-3">
-                      {t.authors[cs.author.kind] ?? cs.author.kind} · {t.edits(cs.ops)}
+                      {authorLabel(m, cs.author.kind)} · {t.edits(cs.ops)}
                       {cs.stale ? " · " + t.stale : ""} · <span className="lg-num">{cs.id}</span>
                     </p>
                     {cs.submitted && (
                       <p className="m-0 mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-accent">
-                        <Dot tone="accent" live /> {t.submittedBy(t.authors[cs.submitted.author.kind] ?? cs.submitted.author.kind)}
+                        <Dot tone="accent" live /> {t.submittedBy(authorLabel(m, cs.submitted.author.kind))}
                         {cs.submitted.message ? " · " + cs.submitted.message : ""}
                       </p>
                     )}

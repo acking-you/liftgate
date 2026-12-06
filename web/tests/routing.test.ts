@@ -1,16 +1,34 @@
 import { expect, test } from "bun:test";
 import {
   addMembersOps,
-  addStageOps,
+  addStageNodeOps,
+  childrenOf,
+  coverageRows,
+  dropOnStageOps,
+  dropOps,
+  excludeAutoOp,
+  fragmentOf,
+  fragmentSummary,
   freshId,
+  graphInstances,
+  gridOf,
+  locate,
+  memberOfLeaf,
   membersOf,
+  moveOps,
+  neighbor,
+  type NodeTarget,
   parseFragment,
   remaining,
+  removeOps,
+  sessionsReached,
+  stageMembers,
   stagesOf,
-  fragmentOf,
-  locate,
+  statusOf,
+  summarize,
+  withoutIds,
 } from "../src/lib/routing";
-import type { InstanceView, RouteGraph } from "../src/types/routing";
+import type { GraphCatalog, InstanceView, Overview, RouteGraph, RouteNode } from "../src/types/routing";
 
 const inst = (id: string, extra: Partial<InstanceView> = {}): InstanceView => ({
   id,
@@ -67,10 +85,11 @@ test("adding members wraps a lone instance into a pool, and a fallback stage wra
     { op: "add", route: "solo", parent: "pool", node: { kind: "instance", instance: "codex" } },
   ]);
   const when = { errors: ["rate_limited" as const] };
-  const ops = addStageOps(pooled, ["anthropic"], when);
+  const stageOf = (instance: string): RouteNode => ({ kind: "pool", select: "priority", members: [{ kind: "instance", instance }] });
+  const ops = addStageNodeOps(pooled, stageOf("anthropic"), when);
   expect(ops[0]).toEqual({ op: "wrap", route: "default", nodes: ["root"], kind: "chain", id: "chain" });
-  expect(ops[1]).toMatchObject({ op: "add", parent: "chain", node: { kind: "pool", when } });
-  expect(addStageOps(chained, ["grok"], when)[0]).toMatchObject({ op: "add", parent: "root" });
+  expect(ops[1]).toMatchObject({ op: "add", parent: "chain", node: { kind: "pool", select: "priority", when } });
+  expect(addStageNodeOps(chained, stageOf("grok"), when)[0]).toMatchObject({ op: "add", parent: "root" });
 });
 
 test("fresh ids skip the ones a graph uses", () => {
@@ -96,9 +115,6 @@ test("countdowns read in the largest units", () => {
   expect(remaining(0, 10)).toBe("0 s");
   expect(remaining(Number.MAX_SAFE_INTEGER, 0)).toBe("∞");
 });
-
-import { coverageRows, gridOf, memberOfLeaf, moveOps, neighbor, sessionsReached, summarize } from "../src/lib/routing";
-import type { GraphCatalog, Overview } from "../src/types/routing";
 
 test("arrow keys walk the grid: left and right in a stage, up and down across stages", () => {
   const grid = gridOf(chained, []);
@@ -178,4 +194,142 @@ test("a commit reaches the sessions on what it changes", () => {
   expect(sessionsReached({ config: { graphs: [{ route: "backup", change: "changed" }] } }, overview)).toBe(3);
   expect(sessionsReached({ config: { harness: [{ harness: "pi", to: "coding" }] } }, overview)).toBe(3);
   expect(sessionsReached({ graph: { route: "coding", change: "changed" } }, overview)).toBe(1);
+});
+
+test("a stage shows a pool's members, or itself; a node's children are its members, then its stages", () => {
+  expect(stageMembers(pooled.root, [inst("agy")]).map((m) => [m.node.id, m.auto])).toEqual([["root.agy", true]]);
+  const lone: RouteNode = { id: "solo", kind: "instance", instance: "agy" };
+  expect(stageMembers(lone, [inst("codex")])).toEqual([{ node: lone, auto: false }]);
+  const both: RouteNode = { kind: "pool", stages: [{ id: "s", kind: "pool" }], members: [{ id: "m", kind: "instance" }] };
+  expect(childrenOf(both).map((n) => n.id)).toEqual(["m", "s"]);
+  expect(childrenOf(lone)).toEqual([]);
+});
+
+test("an instance card is ready, cooling until its last cooldown, unavailable or missing", () => {
+  const codex = inst("codex", {
+    cooldowns: [
+      { instance: "codex", error: "rate_limited", until_ms: 50 },
+      { instance: "codex", error: "quota_exhausted", until_ms: 90 },
+    ],
+  });
+  expect(statusOf("codex", [codex], 10)).toEqual({ status: "cooling", until: 90 });
+  expect(statusOf("codex", [codex], 100)).toEqual({ status: "ready" });
+  // A cooldown of one model leaves the instance ready.
+  const agy = inst("agy", { cooldowns: [{ instance: "agy", model: "m", error: "model_unavailable", until_ms: 99 }] });
+  expect(statusOf("agy", [agy], 10)).toEqual({ status: "ready" });
+  expect(statusOf("agy", [inst("agy", { ready: false })], 0)).toEqual({ status: "unavailable" });
+  expect(statusOf("gone", [agy], 0)).toEqual({ status: "missing" });
+});
+
+test("a graph's instances: the nodes that name them first, then those automatic membership adds", () => {
+  const graph: RouteGraph = {
+    id: "g",
+    root: {
+      id: "root",
+      kind: "chain",
+      stages: [
+        { id: "s1", kind: "pool", members: [{ id: "n1", kind: "instance", instance: "openai" }], auto_members: { exclude: ["gemini"] } },
+        { id: "s2", kind: "pool", members: [{ id: "n2", kind: "instance", instance: "anthropic" }] },
+      ],
+    },
+  };
+  const all = [inst("agy"), inst("gemini"), inst("openai"), inst("grok", { automatic: false })];
+  expect(graphInstances(graph, all).map(({ id, node }) => [id, node?.id ?? null])).toEqual([
+    ["openai", "n1"],
+    ["agy", null],
+    ["anthropic", "n2"],
+  ]);
+});
+
+test("automatic members leave their pool in one update, whatever else is removed", () => {
+  const pool = pooled.root;
+  // The update replaces the whole field: what was excluded stays excluded.
+  expect(excludeAutoOp(pooled, pool, ["agy", "codex", "agy"])).toEqual({
+    op: "update",
+    route: "default",
+    node: "root",
+    set: { auto_members: { exclude: ["gemini", "agy", "codex"], weights: { codex: 3 } } },
+  });
+  const auto = (instance: string): NodeTarget => ({ node: { id: `root.${instance}`, kind: "instance", instance }, auto: { pool }, isRoot: false });
+  // Two automatic members of one pool: one update excluding both, not one per member.
+  expect(removeOps(pooled, [auto("agy"), auto("codex")])).toEqual([excludeAutoOp(pooled, pool, ["agy", "codex"])]);
+  // Explicit nodes are removed after the exclusions; the root never is.
+  const chain = chained.root;
+  const backup = chain.stages?.[1];
+  if (!backup) throw new Error("chained has a backup stage");
+  const targets: NodeTarget[] = [
+    { node: { id: "b1", kind: "instance", instance: "anthropic" }, auto: null, isRoot: false },
+    { node: { id: "backup.agy", kind: "instance", instance: "agy" }, auto: { pool: backup }, isRoot: false },
+    { node: chain, auto: null, isRoot: true },
+  ];
+  expect(removeOps(chained, targets)).toEqual([
+    { op: "update", route: "coding", node: "backup", set: { auto_members: { exclude: ["agy"] } } },
+    { op: "remove", route: "coding", node: "b1" },
+  ]);
+});
+
+test("a card dropped on another goes into its group, before it, or wraps with it", () => {
+  const graph: RouteGraph = {
+    id: "g",
+    root: {
+      id: "root",
+      kind: "pool",
+      members: [
+        { id: "a", kind: "instance", instance: "agy" },
+        { id: "grp", kind: "pool", members: [{ id: "c", kind: "instance", instance: "codex" }] },
+      ],
+    },
+  };
+  expect(dropOps(graph, "a", "grp", "into")).toEqual([{ op: "move", route: "g", node: "a", parent: "grp" }]);
+  expect(dropOps(graph, "c", "a", "before")).toEqual([{ op: "move", route: "g", node: "c", parent: "root", index: 0 }]);
+  // From elsewhere it first moves in beside the card, then both are wrapped.
+  expect(dropOps(graph, "c", "a", "chain")).toEqual([
+    { op: "move", route: "g", node: "c", parent: "root", index: 1 },
+    { op: "wrap", route: "g", nodes: ["a", "c"], kind: "chain" },
+  ]);
+  // Side by side already: wrapped where they are.
+  expect(dropOps(graph, "grp", "a", "pool")).toEqual([{ op: "wrap", route: "g", nodes: ["a", "grp"], kind: "pool" }]);
+  // Nothing on itself, nor on the root.
+  expect(dropOps(graph, "a", "a", "pool")).toEqual([]);
+  expect(dropOps(graph, "a", "root", "into")).toEqual([]);
+});
+
+test("a card dropped on a stage moves in; a one-node stage becomes a pool with a fresh id first", () => {
+  const main = chained.root.stages?.[0];
+  if (!main) throw new Error("chained has a main stage");
+  expect(dropOnStageOps(chained, "b1", main)).toEqual([{ op: "move", route: "coding", node: "b1", parent: "main" }]);
+  expect(dropOnStageOps(chained, "main.agy", main)).toEqual([]);
+  expect(dropOnStageOps(chained, "main", main)).toEqual([]);
+  const lone: RouteGraph = {
+    id: "lone",
+    root: {
+      id: "root",
+      kind: "chain",
+      stages: [
+        { id: "x", kind: "instance", instance: "agy" },
+        { id: "pool", kind: "pool", members: [{ id: "y", kind: "instance", instance: "codex" }] },
+      ],
+    },
+  };
+  const x = lone.root.stages?.[0];
+  if (!x) throw new Error("lone has a first stage");
+  expect(dropOnStageOps(lone, "y", x)).toEqual([
+    { op: "wrap", route: "lone", nodes: ["x"], kind: "pool", id: "pool-2" },
+    { op: "move", route: "lone", node: "y", parent: "pool-2" },
+  ]);
+});
+
+test("copied nodes lose their own ids; a saved fragment reads as its description or its contents", () => {
+  const nodes: RouteNode[] = [{ id: "p", kind: "pool", members: [{ id: "m", kind: "instance", instance: "agy" }] }];
+  expect(withoutIds(nodes)).toEqual([{ kind: "pool", members: [{ id: "m", kind: "instance", instance: "agy" }] }]);
+  expect(nodes[0]?.id).toBe("p");
+  const saved = (description?: string) => ({
+    name: "spare",
+    description,
+    fragment: fragmentOf([{ kind: "instance", instance: "agy" }, { kind: "route", route: "backup" }, { kind: "pool" }]),
+    saved_ms: 0,
+    author: { kind: "dashboard" as const },
+  });
+  expect(fragmentSummary(saved())).toBe("agy, backup, pool");
+  expect(fragmentSummary(saved("two keys"))).toBe("two keys");
 });

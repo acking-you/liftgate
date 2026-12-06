@@ -71,7 +71,6 @@ export interface CacheConfigUpdate {
   capture_request_details?: boolean;
 }
 
-/** Everything the dashboard asks of a gateway; the dev-only demo backend implements it too. */
 /** Either a preset or a full policy; the gateway rejects anything else. */
 export type OptimizationUpdate = { mode: Exclude<OptimizationMode, "custom"> } | { policy: OptimizationPolicy };
 
@@ -112,6 +111,7 @@ export interface LauncherStorage {
   present: boolean;
 }
 
+/** Everything the dashboard asks of a gateway; the dev-only demo backend implements it too. */
 export interface GatewayClient {
   /** True when the data is synthetic (dev demo mode). */
   readonly demo: boolean;
@@ -227,7 +227,6 @@ export class HttpGatewayClient implements GatewayClient {
     );
   }
 
-  /** A routing API call as the dashboard: refusals keep their code and envelope. */
   /** Follows a routing event stream; reconnects after a drop until stopped. */
   private routingStream(path: string, event: string, onData: (data: unknown) => void): () => void {
     let stopped = false;
@@ -260,6 +259,7 @@ export class HttpGatewayClient implements GatewayClient {
     };
   }
 
+  /** A routing API call as the dashboard: refusals keep their code and envelope. */
   private async routingCall(
     path: string,
     init?: { method?: string; body?: unknown; headers?: Record<string, string> },

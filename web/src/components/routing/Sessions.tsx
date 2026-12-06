@@ -13,6 +13,7 @@ import { ConfirmDialog, DraftBar, GraphDiffLines } from "./Changes";
 import { useDraft } from "./draft";
 import { GraphEditor } from "./GraphEditor";
 import { GraphView, type Mark } from "./GraphView";
+import { authorLabel } from "./labels";
 import { TraceList, TraceSheet } from "./Traces";
 
 function ago(ms: number, now: number): string {
@@ -68,6 +69,8 @@ function SessionDetail({
   const detail = useRevisionResource(() => api.session(session.id), `ses:${session.id}`, tick);
   const doc = detail.data?.document ?? null;
   const tunedGraph = draft.view?.session?.graph ?? doc;
+  // While its graph is tuned, the editor shows the draft bar and the draft's errors.
+  const editing = tuning && tunedGraph !== null;
   const view = detail.data ?? session;
   const behind =
     view.overlay_base && view.overlay_base_revision !== undefined && view.overlay_base_live !== undefined && view.overlay_base_live > view.overlay_base_revision
@@ -82,7 +85,6 @@ function SessionDetail({
   const rootStage = doc?.root.id ? view.place.stages?.[doc.root.id] : undefined;
   if (rootStage !== undefined) stageMarks[rootStage] = { tone: "accent", note: t.route };
   const graphInstances = new Set(overview.graphs.find((g) => g.id === view.graph.id)?.instances ?? instances.map((i) => i.id));
-  const authorLabel = (kind: string): string => m.routing.changes.authors[kind as keyof typeof m.routing.changes.authors] ?? kind;
 
   const rebind = (value: string): void => {
     void draft.edit([{ op: "rebind", instance: value === "" ? null : value }]).then((ok) => ok && setNote(t.staged));
@@ -122,9 +124,9 @@ function SessionDetail({
       description={`${harnessMeta(session.harness ?? null).label} · route:${session.graph.id} · ${m.routing.traces.source[session.graph.source] ?? ""}`}
     >
       <div className="flex flex-col gap-4">
-        <DraftBar draft={draft} api={api} label={t.tuneNote} />
+        {!editing && <DraftBar draft={draft} api={api} label={t.tuneNote} />}
         {note && <Note tone="neutral">{note}</Note>}
-        {draft.error && <Note tone="err">{draft.error}</Note>}
+        {!editing && draft.error && <Note tone="err">{draft.error}</Note>}
         {session.pending && <Note tone="accent">{t.pending}</Note>}
         {behind && (
           <Note tone="warn">
@@ -204,7 +206,7 @@ function SessionDetail({
             {t.end}
           </button>
         </div>
-        {tuning && tunedGraph && (
+        {editing && (
           <GraphEditor api={api} graph={tunedGraph} draft={draft} instances={instances} now={now} graphs={overview.graphs} sessionScope />
         )}
         {(view.notes ?? []).length > 0 && (
@@ -217,8 +219,8 @@ function SessionDetail({
                     <Dot tone="accent" />
                   </span>
                   <span>
-                    {t.note(authorLabel(n.author.kind), n.turn, n.changes.map((c) => t.noteKinds[c] ?? c).join("、"))}
-                    {n.proposed_by ? t.approvedFor(authorLabel(n.proposed_by.kind)) : ""}
+                    {t.note(authorLabel(m, n.author.kind), n.turn, n.changes.map((c) => t.noteKinds[c] ?? c).join("、"))}
+                    {n.proposed_by ? t.approvedFor(authorLabel(m, n.proposed_by.kind)) : ""}
                     {n.message ? " · " + n.message : ""}
                     <span className="lg-num ml-2 text-fg-4">{ago(n.at_ms, now)}</span>
                   </span>

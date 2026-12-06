@@ -1,12 +1,14 @@
 import type * as React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowRight, Bell, GitBranch, Plus, Trash2, X } from "lucide-react";
 import { HarnessLogo } from "@/components/Brand";
 import { CodeBlock } from "@/components/CodeBlock";
-import { clientOf, isLive, type RouteSource, type Routed, routeCounts, traffic } from "@/components/providers/model";
-import { ChangesSheet, DraftBar, GraphDiffLines } from "@/components/routing/Changes";
+import { clientOf, isLive, type RouteSource, type Routed, traffic } from "@/components/providers/model";
+import { ChangesSheet, ConfirmDialog, DraftBar, GraphDiffLines } from "@/components/routing/Changes";
 import { useDraft } from "@/components/routing/draft";
 import { GraphEditor } from "@/components/routing/GraphEditor";
+import { authorLabel, classLabel } from "@/components/routing/labels";
+import { parseArg, type RoutingTab, routingHash, TABS } from "@/components/routing/nav";
 import { RouteMap } from "@/components/routing/RouteMap";
 import { SessionsTab } from "@/components/routing/Sessions";
 import { TracesTab } from "@/components/routing/Traces";
@@ -14,26 +16,15 @@ import { Modal, Sheet } from "@/components/ui/dialog";
 import { Card, Dot, EmptyState, Note, Select, Tabs, Unsupported } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { useHashRoute } from "@/hooks/useHashRoute";
-import { useRevisionResource } from "@/hooks/useResource";
+import { useResource, useRevisionResource } from "@/hooks/useResource";
 import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
 import { sortProviders } from "@/lib/provider";
-import { remaining, type RoutingApi } from "@/lib/routing";
+import { fragmentSummary, remaining, type RoutingApi } from "@/lib/routing";
 import type { GraphCatalog, GraphDiff, HarnessInfo, InstanceView, Overview, RoutingEvent, RoutingSettings, SavedFragment } from "@/types/routing";
 
-type Tab = "overview" | "graphs" | "harnesses" | "sessions" | "traces";
-const TABS: readonly Tab[] = ["overview", "graphs", "harnesses", "sessions", "traces"];
-
-/** `#/routing/<tab>/<arg>`. */
-function parseArg(arg: string | null): { tab: Tab; sub: string | null } {
-  if (!arg) return { tab: "overview", sub: null };
-  const [head, ...rest] = arg.split("/");
-  const tab = TABS.find((t) => t === head) ?? "overview";
-  return { tab, sub: rest.length > 0 ? rest.join("/") : null };
-}
-
-const go = (tab: Tab, sub?: string | null): void => {
-  window.location.hash = `#/routing${tab === "overview" && !sub ? "" : `/${tab}`}${sub ? `/${sub}` : ""}`;
+const go = (tab: RoutingTab, sub?: string | null): void => {
+  window.location.hash = routingHash(tab, sub);
 };
 
 function useReason(): (task: Routed) => string {
@@ -90,7 +81,6 @@ function LiveRouting(): React.JSX.Element | null {
   const latest = routed[0];
   const now = snapshot?.generated_at_unix_ms ?? 0;
   const failed = routed.filter((task) => task.phase === "failed").length;
-  void routeCounts;
   return (
     <section className="lg-card">
       <div className="lg-card-body flex flex-col gap-5">
@@ -196,7 +186,7 @@ function CooldownsCard({ api, overview, now, onChange }: { api: RoutingApi; over
           <li key={`${c.instance}:${c.model ?? ""}`} className="flex items-center gap-3 border-t border-line px-5 py-2.5 first:border-t-0 text-[12.5px]">
             <Dot tone="warn" />
             <span className="lg-num font-medium text-fg">{c.instance}{c.model ? `:${c.model}` : ""}</span>
-            <span className="text-fg-3">{m.routing.classes[c.error as keyof typeof m.routing.classes] ?? c.error}</span>
+            <span className="text-fg-3">{classLabel(m, c.error)}</span>
             <span className="lg-num ml-auto text-fg-3">{remaining(c.until_ms, now)}</span>
             <button
               type="button"
@@ -402,39 +392,36 @@ function GraphsTab({
           </div>
         </section>
       )}
-      <Modal open={confirmDelete} onOpenChange={setConfirmDelete} title={t.deleteGraph}>
-        <p className="m-0 mt-3 text-[13px] text-fg-2">{t.deleteConfirm(id)}</p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button type="button" className="lg-btn" data-variant="ghost" onClick={() => setConfirmDelete(false)}>
-            {m.common.cancel}
-          </button>
-          <button
-            type="button"
-            className="lg-btn"
-            data-variant="danger"
-            onClick={() => {
-              void draft.edit([{ op: "delete_route", id }]).then((ok) => ok && go("graphs", overview.default));
-              setConfirmDelete(false);
-            }}
-          >
-            {t.deleteGraph}
-          </button>
-        </div>
-      </Modal>
+      <ConfirmDialog
+        open={confirmDelete}
+        onOpenChange={setConfirmDelete}
+        title={t.deleteGraph}
+        body={t.deleteConfirm(id)}
+        action={t.deleteGraph}
+        onConfirm={() => void draft.edit([{ op: "delete_route", id }]).then((ok) => ok && go("graphs", overview.default))}
+      />
     </div>
   );
 }
 
+/** Routing events that change what the settings card shows, counted. */
+interface SettingsRevisions {
+  settings: number;
+  fragments: number;
+}
+
 /** How routing changes are made, and the fragment library. */
-function SettingsCard({ api, tick }: { api: RoutingApi; tick: number }): React.JSX.Element {
+function SettingsCard({ api, revisions }: { api: RoutingApi; revisions: SettingsRevisions }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.overview;
-  const settings = useRevisionResource(() => api.settings(), "routing:settings", tick);
-  const fragments = useRevisionResource(() => api.fragments(), "routing:fragments", tick);
+  // Settings and fragments are read again when a routing event says they changed; the default
+  // model and the proxy once, and after their own saves.
+  const settings = useRevisionResource(() => api.settings(), api, revisions.settings);
+  const fragments = useRevisionResource(() => api.fragments(), api, revisions.fragments);
   const [error, setError] = useState<string | null>(null);
   const review = settings.data?.agent_commits === "review";
-  const model = useRevisionResource(() => api.defaultModel(), "settings:model", tick);
-  const proxy = useRevisionResource(() => api.proxy(), "settings:proxy", tick);
+  const model = useResource(() => api.defaultModel(), api);
+  const proxy = useResource(() => api.proxy(), api);
   const [modelInput, setModelInput] = useState<string | null>(null);
   const [proxyInput, setProxyInput] = useState<string | null>(null);
   const [savedNote, setSavedNote] = useState<string | null>(null);
@@ -509,7 +496,7 @@ function SettingsCard({ api, tick }: { api: RoutingApi; tick: number }): React.J
                 <li key={f.name} className="flex items-center gap-2 text-[12.5px]">
                   <span className="lg-num font-medium text-fg">{f.name}</span>
                   <span className="min-w-0 flex-1 truncate text-fg-3">
-                    {f.description || f.fragment.nodes.map((n) => n.instance ?? n.route ?? n.kind).join(", ")}
+                    {fragmentSummary(f)}
                   </span>
                   <button
                     type="button"
@@ -541,32 +528,32 @@ interface Notice {
   review: boolean;
 }
 
-const authorOf = (m: ReturnType<typeof useI18n>["m"], kind: string): string =>
-  m.routing.changes.authors[kind as keyof typeof m.routing.changes.authors] ?? kind;
-
-/** Notices of commits, session changes and drafts waiting for review that others made. */
-function useNotices(api: RoutingApi, onAny: () => void): { notices: Notice[]; dismiss: (key: string) => void } {
+/**
+ * Notices of commits, session changes and drafts waiting for review that others made, from the
+ * routing event stream; `onEvent` gets every event of it.
+ */
+function useNotices(api: RoutingApi, onEvent: (event: RoutingEvent) => void): { notices: Notice[]; dismiss: (key: string) => void } {
   const { m } = useI18n();
   const [notices, setNotices] = useState<Notice[]>([]);
   useEffect(
     () =>
       api.events((event: RoutingEvent) => {
-        onAny();
+        onEvent(event);
         const push = (n: Notice): void => setNotices((all) => [n, ...all.filter((x) => x.key !== n.key)].slice(0, 5));
         if (event.type === "committed" && event.record.author.kind !== "dashboard") {
           push({
             key: "c" + event.record.revision,
-            text: m.routing.overview.notice(authorOf(m, event.record.author.kind), event.record.revision) + (event.record.message ? " · " + event.record.message : ""),
+            text: m.routing.overview.notice(authorLabel(m, event.record.author.kind), event.record.revision) + (event.record.message ? " · " + event.record.message : ""),
             routes: event.record.routes,
             review: false,
           });
         } else if (event.type === "session_committed" && event.note.author.kind !== "dashboard") {
-          push({ key: "s" + event.changeset, text: m.routing.overview.noticeSession(authorOf(m, event.note.author.kind), event.session), routes: [], review: false });
+          push({ key: "s" + event.changeset, text: m.routing.overview.noticeSession(authorLabel(m, event.note.author.kind), event.session), routes: [], review: false });
         } else if (event.type === "changeset" && event.change === "submitted") {
-          push({ key: "r" + event.changeset, text: m.routing.overview.noticeSubmitted(authorOf(m, event.author.kind)), routes: [], review: true });
+          push({ key: "r" + event.changeset, text: m.routing.overview.noticeSubmitted(authorLabel(m, event.author.kind)), routes: [], review: true });
         }
       }),
-    [api],
+    [api, onEvent],
   );
   return { notices, dismiss: (key) => setNotices((all) => all.filter((x) => x.key !== key)) };
 }
@@ -574,18 +561,18 @@ function useNotices(api: RoutingApi, onAny: () => void): { notices: Notice[]; di
 /** Notices of what others changed while the dashboard was open, each with its next step. */
 function Notices({
   api,
-  onAny,
+  onEvent,
   onReview,
   onDiff,
 }: {
   api: RoutingApi;
-  onAny: () => void;
+  onEvent: (event: RoutingEvent) => void;
   onReview: () => void;
   onDiff: (routes: string[]) => void;
 }): React.JSX.Element | null {
   const { m } = useI18n();
   const t = m.routing.overview;
-  const { notices, dismiss } = useNotices(api, onAny);
+  const { notices, dismiss } = useNotices(api, onEvent);
   if (notices.length === 0) return null;
   return (
     <ul className="m-0 flex list-none flex-col gap-1.5 p-0" aria-live="polite">
@@ -761,6 +748,18 @@ export function RoutingView(): React.JSX.Element {
   const [changesOpen, setChangesOpen] = useState(false);
   const [newGraph, setNewGraph] = useState(false);
   const [diffRoutes, setDiffRoutes] = useState<string[] | null>(null);
+  const [settingsRevisions, setSettingsRevisions] = useState<SettingsRevisions>({ settings: 0, fragments: 0 });
+  // One event stream for the whole view: every event reloads the overview, and settings and
+  // fragment events the settings card.
+  const reloadOverview = overview.reload;
+  const onRoutingEvent = useCallback(
+    (event: RoutingEvent) => {
+      reloadOverview();
+      if (event.type === "settings") setSettingsRevisions((r) => ({ ...r, settings: r.settings + 1 }));
+      else if (event.type === "fragments") setSettingsRevisions((r) => ({ ...r, fragments: r.fragments + 1 }));
+    },
+    [reloadOverview],
+  );
 
   if (!api) {
     return (
@@ -789,7 +788,7 @@ export function RoutingView(): React.JSX.Element {
         )}
       </div>
       {data?.load_error && <Note tone="err">{data.load_error}</Note>}
-      <Notices api={api} onAny={overview.reload} onReview={() => setChangesOpen(true)} onDiff={setDiffRoutes} />
+      <Notices api={api} onEvent={onRoutingEvent} onReview={() => setChangesOpen(true)} onDiff={setDiffRoutes} />
       <CommitDiffModal api={api} routes={diffRoutes} onClose={() => setDiffRoutes(null)} />
       {!data ? (
         <Card>
@@ -802,7 +801,7 @@ export function RoutingView(): React.JSX.Element {
               <LiveRouting />
               <GraphsCard overview={data} onNew={() => setNewGraph(true)} />
               <CooldownsCard api={api} overview={data} now={now} onChange={overview.reload} />
-              <SettingsCard api={api} tick={tick} />
+              <SettingsCard api={api} revisions={settingsRevisions} />
               <Card title={m.providers.sdkTitle} sub={m.providers.sdkSub}>
                 <CodeBlock
                   code={`# Route one launch with a graph, or name an instance

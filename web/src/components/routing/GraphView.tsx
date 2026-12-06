@@ -3,11 +3,11 @@ import { Fragment } from "react";
 import { ArrowDown, GitBranch } from "lucide-react";
 import { Dot } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
-import { membersOf, stagesOf } from "@/lib/routing";
+import { childrenOf, stageMembers, stagesOf } from "@/lib/routing";
 import { cn } from "@/lib/utils";
-import type { InstanceView, RouteGraph, RouteNode, RouteTrace } from "@/types/routing";
+import type { ErrorClass, InstanceView, RouteGraph, RouteNode, RouteTrace } from "@/types/routing";
 
-export type MarkTone = "ok" | "err" | "warn" | "accent" | "neutral";
+type MarkTone = "ok" | "err" | "warn" | "accent" | "neutral";
 
 /** How a node looks in a read-only view: its tone and a word on why. */
 export interface Mark {
@@ -26,7 +26,7 @@ function markOf(marks: Readonly<Record<string, Mark>>, id: string | undefined): 
 function Leaf({ node, marks }: { node: RouteNode; marks: Readonly<Record<string, Mark>> }): React.JSX.Element {
   const mark = markOf(marks, node.id);
   const label = node.kind === "instance" ? node.instance : node.kind === "route" ? "route:" + (node.route ?? "") : node.id;
-  const children = node.kind === "pool" || node.kind === "chain" ? [...(node.members ?? []), ...(node.stages ?? [])] : [];
+  const children = node.kind === "pool" || node.kind === "chain" ? childrenOf(node) : [];
   return (
     <span
       className={cn(
@@ -72,7 +72,7 @@ export function GraphView({
   return (
     <ol className="m-0 flex list-none flex-col gap-1 p-0">
       {stagesOf(graph).map((stage, i) => {
-        const members = stage.node.kind === "pool" ? membersOf(stage.node, instances).map((x) => x.node) : [stage.node];
+        const members = stageMembers(stage.node, instances).map((x) => x.node);
         const mark = stageMarks[i];
         return (
           <Fragment key={stage.node.id ?? i}>
@@ -102,7 +102,7 @@ export function GraphView({
 /** Marks of a trace: attempts green or red, chosen members, and why others were skipped. */
 export function traceMarks(
   trace: RouteTrace,
-  words: { candidate: Record<string, string>; skipped: (why: string) => string; classes: Record<string, string> },
+  words: { candidate: Record<string, string>; skipped: (why: string) => string; classLabel: (cls: ErrorClass) => string },
 ): Record<string, Mark> {
   const marks: Record<string, Mark> = {};
   for (const step of trace.steps) {
@@ -115,7 +115,7 @@ export function traceMarks(
       marks[step.node] =
         step.outcome === "ok"
           ? { tone: "ok" }
-          : { tone: "err", note: step.error ? (words.classes[step.error] ?? step.error) : undefined };
+          : { tone: "err", note: step.error ? words.classLabel(step.error) : undefined };
     }
   }
   return marks;

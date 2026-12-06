@@ -3,6 +3,7 @@ import { useState } from "react";
 import { CircleAlert, GitBranch, Layers, Library, LoaderCircle, Trash2 } from "lucide-react";
 import { AutoUpdateCard } from "@/components/AutoUpdateCard";
 import { CopyButton } from "@/components/CopyButton";
+import { routingHash } from "@/components/routing/nav";
 import {
   Button,
   Card,
@@ -295,7 +296,7 @@ export function SessionsView({ navigate }: ViewProps): React.JSX.Element {
                             aria-label={m.shell.views.routing}
                             title={m.shell.views.routing}
                             onClick={() => {
-                              window.location.hash = "#/routing/sessions/" + (routingOf.get(sess.session_id) ?? "");
+                              window.location.hash = routingHash("sessions", routingOf.get(sess.session_id));
                             }}
                           >
                             <GitBranch />

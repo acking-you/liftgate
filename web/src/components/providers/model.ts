@@ -92,20 +92,6 @@ export function links(tasks: readonly Routed[]): Link[] {
   return [...byKey.values()];
 }
 
-/** Requests per routing rule, or `null` when the gateway does not report rules. */
-export function routeCounts(tasks: readonly TaskSnapshot[]): Record<"explicit" | "session_pin" | "default", number> | null {
-  const counts = { explicit: 0, session_pin: 0, default: 0 };
-  let reported = false;
-  for (const { route } of tasks) {
-    if (!route) continue;
-    reported = true;
-    if (route === "path" || route === "header") counts.explicit += 1;
-    else if (route === "session_pin" || route === "overlay" || route === "session") counts.session_pin += 1;
-    else if (route === "default" || route === "harness") counts.default += 1;
-  }
-  return reported ? counts : null;
-}
-
 /** Drivers whose instances sign in through their own CLI: a new instance logs in to an account. */
 export const CLI_DRIVERS: readonly ProviderDriverKind[] = ["agy_acp", "codex_app_server", "grok_acp"];
 /** Drivers of the vendors' own APIs: a new instance gets its own key. */

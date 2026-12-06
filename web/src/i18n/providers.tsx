@@ -208,8 +208,6 @@ const zh = {
   },
   route: {
     live: "实时 · 网关正在做的决定",
-    defaultTo: "默认",
-    rule: "没有指定实例的新会话按模型交给能服务它的实例（由路由图决定）；会话开始后固定在原实例，改动规则不会迁移运行中的会话。",
     noTraffic: "还没有请求经过网关。启动一个客户端后，这里会实时显示它被路由到哪个实例。",
     state: { live: "回答中…", idle: "空闲", missing: "缺少密钥", disabled: "已停用" },
     latest: (client: string, provider: string, reason: string) =>
@@ -228,15 +226,7 @@ const zh = {
     recent: "最近的请求是怎么路由的",
     ago: (ms: number) =>
       ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} 秒前` : ms < 3_600_000 ? `${Math.round(ms / 60_000)} 分钟前` : `${Math.round(ms / 3_600_000)} 小时前`,
-    rules: "选择顺序",
-    window: (n: number) => `最近 ${n} 个请求`,
     times: (n: number) => `${n} 次`,
-    ruleNames: ["显式指定", "会话固定", "默认 Provider"],
-    ruleHints: [
-      "启动器 -P <id>、SDK 地址 /p/<id> 或请求头 x-liftgate-provider",
-      "已开始的会话留在它最初使用的实例",
-      "以上都没有时使用",
-    ],
   },
   routes: {
     manage: "管理 Provider",
@@ -547,8 +537,6 @@ const en: ProvidersMessages = {
   },
   route: {
     live: "Live · what the gateway is deciding",
-    defaultTo: "Default",
-    rule: "New sessions without an instance go, by model, to an instance that serves it (the route graph decides). A session stays on the instance it started with, so changing the rules never moves a running session.",
     noTraffic: "No requests yet. Start a client and this map shows, live, which instance each request goes to.",
     state: { live: "Answering…", idle: "Idle", missing: "Missing key", disabled: "Disabled" },
     latest: (client, provider, reason) =>
@@ -567,15 +555,7 @@ const en: ProvidersMessages = {
     recent: "How recent requests were routed",
     ago: (ms) =>
       ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}s ago` : ms < 3_600_000 ? `${Math.round(ms / 60_000)}m ago` : `${Math.round(ms / 3_600_000)}h ago`,
-    rules: "Selection order",
-    window: (n) => `last ${n} requests`,
     times: (n) => String(n),
-    ruleNames: ["Named", "Pinned session", "Default provider"],
-    ruleHints: [
-      "-P <id> in a launcher, /p/<id> in an SDK URL, or the x-liftgate-provider header",
-      "A session keeps the instance it started with",
-      "Used when neither applies",
-    ],
   },
   routes: {
     manage: "Manage providers",

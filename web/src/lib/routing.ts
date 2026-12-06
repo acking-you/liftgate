@@ -1,5 +1,4 @@
 import type {
-  ChangesetSummary,
   ChangesetView,
   CommitOutcome,
   DraftDiff,
@@ -20,10 +19,8 @@ import type {
   Scope,
   SessionView,
   SimulateInput,
-  ValidationReport,
   When,
   Apply,
-  CommitRecord,
 } from "@/types/routing";
 
 /** A refusal from the routing API, with its stable `code` and the rest of its envelope. */
@@ -131,11 +128,6 @@ export class RoutingApi {
     return this.get(`/api/changesets/${enc(id)}/catalog${query({ route })}`);
   }
 
-  /** A config draft that puts revision `revision` of graph `route` back. */
-  openAt(route: string, revision: number): Promise<ChangesetView> {
-    return this.post("/api/changesets", { scope: "config", from: { route, revision } });
-  }
-
   private get<T>(path: string): Promise<T> {
     return this.send(path) as Promise<T>;
   }
@@ -146,10 +138,6 @@ export class RoutingApi {
 
   overview(): Promise<Overview> {
     return this.get("/api/routing");
-  }
-
-  history(): Promise<CommitRecord[]> {
-    return this.get("/api/routing/history");
   }
 
   instances(): Promise<InstanceView[]> {
@@ -164,16 +152,8 @@ export class RoutingApi {
     return this.get(`/api/routes/${enc(id)}/catalog`);
   }
 
-  revisions(id: string): Promise<{ revisions: number[] }> {
-    return this.get(`/api/routes/${enc(id)}/revisions`);
-  }
-
   revision(id: string, revision: number): Promise<RouteGraph> {
     return this.get(`/api/routes/${enc(id)}/revisions/${revision}`);
-  }
-
-  changesets(): Promise<ChangesetSummary[]> {
-    return this.get("/api/changesets");
   }
 
   changeset(id: string): Promise<ChangesetView> {
@@ -200,10 +180,6 @@ export class RoutingApi {
 
   diff(id: string): Promise<DraftDiff> {
     return this.get(`/api/changesets/${enc(id)}/diff`);
-  }
-
-  validate(id: string): Promise<ValidationReport> {
-    return this.post(`/api/changesets/${enc(id)}/validate`);
   }
 
   simulate(id: string, input: SimulateInput): Promise<RouteTrace> {
@@ -245,10 +221,6 @@ export class RoutingApi {
     return this.get(`/api/traces${query(filter)}`);
   }
 
-  trace(id: string): Promise<RouteTrace> {
-    return this.get(`/api/traces/${enc(id)}`);
-  }
-
   clearCooldowns(instance: string, model?: string): Promise<{ cleared: boolean }> {
     return this.send(`/api/instances/${enc(instance)}/cooldowns${query({ model })}`, { method: "DELETE" }) as Promise<{
       cleared: boolean;
@@ -257,32 +229,12 @@ export class RoutingApi {
 }
 
 /** Error classes a transition can name, grouped as the condition editor shows them. */
-export const ERROR_GROUPS: ReadonlyArray<{ key: "quota" | "auth" | "upstream" | "request"; classes: ErrorClass[] }> = [
+export const ERROR_GROUPS: ReadonlyArray<{ key: "quota" | "auth" | "upstream" | "request"; classes: Exclude<ErrorClass, "unknown">[] }> = [
   { key: "quota", classes: ["quota_exhausted", "rate_limited"] },
   { key: "auth", classes: ["auth_failed", "model_unavailable", "context_overflow"] },
   { key: "upstream", classes: ["upstream_unavailable", "timeout", "connection", "protocol"] },
   { key: "request", classes: ["invalid_request"] },
 ];
-
-/** The automatic cooldown of a class, in seconds; `null` none, `Infinity` until cleared. */
-export function autoCooldownSecs(cls: ErrorClass): number | null {
-  switch (cls) {
-    case "quota_exhausted":
-      return 300;
-    case "rate_limited":
-      return 30;
-    case "auth_failed":
-      return Number.POSITIVE_INFINITY;
-    case "model_unavailable":
-      return 600;
-    case "upstream_unavailable":
-    case "timeout":
-    case "connection":
-      return 30;
-    default:
-      return null;
-  }
-}
 
 /** One stage of a graph as the editor lays it out: a chain's stage, or the whole root. */
 export interface Stage {
@@ -329,12 +281,47 @@ export function membersOf(pool: RouteNode, instances: readonly InstanceView[]): 
   return [...explicit, ...added];
 }
 
+/** The cards a stage shows side by side: a pool's members, or the stage node itself. */
+export function stageMembers(stage: RouteNode, instances: readonly InstanceView[]): Member[] {
+  return stage.kind === "pool" ? membersOf(stage, instances) : [{ node: stage, auto: false }];
+}
+
+/** A card the editor acts on: a node of the graph, or a member automatic membership adds. */
+export interface NodeTarget {
+  node: RouteNode;
+  /** The pool whose automatic membership adds it (it is not in the document). */
+  auto: { pool: RouteNode } | null;
+  /** The graph's root, which is neither moved nor removed. */
+  isRoot: boolean;
+}
+
+/** How an instance card reads: ready, cooling down, unavailable, or no such instance. */
+export type InstanceStatus = "ready" | "cooling" | "unavailable" | "missing";
+
+/** The status of `instance`, and until when it cools; a cooldown of one model only does not count. */
+export function statusOf(
+  instance: string | undefined,
+  instances: readonly InstanceView[],
+  now: number,
+): { status: InstanceStatus; until?: number } {
+  const view = instances.find((i) => i.id === instance);
+  if (!view) return { status: "missing" };
+  const cooling = view.cooldowns.filter((c) => c.until_ms > now && !c.model);
+  if (cooling.length > 0) return { status: "cooling", until: Math.max(...cooling.map((c) => c.until_ms)) };
+  return { status: view.ready ? "ready" : "unavailable" };
+}
+
+/** A node's children: a pool's members, then a chain's stages. */
+export function childrenOf(node: RouteNode): RouteNode[] {
+  return [...(node.members ?? []), ...(node.stages ?? [])];
+}
+
 /** Every node id in the graph. */
-export function nodeIds(graph: RouteGraph): Set<string> {
+function nodeIds(graph: RouteGraph): Set<string> {
   const ids = new Set<string>();
   const walk = (n: RouteNode): void => {
     if (n.id) ids.add(n.id);
-    for (const c of [...(n.members ?? []), ...(n.stages ?? [])]) walk(c);
+    for (const c of childrenOf(n)) walk(c);
   };
   walk(graph.root);
   return ids;
@@ -354,7 +341,7 @@ export function freshId(graph: RouteGraph, base: string): string {
 export function locate(graph: RouteGraph, id: string): { node: RouteNode; parent: RouteNode | null } | null {
   const walk = (n: RouteNode, parent: RouteNode | null): { node: RouteNode; parent: RouteNode | null } | null => {
     if (n.id === id) return { node: n, parent };
-    for (const c of [...(n.members ?? []), ...(n.stages ?? [])]) {
+    for (const c of childrenOf(n)) {
       const hit = walk(c, n);
       if (hit) return hit;
     }
@@ -378,29 +365,50 @@ export function addMembersOps(graph: RouteGraph, stage: RouteNode, instances: re
   ];
 }
 
-/** Ops that add a fallback stage of `instances` below the graph's last stage, taking `when`. */
-export function addStageOps(graph: RouteGraph, instances: readonly string[], when: When): Op[] {
-  const route = graph.id;
-  const stage: RouteNode = {
-    kind: "pool",
-    select: "priority",
-    when,
-    members: instances.map((instance) => ({ kind: "instance", instance })),
-  };
-  if (graph.root.kind === "chain" && graph.root.id) {
-    return [{ op: "add", route, parent: graph.root.id, node: stage }];
+/**
+ * The op that leaves `instances` out of `pool`'s automatic members. It replaces the whole
+ * `auto_members` field, so every exclusion from one pool goes in one op.
+ */
+export function excludeAutoOp(graph: RouteGraph, pool: RouteNode, instances: readonly string[]): Op {
+  const auto = { ...(pool.auto_members ?? {}) };
+  auto.exclude = [...new Set([...(auto.exclude ?? []), ...instances])];
+  return { op: "update", route: graph.id, node: pool.id ?? "root", set: { auto_members: auto } };
+}
+
+/**
+ * Ops that remove `targets`: automatic members are excluded from their pool, one update per pool
+ * ahead of the removals; other nodes are removed, never the root.
+ */
+export function removeOps(graph: RouteGraph, targets: readonly NodeTarget[]): Op[] {
+  const excluded = new Map<string, { pool: RouteNode; instances: string[] }>();
+  const removals: Op[] = [];
+  for (const x of targets) {
+    if (!x.node.id) continue;
+    if (x.auto) {
+      const key = x.auto.pool.id ?? "root";
+      const entry = excluded.get(key) ?? { pool: x.auto.pool, instances: [] };
+      entry.instances.push(x.node.instance ?? "");
+      excluded.set(key, entry);
+    } else if (!x.isRoot) {
+      removals.push({ op: "remove", route: graph.id, node: x.node.id });
+    }
   }
-  if (!graph.root.id) return [];
-  const chain = freshId(graph, "chain");
-  return [
-    { op: "wrap", route, nodes: [graph.root.id], kind: "chain", id: chain },
-    { op: "add", route, parent: chain, node: stage },
-  ];
+  return [...[...excluded.values()].map((e) => excludeAutoOp(graph, e.pool, e.instances)), ...removals];
 }
 
 /** The fragment a copy puts on the clipboard. */
 export function fragmentOf(nodes: readonly RouteNode[]): Fragment {
   return { liftgate: "route-fragment", version: 1, nodes: nodes.map((n) => structuredClone(n)) };
+}
+
+/** `nodes` without their own ids, which a paste gives anew. */
+export function withoutIds(nodes: readonly RouteNode[]): RouteNode[] {
+  return nodes.map(({ id: _id, ...node }) => node);
+}
+
+/** A saved fragment in a few words: its description, else what it holds. */
+export function fragmentSummary(saved: SavedFragment): string {
+  return saved.description || saved.fragment.nodes.map((n) => n.instance ?? n.route ?? n.kind).join(", ");
 }
 
 /** A fragment from pasted text: a fragment, a node, a list of nodes, or a whole graph. */
@@ -431,9 +439,6 @@ export function draftGraph(view: ChangesetView | null | undefined, id: string): 
   return view.config?.graphs[id] ?? null;
 }
 
-/** Whether a scope is the configuration's. */
-export const isConfigScope = (scope: Scope): scope is "config" => scope === "config";
-
 /** "4 m 10 s" style countdown. */
 export function remaining(untilMs: number, nowMs: number): string {
   const secs = Math.max(0, Math.round((untilMs - nowMs) / 1000));
@@ -448,9 +453,28 @@ export type Grid = string[][];
 
 /** The editor's grid of node ids (a stage's members, or the stage node itself). */
 export function gridOf(graph: RouteGraph, instances: readonly InstanceView[]): Grid {
-  return stagesOf(graph).map((s) =>
-    s.node.kind === "pool" ? membersOf(s.node, instances).map((m) => m.node.id ?? "") : [s.node.id ?? ""],
-  );
+  return stagesOf(graph).map((s) => stageMembers(s.node, instances).map((m) => m.node.id ?? ""));
+}
+
+/**
+ * Every instance the graph routes to, in the order it names them: with the first instance node
+ * that names it, or `null` for one only automatic membership adds.
+ */
+export function graphInstances(
+  graph: RouteGraph,
+  instances: readonly InstanceView[],
+): Array<{ id: string; node: RouteNode | null }> {
+  const seen = new Map<string, RouteNode | null>();
+  const walk = (n: RouteNode): void => {
+    if (n.kind === "instance" && n.instance && !seen.has(n.instance)) seen.set(n.instance, n);
+    for (const c of childrenOf(n)) walk(c);
+    const auto = n.auto_members;
+    if (auto) {
+      for (const i of instances) if (i.automatic && !seen.has(i.id) && !(auto.exclude ?? []).includes(i.id)) seen.set(i.id, null);
+    }
+  };
+  walk(graph.root);
+  return [...seen].map(([id, node]) => ({ id, node }));
 }
 
 /** The card next to `id` in direction `dir` (the first card when nothing is selected). */
@@ -528,7 +552,7 @@ export function memberOfLeaf(members: readonly RouteNode[], leaf: string): strin
     const below = (n: RouteNode): boolean =>
       n.id === leaf ||
       (!!n.id && (leaf.startsWith(`${n.id}:`) || leaf.startsWith(`${n.id}.`))) ||
-      [...(n.members ?? []), ...(n.stages ?? [])].some(below);
+      childrenOf(n).some(below);
     if (below(member)) return id;
   }
   return undefined;
@@ -545,6 +569,41 @@ export function moveOps(graph: RouteGraph, node: string, parent: string | null, 
   return [
     ...addStageNodeOps(graph, { id: stage, kind: "pool", select: "priority", members: [] }, { errors: ["quota_exhausted"] }),
     { op: "move", route, node, parent: stage },
+  ];
+}
+
+/** How a card dropped on another goes: wrapped with it in a new pool or chain, into its group, or before it. */
+export type DropHow = "pool" | "chain" | "into" | "before";
+
+/** Ops that drop card `moving` on card `onto` as `how` says; none on itself or on the root. */
+export function dropOps(graph: RouteGraph, moving: string, onto: string, how: DropHow): Op[] {
+  if (moving === onto) return [];
+  const parent = locate(graph, onto)?.parent;
+  if (!parent?.id) return [];
+  const route = graph.id;
+  const siblings = childrenOf(parent);
+  const index = siblings.findIndex((s) => s.id === onto);
+  if (how === "into") return [{ op: "move", route, node: moving, parent: onto }];
+  if (how === "before") return [{ op: "move", route, node: moving, parent: parent.id, index }];
+  // Only side by side can they be wrapped: a card from elsewhere moves in after `onto` first.
+  const beside = siblings.some((s) => s.id === moving);
+  return [
+    ...(beside ? [] : [{ op: "move" as const, route, node: moving, parent: parent.id, index: index + 1 }]),
+    { op: "wrap", route, nodes: [onto, moving], kind: how },
+  ];
+}
+
+/** Ops that drop card `moving` on a stage: it moves in (a stage that is one node becomes a pool first). */
+export function dropOnStageOps(graph: RouteGraph, moving: string, stage: RouteNode): Op[] {
+  const route = graph.id;
+  if (!stage.id || moving === stage.id) return [];
+  if (stage.kind === "pool") {
+    return (stage.members ?? []).some((x) => x.id === moving) ? [] : [{ op: "move", route, node: moving, parent: stage.id }];
+  }
+  const pool = freshId(graph, "pool");
+  return [
+    { op: "wrap", route, nodes: [stage.id], kind: "pool", id: pool },
+    { op: "move", route, node: moving, parent: pool },
   ];
 }
 
@@ -570,7 +629,7 @@ export function summarize(node: RouteNode): { instances: number; stages: number 
   const walk = (n: RouteNode): void => {
     if (n.kind === "instance") instances += 1;
     if (n.kind === "chain") stages += (n.stages ?? []).length;
-    for (const c of [...(n.members ?? []), ...(n.stages ?? [])]) walk(c);
+    for (const c of childrenOf(n)) walk(c);
   };
   walk(node);
   return { instances, stages: Math.max(1, stages) };

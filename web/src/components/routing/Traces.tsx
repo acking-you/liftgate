@@ -7,17 +7,14 @@ import { Dot, EmptyState, Segmented } from "@/components/ui";
 import { useRevisionResource } from "@/hooks/useResource";
 import { useI18n } from "@/lib/i18n";
 import type { RoutingApi } from "@/lib/routing";
-import type { ErrorClass, InstanceView, RouteGraph, RouteTrace, TraceStatus, TraceStep } from "@/types/routing";
+import type { InstanceView, RouteGraph, RouteTrace, TraceStatus, TraceStep } from "@/types/routing";
 import { GraphView, traceMarks } from "./GraphView";
-
-const classLabel = (classes: Record<string, string>, cls: ErrorClass | undefined): string =>
-  cls ? (classes[cls] ?? cls) : "";
+import { classLabel } from "./labels";
 
 /** One line per routing step, then the result. */
 export function TraceSteps({ trace }: { trace: RouteTrace }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.traces;
-  const cls = m.routing.classes as Record<string, string>;
   const line = (step: TraceStep): { text: string; tone: "ok" | "warn" | "err" | "neutral" } => {
     switch (step.step) {
       case "unknown_model":
@@ -39,11 +36,11 @@ export function TraceSteps({ trace }: { trace: RouteTrace }): React.JSX.Element 
       case "attempt":
         return step.outcome === "ok"
           ? { text: t.attemptOk(step.instance + (step.model ? ` (${step.model})` : ""), step.first_byte_ms ?? step.elapsed_ms), tone: "ok" }
-          : { text: t.attemptFailed(step.instance, classLabel(cls, step.error), step.elapsed_ms), tone: "err" };
+          : { text: t.attemptFailed(step.instance, classLabel(m, step.error), step.elapsed_ms), tone: "err" };
       case "failover":
-        return { text: t.failover(step.node, classLabel(cls, step.error), step.to, t.via[step.via] ?? ""), tone: "warn" };
+        return { text: t.failover(step.node, classLabel(m, step.error), step.to, t.via[step.via] ?? ""), tone: "warn" };
       case "cooldown":
-        return { text: t.cooldownStep(step.instance, classLabel(cls, step.error)), tone: "warn" };
+        return { text: t.cooldownStep(step.instance, classLabel(m, step.error)), tone: "warn" };
       default:
         return { text: "…", tone: "neutral" };
     }
@@ -70,7 +67,7 @@ export function TraceSteps({ trace }: { trace: RouteTrace }): React.JSX.Element 
       </ol>
       <p className="m-0 text-[13px] font-medium text-fg">
         {t.resultLine(status, trace.result.instance ?? "—", trace.result.duration_ms)}
-        {trace.result.error ? ` · ${classLabel(cls, trace.result.error)}` : ""}
+        {trace.result.error ? ` · ${classLabel(m, trace.result.error)}` : ""}
       </p>
     </div>
   );
@@ -80,7 +77,7 @@ const statusTone = (s: TraceStatus): "ok" | "err" | "accent" | "neutral" =>
   s === "ok" ? "ok" : s === "running" ? "accent" : s === "failed" || s === "rejected" ? "err" : "neutral";
 
 /** The attempts of a trace, in order: `agy ✗ → anthropic`. */
-export function attemptsOf(trace: RouteTrace): string {
+function attemptsOf(trace: RouteTrace): string {
   return trace.steps
     .filter((s): s is Extract<TraceStep, { step: "attempt" }> => s.step === "attempt")
     .map((s) => (s.outcome === "ok" ? s.instance : `${s.instance} ✗`))
@@ -183,7 +180,7 @@ export function TraceSheet({
               <GraphView
                 graph={graph}
                 instances={instances}
-                marks={traceMarks(trace, { candidate: t.candidate, skipped: t.skippedWhy, classes: m.routing.classes as Record<string, string> })}
+                marks={traceMarks(trace, { candidate: t.candidate, skipped: t.skippedWhy, classLabel: (cls) => classLabel(m, cls) })}
               />
             </div>
           )}
