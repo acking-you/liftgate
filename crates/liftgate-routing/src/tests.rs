@@ -64,6 +64,7 @@ fn commit_ops(routing: &Routing, ops: &[Op], apply: Apply) -> CommitOutcome {
                 message: None,
                 apply,
                 rebase: false,
+                expect_version: None,
             },
             Author::default(),
             NOW,
@@ -447,6 +448,7 @@ fn a_session_is_tuned_rebound_and_saved_as_a_graph() {
                 fragment,
                 at: Some(draft_graph.root.id.clone()),
                 axis: Axis::Vertical,
+                library: None,
             }],
             NOW,
             &dir(),
@@ -715,4 +717,354 @@ fn catalogs_list_models_with_their_instances_and_shares() {
     assert_eq!(overview.graphs.len(), 1);
     assert!(overview.graphs[0].automatic && overview.graphs[0].default);
     assert_eq!(overview.harnesses.len(), 8);
+}
+
+fn agent() -> Author {
+    Author {
+        kind: AuthorKind::Agent,
+        session: None,
+    }
+}
+
+fn person() -> Author {
+    Author {
+        kind: AuthorKind::Dashboard,
+        session: None,
+    }
+}
+
+#[test]
+fn with_review_on_an_agents_commit_waits_for_a_person() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let events: std::sync::Arc<std::sync::Mutex<Vec<RoutingEvent>>> = std::sync::Arc::default();
+    let sink = std::sync::Arc::clone(&events);
+    routing.set_event_listener(std::sync::Arc::new(move |e: &RoutingEvent| {
+        sink.lock().unwrap().push(e.clone());
+    }));
+    assert!(matches!(
+        routing.set_settings(
+            RoutingSettings {
+                agent_commits: AgentCommits::Review,
+                ..RoutingSettings::default()
+            },
+            &agent(),
+            NOW
+        ),
+        Err(ManageError::PersonOnly)
+    ));
+    routing
+        .set_settings(
+            RoutingSettings {
+                agent_commits: AgentCommits::Review,
+                ..RoutingSettings::default()
+            },
+            &person(),
+            NOW,
+        )
+        .unwrap();
+
+    let cs = routing
+        .open_changeset(Scope::Config, agent(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    let create = Op::CreateRoute {
+        id: rid("coding"),
+        name: None,
+        from: None,
+        root: Some(coding_root()),
+    };
+    routing.apply(&cs, &[create], NOW, &dir()).unwrap();
+    let outcome = routing
+        .commit(
+            &cs,
+            &CommitOptions {
+                message: Some("add coding".into()),
+                ..CommitOptions::default()
+            },
+            agent(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    assert!(!outcome.committed && outcome.awaiting_review);
+    assert!(
+        routing.graph(&rid("coding")).is_none(),
+        "nothing changed yet"
+    );
+    let waiting = routing.changeset(&cs).unwrap().summary;
+    assert_eq!(
+        waiting.submitted.as_ref().unwrap().author.kind,
+        AuthorKind::Agent
+    );
+
+    // A person commits it: the agent's message and name go with it.
+    let done = routing
+        .commit(&cs, &CommitOptions::default(), person(), NOW + 1, &dir())
+        .unwrap();
+    assert!(done.committed);
+    let record = routing.history().into_iter().next().unwrap();
+    assert_eq!(record.message.as_deref(), Some("add coding"));
+    assert_eq!(record.proposed_by.unwrap().kind, AuthorKind::Agent);
+    let seen = events.lock().unwrap();
+    assert!(seen.iter().any(|e| matches!(
+        e,
+        RoutingEvent::Changeset {
+            change: ChangesetChange::Submitted,
+            ..
+        }
+    )));
+    assert!(
+        seen.iter()
+            .any(|e| matches!(e, RoutingEvent::Committed { .. }))
+    );
+}
+
+#[test]
+fn editing_a_submitted_draft_takes_the_submission_back_and_versions_guard_edits() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    routing
+        .set_settings(
+            RoutingSettings {
+                agent_commits: AgentCommits::Review,
+                ..RoutingSettings::default()
+            },
+            &person(),
+            NOW,
+        )
+        .unwrap();
+    let view = routing.open_changeset(Scope::Config, agent(), NOW).unwrap();
+    let cs = view.summary.id;
+    assert_eq!(view.summary.version, 1);
+    let bind = Op::BindHarness {
+        harness: "pi".into(),
+        route: Some(RouteId::default_route()),
+    };
+    let stale = routing.apply_expecting(&cs, std::slice::from_ref(&bind), Some(7), NOW, &dir());
+    assert!(matches!(
+        stale,
+        Err(ManageError::VersionMismatch {
+            expected: 7,
+            actual: 1
+        })
+    ));
+    let edited = routing
+        .apply_expecting(&cs, &[bind], Some(1), NOW, &dir())
+        .unwrap();
+    assert_eq!(edited.summary.version, 2);
+    routing
+        .commit(&cs, &CommitOptions::default(), agent(), NOW, &dir())
+        .unwrap();
+    assert!(routing.changeset(&cs).unwrap().summary.submitted.is_some());
+    routing.undo(&cs, &dir()).unwrap();
+    assert!(routing.changeset(&cs).unwrap().summary.submitted.is_none());
+}
+
+#[test]
+fn the_fragment_library_saves_pastes_by_name_and_deletes() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let fragment = Fragment::of(vec![Node::instance(nid_any(), pid("anthropic"))]);
+    let bad = SavedFragment {
+        name: "-bad".into(),
+        description: String::new(),
+        fragment: fragment.clone(),
+        saved_ms: 0,
+        author: person(),
+        extra: std::collections::BTreeMap::new(),
+    };
+    assert!(matches!(
+        routing.save_fragment(bad, NOW),
+        Err(ManageError::Fragment(FragmentError::InvalidName))
+    ));
+    routing
+        .save_fragment(
+            SavedFragment {
+                name: "claude-backup".into(),
+                description: "Anthropic as a fallback".into(),
+                fragment,
+                saved_ms: 0,
+                author: person(),
+                extra: std::collections::BTreeMap::new(),
+            },
+            NOW,
+        )
+        .unwrap();
+    assert_eq!(routing.fragments().len(), 1);
+    let cs = routing
+        .open_changeset(Scope::Config, person(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    let paste = |name: &str| Op::Paste {
+        route: Some(RouteId::default_route()),
+        fragment: Fragment::default(),
+        library: Some(name.to_owned()),
+        at: None,
+        axis: Axis::Vertical,
+    };
+    let missing = routing.apply(&cs, &[paste("nope")], NOW, &dir());
+    assert!(matches!(missing, Err(ManageError::Op { index: 0, .. })));
+    let view = routing
+        .apply(&cs, &[paste("claude-backup")], NOW, &dir())
+        .unwrap();
+    let graph = view
+        .config
+        .unwrap()
+        .graphs
+        .get(&RouteId::default_route())
+        .unwrap()
+        .clone();
+    assert_eq!(graph.root.kind, NodeKind::Chain);
+    assert!(graph.root.instances().contains(&pid("anthropic")));
+    assert!(routing.delete_fragment("claude-backup", NOW).unwrap());
+    assert!(routing.fragments().is_empty());
+}
+
+fn nid_any() -> NodeId {
+    NodeId::default()
+}
+
+#[test]
+fn a_revision_is_put_back_through_a_draft_and_revisions_diff() {
+    let root = std::env::temp_dir().join(format!("lg-routing-rev-{}", uuid::Uuid::new_v4()));
+    let routing = Routing::open(Some(&root), &dir(), NOW);
+    commit_ops(
+        &routing,
+        &[Op::CreateRoute {
+            id: rid("coding"),
+            name: Some("One".into()),
+            from: None,
+            root: Some(coding_root()),
+        }],
+        Apply::NextUserTurn,
+    );
+    commit_ops(
+        &routing,
+        &[Op::SetRoute {
+            route: Some(rid("coding")),
+            set: liftgate_route_graph::GraphPatch {
+                name: Some("Two".into()),
+                ..liftgate_route_graph::GraphPatch::default()
+            },
+            clear: Vec::new(),
+        }],
+        Apply::NextUserTurn,
+    );
+    assert_eq!(routing.graph(&rid("coding")).unwrap().revision, 2);
+    let diff = routing.revision_diff(&rid("coding"), 1, None).unwrap();
+    assert_eq!(diff.diff.unwrap().fields, vec!["name".to_owned()]);
+    let draft = routing
+        .open_at_revision(&rid("coding"), 1, person(), NOW, &dir())
+        .unwrap();
+    assert_eq!(
+        draft
+            .config
+            .unwrap()
+            .graphs
+            .get(&rid("coding"))
+            .unwrap()
+            .name,
+        "One"
+    );
+    assert!(matches!(
+        routing.open_at_revision(&rid("coding"), 9, person(), NOW, &dir()),
+        Err(ManageError::UnknownRevision { revision: 9, .. })
+    ));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_tuned_graph_is_made_again_on_a_newer_base_and_noted_on_the_session() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (_, session, _) = run(&routing, request("gpt-5.4", "sess:id:r", true), NOW);
+    let session = session.unwrap();
+    // Tune: add anthropic beside the default pool's members.
+    let cs = routing
+        .open_changeset(Scope::Session(session.clone()), agent(), NOW)
+        .unwrap();
+    let root = cs.session.unwrap().graph.root.id;
+    routing
+        .apply(
+            &cs.summary.id,
+            &[Op::Update {
+                route: None,
+                node: root,
+                set: liftgate_route_graph::NodePatch {
+                    label: Some("tuned".into()),
+                    ..liftgate_route_graph::NodePatch::default()
+                },
+                clear: Vec::new(),
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    routing
+        .commit(
+            &cs.summary.id,
+            &CommitOptions {
+                apply: Apply::NextRequest,
+                message: Some("label it".into()),
+                ..CommitOptions::default()
+            },
+            agent(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    let view = routing.session_view(&session, NOW).unwrap();
+    assert_eq!(view.overlay_base_revision, Some(0));
+    assert_eq!(view.notes.first().unwrap().changes, vec![NoteKind::Tuned]);
+    assert_eq!(
+        view.notes.first().unwrap().message.as_deref(),
+        Some("label it")
+    );
+
+    // The default graph moves on; the tuned copy is behind until it is made again.
+    commit_ops(
+        &routing,
+        &[Op::SetRoute {
+            route: Some(RouteId::default_route()),
+            set: liftgate_route_graph::GraphPatch {
+                name: Some("Everything".into()),
+                ..liftgate_route_graph::GraphPatch::default()
+            },
+            clear: Vec::new(),
+        }],
+        Apply::NextUserTurn,
+    );
+    let view = routing.session_view(&session, NOW).unwrap();
+    assert_eq!(view.overlay_base_live, Some(1));
+    let cs = routing
+        .open_changeset(Scope::Session(session.clone()), person(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    let rebased = routing
+        .apply(&cs, &[Op::RebaseOverlay], NOW, &dir())
+        .unwrap();
+    let graph = rebased.session.unwrap().graph;
+    assert_eq!(graph.name, "Everything");
+    assert_eq!(graph.root.label.as_deref(), Some("tuned"));
+}
+
+#[test]
+fn failure_stats_count_failed_attempts_by_class() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (mut routed, _) = routing
+        .route(request("gpt-5.4", "sess:id:s", true), &dir(), NOW)
+        .unwrap();
+    let _ = routing.failed(&mut routed, ErrorClass::RateLimited, None, NOW + 1, &dir());
+    routing.gave_up(routed, Some(ErrorClass::RateLimited), NOW + 1);
+    let stats = routing.failure_stats(Some("default"), NOW - 1);
+    assert_eq!(stats.traces, 1);
+    assert_eq!(stats.classes.get("rate_limited"), Some(&1));
+    assert_eq!(
+        stats
+            .instances
+            .get("openai")
+            .and_then(|m| m.get("rate_limited")),
+        Some(&1)
+    );
+    assert_eq!(routing.failure_stats(Some("coding"), 0).traces, 0);
 }

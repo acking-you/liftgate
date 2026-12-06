@@ -380,7 +380,8 @@ impl RouteObserver {
                 let class = crate::error::acp_error_class(source);
                 let mut routed = self.routed;
                 if let Some(class) = class {
-                    let dir = GatewayDirectory::new(&self.registry, None, Some(&self.telemetry));
+                    let dir = GatewayDirectory::new(&self.registry, None, Some(&self.telemetry))
+                        .with_quota(self.registry.quota_cache());
                     let _ = routing.failed(&mut routed, class, None, now, &dir);
                 }
                 routing.gave_up(routed, class, now);
@@ -604,7 +605,8 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
                     let class = error.error_class();
                     let now = crate::telemetry::unix_timestamp_ms();
                     if let Some(class) = class {
-                        let dir = GatewayDirectory::new(&registry, None, Some(telemetry));
+                        let dir = GatewayDirectory::new(&registry, None, Some(telemetry))
+                            .with_quota(registry.quota_cache());
                         let _ = registry
                             .routing()
                             .failed(&mut routed, class, None, now, &dir);
@@ -653,7 +655,8 @@ pub async fn execute_provider_aware_turn_with_affinity<B: AcpBackend>(
         let next = {
             let (registry, agy) = attempts.directory();
             let live = agy.as_deref().map(|pool| pool as &dyn LiveCatalogs);
-            let dir = GatewayDirectory::new(&registry, live, Some(telemetry));
+            let dir = GatewayDirectory::new(&registry, live, Some(telemetry))
+                .with_quota(registry.quota_cache());
             registry
                 .routing()
                 .failed(&mut routed, class, None, now, &dir)

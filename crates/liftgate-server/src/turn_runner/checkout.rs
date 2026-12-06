@@ -34,7 +34,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         .requested_model
         .clone()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| cfg.default_model.as_str().to_owned());
+        .unwrap_or_else(|| cfg.default_model.get().as_str().to_owned());
     let task_guard = telemetry.begin_task(
         response_id.clone(),
         protocol,
@@ -53,12 +53,12 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         Some(AuxiliaryTaskKind::SessionTitleOrTopic) => {
             crate::title_model::title_model(cfg.title_model_file.as_deref()).await
         }
-        Some(_) => select_fastest_gemini_model(&available, &cfg.default_model),
+        Some(_) => select_fastest_gemini_model(&available, &cfg.default_model.get()),
         None => resolve_model_id(
             req.requested_model.as_deref(),
             req.model_selection_effort(),
             &available,
-            &cfg.default_model,
+            &cfg.default_model.get(),
         ),
     };
     if let Some(kind) = req.auxiliary_task {

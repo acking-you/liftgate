@@ -586,6 +586,18 @@ impl ProviderRegistry {
         self.read_guard().effective_proxy(profile)
     }
 
+    /// The outbound proxy instances without one of their own use.
+    #[must_use]
+    pub fn default_proxy(&self) -> Option<ProxyUrl> {
+        self.read_guard().default_proxy.clone()
+    }
+
+    /// Changes the outbound proxy instances without one of their own use. Requests from now on
+    /// use it: an `agy` instance whose proxy changed starts a new process at its next request.
+    pub fn set_default_proxy(&self, proxy: Option<ProxyUrl>) {
+        self.write_guard().default_proxy = proxy;
+    }
+
     /// Suggests an unused ID without adopting another account's retained state directory.
     /// Suggestions are advisory. Dashboard creates check again while holding the mutation lock.
     pub fn fresh_instance_id(

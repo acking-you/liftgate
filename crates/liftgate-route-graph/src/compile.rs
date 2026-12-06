@@ -4,11 +4,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use liftgate_types::provider::{OptimizationPolicy, ProviderId};
+use liftgate_types::route::RouteId;
 
 use crate::ids::NodeId;
 use crate::model::{
-    AllCooling, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, ModelRule, Node, NodeKind,
-    ReturnPolicy, RouteGraph, Select, Stick, UnknownModel, When,
+    AllCooling, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, MAX_EXPANDED_NODES,
+    MAX_REFERENCE_DEPTH, ModelRule, Node, NodeKind, ReturnPolicy, RouteGraph, Select, Stick,
+    UnknownModel, When,
 };
 
 /// A compiled graph.
@@ -23,6 +25,8 @@ pub struct CompiledGraph {
     pub qualified: bool,
     nodes: Vec<CNode>,
     index: HashMap<NodeId, usize>,
+    /// Ids two compiled nodes share (an expanded node and a node of the document, say).
+    duplicates: Vec<NodeId>,
 }
 
 /// One node of a [`CompiledGraph`].
@@ -36,6 +40,8 @@ pub struct CNode {
     pub model_weights: BTreeMap<String, u32>,
     pub when: Option<When>,
     pub optimization: Option<OptimizationPolicy>,
+    /// The graph this node stands for, when it is a `route` node expanded in place.
+    pub reference: Option<RouteId>,
     pub kind: CKind,
 }
 
@@ -59,8 +65,17 @@ pub enum CKind {
         max_attempts: u8,
         max_failover_ms: u64,
     },
-    /// A kind this version does not know, or a leaf without an instance: never routed to.
+    /// A kind this version does not know, a leaf without an instance, or a `route` node whose
+    /// graph is missing, refers back to itself or nests too deep: never routed to.
     Inert,
+}
+
+/// What expanding `route` nodes needs: the graphs they may name, the instances of automatic
+/// pools, and the graphs being expanded (a reference back into one of them takes nothing).
+struct Expansion<'a> {
+    graphs: &'a BTreeMap<RouteId, RouteGraph>,
+    instances: &'a [ProviderId],
+    stack: Vec<RouteId>,
 }
 
 impl CNode {
@@ -95,11 +110,27 @@ impl CompiledGraph {
     /// The arena index of the root.
     pub const ROOT: usize = 0;
 
-    /// Compiles `graph`; `instances` (in order) become the members of automatic pools and
-    /// `preferred_fallback` the preferred instance when the graph names none.
+    /// Compiles `graph` on its own (its `route` nodes take nothing); `instances` (in order)
+    /// become the members of automatic pools and `preferred_fallback` the preferred instance
+    /// when the graph names none.
     #[must_use]
     pub fn compile(
         graph: &RouteGraph,
+        instances: &[ProviderId],
+        preferred_fallback: Option<ProviderId>,
+    ) -> Self {
+        Self::compile_in(graph, &BTreeMap::new(), instances, preferred_fallback)
+    }
+
+    /// Compiles `graph`, expanding each `route` node into the graph of `graphs` it names, in
+    /// place: that graph's root takes the node's place (with the node's id, weight and
+    /// condition) and the nodes below it get ids prefixed with `<node>:`. A reference to a
+    /// missing graph, one back into a graph being expanded, or one past
+    /// [`MAX_REFERENCE_DEPTH`] or [`MAX_EXPANDED_NODES`] takes nothing.
+    #[must_use]
+    pub fn compile_in(
+        graph: &RouteGraph,
+        graphs: &BTreeMap<RouteId, RouteGraph>,
         instances: &[ProviderId],
         preferred_fallback: Option<ProviderId>,
     ) -> Self {
@@ -112,8 +143,14 @@ impl CompiledGraph {
             qualified: graph.catalog.qualified,
             nodes: Vec::new(),
             index: HashMap::new(),
+            duplicates: Vec::new(),
         };
-        out.push(&graph.root, None, 0, instances);
+        let mut ctx = Expansion {
+            graphs,
+            instances,
+            stack: vec![graph.id.clone()],
+        };
+        out.push(&graph.root, None, 0, "", &mut ctx);
         out
     }
 
@@ -130,8 +167,15 @@ impl CompiledGraph {
             qualified: false,
             nodes: Vec::new(),
             index: HashMap::new(),
+            duplicates: Vec::new(),
         };
-        out.push(&leaf, None, 0, &[]);
+        let graphs = BTreeMap::new();
+        let mut ctx = Expansion {
+            graphs: &graphs,
+            instances: &[],
+            stack: Vec::new(),
+        };
+        out.push(&leaf, None, 0, "", &mut ctx);
         out
     }
 
@@ -140,23 +184,52 @@ impl CompiledGraph {
         node: &Node,
         parent: Option<usize>,
         slot: usize,
-        instances: &[ProviderId],
+        prefix: &str,
+        ctx: &mut Expansion<'_>,
     ) -> usize {
+        let id = if prefix.is_empty() || node.id.is_unset() {
+            node.id.clone()
+        } else {
+            NodeId::synthetic(format!("{prefix}{}", node.id))
+        };
         let idx = self.nodes.len();
         self.nodes.push(CNode {
-            id: node.id.clone(),
+            id: id.clone(),
             parent,
             slot,
             weight: node.weight,
             model_weights: node.model_weights.clone(),
             when: node.when.clone(),
             optimization: node.optimization.clone(),
+            reference: None,
             kind: CKind::Inert,
         });
-        if !node.id.is_unset() {
-            self.index.entry(node.id.clone()).or_insert(idx);
+        if !id.is_unset() {
+            match self.index.entry(id.clone()) {
+                std::collections::hash_map::Entry::Occupied(_) => self.duplicates.push(id.clone()),
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(idx);
+                }
+            }
         }
-        let kind = match node.kind {
+        let kind = self.kind_of(node, idx, &id, prefix, ctx);
+        if let Some(slot) = self.nodes.get_mut(idx) {
+            slot.kind = kind;
+        }
+        idx
+    }
+
+    /// What `node`, compiled at `idx` under id `id`, does; its children are pushed with
+    /// `prefix`.
+    fn kind_of(
+        &mut self,
+        node: &Node,
+        idx: usize,
+        id: &NodeId,
+        prefix: &str,
+        ctx: &mut Expansion<'_>,
+    ) -> CKind {
+        match node.kind {
             NodeKind::Instance => match &node.instance {
                 Some(instance) => CKind::Instance {
                     instance: instance.clone(),
@@ -169,7 +242,7 @@ impl CompiledGraph {
                     .members
                     .iter()
                     .enumerate()
-                    .map(|(i, child)| self.push(child, Some(idx), i, instances))
+                    .map(|(i, child)| self.push(child, Some(idx), i, prefix, ctx))
                     .collect();
                 if let Some(auto) = &node.auto_members {
                     let explicit = node
@@ -178,17 +251,18 @@ impl CompiledGraph {
                         .filter_map(|m| m.instance.as_ref())
                         .cloned()
                         .collect::<Vec<_>>();
+                    let instances = ctx.instances;
                     for instance in instances {
                         if auto.exclude.contains(instance) || explicit.contains(instance) {
                             continue;
                         }
                         let mut leaf = Node::instance(
-                            NodeId::synthetic(format!("{}.{instance}", node.id)),
+                            NodeId::synthetic(format!("{id}.{instance}")),
                             instance.clone(),
                         );
                         leaf.weight = auto.weights.get(instance).copied();
                         let slot = members.len();
-                        members.push(self.push(&leaf, Some(idx), slot, instances));
+                        members.push(self.push(&leaf, Some(idx), slot, "", ctx));
                     }
                 }
                 CKind::Pool {
@@ -204,18 +278,45 @@ impl CompiledGraph {
                     .stages
                     .iter()
                     .enumerate()
-                    .map(|(i, child)| self.push(child, Some(idx), i, instances))
+                    .map(|(i, child)| self.push(child, Some(idx), i, prefix, ctx))
                     .collect(),
                 ret: node.return_policy.unwrap_or_default(),
                 max_attempts: node.max_attempts.unwrap_or(DEFAULT_MAX_ATTEMPTS).max(1),
                 max_failover_ms: node.max_failover_ms.unwrap_or(DEFAULT_MAX_FAILOVER_MS),
             },
+            NodeKind::Route => self.expand(node, idx, id, ctx),
             NodeKind::Unknown => CKind::Inert,
+        }
+    }
+
+    /// A `route` node at `idx`: the root of the graph it names, in its place.
+    fn expand(&mut self, node: &Node, idx: usize, id: &NodeId, ctx: &mut Expansion<'_>) -> CKind {
+        let Some(route) = &node.route else {
+            return CKind::Inert;
+        };
+        let refused = ctx.stack.contains(route)
+            || ctx.stack.len() > MAX_REFERENCE_DEPTH
+            || self.nodes.len() >= MAX_EXPANDED_NODES;
+        let Some(target) = ctx.graphs.get(route).filter(|_| !refused) else {
+            return CKind::Inert;
         };
         if let Some(slot) = self.nodes.get_mut(idx) {
-            slot.kind = kind;
+            slot.reference = Some(route.clone());
+            if slot.optimization.is_none() {
+                slot.optimization = target.root.optimization.clone();
+            }
         }
-        idx
+        ctx.stack.push(route.clone());
+        let inner = format!("{id}:");
+        let kind = self.kind_of(&target.root, idx, id, &inner, ctx);
+        ctx.stack.pop();
+        kind
+    }
+
+    /// Ids two compiled nodes share; empty for a graph without such a clash.
+    #[must_use]
+    pub fn duplicates(&self) -> &[NodeId] {
+        &self.duplicates
     }
 
     #[must_use]

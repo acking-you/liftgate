@@ -202,6 +202,8 @@ pub struct GatewayDirectory<'a> {
     registry: &'a ProviderRegistry,
     live: Option<&'a dyn LiveCatalogs>,
     telemetry: Option<&'a TelemetryHub>,
+    /// Plan quota as last read: `quota` pools rank by it, quota cooldowns end at its reset.
+    quota: Option<&'a liftgate_provider_quota::QuotaCache>,
     catalogs: RefCell<HashMap<ProviderId, Vec<String>>>,
 }
 
@@ -216,8 +218,16 @@ impl<'a> GatewayDirectory<'a> {
             registry,
             live,
             telemetry,
+            quota: None,
             catalogs: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Reads plan quota from `cache` (never starting a read).
+    #[must_use]
+    pub const fn with_quota(mut self, cache: &'a liftgate_provider_quota::QuotaCache) -> Self {
+        self.quota = Some(cache);
+        self
     }
 }
 
@@ -267,9 +277,61 @@ impl InstanceDirectory for GatewayDirectory<'_> {
         self.telemetry.map_or(0, |t| t.active_turns_on(id.as_str()))
     }
 
+    fn quota_remaining(&self, id: &ProviderId) -> Option<f64> {
+        let now = crate::telemetry::unix_timestamp_ms();
+        let good = self.quota?.latest(id.as_str())?;
+        (now.saturating_sub(good.fetched_at_unix_ms) <= QUOTA_FRESH_MS)
+            .then(|| remaining_share(&good.snapshot))
+            .flatten()
+    }
+
+    fn quota_resets_at_ms(&self, id: &ProviderId) -> Option<u64> {
+        let now = crate::telemetry::unix_timestamp_ms();
+        let good = self.quota?.latest(id.as_str())?;
+        resets_at(&good.snapshot).filter(|at| *at > now)
+    }
+
     fn default_preferred(&self) -> Option<ProviderId> {
         Some(self.registry.active_provider())
     }
+}
+
+/// A plan-quota answer older than this does not rank instances.
+const QUOTA_FRESH_MS: u64 = 15 * 60 * 1_000;
+
+/// The share of plan quota an instance has left: its tightest meter (0 when the provider says
+/// usage is blocked or a meter is used up). `None` when no meter tells.
+fn remaining_share(snapshot: &liftgate_types::quota::QuotaSnapshot) -> Option<f64> {
+    use liftgate_types::quota::MeterStatus;
+
+    if snapshot.blocked {
+        return Some(0.0);
+    }
+    snapshot
+        .groups
+        .iter()
+        .flat_map(|g| &g.meters)
+        .filter(|m| m.status != MeterStatus::Paused)
+        .filter_map(|m| match m.status {
+            MeterStatus::Exhausted => Some(0.0),
+            _ => m.remaining.map(f64::from),
+        })
+        .reduce(f64::min)
+}
+
+/// When a used-up plan quota comes back: the latest reset among the meters that are used up.
+fn resets_at(snapshot: &liftgate_types::quota::QuotaSnapshot) -> Option<u64> {
+    use liftgate_types::quota::MeterStatus;
+
+    snapshot
+        .groups
+        .iter()
+        .flat_map(|g| &g.meters)
+        .filter(|m| {
+            m.status == MeterStatus::Exhausted || m.remaining.is_some_and(|r| f64::from(r) <= 0.0)
+        })
+        .filter_map(|m| m.resets_at_unix_ms)
+        .max()
 }
 
 /// An explicit instance takes the request whether or not it looks ready: its driver reports what
@@ -389,6 +451,14 @@ impl ProviderRuntimeRegistry {
         &self,
     ) -> tokio::sync::broadcast::Receiver<Arc<liftgate_route_graph::RouteTrace>> {
         self.traces.subscribe()
+    }
+
+    /// Every routing event from now on: commits, drafts, settings and fragments.
+    #[must_use]
+    pub fn subscribe_routing_events(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<Arc<liftgate_routing::RoutingEvent>> {
+        self.routing_events.subscribe()
     }
 
     /// The routing coordinator.

@@ -26,6 +26,12 @@ pub struct Fragment {
     pub nodes: Vec<Node>,
 }
 
+impl Default for Fragment {
+    fn default() -> Self {
+        Self::of(Vec::new())
+    }
+}
+
 impl Fragment {
     #[must_use]
     pub fn of(nodes: Vec<Node>) -> Self {

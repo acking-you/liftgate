@@ -946,7 +946,7 @@ fn test_state(
             title_model_file: None,
             spill_dir: Some(spill_dir),
             settings_path: None,
-            default_model: ModelId::try_new("gemini-4-carbon-high").unwrap(),
+            default_model: ModelId::try_new("gemini-4-carbon-high").unwrap().into(),
             acp_mode: AcpModeId::try_new("auto").unwrap(),
             api_key: api_key.map(Arc::<str>::from),
             limits,

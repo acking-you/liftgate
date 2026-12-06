@@ -51,6 +51,11 @@ pub async fn run_route(state_paths: &StatePaths, args: RouteArgs) -> Result<(), 
             RouteCommandOutcome::Committed(r) => print_json(r),
             RouteCommandOutcome::History(r) => print_json(r),
             RouteCommandOutcome::Revisions(r) => print_json(r),
+            RouteCommandOutcome::Compare(r) => print_json(r),
+            RouteCommandOutcome::Fragments(r) => print_json(r),
+            RouteCommandOutcome::Fragment(r) => print_json(r),
+            RouteCommandOutcome::Settings(r) => print_json(r),
+            RouteCommandOutcome::Done(m) => print_json(&json!({ "message": m })),
         }
         return Ok(());
     }
@@ -124,6 +129,54 @@ pub async fn run_route(state_paths: &StatePaths, args: RouteArgs) -> Result<(), 
             }
             println!("{table}");
         }
+        RouteCommandOutcome::Compare(report) => render_compare(&report),
+        RouteCommandOutcome::Fragments(report) => {
+            ui::headline(
+                Tone::Info,
+                &format!("Fragment library ({})", source_label(report.source)),
+            );
+            if report.fragments.is_empty() {
+                ui::note(Tone::Muted, "No fragment saved yet.");
+                ui::cmd_hint(
+                    "Save one",
+                    &format!("{bin} route fragment save <name> --from <route> --node <id>"),
+                );
+                return Ok(());
+            }
+            let now = now_unix_ms();
+            let mut table = ui::new_table(&["Name", "Nodes", "Saved", "By", "Description"]);
+            for f in &report.fragments {
+                let nodes: usize = f
+                    .fragment
+                    .nodes
+                    .iter()
+                    .map(liftgate_route_graph::Node::count)
+                    .sum();
+                table.add_row(vec![
+                    ui::accent_cell(&f.name),
+                    ui::right_cell(nodes.to_string()),
+                    Cell::new(ui::format_relative_ms(f.saved_ms, now)),
+                    Cell::new(author_label(f.author.kind)),
+                    Cell::new(f.description.clone()),
+                ]);
+            }
+            println!("{table}");
+            ui::cmd_hint(
+                "Paste one",
+                &format!("{bin} route fragment paste <name> <route> --commit"),
+            );
+        }
+        RouteCommandOutcome::Fragment(saved) => print_json(&saved.fragment),
+        RouteCommandOutcome::Settings(settings) => {
+            ui::headline(Tone::Info, "Routing settings");
+            let mode = if settings.agent_commits.needs_review() {
+                "review: an agent's commit waits until you commit it"
+            } else {
+                "direct: an agent's commit takes effect like anyone's"
+            };
+            ui::kv("Agent commits", mode);
+        }
+        RouteCommandOutcome::Done(message) => ui::headline(Tone::Ok, &message),
         RouteCommandOutcome::Revisions(report) => {
             ui::headline(
                 Tone::Info,
@@ -307,6 +360,10 @@ fn node_line(node: &Node) -> String {
             }
         }
         NodeKind::Chain => add("chain".to_owned()),
+        NodeKind::Route => add(node.route.as_ref().map_or_else(
+            || "graph (none named)".to_owned(),
+            |route| format!("graph {}", route.to_prefixed()),
+        )),
         NodeKind::Unknown => add("(unknown kind)".to_owned()),
     }
     if let Some(w) = node.weight
@@ -338,7 +395,7 @@ fn print_tree(node: &Node, prefix: &str, last: bool, root: bool) {
     let children: &[Node] = match node.kind {
         NodeKind::Pool => &node.members,
         NodeKind::Chain => &node.stages,
-        NodeKind::Instance | NodeKind::Unknown => &[],
+        NodeKind::Instance | NodeKind::Route | NodeKind::Unknown => &[],
     };
     let child_prefix = if root {
         String::new()
@@ -507,6 +564,13 @@ fn apply_label(apply: Apply) -> &'static str {
 }
 
 fn print_commit(commit: &CommitOutcome) {
+    if commit.awaiting_review {
+        ui::note(
+            Tone::Warn,
+            "Waiting for review: the routing settings make an agent's commit wait until a person commits it (dashboard: pending changes; or `lg route commit <changeset>` from your own terminal).",
+        );
+        return;
+    }
     if !commit.committed {
         ui::note(
             Tone::Muted,
@@ -588,6 +652,47 @@ fn render_diff(report: &DiffReport, bin: &str) {
         "Commit it",
         &format!("{bin} route commit {} -m \"<why>\"", report.changeset.id),
     );
+}
+
+fn render_compare(report: &liftgate_core::route_cmd::CompareReport) {
+    let d = &report.diff;
+    ui::headline(
+        Tone::Info,
+        &format!(
+            "`{}` from revision {} to {}",
+            d.route.to_prefixed(),
+            d.from,
+            d.to
+        ),
+    );
+    let Some(diff) = &d.diff else {
+        ui::note(Tone::Muted, "The two revisions are the same.");
+        return;
+    };
+    if !diff.fields.is_empty() {
+        ui::kv("Graph settings", &diff.fields.join(", "));
+    }
+    let ids = |list: &[liftgate_route_graph::NodeId]| {
+        list.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if !diff.added.is_empty() {
+        ui::kv("Added", &ids(&diff.added));
+    }
+    if !diff.removed.is_empty() {
+        ui::kv("Removed", &ids(&diff.removed));
+    }
+    if !diff.moved.is_empty() {
+        ui::kv("Moved", &ids(&diff.moved));
+    }
+    for change in &diff.changed {
+        ui::kv(
+            &format!("Changed {}", change.node),
+            &change.fields.join(", "),
+        );
+    }
 }
 
 fn render_commit(report: &CommitReport) {

@@ -1,10 +1,10 @@
 use super::*;
 
 fn build_telemetry_snapshot<B: AcpBackend>(state: &AppState<B>) -> GatewayTelemetrySnapshot {
-    let acp_process = state.backend.process_telemetry(
-        state.config.default_model.as_str(),
-        state.config.acp_mode.as_str(),
-    );
+    let default_model = state.config.default_model.get();
+    let acp_process = state
+        .backend
+        .process_telemetry(default_model.as_str(), state.config.acp_mode.as_str());
     let session_pool = state.pool.snapshot();
     let (metrics, cache_telemetry, active_tasks, recent_tasks) = state.telemetry.snapshot_tasks();
     let elastic_io = state.telemetry.elastic_io_snapshot();
@@ -31,7 +31,7 @@ fn build_telemetry_snapshot<B: AcpBackend>(state: &AppState<B>) -> GatewayTeleme
         Vec::new()
     };
     let (_, available_models) =
-        registry.models_for_provider(&active_prov_id, &agy_models, &state.config.default_model);
+        registry.models_for_provider(&active_prov_id, &agy_models, &default_model);
 
     GatewayTelemetrySnapshot {
         generated_at_unix_ms: unix_timestamp_ms(),

@@ -136,7 +136,8 @@ impl<B: AcpBackend> AppState<B> {
             &registry,
             Some(live),
             Some(&self.telemetry),
-        );
+        )
+        .with_quota(registry.quota_cache());
         f(&registry, &dir)
     }
 
@@ -417,6 +418,26 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         .route("/llms.txt", get(handle_llms_txt))
         .route("/api/routing", get(handle_routing_overview::<B>))
         .route("/api/routing/history", get(handle_routing_history::<B>))
+        .route(
+            "/api/routing/settings",
+            get(handle_routing_settings::<B>).put(handle_set_routing_settings::<B>),
+        )
+        .route("/api/routing/events", get(handle_routing_events::<B>))
+        .route(
+            "/api/settings/default-model",
+            get(handle_get_default_model::<B>).put(handle_set_default_model::<B>),
+        )
+        .route(
+            "/api/settings/proxy",
+            get(handle_get_proxy::<B>).put(handle_set_proxy::<B>),
+        )
+        .route("/api/fragments", get(handle_list_fragments::<B>))
+        .route(
+            "/api/fragments/{name}",
+            get(handle_get_fragment::<B>)
+                .put(handle_put_fragment::<B>)
+                .delete(handle_delete_fragment::<B>),
+        )
         .route("/api/routes", get(handle_list_routes::<B>))
         .route("/api/routes/{route_id}", get(handle_get_route::<B>))
         .route(
@@ -431,6 +452,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             "/api/routes/{route_id}/revisions/{revision}",
             get(handle_route_revision::<B>),
         )
+        .route("/api/routes/{route_id}/diff", get(handle_route_diff::<B>))
         .route(
             "/api/changesets",
             get(handle_list_changesets::<B>).post(handle_open_changeset::<B>),
@@ -454,6 +476,10 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         .route(
             "/api/changesets/{changeset_id}/diff",
             get(handle_changeset_diff::<B>),
+        )
+        .route(
+            "/api/changesets/{changeset_id}/catalog",
+            get(handle_changeset_catalog::<B>),
         )
         .route(
             "/api/changesets/{changeset_id}/validate",
@@ -484,6 +510,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         )
         .route("/api/traces", get(handle_list_traces::<B>))
         .route("/api/traces/stream", get(handle_trace_stream::<B>))
+        .route("/api/traces/stats", get(handle_trace_stats::<B>))
         .route("/api/traces/{trace_id}", get(handle_get_trace::<B>))
         .route("/api/instances", get(handle_list_instances::<B>))
         .route(
@@ -655,6 +682,9 @@ use routing_api::*;
 
 mod agent_api;
 use agent_api::*;
+
+mod settings_api;
+use settings_api::*;
 
 mod messages_stream;
 use messages_stream::*;

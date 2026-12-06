@@ -31,7 +31,7 @@ pub(super) async fn test_state_with_mcp(
             title_model_file: None,
             spill_dir: Some(spill_dir),
             settings_path,
-            default_model: ModelId::try_new("gemini-4-carbon-high").unwrap(),
+            default_model: ModelId::try_new("gemini-4-carbon-high").unwrap().into(),
             acp_mode: AcpModeId::try_new("auto").unwrap(),
             api_key: None,
             limits,

@@ -232,6 +232,19 @@ impl QuotaCache {
         });
     }
 
+    /// The newest good answer of any of `provider_id`'s probes, without starting or waiting
+    /// for a read: what routing ranks instances by plan quota with.
+    #[must_use]
+    pub fn latest(&self, provider_id: &str) -> Option<LastGood> {
+        let slots = lock(&self.slots);
+        slots
+            .get(provider_id)?
+            .entries
+            .iter()
+            .filter_map(Entry::last_good)
+            .max_by_key(|good| good.fetched_at_unix_ms)
+    }
+
     /// Last completed answer for exactly this probe, even while a replacement is running.
     /// A cache-only dashboard poll never starts a CLI or waits for one.
     pub fn cached<S: Hash>(

@@ -359,6 +359,12 @@ impl RpcSession {
             StatefulRpcError::Rpc { code, .. } | StatefulRpcError::RateLimited { code, .. } => {
                 QuotaError::Rpc { method, code }
             }
+            // Only turns carry a typed upstream reason; a read that somehow does keeps the
+            // generic server error code.
+            StatefulRpcError::Upstream { .. } => QuotaError::Rpc {
+                method,
+                code: -32000,
+            },
             StatefulRpcError::Timeout { .. } => QuotaError::Timeout {
                 after: self.timeout,
             },

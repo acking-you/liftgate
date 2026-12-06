@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use liftgate_types::provider::ProviderId;
+use liftgate_types::route::RouteId;
 
 use crate::ids::NodeId;
 use crate::model::{Node, NodeKind, RouteGraph};
@@ -14,7 +15,7 @@ impl Node {
         match self.kind {
             NodeKind::Pool => &self.members,
             NodeKind::Chain => &self.stages,
-            NodeKind::Instance | NodeKind::Unknown => &[],
+            NodeKind::Instance | NodeKind::Route | NodeKind::Unknown => &[],
         }
     }
 
@@ -22,7 +23,7 @@ impl Node {
         match self.kind {
             NodeKind::Pool => Some(&mut self.members),
             NodeKind::Chain => Some(&mut self.stages),
-            NodeKind::Instance | NodeKind::Unknown => None,
+            NodeKind::Instance | NodeKind::Route | NodeKind::Unknown => None,
         }
     }
 
@@ -127,6 +128,20 @@ impl Node {
         out
     }
 
+    /// The graphs `route` nodes at and below this node stand for.
+    #[must_use]
+    pub fn references(&self) -> BTreeSet<RouteId> {
+        let mut out = BTreeSet::new();
+        self.visit(&mut |node, _| {
+            if node.kind == NodeKind::Route
+                && let Some(route) = &node.route
+            {
+                out.insert(route.clone());
+            }
+        });
+        out
+    }
+
     /// Whether `id` is this node or below it.
     #[must_use]
     pub fn contains(&self, id: &NodeId) -> bool {
@@ -135,6 +150,12 @@ impl Node {
 }
 
 impl RouteGraph {
+    /// The graphs this graph's `route` nodes stand for.
+    #[must_use]
+    pub fn references(&self) -> BTreeSet<RouteId> {
+        self.root.references()
+    }
+
     #[must_use]
     pub fn find(&self, id: &NodeId) -> Option<&Node> {
         self.root.find(id)

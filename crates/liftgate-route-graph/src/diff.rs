@@ -124,6 +124,7 @@ fn changed_fields(a: &Node, b: &Node) -> Vec<String> {
     check("optimization", a.optimization == b.optimization);
     check("instance", a.instance == b.instance);
     check("models", a.models == b.models);
+    check("route", a.route == b.route);
     check("auto_members", a.auto_members == b.auto_members);
     check("select", a.select == b.select);
     check("stick", a.stick == b.stick);

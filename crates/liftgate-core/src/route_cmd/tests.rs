@@ -264,3 +264,153 @@ async fn sessions_need_a_running_gateway() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn fragments_settings_comparisons_and_graph_members_work_offline() {
+    use crate::cli::{
+        FragmentArgs, FragmentNameArg, FragmentPasteArgs, FragmentSaveArgs, RouteCompareArgs,
+        RouteSettingsArgs,
+    };
+
+    let (paths, root) = temp_state("library");
+    execute_route_command(
+        &paths,
+        Some(RouteCommand::Add(Box::new(add_args(
+            "backup",
+            &["agy"],
+            &[],
+        )))),
+    )
+    .await
+    .expect("backup graph");
+    // A member may be another graph.
+    let added = execute_route_command(
+        &paths,
+        Some(RouteCommand::Add(Box::new(add_args(
+            "coding",
+            &["agy=70"],
+            &["route:backup"],
+        )))),
+    )
+    .await
+    .expect("graph member");
+    let RouteCommandOutcome::Staged(report) = added else {
+        panic!("expected a staged edit, got {added:?}");
+    };
+    assert!(report.commit.as_ref().is_some_and(|c| c.committed));
+    let link = RoutingLink::connect(&paths).await.expect("link");
+    let coding = link
+        .graph(&parse_route_id("coding").unwrap())
+        .await
+        .unwrap();
+    assert!(
+        coding
+            .references()
+            .contains(&parse_route_id("backup").unwrap())
+    );
+
+    let saved = execute_route_command(
+        &paths,
+        Some(RouteCommand::Fragment(FragmentArgs {
+            action: Some(FragmentCommand::Save(FragmentSaveArgs {
+                name: "primary-pool".to_owned(),
+                from: Some("coding".to_owned()),
+                node: vec!["primary".to_owned()],
+                file: None,
+                description: Some("the primary pool".to_owned()),
+            })),
+        })),
+    )
+    .await
+    .expect("save fragment");
+    assert!(matches!(saved, RouteCommandOutcome::Done(_)), "{saved:?}");
+    let listed = execute_route_command(
+        &paths,
+        Some(RouteCommand::Fragment(FragmentArgs { action: None })),
+    )
+    .await
+    .expect("list fragments");
+    let RouteCommandOutcome::Fragments(list) = listed else {
+        panic!("expected fragments");
+    };
+    assert_eq!(list.fragments.len(), 1);
+    let pasted = execute_route_command(
+        &paths,
+        Some(RouteCommand::Fragment(FragmentArgs {
+            action: Some(FragmentCommand::Paste(FragmentPasteArgs {
+                name: "primary-pool".to_owned(),
+                route: "backup".to_owned(),
+                at: None,
+                axis: "vertical".to_owned(),
+                stage: StageArgs {
+                    commit: true,
+                    ..StageArgs::default()
+                },
+            })),
+        })),
+    )
+    .await
+    .expect("paste fragment");
+    assert!(
+        matches!(pasted, RouteCommandOutcome::Staged(_)),
+        "{pasted:?}"
+    );
+    // Each command reads the store afresh; so does this look.
+    let link = RoutingLink::connect(&paths).await.expect("link");
+    let backup = link
+        .graph(&parse_route_id("backup").unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        backup.root.kind,
+        NodeKind::Chain,
+        "pasted below as a new stage"
+    );
+    let compared = execute_route_command(
+        &paths,
+        Some(RouteCommand::Compare(RouteCompareArgs {
+            id: "backup".to_owned(),
+            from: 1,
+            to: None,
+        })),
+    )
+    .await
+    .expect("compare");
+    let RouteCommandOutcome::Compare(report) = compared else {
+        panic!("expected a comparison");
+    };
+    assert!(report.diff.diff.is_some());
+    let removed = execute_route_command(
+        &paths,
+        Some(RouteCommand::Fragment(FragmentArgs {
+            action: Some(FragmentCommand::Remove(FragmentNameArg {
+                name: "primary-pool".to_owned(),
+            })),
+        })),
+    )
+    .await
+    .expect("remove fragment");
+    assert!(matches!(removed, RouteCommandOutcome::Done(_)));
+
+    let settings = execute_route_command(
+        &paths,
+        Some(RouteCommand::Settings(RouteSettingsArgs {
+            agent_commits: Some("review".to_owned()),
+        })),
+    )
+    .await
+    .expect("settings");
+    let RouteCommandOutcome::Settings(settings) = settings else {
+        panic!("expected settings");
+    };
+    assert!(settings.agent_commits.needs_review());
+    let bad = execute_route_command(
+        &paths,
+        Some(RouteCommand::Settings(RouteSettingsArgs {
+            agent_commits: Some("sometimes".to_owned()),
+        })),
+    )
+    .await;
+    assert!(matches!(bad, Err(CliError::UnknownAgentCommits { .. })));
+    let _ = std::fs::remove_dir_all(&root);
+}

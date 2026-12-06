@@ -47,6 +47,9 @@ use crate::{
 
 const MAX_STDERR_LINES: usize = 100;
 
+/// What a request for an `agy` session answers when the CLI is not installed.
+const AGY_NOT_INSTALLED: &str = "Antigravity CLI (`agy`) is not installed; run `lg agy install` or select another provider (`lg provider use <id>`, or `-P <id>` on a launcher)";
+
 /// How a backend launches `agy`, so `agy usage` quota reads run the same program behind the
 /// same proxy as its turns.
 #[derive(Clone, Debug)]
@@ -191,10 +194,9 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         async move {
             match fut {
                 Some(f) => f.await,
-                None => Err(AcpError::Rpc {
+                None => Err(AcpError::AgentNotInstalled {
                     method: "session/new",
-                    code: -32000,
-                    message: "Antigravity CLI (`agy`) is not installed; run `lg agy install` or select another provider (`lg provider use <id>`, or `-P <id>` on a launcher)".to_owned(),
+                    message: AGY_NOT_INSTALLED,
                 }),
             }
         }
@@ -211,10 +213,9 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         async move {
             match fut {
                 Some(f) => f.await,
-                None => Err(AcpError::Rpc {
+                None => Err(AcpError::AgentNotInstalled {
                     method: "session/new",
-                    code: -32000,
-                    message: "Antigravity CLI (`agy`) is not installed; run `lg agy install` or select another provider (`lg provider use <id>`, or `-P <id>` on a launcher)".to_owned(),
+                    message: AGY_NOT_INSTALLED,
                 }),
             }
         }
@@ -264,10 +265,9 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         async move {
             match fut {
                 Some(f) => f.await,
-                None => Err(AcpError::Rpc {
+                None => Err(AcpError::AgentNotInstalled {
                     method: "session/prompt",
-                    code: -32000,
-                    message: "Antigravity CLI (`agy`) is not installed".to_owned(),
+                    message: "Antigravity CLI (`agy`) is not installed",
                 }),
             }
         }

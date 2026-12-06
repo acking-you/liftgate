@@ -51,6 +51,14 @@ pub enum StatefulRpcError {
     #[error("JSON-RPC error ({code}): {message}")]
     Rpc { code: i64, message: String },
 
+    /// The upstream failed the turn and said why in a typed field (Codex `codexErrorInfo`, the
+    /// ACP `auth_required` error code).
+    #[error("upstream failed the turn ({kind:?}): {message}")]
+    Upstream {
+        kind: UpstreamFailure,
+        message: String,
+    },
+
     #[error("stateful provider turn timed out after {elapsed_ms} ms")]
     Timeout { elapsed_ms: u64 },
 }
@@ -65,9 +73,57 @@ impl StatefulRpcError {
             | Self::ProcessGroup(_)
             | Self::Json(_)
             | Self::Rpc { .. }
+            | Self::Upstream { .. }
             | Self::Timeout { .. } => false,
             Self::ChannelClosed => true,
         }
+    }
+}
+
+/// Why an upstream failed a turn, as its typed error says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpstreamFailure {
+    QuotaExhausted,
+    ContextOverflow,
+    /// Signed out, or the sign-in expired.
+    AuthRequired,
+    /// The upstream rejected the request itself.
+    InvalidRequest,
+    /// The upstream's servers failed or are overloaded.
+    Unavailable,
+    /// The connection to the upstream failed or dropped.
+    Connection,
+}
+
+/// The ACP error code for "authentication required".
+pub const ACP_AUTH_REQUIRED: i64 = -32000;
+
+impl UpstreamFailure {
+    /// Codex's `codexErrorInfo` (a string, or an object keyed by the variant), by its tag only.
+    #[must_use]
+    pub fn from_codex_error_info(info: &serde_json::Value) -> Option<Self> {
+        let tag = match info {
+            serde_json::Value::String(tag) => tag.as_str(),
+            serde_json::Value::Object(map) if map.len() == 1 => map.keys().next()?.as_str(),
+            _ => return None,
+        };
+        let tag: String = tag
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        Some(match tag.as_str() {
+            "usagelimitexceeded" => Self::QuotaExhausted,
+            "contextwindowexceeded" => Self::ContextOverflow,
+            "unauthorized" => Self::AuthRequired,
+            "badrequest" => Self::InvalidRequest,
+            "internalservererror" | "serveroverloaded" => Self::Unavailable,
+            "httpconnectionfailed"
+            | "responsestreamconnectionfailed"
+            | "responsestreamdisconnected"
+            | "responsetoomanyfailedattempts" => Self::Connection,
+            _ => return None,
+        })
     }
 }
 

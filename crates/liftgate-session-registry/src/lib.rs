@@ -14,7 +14,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use liftgate_route_graph::{CompiledGraph, NodeId, RouteGraph, RouteId, RouteSource, SessionRoute};
+use liftgate_route_graph::{
+    CompiledGraph, NodeId, Op, RouteGraph, RouteId, RouteSource, SessionRoute,
+};
 use liftgate_types::provider::{OptimizationPolicy, ProviderId};
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +29,10 @@ pub const MAX_ROUTES_PER_SESSION: usize = 8;
 /// A session expires this long after its last activity (7 days).
 pub const SESSION_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ALIAS_BYTES: usize = 320;
+/// The key of a session's tuned graph in [`SessionRecord::routes`]. A route id starts with a
+/// letter or digit, so no graph shares it; a tuned graph ends with the gateway, so loading drops
+/// the session's place in it.
+pub const OVERLAY_ROUTE: &str = "@overlay";
 
 /// A session's stable id: `ses_` and 12 hex digits.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -101,6 +107,8 @@ pub struct Overlay {
     pub base: String,
     pub base_revision: u64,
     pub committed_ms: u64,
+    /// The edits that made it from the base graph, to make it again on a newer version.
+    pub ops: Vec<Op>,
 }
 
 /// Committed changes that take effect at the session's next user turn (or next request).
@@ -135,7 +143,7 @@ pub struct SessionRecord {
     /// graph and above its harness's binding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graph: Option<RouteId>,
-    /// Graph key (`default`, a graph id, `instance:<id>`, `overlay`) → the session's place.
+    /// Graph key (`default`, a graph id, `instance:<id>`, [`OVERLAY_ROUTE`]) → the session's place.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub routes: BTreeMap<String, SessionRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,8 +322,9 @@ impl SessionRegistry {
             ..Inner::default()
         };
         if let Some(stored) = liftgate_state_file::read_json_lenient::<StoredSessions>(&path) {
-            for record in stored.sessions {
+            for mut record in stored.sessions {
                 if !Inner::expired(&record, now_ms) {
+                    record.routes.remove(OVERLAY_ROUTE);
                     inner.insert(record);
                 }
             }

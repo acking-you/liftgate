@@ -127,7 +127,7 @@ echo '{"status":"ok","plan":"SuperGrok","period":"weekly","usedPercent":25,"rese
             title_model_file: None,
             spill_dir: None,
             settings_path: Some(dir.join("settings.json")),
-            default_model: ModelId::fallback_primary(),
+            default_model: ModelId::fallback_primary().into(),
             acp_mode: AcpModeId::try_new("agent").unwrap(),
             api_key: None,
             limits,

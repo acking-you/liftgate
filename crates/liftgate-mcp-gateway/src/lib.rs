@@ -18,6 +18,10 @@ pub fn supports_version(version: &str) -> bool {
 }
 
 const RESOURCE_PREFIX: &str = "liftgate://guide/";
+const ROUTES_URI: &str = "liftgate://routes";
+const ROUTE_PREFIX: &str = "liftgate://routes/";
+const SESSION_PREFIX: &str = "liftgate://sessions/";
+const OWN_ROUTE_URI: &str = "liftgate://sessions/self/route";
 
 const INSTRUCTIONS: &str = "Liftgate routes this harness's model requests to provider instances through route graphs. Read liftgate://guide/self-tuning (or call liftgate_guide_topic with topic self-tuning) before changing routing. Routing rules change only when a changeset is committed: open one (liftgate_changeset_open, scope {\"session\": \"self\"} for your own session), apply all edits (liftgate_changeset_edit), check them (liftgate_changeset_simulate, liftgate_changeset_diff), then commit once (liftgate_changeset_commit). Do not commit after every edit. Your requests keep the old routing until the commit, and pick up the change at the next user turn.";
 
@@ -32,7 +36,7 @@ pub enum Outcome {
     Call(ApiCall),
 }
 
-/// The API call a tool makes.
+/// The API call a tool, or the read of a live resource, makes.
 #[derive(Debug)]
 pub struct ApiCall {
     id: Value,
@@ -41,13 +45,40 @@ pub struct ApiCall {
     /// The path with its parameters filled in, and the query string.
     pub path_and_query: String,
     pub body: Option<Value>,
+    /// The resource read, when the call reads one rather than runs a tool.
+    pub resource: Option<String>,
 }
 
 impl ApiCall {
-    /// The JSON-RPC reply carrying the API's answer as the tool result.
+    /// The JSON-RPC reply carrying the API's answer: the tool result, or the resource's
+    /// contents.
     #[must_use]
     pub fn finish(self, status: u16, body: &[u8]) -> Value {
         let ok = (200..300).contains(&status);
+        if let Some(uri) = self.resource {
+            return if ok {
+                reply(
+                    self.id,
+                    json!({ "contents": [{
+                        "uri": uri,
+                        "mimeType": "application/json",
+                        "text": String::from_utf8_lossy(body),
+                    }] }),
+                )
+            } else if status == 404 {
+                error(
+                    self.id,
+                    RESOURCE_NOT_FOUND,
+                    format!("resource `{uri}` not found"),
+                )
+            } else {
+                error(
+                    self.id,
+                    INTERNAL_ERROR,
+                    format!("reading `{uri}` failed with status {status}"),
+                )
+            };
+        }
         let text = if body.iter().all(u8::is_ascii_whitespace) {
             if ok {
                 "{\"ok\":true}".to_owned()
@@ -89,6 +120,8 @@ pub const INVALID_PARAMS: i64 = -32602;
 pub const PARSE_ERROR: i64 = -32700;
 /// MCP: no such resource.
 pub const RESOURCE_NOT_FOUND: i64 = -32002;
+/// JSON-RPC: the server failed.
+pub const INTERNAL_ERROR: i64 = -32603;
 
 /// The reply to a body that is not JSON.
 #[must_use]
@@ -127,8 +160,11 @@ pub fn handle(message: &Value, version: &str) -> Outcome {
         "tools/list" => Outcome::Reply(reply(id, json!({ "tools": tools() }))),
         "tools/call" => call(id, &params),
         "resources/list" => Outcome::Reply(reply(id, json!({ "resources": resources() }))),
-        "resources/templates/list" => Outcome::Reply(reply(id, json!({ "resourceTemplates": [] }))),
-        "resources/read" => Outcome::Reply(read_resource(id, &params)),
+        "resources/templates/list" => Outcome::Reply(reply(
+            id,
+            json!({ "resourceTemplates": resource_templates() }),
+        )),
+        "resources/read" => read_resource(id, &params),
         _ => Outcome::Reply(error(
             id,
             METHOD_NOT_FOUND,
@@ -188,7 +224,7 @@ pub fn tools() -> Vec<Value> {
 }
 
 fn resources() -> Vec<Value> {
-    topics()
+    let mut out: Vec<Value> = topics()
         .iter()
         .map(|t| {
             json!({
@@ -199,24 +235,89 @@ fn resources() -> Vec<Value> {
                 "mimeType": "text/markdown",
             })
         })
-        .collect()
+        .collect();
+    out.push(json!({
+        "uri": OWN_ROUTE_URI,
+        "name": "own-route",
+        "title": "Your session's routing",
+        "description": "The session this connection's launch runs: the graph it uses (tuned or not), its bindings and pending changes.",
+        "mimeType": "application/json",
+    }));
+    out.push(json!({
+        "uri": ROUTES_URI,
+        "name": "routes",
+        "title": "Every route graph",
+        "description": "Each graph's summary: default, bindings, instances, stages.",
+        "mimeType": "application/json",
+    }));
+    out
 }
 
-fn read_resource(id: Value, params: &Value) -> Value {
+fn resource_templates() -> Vec<Value> {
+    vec![
+        json!({
+            "uriTemplate": "liftgate://routes/{id}",
+            "name": "route",
+            "title": "A route graph",
+            "description": "The graph document in effect.",
+            "mimeType": "application/json",
+        }),
+        json!({
+            "uriTemplate": "liftgate://sessions/{id}/route",
+            "name": "session-route",
+            "title": "A session's routing",
+            "description": "A session's graph, bindings and pending changes; `self` is this connection's own.",
+            "mimeType": "application/json",
+        }),
+    ]
+}
+
+/// The operation `id` names.
+fn operation(id: &str) -> Option<&'static Operation> {
+    operations().iter().find(|op| op.id == id)
+}
+
+fn read_resource(id: Value, params: &Value) -> Outcome {
     let uri = params
         .get("uri")
         .and_then(Value::as_str)
-        .unwrap_or_default();
-    match uri.strip_prefix(RESOURCE_PREFIX).and_then(topic) {
-        Some(t) => reply(
+        .unwrap_or_default()
+        .to_owned();
+    if let Some(t) = uri.strip_prefix(RESOURCE_PREFIX).and_then(topic) {
+        return Outcome::Reply(reply(
             id,
             json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": t.markdown }] }),
-        ),
-        None => error(
+        ));
+    }
+    let live = if uri == ROUTES_URI {
+        Some(("routes_list", "/api/routes".to_owned()))
+    } else if uri == OWN_ROUTE_URI {
+        Some(("session_self", "/api/sessions/self".to_owned()))
+    } else if let Some(route) = uri
+        .strip_prefix(ROUTE_PREFIX)
+        .filter(|r| !r.is_empty() && !r.contains('/'))
+    {
+        Some(("route_get", format!("/api/routes/{}", encode(route))))
+    } else {
+        uri.strip_prefix(SESSION_PREFIX)
+            .and_then(|rest| rest.strip_suffix("/route"))
+            .filter(|s| !s.is_empty() && !s.contains('/'))
+            .map(|session| ("session_get", format!("/api/sessions/{}", encode(session))))
+    };
+    match live.and_then(|(op, path)| operation(op).map(|op| (op, path))) {
+        Some((operation, path_and_query)) => Outcome::Call(ApiCall {
+            id,
+            operation,
+            method: operation.method,
+            path_and_query,
+            body: None,
+            resource: Some(uri),
+        }),
+        None => Outcome::Reply(error(
             id,
             RESOURCE_NOT_FOUND,
             format!("resource `{uri}` not found"),
-        ),
+        )),
     }
 }
 
@@ -317,6 +418,7 @@ fn call(id: Value, params: &Value) -> Outcome {
         method: op.method,
         path_and_query,
         body,
+        resource: None,
     })
 }
 

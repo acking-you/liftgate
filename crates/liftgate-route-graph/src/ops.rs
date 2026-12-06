@@ -87,11 +87,15 @@ pub enum Op {
         route: Option<RouteId>,
         node: NodeId,
     },
-    /// Copies of the fragment's nodes, with new ids.
+    /// Copies of the fragment's nodes, with new ids: the fragment given, or the one saved in the
+    /// fragment library as `library`.
     Paste {
         #[serde(default)]
         route: Option<RouteId>,
+        #[serde(default)]
         fragment: Fragment,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library: Option<String>,
         #[serde(default)]
         at: Option<NodeId>,
         #[serde(default)]
@@ -124,6 +128,9 @@ pub enum Op {
         #[serde(default)]
         route: Option<RouteId>,
     },
+    /// (A session) Makes the session's tuned graph again from the graph it was copied from, as
+    /// that graph is now, replaying the edits that made it.
+    RebaseOverlay,
     #[serde(other)]
     Unknown,
 }
@@ -149,6 +156,7 @@ impl Op {
             | Self::Rebind { .. }
             | Self::ResetOverlay
             | Self::UseRoute { .. }
+            | Self::RebaseOverlay
             | Self::Unknown => None,
         }
     }
@@ -158,7 +166,7 @@ impl Op {
     pub const fn is_session_only(&self) -> bool {
         matches!(
             self,
-            Self::Rebind { .. } | Self::ResetOverlay | Self::UseRoute { .. }
+            Self::Rebind { .. } | Self::ResetOverlay | Self::UseRoute { .. } | Self::RebaseOverlay
         )
     }
 
@@ -217,6 +225,9 @@ pub struct NodePatch {
     pub instance: Option<ProviderId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<ModelRule>,
+    /// (A graph node) The graph it stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_members: Option<AutoMembers>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -324,6 +335,8 @@ pub enum OpError {
     KindChange,
     #[error("the fragment holds no node")]
     EmptyFragment,
+    #[error("no fragment is saved as `{0}`")]
+    UnknownFragment(String),
     #[error("`{0}` is not a harness")]
     UnknownHarness(String),
     #[error("this operation edits a session; open a session changeset")]
@@ -334,6 +347,14 @@ pub enum OpError {
     UnwrapRoot,
     #[error("instance `{0}` is not in the session's graph")]
     InstanceNotInGraph(ProviderId),
+    #[error("the session has no tuned graph")]
+    NoOverlay,
+    #[error("edit {index} of the tuned graph no longer applies: {source}")]
+    OverlayReplay {
+        index: usize,
+        #[source]
+        source: Box<OpError>,
+    },
 }
 
 /// Applies `op` to the routing configuration.
@@ -384,6 +405,12 @@ pub fn apply_config_op(config: &mut RoutingConfig, op: &Op) -> Result<OpEffect, 
             if &config.bindings.default == id {
                 users.insert(0, "the default binding".to_owned());
             }
+            users.extend(
+                config
+                    .graphs_referring_to(id)
+                    .into_iter()
+                    .map(|graph| format!("graph {graph}")),
+            );
             if !users.is_empty() {
                 return Err(OpError::RouteInUse {
                     route: id.clone(),
@@ -419,7 +446,7 @@ pub fn apply_config_op(config: &mut RoutingConfig, op: &Op) -> Result<OpEffect, 
                 }
             }
         }
-        Op::Rebind { .. } | Op::ResetOverlay | Op::UseRoute { .. } => {
+        Op::Rebind { .. } | Op::ResetOverlay | Op::UseRoute { .. } | Op::RebaseOverlay => {
             return Err(OpError::SessionOnly);
         }
         Op::Unknown => return Err(OpError::UnknownOp),
@@ -528,8 +555,20 @@ pub fn apply_graph_op(graph: &mut RouteGraph, op: &Op) -> Result<OpEffect, OpErr
         } => wrap(graph, nodes, *kind, id.as_ref(), &mut effect)?,
         Op::Unwrap { node, .. } => unwrap(graph, node, &mut effect)?,
         Op::Paste {
-            fragment, at, axis, ..
-        } => paste(graph, fragment, at.as_ref(), *axis, &mut effect)?,
+            fragment,
+            library,
+            at,
+            axis,
+            ..
+        } => {
+            // The coordinator puts a saved fragment in place of its name before applying.
+            if fragment.nodes.is_empty()
+                && let Some(name) = library
+            {
+                return Err(OpError::UnknownFragment(name.clone()));
+            }
+            paste(graph, fragment, at.as_ref(), *axis, &mut effect)?;
+        }
         Op::Replace { document, .. } => {
             let mut document = document.clone();
             document.id = graph.id.clone();
@@ -543,7 +582,7 @@ pub fn apply_graph_op(graph: &mut RouteGraph, op: &Op) -> Result<OpEffect, OpErr
         | Op::DeleteRoute { .. }
         | Op::SetDefault { .. }
         | Op::BindHarness { .. } => return Err(OpError::ConfigOnly),
-        Op::Rebind { .. } | Op::ResetOverlay | Op::UseRoute { .. } => {
+        Op::Rebind { .. } | Op::ResetOverlay | Op::UseRoute { .. } | Op::RebaseOverlay => {
             return Err(OpError::SessionOnly);
         }
         Op::Unknown => return Err(OpError::UnknownOp),
@@ -627,7 +666,7 @@ fn fit(node: &mut Node, kind: NodeKind, effect: &mut OpEffect) {
                 effect.drop_field(&node.id, "model_weights");
             }
         }
-        NodeKind::Instance | NodeKind::Unknown => {}
+        NodeKind::Instance | NodeKind::Route | NodeKind::Unknown => {}
     }
 }
 
@@ -711,6 +750,7 @@ fn update_node(
         when,
         optimization,
         instance,
+        route,
         auto_members,
         select,
         stick,
@@ -991,7 +1031,9 @@ fn first_stage(root: &Node) -> NodeId {
             .stages
             .first()
             .map_or_else(|| root.id.clone(), |s| s.id.clone()),
-        NodeKind::Pool | NodeKind::Instance | NodeKind::Unknown => root.id.clone(),
+        NodeKind::Pool | NodeKind::Instance | NodeKind::Route | NodeKind::Unknown => {
+            root.id.clone()
+        }
     }
 }
 

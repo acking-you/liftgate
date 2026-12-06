@@ -388,6 +388,9 @@ pub enum CliError {
     #[error("invalid cooldown `{raw}`")]
     InvalidCooldown { raw: String },
 
+    #[error("`--agent-commits` is `direct` or `review`, not `{raw}`")]
+    UnknownAgentCommits { raw: String },
+
     #[error("route `{id}` not found")]
     UnknownRoute { id: String },
 
@@ -918,6 +921,9 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::InvalidCooldown { .. } => {
             Some("Use `auto` (by error), `none`, or a number of seconds.".to_owned())
         }
+        CliError::UnknownAgentCommits { .. } => Some(format!(
+            "`{bin} route settings --agent-commits review` makes an agent's commit wait for you."
+        )),
         CliError::UnknownRoute { .. } | CliError::UnknownRouteRevision { .. } => Some(format!(
             "Run `{bin} route` to list route graphs, or `{bin} route revisions <id>` for a graph's revisions."
         )),

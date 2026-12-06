@@ -16,6 +16,7 @@ fn record(revision: u64) -> CommitRecord {
         message: None,
         routes: Vec::new(),
         bindings: false,
+        proposed_by: None,
     }
 }
 
@@ -152,4 +153,47 @@ fn drafts_save_list_and_delete() {
     store.delete_draft("cs_1").unwrap();
     assert!(store.drafts::<serde_json::Value>().is_empty());
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fragments_and_settings_round_trip_and_bad_files_are_reported() {
+    use liftgate_route_graph::{Fragment, Node, NodeId};
+    use liftgate_types::provider::ProviderId;
+
+    let (store, dir) = store();
+    assert!(store.fragments().unwrap().is_empty());
+    assert_eq!(store.settings().unwrap(), RoutingSettings::default());
+    let saved = SavedFragment {
+        name: "backup".into(),
+        description: String::new(),
+        fragment: Fragment::of(vec![Node::instance(
+            NodeId::default(),
+            ProviderId::try_new("anthropic").unwrap(),
+        )]),
+        saved_ms: 1,
+        author: Author::default(),
+        extra: std::collections::BTreeMap::new(),
+    };
+    check_fragment(&saved).unwrap();
+    store.save_fragments(std::slice::from_ref(&saved)).unwrap();
+    assert_eq!(store.fragments().unwrap(), vec![saved]);
+    let review = RoutingSettings {
+        agent_commits: AgentCommits::Review,
+        ..RoutingSettings::default()
+    };
+    store.save_settings(&review).unwrap();
+    assert!(store.settings().unwrap().agent_commits.needs_review());
+    // A value a newer version wrote still asks for review.
+    std::fs::write(
+        dir.join("settings.json"),
+        r#"{"agent_commits":"two_people"}"#,
+    )
+    .unwrap();
+    assert!(store.settings().unwrap().agent_commits.needs_review());
+    std::fs::write(dir.join("fragments.json"), "{not json").unwrap();
+    assert!(store.fragments().is_err());
+    assert!(
+        !valid_fragment_name("-x") && !valid_fragment_name("") && valid_fragment_name("a.b-c_1")
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }

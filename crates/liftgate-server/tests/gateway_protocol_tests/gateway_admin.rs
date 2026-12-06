@@ -23,7 +23,7 @@ async fn serves_embedded_ui_assets_and_enforces_admin_shutdown_token() {
             title_model_file: None,
             spill_dir: None,
             settings_path: None,
-            default_model: ModelId::try_new("gemini-4-carbon-high").unwrap(),
+            default_model: ModelId::try_new("gemini-4-carbon-high").unwrap().into(),
             acp_mode: AcpModeId::try_new("auto").unwrap(),
             api_key: None,
             limits,

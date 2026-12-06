@@ -190,13 +190,47 @@ pub(crate) struct TurnRoutingMetadata {
     distill_harness: Option<liftgate_types::harness_prompt::DetectedHarness>,
 }
 
+/// A model id several parts of the gateway read and one setting changes while it runs.
+#[derive(Clone, Debug)]
+pub struct SharedModel(Arc<std::sync::RwLock<ModelId>>);
+
+impl SharedModel {
+    #[must_use]
+    pub fn new(model: ModelId) -> Self {
+        Self(Arc::new(std::sync::RwLock::new(model)))
+    }
+
+    /// The model now.
+    #[must_use]
+    pub fn get(&self) -> ModelId {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn set(&self, model: ModelId) {
+        *self
+            .0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = model;
+    }
+}
+
+impl From<ModelId> for SharedModel {
+    fn from(model: ModelId) -> Self {
+        Self::new(model)
+    }
+}
+
 /// Shared gateway runtime configuration.
 #[derive(Clone, Debug)]
 pub struct GatewayRuntimeConfig {
     pub title_model_file: Option<std::path::PathBuf>,
     pub spill_dir: Option<std::path::PathBuf>,
     pub settings_path: Option<std::path::PathBuf>,
-    pub default_model: ModelId,
+    /// The gateway's default model; `PUT /api/settings/default-model` changes it while it runs.
+    pub default_model: SharedModel,
     pub acp_mode: AcpModeId,
     pub api_key: Option<Arc<str>>,
     pub limits: GatewayLimits,

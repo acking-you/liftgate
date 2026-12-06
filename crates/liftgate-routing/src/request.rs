@@ -7,7 +7,7 @@ use liftgate_route_graph::{
     TraceGraphRef, TraceResult, TraceStatus,
 };
 use liftgate_route_orchestrator::{NoRoute, Pick, Plan, PlanRequest};
-use liftgate_session_registry::{LastRoute, SessionId, SessionRecord};
+use liftgate_session_registry::{LastRoute, OVERLAY_ROUTE, SessionId, SessionRecord};
 use liftgate_types::provider::{OptimizationPolicy, ProviderId};
 use thiserror::Error;
 
@@ -394,7 +394,7 @@ impl Routing {
             if let Some(overlay) = &session.overlay {
                 let compiled = Arc::clone(&overlay.compiled);
                 let reference = graph_ref(&compiled, RouteSource::Overlay, true);
-                return Ok((compiled, reference, "overlay".to_owned()));
+                return Ok((compiled, reference, OVERLAY_ROUTE.to_owned()));
             }
             if let Some(compiled) = session
                 .graph
@@ -436,7 +436,7 @@ pub(crate) fn apply_pending(session: &mut SessionRecord) {
     if let Some(overlay) = pending.overlay {
         session.overlay = overlay;
         if session.overlay.is_none() {
-            session.routes.remove("overlay");
+            session.routes.remove(OVERLAY_ROUTE);
         }
     }
     if let Some(graph) = pending.graph {

@@ -27,7 +27,7 @@ async fn pre_body_auth_payload_caps_and_aggregate_memory_budgets_hold() {
             title_model_file: None,
             spill_dir: None,
             settings_path: None,
-            default_model: ModelId::try_new("gemini-4-carbon-high").unwrap(),
+            default_model: ModelId::try_new("gemini-4-carbon-high").unwrap().into(),
             acp_mode: AcpModeId::try_new("auto").unwrap(),
             api_key: Some(Arc::from("secret-gate-key")),
             limits,

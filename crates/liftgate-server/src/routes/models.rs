@@ -79,7 +79,7 @@ pub(super) async fn instance_models<B: AcpBackend>(
     Ok(state.telemetry.provider_registry().models_for_provider(
         &profile.id,
         &agy_models,
-        &state.config.default_model,
+        &state.config.default_model.get(),
     ))
 }
 

@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod changeset;
+mod events;
 mod request;
 mod views;
 
@@ -30,15 +31,22 @@ use liftgate_types::provider::ProviderId;
 
 pub use changeset::{
     Apply, ChangesetSummary, ChangesetView, CommitOptions, CommitOutcome, Conflict, DraftDiff,
-    ManageError, SaveAs, Scope, SessionDraftView, SimulateFailure, SimulateInput,
+    ManageError, RevisionDiff, SaveAs, Scope, SessionDraftView, SimulateFailure, SimulateInput,
+    Submission,
+};
+pub use events::{
+    ChangesetChange, EventListener, MAX_SESSION_NOTES, NoteKind, RoutingEvent, SessionNote,
 };
 pub use liftgate_route_orchestrator::{Cooldown, NoRoute, Pick};
-pub use liftgate_routing_store::{Author, AuthorKind, CommitRecord, StoreError};
+pub use liftgate_routing_store::{
+    AgentCommits, Author, AuthorKind, CommitRecord, FragmentError, MAX_FRAGMENTS, RoutingSettings,
+    SavedFragment, StoreError, valid_fragment_name,
+};
 pub use liftgate_session_registry::{LastRoute, SessionId, StoredSessions};
 pub use request::{Remember, RouteError, RouteRequest, Routed, SessionOutcome, Target};
 pub use views::{
-    BoundMember, CatalogModel, CatalogServe, GraphCatalog, GraphSummary, HarnessInfo, Overview,
-    PendingView, SessionFilter, SessionView, TraceFilter,
+    BoundMember, CatalogModel, CatalogServe, FailureStats, GraphCatalog, GraphSummary, HarnessInfo,
+    Overview, PendingView, SessionFilter, SessionView, TraceFilter,
 };
 
 /// Traces kept, the newest.
@@ -84,6 +92,15 @@ pub struct Routing {
     pub(crate) changesets: Mutex<BTreeMap<String, changeset::Changeset>>,
     pub(crate) singles: Mutex<HashMap<ProviderId, Arc<CompiledGraph>>>,
     pub(crate) load_error: Option<String>,
+    pub(crate) settings: RwLock<RoutingSettings>,
+    /// Why `settings.json` could not be read; settings are not written until it is fixed.
+    pub(crate) settings_error: Option<String>,
+    pub(crate) fragments: Mutex<Vec<SavedFragment>>,
+    /// Why `fragments.json` could not be read; the library is not written until it is fixed.
+    pub(crate) fragments_error: Option<String>,
+    pub(crate) events: Mutex<events::EventSink>,
+    pub(crate) notes:
+        Mutex<HashMap<liftgate_session_registry::SessionId, VecDeque<events::SessionNote>>>,
     listener: Mutex<Listener>,
     seq: AtomicU64,
 }
@@ -108,6 +125,14 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub(crate) fn read<T>(l: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    l.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn write<T>(l: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    l.write().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Routing {
     /// Opens the routing state under `state_root` (`routing/` and the session file); without
     /// one, everything stays in memory. A configuration that cannot be read leaves the built-in
@@ -127,6 +152,14 @@ impl Routing {
                 },
                 Some(error_chain(&err)),
             ),
+        };
+        let (settings, settings_error) = match store.settings() {
+            Ok(settings) => (settings, None),
+            Err(err) => (RoutingSettings::default(), Some(error_chain(&err))),
+        };
+        let (fragments, fragments_error) = match store.fragments() {
+            Ok(fragments) => (fragments, None),
+            Err(err) => (Vec::new(), Some(error_chain(&err))),
         };
         let compiled_for = (dir.automatic(), dir.default_preferred());
         let current = Snapshot {
@@ -153,6 +186,12 @@ impl Routing {
             changesets: Mutex::new(BTreeMap::new()),
             singles: Mutex::new(HashMap::new()),
             load_error,
+            settings: RwLock::new(settings),
+            settings_error,
+            fragments: Mutex::new(fragments),
+            fragments_error,
+            events: Mutex::new(events::EventSink::default()),
+            notes: Mutex::new(HashMap::new()),
             listener: Mutex::new(Listener::default()),
             seq: AtomicU64::new(0),
         };
@@ -167,11 +206,20 @@ impl Routing {
     }
 
     pub(crate) fn read_live(&self) -> RwLockReadGuard<'_, Live> {
-        self.live.read().unwrap_or_else(PoisonError::into_inner)
+        read(&self.live)
     }
 
     pub(crate) fn write_live(&self) -> RwLockWriteGuard<'_, Live> {
-        self.live.write().unwrap_or_else(PoisonError::into_inner)
+        write(&self.live)
+    }
+
+    /// Why `settings.json` or `fragments.json` could not be read, when one could not.
+    #[must_use]
+    pub fn library_errors(&self) -> (Option<&str>, Option<&str>) {
+        (
+            self.settings_error.as_deref(),
+            self.fragments_error.as_deref(),
+        )
     }
 
     /// A new id: `prefix` and 12 hex digits.
@@ -281,6 +329,7 @@ impl Routing {
     /// Drops expired sessions and drafts.
     pub fn sweep(&self, now_ms: u64) {
         self.sessions.sweep(now_ms);
+        self.forget_notes(|id| self.sessions.get(id).is_some());
         let expired: Vec<String> = lock(&self.changesets)
             .iter()
             .filter(|(_, cs)| now_ms.saturating_sub(cs.updated_ms) > CHANGESET_TTL_MS)
@@ -320,7 +369,12 @@ pub(crate) fn compile_all(
                 .flatten();
             (
                 id.clone(),
-                Arc::new(CompiledGraph::compile(graph, instances, fallback)),
+                Arc::new(CompiledGraph::compile_in(
+                    graph,
+                    &config.graphs,
+                    instances,
+                    fallback,
+                )),
             )
         })
         .collect()

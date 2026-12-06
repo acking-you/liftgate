@@ -205,7 +205,7 @@ fn build_two_instance_router(
             title_model_file: None,
             spill_dir: None,
             settings_path: None,
-            default_model: ModelId::fallback_primary(),
+            default_model: ModelId::fallback_primary().into(),
             acp_mode: AcpModeId::try_new("agent").unwrap(),
             api_key: None,
             limits,
@@ -903,4 +903,369 @@ fn every_api_route_is_in_the_operation_registry() {
             "{path} is mounted but not in the operation registry"
         );
     }
+}
+
+/// One API call with extra headers: status, response headers and JSON answer.
+async fn api_with(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "127.0.0.1:8787");
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let req = match body {
+        Some(body) => req
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = to_bytes(resp.into_body(), 4 << 20).await.unwrap();
+    (
+        status,
+        headers,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn graphs_and_drafts_carry_etags_and_edits_honour_if_match() {
+    let (router, _, _, _) = build_two_instance_router(
+        MockPromptBehavior::Succeed("ok".into()),
+        MockPromptBehavior::Succeed("ok".into()),
+    );
+    create_coding_chain(&router, json!(["quota_exhausted"])).await;
+    let (status, headers, graph) = api_with(&router, "GET", "/api/routes/coding", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    let etag = headers.get("etag").unwrap().to_str().unwrap().to_owned();
+    assert_eq!(etag, format!("\"r{}\"", graph["revision"]));
+    let (status, _, _) = api_with(
+        &router,
+        "GET",
+        "/api/routes/coding",
+        &[("if-none-match", etag.as_str())],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+
+    let (status, headers, opened) = api_with(
+        &router,
+        "POST",
+        "/api/changesets",
+        &[],
+        Some(json!({"scope": "config"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let id = opened["id"].as_str().unwrap().to_owned();
+    assert_eq!(headers.get("etag").unwrap(), "\"v1\"");
+    let edit = json!({"ops": [{"op": "set_route", "route": "coding", "set": {"name": "Renamed"}}]});
+    let (status, _, refused) = api_with(
+        &router,
+        "POST",
+        &format!("/api/changesets/{id}/ops"),
+        &[("if-match", "\"v9\"")],
+        Some(edit.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{refused}");
+    assert_eq!(refused["error"]["code"], "precondition_failed");
+    let (status, headers, _) = api_with(
+        &router,
+        "POST",
+        &format!("/api/changesets/{id}/ops"),
+        &[("if-match", "\"v1\"")],
+        Some(edit),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers.get("etag").unwrap(), "\"v2\"");
+    // Committing what was reviewed: an older version is refused.
+    let (status, _, _) = api_with(
+        &router,
+        "POST",
+        &format!("/api/changesets/{id}/commit"),
+        &[("if-match", "\"v1\"")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    let (status, _, committed) = api_with(
+        &router,
+        "POST",
+        &format!("/api/changesets/{id}/commit"),
+        &[("if-match", "\"v2\"")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+
+    // This gateway keeps no state directory, so no earlier revision is kept: comparing with
+    // one, or opening a draft on it, says so (the routing crate's tests cover the kept case).
+    let (status, _, diff) =
+        api_with(&router, "GET", "/api/routes/coding/diff?from=1", &[], None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{diff}");
+    let (status, _, same) = api_with(
+        &router,
+        "GET",
+        "/api/routes/coding/diff?from=2&to=2",
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{same}");
+    assert!(same["diff"].is_null());
+    let (status, _, rollback) = api_with(
+        &router,
+        "POST",
+        "/api/changesets",
+        &[],
+        Some(json!({"scope": "config", "from": {"route": "coding", "revision": 1}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{rollback}");
+    let (status, _, _) = api_with(
+        &router,
+        "POST",
+        "/api/changesets",
+        &[],
+        Some(json!({"scope": {"session": "ses_abcdef123456"}, "from": {"route": "coding", "revision": 1}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn with_review_on_an_agents_commit_is_accepted_and_waits_for_a_person() {
+    let (router, _, _, _) = build_two_instance_router(
+        MockPromptBehavior::Succeed("ok".into()),
+        MockPromptBehavior::Succeed("ok".into()),
+    );
+    let review = json!({"agent_commits": "review"});
+    let (status, _, refused) = api_with(
+        &router,
+        "PUT",
+        "/api/routing/settings",
+        &[("x-liftgate-client", "agent")],
+        Some(review.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"]["code"], "person_only");
+    let (status, _, _) = api_with(
+        &router,
+        "PUT",
+        "/api/routing/settings",
+        &[("x-liftgate-client", "dashboard")],
+        Some(review),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, _, opened) = api_with(
+        &router,
+        "POST",
+        "/api/changesets",
+        &[("x-liftgate-client", "agent")],
+        Some(json!({"scope": "config"})),
+    )
+    .await;
+    let id = opened["id"].as_str().unwrap().to_owned();
+    api_with(
+        &router,
+        "POST",
+        &format!("/api/changesets/{id}/ops"),
+        &[("x-liftgate-client", "agent")],
+        Some(json!({"ops": [{"op": "bind_harness", "harness": "pi", "route": "default"}]})),
+    )
+    .await;
+    let (status, _, outcome) = api_with(
+        &router,
+        "POST",
+        &format!("/api/changesets/{id}/commit"),
+        &[("x-liftgate-client", "agent")],
+        Some(json!({"message": "pi follows the default"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{outcome}");
+    assert_eq!(outcome["awaiting_review"], true);
+    let (_, _, overview) = api_with(&router, "GET", "/api/routing", &[], None).await;
+    assert!(
+        overview["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["id"] != "pi" || h["route"].is_null())
+    );
+    let (status, _, done) = api_with(
+        &router,
+        "POST",
+        &format!("/api/changesets/{id}/commit"),
+        &[("x-liftgate-client", "dashboard")],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{done}");
+    let (_, _, history) = api_with(&router, "GET", "/api/routing/history", &[], None).await;
+    let last = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .max_by_key(|c| c["revision"].as_u64())
+        .unwrap()
+        .clone();
+    assert_eq!(last["message"], "pi follows the default");
+    assert_eq!(last["proposed_by"]["kind"], "agent");
+}
+
+#[tokio::test]
+async fn fragments_settings_and_stats_are_operations() {
+    let (router, _, _, _) = build_two_instance_router(
+        MockPromptBehavior::Succeed("ok".into()),
+        MockPromptBehavior::Succeed("ok".into()),
+    );
+    create_coding_chain(&router, json!(["quota_exhausted"])).await;
+    let (status, _, saved) = api_with(
+        &router,
+        "PUT",
+        "/api/fragments/backup-stage",
+        &[],
+        Some(
+            json!({"description": "the backup", "from": {"route": "coding", "nodes": ["backup"]}}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["fragment"]["nodes"].as_array().map(Vec::len), Some(1));
+    let (status, _, bad) = api_with(
+        &router,
+        "PUT",
+        "/api/fragments/-x",
+        &[],
+        Some(json!({"from": {"route": "coding", "nodes": ["backup"]}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    let (_, _, list) = api_with(&router, "GET", "/api/fragments", &[], None).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(1));
+    commit_ops(
+        &router,
+        json!([{"op": "paste", "route": "default", "library": "backup-stage", "axis": "vertical"}]),
+    )
+    .await;
+    let (_, _, default) = api_with(&router, "GET", "/api/routes/default", &[], None).await;
+    assert_eq!(default["root"]["kind"], "chain");
+    let (status, _, deleted) =
+        api_with(&router, "DELETE", "/api/fragments/backup-stage", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deleted["deleted"], true);
+
+    let (_, _, model) = api_with(&router, "GET", "/api/settings/default-model", &[], None).await;
+    assert!(model["default_model"].is_string());
+    let (status, _, missing) = api_with(
+        &router,
+        "PUT",
+        "/api/settings/default-model",
+        &[],
+        Some(json!({"model": "no-such-model"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    let (status, _, forced) = api_with(
+        &router,
+        "PUT",
+        "/api/settings/default-model",
+        &[],
+        Some(json!({"model": "no-such-model", "force": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{forced}");
+    let (_, _, model) = api_with(&router, "GET", "/api/settings/default-model", &[], None).await;
+    assert_eq!(model["default_model"], "no-such-model");
+    let (status, _, proxy) = api_with(
+        &router,
+        "PUT",
+        "/api/settings/proxy",
+        &[],
+        Some(json!({"proxy": "http://user:secret@127.0.0.1:7890"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{proxy}");
+    assert!(
+        !proxy.to_string().contains("secret"),
+        "credentials never come back"
+    );
+    let (status, _, _) = api_with(
+        &router,
+        "PUT",
+        "/api/settings/proxy",
+        &[],
+        Some(json!({"proxy": "not a proxy ::"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, _, off) = api_with(
+        &router,
+        "PUT",
+        "/api/settings/proxy",
+        &[],
+        Some(json!({"proxy": "off"})),
+    )
+    .await;
+    assert!(off["proxy"].is_null());
+    // A cross-site page cannot change settings.
+    let (status, _, _) = api_with(
+        &router,
+        "PUT",
+        "/api/settings/proxy",
+        &[("origin", "https://evil.example")],
+        Some(json!({"proxy": "7890"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _, stats) =
+        api_with(&router, "GET", "/api/traces/stats?route=coding", &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(stats["classes"].is_object());
+}
+
+#[tokio::test]
+async fn live_resources_read_through_mcp() {
+    let (router, _, _, _) = build_two_instance_router(
+        MockPromptBehavior::Succeed("ok".into()),
+        MockPromptBehavior::Succeed("ok".into()),
+    );
+    let (status, _, answer) = api_with(
+        &router,
+        "POST",
+        "/mcp",
+        &[("accept", "application/json, text/event-stream")],
+        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "liftgate://routes/default"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let text = answer["result"]["contents"][0]["text"].as_str().unwrap();
+    let graph: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(graph["id"], "default");
+    let (_, _, missing) = api_with(
+        &router,
+        "POST",
+        "/mcp",
+        &[("accept", "application/json, text/event-stream")],
+        Some(json!({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "liftgate://routes/gone"}})),
+    )
+    .await;
+    assert_eq!(missing["error"]["code"], -32002);
 }

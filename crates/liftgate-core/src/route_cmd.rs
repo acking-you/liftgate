@@ -16,8 +16,8 @@ use liftgate_route_graph::{
 };
 use liftgate_routing::{
     Apply, Author, AuthorKind, ChangesetSummary, ChangesetView, CommitOptions, CommitOutcome,
-    CommitRecord, Cooldown, DraftDiff, GraphCatalog, ManageError, Overview, SaveAs, Scope,
-    SessionId, SessionView,
+    CommitRecord, Cooldown, DraftDiff, GraphCatalog, ManageError, Overview, RevisionDiff,
+    RoutingSettings, SaveAs, SavedFragment, Scope, SessionId, SessionView,
 };
 use liftgate_server::provider_runtime::{GatewayDirectory, ProviderRuntimeRegistry};
 use liftgate_server::telemetry::unix_timestamp_ms;
@@ -29,9 +29,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::cli::{
-    ChangesetIdArg, CooldownClearArgs, CooldownCommand, RouteAddArgs, RouteCommand,
-    RouteCommitArgs, RouteEditArgs, RouteNewArgs, RouteShowArgs, SessionCommand, SessionListArgs,
-    SessionSaveArgs, SessionTuneArgs, StageArgs, TraceArgs,
+    ChangesetIdArg, CooldownClearArgs, CooldownCommand, FragmentCommand, RouteAddArgs,
+    RouteCommand, RouteCommitArgs, RouteEditArgs, RouteNewArgs, RouteShowArgs, SessionCommand,
+    SessionListArgs, SessionSaveArgs, SessionTuneArgs, StageArgs, TraceArgs,
 };
 use crate::client::{GatewayClient, percent_encode_query_component};
 use crate::error::{CliError, RouteMemberSpecError};
@@ -132,6 +132,23 @@ pub enum RouteCommandOutcome {
     Discarded(String),
     History(HistoryReport),
     Revisions(RevisionsReport),
+    Compare(Box<CompareReport>),
+    Fragments(FragmentListReport),
+    Fragment(Box<SavedFragment>),
+    Settings(RoutingSettings),
+    Done(String),
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CompareReport {
+    pub source: RegistrySource,
+    pub diff: RevisionDiff,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct FragmentListReport {
+    pub source: RegistrySource,
+    pub fragments: Vec<SavedFragment>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -207,6 +224,15 @@ fn cli_author() -> Author {
 
 fn seg(raw: &str) -> String {
     percent_encode_query_component(raw)
+}
+
+/// What a saved fragment holds: nodes of a graph in effect, or a fragment given whole.
+enum FragmentSource {
+    Nodes {
+        route: RouteId,
+        nodes: Vec<liftgate_route_graph::NodeId>,
+    },
+    Given(liftgate_route_graph::Fragment),
 }
 
 impl RoutingLink {
@@ -433,6 +459,133 @@ impl RoutingLink {
         }
     }
 
+    async fn revision_diff(
+        &self,
+        id: &RouteId,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<RevisionDiff, CliError> {
+        match self {
+            Self::Gateway { client, .. } => {
+                let mut path = format!("/api/routes/{}/diff?from={from}", seg(id.as_str()));
+                if let Some(to) = to {
+                    path.push_str(&format!("&to={to}"));
+                }
+                Self::call(client, "GET", &path, None).await
+            }
+            Self::Local(reg) => reg
+                .routing()
+                .revision_diff(id, from, to)
+                .map_err(change_error),
+        }
+    }
+
+    async fn fragments(&self) -> Result<Vec<SavedFragment>, CliError> {
+        match self {
+            Self::Gateway { client, .. } => Self::call(client, "GET", "/api/fragments", None).await,
+            Self::Local(reg) => Ok(reg.routing().fragments()),
+        }
+    }
+
+    async fn fragment(&self, name: &str) -> Result<SavedFragment, CliError> {
+        let found = match self {
+            Self::Gateway { client, .. } => {
+                client
+                    .routing_find(&format!("/api/fragments/{}", seg(name)))
+                    .await?
+            }
+            Self::Local(reg) => reg.routing().fragment(name),
+        };
+        found.ok_or_else(|| change_error(ManageError::UnknownFragment(name.to_owned())))
+    }
+
+    async fn save_fragment(
+        &self,
+        name: &str,
+        description: String,
+        source: FragmentSource,
+    ) -> Result<SavedFragment, CliError> {
+        match self {
+            Self::Gateway { client, .. } => {
+                let body = match &source {
+                    FragmentSource::Nodes { route, nodes } => json!({
+                        "description": description,
+                        "from": { "route": route, "nodes": nodes },
+                    }),
+                    FragmentSource::Given(fragment) => json!({
+                        "description": description,
+                        "fragment": fragment,
+                    }),
+                };
+                let path = format!("/api/fragments/{}", seg(name));
+                Self::call(client, "PUT", &path, Some(body)).await
+            }
+            Self::Local(reg) => {
+                let routing = reg.routing();
+                let fragment = match source {
+                    FragmentSource::Nodes { route, nodes } => routing
+                        .fragment_from(&route, &nodes)
+                        .map_err(change_error)?,
+                    FragmentSource::Given(fragment) => fragment,
+                };
+                routing
+                    .save_fragment(
+                        SavedFragment {
+                            name: name.to_owned(),
+                            description,
+                            fragment,
+                            saved_ms: 0,
+                            author: cli_author(),
+                            extra: std::collections::BTreeMap::new(),
+                        },
+                        unix_timestamp_ms(),
+                    )
+                    .map_err(change_error)
+            }
+        }
+    }
+
+    async fn delete_fragment(&self, name: &str) -> Result<bool, CliError> {
+        #[derive(Deserialize)]
+        struct Deleted {
+            deleted: bool,
+        }
+        match self {
+            Self::Gateway { client, .. } => {
+                let path = format!("/api/fragments/{}", seg(name));
+                Self::call::<Deleted>(client, "DELETE", &path, None)
+                    .await
+                    .map(|d| d.deleted)
+            }
+            Self::Local(reg) => reg
+                .routing()
+                .delete_fragment(name, unix_timestamp_ms())
+                .map_err(change_error),
+        }
+    }
+
+    async fn settings(&self) -> Result<RoutingSettings, CliError> {
+        match self {
+            Self::Gateway { client, .. } => {
+                Self::call(client, "GET", "/api/routing/settings", None).await
+            }
+            Self::Local(reg) => Ok(reg.routing().settings()),
+        }
+    }
+
+    async fn set_settings(&self, settings: RoutingSettings) -> Result<RoutingSettings, CliError> {
+        match self {
+            Self::Gateway { client, .. } => {
+                let body = serde_json::to_value(&settings).unwrap_or_default();
+                Self::call(client, "PUT", "/api/routing/settings", Some(body)).await
+            }
+            Self::Local(reg) => reg
+                .routing()
+                .set_settings(settings, &cli_author(), unix_timestamp_ms())
+                .map_err(change_error),
+        }
+    }
+
     /// The id of `raw` (`ses_...`, or `self`: the session of this launch).
     async fn session_id(&self, raw: &str) -> Result<SessionId, CliError> {
         let client = self.gateway("a session")?;
@@ -557,8 +710,8 @@ fn valid_id(raw: &str, fallback: &str) -> NodeId {
 }
 
 /// A node id from `prefix` and an instance id, unique among `taken`.
-fn member_id(prefix: &str, instance: &ProviderId, taken: &mut Vec<NodeId>) -> NodeId {
-    let base = format!("{prefix}.{}", instance.as_str());
+fn member_id(prefix: &str, name: &str, taken: &mut Vec<NodeId>) -> NodeId {
+    let base = format!("{prefix}.{name}");
     let mut n = 1_u32;
     loop {
         let raw = if n == 1 {
@@ -575,13 +728,48 @@ fn member_id(prefix: &str, instance: &ProviderId, taken: &mut Vec<NodeId>) -> No
     }
 }
 
-fn member_node(
-    prefix: &str,
-    spec: (ProviderId, Option<ModelId>, u32),
-    taken: &mut Vec<NodeId>,
-) -> Node {
-    let (instance, model, weight) = spec;
-    let mut node = Node::instance(member_id(prefix, &instance, taken), instance);
+/// A `--member` / `--fallback`: an instance (`<instance>[:<model>][=<weight>]`) or another
+/// graph in its place (`route:<id>[=<weight>]`).
+enum MemberSpec {
+    Instance((ProviderId, Option<ModelId>, u32)),
+    Graph(RouteId, u32),
+}
+
+fn parse_member(raw: &str) -> Result<MemberSpec, CliError> {
+    let Some(rest) = raw.trim().strip_prefix("route:") else {
+        return parse_member_spec(raw).map(MemberSpec::Instance);
+    };
+    let (id, weight) = match rest.split_once('=') {
+        Some((id, weight)) => {
+            let weight = weight
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|w| *w > 0)
+                .ok_or_else(|| CliError::InvalidRouteMember {
+                    raw: raw.to_owned(),
+                    source: RouteMemberSpecError::Weight,
+                })?;
+            (id, weight)
+        }
+        None => (rest, 1),
+    };
+    Ok(MemberSpec::Graph(parse_route_id(id)?, weight))
+}
+
+fn member_node(prefix: &str, spec: MemberSpec, taken: &mut Vec<NodeId>) -> Node {
+    let (instance, model, weight) = match spec {
+        MemberSpec::Instance(spec) => spec,
+        MemberSpec::Graph(route, weight) => {
+            let id = member_id(prefix, &format!("route-{}", route.as_str()), taken);
+            let mut node = Node::reference(id, route);
+            if weight != 1 {
+                node.weight = Some(weight);
+            }
+            return node;
+        }
+    };
+    let mut node = Node::instance(member_id(prefix, instance.as_str(), taken), instance);
     if weight != 1 {
         node.weight = Some(weight);
     }
@@ -600,12 +788,12 @@ fn shortcut_graph(id: &RouteId, args: &RouteAddArgs) -> Result<RouteGraph, CliEr
     let members = args
         .members
         .iter()
-        .map(|raw| parse_member_spec(raw))
+        .map(|raw| parse_member(raw))
         .collect::<Result<Vec<_>, _>>()?;
     let fallbacks = args
         .fallbacks
         .iter()
-        .map(|raw| parse_member_spec(raw))
+        .map(|raw| parse_member(raw))
         .collect::<Result<Vec<_>, _>>()?;
     let when = When {
         cooldown: parse_cooldown(&args.cooldown)?,
@@ -829,6 +1017,7 @@ async fn stage(
             message: args.message.clone(),
             apply: apply_of(args.now),
             rebase: false,
+            expect_version: None,
         };
         let commit = link.commit(&changeset, &opts).await?;
         Ok::<_, CliError>((view.report, Some(commit), None))
@@ -949,6 +1138,35 @@ pub async fn execute_route_command(
                 route,
             }))
         }
+        Some(RouteCommand::Compare(args)) => {
+            let id = parse_route_id(&args.id)?;
+            let diff = link.revision_diff(&id, args.from, args.to).await?;
+            Ok(RouteCommandOutcome::Compare(Box::new(CompareReport {
+                source: link.source(),
+                diff,
+            })))
+        }
+        Some(RouteCommand::Fragment(args)) => fragment_command(&link, args.action).await,
+        Some(RouteCommand::Settings(args)) => {
+            let settings = match args.agent_commits.as_deref().map(str::trim) {
+                None => link.settings().await?,
+                Some(raw) => {
+                    let agent_commits = match raw {
+                        "direct" => liftgate_routing::AgentCommits::Direct,
+                        "review" => liftgate_routing::AgentCommits::Review,
+                        other => {
+                            return Err(CliError::UnknownAgentCommits {
+                                raw: other.to_owned(),
+                            });
+                        }
+                    };
+                    let mut settings = link.settings().await?;
+                    settings.agent_commits = agent_commits;
+                    link.set_settings(settings).await?
+                }
+            };
+            Ok(RouteCommandOutcome::Settings(settings))
+        }
         Some(RouteCommand::Rollback(args)) => {
             let id = parse_route_id(&args.id)?;
             let document = link.revision_graph(&id, args.revision).await?;
@@ -969,6 +1187,125 @@ pub async fn execute_route_command(
             .await
         }
     }
+}
+
+async fn fragment_command(
+    link: &RoutingLink,
+    action: Option<FragmentCommand>,
+) -> Result<RouteCommandOutcome, CliError> {
+    match action {
+        None | Some(FragmentCommand::List) => {
+            Ok(RouteCommandOutcome::Fragments(FragmentListReport {
+                source: link.source(),
+                fragments: link.fragments().await?,
+            }))
+        }
+        Some(FragmentCommand::Show(args)) => Ok(RouteCommandOutcome::Fragment(Box::new(
+            link.fragment(&args.name).await?,
+        ))),
+        Some(FragmentCommand::Save(args)) => {
+            let source = match (&args.from, &args.file) {
+                (Some(route), _) => FragmentSource::Nodes {
+                    route: parse_route_id(route)?,
+                    nodes: args
+                        .node
+                        .iter()
+                        .map(|raw| {
+                            liftgate_route_graph::NodeId::try_new(raw).map_err(|_| {
+                                change_error(ManageError::UnknownNode(
+                                    liftgate_route_graph::NodeId::default(),
+                                ))
+                            })
+                        })
+                        .collect::<Result<_, _>>()?,
+                },
+                (None, Some(path)) => FragmentSource::Given(read_fragment_file(path)?),
+                (None, None) => {
+                    return Err(change_error(ManageError::Fragment(
+                        liftgate_routing::FragmentError::Empty,
+                    )));
+                }
+            };
+            let saved = link
+                .save_fragment(&args.name, args.description.unwrap_or_default(), source)
+                .await?;
+            Ok(RouteCommandOutcome::Done(format!(
+                "Saved fragment `{}` ({} node(s))",
+                saved.name,
+                saved.fragment.nodes.len()
+            )))
+        }
+        Some(FragmentCommand::Remove(args)) => {
+            if link.delete_fragment(&args.name).await? {
+                Ok(RouteCommandOutcome::Done(format!(
+                    "Deleted fragment `{}`",
+                    args.name
+                )))
+            } else {
+                Ok(RouteCommandOutcome::Unchanged(format!(
+                    "No fragment is saved as `{}`",
+                    args.name
+                )))
+            }
+        }
+        Some(FragmentCommand::Paste(args)) => {
+            let route = parse_route_id(&args.route)?;
+            let at = args
+                .at
+                .as_deref()
+                .map(|raw| {
+                    liftgate_route_graph::NodeId::try_new(raw).map_err(|_| {
+                        change_error(ManageError::UnknownNode(
+                            liftgate_route_graph::NodeId::default(),
+                        ))
+                    })
+                })
+                .transpose()?;
+            let axis = match args.axis.trim() {
+                "vertical" | "below" | "stage" => liftgate_route_graph::Axis::Vertical,
+                "inside" | "into" => liftgate_route_graph::Axis::Inside,
+                _ => liftgate_route_graph::Axis::Horizontal,
+            };
+            let headline = format!(
+                "Pasted fragment `{}` into `{}`",
+                args.name,
+                route.to_prefixed()
+            );
+            let op = Op::Paste {
+                route: Some(route),
+                fragment: liftgate_route_graph::Fragment::default(),
+                library: Some(args.name.clone()),
+                at,
+                axis,
+            };
+            stage_config(link, vec![op], &args.stage, headline).await
+        }
+    }
+}
+
+/// A fragment file: a fragment as `route fragment show` prints it (its `fragment` field), a
+/// bare fragment, or a list of nodes.
+fn read_fragment_file(path: &std::path::Path) -> Result<liftgate_route_graph::Fragment, CliError> {
+    let text = std::fs::read_to_string(path).map_err(|source| CliError::StateIo {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|source| CliError::StateJson {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let value = match value {
+        serde_json::Value::Object(mut map) if map.contains_key("fragment") => {
+            map.remove("fragment").unwrap_or_default()
+        }
+        serde_json::Value::Array(nodes) => json!({ "nodes": nodes }),
+        other => other,
+    };
+    serde_json::from_value(value).map_err(|source| CliError::StateJson {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 async fn stage_config(
@@ -1110,6 +1447,7 @@ async fn commit_changeset(
         message: args.message,
         apply: apply_of(args.now),
         rebase: args.rebase,
+        expect_version: None,
     };
     let commit = link.commit(&id, &opts).await?;
     Ok(RouteCommandOutcome::Committed(Box::new(CommitReport {
@@ -1179,6 +1517,11 @@ pub async fn execute_session_command(
             let id = link.session_id(&args.id).await?;
             let headline = format!("`{id}` drops its tuned graph");
             stage_session(&link, id, vec![Op::ResetOverlay], &args.stage, headline).await
+        }
+        Some(SessionCommand::Rebase(args)) => {
+            let id = link.session_id(&args.id).await?;
+            let headline = format!("`{id}`'s tuned graph is made again on the current graph");
+            stage_session(&link, id, vec![Op::RebaseOverlay], &args.stage, headline).await
         }
         Some(SessionCommand::Save(args)) => save_session(&link, args).await,
         Some(SessionCommand::Traces(args)) => {

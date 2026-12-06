@@ -630,7 +630,9 @@ pub(super) fn upgrade_acp_error(err: AcpError, model: &ModelId) -> AcpError {
         | AcpError::LocalContinuationLimit { .. }
         | AcpError::EmptyUpstreamResponse { .. }
         | AcpError::Cancelled
-        | AcpError::ContextLengthExceeded { .. } => err,
+        | AcpError::ContextLengthExceeded { .. }
+        | AcpError::AgentNotInstalled { .. }
+        | AcpError::UpstreamFailed { .. } => err,
     }
 }
 

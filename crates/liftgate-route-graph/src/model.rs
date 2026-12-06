@@ -27,6 +27,10 @@ pub const MAX_GRAPHS: usize = 64;
 pub const DEFAULT_MAX_ATTEMPTS: u8 = 8;
 /// How long one request may spend moving between instances, unless its chain says otherwise.
 pub const DEFAULT_MAX_FAILOVER_MS: u64 = 60_000;
+/// Most graphs nested in one another through `route` nodes.
+pub const MAX_REFERENCE_DEPTH: usize = 4;
+/// Most nodes a graph holds with the graphs it refers to expanded in place.
+pub const MAX_EXPANDED_NODES: usize = 512;
 /// Bounds of a transition's `slow_start_ms`.
 pub const MIN_SLOW_START_MS: u64 = 1_000;
 pub const MAX_SLOW_START_MS: u64 = 600_000;
@@ -150,7 +154,7 @@ impl CatalogOptions {
     }
 }
 
-/// The three kinds of node.
+/// The kinds of node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeKind {
@@ -160,6 +164,10 @@ pub enum NodeKind {
     Pool,
     /// Stages one below the other.
     Chain,
+    /// Another graph, in place: requests reaching this node are routed by that graph's root,
+    /// as it is at the time. Its weight and condition are this node's; the other graph's
+    /// preferred instance and catalog options do not apply here.
+    Route,
     /// A kind a newer version wrote; never routed to.
     #[serde(other)]
     Unknown,
@@ -172,6 +180,7 @@ impl NodeKind {
             Self::Instance => "instance",
             Self::Pool => "pool",
             Self::Chain => "chain",
+            Self::Route => "route",
             Self::Unknown => "unknown",
         }
     }
@@ -204,6 +213,11 @@ pub struct Node {
     pub instance: Option<ProviderId>,
     #[serde(default, skip_serializing_if = "ModelRule::is_empty")]
     pub models: ModelRule,
+
+    // Route.
+    /// The graph this node stands for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<RouteId>,
 
     // Pool.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -249,6 +263,7 @@ impl Node {
             optimization: None,
             instance: None,
             models: ModelRule::default(),
+            route: None,
             members: Vec::new(),
             auto_members: None,
             select: None,
@@ -269,6 +284,15 @@ impl Node {
         let mut node = Self::blank(NodeKind::Instance);
         node.id = id;
         node.instance = Some(instance);
+        node
+    }
+
+    /// A node that stands for graph `route`.
+    #[must_use]
+    pub fn reference(id: NodeId, route: RouteId) -> Self {
+        let mut node = Self::blank(NodeKind::Route);
+        node.id = id;
+        node.route = Some(route);
         node
     }
 
@@ -624,6 +648,16 @@ impl RoutingConfig {
             Some(graph) => Some((graph, true)),
             None => self.graphs.get(&self.bindings.default).map(|g| (g, false)),
         }
+    }
+
+    /// Graphs other than `id` with a node that refers to `id`.
+    #[must_use]
+    pub fn graphs_referring_to(&self, id: &RouteId) -> Vec<RouteId> {
+        self.graphs
+            .values()
+            .filter(|g| &g.id != id && g.references().contains(id))
+            .map(|g| g.id.clone())
+            .collect()
     }
 
     /// Harnesses bound to `id`.

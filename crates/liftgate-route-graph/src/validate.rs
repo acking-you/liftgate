@@ -1,18 +1,19 @@
 //! What a graph or the routing configuration must satisfy before a commit, and what is only
 //! worth a warning.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use liftgate_types::route::RouteId;
 use serde::{Deserialize, Serialize};
 
+use crate::compile::CompiledGraph;
 use crate::directory::InstanceDirectory;
 use crate::error_class::ErrorClass;
 use crate::ids::NodeId;
 use crate::model::{
-    AllCooling, MAX_DEPTH, MAX_GRAPHS, MAX_NODES, MAX_SLOW_START_MS, MAX_STAGES, MIN_SLOW_START_MS,
-    Node, NodeKind, ReturnPolicy, RouteGraph, RoutingConfig, Select, Stick, UnknownModel, When,
-    is_known_harness,
+    AllCooling, MAX_DEPTH, MAX_EXPANDED_NODES, MAX_GRAPHS, MAX_NODES, MAX_REFERENCE_DEPTH,
+    MAX_SLOW_START_MS, MAX_STAGES, MIN_SLOW_START_MS, Node, NodeKind, ReturnPolicy, RouteGraph,
+    RoutingConfig, Select, Stick, UnknownModel, When, is_known_harness,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +48,11 @@ pub enum IssueCode {
     TooManyGraphs,
     UnknownHarness,
     GraphIdMismatch,
+    ReferenceWithoutGraph,
+    UnknownReference,
+    ReferenceCycle,
+    ReferencesTooDeep,
+    ExpandedTooLarge,
     // Warnings.
     InstanceNotReady,
     StatefulPerRequest,
@@ -83,6 +89,11 @@ impl IssueCode {
             Self::TooManyGraphs => "there are too many graphs",
             Self::UnknownHarness => "a binding names an unknown harness",
             Self::GraphIdMismatch => "a graph is stored under another id",
+            Self::ReferenceWithoutGraph => "a graph node names no graph",
+            Self::UnknownReference => "a graph node names a graph that does not exist",
+            Self::ReferenceCycle => "graphs refer to one another in a loop",
+            Self::ReferencesTooDeep => "graphs refer to one another too deeply",
+            Self::ExpandedTooLarge => "with the graphs it refers to, the graph has too many nodes",
             Self::InstanceNotReady => "an instance cannot take requests right now",
             Self::StatefulPerRequest => {
                 "a per-request pool holds an instance that keeps upstream sessions"
@@ -177,7 +188,125 @@ fn valid_model_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
 }
 
-/// Checks one graph against the instances `dir` knows.
+/// Checks one graph against the instances `dir` knows and the graphs its `route` nodes may
+/// name (`graphs`; the graph itself counts as `graph`, the version being checked).
+#[must_use]
+pub fn validate_graph_in(
+    graph: &RouteGraph,
+    graphs: &BTreeMap<RouteId, RouteGraph>,
+    dir: &impl InstanceDirectory,
+) -> ValidationReport {
+    let mut report = validate_graph(graph, dir);
+    let route = Some(&graph.id);
+    graph.root.visit(&mut |node, _| {
+        if node.kind == NodeKind::Route
+            && let Some(target) = &node.route
+            && target != &graph.id
+            && !graphs.contains_key(target)
+        {
+            report.add(
+                IssueLevel::Error,
+                IssueCode::UnknownReference,
+                route,
+                Some(&node.id),
+                Some(target.as_str().to_owned()),
+            );
+        }
+    });
+    match reference_depth(graph, graphs) {
+        Err(cycle) => report.add(
+            IssueLevel::Error,
+            IssueCode::ReferenceCycle,
+            route,
+            None,
+            Some(
+                cycle
+                    .iter()
+                    .map(RouteId::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" → "),
+            ),
+        ),
+        Ok(depth) if depth > MAX_REFERENCE_DEPTH => report.add(
+            IssueLevel::Error,
+            IssueCode::ReferencesTooDeep,
+            route,
+            None,
+            Some(format!("{depth} > {MAX_REFERENCE_DEPTH}")),
+        ),
+        Ok(_) => {
+            let compiled = CompiledGraph::compile_in(graph, graphs, &dir.automatic(), None);
+            if compiled.nodes().len() >= MAX_EXPANDED_NODES {
+                report.add(
+                    IssueLevel::Error,
+                    IssueCode::ExpandedTooLarge,
+                    route,
+                    None,
+                    Some(format!("≥ {MAX_EXPANDED_NODES}")),
+                );
+            }
+            for clash in compiled.duplicates() {
+                report.add(
+                    IssueLevel::Error,
+                    IssueCode::DuplicateNodeId,
+                    route,
+                    None,
+                    Some(clash.as_str().to_owned()),
+                );
+            }
+        }
+    }
+    report
+}
+
+/// How deep `graph`'s references nest (0 without any), or the first loop they make, as the
+/// graphs along it.
+fn reference_depth(
+    graph: &RouteGraph,
+    graphs: &BTreeMap<RouteId, RouteGraph>,
+) -> Result<usize, Vec<RouteId>> {
+    fn depth_of(
+        id: &RouteId,
+        refs: BTreeSet<RouteId>,
+        graphs: &BTreeMap<RouteId, RouteGraph>,
+        path: &mut Vec<RouteId>,
+        memo: &mut BTreeMap<RouteId, usize>,
+    ) -> Result<usize, Vec<RouteId>> {
+        path.push(id.clone());
+        let mut deepest = 0usize;
+        for next in refs {
+            if let Some(pos) = path.iter().position(|p| *p == next) {
+                let mut cycle = path.get(pos..).map(<[RouteId]>::to_vec).unwrap_or_default();
+                cycle.push(next);
+                return Err(cycle);
+            }
+            let below = match memo.get(&next) {
+                Some(depth) => *depth,
+                None => match graphs.get(&next) {
+                    Some(target) => {
+                        let depth = depth_of(&next, target.references(), graphs, path, memo)?;
+                        memo.insert(next.clone(), depth);
+                        depth
+                    }
+                    None => 0,
+                },
+            };
+            deepest = deepest.max(below.saturating_add(1));
+        }
+        path.pop();
+        Ok(deepest)
+    }
+    depth_of(
+        &graph.id,
+        graph.references(),
+        graphs,
+        &mut Vec::new(),
+        &mut BTreeMap::new(),
+    )
+}
+
+/// Checks one graph against the instances `dir` knows; `route` nodes are checked only for
+/// naming a graph (see [`validate_graph_in`]).
 #[must_use]
 pub fn validate_graph(graph: &RouteGraph, dir: &impl InstanceDirectory) -> ValidationReport {
     let mut report = ValidationReport::default();
@@ -257,7 +386,7 @@ fn check_node(
         );
     }
     let misplaced = match node.kind {
-        NodeKind::Instance => !node.members.is_empty() || !node.stages.is_empty(),
+        NodeKind::Instance | NodeKind::Route => !node.members.is_empty() || !node.stages.is_empty(),
         NodeKind::Pool => !node.stages.is_empty(),
         NodeKind::Chain => !node.members.is_empty(),
         NodeKind::Unknown => false,
@@ -324,6 +453,17 @@ fn check_node(
             ),
             Some(_) => {}
         },
+        NodeKind::Route => {
+            if node.route.is_none() {
+                report.add(
+                    IssueLevel::Error,
+                    IssueCode::ReferenceWithoutGraph,
+                    route,
+                    id,
+                    None,
+                );
+            }
+        }
         NodeKind::Pool => check_pool(node, route_id, dir, report),
         NodeKind::Chain => check_chain(node, route_id, report),
     }
@@ -531,7 +671,7 @@ pub fn validate_config(config: &RoutingConfig, dir: &impl InstanceDirectory) -> 
                 Some(graph.id.as_str().to_owned()),
             );
         }
-        report.merge(validate_graph(graph, dir));
+        report.merge(validate_graph_in(graph, &config.graphs, dir));
     }
     if !config.graphs.contains_key(&config.bindings.default) {
         report.add(

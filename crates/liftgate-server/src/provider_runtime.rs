@@ -113,6 +113,8 @@ pub struct ProviderRuntimeRegistry {
     routing: liftgate_routing::Routing,
     /// Every route trace as it is kept (`GET /api/traces/stream`).
     traces: tokio::sync::broadcast::Sender<Arc<liftgate_route_graph::RouteTrace>>,
+    /// Commits, drafts, settings and fragments as they change (`GET /api/routing/events`).
+    routing_events: tokio::sync::broadcast::Sender<Arc<liftgate_routing::RoutingEvent>>,
 }
 
 impl std::fmt::Debug for ProviderRuntimeRegistry {
@@ -241,9 +243,15 @@ impl ProviderRuntimeRegistry {
         routing.set_trace_listener(Arc::new(move |trace| {
             let _ = sender.send(Arc::new(trace.clone()));
         }));
+        let (routing_events, _) = tokio::sync::broadcast::channel(256);
+        let sender = routing_events.clone();
+        routing.set_event_listener(Arc::new(move |event| {
+            let _ = sender.send(Arc::new(event.clone()));
+        }));
         Self {
             routing,
             traces,
+            routing_events,
             core,
             scheduler: Default::default(),
             stateful_pool: StatefulSessionPool::default(),

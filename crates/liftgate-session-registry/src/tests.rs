@@ -117,6 +117,30 @@ fn sessions_persist_expire_and_import_earlier_pins() {
 }
 
 #[test]
+fn a_place_in_a_tuned_graph_ends_with_the_gateway() {
+    assert!(
+        NodeId::try_new(OVERLAY_ROUTE).is_err(),
+        "no graph id can be the tuned graph's key"
+    );
+    let dir = std::env::temp_dir().join(format!("lg-sessions-{}", uuid::Uuid::new_v4()));
+    let path = dir.join("session-affinity.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    let reg = SessionRegistry::load(path.clone(), NOW);
+    let id = reg
+        .remember(None, &keys(&["sess:id:tuned"]), NOW, |s| {
+            s.set_route("coding", SessionRoute::default());
+            s.set_route(OVERLAY_ROUTE, SessionRoute::default());
+        })
+        .unwrap();
+    let (file, stored) = reg.take_dirty().unwrap();
+    liftgate_state_file::write_json_private(&file, &stored).unwrap();
+    let routes = SessionRegistry::load(path, NOW).get(&id).unwrap().routes;
+    assert!(routes.contains_key("coding"));
+    assert!(!routes.contains_key(OVERLAY_ROUTE));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn session_ids_parse_strictly() {
     assert!(SessionId::parse("ses_0123456789ab").is_some());
     assert!(SessionId::parse("ses_ABC123").is_none());

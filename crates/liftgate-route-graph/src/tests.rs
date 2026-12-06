@@ -378,6 +378,7 @@ fn paste_goes_beside_below_or_inside_with_new_ids() {
             fragment: fragment.clone(),
             at: Some(nid("n3")),
             axis: Axis::Horizontal,
+            library: None,
         },
     )
     .unwrap();
@@ -408,6 +409,7 @@ fn paste_goes_beside_below_or_inside_with_new_ids() {
             fragment: fragment.clone(),
             at: Some(nid("n4")),
             axis: Axis::Vertical,
+            library: None,
         },
     )
     .unwrap();
@@ -436,6 +438,7 @@ fn paste_goes_beside_below_or_inside_with_new_ids() {
             fragment: Fragment::of(vec![Node::instance(NodeId::default(), pid("anthropic"))]),
             at: None,
             axis: Axis::Vertical,
+            library: None,
         },
     )
     .unwrap();
@@ -453,6 +456,7 @@ fn paste_goes_beside_below_or_inside_with_new_ids() {
             fragment: Fragment::of(vec![Node::instance(NodeId::default(), pid("openai"))]),
             at: Some(nid("c2")),
             axis: Axis::Horizontal,
+            library: None,
         },
     )
     .unwrap();
@@ -715,4 +719,188 @@ fn harness_ids_normalize_to_known_ones() {
     assert_eq!(graph.id, RouteId::default_route());
     let (_, bound) = config.graph_for_harness(Some("pi")).unwrap();
     assert!(!bound);
+}
+
+fn backup() -> RouteGraph {
+    serde_json::from_value(json!({
+        "id": "backup",
+        "name": "Backup",
+        "revision": 2,
+        "root": { "id": "b1", "kind": "pool", "select": "priority", "members": [
+            { "id": "b2", "kind": "instance", "instance": "anthropic" },
+            { "id": "b3", "kind": "instance", "instance": "openai" }
+        ]}
+    }))
+    .unwrap()
+}
+
+fn referring(id: &str, target: &str) -> RouteGraph {
+    let mut graph = RouteGraph::empty(rid(id), String::new());
+    graph
+        .root
+        .members
+        .push(Node::reference(nid("r1"), rid(target)));
+    graph
+}
+
+#[test]
+fn a_route_node_expands_the_graph_it_names_in_place() {
+    let mut main = coding();
+    let stage = main.find_mut(&nid("n6")).unwrap();
+    *stage = {
+        let mut node = Node::reference(nid("n6"), rid("backup"));
+        node.when = Some(When::on(vec![ErrorClass::QuotaExhausted]));
+        node
+    };
+    let graphs: BTreeMap<RouteId, RouteGraph> =
+        [(rid("coding"), main.clone()), (rid("backup"), backup())].into();
+    let compiled = CompiledGraph::compile_in(&main, &graphs, &[], None);
+    let stage = compiled
+        .node(compiled.index_of(&nid("n6")).unwrap())
+        .unwrap();
+    assert_eq!(stage.reference, Some(rid("backup")));
+    assert!(
+        stage.when.is_some(),
+        "the reference keeps its own condition"
+    );
+    assert!(matches!(
+        stage.kind,
+        CKind::Pool {
+            select: Select::Priority,
+            ..
+        }
+    ));
+    assert!(compiled.index_of(&nid("n6:b2")).is_some());
+    assert!(compiled.instances().contains(&pid("anthropic")));
+    assert!(compiled.duplicates().is_empty());
+
+    // On its own, the same graph's reference takes nothing.
+    let alone = CompiledGraph::compile(&main, &[], None);
+    let stage = alone.node(alone.index_of(&nid("n6")).unwrap()).unwrap();
+    assert!(matches!(stage.kind, CKind::Inert));
+
+    let mut config = RoutingConfig::builtin();
+    config.graphs.extend(graphs);
+    let report = validate_config(&config, &dir());
+    assert!(report.is_ok(), "{report:?}");
+}
+
+#[test]
+fn references_that_loop_go_nowhere_or_vanish_are_refused() {
+    let mut config = RoutingConfig::builtin();
+    config.graphs.insert(rid("a"), referring("a", "b"));
+    config.graphs.insert(rid("b"), referring("b", "a"));
+    let report = validate_config(&config, &dir());
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|i| i.code == IssueCode::ReferenceCycle),
+        "{report:?}"
+    );
+    let a = config.graphs.get(&rid("a")).unwrap();
+    let compiled = CompiledGraph::compile_in(a, &config.graphs, &[], None);
+    let back = compiled.index_of(&nid("r1:r1")).unwrap();
+    assert!(matches!(compiled.node(back).unwrap().kind, CKind::Inert));
+
+    let mut config = RoutingConfig::builtin();
+    config.graphs.insert(rid("a"), referring("a", "gone"));
+    let report = validate_config(&config, &dir());
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|i| i.code == IssueCode::UnknownReference && i.node == Some(nid("r1")))
+    );
+
+    // A graph another one refers to cannot be deleted.
+    let mut config = RoutingConfig::builtin();
+    config.graphs.insert(rid("backup"), backup());
+    config.graphs.insert(rid("a"), referring("a", "backup"));
+    let err = apply_config_op(&mut config, &Op::DeleteRoute { id: rid("backup") }).unwrap_err();
+    assert!(matches!(err, OpError::RouteInUse { .. }), "{err:?}");
+
+    // Too deep: a → b → c → d → e → f.
+    let mut config = RoutingConfig::builtin();
+    let chain = ["a", "b", "c", "d", "e", "f"];
+    for pair in chain.windows(2) {
+        config
+            .graphs
+            .insert(rid(pair[0]), referring(pair[0], pair[1]));
+    }
+    config.graphs.insert(rid("f"), backup_as("f"));
+    let report = validate_config(&config, &dir());
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|i| i.code == IssueCode::ReferencesTooDeep && i.route == Some(rid("a"))),
+        "{report:?}"
+    );
+    assert!(
+        report.errors.iter().all(|i| i.route != Some(rid("c"))),
+        "{report:?}"
+    );
+}
+
+fn backup_as(id: &str) -> RouteGraph {
+    let mut graph = backup();
+    graph.id = rid(id);
+    graph
+}
+
+#[test]
+fn a_route_node_takes_its_graph_through_edits_and_diffs() {
+    let mut config = RoutingConfig::builtin();
+    config.graphs.insert(rid("backup"), backup());
+    config.graphs.insert(rid("coding"), coding());
+    apply_config_op(
+        &mut config,
+        &Op::Add {
+            route: Some(rid("coding")),
+            parent: nid("n1"),
+            index: None,
+            node: Node::reference(NodeId::default(), rid("backup")),
+        },
+    )
+    .unwrap();
+    let before = config.clone();
+    let added = config
+        .graphs
+        .get(&rid("coding"))
+        .unwrap()
+        .root
+        .stages
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(added.kind, NodeKind::Route);
+    assert!(added.when.is_some(), "a new stage gets a condition");
+    apply_config_op(
+        &mut config,
+        &Op::Update {
+            route: Some(rid("coding")),
+            node: added.id.clone(),
+            set: NodePatch {
+                route: Some(rid("default")),
+                ..NodePatch::default()
+            },
+            clear: Vec::new(),
+        },
+    )
+    .unwrap();
+    let diff = diff_configs(&before, &config);
+    let graph = diff.graphs.first().unwrap();
+    assert_eq!(
+        graph.changed.first().unwrap().fields,
+        vec!["route".to_owned()]
+    );
+    assert!(
+        config
+            .graphs
+            .get(&rid("coding"))
+            .unwrap()
+            .references()
+            .contains(&rid("default"))
+    );
 }

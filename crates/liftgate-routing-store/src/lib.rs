@@ -4,7 +4,9 @@
 //! - `bindings.json`: the global default graph and harness bindings;
 //! - `revisions/<id>/<revision>.json`: the last 50 revisions of each graph;
 //! - `meta.json`: the configuration revision and the last 200 commits;
-//! - `changesets/<id>.json`: drafts not yet committed.
+//! - `changesets/<id>.json`: drafts not yet committed;
+//! - `fragments.json`: the fragment library (at most 64 saved fragments);
+//! - `settings.json`: how routing changes are made (whether an agent's commit waits for review).
 //!
 //! Every file is written atomically and readable by its owner only. A graph or bindings file
 //! that does not parse is reported, never replaced. No async runtime or HTTP.
@@ -14,18 +16,29 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use liftgate_route_graph::{Bindings, RouteGraph, RouteId, RoutingConfig, diff_graphs};
+use std::collections::BTreeMap;
+
+use liftgate_route_graph::{
+    Bindings, Fragment, MAX_NODES, RouteGraph, RouteId, RoutingConfig, diff_graphs,
+};
 use liftgate_state_file::{
     StateFileError, read_json_lenient, read_json_strict, remove_if_exists, write_json_private,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use thiserror::Error;
 
 /// Revisions kept per graph.
 pub const MAX_REVISIONS: usize = 50;
 /// Commits kept in the log.
 pub const MAX_HISTORY: usize = 200;
+/// Fragments the library keeps.
+pub const MAX_FRAGMENTS: usize = 64;
+/// Longest fragment name.
+pub const MAX_FRAGMENT_NAME_BYTES: usize = 64;
+/// Longest fragment description.
+pub const MAX_FRAGMENT_DESCRIPTION_BYTES: usize = 512;
 
 /// Who made a commit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +53,22 @@ pub enum AuthorKind {
 }
 
 impl AuthorKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Dashboard => "dashboard",
+            Self::Cli => "cli",
+            Self::Agent => "agent",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// A person at the dashboard or a terminal, whose commit never waits for review.
+    #[must_use]
+    pub const fn is_person(self) -> bool {
+        matches!(self, Self::Dashboard | Self::Cli)
+    }
+
     /// Reads `X-Liftgate-Client`.
     #[must_use]
     pub fn from_client(raw: Option<&str>) -> Self {
@@ -74,6 +103,114 @@ pub struct CommitRecord {
     /// It changed the default graph or a harness binding.
     #[serde(default)]
     pub bindings: bool,
+    /// The agent whose commit a person approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_by: Option<Author>,
+}
+
+/// Whether an agent's commit takes effect at once or waits for a person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentCommits {
+    /// An agent commits like anyone else.
+    #[default]
+    Direct,
+    /// An agent's commit (or one that names no client) waits until a person commits it from the
+    /// dashboard or the CLI.
+    Review,
+    /// A value a newer version wrote: treated as `review`.
+    #[serde(other)]
+    Unknown,
+}
+
+impl AgentCommits {
+    #[must_use]
+    pub const fn needs_review(self) -> bool {
+        !matches!(self, Self::Direct)
+    }
+}
+
+/// How routing changes are made; `settings.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RoutingSettings {
+    #[serde(default)]
+    pub agent_commits: AgentCommits,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// A fragment kept in the library.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedFragment {
+    /// Its name: a letter or digit, then letters, digits, `_`, `-` or `.` (at most 64).
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub fragment: Fragment,
+    pub saved_ms: u64,
+    #[serde(default)]
+    pub author: Author,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Why a fragment cannot be saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum FragmentError {
+    #[error(
+        "a fragment name is a letter or digit, then letters, digits, '_', '-' or '.' (at most 64)"
+    )]
+    InvalidName,
+    #[error("the description exceeds {MAX_FRAGMENT_DESCRIPTION_BYTES} bytes")]
+    DescriptionTooLong,
+    #[error("the fragment holds no node")]
+    Empty,
+    #[error("the fragment holds more than {MAX_NODES} nodes")]
+    TooLarge,
+    #[error("the library holds {MAX_FRAGMENTS} fragments; delete one first")]
+    LibraryFull,
+}
+
+/// Whether `name` can name a fragment.
+#[must_use]
+pub fn valid_fragment_name(name: &str) -> bool {
+    let Some((first, rest)) = name.as_bytes().split_first() else {
+        return false;
+    };
+    name.len() <= MAX_FRAGMENT_NAME_BYTES
+        && first.is_ascii_alphanumeric()
+        && rest
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// Checks `saved` before it goes into the library.
+pub fn check_fragment(saved: &SavedFragment) -> Result<(), FragmentError> {
+    if !valid_fragment_name(&saved.name) {
+        return Err(FragmentError::InvalidName);
+    }
+    if saved.description.len() > MAX_FRAGMENT_DESCRIPTION_BYTES {
+        return Err(FragmentError::DescriptionTooLong);
+    }
+    if saved.fragment.nodes.is_empty() {
+        return Err(FragmentError::Empty);
+    }
+    let nodes: usize = saved
+        .fragment
+        .nodes
+        .iter()
+        .map(liftgate_route_graph::Node::count)
+        .sum();
+    if nodes > MAX_NODES {
+        return Err(FragmentError::TooLarge);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct FragmentFile {
+    #[serde(default)]
+    fragments: Vec<SavedFragment>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -258,6 +395,52 @@ impl RoutingStore {
         Ok(read_json_strict(
             &Self::revision_dir(root, id).join(format!("{revision}.json")),
         )?)
+    }
+
+    /// The fragment library; empty when none is kept. A file that does not parse is reported.
+    pub fn fragments(&self) -> Result<Vec<SavedFragment>, StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(Vec::new());
+        };
+        Ok(
+            read_json_strict::<FragmentFile>(&root.join("fragments.json"))?
+                .map(|f| f.fragments)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// Writes the fragment library.
+    pub fn save_fragments(&self, fragments: &[SavedFragment]) -> Result<(), StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(());
+        };
+        let path = root.join("fragments.json");
+        if fragments.is_empty() {
+            return Ok(remove_if_exists(&path)?);
+        }
+        Ok(write_json_private(
+            &path,
+            &FragmentFile {
+                fragments: fragments.to_vec(),
+            },
+        )?)
+    }
+
+    /// The routing settings; the defaults when none are kept. A file that does not parse is
+    /// reported.
+    pub fn settings(&self) -> Result<RoutingSettings, StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(RoutingSettings::default());
+        };
+        Ok(read_json_strict::<RoutingSettings>(&root.join("settings.json"))?.unwrap_or_default())
+    }
+
+    /// Writes the routing settings.
+    pub fn save_settings(&self, settings: &RoutingSettings) -> Result<(), StoreError> {
+        let Some(root) = &self.root else {
+            return Ok(());
+        };
+        Ok(write_json_private(&root.join("settings.json"), settings)?)
     }
 
     /// Saves a draft.

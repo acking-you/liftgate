@@ -4,7 +4,8 @@
 //! members side by side: its model catalog is the union of theirs, a model several members serve
 //! is shared out by weight, and a session keeps the member it started on. A **chain** stacks its
 //! stages: a request that fails before its first byte on a condition the next stage's `when`
-//! lists moves down to that stage. Either kind nests inside the other.
+//! lists moves down to that stage. Either kind nests inside the other, and a **route** node
+//! puts another graph in its place, expanded when the graph is compiled.
 //!
 //! This crate holds the document types, validation, the edit operations a changeset applies
 //! (copy and paste included), structural diffs and the compiled snapshot requests are routed
@@ -35,10 +36,10 @@ pub use fragment::{Axis, FRAGMENT_MARKER, Fragment};
 pub use ids::{IdAllocator, MAX_NODE_ID_BYTES, NodeId, NodeIdError};
 pub use model::{
     AllCooling, AutoMembers, AutoSource, Bindings, CatalogOptions, CooldownScope, CooldownSpec,
-    DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, HARNESSES, MAX_DEPTH, MAX_GRAPHS, MAX_NODES,
-    MAX_SLOW_START_MS, MAX_STAGES, MIN_SLOW_START_MS, ModelRule, Node, NodeKind, ReturnPolicy,
-    RouteGraph, RoutingConfig, Select, Stick, UnknownModel, When, harness_label, is_known_harness,
-    normalize_harness,
+    DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, HARNESSES, MAX_DEPTH, MAX_EXPANDED_NODES,
+    MAX_GRAPHS, MAX_NODES, MAX_REFERENCE_DEPTH, MAX_SLOW_START_MS, MAX_STAGES, MIN_SLOW_START_MS,
+    ModelRule, Node, NodeKind, ReturnPolicy, RouteGraph, RoutingConfig, Select, Stick,
+    UnknownModel, When, harness_label, is_known_harness, normalize_harness,
 };
 pub use ops::{
     GraphField, GraphPatch, NodeField, NodePatch, Op, OpEffect, OpError, apply_config_op,
@@ -51,6 +52,7 @@ pub use trace::{
 };
 pub use validate::{
     Issue, IssueCode, IssueLevel, ValidationReport, validate_config, validate_graph,
+    validate_graph_in,
 };
 
 pub use liftgate_types::route::RouteId;

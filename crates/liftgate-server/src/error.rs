@@ -68,6 +68,18 @@ pub enum AcpError {
         message: String,
     },
 
+    /// No `agy` backend runs: the CLI is not installed.
+    #[error("ACP `{method}` returned JSON-RPC error (-32000): {message}")]
+    AgentNotInstalled {
+        method: &'static str,
+        message: &'static str,
+    },
+
+    /// The upstream failed the turn and said why in a typed field (Codex `codexErrorInfo`,
+    /// ACP's "authentication required" code).
+    #[error("upstream failed the turn ({}): {detail}", class.as_str())]
+    UpstreamFailed { class: ErrorClass, detail: String },
+
     #[error("ACP prompt turn timed out after {seconds}s")]
     TurnTimeout { seconds: u64 },
 
@@ -350,6 +362,10 @@ impl GatewayError {
             AcpError::UpstreamRateLimited { .. } | AcpError::UpstreamQuotaExhausted { .. } => {
                 StatusCode::TOO_MANY_REQUESTS
             }
+            AcpError::UpstreamFailed {
+                class: ErrorClass::InvalidRequest,
+                ..
+            } => StatusCode::BAD_REQUEST,
             AcpError::UpstreamAgentTerminated { .. }
             | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
@@ -363,7 +379,9 @@ impl GatewayError {
             | AcpError::LineCodec { .. }
             | AcpError::EncodeJson { .. }
             | AcpError::DecodeJson { .. }
-            | AcpError::Rpc { .. } => StatusCode::BAD_GATEWAY,
+            | AcpError::Rpc { .. }
+            | AcpError::AgentNotInstalled { .. }
+            | AcpError::UpstreamFailed { .. } => StatusCode::BAD_GATEWAY,
         }
     }
 
@@ -375,6 +393,10 @@ impl GatewayError {
             AcpError::UpstreamQuotaExhausted { .. } | AcpError::EmptyUpstreamResponse { .. } => {
                 StatusCode::BAD_REQUEST
             }
+            AcpError::UpstreamFailed {
+                class: ErrorClass::InvalidRequest,
+                ..
+            } => StatusCode::BAD_REQUEST,
             AcpError::UpstreamAgentTerminated { .. }
             | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
@@ -387,7 +409,9 @@ impl GatewayError {
             | AcpError::LineCodec { .. }
             | AcpError::EncodeJson { .. }
             | AcpError::DecodeJson { .. }
-            | AcpError::Rpc { .. } => StatusCode::BAD_GATEWAY,
+            | AcpError::Rpc { .. }
+            | AcpError::AgentNotInstalled { .. }
+            | AcpError::UpstreamFailed { .. } => StatusCode::BAD_GATEWAY,
         }
     }
 
@@ -453,7 +477,16 @@ impl GatewayError {
             | AcpError::UnclosedToolCallStream { .. } => ("api_error", "upstream_agent_error"),
             AcpError::LocalContinuationLimit { .. } => ("api_error", "local_continuation_limit"),
             AcpError::EmptyUpstreamResponse { .. } => ("api_error", "empty_upstream_response"),
-            AcpError::Rpc { .. } => ("api_error", "acp_rpc_error"),
+            AcpError::Rpc { .. } | AcpError::AgentNotInstalled { .. } => {
+                ("api_error", "acp_rpc_error")
+            }
+            AcpError::UpstreamFailed { class, .. } => match class {
+                ErrorClass::InvalidRequest => ("invalid_request_error", "upstream_rejected"),
+                ErrorClass::AuthFailed => ("api_error", "upstream_auth_failed"),
+                ErrorClass::UpstreamUnavailable => ("api_error", "upstream_unavailable"),
+                ErrorClass::Connection => ("api_error", "upstream_connection_error"),
+                _ => ("api_error", "upstream_error"),
+            },
             AcpError::SpawnProcess { .. }
             | AcpError::ProcessGroup { .. }
             | AcpError::MissingStdioPipe { .. }
@@ -472,12 +505,18 @@ impl GatewayError {
             AcpError::UpstreamQuotaExhausted { .. } | AcpError::EmptyUpstreamResponse { .. } => {
                 "invalid_request_error"
             }
+            AcpError::UpstreamFailed {
+                class: ErrorClass::InvalidRequest,
+                ..
+            } => "invalid_request_error",
             AcpError::TurnTimeout { .. }
             | AcpError::UpstreamAgentTerminated { .. }
             | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
             | AcpError::UnclosedToolCallStream { .. }
             | AcpError::Rpc { .. }
+            | AcpError::AgentNotInstalled { .. }
+            | AcpError::UpstreamFailed { .. }
             | AcpError::SpawnProcess { .. }
             | AcpError::ProcessGroup { .. }
             | AcpError::MissingStdioPipe { .. }
@@ -565,6 +604,8 @@ impl GatewayError {
             | AcpError::EncodeJson { .. }
             | AcpError::DecodeJson { .. }
             | AcpError::Rpc { .. }
+            | AcpError::AgentNotInstalled { .. }
+            | AcpError::UpstreamFailed { .. }
             | AcpError::TurnTimeout { .. }
             | AcpError::UpstreamRateLimited { .. }
             | AcpError::UpstreamQuotaExhausted { .. }
@@ -679,7 +720,7 @@ impl GatewayError {
 
 /// The class of an upstream ACP failure as routing sees it.
 #[must_use]
-pub const fn acp_error_class(source: &AcpError) -> Option<ErrorClass> {
+pub fn acp_error_class(source: &AcpError) -> Option<ErrorClass> {
     match source {
         AcpError::UpstreamQuotaExhausted { .. } => Some(ErrorClass::QuotaExhausted),
         AcpError::UpstreamRateLimited { .. } => Some(ErrorClass::RateLimited),
@@ -696,8 +737,21 @@ pub const fn acp_error_class(source: &AcpError) -> Option<ErrorClass> {
         | AcpError::LineCodec { .. }
         | AcpError::EncodeJson { .. }
         | AcpError::DecodeJson { .. } => Some(ErrorClass::Protocol),
+        AcpError::UpstreamFailed { class, .. } => Some(*class),
+        AcpError::AgentNotInstalled { .. } => Some(ErrorClass::Connection),
+        // ACP's "authentication required": the agent is signed out (the gateway's own errors
+        // name no ACP method).
+        AcpError::Rpc {
+            method:
+                "initialize" | "authenticate" | "session/new" | "session/load" | "session/prompt",
+            code: ACP_AUTH_REQUIRED,
+            ..
+        } => Some(ErrorClass::AuthFailed),
         AcpError::Rpc { .. } | AcpError::LocalContinuationLimit { .. } | AcpError::Cancelled => {
             None
         }
     }
 }
+
+/// ACP's error code for "authentication required".
+const ACP_AUTH_REQUIRED: i64 = -32000;

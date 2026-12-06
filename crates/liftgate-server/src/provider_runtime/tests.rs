@@ -158,3 +158,61 @@ fn upstream_failures_are_classified_for_routing() {
         assert_eq!(err.error_class(), None, "{err:?}");
     }
 }
+
+#[test]
+fn typed_upstream_reasons_are_classified_and_keep_their_client_status() {
+    use liftgate_provider_stateful::stdio_rpc::UpstreamFailure;
+    use liftgate_route_graph::ErrorClass;
+    use serde_json::json;
+
+    assert_eq!(
+        UpstreamFailure::from_codex_error_info(&json!("usageLimitExceeded")),
+        Some(UpstreamFailure::QuotaExhausted)
+    );
+    assert_eq!(
+        UpstreamFailure::from_codex_error_info(
+            &json!({ "httpConnectionFailed": { "httpStatusCode": 502 } })
+        ),
+        Some(UpstreamFailure::Connection)
+    );
+    assert_eq!(
+        UpstreamFailure::from_codex_error_info(&json!("Unauthorized")),
+        Some(UpstreamFailure::AuthRequired)
+    );
+    assert_eq!(
+        UpstreamFailure::from_codex_error_info(&json!("sandboxError")),
+        None
+    );
+
+    let acp = |source| GatewayError::Acp { source };
+    // ACP's "authentication required" from the agent: signed out.
+    let signed_out = AcpError::Rpc {
+        method: "session/new",
+        code: -32000,
+        message: "Authentication required".to_owned(),
+    };
+    assert_eq!(acp(signed_out).error_class(), Some(ErrorClass::AuthFailed));
+    // The gateway's own errors never look like the agent's.
+    let local = AcpError::Rpc {
+        method: "stateful_stdio",
+        code: -32000,
+        message: "x".to_owned(),
+    };
+    assert_eq!(acp(local).error_class(), None);
+    let missing = AcpError::AgentNotInstalled {
+        method: "session/new",
+        message: "Antigravity CLI (`agy`) is not installed",
+    };
+    let missing = acp(missing);
+    assert_eq!(missing.error_class(), Some(ErrorClass::Connection));
+    assert_eq!(missing.stable_kind(), ("api_error", "acp_rpc_error"));
+    let rejected = acp(AcpError::UpstreamFailed {
+        class: ErrorClass::InvalidRequest,
+        detail: "bad".to_owned(),
+    });
+    assert_eq!(rejected.error_class(), Some(ErrorClass::InvalidRequest));
+    assert_eq!(
+        rejected.stable_kind(),
+        ("invalid_request_error", "upstream_rejected")
+    );
+}

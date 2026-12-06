@@ -820,6 +820,9 @@ pub(super) fn execute_stateful_dialect_turn(
                 StatefulRpcError::Timeout { elapsed_ms } => AcpError::TurnTimeout {
                     seconds: (elapsed_ms / 1_000).max(1),
                 },
+                StatefulRpcError::Upstream { kind, message } => {
+                    upstream_failure(kind, resolved_model_worker.as_str(), message)
+                }
                 other => AcpError::Rpc {
                     method: "stateful_stdio",
                     code: -32000,
@@ -999,4 +1002,41 @@ pub(super) fn execute_stateful_dialect_turn(
         cancel_guard,
         worker,
     ))
+}
+
+/// The gateway error for a turn a stateful CLI failed with a typed reason.
+fn upstream_failure(
+    kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure,
+    model: &str,
+    detail: String,
+) -> AcpError {
+    use liftgate_provider_stateful::stdio_rpc::UpstreamFailure;
+    use liftgate_route_graph::ErrorClass;
+
+    match kind {
+        UpstreamFailure::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
+            model: model.to_owned(),
+            detail,
+        },
+        UpstreamFailure::ContextOverflow => AcpError::ContextLengthExceeded {
+            model: model.to_owned(),
+            detail,
+        },
+        UpstreamFailure::AuthRequired => AcpError::UpstreamFailed {
+            class: ErrorClass::AuthFailed,
+            detail,
+        },
+        UpstreamFailure::InvalidRequest => AcpError::UpstreamFailed {
+            class: ErrorClass::InvalidRequest,
+            detail,
+        },
+        UpstreamFailure::Unavailable => AcpError::UpstreamFailed {
+            class: ErrorClass::UpstreamUnavailable,
+            detail,
+        },
+        UpstreamFailure::Connection => AcpError::UpstreamFailed {
+            class: ErrorClass::Connection,
+            detail,
+        },
+    }
 }

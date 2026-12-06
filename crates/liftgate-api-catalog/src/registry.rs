@@ -292,6 +292,10 @@ const SESSION_ID: Param = path(
 );
 const LIMIT: Param = query("limit", ParamType::Integer, "At most this many entries.");
 const PROVIDER_ID: Param = path("provider_id", "Instance (provider) id.");
+const FRAGMENT_NAME: Param = path(
+    "name",
+    "Fragment name: a letter or digit, then letters, digits, `_`, `-` or `.`.",
+);
 
 const fn op(
     id: &'static str,
@@ -338,7 +342,7 @@ const fn destructive(mut o: Operation) -> Operation {
 }
 
 use Kind::{Commit, Draft, Immediate, Read};
-use Method::{Delete, Get, Post};
+use Method::{Delete, Get, Post, Put};
 
 static OPERATIONS: &[Operation] = &[
     // Guide.
@@ -401,6 +405,36 @@ static OPERATIONS: &[Operation] = &[
         "Who committed what and when, newest first.",
     ),
     op(
+        "routing_settings",
+        Get,
+        "/api/routing/settings",
+        Tag::Routing,
+        Read,
+        "How routing changes are made",
+        "`agent_commits`: `direct` (an agent's commit takes effect like anyone's) or `review` (it waits for a person: the commit answers 202 and the changeset is marked `submitted`).",
+    ),
+    no_tool(with_body(
+        op(
+            "routing_settings_set",
+            Put,
+            "/api/routing/settings",
+            Tag::Routing,
+            Immediate,
+            "Change how routing changes are made (a person only)",
+            "Only the dashboard or the CLI can: an agent cannot turn its own review off. Takes effect at once.",
+        ),
+        Body::Fields(schema::routing_settings_body),
+    )),
+    no_tool(op(
+        "routing_events",
+        Get,
+        "/api/routing/events",
+        Tag::Routing,
+        Read,
+        "Routing changes as they happen (server-sent events)",
+        "`routing` events: commits (with their record), changesets opened, edited, submitted for review, committed or dropped, settings and fragment changes.",
+    )),
+    op(
         "routes_list",
         Get,
         "/api/routes",
@@ -444,6 +478,32 @@ static OPERATIONS: &[Operation] = &[
             "Revision numbers, newest first (the latest 50 are kept).",
         ),
         &[ROUTE_ID],
+    ),
+    with_params(
+        op(
+            "route_diff",
+            Get,
+            "/api/routes/{route_id}/diff",
+            Tag::Routing,
+            Read,
+            "How a graph changed between two revisions",
+            "Nodes added, removed, moved and changed between revision `from` and `to` (the one in effect by default), with both documents.",
+        ),
+        &[
+            ROUTE_ID,
+            Param {
+                name: "from",
+                location: Location::Query,
+                kind: ParamType::Integer,
+                required: true,
+                description: "The earlier revision.",
+            },
+            query(
+                "to",
+                ParamType::Integer,
+                "The later revision (default: the one in effect).",
+            ),
+        ],
     ),
     with_params(
         op(
@@ -493,7 +553,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Changesets,
             Draft,
             "Open a changeset (a draft)",
-            "`{\"scope\": \"config\"}` edits graphs, the default graph and harness bindings; `{\"scope\": {\"session\": \"self\"}}` edits one session's own routing (memory only). Nothing changes until the changeset is committed. A session has at most one open changeset: opening it again returns it.",
+            "`{\"scope\": \"config\"}` edits graphs, the default graph and harness bindings; `{\"scope\": {\"session\": \"self\"}}` edits one session's own routing (memory only). `from: {route, revision}` opens a config draft that puts a kept revision back (a rollback). Nothing changes until the changeset is committed. A session has at most one open changeset: opening it again returns it.",
         ),
         Body::Fields(schema::open_body),
     ),
@@ -530,7 +590,7 @@ static OPERATIONS: &[Operation] = &[
                 Tag::Changesets,
                 Draft,
                 "Apply edits to a changeset's draft",
-                "A batch of edit operations, all or nothing. Returns the updated draft and its validation. Routing is unchanged until the changeset is committed.",
+                "A batch of edit operations, all or nothing. Returns the updated draft and its validation, with the draft's version as its ETag; `If-Match: \"v<version>\"` applies the batch only to that version (412 otherwise). `paste` takes a fragment, or `library`: the name of a saved fragment. Routing is unchanged until the changeset is committed.",
             ),
             &[CHANGESET_ID],
         ),
@@ -559,6 +619,21 @@ static OPERATIONS: &[Operation] = &[
             "After an undo, before new edits.",
         ),
         &[CHANGESET_ID],
+    ),
+    with_params(
+        op(
+            "changeset_catalog",
+            Get,
+            "/api/changesets/{changeset_id}/catalog",
+            Tag::Changesets,
+            Read,
+            "The models a draft graph serves, and each instance's share",
+            "For a config changeset, graph `route` of the draft (its default graph when left out); for a session changeset, the session's draft graph. Shows what an edit does to the model coverage before it is committed.",
+        ),
+        &[
+            CHANGESET_ID,
+            query("route", ParamType::String, "Graph of a config draft."),
+        ],
     ),
     with_params(
         op(
@@ -608,7 +683,7 @@ static OPERATIONS: &[Operation] = &[
                 Tag::Changesets,
                 Commit,
                 "Commit a changeset: its edits take effect",
-                "Commit once, when every edit is done. Running sessions take the change at their next user turn (`apply: next_user_turn`, the default) or next request. Answers 409 when the configuration changed since the changeset was opened; `rebase: true` replays the edits on top.",
+                "Commit once, when every edit is done. Running sessions take the change at their next user turn (`apply: next_user_turn`, the default) or next request. Answers 409 when the configuration changed since the changeset was opened; `rebase: true` replays the edits on top. With `If-Match: \"v<version>\"` (or `expect_version`) only that version of the draft is committed (412 otherwise). When the routing settings ask agents' commits to be reviewed, an agent's commit answers 202 with `awaiting_review`: a person commits it.",
             ),
             &[CHANGESET_ID],
         ),
@@ -768,6 +843,115 @@ static OPERATIONS: &[Operation] = &[
         "Server-sent `trace` events.",
     )),
     // Instances.
+    with_params(
+        op(
+            "traces_stats",
+            Get,
+            "/api/traces/stats",
+            Tag::Traces,
+            Read,
+            "Failed attempts in recent traces, by error class and instance",
+            "How often each failure class happened (a day by default): what a condition would have caught. Only kept traces count (the newest 2,048).",
+        ),
+        &[
+            query("route", ParamType::String, "Only traces on this graph."),
+            query(
+                "window_ms",
+                ParamType::Integer,
+                "How far back (default a day, at most 30 days).",
+            ),
+        ],
+    ),
+    op(
+        "fragments_list",
+        Get,
+        "/api/fragments",
+        Tag::Routing,
+        Read,
+        "The fragment library",
+        "Saved pieces of graphs (at most 64), to paste by name with `paste {library}`.",
+    ),
+    with_params(
+        op(
+            "fragment_get",
+            Get,
+            "/api/fragments/{name}",
+            Tag::Routing,
+            Read,
+            "One saved fragment",
+            "Its nodes, as `paste` takes them.",
+        ),
+        &[FRAGMENT_NAME],
+    ),
+    with_body(
+        with_params(
+            op(
+                "fragment_save",
+                Put,
+                "/api/fragments/{name}",
+                Tag::Routing,
+                Immediate,
+                "Save a fragment in the library",
+                "Replaces the fragment of the same name. The library holds pieces to paste; it never changes routing by itself.",
+            ),
+            &[FRAGMENT_NAME],
+        ),
+        Body::Fields(schema::fragment_body),
+    ),
+    destructive(with_params(
+        op(
+            "fragment_delete",
+            Delete,
+            "/api/fragments/{name}",
+            Tag::Routing,
+            Immediate,
+            "Delete a saved fragment",
+            "Graphs it was pasted into keep their copies.",
+        ),
+        &[FRAGMENT_NAME],
+    )),
+    op(
+        "settings_default_model",
+        Get,
+        "/api/settings/default-model",
+        Tag::Settings,
+        Read,
+        "The gateway's default model",
+        "The model requests that name none get.",
+    ),
+    with_body(
+        op(
+            "settings_default_model_set",
+            Put,
+            "/api/settings/default-model",
+            Tag::Settings,
+            Immediate,
+            "Change the gateway's default model",
+            "Takes effect at once and is kept in settings.json. Answers 404 when no ready instance serves the model, unless `force` is set.",
+        ),
+        Body::Fields(schema::default_model_body),
+    ),
+    op(
+        "settings_proxy",
+        Get,
+        "/api/settings/proxy",
+        Tag::Settings,
+        Read,
+        "The outbound proxy",
+        "The proxy instances without one of their own use, with any credentials in it hidden; null connects directly.",
+    ),
+    with_body(
+        op(
+            "settings_proxy_set",
+            Put,
+            "/api/settings/proxy",
+            Tag::Settings,
+            Immediate,
+            "Change the outbound proxy",
+            "Takes effect at once and is kept in settings.json: an `agy` instance whose proxy changed starts a new process at its next request; turns already running finish as they started.",
+        ),
+        Body::Fields(schema::proxy_body),
+    ),
     op(
         "instances_list",
         Get,

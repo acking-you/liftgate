@@ -151,7 +151,7 @@ pub(super) async fn claude_desktop_available_models<B: AcpBackend>(
     let (default_model_id, mut available) = state
         .telemetry
         .provider_registry()
-        .models_for_provider(&profile.id, &agy_models, &state.config.default_model);
+        .models_for_provider(&profile.id, &agy_models, &state.config.default_model.get());
     if available.is_empty() {
         let fallback = default_model_id.as_str().to_owned();
         available.push(liftgate_types::acp::AvailableModel {

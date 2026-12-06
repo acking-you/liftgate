@@ -166,6 +166,13 @@ where
                         .and_then(Value::as_str)
                         .unwrap_or("codex app-server turn failed")
                         .to_owned();
+                    // The typed reason, when Codex gives one, decides.
+                    if let Some(kind) = err_obj
+                        .get("codexErrorInfo")
+                        .and_then(crate::stdio_rpc::UpstreamFailure::from_codex_error_info)
+                    {
+                        return Err(StatefulRpcError::Upstream { kind, message });
+                    }
                     let lower = message.to_ascii_lowercase();
                     if lower.contains("429")
                         || lower.contains("rate limit")

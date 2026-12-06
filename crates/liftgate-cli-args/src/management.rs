@@ -726,6 +726,110 @@ pub enum RouteCommand {
 
     /// Make an earlier revision of a graph current again (as a new commit).
     Rollback(RouteRollbackArgs),
+
+    /// Show how a graph changed between two saved revisions.
+    Compare(RouteCompareArgs),
+
+    /// The fragment library: saved pieces of graphs to paste by name.
+    #[command(visible_alias = "fragments")]
+    Fragment(FragmentArgs),
+
+    /// How routing changes are made: whether an agent's commit waits for a person.
+    Settings(RouteSettingsArgs),
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct RouteCompareArgs {
+    /// Route id (e.g. `coding` or `route:coding`).
+    pub id: String,
+
+    /// The earlier revision.
+    pub from: u64,
+
+    /// The later revision (the one in effect when omitted).
+    pub to: Option<u64>,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct FragmentArgs {
+    #[command(subcommand)]
+    pub action: Option<FragmentCommand>,
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum FragmentCommand {
+    /// List saved fragments.
+    #[command(visible_alias = "ls")]
+    List,
+
+    /// Print a saved fragment's nodes as JSON.
+    Show(FragmentNameArg),
+
+    /// Save nodes of a graph (`--from coding --node n2`) or a JSON file as a fragment.
+    Save(FragmentSaveArgs),
+
+    /// Delete a saved fragment (graphs it was pasted into keep their copies).
+    #[command(visible_aliases = ["rm", "delete"])]
+    Remove(FragmentNameArg),
+
+    /// Paste a saved fragment into a graph (staged in a draft like any edit).
+    Paste(FragmentPasteArgs),
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct FragmentNameArg {
+    /// Fragment name.
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct FragmentSaveArgs {
+    /// Fragment name: a letter or digit, then letters, digits, `_`, `-` or `.`.
+    pub name: String,
+
+    /// Graph to copy nodes from.
+    #[arg(long, requires = "node", conflicts_with = "file")]
+    pub from: Option<String>,
+
+    /// A node of `--from` to copy, with everything below it (repeat for several).
+    #[arg(long = "node", value_name = "NODE")]
+    pub node: Vec<String>,
+
+    /// A fragment JSON file, as `route fragment show` prints it.
+    #[arg(long)]
+    pub file: Option<PathBuf>,
+
+    /// What the fragment is for.
+    #[arg(long)]
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct FragmentPasteArgs {
+    /// Fragment name.
+    pub name: String,
+
+    /// Graph to paste into.
+    pub route: String,
+
+    /// Node to paste beside, below or into (the first stage when omitted).
+    #[arg(long)]
+    pub at: Option<String>,
+
+    /// `horizontal` (beside `--at`, the default), `vertical` (a new stage below it) or `inside`.
+    #[arg(long, default_value = "horizontal")]
+    pub axis: String,
+
+    #[command(flatten)]
+    pub stage: StageArgs,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct RouteSettingsArgs {
+    /// `review`: an agent's commit waits until a person commits it; `direct`: it takes effect
+    /// like anyone's. Shows the settings when omitted.
+    #[arg(long, value_name = "direct|review")]
+    pub agent_commits: Option<String>,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -910,6 +1014,10 @@ pub enum SessionCommand {
 
     /// Drop a session's tuned graph.
     Reset(SessionStageArgs),
+
+    /// Make a session's tuned graph again on the current version of the graph it was copied
+    /// from, replaying the edits that made it.
+    Rebase(SessionStageArgs),
 
     /// Save a session's tuned graph as a route graph of its own.
     Save(SessionSaveArgs),

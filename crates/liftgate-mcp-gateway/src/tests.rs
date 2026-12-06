@@ -159,7 +159,8 @@ fn guide_topics_are_resources() {
         .pointer("/result/resources")
         .and_then(Value::as_array)
         .map_or(0, Vec::len);
-    assert_eq!(count, topics().len());
+    // Every guide topic, the caller's own routing and the graph list.
+    assert_eq!(count, topics().len() + 2);
     let r = reply_of(handle(
         &json!({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "liftgate://guide/self-tuning"}}),
         "1",
@@ -174,4 +175,45 @@ fn guide_topics_are_resources() {
         "1",
     ));
     assert_eq!(r.pointer("/error/code"), Some(&json!(RESOURCE_NOT_FOUND)));
+}
+
+#[test]
+fn live_resources_become_api_reads() {
+    let call = |uri: &str| match handle(
+        &json!({"jsonrpc": "2.0", "id": 9, "method": "resources/read", "params": {"uri": uri}}),
+        "1",
+    ) {
+        Outcome::Call(call) => call,
+        other => panic!("{uri}: {other:?}"),
+    };
+    let own = call("liftgate://sessions/self/route");
+    assert_eq!(own.path_and_query, "/api/sessions/self");
+    let route = call("liftgate://routes/coding");
+    assert_eq!(route.path_and_query, "/api/routes/coding");
+    let session = call("liftgate://sessions/ses_abcdef123456/route");
+    assert_eq!(session.path_and_query, "/api/sessions/ses_abcdef123456");
+    let done = route.finish(200, br#"{"id":"coding"}"#);
+    assert_eq!(
+        done.pointer("/result/contents/0/uri"),
+        Some(&json!("liftgate://routes/coding"))
+    );
+    assert_eq!(
+        done.pointer("/result/contents/0/text"),
+        Some(&json!("{\"id\":\"coding\"}"))
+    );
+    let missing = call("liftgate://routes/gone").finish(404, b"{}");
+    assert_eq!(
+        missing.pointer("/error/code"),
+        Some(&json!(RESOURCE_NOT_FOUND))
+    );
+    let r = reply_of(handle(
+        &json!({"jsonrpc": "2.0", "id": 4, "method": "resources/templates/list"}),
+        "1",
+    ));
+    assert_eq!(
+        r.pointer("/result/resourceTemplates")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
 }

@@ -451,7 +451,21 @@ pub async fn start_dialect_session_with_auth(
                 obj.insert("tools".to_owned(), Value::Array(tools_arr));
             }
 
-            let new_res: Value = peer.request("session/new", &session_new_params).await?;
+            // ACP's "authentication required" code: the CLI is signed out.
+            let new_res: Value = peer
+                .request("session/new", &session_new_params)
+                .await
+                .map_err(|err| match err {
+                    StatefulRpcError::Rpc { code, message }
+                        if code == crate::stdio_rpc::ACP_AUTH_REQUIRED =>
+                    {
+                        StatefulRpcError::Upstream {
+                            kind: crate::stdio_rpc::UpstreamFailure::AuthRequired,
+                            message,
+                        }
+                    }
+                    other => other,
+                })?;
             let session_id = new_res
                 .get("sessionId")
                 .and_then(Value::as_str)

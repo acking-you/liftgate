@@ -7,15 +7,16 @@ use liftgate_route_graph::{
     CompiledGraph, ConfigDiff, ErrorClass, GraphDiff, InstanceDirectory, NodeId, Op, OpEffect,
     OpError, RouteGraph, RouteId, RouteSource, RouteTrace, RoutingConfig, SessionRoute,
     TraceGraphRef, TraceResult, TraceStatus, ValidationReport, apply_config_op, apply_graph_op,
-    diff_configs, diff_graphs, validate_config, validate_graph,
+    diff_configs, diff_graphs, validate_config, validate_graph_in,
 };
 use liftgate_route_orchestrator::{Plan, PlanRequest};
-use liftgate_routing_store::{Author, CommitRecord, StoreError};
-use liftgate_session_registry::{Overlay, Pending, SessionId, SessionRecord};
+use liftgate_routing_store::{Author, CommitRecord, FragmentError, StoreError};
+use liftgate_session_registry::{OVERLAY_ROUTE, Overlay, Pending, SessionId, SessionRecord};
 use liftgate_types::provider::ProviderId;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::events::{ChangesetChange, NoteKind, RoutingEvent, SessionNote};
 use crate::request::apply_pending;
 use crate::{
     ACTIVE_WINDOW_MS, CHANGESET_TTL_MS, MAX_CONFIG_CHANGESETS, MAX_SNAPSHOTS, Routing, Snapshot,
@@ -91,6 +92,12 @@ pub(crate) struct Changeset {
     pub(crate) session: Option<SessionDraft>,
     /// Every edit applied, to replay on a newer configuration.
     pub(crate) ops: Vec<Op>,
+    /// Bumped by every change to the draft: what `If-Match` compares.
+    #[serde(default)]
+    pub(crate) version: u64,
+    /// An agent committed it and it waits for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) submitted: Option<Submission>,
     #[serde(skip)]
     undo: Vec<DraftState>,
     #[serde(skip)]
@@ -125,6 +132,34 @@ pub struct ChangesetSummary {
     pub base_revision: u64,
     /// The configuration changed since the draft was opened.
     pub stale: bool,
+    /// Bumped by every change to the draft.
+    pub version: u64,
+    /// An agent committed it and it waits for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted: Option<Submission>,
+}
+
+/// An agent's commit waiting for a person (the routing settings ask for review).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Submission {
+    pub at_ms: u64,
+    pub author: Author,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    pub apply: Apply,
+}
+
+/// How a graph changed between two of its revisions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RevisionDiff {
+    pub route: RouteId,
+    pub from: u64,
+    pub to: u64,
+    /// `None` when the two are the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<GraphDiff>,
+    pub before: RouteGraph,
+    pub after: RouteGraph,
 }
 
 /// A session draft as the API shows it.
@@ -197,6 +232,9 @@ pub struct CommitOptions {
     /// When the configuration moved on, replay the draft's edits on top of it.
     #[serde(default)]
     pub rebase: bool,
+    /// Commit only the draft at this version (`If-Match`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_version: Option<u64>,
 }
 
 /// What a commit did.
@@ -214,6 +252,12 @@ pub struct CommitOutcome {
     pub sessions_switching: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<SessionId>,
+    /// The commit waits for a person: the routing settings ask agents' commits to be reviewed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_review: bool,
+    /// The changeset that waits for review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changeset: Option<String>,
 }
 
 /// Saving a session's tuned graph as a graph of its own.
@@ -306,6 +350,18 @@ pub enum ManageError {
     NothingToRedo,
     #[error("this needs a session changeset")]
     NotASessionDraft,
+    #[error("the draft changed (version {actual}, not {expected}); reload it")]
+    VersionMismatch { expected: u64, actual: u64 },
+    #[error("route `{route}` keeps no revision {revision}")]
+    UnknownRevision { route: RouteId, revision: u64 },
+    #[error("unknown node `{0}`")]
+    UnknownNode(NodeId),
+    #[error("no fragment is saved as `{0}`")]
+    UnknownFragment(String),
+    #[error(transparent)]
+    Fragment(#[from] FragmentError),
+    #[error("only a person (the dashboard or the CLI) can change this")]
+    PersonOnly,
 }
 
 impl Routing {
@@ -400,6 +456,8 @@ impl Routing {
                     }),
                     session: None,
                     ops: Vec::new(),
+                    version: 1,
+                    submitted: None,
                     undo: Vec::new(),
                     redo: Vec::new(),
                 }
@@ -439,6 +497,8 @@ impl Routing {
                         stages: None,
                     }),
                     ops: Vec::new(),
+                    version: 1,
+                    submitted: None,
                     undo: Vec::new(),
                     redo: Vec::new(),
                 }
@@ -446,8 +506,84 @@ impl Routing {
         };
         self.persist(&cs);
         let view = self.view(&cs, Vec::new(), None);
+        self.emit_changeset(
+            &cs.id,
+            &cs.scope,
+            ChangesetChange::Opened,
+            &cs.author,
+            now_ms,
+        );
         lock(&self.changesets).insert(cs.id.clone(), cs);
         Ok(view)
+    }
+
+    /// Opens a config draft that puts revision `revision` of graph `route` back: a rollback,
+    /// committed like any other change.
+    pub fn open_at_revision(
+        &self,
+        route: &RouteId,
+        revision: u64,
+        author: Author,
+        now_ms: u64,
+        dir: &impl InstanceDirectory,
+    ) -> Result<ChangesetView, ManageError> {
+        let document =
+            self.store
+                .revision(route, revision)?
+                .ok_or_else(|| ManageError::UnknownRevision {
+                    route: route.clone(),
+                    revision,
+                })?;
+        let opened = self.open_changeset(Scope::Config, author, now_ms)?;
+        let id = opened.summary.id;
+        let replace = Op::Replace {
+            route: Some(route.clone()),
+            document,
+        };
+        match self.apply(&id, std::slice::from_ref(&replace), now_ms, dir) {
+            Ok(view) => Ok(view),
+            Err(err) => {
+                let _ = self.discard(&id);
+                Err(err)
+            }
+        }
+    }
+
+    /// How graph `route` changed from revision `from` to revision `to` (the one in effect
+    /// when `None`).
+    pub fn revision_diff(
+        &self,
+        route: &RouteId,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<RevisionDiff, ManageError> {
+        let load = |revision: u64| -> Result<RouteGraph, ManageError> {
+            let live = self.graph(route);
+            if let Some(graph) = live.filter(|g| g.revision == revision) {
+                return Ok(graph);
+            }
+            self.store
+                .revision(route, revision)?
+                .ok_or_else(|| ManageError::UnknownRevision {
+                    route: route.clone(),
+                    revision,
+                })
+        };
+        let before = load(from)?;
+        let after = match to {
+            Some(to) => load(to)?,
+            None => self
+                .graph(route)
+                .ok_or_else(|| ManageError::UnknownRoute(route.clone()))?,
+        };
+        Ok(RevisionDiff {
+            route: route.clone(),
+            from: before.revision,
+            to: after.revision,
+            diff: diff_graphs(Some(&before), Some(&after)),
+            before,
+            after,
+        })
     }
 
     /// Every open draft.
@@ -515,8 +651,32 @@ impl Routing {
         now_ms: u64,
         dir: &impl InstanceDirectory,
     ) -> Result<ChangesetView, ManageError> {
+        self.apply_expecting(id, ops, None, now_ms, dir)
+    }
+
+    /// [`Self::apply`], only when the draft is at version `expected` (`If-Match`).
+    pub fn apply_expecting(
+        &self,
+        id: &str,
+        ops: &[Op],
+        expected: Option<u64>,
+        now_ms: u64,
+        dir: &impl InstanceDirectory,
+    ) -> Result<ChangesetView, ManageError> {
         let snapshot = self.read_live().current.clone();
+        // A paste by library name carries the saved fragment from here on, so a replay never
+        // depends on the library.
+        let ops: Vec<Op> = ops
+            .iter()
+            .enumerate()
+            .map(|(index, op)| {
+                self.resolve_library(op)
+                    .map_err(|source| ManageError::Op { index, source })
+            })
+            .collect::<Result<_, _>>()?;
+        let ops = ops.as_slice();
         let (view_cs, effects) = self.with_changeset(id, |cs| {
+            check_version(cs, expected)?;
             if cs.ops.len().saturating_add(ops.len()) > MAX_OPS {
                 return Err(ManageError::TooManyOps);
             }
@@ -542,12 +702,43 @@ impl Routing {
                 cs.undo.remove(0);
             }
             cs.redo.clear();
-            cs.updated_ms = now_ms;
+            touch(cs, now_ms);
             Ok((cs.clone(), effects))
         })?;
         self.persist(&view_cs);
+        self.emit_changeset(
+            &view_cs.id,
+            &view_cs.scope,
+            ChangesetChange::Edited,
+            &view_cs.author,
+            now_ms,
+        );
         let report = self.report(&view_cs, dir);
         Ok(self.view(&view_cs, effects, Some(report)))
+    }
+
+    fn resolve_library(&self, op: &Op) -> Result<Op, OpError> {
+        match op {
+            Op::Paste {
+                route,
+                fragment,
+                library: Some(name),
+                at,
+                axis,
+            } if fragment.nodes.is_empty() => {
+                let saved = self
+                    .fragment(name)
+                    .ok_or_else(|| OpError::UnknownFragment(name.clone()))?;
+                Ok(Op::Paste {
+                    route: route.clone(),
+                    fragment: saved.fragment,
+                    library: Some(name.clone()),
+                    at: at.clone(),
+                    axis: *axis,
+                })
+            }
+            other => Ok(other.clone()),
+        }
     }
 
     fn apply_session_op(
@@ -615,6 +806,38 @@ impl Routing {
                 draft.reset_overlay = true;
                 Ok(OpEffect::default())
             }
+            Op::RebaseOverlay => {
+                let session = self
+                    .sessions
+                    .get(&draft.session)
+                    .ok_or(OpError::NoOverlay)?;
+                let overlay = session.overlay.as_ref().ok_or(OpError::NoOverlay)?;
+                let base_id = RouteId::try_new(&overlay.base).map_err(|_| OpError::NoOverlay)?;
+                let base = snapshot
+                    .config
+                    .graphs
+                    .get(&base_id)
+                    .cloned()
+                    .ok_or_else(|| OpError::UnknownRoute(base_id.clone()))?;
+                let mut graph = base.clone();
+                let mut effect = OpEffect::default();
+                for (index, op) in overlay.ops.iter().enumerate() {
+                    let done = apply_graph_op(&mut graph, op).map_err(|source| {
+                        OpError::OverlayReplay {
+                            index,
+                            source: Box::new(source),
+                        }
+                    })?;
+                    effect.created.extend(done.created);
+                    effect.dropped.extend(done.dropped);
+                }
+                draft.graph = graph;
+                draft.base_graph = base_id.to_string();
+                draft.base_revision = base.revision;
+                draft.graph_changed = true;
+                draft.reset_overlay = false;
+                Ok(effect)
+            }
             op if op.is_config_only() => Err(OpError::ConfigOnly),
             op => {
                 let effect = apply_graph_op(&mut draft.graph, op)?;
@@ -634,13 +857,15 @@ impl Routing {
         let preferred = (graph.id == snapshot.config.bindings.default)
             .then(|| dir.default_preferred())
             .flatten();
-        CompiledGraph::compile(graph, &dir.automatic(), preferred)
+        CompiledGraph::compile_in(graph, &snapshot.config.graphs, &dir.automatic(), preferred)
     }
 
     fn report(&self, cs: &Changeset, dir: &impl InstanceDirectory) -> ValidationReport {
         match (&cs.config, &cs.session) {
             (Some(config), _) => validate_config(&config.draft, dir),
-            (None, Some(draft)) if draft.graph_changed => validate_graph(&draft.graph, dir),
+            (None, Some(draft)) if draft.graph_changed => {
+                validate_graph_in(&draft.graph, &self.config().graphs, dir)
+            }
             _ => ValidationReport::default(),
         }
     }
@@ -651,16 +876,7 @@ impl Routing {
         id: &str,
         dir: &impl InstanceDirectory,
     ) -> Result<ChangesetView, ManageError> {
-        let cs = self.with_changeset(id, |cs| {
-            let previous = cs.undo.pop().ok_or(ManageError::NothingToUndo)?;
-            let now = cs.state();
-            cs.restore(previous);
-            cs.redo.push(now);
-            Ok(cs.clone())
-        })?;
-        self.persist(&cs);
-        let report = self.report(&cs, dir);
-        Ok(self.view(&cs, Vec::new(), Some(report)))
+        self.step_back(id, true, None, 0, dir)
     }
 
     /// Applies again a batch taken back.
@@ -669,14 +885,41 @@ impl Routing {
         id: &str,
         dir: &impl InstanceDirectory,
     ) -> Result<ChangesetView, ManageError> {
+        self.step_back(id, false, None, 0, dir)
+    }
+
+    /// Undoes (`undo`) or redoes a batch, only when the draft is at version `expected`.
+    pub fn step_back(
+        &self,
+        id: &str,
+        undo: bool,
+        expected: Option<u64>,
+        now_ms: u64,
+        dir: &impl InstanceDirectory,
+    ) -> Result<ChangesetView, ManageError> {
         let cs = self.with_changeset(id, |cs| {
-            let next = cs.redo.pop().ok_or(ManageError::NothingToRedo)?;
+            check_version(cs, expected)?;
             let now = cs.state();
-            cs.restore(next);
-            cs.undo.push(now);
+            if undo {
+                let previous = cs.undo.pop().ok_or(ManageError::NothingToUndo)?;
+                cs.restore(previous);
+                cs.redo.push(now);
+            } else {
+                let next = cs.redo.pop().ok_or(ManageError::NothingToRedo)?;
+                cs.restore(next);
+                cs.undo.push(now);
+            }
+            touch(cs, now_ms.max(cs.updated_ms));
             Ok(cs.clone())
         })?;
         self.persist(&cs);
+        self.emit_changeset(
+            &cs.id,
+            &cs.scope,
+            ChangesetChange::Edited,
+            &cs.author,
+            cs.updated_ms,
+        );
         let report = self.report(&cs, dir);
         Ok(self.view(&cs, Vec::new(), Some(report)))
     }
@@ -714,6 +957,40 @@ impl Routing {
                 (None, None) => return Err(ManageError::UnknownChangeset(id.to_owned())),
             })
         })
+    }
+
+    /// The models a draft graph serves and each instance's share of them: graph `route` of a
+    /// config draft (its default graph when `None`), or a session draft's graph.
+    pub fn draft_catalog(
+        &self,
+        id: &str,
+        route: Option<&RouteId>,
+        dir: &impl InstanceDirectory,
+    ) -> Result<crate::GraphCatalog, ManageError> {
+        let cs = self.with_changeset(id, |cs| Ok(cs.clone()))?;
+        let snapshot = self.read_live().current.clone();
+        let (graph, draft_snapshot) = match (&cs.config, &cs.session) {
+            (Some(config), _) => {
+                let route = route.unwrap_or(&config.draft.bindings.default);
+                let graph = config
+                    .draft
+                    .graphs
+                    .get(route)
+                    .cloned()
+                    .ok_or_else(|| ManageError::UnknownRoute(route.clone()))?;
+                let draft_snapshot = Snapshot {
+                    revision: snapshot.revision,
+                    config: Arc::new(config.draft.clone()),
+                    compiled: snapshot.compiled.clone(),
+                    immediate: false,
+                };
+                (graph, draft_snapshot)
+            }
+            (None, Some(draft)) => (draft.graph.clone(), snapshot),
+            (None, None) => return Err(ManageError::UnknownChangeset(id.to_owned())),
+        };
+        let compiled = self.compile_draft(&graph, &draft_snapshot, dir);
+        Ok(crate::views::catalog_of(&compiled, dir))
     }
 
     /// Validates a draft.
@@ -789,7 +1066,7 @@ impl Routing {
             Scope::Config => None,
         });
         let key = if source == RouteSource::Overlay {
-            "overlay".to_owned()
+            OVERLAY_ROUTE.to_owned()
         } else {
             graph.id.to_string()
         };
@@ -879,10 +1156,17 @@ impl Routing {
 
     /// Drops a draft.
     pub fn discard(&self, id: &str) -> Result<(), ManageError> {
-        lock(&self.changesets)
+        let cs = lock(&self.changesets)
             .remove(id)
             .ok_or_else(|| ManageError::UnknownChangeset(id.to_owned()))?;
         let _ = self.store.delete_draft(id);
+        self.emit_changeset(
+            id,
+            &cs.scope,
+            ChangesetChange::Discarded,
+            &cs.author,
+            cs.updated_ms,
+        );
         Ok(())
     }
 
@@ -895,14 +1179,70 @@ impl Routing {
         now_ms: u64,
         dir: &impl InstanceDirectory,
     ) -> Result<CommitOutcome, ManageError> {
-        let cs = self.with_changeset(id, |cs| Ok(cs.clone()))?;
+        let cs = self.with_changeset(id, |cs| {
+            check_version(cs, opts.expect_version)?;
+            Ok(cs.clone())
+        })?;
+        if !author.kind.is_person() && self.settings().agent_commits.needs_review() {
+            return self.submit(&cs, opts, author, now_ms);
+        }
         let outcome = match &cs.scope {
-            Scope::Config => self.commit_config(&cs, opts, author, now_ms, dir)?,
-            Scope::Session(_) => self.commit_session(&cs, opts, now_ms, dir)?,
+            Scope::Config => self.commit_config(&cs, opts, author.clone(), now_ms, dir)?,
+            Scope::Session(_) => self.commit_session(&cs, opts, &author, now_ms, dir)?,
         };
         lock(&self.changesets).remove(id);
         let _ = self.store.delete_draft(id);
+        self.emit_changeset(id, &cs.scope, ChangesetChange::Committed, &author, now_ms);
         Ok(outcome)
+    }
+
+    /// Puts an agent's commit up for review: the draft stays, marked, until a person commits or
+    /// drops it. Editing it again takes the submission back.
+    fn submit(
+        &self,
+        cs: &Changeset,
+        opts: &CommitOptions,
+        author: Author,
+        now_ms: u64,
+    ) -> Result<CommitOutcome, ManageError> {
+        let apply = if opts.apply == Apply::Unknown {
+            Apply::NextUserTurn
+        } else {
+            opts.apply
+        };
+        let marked = self.with_changeset(&cs.id, |cs| {
+            cs.submitted = Some(Submission {
+                at_ms: now_ms,
+                author: author.clone(),
+                message: opts.message.clone().filter(|m| !m.trim().is_empty()),
+                apply,
+            });
+            cs.version = cs.version.saturating_add(1);
+            cs.updated_ms = now_ms;
+            Ok(cs.clone())
+        })?;
+        self.persist(&marked);
+        self.emit_changeset(
+            &marked.id,
+            &marked.scope,
+            ChangesetChange::Submitted,
+            &author,
+            now_ms,
+        );
+        Ok(CommitOutcome {
+            committed: false,
+            revision: self.revision(),
+            routes: Vec::new(),
+            bindings: false,
+            apply,
+            sessions_switching: 0,
+            session: match &marked.scope {
+                Scope::Session(id) => Some(id.clone()),
+                Scope::Config => None,
+            },
+            awaiting_review: true,
+            changeset: Some(marked.id.clone()),
+        })
     }
 
     fn commit_config(
@@ -963,6 +1303,8 @@ impl Routing {
                 apply,
                 sessions_switching: 0,
                 session: None,
+                awaiting_review: false,
+                changeset: None,
             });
         }
         let revision = live.current.revision.saturating_add(1);
@@ -970,9 +1312,14 @@ impl Routing {
             revision,
             at_ms: now_ms,
             author,
-            message: opts.message.clone().filter(|m| !m.trim().is_empty()),
+            message: opts
+                .message
+                .clone()
+                .or_else(|| cs.submitted.as_ref().and_then(|s| s.message.clone()))
+                .filter(|m| !m.trim().is_empty()),
             routes: diff.graphs.iter().map(|g| g.route.clone()).collect(),
             bindings: diff.default.is_some() || !diff.harness.is_empty(),
+            proposed_by: cs.submitted.as_ref().map(|s| s.author.clone()),
         };
         self.store.commit(&before, &draft, &record, &live.history)?;
         let compiled = compile_all(&draft, &live.compiled_for.0, live.compiled_for.1.as_ref());
@@ -1000,6 +1347,10 @@ impl Routing {
             .iter()
             .filter(|s| now_ms.saturating_sub(s.last_active_ms) <= ACTIVE_WINDOW_MS)
             .count();
+        self.emit(&RoutingEvent::Committed {
+            changeset: cs.id.clone(),
+            record: record.clone(),
+        });
         Ok(CommitOutcome {
             committed: true,
             revision,
@@ -1008,6 +1359,8 @@ impl Routing {
             apply,
             sessions_switching: switching,
             session: None,
+            awaiting_review: false,
+            changeset: None,
         })
     }
 
@@ -1015,6 +1368,7 @@ impl Routing {
         &self,
         cs: &Changeset,
         opts: &CommitOptions,
+        author: &Author,
         now_ms: u64,
         dir: &impl InstanceDirectory,
     ) -> Result<CommitOutcome, ManageError> {
@@ -1023,13 +1377,13 @@ impl Routing {
             .sessions
             .get(&draft.session)
             .ok_or_else(|| ManageError::UnknownSession(draft.session.to_string()))?;
+        let snapshot = self.read_live().current.clone();
         if draft.graph_changed {
-            let report = validate_graph(&draft.graph, dir);
+            let report = validate_graph_in(&draft.graph, &snapshot.config.graphs, dir);
             if !report.is_ok() {
                 return Err(ManageError::Invalid(report));
             }
         }
-        let snapshot = self.read_live().current.clone();
         let apply = if opts.apply == Apply::Unknown {
             Apply::NextUserTurn
         } else {
@@ -1048,11 +1402,14 @@ impl Routing {
                 base: draft.base_graph.clone(),
                 base_revision: draft.base_revision,
                 committed_ms: now_ms,
+                ops: overlay_ops(draft, &session, &cs.ops),
             }));
-            if !session.routes.contains_key("overlay")
+            if !session.routes.contains_key(OVERLAY_ROUTE)
                 && let Some(place) = session.routes.get(&draft.base_graph)
             {
-                pending.routes.insert("overlay".to_owned(), place.clone());
+                pending
+                    .routes
+                    .insert(OVERLAY_ROUTE.to_owned(), place.clone());
             }
         } else if draft.reset_overlay {
             pending.overlay = Some(None);
@@ -1063,7 +1420,7 @@ impl Routing {
         if let Some(pins) = &draft.pins {
             let key = if draft.graph_changed || (!draft.reset_overlay && session.overlay.is_some())
             {
-                "overlay".to_owned()
+                OVERLAY_ROUTE.to_owned()
             } else {
                 draft.graph.id.to_string()
             };
@@ -1087,6 +1444,35 @@ impl Routing {
                 apply_pending(s);
             }
         });
+        let mut changes = Vec::new();
+        if draft.graph_changed {
+            changes.push(NoteKind::Tuned);
+        } else if draft.reset_overlay && draft.use_route.is_none() {
+            changes.push(NoteKind::Reset);
+        }
+        if draft.use_route.is_some() {
+            changes.push(NoteKind::MovedGraph);
+        }
+        if draft.pins.is_some() {
+            changes.push(NoteKind::Rebound);
+        }
+        self.add_note(
+            &draft.session,
+            SessionNote {
+                at_ms: now_ms,
+                turn: session.turns,
+                author: author.clone(),
+                changes,
+                message: opts
+                    .message
+                    .clone()
+                    .or_else(|| cs.submitted.as_ref().and_then(|s| s.message.clone()))
+                    .filter(|m| !m.trim().is_empty()),
+                apply,
+                proposed_by: cs.submitted.as_ref().map(|s| s.author.clone()),
+            },
+            &cs.id,
+        );
         Ok(CommitOutcome {
             committed: true,
             revision: snapshot.revision,
@@ -1095,6 +1481,8 @@ impl Routing {
             apply,
             sessions_switching: 1,
             session: Some(draft.session.clone()),
+            awaiting_review: false,
+            changeset: None,
         })
     }
 
@@ -1148,8 +1536,9 @@ impl Routing {
                         .or_else(|| Some(format!("Saved from session {}", draft.session))),
                     apply: Apply::NextUserTurn,
                     rebase: false,
+                    expect_version: None,
                 },
-                author,
+                author.clone(),
                 now_ms,
                 dir,
             )
@@ -1161,6 +1550,31 @@ impl Routing {
                 return Err(err);
             }
         };
+        if outcome.awaiting_review {
+            // The new graph waits for a person; the session stays as it is until then.
+            return Ok(CommitOutcome {
+                session: Some(draft.session.clone()),
+                ..outcome
+            });
+        }
+        let turn = self.sessions.get(&draft.session).map_or(0, |s| s.turns);
+        let mut changes = vec![NoteKind::SavedAs];
+        if save.switch_session {
+            changes.push(NoteKind::MovedGraph);
+        }
+        self.add_note(
+            &draft.session,
+            SessionNote {
+                at_ms: now_ms,
+                turn,
+                author,
+                changes,
+                message: save.message.clone(),
+                apply: Apply::NextUserTurn,
+                proposed_by: None,
+            },
+            id,
+        );
         if save.switch_session {
             self.sessions.update(&draft.session, |s| {
                 s.pending = Some(Pending {
@@ -1180,6 +1594,58 @@ impl Routing {
     }
 }
 
+fn check_version(cs: &Changeset, expected: Option<u64>) -> Result<(), ManageError> {
+    match expected {
+        Some(expected) if expected != cs.version => Err(ManageError::VersionMismatch {
+            expected,
+            actual: cs.version,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// A change to the draft: a new version, and an agent's submission taken back.
+fn touch(cs: &mut Changeset, now_ms: u64) {
+    cs.updated_ms = now_ms;
+    cs.version = cs.version.saturating_add(1);
+    cs.submitted = None;
+}
+
+/// Edits kept per tuned graph to make it again; past this the graph itself is kept instead.
+const MAX_OVERLAY_OPS: usize = MAX_OPS;
+
+/// The edits that make a session's new tuned graph from the graph it was copied from: the old
+/// tuned graph's (when the draft started from it) and the draft's own since its last reset.
+fn overlay_ops(draft: &SessionDraft, session: &SessionRecord, ops: &[Op]) -> Vec<Op> {
+    let previous = || {
+        session
+            .overlay
+            .as_ref()
+            .map(|o| o.ops.clone())
+            .unwrap_or_default()
+    };
+    let mut acc: Vec<Op> = if draft.base_source == RouteSource::Overlay {
+        previous()
+    } else {
+        Vec::new()
+    };
+    for op in ops {
+        match op {
+            Op::ResetOverlay | Op::UseRoute { .. } => acc.clear(),
+            Op::RebaseOverlay => acc = previous(),
+            op if op.is_session_only() || op.is_config_only() => {}
+            other => acc.push(other.clone()),
+        }
+    }
+    if acc.len() > MAX_OVERLAY_OPS {
+        return vec![Op::Replace {
+            route: None,
+            document: draft.graph.clone(),
+        }];
+    }
+    acc
+}
+
 fn summary(cs: &Changeset, live_revision: u64) -> ChangesetSummary {
     ChangesetSummary {
         id: cs.id.clone(),
@@ -1190,5 +1656,7 @@ fn summary(cs: &Changeset, live_revision: u64) -> ChangesetSummary {
         ops: cs.ops.len(),
         base_revision: cs.base_revision,
         stale: cs.scope == Scope::Config && cs.base_revision != live_revision,
+        version: cs.version,
+        submitted: cs.submitted.clone(),
     }
 }

@@ -132,6 +132,9 @@ impl<B> Drop for PendingSpawnGuard<'_, B> {
 /// Pool of live `agy acp` backends keyed by provider instance ID and launch revision.
 pub struct AgyBackendPool<B: ManagedAgyBackend, E> {
     default_backend: Arc<B>,
+    /// The proxy `default_backend` runs with: the built-in instance asking for another one gets
+    /// a backend of its own.
+    default_proxy: Option<ProxyUrl>,
     factory: Option<AgyBackendFactory<B, E>>,
     inner: Mutex<AgyBackendPoolInner<B>>,
 }
@@ -162,6 +165,7 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
     pub fn single(default_backend: Arc<B>) -> Self {
         Self {
             default_backend,
+            default_proxy: None,
             factory: None,
             inner: Mutex::new(AgyBackendPoolInner::new()),
         }
@@ -172,9 +176,17 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
     pub fn with_factory(default_backend: Arc<B>, factory: AgyBackendFactory<B, E>) -> Self {
         Self {
             default_backend,
+            default_proxy: None,
             factory: Some(factory),
             inner: Mutex::new(AgyBackendPoolInner::new()),
         }
+    }
+
+    /// Records the proxy `default_backend` was started with.
+    #[must_use]
+    pub fn with_default_proxy(mut self, proxy: Option<ProxyUrl>) -> Self {
+        self.default_proxy = proxy;
+        self
     }
 
     #[must_use]
@@ -213,6 +225,7 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
             && profile.command_args.is_empty()
             && profile.proxy.is_none()
             && !profile.force_direct_proxy
+            && proxy == self.default_proxy.as_ref()
         {
             return Ok(Arc::clone(&self.default_backend));
         }
@@ -417,22 +430,33 @@ mod tests {
     #[tokio::test]
     async fn builtin_proxy_overrides_use_a_worker_with_the_requested_route() {
         let (default, _, _) = ShutdownTrackingBackend::new("default");
+        let inherited = ProxyUrl::try_new("http://127.0.0.1:3128").unwrap();
         let pool = AgyBackendPool::with_factory(
             default,
             Arc::new(|_, _, proxy| {
                 let tag = if proxy.is_some() { "proxied" } else { "direct" };
                 Box::pin(async move { Ok::<_, String>(ShutdownTrackingBackend::new(tag).0) })
             }),
-        );
+        )
+        // The default backend runs with the gateway's proxy.
+        .with_default_proxy(Some(inherited.clone()));
         let mut profile =
             ProviderProfileConfig::builtin(ProviderId::agy(), ProviderDriverKind::AgyAcp);
-        let inherited = ProxyUrl::try_new("http://127.0.0.1:3128").unwrap();
         assert_eq!(
             pool.resolve(&profile, None, Some(&inherited))
                 .await
                 .unwrap()
                 .tag,
             "default"
+        );
+        // The gateway's proxy changed since: the built-in instance gets a backend with it.
+        let changed = ProxyUrl::try_new("http://127.0.0.1:7890").unwrap();
+        assert_eq!(
+            pool.resolve(&profile, None, Some(&changed))
+                .await
+                .unwrap()
+                .tag,
+            "proxied"
         );
         profile.proxy = Some(inherited);
         assert_eq!(

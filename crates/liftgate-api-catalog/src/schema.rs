@@ -57,10 +57,10 @@ fn when() -> Value {
 fn node() -> Value {
     json!({
         "type": "object",
-        "description": "A node. `instance`: one instance (leaf). `pool`: members side by side (horizontal). `chain`: stages one below the other, each later stage taking the failures its `when` names (vertical). Ids are generated when left out.",
+        "description": "A node. `instance`: one instance (leaf). `pool`: members side by side (horizontal). `chain`: stages one below the other, each later stage taking the failures its `when` names (vertical). `route`: another graph in this place (its root and everything below it, as that graph is at the time). Ids are generated when left out.",
         "required": ["kind"],
         "properties": {
-            "kind": { "type": "string", "enum": ["instance", "pool", "chain"] },
+            "kind": { "type": "string", "enum": ["instance", "pool", "chain", "route"] },
             "id": { "type": "string", "description": "Node id, unique in the graph ([A-Za-z0-9][A-Za-z0-9_.:-]*, at most 64)." },
             "label": { "type": "string" },
             "weight": { "type": "integer", "minimum": 0, "description": "Share of new sessions in the parent pool (default 1; 0 takes none)." },
@@ -68,6 +68,7 @@ fn node() -> Value {
             "when": { "$ref": "#/$defs/when", "description": "In a chain: what moves a request into this stage (every stage but the first)." },
             "optimization": { "type": "object", "description": "Optimization policy for requests routed through this node." },
             "instance": { "type": "string", "description": "(instance) The instance id." },
+            "route": { "type": "string", "description": "(route) The graph this node stands for; it may not refer back to the graph holding it." },
             "models": {
                 "type": "object",
                 "description": "(instance) Which models it offers: `only`, `except`, and `map` (requested → served; `*` maps any model it does not serve itself).",
@@ -122,9 +123,9 @@ fn op_item() -> Value {
                 "enum": [
                     "create_route", "delete_route", "set_route", "add", "remove", "move", "update",
                     "wrap", "unwrap", "paste", "replace", "set_default", "bind_harness",
-                    "rebind", "reset_overlay", "use_route"
+                    "rebind", "reset_overlay", "use_route", "rebase_overlay"
                 ],
-                "description": "create_route {id, name?, from?, root?}; delete_route {id}; set_route {route?, set: {name?, preferred?, on_unknown_model?, qualified?}, clear?}; add {route?, parent, index?, node}; remove {route?, node}; move {route?, node, parent, index?}; update {route?, node, set: {<node fields>}, clear?: [field]}; wrap {route?, nodes, kind: pool|chain, id?}; unwrap {route?, node}; paste {route?, fragment, at?, axis: horizontal|vertical|inside}; replace {route?, document}; set_default {route}; bind_harness {harness, route|null}; (session) rebind {instance|null}; (session) reset_overlay; (session) use_route {route|null}."
+                "description": "create_route {id, name?, from?, root?}; delete_route {id}; set_route {route?, set: {name?, preferred?, on_unknown_model?, qualified?}, clear?}; add {route?, parent, index?, node}; remove {route?, node}; move {route?, node, parent, index?}; update {route?, node, set: {<node fields>}, clear?: [field]}; wrap {route?, nodes, kind: pool|chain, id?}; unwrap {route?, node}; paste {route?, fragment | library, at?, axis: horizontal|vertical|inside}; replace {route?, document}; set_default {route}; bind_harness {harness, route|null}; (session) rebind {instance|null}; (session) reset_overlay; (session) use_route {route|null}; (session) rebase_overlay: make the tuned graph again from the current version of the graph it was copied from."
             },
             "route": { "type": ["string", "null"], "description": "Graph id." },
             "id": { "type": "string" },
@@ -142,6 +143,7 @@ fn op_item() -> Value {
             "set": { "type": "object", "description": "(update) Node fields to set; (set_route) graph settings." },
             "clear": { "type": "array", "items": { "type": "string" }, "description": "Fields to unset." },
             "fragment": { "type": "object", "description": "(paste) `{\"liftgate\": \"route-fragment\", \"version\": 1, \"nodes\": [node, ...]}`." },
+            "library": { "type": "string", "description": "(paste) The name of a fragment saved in the fragment library, instead of `fragment`." },
             "at": { "type": "string", "description": "(paste) Node to paste beside (horizontal), below (vertical) or into (inside)." },
             "axis": { "type": "string", "enum": ["horizontal", "vertical", "inside"] },
             "document": { "$ref": "#/$defs/graph" },
@@ -167,6 +169,15 @@ pub(crate) fn open_body() -> Value {
                         "additionalProperties": false
                     }
                 ]
+            },
+            "from": {
+                "type": "object",
+                "required": ["route", "revision"],
+                "description": "(config) Open the draft on a kept revision of a graph: a rollback, committed like any other change.",
+                "properties": {
+                    "route": { "type": "string" },
+                    "revision": { "type": "integer", "minimum": 0 }
+                }
             }
         }
     })
@@ -219,7 +230,63 @@ pub(crate) fn commit_body() -> Value {
                 "enum": ["next_user_turn", "next_request"],
                 "description": "When running sessions take the change (default next_user_turn: a tool loop never changes instance half way)."
             },
-            "rebase": { "type": "boolean", "description": "When others committed since the changeset was opened, replay its edits on top." }
+            "rebase": { "type": "boolean", "description": "When others committed since the changeset was opened, replay its edits on top." },
+            "expect_version": { "type": "integer", "description": "Commit only the draft at this version (as `If-Match: \"v<version>\"` does); 412 when it changed." }
+        }
+    })
+}
+
+pub(crate) fn routing_settings_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "agent_commits": {
+                "type": "string",
+                "enum": ["direct", "review"],
+                "description": "`review`: an agent's commit waits until a person commits it from the dashboard or the CLI."
+            }
+        }
+    })
+}
+
+pub(crate) fn fragment_body() -> Value {
+    json!({
+        "type": "object",
+        "description": "The nodes to keep: `fragment`, or `from` (copies of nodes of a graph in effect).",
+        "properties": {
+            "description": { "type": "string" },
+            "fragment": { "type": "object", "description": "`{\"liftgate\": \"route-fragment\", \"version\": 1, \"nodes\": [node, ...]}`." },
+            "from": {
+                "type": "object",
+                "required": ["route", "nodes"],
+                "properties": {
+                    "route": { "type": "string" },
+                    "nodes": { "type": "array", "items": { "type": "string" } }
+                }
+            }
+        }
+    })
+}
+
+pub(crate) fn default_model_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["model"],
+        "properties": {
+            "model": { "type": "string", "description": "A model id a ready instance serves." },
+            "force": { "type": "boolean", "description": "Set it even when no ready instance serves it now." }
+        }
+    })
+}
+
+pub(crate) fn proxy_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "proxy": {
+                "type": ["string", "null"],
+                "description": "`http://host:port`, `socks5://host:port`, `host:port` or a port (`7890`); null or `off` connects directly."
+            }
         }
     })
 }

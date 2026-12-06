@@ -328,15 +328,22 @@ impl GatewayClient {
                 source,
             }
         })?;
-        let mut headers: Vec<(&str, String)> = vec![("X-Liftgate-Client", "cli".to_owned())];
+        // Run inside a launched harness, `lg` acts for its agent: a commit then waits for
+        // review when the routing settings ask for it.
+        let own_launch = std::env::var(crate::route_cmd::LAUNCH_ID_ENV)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty());
+        let client = if own_launch.is_some() { "agent" } else { "cli" };
+        let mut headers: Vec<(&str, String)> = vec![("X-Liftgate-Client", client.to_owned())];
         if let Some(key) = &self.api_key {
             headers.push(("Authorization", format!("Bearer {key}")));
         }
         if payload.is_some() {
             headers.push(("Content-Type", "application/json".to_owned()));
         }
-        if let Some(launch) = launch {
-            headers.push(("X-Liftgate-Launch", launch.to_owned()));
+        if let Some(launch) = launch.map(str::to_owned).or(own_launch) {
+            headers.push(("X-Liftgate-Launch", launch));
         }
         let borrowed: Vec<(&str, &str)> = headers.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.raw_request_with_body(method, path, &borrowed, payload.as_deref(), DEFAULT_TIMEOUT)

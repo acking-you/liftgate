@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use liftgate_route_graph::{
-    CKind, CNode, CompiledGraph, HARNESSES, InstanceDirectory, NodeId, RouteGraph, RouteId,
-    RouteSource, RouteTrace, SessionRoute, TraceGraphRef, TraceStatus, leaf_serves,
+    AttemptOutcome, CKind, CNode, CompiledGraph, HARNESSES, InstanceDirectory, NodeId, RouteGraph,
+    RouteId, RouteSource, RouteTrace, SessionRoute, TraceGraphRef, TraceStatus, TraceStep,
+    leaf_serves,
 };
 use liftgate_route_orchestrator::Cooldown;
 use liftgate_routing_store::{CommitRecord, StoreError};
-use liftgate_session_registry::{LastRoute, SessionId, SessionRecord};
+use liftgate_session_registry::{LastRoute, OVERLAY_ROUTE, SessionId, SessionRecord};
 use liftgate_types::provider::ProviderId;
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,12 @@ pub struct GraphSummary {
     pub automatic: bool,
     /// Sessions whose latest request used it.
     pub sessions: usize,
+    /// Graphs its `route` nodes stand for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<RouteId>,
+    /// Graphs with a `route` node that stands for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<RouteId>,
 }
 
 /// A harness and the graph it uses.
@@ -113,6 +120,15 @@ pub struct SessionView {
     /// The graph its tuned copy was made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlay_base: Option<String>,
+    /// That graph's revision when the copy was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_base_revision: Option<u64>,
+    /// That graph's revision now: newer means the tuned copy does not have its latest changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay_base_live: Option<u64>,
+    /// Changes committed to its own routing, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<crate::SessionNote>,
     pub place: SessionRoute,
     pub bound: Vec<BoundMember>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,6 +141,19 @@ pub struct SessionView {
     /// The graph document (detail views only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<RouteGraph>,
+}
+
+/// Failed attempts in recent traces, by error class and instance: how often a condition would
+/// have been met.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FailureStats {
+    pub since_ms: u64,
+    /// Traces looked at (kept traces only: the newest 2,048).
+    pub traces: usize,
+    /// Failed attempts by error class.
+    pub classes: BTreeMap<String, usize>,
+    /// Failed attempts by instance, then error class.
+    pub instances: BTreeMap<String, BTreeMap<String, usize>>,
 }
 
 /// Which sessions to list.
@@ -268,6 +297,8 @@ impl Routing {
                         1
                     },
                     automatic: graph.root.auto_members.is_some(),
+                    uses: graph.references().into_iter().collect(),
+                    used_by: snapshot.config.graphs_referring_to(&graph.id),
                     sessions: sessions
                         .iter()
                         .filter(|s| {
@@ -451,7 +482,7 @@ impl Routing {
             ),
         };
         let key = if graph.overlay {
-            "overlay".to_owned()
+            OVERLAY_ROUTE.to_owned()
         } else {
             graph.id.clone()
         };
@@ -507,6 +538,14 @@ impl Routing {
             active: now_ms.saturating_sub(session.last_active_ms) <= ACTIVE_WINDOW_MS,
             chosen_graph: session.graph.clone(),
             overlay_base: session.overlay.as_ref().map(|o| o.base.clone()),
+            overlay_base_revision: session.overlay.as_ref().map(|o| o.base_revision),
+            overlay_base_live: session
+                .overlay
+                .as_ref()
+                .and_then(|o| RouteId::try_new(&o.base).ok())
+                .and_then(|id| snapshot.config.graphs.get(&id))
+                .map(|g| g.revision),
+            notes: self.session_notes(&session.id),
             graph,
             place,
             bound,
@@ -714,4 +753,43 @@ fn share_of(
         return 0.0;
     }
     f64::from(node.weight_for(Some(model))) / total as f64
+}
+
+impl Routing {
+    /// Failed attempts in the traces kept since `since_ms` (of graph `route` when given): how
+    /// often each error class happened, overall and per instance.
+    #[must_use]
+    pub fn failure_stats(&self, route: Option<&str>, since_ms: u64) -> FailureStats {
+        let mut stats = FailureStats {
+            since_ms,
+            ..FailureStats::default()
+        };
+        for trace in lock(&self.traces).iter() {
+            if trace.started_ms < since_ms || route.is_some_and(|r| trace.graph.id != r) {
+                continue;
+            }
+            stats.traces = stats.traces.saturating_add(1);
+            for step in &trace.steps {
+                if let TraceStep::Attempt {
+                    instance,
+                    outcome: AttemptOutcome::Failed,
+                    error: Some(class),
+                    ..
+                } = step
+                {
+                    let class = class.as_str().to_owned();
+                    let total = stats.classes.entry(class.clone()).or_default();
+                    *total = total.saturating_add(1);
+                    let per = stats
+                        .instances
+                        .entry(instance.to_string())
+                        .or_default()
+                        .entry(class)
+                        .or_default();
+                    *per = per.saturating_add(1);
+                }
+            }
+        }
+        stats
+    }
 }

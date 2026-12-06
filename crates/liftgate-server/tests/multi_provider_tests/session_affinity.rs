@@ -145,7 +145,7 @@ for raw in sys.stdin:
             title_model_file: None,
             spill_dir: None,
             settings_path: None,
-            default_model: ModelId::fallback_primary(),
+            default_model: ModelId::fallback_primary().into(),
             acp_mode: AcpModeId::try_new("agent").unwrap(),
             api_key: None,
             limits,
