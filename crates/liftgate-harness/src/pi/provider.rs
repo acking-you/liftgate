@@ -169,3 +169,40 @@ pub fn build_pi_provider_extension_ts(
     out.push_str(");\n}\n");
     Ok(out)
 }
+
+/// `extension` (a provider extension ending in its export's closing brace) also registering the
+/// stdio MCP server `name` (`command` `args`) for the session, when the running Pi (or Oh My Pi)
+/// offers `pi.registerMcpServer`; an older one loads the extension as before.
+#[must_use]
+pub fn extension_with_mcp_server(
+    extension: &str,
+    name: &str,
+    command: &str,
+    args: &[String],
+) -> String {
+    let config = serde_json::json!({ "command": command, "args": args });
+    let name = serde_json::to_string(name).unwrap_or_else(|_| "\"liftgate\"".to_owned());
+    let call = format!(
+        "  if (typeof pi.registerMcpServer === \"function\") {{\n    pi.registerMcpServer({name}, {config});\n  }}\n"
+    );
+    match extension.trim_end().strip_suffix('}') {
+        Some(body) => format!("{body}{call}}}\n"),
+        None => extension.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+
+    #[test]
+    fn the_mcp_server_is_registered_inside_the_export_when_pi_offers_it() {
+        let ext = "export default function (pi) {\n  pi.registerProvider(\"agy\", {});\n}\n";
+        let out = extension_with_mcp_server(ext, "liftgate", "/opt/lg", &["mcp".to_owned()]);
+        assert!(out.ends_with("}\n"));
+        assert!(out.contains("if (typeof pi.registerMcpServer === \"function\")"));
+        assert!(out.contains("pi.registerMcpServer(\"liftgate\", {"));
+        assert!(out.contains("\"command\":\"/opt/lg\"") && out.contains("\"args\":[\"mcp\"]"));
+        assert!(out.find("registerProvider").unwrap() < out.find("registerMcpServer").unwrap());
+    }
+}

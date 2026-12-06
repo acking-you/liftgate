@@ -29,7 +29,10 @@ pub async fn launch_codex_app(
         args.opt.as_deref(),
         true,
     )
-    .await?;
+    .await?
+    // A launch scope of its own, like `lg cx`: the agent finds its session with
+    // `LIFTGATE_LAUNCH_ID`.
+    .with_launch("codex");
 
     let primary_model = args
         .model
@@ -194,6 +197,7 @@ pub async fn launch_codex_app(
         ("AGY_GATEWAY_API_KEY".to_owned(), auth_token),
     ];
     extra_env.extend(proxy_env);
+    extra_env.extend(target.launch_env());
     if let Some(cli_bin) = &explicit_codex_cli {
         extra_env.push(("CODEX_CLI_PATH".to_owned(), cli_bin.display().to_string()));
     }
@@ -284,7 +288,10 @@ pub async fn launch_claude_desktop(
         args.opt.as_deref(),
         true,
     )
-    .await?;
+    .await?
+    // Its requests carry the launch: the dashboard groups its sessions, and routing knows the
+    // harness without guessing.
+    .with_launch("claude-desktop");
 
     let primary_model = args
         .model

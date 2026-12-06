@@ -87,3 +87,50 @@ pub fn build_dsh_ephemeral_overlay_yaml(
 ) -> String {
     render_dsh_managed_patch_block(params, DSH_EPHEMERAL_API_KEY_ENV, enable_ptc_code_mode)
 }
+
+/// Row id of the MCP client a `--mcp` launch inserts.
+pub const DSH_MCP_ROW_ID: &str = "liftgate-mcp";
+
+/// `overlay` (a managed `--patch` block) also inserting a `@deepseek-ai/dsh-mcp-client` row that
+/// serves the stdio MCP server `command` `args` as `mcp__liftgate__*` tools, for this session.
+#[must_use]
+pub fn dsh_overlay_with_mcp_server(overlay: &str, command: &str, args: &[String]) -> String {
+    let quoted = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned());
+    let args = args
+        .iter()
+        .map(|a| quoted(a))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let row = format!(
+        "- insert:\n    - id: {DSH_MCP_ROW_ID}\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: liftgate\n        transport: stdio\n        command: {}\n        args: [{args}]\n",
+        quoted(command)
+    );
+    match overlay.find(DSH_MANAGED_END_MARKER) {
+        Some(at) => {
+            let (head, tail) = overlay.split_at(at);
+            format!("{head}{row}{tail}")
+        }
+        None => format!("{overlay}{row}"),
+    }
+}
+
+#[cfg(test)]
+mod mcp_tests {
+    use super::*;
+
+    #[test]
+    fn an_mcp_row_goes_inside_the_managed_block() {
+        let overlay = format!("{DSH_MANAGED_BEGIN_MARKER}\n- id: x\n{DSH_MANAGED_END_MARKER}\n");
+        let out = dsh_overlay_with_mcp_server(
+            &overlay,
+            "/opt/lg",
+            &["mcp".to_owned(), "--launch".to_owned(), "dsh/l1".to_owned()],
+        );
+        let end = out.find(DSH_MANAGED_END_MARKER).unwrap();
+        let row = out.find("- insert:").unwrap();
+        assert!(row < end);
+        assert!(out.contains("name: '@deepseek-ai/dsh-mcp-client'"));
+        assert!(out.contains("command: \"/opt/lg\""));
+        assert!(out.contains("args: [\"mcp\", \"--launch\", \"dsh/l1\"]"));
+    }
+}

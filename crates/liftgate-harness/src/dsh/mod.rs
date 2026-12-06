@@ -17,7 +17,10 @@ pub use config::{
     write_or_update_dsh_config_with_ledger,
 };
 pub use invocation::*;
-pub use provider::{build_dsh_ephemeral_overlay_yaml, render_dsh_managed_patch_block};
+pub use provider::{
+    DSH_MCP_ROW_ID, build_dsh_ephemeral_overlay_yaml, dsh_overlay_with_mcp_server,
+    render_dsh_managed_patch_block,
+};
 
 /// Provider route identifier registered with `@deepseek-ai/dsh-llm-pi-ai/provider`.
 pub const DSH_PROVIDER_ID: &str = "agy";

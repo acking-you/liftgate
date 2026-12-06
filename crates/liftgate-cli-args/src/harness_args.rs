@@ -560,6 +560,11 @@ pub struct OmpArgs {
     #[arg(long, conflicts_with = "full_code_mode")]
     pub no_code_mode: bool,
 
+    /// Give Oh My Pi Liftgate's MCP tools for this session (`lg mcp`), so its agent can read and
+    /// tune its own routing. Nothing outside the session is configured.
+    #[arg(long)]
+    pub mcp: bool,
+
     /// Explicit path to `omp` executable.
     #[arg(long, env = "OMP_BIN")]
     pub omp_bin: Option<PathBuf>,
@@ -583,6 +588,7 @@ impl OmpArgs {
             no_bypass: false,
             full_code_mode: false,
             no_code_mode: false,
+            mcp: false,
             omp_bin: std::env::var_os("OMP_BIN")
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
@@ -629,6 +635,11 @@ pub struct PiArgs {
     #[arg(long)]
     pub no_code_mode: bool,
 
+    /// Give Pi Liftgate's MCP tools for this session (`lg mcp`), so its agent can read and
+    /// tune its own routing. Nothing outside the session is configured.
+    #[arg(long)]
+    pub mcp: bool,
+
     /// Explicit path to `pi` executable.
     #[arg(long, env = "PI_BIN")]
     pub pi_bin: Option<PathBuf>,
@@ -651,6 +662,7 @@ impl PiArgs {
             fast_model: None,
             no_bypass: false,
             no_code_mode: false,
+            mcp: false,
             pi_bin: std::env::var_os("PI_BIN")
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),
@@ -697,6 +709,11 @@ pub struct DshArgs {
     #[arg(long)]
     pub no_code_mode: bool,
 
+    /// Give DeepSeek Harness Liftgate's MCP tools for this session (`lg mcp`), so its agent can read and
+    /// tune its own routing. Nothing outside the session is configured.
+    #[arg(long)]
+    pub mcp: bool,
+
     /// Explicit path to `dsh` executable.
     #[arg(long, env = "DSH_BIN")]
     pub dsh_bin: Option<PathBuf>,
@@ -719,6 +736,7 @@ impl DshArgs {
             fast_model: None,
             no_bypass: false,
             no_code_mode: false,
+            mcp: false,
             dsh_bin: std::env::var_os("DSH_BIN")
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from),

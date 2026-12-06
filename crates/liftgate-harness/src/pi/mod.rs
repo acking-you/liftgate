@@ -19,7 +19,8 @@ pub use config::{
 };
 pub use invocation::*;
 pub use provider::{
-    build_pi_provider_extension_ts, build_pi_provider_json, pi_model_supports_images,
+    build_pi_provider_extension_ts, build_pi_provider_json, extension_with_mcp_server,
+    pi_model_supports_images,
 };
 
 /// Provider identifier registered in `models.json` and `pi.registerProvider("agy", ...)`.
