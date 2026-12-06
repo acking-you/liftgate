@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.21] - 2026-12-07
+
 ### Added
 
 - Route graphs. Routing is a graph of instances: a pool puts instances side by side (together they offer every model any of them serves, and a model several serve is split by weight, order, load or plan quota, each session staying on the instance it got); a chain puts stages one below the other, and a request that fails before its first byte with an error class a stage's condition names (`quota_exhausted`, `rate_limited`, `auth_failed`, `model_unavailable`, `upstream_unavailable`, `timeout`, `any`, …) moves down to it, the failed instance cooling down by class. Pools and chains nest, and a graph can use another graph as a member or a stage (`{"kind": "route", "route": "backup"}`): it is expanded when compiled, so one fallback serves many graphs and a commit to it reaches them all. Pick a graph like a provider (`lg cx -P route:coding`, `/p/route:coding/v1`), bind a harness to one (`lg route bind codex coding`), or let the default graph route by model.
@@ -22,6 +24,7 @@ All notable changes to this project will be documented in this file.
 - `lg route` works on route graphs; edits are staged until `lg route commit` (or `--commit`). `lg cooldown` replaces `lg route clear-cooldown`.
 - A pool with `select: quota` picks by the gateway's quota cache (an instance's tightest meter), and a `quota_exhausted` cooldown lasts until the reset time the CLI reported.
 - Failures of the stateful CLIs are classified by type, so route conditions catch them: Codex's `codexErrorInfo` (usage limit, sign-in, context window, bad request, server errors, connection), a sign-in that `grok` or `agy` asks for (`auth_failed`), and a missing `agy` binary (`connection`).
+- Sessions pinned by an earlier version carry over: each pin in `session-affinity.json` becomes a session of its own on the default graph, bound to the provider it was pinned to.
 
 ## [0.3.20] - 2026-12-06
 
