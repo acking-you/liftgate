@@ -101,6 +101,11 @@ pub struct Routing {
     pub(crate) events: Mutex<events::EventSink>,
     pub(crate) notes:
         Mutex<HashMap<liftgate_session_registry::SessionId, VecDeque<events::SessionNote>>>,
+    /// When each instance last proved its sign-in, as last seen: a newer proof lifts its
+    /// `auth_failed` cooldown.
+    verified: Mutex<HashMap<ProviderId, u64>>,
+    /// Serializes config commits, so a commit writes its files without blocking requests.
+    pub(crate) commit_lock: Mutex<()>,
     listener: Mutex<Listener>,
     seq: AtomicU64,
 }
@@ -192,6 +197,8 @@ impl Routing {
             fragments_error,
             events: Mutex::new(events::EventSink::default()),
             notes: Mutex::new(HashMap::new()),
+            verified: Mutex::new(HashMap::new()),
+            commit_lock: Mutex::new(()),
             listener: Mutex::new(Listener::default()),
             seq: AtomicU64::new(0),
         };
@@ -279,9 +286,15 @@ impl Routing {
     }
 
     /// Instances came, went or changed: recompiles the graphs (automatic members, the default
-    /// graph's preferred instance) when they did.
+    /// graph's preferred instance) when they did, and lifts the `auth_failed` cooldown of an
+    /// instance that proved its sign-in again. Called for every request: only a change takes
+    /// the write lock.
     pub fn instances_changed(&self, dir: &impl InstanceDirectory) {
+        self.note_verifications(dir);
         let now = (dir.automatic(), dir.default_preferred());
+        if self.read_live().compiled_for == now {
+            return;
+        }
         let mut live = self.write_live();
         if live.compiled_for == now {
             return;
@@ -298,9 +311,23 @@ impl Routing {
         lock(&self.singles).clear();
     }
 
-    /// An instance's credentials changed: its sign-in failures no longer hold it back.
-    pub fn credentials_changed(&self, instance: &ProviderId) {
-        self.health.clear_class(instance, ErrorClass::AuthFailed);
+    /// An instance that signed in or passed a test since its sign-in failed is no longer held
+    /// back by that failure.
+    fn note_verifications(&self, dir: &impl InstanceDirectory) {
+        let ids = dir.instances();
+        let mut seen = lock(&self.verified);
+        seen.retain(|id, _| ids.contains(id));
+        for id in ids {
+            let Some(at) = dir.verified_ms(&id) else {
+                continue;
+            };
+            if seen
+                .insert(id.clone(), at)
+                .is_some_and(|before| before < at)
+            {
+                self.health.clear_class(&id, ErrorClass::AuthFailed);
+            }
+        }
     }
 
     /// Sessions to write, when they changed since the last call.

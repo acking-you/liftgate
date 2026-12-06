@@ -188,7 +188,7 @@
 
 - 客户端取消不是错误，永远不触发兜底。
 - `context_overflow` 命中兜底（例如下一层是窗口更大的模型）时先走兜底；没有命中才进入现有的 Codex 中途压缩逻辑（`codex_rollover`）。
-- 有状态 CLI 的失败同样按类型分类：Codex `codexErrorInfo` 的标签映射到对应类别（`usageLimitExceeded` → `quota_exhausted`，`unauthorized` → `auth_failed`，`contextWindowExceeded` → `context_overflow`，`badRequest` → `invalid_request`，`internalServerError`、`serverOverloaded` → `upstream_unavailable`，连接类 → `connection`）；grok 在 `session/new` 上、agy 在 ACP 方法上返回的 `-32000`（需要登录）记为 `auth_failed`；找不到 agy 可执行文件记为 `connection`。判断只看错误码和类型，从不匹配错误文本。
+- 有状态 CLI 的失败同样按类型分类：Codex `codexErrorInfo` 的标签映射到对应类别（`usageLimitExceeded` → `quota_exhausted`，`unauthorized` → `auth_failed`，`contextWindowExceeded` → `context_overflow`，`badRequest` → `invalid_request`，`internalServerError`、`serverOverloaded` → `upstream_unavailable`，连接类 → `connection`）；grok 在 `session/new` 上、agy 在 ACP 方法上返回的 `-32000`（需要登录）记为 `auth_failed`；找不到 agy 可执行文件记为 `connection`。Codex 给出 `http_status_code` 时按状态码判断（429 仍是限流）；没有类型的 Codex 错误沿用原有的消息识别。启动实例（agy 实例自己的后端）是这次尝试的一部分，启动失败同样按条件兜底。
 - agy 不认识请求的模型时没有独立的错误码。图在选实例时已经按实例的模型目录过滤，只有目录过期时才会遇到，此时按它返回的类型处理。
 
 ### 2.5 实例健康与冷却

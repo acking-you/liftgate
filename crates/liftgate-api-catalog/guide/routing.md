@@ -57,7 +57,7 @@ A pool picks in this order: the member a session was **pinned** to (a rebind), t
 
 ### Chains (vertical)
 
-Every stage but the first has a `when`: the failures it takes over. A request starts at the first stage that serves its model and is not cooling down (a cooling stage is skipped when a later stage would take that failure anyway).
+Every stage but the first has a `when`: the failures it takes over. A request starts at the first stage that serves its model and is not cooling down. A stage cooling down after a failure that a later stage takes over is passed: the request starts at that later stage, where the failure itself would have moved it.
 
 When an attempt fails **before its first byte**, the failure goes up from the failed leaf to the nearest pool `failover` or later chain stage whose condition takes its class; instances already tried are skipped. After the first byte, nothing moves: the error reaches the client. `max_attempts` (default 8) and `max_failover_ms` (default 60000) bound one request.
 

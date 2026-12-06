@@ -467,10 +467,12 @@ impl Routing {
                 {
                     return Ok(self.view(existing, Vec::new(), None));
                 }
-                let session = self
-                    .sessions
-                    .get(id)
-                    .ok_or_else(|| ManageError::UnknownSession(id.to_string()))?;
+                let session = projected(
+                    &self
+                        .sessions
+                        .get(id)
+                        .ok_or_else(|| ManageError::UnknownSession(id.to_string()))?,
+                );
                 let (graph, source, revision) =
                     self.effective_graph(&session, &snapshot).ok_or_else(|| {
                         ManageError::UnknownRoute(snapshot.config.bindings.default.clone())
@@ -1257,18 +1259,29 @@ impl Routing {
             return Err(ManageError::StoreUnavailable(err.clone()));
         }
         let config = cs.config.as_ref().ok_or(ManageError::NotASessionDraft)?;
-        let mut live = self.write_live();
+        // One commit at a time; requests keep routing on the current snapshot while the files
+        // are written, and only the swap takes the write lock.
+        let _commit = lock(&self.commit_lock);
+        let (live_revision, current, history, compiled_for) = {
+            let live = self.read_live();
+            (
+                live.current.revision,
+                Arc::clone(&live.current.config),
+                live.history.clone(),
+                live.compiled_for.clone(),
+            )
+        };
         let mut draft = config.draft.clone();
-        if cs.base_revision != live.current.revision {
+        if cs.base_revision != live_revision {
             if !opts.rebase {
                 return Err(ManageError::Conflict(Box::new(Conflict {
                     base_revision: cs.base_revision,
-                    live_revision: live.current.revision,
-                    theirs: diff_configs(&config.base, &live.current.config),
+                    live_revision,
+                    theirs: diff_configs(&config.base, &current),
                     ours: diff_configs(&config.base, &config.draft),
                 })));
             }
-            let mut replay = live.current.config.as_ref().clone();
+            let mut replay = current.as_ref().clone();
             for (index, op) in cs.ops.iter().enumerate() {
                 apply_config_op(&mut replay, op)
                     .map_err(|source| ManageError::Rebase { index, source })?;
@@ -1279,7 +1292,7 @@ impl Routing {
         if !report.is_ok() {
             return Err(ManageError::Invalid(report));
         }
-        let before = live.current.config.as_ref().clone();
+        let before = current.as_ref();
         for (id, graph) in &mut draft.graphs {
             if diff_graphs(before.graphs.get(id), Some(graph)).is_some() {
                 graph.revision = before
@@ -1288,7 +1301,7 @@ impl Routing {
                     .map_or(1, |b| b.revision.saturating_add(1));
             }
         }
-        let diff = diff_configs(&before, &draft);
+        let diff = diff_configs(before, &draft);
         let apply = if opts.apply == Apply::Unknown {
             Apply::NextUserTurn
         } else {
@@ -1297,7 +1310,7 @@ impl Routing {
         if diff.is_empty() {
             return Ok(CommitOutcome {
                 committed: false,
-                revision: live.current.revision,
+                revision: live_revision,
                 routes: Vec::new(),
                 bindings: false,
                 apply,
@@ -1307,7 +1320,7 @@ impl Routing {
                 changeset: None,
             });
         }
-        let revision = live.current.revision.saturating_add(1);
+        let revision = live_revision.saturating_add(1);
         let record = CommitRecord {
             revision,
             at_ms: now_ms,
@@ -1321,8 +1334,13 @@ impl Routing {
             bindings: diff.default.is_some() || !diff.harness.is_empty(),
             proposed_by: cs.submitted.as_ref().map(|s| s.author.clone()),
         };
-        self.store.commit(&before, &draft, &record, &live.history)?;
-        let compiled = compile_all(&draft, &live.compiled_for.0, live.compiled_for.1.as_ref());
+        self.store.commit(before, &draft, &record, &history)?;
+        let mut compiled = compile_all(&draft, &compiled_for.0, compiled_for.1.as_ref());
+        let mut live = self.write_live();
+        if live.compiled_for != compiled_for {
+            // Instances changed while the files were written.
+            compiled = compile_all(&draft, &live.compiled_for.0, live.compiled_for.1.as_ref());
+        }
         let previous = std::mem::replace(
             &mut live.current,
             Snapshot {
@@ -1373,10 +1391,14 @@ impl Routing {
         dir: &impl InstanceDirectory,
     ) -> Result<CommitOutcome, ManageError> {
         let draft = cs.session.as_ref().ok_or(ManageError::NotASessionDraft)?;
-        let session = self
-            .sessions
-            .get(&draft.session)
-            .ok_or_else(|| ManageError::UnknownSession(draft.session.to_string()))?;
+        // Changes committed earlier and still waiting for their turn are part of what this
+        // commit builds on.
+        let session = projected(
+            &self
+                .sessions
+                .get(&draft.session)
+                .ok_or_else(|| ManageError::UnknownSession(draft.session.to_string()))?,
+        );
         let snapshot = self.read_live().current.clone();
         if draft.graph_changed {
             let report = validate_graph_in(&draft.graph, &snapshot.config.graphs, dir);
@@ -1439,8 +1461,15 @@ impl Routing {
             pending.routes.insert(key, place);
         }
         self.sessions.update(&draft.session, |s| {
+            let pending = match s.pending.take() {
+                Some(queued) => compose(queued, pending),
+                None => pending,
+            };
+            // A change waiting for the next user turn keeps later ones waiting with it: they
+            // were made on top of it, and none may take effect before its time.
+            let now = !pending.on_user_turn;
             s.pending = Some(pending);
-            if apply == Apply::NextRequest {
+            if now {
                 apply_pending(s);
             }
         });
@@ -1592,6 +1621,28 @@ impl Routing {
             ..outcome
         })
     }
+}
+
+/// The session as it will be once the changes committed for it so far take effect.
+fn projected(session: &SessionRecord) -> SessionRecord {
+    let mut projected = session.clone();
+    apply_pending(&mut projected);
+    projected
+}
+
+/// Changes queued for a session with later ones on top: the later win where both change the
+/// same thing, and all wait for the later of the two moments.
+fn compose(mut queued: Pending, later: Pending) -> Pending {
+    if later.overlay.is_some() {
+        queued.overlay = later.overlay;
+    }
+    if later.graph.is_some() {
+        queued.graph = later.graph;
+    }
+    queued.routes.extend(later.routes);
+    queued.on_user_turn |= later.on_user_turn;
+    queued.committed_ms = later.committed_ms;
+    queued
 }
 
 fn check_version(cs: &Changeset, expected: Option<u64>) -> Result<(), ManageError> {

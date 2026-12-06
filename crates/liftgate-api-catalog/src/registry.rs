@@ -421,7 +421,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Routing,
             Immediate,
             "Change how routing changes are made (a person only)",
-            "Only the dashboard or the CLI can: an agent cannot turn its own review off. Takes effect at once.",
+            "Only the dashboard or the CLI can (an MCP tool call always counts as an agent's). The author is what a caller declares in `X-Liftgate-Client`: the setting holds agents that follow the guide to the person's review, not a local process that claims to be the dashboard. Takes effect at once.",
         ),
         Body::Fields(schema::routing_settings_body),
     )),

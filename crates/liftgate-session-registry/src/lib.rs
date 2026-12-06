@@ -488,41 +488,21 @@ impl SessionRegistry {
     }
 }
 
-/// Earlier versions pinned each key to a provider. Keys pinned to the same provider and policy
-/// become one session on the default graph (its newest 64 keys).
+/// Earlier versions pinned each key to a provider on its own. Each pin becomes a session of its
+/// own on the default graph, bound to that provider, so no conversation moves and no change to
+/// one session reaches another.
 fn import_legacy(inner: &mut Inner, entries: Vec<LegacyEntry>, now_ms: u64) {
-    let mut groups: BTreeMap<(String, String), Vec<LegacyEntry>> = BTreeMap::new();
     for entry in entries {
-        let Some(provider) = &entry.provider_id else {
+        let Some(provider) = entry.provider_id else {
             continue;
         };
-        let updated_ms = entry.updated_at_secs.saturating_mul(1_000);
-        if entry.key.is_empty() || now_ms.saturating_sub(updated_ms) > SESSION_TTL_MS {
+        let last_ms = entry.updated_at_secs.saturating_mul(1_000);
+        if entry.key.is_empty() || now_ms.saturating_sub(last_ms) > SESSION_TTL_MS {
             continue;
         }
-        let policy = entry
-            .optimization
-            .as_ref()
-            .and_then(|o| serde_json::to_string(o).ok())
-            .unwrap_or_default();
-        groups
-            .entry((provider.as_str().to_owned(), policy))
-            .or_default()
-            .push(entry);
-    }
-    for (_, mut group) in groups {
-        group.sort_by_key(|e| std::cmp::Reverse(e.updated_at_secs));
-        group.truncate(MAX_ALIASES);
-        let Some(head) = group.first() else {
-            continue;
-        };
-        let Some(provider) = head.provider_id.clone() else {
-            continue;
-        };
-        let last_ms = head.updated_at_secs.saturating_mul(1_000);
         let mut record = SessionRecord::new(SessionId::generate(), last_ms);
         let mut route = SessionRoute {
-            optimization: head.optimization.clone(),
+            optimization: entry.optimization,
             ..SessionRoute::default()
         };
         if let Ok(member) = NodeId::try_new(format!("root.{provider}")) {
@@ -538,7 +518,7 @@ fn import_legacy(inner: &mut Inner, entries: Vec<LegacyEntry>, now_ms: u64) {
             at_ms: last_ms,
             trace: None,
         });
-        record.aliases = group.into_iter().map(|e| e.key).collect();
+        record.aliases = vec![entry.key];
         inner.evict_for_one_more();
         inner.insert(record);
     }

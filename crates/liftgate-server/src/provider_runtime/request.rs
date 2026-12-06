@@ -257,9 +257,14 @@ fn recognize_context_overflow(err: PlatformApiError) -> PlatformApiError {
 
 pub(super) fn map_platform_error_to_acp(err: PlatformApiError, model: &str) -> AcpError {
     match recognize_context_overflow(err) {
-        PlatformApiError::RateLimited { message, .. } => AcpError::UpstreamRateLimited {
+        PlatformApiError::RateLimited {
+            message,
+            retry_after_ms,
+            ..
+        } => AcpError::UpstreamRateLimited {
             model: model.to_owned(),
             detail: message,
+            retry_after_ms,
         },
         PlatformApiError::QuotaExhausted { message, .. } => AcpError::UpstreamQuotaExhausted {
             model: model.to_owned(),
@@ -282,10 +287,15 @@ pub(super) fn map_platform_error_to_acp(err: PlatformApiError, model: &str) -> A
 
 pub(super) fn map_platform_error_to_gateway(err: PlatformApiError, model: &str) -> GatewayError {
     match recognize_context_overflow(err) {
-        PlatformApiError::RateLimited { message, .. } => GatewayError::Acp {
+        PlatformApiError::RateLimited {
+            message,
+            retry_after_ms,
+            ..
+        } => GatewayError::Acp {
             source: AcpError::UpstreamRateLimited {
                 model: model.to_owned(),
                 detail: message,
+                retry_after_ms,
             },
         },
         PlatformApiError::QuotaExhausted { message, .. } => GatewayError::Acp {

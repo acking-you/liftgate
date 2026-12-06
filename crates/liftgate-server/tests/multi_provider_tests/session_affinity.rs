@@ -513,7 +513,40 @@ async fn switching_default_provider_preserves_inflight_sessions_across_all_harne
     let cd_reply_1 = cd_b1["content"][0]["text"].as_str().unwrap().to_owned();
     assert!(cd_reply_1.contains("[ALPHA#"));
 
-    assert_eq!(hits_alpha.load(Ordering::SeqCst), 5);
+    //    (e) A Responses client that sends no session key at all and resends its history.
+    let rk_t1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "gpt-6.2-astra",
+                        "stream": false,
+                        "input": "Keyless Responses turn 1"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rk_t1.status(), StatusCode::OK);
+    let rk_b1: Value =
+        serde_json::from_slice(&to_bytes(rk_t1.into_body(), 32 * 1024).await.unwrap()).unwrap();
+    let rk_reply_1 = rk_b1["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["type"] == "message")
+        .and_then(|item| item["content"][0]["text"].as_str())
+        .unwrap()
+        .to_owned();
+    assert!(rk_reply_1.contains("[ALPHA#"));
+
+    assert_eq!(hits_alpha.load(Ordering::SeqCst), 6);
     assert_eq!(hits_beta.load(Ordering::SeqCst), 0);
 
     // 2. User makes `prov-beta` the preferred instance, moves new sessions to it in the default
@@ -716,7 +749,38 @@ async fn switching_default_provider_preserves_inflight_sessions_across_all_harne
         "existing Claude Desktop Chat #1 must stay pinned to prov-alpha: {cd_b2}"
     );
 
-    assert_eq!(hits_alpha.load(Ordering::SeqCst), 10);
+    // Its first exchange keys the session the response id created.
+    let rk_t2 = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "gpt-6.2-astra",
+                        "stream": false,
+                        "input": [
+                            { "role": "user", "content": "Keyless Responses turn 1" },
+                            { "role": "assistant", "content": rk_reply_1 },
+                            { "role": "user", "content": "Keyless Responses turn 2" }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let rk_b2: Value =
+        serde_json::from_slice(&to_bytes(rk_t2.into_body(), 32 * 1024).await.unwrap()).unwrap();
+    assert!(
+        rk_b2.to_string().contains("[ALPHA#"),
+        "a keyless Responses conversation must stay pinned to prov-alpha: {rk_b2}"
+    );
+
+    assert_eq!(hits_alpha.load(Ordering::SeqCst), 12);
     assert_eq!(hits_beta.load(Ordering::SeqCst), 2);
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

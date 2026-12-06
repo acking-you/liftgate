@@ -291,6 +291,8 @@ pub(super) fn push_bounded(buf: &mut String, delta: &str, cap: usize) -> bool {
 pub struct ActiveTaskGuard {
     pub(super) hub: Arc<TelemetryHub>,
     pub(super) task_id: String,
+    /// Which attempt began the task (see `TelemetryInner::owned_task`).
+    pub(super) owner: u64,
     pub(super) armed: bool,
     pub(super) tool_ctx: Mutex<ToolCallTaskContext>,
     pub(super) next_tool_step: AtomicU32,

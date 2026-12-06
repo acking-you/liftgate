@@ -114,7 +114,7 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
             normalized.detected_harness,
             normalized.requested_model.as_deref(),
             starts_user_turn(&normalized),
-            None,
+            normalized.auxiliary_task.is_some(),
             dir,
         )
     });
@@ -140,7 +140,11 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
             });
         match renormalized {
             Ok(again) => normalized = again,
-            Err(err) => return GatewayError::from(err).into_anthropic_response(),
+            Err(err) => {
+                let err = GatewayError::from(err);
+                turn.abandon(&state.telemetry.provider_registry(), &err);
+                return err.into_anthropic_response();
+            }
         }
     }
 
@@ -160,7 +164,10 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         ) {
             Ok(Some(id)) => normalized.requested_model = Some(id),
             Ok(None) => {}
-            Err(err) => return err.into_anthropic_response(),
+            Err(err) => {
+                turn.abandon(&state.telemetry.provider_registry(), &err);
+                return err.into_anthropic_response();
+            }
         }
     }
     let is_stream = normalized.stream;
@@ -176,17 +183,9 @@ pub(super) async fn handle_anthropic_messages<B: AcpBackend>(
         query_hint: extract_search_query_hint(&normalized.messages),
     };
     let msg_id = format!("msg_{}", generate_short_nonce());
-    let agy_backend = if turn.resolved.profile.driver == ProviderDriverKind::AgyAcp {
-        match state.resolve_agy_backend(&turn.resolved.profile).await {
-            Ok(b) => b,
-            Err(err) => return GatewayError::from(err).into_anthropic_response(),
-        }
-    } else {
-        Arc::clone(&state.backend)
-    };
-
+    // The turn starts its instance (an `agy` instance's own backend) as part of its attempt.
     let turn_stream = match execute_provider_aware_turn_with_affinity(
-        agy_backend,
+        Arc::clone(&state.backend),
         Some(Arc::clone(&state.agy_backends)),
         Arc::clone(&state.pool),
         &state.telemetry,

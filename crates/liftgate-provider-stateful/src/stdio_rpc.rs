@@ -84,6 +84,8 @@ impl StatefulRpcError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpstreamFailure {
     QuotaExhausted,
+    /// Too many requests (HTTP 429), after the CLI's own retries.
+    RateLimited,
     ContextOverflow,
     /// Signed out, or the sign-in expired.
     AuthRequired,
@@ -102,11 +104,28 @@ impl UpstreamFailure {
     /// Codex's `codexErrorInfo` (a string, or an object keyed by the variant), by its tag only.
     #[must_use]
     pub fn from_codex_error_info(info: &serde_json::Value) -> Option<Self> {
-        let tag = match info {
-            serde_json::Value::String(tag) => tag.as_str(),
-            serde_json::Value::Object(map) if map.len() == 1 => map.keys().next()?.as_str(),
+        let (tag, detail) = match info {
+            serde_json::Value::String(tag) => (tag.as_str(), None),
+            serde_json::Value::Object(map) if map.len() == 1 => {
+                let (tag, detail) = map.iter().next()?;
+                (tag.as_str(), Some(detail))
+            }
             _ => return None,
         };
+        // The upstream's HTTP status, when Codex gives one, says more than the tag: Codex gives
+        // up with `responseTooManyFailedAttempts` after retrying a 429, for instance.
+        let status = detail
+            .and_then(|d| {
+                d.get("http_status_code")
+                    .or_else(|| d.get("httpStatusCode"))
+            })
+            .and_then(serde_json::Value::as_u64);
+        match status {
+            Some(429) => return Some(Self::RateLimited),
+            Some(401 | 403) => return Some(Self::AuthRequired),
+            Some(500..=599) => return Some(Self::Unavailable),
+            _ => {}
+        }
         let tag: String = tag
             .chars()
             .filter(|c| c.is_ascii_alphanumeric())

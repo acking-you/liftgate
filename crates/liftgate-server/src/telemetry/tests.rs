@@ -91,6 +91,32 @@ fn set_tool_context_attributes_harness_to_active_and_recent_task() {
 }
 
 #[test]
+fn an_attempt_a_turn_failed_over_from_leaves_the_next_attempt_alone() {
+    let hub = Arc::new(TelemetryHub::new());
+    let begin = || {
+        hub.begin_task(
+            "resp_failover".to_owned(),
+            TaskProtocol::OpenaiResponses,
+            true,
+            "gpt-5.4".to_owned(),
+            None,
+            &[],
+        )
+    };
+    let abandoned = begin();
+    let next = begin();
+    // The abandoned attempt ends after its successor began under the same task id.
+    drop(abandoned);
+    let (metrics, _, active, _) = hub.snapshot_tasks();
+    assert_eq!(active.len(), 1, "the next attempt's task stays active");
+    assert_eq!(metrics.cancelled_requests, 0);
+    next.complete("end_turn".to_owned(), AcpUsage::default());
+    let (_, _, active, recent) = hub.snapshot_tasks();
+    assert!(active.is_empty());
+    assert_eq!(recent.first().map(|t| t.phase), Some(TaskPhase::Completed));
+}
+
+#[test]
 fn a_running_task_shows_its_latest_output_until_it_ends() {
     let hub = Arc::new(TelemetryHub::new());
     let guard = hub.begin_task(

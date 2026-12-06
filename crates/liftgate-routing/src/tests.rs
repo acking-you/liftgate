@@ -542,6 +542,178 @@ fn a_session_is_tuned_rebound_and_saved_as_a_graph() {
 }
 
 #[test]
+fn session_commits_waiting_for_the_same_user_turn_add_up() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (first, session, _) = run(
+        &routing,
+        request("gemini-4-carbon-high", "sess:id:q", true),
+        NOW,
+    );
+    let session = session.unwrap();
+    let other = if first == pid("agy") {
+        pid("agy-2")
+    } else {
+        pid("agy")
+    };
+    // A fallback stage below the pool, from the next user turn.
+    let cs = routing
+        .open_changeset(Scope::Session(session.clone()), Author::default(), NOW)
+        .unwrap();
+    let root = cs.session.unwrap().graph.root.id;
+    let fragment = Fragment::of(vec![{
+        let mut n = Node::instance(NodeId::default(), pid("anthropic"));
+        n.models.map.insert("*".into(), "claude-sonnet-4-6".into());
+        n
+    }]);
+    routing
+        .apply(
+            &cs.summary.id,
+            &[Op::Paste {
+                route: None,
+                fragment,
+                at: Some(root),
+                axis: Axis::Vertical,
+                library: None,
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    routing
+        .commit(
+            &cs.summary.id,
+            &CommitOptions::default(),
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    // Before that turn, a rebind, also from the next user turn: it starts from the tuned graph.
+    let cs = routing
+        .open_changeset(Scope::Session(session.clone()), Author::default(), NOW)
+        .unwrap();
+    assert_eq!(
+        cs.session.as_ref().map(|s| s.graph.root.kind),
+        Some(NodeKind::Chain)
+    );
+    routing
+        .apply(
+            &cs.summary.id,
+            &[Op::Rebind {
+                instance: Some(other.clone()),
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    routing
+        .commit(
+            &cs.summary.id,
+            &CommitOptions::default(),
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    let (routed, pick) = routing
+        .route(
+            request("gemini-4-carbon-high", "sess:id:q", true),
+            &dir(),
+            NOW + 1,
+        )
+        .unwrap();
+    assert_eq!(
+        routed.graph.source,
+        RouteSource::Overlay,
+        "the tuning still came"
+    );
+    assert_eq!(pick.instance, other, "and so did the rebind");
+}
+
+#[test]
+fn an_auxiliary_request_follows_its_session_without_changing_it() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let (first, session, _) = run(&routing, request("gpt-5.4", "sess:id:aux", true), NOW);
+    assert_eq!(first, pid("openai"));
+    let session = session.unwrap();
+    // A rebind waits for the next user turn.
+    let cs = routing
+        .open_changeset(Scope::Session(session.clone()), Author::default(), NOW)
+        .unwrap()
+        .summary
+        .id;
+    routing
+        .apply(
+            &cs,
+            &[Op::Rebind {
+                instance: Some(pid("agy")),
+            }],
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    routing
+        .commit(
+            &cs,
+            &CommitOptions::default(),
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    // A title request for another model, carrying the session's key and ending in a user message.
+    let mut title = request("gemini-4-carbon-high", "sess:id:aux", true);
+    title.auxiliary = true;
+    let (routed, pick) = routing.route(title, &dir(), NOW + 1).unwrap();
+    assert!(!routed.new_user_turn);
+    assert_ne!(
+        pick.instance,
+        pid("openai"),
+        "it goes where its model is served"
+    );
+    routing.succeeded(routed, Some(5), NOW + 1, None);
+    let view = routing.session_view(&session, NOW + 1).unwrap();
+    assert!(
+        view.pending.is_some(),
+        "the rebind still waits for a user turn"
+    );
+    // The session's next real request keeps its member.
+    let (next, _, _) = run(&routing, request("gpt-5.4", "sess:id:aux", false), NOW + 2);
+    assert_eq!(next, pid("openai"));
+}
+
+#[test]
+fn signing_in_again_lifts_a_sign_in_failure() {
+    let mut directory = dir();
+    let openai = directory
+        .entries
+        .iter()
+        .position(|e| e.id == pid("openai"))
+        .unwrap();
+    directory.entries[openai].verified_ms = Some(NOW - 1_000);
+    let routing = Routing::in_memory(&directory, NOW);
+    routing.instances_changed(&directory);
+    let (mut routed, _) = routing
+        .route(request("gpt-5.4", "sess:id:key", true), &directory, NOW)
+        .unwrap();
+    let _ = routing.failed(&mut routed, ErrorClass::AuthFailed, None, NOW, &directory);
+    routing.gave_up(routed, Some(ErrorClass::AuthFailed), NOW);
+    let cooling = |routing: &Routing| {
+        routing
+            .cooldowns(NOW + 1)
+            .iter()
+            .any(|c| c.instance == pid("openai"))
+    };
+    assert!(cooling(&routing), "a refused key cools the instance");
+    routing.instances_changed(&directory);
+    assert!(cooling(&routing), "nothing changed: it stays out");
+    // A new key passed its test.
+    directory.entries[openai].verified_ms = Some(NOW + 10);
+    routing.instances_changed(&directory);
+    assert!(!cooling(&routing));
+}
+
+#[test]
 fn simulations_try_failures_without_touching_live_cooldowns() {
     let routing = Routing::in_memory(&dir(), NOW);
     let cs = routing

@@ -47,7 +47,7 @@ impl ActiveTaskGuard {
         }
         {
             let mut guard = self.hub.lock_inner();
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 provider_id.clone_into(&mut task.provider_id);
                 task.route = route;
                 task.optimization_mode = opt_mode;
@@ -117,7 +117,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 task.session_id = Some(session_id.to_owned());
                 task.session_reused = reused;
                 task.resolved_model = resolved_model.to_owned();
@@ -145,7 +145,7 @@ impl ActiveTaskGuard {
         }
         let changed = {
             let mut guard = self.hub.lock_inner();
-            match guard.active_tasks.get_mut(&self.task_id) {
+            match guard.owned_task_mut(&self.task_id, self.owner) {
                 Some(task) if task.harness_profile.as_deref() != Some(harness_profile) => {
                     task.harness_profile = Some(harness_profile.to_owned());
                     true
@@ -273,7 +273,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 task.vision_offloaded_images =
                     task.vision_offloaded_images.saturating_add(image_count);
             }
@@ -290,7 +290,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let first_ttft = stamp_ttft_if_first(task, now_ms);
                 let phase_changed = task.phase != TaskPhase::Thinking;
                 task.phase = TaskPhase::Thinking;
@@ -312,7 +312,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.phase = TaskPhase::SearchingWeb;
                 task.native_web_searches = task.native_web_searches.saturating_add(1);
@@ -328,7 +328,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.phase = TaskPhase::FetchingWeb;
                 task.native_web_fetches = task.native_web_fetches.saturating_add(1);
@@ -345,7 +345,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let first_ttft = stamp_ttft_if_first(task, now_ms);
                 let phase_changed = task.phase != TaskPhase::StreamingText;
                 task.phase = TaskPhase::StreamingText;
@@ -373,7 +373,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let first_ttft = stamp_ttft_if_first(task, now_ms);
                 let phase_changed = if task.phase == TaskPhase::InitializingSession {
                     task.phase = TaskPhase::Thinking;
@@ -398,7 +398,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let first_ttft = stamp_ttft_if_first(task, now_ms);
                 let phase_changed = task.phase != TaskPhase::CallingClientTool;
                 task.phase = TaskPhase::CallingClientTool;
@@ -419,7 +419,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.phase = TaskPhase::CallingClientTool;
                 task.client_tool_calls.push(tool_name.to_owned());
@@ -444,7 +444,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.phase = TaskPhase::CallingClientTool;
                 task.client_tool_calls.push(tool_name.to_owned());
@@ -486,7 +486,7 @@ impl ActiveTaskGuard {
             };
             guard.elastic_io.mcp_zero_rtt_searches =
                 guard.elastic_io.mcp_zero_rtt_searches.saturating_add(1);
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.zero_rtt_mcp_ops = task.zero_rtt_mcp_ops.saturating_add(1);
             }
@@ -503,7 +503,7 @@ impl ActiveTaskGuard {
             };
             guard.elastic_io.mcp_zero_rtt_spill_reads =
                 guard.elastic_io.mcp_zero_rtt_spill_reads.saturating_add(1);
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.zero_rtt_mcp_ops = task.zero_rtt_mcp_ops.saturating_add(1);
             }
@@ -522,7 +522,7 @@ impl ActiveTaskGuard {
                 .elastic_io
                 .mcp_zero_rtt_preflight_heals
                 .saturating_add(1);
-            if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+            if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
                 let _ = stamp_ttft_if_first(task, now_ms);
                 task.zero_rtt_mcp_ops = task.zero_rtt_mcp_ops.saturating_add(1);
             }
@@ -548,7 +548,7 @@ impl ActiveTaskGuard {
                 .mcp_tool_results_spilled
                 .saturating_add(spilled as u64);
             if spilled > 0
-                && let Some(task) = guard.active_tasks.get_mut(&self.task_id)
+                && let Some(task) = guard.owned_task_mut(&self.task_id, self.owner)
             {
                 task.spilled_tool_results = task.spilled_tool_results.saturating_add(spilled);
             }
@@ -566,7 +566,7 @@ impl ActiveTaskGuard {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
-        if let Some(task) = guard.active_tasks.get_mut(&self.task_id) {
+        if let Some(task) = guard.owned_task_mut(&self.task_id, self.owner) {
             task.output_chars = task.output_chars.saturating_add(delta_chars);
         }
     }
@@ -584,15 +584,16 @@ impl Drop for ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(mut task) = guard.active_tasks.remove(&self.task_id) {
+            // An attempt a turn failed over from no longer holds the task: nothing to cancel.
+            if let Some(mut task) = guard.take_owned_task(&self.task_id, self.owner) {
                 task.phase = TaskPhase::Cancelled;
                 task.finished_at_unix_ms = Some(now_ms);
                 task.elapsed_ms = now_ms.saturating_sub(task.started_at_unix_ms);
                 task.error_message = Some("client disconnected or turn cancelled".to_owned());
                 push_recent(&mut guard.recent_tasks, task);
+                guard.metrics.cancelled_requests += 1;
             }
             guard.metrics.active_requests = guard.active_tasks.len();
-            guard.metrics.cancelled_requests += 1;
         }
         self.hub.notify_change();
     }

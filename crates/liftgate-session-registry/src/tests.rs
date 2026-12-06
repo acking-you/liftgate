@@ -86,10 +86,12 @@ fn sessions_persist_expire_and_import_earlier_pins() {
     let reg = SessionRegistry::load(path.clone(), NOW);
     assert_eq!(
         reg.len(),
-        1,
-        "expired pins are dropped and one provider's keys merge"
+        2,
+        "expired pins are dropped; every other pin is a session of its own"
     );
+    let one = reg.find(&keys(&["sess:id:one"]), NOW).unwrap();
     let record = reg.find(&keys(&["resp:abc"]), NOW).unwrap();
+    assert_ne!(one.id, record.id);
     assert_eq!(
         record.last.as_ref().map(|l| l.instance.as_str()),
         Some("openai")
@@ -107,11 +109,11 @@ fn sessions_persist_expire_and_import_earlier_pins() {
     let reloaded = SessionRegistry::load(path.clone(), NOW);
     assert_eq!(
         reloaded.find(&keys(&["sess:id:one"]), NOW).map(|s| s.id),
-        Some(record.id.clone())
+        Some(one.id.clone())
     );
     assert!(!is_legacy_file(&path));
 
-    assert_eq!(reloaded.sweep(NOW + SESSION_TTL_MS + 1), 1);
+    assert_eq!(reloaded.sweep(NOW + SESSION_TTL_MS + 1), 2);
     assert!(reloaded.is_empty());
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -23,7 +23,9 @@ Open a session changeset: `POST /api/changesets {"scope": {"session": "ses_…"}
 - `{"op": "reset_overlay"}` — drop the tuned copy.
 - `{"op": "rebase_overlay"}` — the graph the copy was made from has changed since (`overlay_base_revision` is behind `overlay_base_live` in `GET /api/sessions/{id}`): make the copy again on the current version by replaying the edits that made it. If an edit no longer applies, the batch is refused (`edit_refused`) and nothing changes.
 
-Commit to apply (`apply: next_user_turn` by default). Nothing changes for the session before the commit.
+Commit to apply (`apply: next_user_turn` by default). Nothing changes for the session before the commit. A draft opened while an earlier commit still waits for the session's next user turn starts from the session as that commit will leave it, and its own commit waits as long.
+
+Title and memory requests that carry the session's key follow its routing but never change it.
 
 ## Keeping a tuned graph
 

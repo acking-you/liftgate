@@ -84,7 +84,12 @@ pub enum AcpError {
     TurnTimeout { seconds: u64 },
 
     #[error("upstream ACP model `{model}` rate-limited or capacity exhausted: {detail}")]
-    UpstreamRateLimited { model: String, detail: String },
+    UpstreamRateLimited {
+        model: String,
+        detail: String,
+        /// How long the upstream asked to be left alone (`Retry-After`), when it said.
+        retry_after_ms: Option<u64>,
+    },
 
     #[error("upstream Antigravity quota exhausted on `{model}`: {detail}")]
     UpstreamQuotaExhausted { model: String, detail: String },
@@ -557,6 +562,20 @@ impl GatewayError {
     /// The class of this failure as routing sees it, judged from typed errors only: what a
     /// route graph's conditions match. `None` for failures that are the caller's or the
     /// gateway's own.
+    /// How long the upstream asked to be left alone (`Retry-After`), when it said.
+    #[must_use]
+    pub fn retry_after_ms(&self) -> Option<u64> {
+        let source: &AcpError = match self {
+            Self::Acp { source } => source,
+            Self::SharedAcp { source } => source,
+            _ => return None,
+        };
+        match source {
+            AcpError::UpstreamRateLimited { retry_after_ms, .. } => *retry_after_ms,
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub fn error_class(&self) -> Option<ErrorClass> {
         match self {

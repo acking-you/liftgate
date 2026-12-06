@@ -33,10 +33,43 @@ pub(super) struct TelemetryInner {
     auto_update: Option<AutoUpdateTelemetrySummary>,
     session_contexts: HashMap<String, SessionContextSample>,
     pub(super) active_tasks: BTreeMap<String, TaskSnapshot>,
+    /// The attempt that began each active task. A turn that fails over runs its next attempt
+    /// under the same task id; the abandoned attempt's guard must not touch its successor's task.
+    task_owners: HashMap<String, u64>,
+    next_task_owner: u64,
     pub(super) recent_tasks: VecDeque<TaskSnapshot>,
 }
 
 impl TelemetryInner {
+    /// The active task `task_id`, while the attempt `owner` that began it still holds it.
+    pub(super) fn owned_task(&self, task_id: &str, owner: u64) -> Option<&TaskSnapshot> {
+        if self.task_owners.get(task_id) != Some(&owner) {
+            return None;
+        }
+        self.active_tasks.get(task_id)
+    }
+
+    /// [`Self::owned_task`], to change.
+    pub(super) fn owned_task_mut(
+        &mut self,
+        task_id: &str,
+        owner: u64,
+    ) -> Option<&mut TaskSnapshot> {
+        if self.task_owners.get(task_id) != Some(&owner) {
+            return None;
+        }
+        self.active_tasks.get_mut(task_id)
+    }
+
+    /// Removes the active task `task_id` when the attempt `owner` still holds it.
+    pub(super) fn take_owned_task(&mut self, task_id: &str, owner: u64) -> Option<TaskSnapshot> {
+        if self.task_owners.get(task_id) != Some(&owner) {
+            return None;
+        }
+        self.task_owners.remove(task_id);
+        self.active_tasks.remove(task_id)
+    }
+
     pub(super) fn store_session_sample(&mut self, session_id: &str, sample: SessionContextSample) {
         if !self.session_contexts.contains_key(session_id)
             && self.session_contexts.len() >= MAX_SESSION_CONTEXT_SAMPLES
@@ -98,6 +131,8 @@ impl TelemetryHub {
                 auto_update: None,
                 session_contexts: HashMap::new(),
                 active_tasks: BTreeMap::new(),
+                task_owners: HashMap::new(),
+                next_task_owner: 0,
                 recent_tasks: VecDeque::with_capacity(MAX_RECENT_TASKS),
             }),
             providers: RwLock::new(Arc::new(ProviderRuntimeRegistry::default())),
@@ -368,7 +403,7 @@ impl TelemetryHub {
             cost_usd: None,
         };
 
-        let (capturing, pending_failure_flush) = {
+        let (capturing, pending_failure_flush, owner) = {
             let mut guard = self.lock_inner();
             guard.metrics.total_requests += 1;
             match protocol {
@@ -380,12 +415,15 @@ impl TelemetryHub {
                 let _ = guard.tool_calls.complete_from_messages(messages, now_ms);
             }
             let pending_flush = guard.tool_calls.take_pending_failure_flush();
+            guard.next_task_owner = guard.next_task_owner.wrapping_add(1);
+            let owner = guard.next_task_owner;
+            guard.task_owners.insert(task_id.clone(), owner);
             guard.active_tasks.insert(task_id.clone(), snapshot);
             guard.metrics.active_requests = guard.active_tasks.len();
             // Failure-only capture also needs the turn's forwarded tools and output text.
             let cap = auxiliary_task.is_none()
                 && (guard.context_store.is_capturing() || guard.context_store.captures_failures());
-            (cap, pending_flush)
+            (cap, pending_flush, owner)
         };
         self.flush_pending_tool_failures(pending_failure_flush);
         self.notify_change();
@@ -405,6 +443,7 @@ impl TelemetryHub {
             text_capture: capturing.then(|| Mutex::new(TurnTextCapture::default())),
             upstream_wire: Mutex::new(None),
             task_id,
+            owner,
             armed: true,
         }
     }

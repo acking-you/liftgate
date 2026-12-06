@@ -791,24 +791,40 @@ impl Plan {
                 Some(Probe {
                     cooling: Some((_, class)),
                 }) => {
-                    let lower_takes_it = order.iter().skip(pos.saturating_add(1)).any(|&t| {
-                        t > s
-                            && stages.get(t).is_some_and(|&later| {
-                                graph
-                                    .node(later)
-                                    .and_then(|n| n.when.as_ref())
-                                    .is_some_and(|w| w.accepts(class))
-                                    && self
-                                        .probe(later, health, dir)
-                                        .is_some_and(|p| p.cooling.is_none())
-                            })
+                    // The stage would fail with `class`: go straight to the later stage whose
+                    // condition takes that failure over, as the failure itself would, passing
+                    // the stages in between that do not.
+                    let takes_it =
+                        order
+                            .iter()
+                            .enumerate()
+                            .skip(pos.saturating_add(1))
+                            .find(|&(_, &t)| {
+                                t > s
+                                    && stages.get(t).is_some_and(|&later| {
+                                        graph
+                                            .node(later)
+                                            .and_then(|n| n.when.as_ref())
+                                            .is_some_and(|w| w.accepts(class))
+                                            && self
+                                                .probe(later, health, dir)
+                                                .is_some_and(|p| p.cooling.is_none())
+                                    })
+                            });
+                    chosen = Some(match takes_it {
+                        Some((to, &t)) => {
+                            skipped.extend(
+                                order
+                                    .get(pos..to)
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .map(|&x| u8::try_from(x).unwrap_or(u8::MAX)),
+                            );
+                            t
+                        }
+                        None => s,
                     });
-                    if lower_takes_it {
-                        skipped.push(u8::try_from(s).unwrap_or(u8::MAX));
-                    } else {
-                        chosen = Some(s);
-                        break;
-                    }
+                    break;
                 }
             }
         }

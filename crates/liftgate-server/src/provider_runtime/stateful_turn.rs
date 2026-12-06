@@ -816,6 +816,7 @@ pub(super) fn execute_stateful_dialect_turn(
                 StatefulRpcError::RateLimited { message, .. } => AcpError::UpstreamRateLimited {
                     model: resolved_model_worker.as_str().to_owned(),
                     detail: message,
+                    retry_after_ms: None,
                 },
                 StatefulRpcError::Timeout { elapsed_ms } => AcpError::TurnTimeout {
                     seconds: (elapsed_ms / 1_000).max(1),
@@ -1017,6 +1018,11 @@ fn upstream_failure(
         UpstreamFailure::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
             model: model.to_owned(),
             detail,
+        },
+        UpstreamFailure::RateLimited => AcpError::UpstreamRateLimited {
+            model: model.to_owned(),
+            detail,
+            retry_after_ms: None,
         },
         UpstreamFailure::ContextOverflow => AcpError::ContextLengthExceeded {
             model: model.to_owned(),

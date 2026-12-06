@@ -102,6 +102,7 @@ fn upstream_failures_are_classified_for_routing() {
     let limited = AcpError::UpstreamRateLimited {
         model: "m".to_owned(),
         detail: "d".to_owned(),
+        retry_after_ms: None,
     };
     assert_eq!(
         GatewayError::SharedAcp {
@@ -121,13 +122,13 @@ fn upstream_failures_are_classified_for_routing() {
     );
     let http_limited = PlatformApiError::RateLimited {
         status: 429,
-        retry_after_ms: None,
+        retry_after_ms: Some(600_000),
         message: "slow down".to_owned(),
     };
-    assert_eq!(
-        map_platform_error_to_gateway(http_limited, "m").error_class(),
-        Some(ErrorClass::RateLimited)
-    );
+    let limited = map_platform_error_to_gateway(http_limited, "m");
+    assert_eq!(limited.error_class(), Some(ErrorClass::RateLimited));
+    // Its Retry-After reaches routing, which cools the instance that long.
+    assert_eq!(limited.retry_after_ms(), Some(600_000));
     assert_eq!(
         acp(AcpError::ContextLengthExceeded {
             model: "m".to_owned(),
@@ -161,28 +162,7 @@ fn upstream_failures_are_classified_for_routing() {
 
 #[test]
 fn typed_upstream_reasons_are_classified_and_keep_their_client_status() {
-    use liftgate_provider_stateful::stdio_rpc::UpstreamFailure;
     use liftgate_route_graph::ErrorClass;
-    use serde_json::json;
-
-    assert_eq!(
-        UpstreamFailure::from_codex_error_info(&json!("usageLimitExceeded")),
-        Some(UpstreamFailure::QuotaExhausted)
-    );
-    assert_eq!(
-        UpstreamFailure::from_codex_error_info(
-            &json!({ "httpConnectionFailed": { "httpStatusCode": 502 } })
-        ),
-        Some(UpstreamFailure::Connection)
-    );
-    assert_eq!(
-        UpstreamFailure::from_codex_error_info(&json!("Unauthorized")),
-        Some(UpstreamFailure::AuthRequired)
-    );
-    assert_eq!(
-        UpstreamFailure::from_codex_error_info(&json!("sandboxError")),
-        None
-    );
 
     let acp = |source| GatewayError::Acp { source };
     // ACP's "authentication required" from the agent: signed out.

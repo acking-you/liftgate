@@ -94,16 +94,29 @@ pub(super) fn preferred_profile<B: AcpBackend>(
     let scope = RequestScope::from_request(uri.path(), headers)?;
     let id = match scope.instance() {
         Some(id) => id.clone(),
-        None => registry
-            .routing()
-            .graph_for(&scope.catalog_request(headers), unix_timestamp_ms())
-            .ok()
-            .and_then(|g| {
-                g.preferred
-                    .clone()
-                    .or_else(|| g.instances().into_iter().next())
-            })
-            .unwrap_or_else(|| registry.active_provider()),
+        None => {
+            let graph = registry
+                .routing()
+                .graph_for(&scope.catalog_request(headers), unix_timestamp_ms())
+                .ok();
+            // The graph's preferred instance, else its first instance, else the active provider:
+            // the first of them that can take requests, so one unusable instance does not cost
+            // the whole catalog.
+            let candidates: Vec<ProviderId> = graph
+                .iter()
+                .flat_map(|g| g.preferred.iter().cloned().chain(g.instances()))
+                .chain(std::iter::once(registry.active_provider()))
+                .collect();
+            candidates
+                .iter()
+                .find(|id| {
+                    registry.readiness(id)
+                        == Some(liftgate_types::telemetry::ProviderReadiness::Ready)
+                })
+                .or_else(|| candidates.first())
+                .cloned()
+                .unwrap_or_else(|| registry.active_provider())
+        }
     };
     let profile = registry
         .profile(&id)
@@ -126,7 +139,15 @@ pub(super) async fn catalog_view<B: AcpBackend>(
     let registry = state.telemetry.provider_registry();
     let scope = RequestScope::from_request(uri.path(), headers)?;
     let preferred = preferred_profile(state, uri, headers)?;
-    let (default_model, preferred_models) = instance_models(state, &preferred, true).await?;
+    let (default_model, preferred_models) = match instance_models(state, &preferred, true).await {
+        Ok(found) => found,
+        // A graph's catalog lists its other instances' models even when this one cannot start.
+        Err(err) if scope.instance().is_none() => {
+            tracing::debug!(instance = %preferred.id, error = %err, "the graph's preferred instance listed no models");
+            (state.config.default_model.get(), Vec::new())
+        }
+        Err(err) => return Err(err),
+    };
     if scope.instance().is_some() {
         return Ok(CatalogView {
             default_model,

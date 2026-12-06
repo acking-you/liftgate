@@ -168,16 +168,18 @@ impl TurnKeys {
     }
 }
 
-/// The request starts a user turn: its last message is the user's, not a tool result.
+/// The request starts a user turn: its last message is the user's, not a tool result, and it is
+/// not a title or memory request riding along with the session.
 #[must_use]
 pub fn starts_user_turn(req: &NormalizedTurnRequest) -> bool {
-    req.messages.last().is_none_or(|last| {
-        last.role == CanonicalRole::User
-            && !last
-                .parts
-                .iter()
-                .any(|p| matches!(p, CanonicalPart::ToolResult { .. }))
-    })
+    req.auxiliary_task.is_none()
+        && req.messages.last().is_none_or(|last| {
+            last.role == CanonicalRole::User
+                && !last
+                    .parts
+                    .iter()
+                    .any(|p| matches!(p, CanonicalPart::ToolResult { .. }))
+        })
 }
 
 /// Live model catalogs of instances whose CLI reports them (`agy`).
@@ -294,6 +296,10 @@ impl InstanceDirectory for GatewayDirectory<'_> {
     fn default_preferred(&self) -> Option<ProviderId> {
         Some(self.registry.active_provider())
     }
+
+    fn verified_ms(&self, id: &ProviderId) -> Option<u64> {
+        self.registry.profile(id).and_then(|p| p.verified_ms)
+    }
 }
 
 /// A plan-quota answer older than this does not rank instances.
@@ -377,6 +383,17 @@ pub struct RoutedTurn {
     pub anchored: bool,
 }
 
+impl RoutedTurn {
+    /// Closes the trace of a turn the gateway refused before any attempt started.
+    pub fn abandon(self, registry: &ProviderRuntimeRegistry, error: &GatewayError) {
+        registry.routing().gave_up(
+            self.routed,
+            error.error_class(),
+            crate::telemetry::unix_timestamp_ms(),
+        );
+    }
+}
+
 /// The rule that chose a turn's instance, as task telemetry reports it.
 #[must_use]
 pub fn route_source(source: RouteSource, sticky: bool) -> ProviderRouteSource {
@@ -402,6 +419,7 @@ impl RequestScope {
             launch: self.launch.as_ref().map(|l| l.launch.clone()),
             model: None,
             new_user_turn: true,
+            auxiliary: false,
             task: None,
         }
     }
@@ -479,7 +497,7 @@ impl ProviderRuntimeRegistry {
         detected: Option<DetectedHarness>,
         model: Option<&str>,
         new_user_turn: bool,
-        task: Option<String>,
+        auxiliary: bool,
         dir: &GatewayDirectory<'_>,
     ) -> Result<RoutedTurn, GatewayError> {
         if let Some(instance) = scope.instance() {
@@ -502,7 +520,8 @@ impl ProviderRuntimeRegistry {
             launch: scope.launch.as_ref().map(|l| l.launch.clone()),
             model: model.map(str::to_owned),
             new_user_turn,
-            task,
+            auxiliary,
+            task: None,
         };
         let now = crate::telemetry::unix_timestamp_ms();
         self.routing.instances_changed(dir);

@@ -755,4 +755,41 @@ async fn stateful_dialects_serialize_multimodal_images() {
     assert_eq!(acp_blocks[1]["data"], "iVBORw0KGgo=");
 }
 
+#[test]
+fn codex_error_info_maps_by_tag_and_http_status() {
+    use crate::stdio_rpc::UpstreamFailure;
+
+    let kind = |v: Value| UpstreamFailure::from_codex_error_info(&v);
+    assert_eq!(
+        kind(json!("usageLimitExceeded")),
+        Some(UpstreamFailure::QuotaExhausted)
+    );
+    // Codex gives up after retrying a 429: still a rate limit.
+    assert_eq!(
+        kind(json!({"responseTooManyFailedAttempts": {"http_status_code": 429}})),
+        Some(UpstreamFailure::RateLimited)
+    );
+    assert_eq!(
+        kind(json!({"responseTooManyFailedAttempts": {"httpStatusCode": 503}})),
+        Some(UpstreamFailure::Unavailable)
+    );
+    assert_eq!(
+        kind(json!({"httpConnectionFailed": {"http_status_code": 401}})),
+        Some(UpstreamFailure::AuthRequired)
+    );
+    assert_eq!(
+        kind(json!({"httpConnectionFailed": {"httpStatusCode": 502}})),
+        Some(UpstreamFailure::Unavailable)
+    );
+    assert_eq!(
+        kind(json!("Unauthorized")),
+        Some(UpstreamFailure::AuthRequired)
+    );
+    assert_eq!(
+        kind(json!({"responseStreamDisconnected": {"http_status_code": null}})),
+        Some(UpstreamFailure::Connection)
+    );
+    assert_eq!(kind(json!("sandboxError")), None);
+}
+
 mod continuations;

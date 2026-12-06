@@ -3,6 +3,8 @@ use super::*;
 #[derive(Clone)]
 enum MockPromptBehavior {
     Succeed(String),
+    /// The instance's backend cannot start (its `agy` is missing).
+    FailToStart,
     FailBeforeFirstByte(MockFailureKind),
     EmitThenFail {
         chunk: String,
@@ -26,6 +28,7 @@ impl MockFailureKind {
             Self::RateLimited => AcpError::UpstreamRateLimited {
                 model: "gemini-4-carbon-high".to_owned(),
                 detail: "429 capacity exhausted".to_owned(),
+                retry_after_ms: None,
             },
         }
     }
@@ -111,6 +114,7 @@ impl AcpBackend for RouteMockBackend {
                 })
             }
             MockPromptBehavior::FailBeforeFirstByte(kind) => Err(kind.into_acp_error()),
+            MockPromptBehavior::FailToStart => Err(AcpError::TransportClosed),
             MockPromptBehavior::EmitThenFail { chunk, failure } => {
                 let _ = updates_tx
                     .send(SessionUpdatePayload::AgentMessageChunk {
@@ -168,6 +172,7 @@ fn build_two_instance_router(
 
     let primary_calls = Arc::new(AtomicUsize::new(0));
     let fallback_calls = Arc::new(AtomicUsize::new(0));
+    let fallback_fails = matches!(fallback_behavior, MockPromptBehavior::FailToStart);
     let primary_backend = Arc::new(RouteMockBackend::new(
         "agy",
         primary_behavior,
@@ -183,6 +188,14 @@ fn build_two_instance_router(
     let factory: liftgate_server::agy_instances::AgyBackendFactory<RouteMockBackend> =
         Arc::new(move |profile, _data_dir, _proxy| {
             let b = if profile.id.as_str() == "agy-backup" {
+                if fallback_fails {
+                    return Box::pin(async {
+                        Err(AcpError::AgentNotInstalled {
+                            method: "initialize",
+                            message: "agy is not installed",
+                        })
+                    });
+                }
                 Arc::clone(&f_clone)
             } else {
                 Arc::clone(&p_clone)
@@ -435,6 +448,86 @@ async fn a_failure_no_transition_names_reaches_the_client() {
     assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
     let (_, traces) = api(&router, "GET", "/api/traces", None, None).await;
     assert_eq!(traces[0]["result"]["status"], "failed", "{traces}");
+}
+
+#[tokio::test]
+async fn an_instance_that_cannot_start_fails_over_like_one_that_failed() {
+    let (router, _telemetry, primary_calls, fallback_calls) = build_two_instance_router(
+        MockPromptBehavior::Succeed("from agy".to_owned()),
+        MockPromptBehavior::FailToStart,
+    );
+    // `agy-backup` first; `agy` when it cannot connect.
+    commit_ops(
+        &router,
+        json!([
+            {"op": "create_route", "id": "coding"},
+            {"op": "replace", "route": "coding", "document": {
+                "id": "coding",
+                "root": {"kind": "pool", "id": "main", "select": "priority",
+                    "failover": {"errors": ["connection"]},
+                    "members": [
+                        {"kind": "instance", "id": "main.backup", "instance": "agy-backup"},
+                        {"kind": "instance", "id": "main.agy", "instance": "agy"}
+                    ]}
+            }}
+        ]),
+    )
+    .await;
+    let (status, body) = turn(&router, "/p/route:coding/v1/responses", None, "hi", false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("from agy"), "{body}");
+    assert_eq!(primary_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(fallback_calls.load(Ordering::SeqCst), 0);
+    let (_, traces) = api(&router, "GET", "/api/traces", None, None).await;
+    let trace = &traces[0];
+    assert!(
+        trace["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["step"] == "attempt"
+                && s["instance"] == "agy-backup"
+                && s["error"] == "connection"),
+        "{trace}"
+    );
+    assert_eq!(trace["result"]["instance"], "agy", "{trace}");
+}
+
+#[tokio::test]
+async fn a_graph_lists_its_models_when_its_first_instance_is_disabled() {
+    let (router, _telemetry, _, _) = build_two_instance_router(
+        MockPromptBehavior::Succeed("ok".to_owned()),
+        MockPromptBehavior::Succeed("ok".to_owned()),
+    );
+    commit_ops(
+        &router,
+        json!([
+            {"op": "create_route", "id": "cat"},
+            {"op": "replace", "route": "cat", "document": {
+                "id": "cat",
+                "root": {"kind": "pool", "id": "main", "members": [
+                    {"kind": "instance", "id": "main.backup", "instance": "agy-backup"},
+                    {"kind": "instance", "id": "main.agy", "instance": "agy"}
+                ]}
+            }}
+        ]),
+    )
+    .await;
+    let (status, answer) = api(
+        &router,
+        "POST",
+        "/api/telemetry/providers/enabled",
+        None,
+        Some(json!({"provider_id": "agy-backup", "enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, models) = api(&router, "GET", "/p/route:cat/v1/models", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert!(
+        models.to_string().contains("gemini-4-carbon-high"),
+        "{models}"
+    );
 }
 
 #[tokio::test]

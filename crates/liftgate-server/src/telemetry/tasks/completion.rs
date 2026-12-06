@@ -35,7 +35,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            let task_meta = guard.active_tasks.get(&self.task_id).map(|t| {
+            let task_meta = guard.owned_task(&self.task_id, self.owner).map(|t| {
                 (
                     t.auxiliary_task,
                     t.session_reused,
@@ -125,7 +125,7 @@ impl ActiveTaskGuard {
             let mut evicted_records = Vec::new();
             let payload_dir = guard.cache_store.payload_dir.clone();
 
-            if let Some(mut task) = guard.active_tasks.remove(&self.task_id) {
+            if let Some(mut task) = guard.take_owned_task(&self.task_id, self.owner) {
                 if let (Some(segments), Some(session_id)) =
                     (context_sample_segments, task.session_id.as_deref())
                 {
@@ -353,7 +353,7 @@ impl ActiveTaskGuard {
             if !wanted {
                 return None;
             }
-            let task = guard.active_tasks.get(&self.task_id)?;
+            let task = guard.owned_task(&self.task_id, self.owner)?;
             let fields = (
                 task.provider_id.clone(),
                 task.optimization_mode,
@@ -513,7 +513,7 @@ impl ActiveTaskGuard {
             if !guard.context_store.captures_failures() {
                 return None;
             }
-            let task = guard.active_tasks.get(&self.task_id)?;
+            let task = guard.owned_task(&self.task_id, self.owner)?;
             let fields = (
                 task.provider_id.clone(),
                 task.optimization_mode,
@@ -587,7 +587,7 @@ impl ActiveTaskGuard {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            if let Some(mut task) = guard.active_tasks.remove(&self.task_id) {
+            if let Some(mut task) = guard.take_owned_task(&self.task_id, self.owner) {
                 task.phase = TaskPhase::Failed;
                 task.finished_at_unix_ms = Some(now_ms);
                 task.elapsed_ms = now_ms.saturating_sub(task.started_at_unix_ms);

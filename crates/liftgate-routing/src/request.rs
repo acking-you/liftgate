@@ -36,6 +36,9 @@ pub struct RouteRequest {
     pub model: Option<String>,
     /// The request starts a user turn (its last input is a user message, not a tool result).
     pub new_user_turn: bool,
+    /// A title or memory request riding along with the session: it follows the session's
+    /// routing but never changes it, and is never a user turn.
+    pub auxiliary: bool,
     /// The telemetry task of the turn.
     pub task: Option<String>,
 }
@@ -67,6 +70,7 @@ pub struct Routed {
     pub started_ms: u64,
     pub keys: Vec<String>,
     pub new_user_turn: bool,
+    pub auxiliary: bool,
     instance: Option<ProviderId>,
     served: Option<String>,
 }
@@ -134,11 +138,12 @@ impl Routing {
         now_ms: u64,
     ) -> Result<(Routed, Pick), RouteError> {
         let trace_id = self.next_id("tr_");
+        let new_user_turn = req.new_user_turn && !req.auxiliary;
         let mut session = self.sessions.find(&req.keys, now_ms);
         if let Some(due) = session.as_ref().filter(|s| {
             s.pending
                 .as_ref()
-                .is_some_and(|p| !p.on_user_turn || req.new_user_turn)
+                .is_some_and(|p| !p.on_user_turn || new_user_turn)
         }) {
             let id = due.id.clone();
             self.sessions.update(&id, apply_pending);
@@ -148,7 +153,7 @@ impl Routing {
             .harness
             .clone()
             .or_else(|| session.as_ref().and_then(|s| s.harness.clone()));
-        let snapshot = self.snapshot_for(session.as_ref(), req.new_user_turn);
+        let snapshot = self.snapshot_for(session.as_ref(), new_user_turn);
         let (compiled, graph, graph_key) =
             self.pick_graph(&req, session.as_ref(), harness.as_deref(), &snapshot)?;
         let place = session
@@ -162,7 +167,7 @@ impl Routing {
             PlanRequest {
                 model: req.model.as_deref(),
                 session: place,
-                new_user_turn: req.new_user_turn,
+                new_user_turn,
                 seed,
                 now_ms,
                 trace_id: Some(trace_id.clone()),
@@ -183,7 +188,8 @@ impl Routing {
             revision: snapshot.revision,
             started_ms: now_ms,
             keys: req.keys,
-            new_user_turn: req.new_user_turn,
+            new_user_turn,
+            auxiliary: req.auxiliary,
             instance: None,
             served: None,
         };
@@ -229,6 +235,16 @@ impl Routing {
         routed
             .plan
             .succeeded(first_byte_ms.unwrap_or(elapsed), elapsed);
+        if routed.auxiliary {
+            // A title or memory request may have gone elsewhere for its own model: the
+            // session keeps its place.
+            let session = routed.session.clone();
+            self.close(routed, TraceStatus::Ok, None, now_ms);
+            return SessionOutcome {
+                session,
+                remember: None,
+            };
+        }
         let mut place = routed.plan.session().clone();
         if place.optimization.is_none() {
             place.optimization = optimization.cloned();
@@ -267,6 +283,11 @@ impl Routing {
             self.sessions.update(id, |s| s.last_active_ms = now_ms);
         }
         self.close(routed, TraceStatus::Failed, class, now_ms);
+    }
+
+    /// Adds keys `session` is known by from now on (the anchor of its first exchange).
+    pub fn add_keys(&self, session: &SessionId, keys: &[String], now_ms: u64) {
+        let _ = self.sessions.remember(Some(session), keys, now_ms, |_| {});
     }
 
     /// Remembers a session that had no key when its request succeeded, now that it has one.

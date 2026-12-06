@@ -53,6 +53,11 @@ pub trait InstanceDirectory {
     fn default_preferred(&self) -> Option<ProviderId> {
         None
     }
+
+    /// When the instance last proved its sign-in or key (a sign-in or a passing test), Unix ms.
+    fn verified_ms(&self, _id: &ProviderId) -> Option<u64> {
+        None
+    }
 }
 
 /// A fixed directory, for tests and offline tools.
@@ -69,6 +74,7 @@ pub struct StaticInstance {
     pub ready: bool,
     pub stateful: bool,
     pub models: Vec<String>,
+    pub verified_ms: Option<u64>,
 }
 
 impl StaticDirectory {
@@ -80,6 +86,7 @@ impl StaticDirectory {
             ready: true,
             stateful: false,
             models: models.iter().map(|m| (*m).to_owned()).collect(),
+            verified_ms: None,
         });
         self
     }
@@ -108,5 +115,9 @@ impl InstanceDirectory for StaticDirectory {
 
     fn default_preferred(&self) -> Option<ProviderId> {
         self.preferred.clone()
+    }
+
+    fn verified_ms(&self, id: &ProviderId) -> Option<u64> {
+        self.entry(id).and_then(|e| e.verified_ms)
     }
 }

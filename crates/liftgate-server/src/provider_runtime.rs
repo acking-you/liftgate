@@ -28,7 +28,7 @@ use liftgate_provider_stateful::{
     stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig},
 };
 use liftgate_route_graph::ErrorClass;
-use liftgate_routing::{Remember, Routed};
+use liftgate_routing::{Pick, Remember, Routed, SessionOutcome};
 use liftgate_tool_virtualizer::{
     LocalReplyKind, McpSessionCatalog, McpSessionOptions, ProtocolHint, VirtualizationTargetMode,
     VirtualizedCallDecision, VirtualizerBudget, VirtualizerPlanConfig, normalize_mcp_object_schema,

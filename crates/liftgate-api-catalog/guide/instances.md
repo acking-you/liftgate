@@ -6,7 +6,7 @@ An instance is one configured provider: an Antigravity (`agy`) instance with its
 
 ## Cooldowns
 
-After a failure (topic `routing`, error classes), an instance — or one of its models — is passed over for new sessions until its cooldown ends. Sessions already bound to it are still tried first. `DELETE /api/instances/{id}/cooldowns` (`?model=` for one model) ends them at once.
+After a failure (topic `routing`, error classes), an instance — or one of its models — is passed over for new sessions until its cooldown ends. Sessions already bound to it are still tried first. `DELETE /api/instances/{id}/cooldowns` (`?model=` for one model) ends them at once; an `auth_failed` cooldown also ends when the instance signs in or passes a test again.
 
 ## Quota
 

@@ -431,6 +431,52 @@ fn new_sessions_avoid_cooling_instances_and_skip_cooling_stages() {
 }
 
 #[test]
+fn a_cooling_stage_hands_new_requests_to_the_stage_its_failure_would_reach() {
+    // agy is out of quota; the stage below it takes only rate limits, the one after quota.
+    let chain = graph(json!({
+        "id": "three",
+        "root": { "id": "c", "kind": "chain", "stages": [
+            { "id": "p1", "kind": "pool", "members": [
+                { "id": "a", "kind": "instance", "instance": "agy" }
+            ]},
+            { "id": "p2", "kind": "pool", "when": { "errors": ["rate_limited"] }, "members": [
+                { "id": "o", "kind": "instance", "instance": "openai",
+                  "models": { "map": { "*": "gpt-5.4" } } }
+            ]},
+            { "id": "p3", "kind": "pool", "when": { "errors": ["quota_exhausted"] }, "members": [
+                { "id": "z", "kind": "instance", "instance": "anthropic",
+                  "models": { "map": { "*": "claude-sonnet-4-6" } } }
+            ]}
+        ]}
+    }));
+    let health = Health::new();
+    health.cool_down(
+        Cooldown {
+            instance: pid("agy"),
+            model: None,
+            error: ErrorClass::QuotaExhausted,
+            until_ms: NOW + 60_000,
+            trace: None,
+        },
+        NOW,
+    );
+    let mut plan = Plan::new(
+        chain,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert_eq!(
+        plan.first(&health, &dir()).unwrap().instance,
+        pid("anthropic")
+    );
+    assert!(
+        plan.steps()
+            .iter()
+            .any(|s| matches!(s, TraceStep::Stage { stage: 2, skipped, .. } if skipped == &[0, 1]))
+    );
+}
+
+#[test]
 fn a_recovering_chain_takes_a_session_back_at_its_next_user_turn() {
     let health = Health::new();
     let raw: RouteGraph = serde_json::from_value(json!({
