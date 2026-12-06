@@ -355,11 +355,15 @@ impl Routing {
         if new_user_turn || session.config_revision >= current.revision {
             return current.clone();
         }
-        let forced = std::iter::once(current)
+        // The newest commit since the session's revision that applies at the next request; a
+        // later one waiting for the next user turn stays out, though an immediate one carries
+        // the deferred ones before it in.
+        if let Some(due) = std::iter::once(current)
             .chain(live.older.iter())
-            .any(|s| s.revision > session.config_revision && s.immediate);
-        if forced {
-            return current.clone();
+            .filter(|s| s.revision > session.config_revision && s.immediate)
+            .max_by_key(|s| s.revision)
+        {
+            return due.clone();
         }
         live.older
             .iter()

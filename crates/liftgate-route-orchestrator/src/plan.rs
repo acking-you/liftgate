@@ -260,7 +260,7 @@ impl Plan {
         let within_budget = self.attempts < self.max_attempts
             && now_ms.saturating_sub(self.started_ms) < self.max_failover_ms;
         if within_budget
-            && let Some(pick) = self.take_over(&current, class, retry_after_ms, health, dir)
+            && let Some(pick) = self.take_over(&current, class, retry_after_ms, health, dir, now_ms)
         {
             return Some(pick);
         }
@@ -285,6 +285,7 @@ impl Plan {
         retry_after_ms: Option<u64>,
         health: &Health,
         dir: &impl InstanceDirectory,
+        now_ms: u64,
     ) -> Option<Pick> {
         let graph = Arc::clone(&self.graph);
         let depth_of_leaf = current.path.len().checked_sub(1)?;
@@ -320,7 +321,19 @@ impl Plan {
                         return self.set_current(path, dir);
                     }
                 }
-                CKind::Chain { stages, .. } => {
+                CKind::Chain {
+                    stages,
+                    max_attempts,
+                    max_failover_ms,
+                    ..
+                } => {
+                    // A chain nested under a pool (or reached through a graph reference) keeps
+                    // its own budget; the root's is checked before.
+                    if self.attempts >= (*max_attempts).max(1)
+                        || now_ms.saturating_sub(self.started_ms) >= *max_failover_ms
+                    {
+                        continue;
+                    }
                     let Some(slot) = stages.iter().position(|&s| s == child) else {
                         continue;
                     };

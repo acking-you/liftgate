@@ -173,6 +173,13 @@ impl TurnKeys {
 #[must_use]
 pub fn starts_user_turn(req: &NormalizedTurnRequest) -> bool {
     req.auxiliary_task.is_none()
+        // A harness's own compaction ends in a user-role summarization prompt (judged by the
+        // prompt alone: Codex declares tools on it).
+        && !liftgate_types::session_key::is_compaction_summarization_turn(
+            req.system_instructions.as_deref(),
+            &req.messages,
+            &[],
+        )
         && req.messages.last().is_none_or(|last| {
             last.role == CanonicalRole::User
                 && !last

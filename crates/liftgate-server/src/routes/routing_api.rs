@@ -121,6 +121,13 @@ fn manage_error_response(err: ManageError) -> Response {
             message,
             None,
         ),
+        ManageError::Committing => error_response(
+            StatusCode::CONFLICT,
+            "invalid_request_error",
+            "changeset_busy",
+            message,
+            None,
+        ),
         ManageError::TooManyChangesets => error_response(
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limit_error",

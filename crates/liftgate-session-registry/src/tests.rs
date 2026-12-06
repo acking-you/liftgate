@@ -33,7 +33,8 @@ fn keys_find_their_session_and_new_keys_join_it() {
         .unwrap();
     assert_eq!(again, id);
     let record = reg.get(&id).unwrap();
-    assert_eq!(record.aliases, ["sess:id:alpha", "resp:1"]);
+    // Newest last: a key the request used again moves up with the new one.
+    assert_eq!(record.aliases, ["resp:1", "sess:id:alpha"]);
     assert_eq!(record.turns, 1);
     assert_eq!(record.last_active_ms, NOW + 5);
     assert_eq!(
@@ -146,6 +147,27 @@ fn a_place_in_a_tuned_graph_ends_with_the_gateway() {
     assert!(routes.contains_key("coding"));
     assert!(!routes.contains_key(OVERLAY_ROUTE));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_key_still_in_use_is_never_pushed_out_by_new_ones() {
+    let reg = SessionRegistry::in_memory();
+    let id = reg
+        .remember(None, &keys(&["sess:id:live"]), NOW, |_| {})
+        .unwrap();
+    // Every request brings the session's own key and a new response id.
+    for i in 0..(MAX_ALIASES * 2) {
+        reg.remember(
+            None,
+            &["sess:id:live".to_owned(), format!("resp:{i}")],
+            NOW,
+            |_| {},
+        );
+    }
+    assert_eq!(
+        reg.find(&keys(&["sess:id:live"]), NOW).map(|s| s.id),
+        Some(id)
+    );
 }
 
 #[test]

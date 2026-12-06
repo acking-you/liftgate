@@ -56,6 +56,9 @@ impl Routing {
         let entry = table
             .get_mut(id)
             .ok_or_else(|| ManageError::UnknownChangeset(id.to_owned()))?;
+        if entry.committing {
+            return Err(ManageError::Committing);
+        }
         f(entry)
     }
 

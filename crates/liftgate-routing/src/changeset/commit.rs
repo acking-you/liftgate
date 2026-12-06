@@ -30,16 +30,29 @@ impl Routing {
         now_ms: u64,
         dir: &impl InstanceDirectory,
     ) -> Result<CommitOutcome, ManageError> {
+        let review = !author.kind.is_person() && self.settings().agent_commits.needs_review();
         let cs = self.with_changeset(id, |entry| {
             entry.cs.check_version(opts.expect_version)?;
+            // Claimed until the commit ends: an edit meanwhile would be acknowledged and then
+            // removed with the draft without going live.
+            entry.committing = !review;
             Ok(entry.cs.clone())
         })?;
-        if !author.kind.is_person() && self.settings().agent_commits.needs_review() {
+        if review {
             return self.submit(&cs, opts, author, now_ms);
         }
-        let outcome = match &cs.scope {
-            Scope::Config => self.commit_config(&cs, opts, author.clone(), now_ms, dir)?,
-            Scope::Session(_) => self.commit_session(&cs, opts, &author, now_ms, dir)?,
+        let committed = match &cs.scope {
+            Scope::Config => self.commit_config(&cs, opts, author.clone(), now_ms, dir),
+            Scope::Session(_) => self.commit_session(&cs, opts, &author, now_ms, dir),
+        };
+        let outcome = match committed {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                if let Some(entry) = lock(&self.changesets).get_mut(id) {
+                    entry.committing = false;
+                }
+                return Err(err);
+            }
         };
         lock(&self.changesets).remove(id);
         let _ = self.store.delete_draft(id);

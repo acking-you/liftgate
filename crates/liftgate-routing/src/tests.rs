@@ -714,6 +714,93 @@ fn signing_in_again_lifts_a_sign_in_failure() {
 }
 
 #[test]
+fn a_commit_due_now_does_not_bring_a_later_one_waiting_for_the_user_turn() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let codex = |new_user_turn| RouteRequest {
+        harness: Some("codex".into()),
+        ..request("gemini-4-carbon-high", "sess:id:due", new_user_turn)
+    };
+    run(&routing, codex(true), NOW);
+    commit_ops(
+        &routing,
+        &[Op::CreateRoute {
+            id: rid("coding"),
+            name: None,
+            from: None,
+            root: Some(coding_root()),
+        }],
+        Apply::NextRequest,
+    );
+    commit_ops(
+        &routing,
+        &[Op::BindHarness {
+            harness: "codex".into(),
+            route: Some(rid("coding")),
+        }],
+        Apply::NextUserTurn,
+    );
+    let (routed, _) = routing.route(codex(false), &dir(), NOW + 1).unwrap();
+    assert_eq!(
+        routed.revision, 1,
+        "the immediate commit, not the one after it"
+    );
+    assert_eq!(routed.graph.id, "default");
+    routing.gave_up(routed, None, NOW + 1);
+    let (routed, _) = routing.route(codex(true), &dir(), NOW + 2).unwrap();
+    assert_eq!((routed.revision, routed.graph.id.as_str()), (2, "coding"));
+}
+
+#[test]
+fn a_commit_claims_its_draft_and_a_failed_one_lets_go() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    let open = || {
+        routing
+            .open_changeset(Scope::Config, Author::default(), NOW)
+            .unwrap()
+            .summary
+            .id
+    };
+    let create = |id: &str| Op::CreateRoute {
+        id: rid(id),
+        name: None,
+        from: None,
+        root: Some(coding_root()),
+    };
+    let (a, b) = (open(), open());
+    routing.apply(&a, &[create("a")], NOW, &dir()).unwrap();
+    routing.apply(&b, &[create("b")], NOW, &dir()).unwrap();
+    routing
+        .commit(
+            &a,
+            &CommitOptions::default(),
+            Author::default(),
+            NOW,
+            &dir(),
+        )
+        .unwrap();
+    // b is behind now: its commit fails, and the draft stays editable.
+    assert!(matches!(
+        routing.commit(
+            &b,
+            &CommitOptions::default(),
+            Author::default(),
+            NOW,
+            &dir()
+        ),
+        Err(ManageError::Conflict(_))
+    ));
+    routing.apply(&b, &[create("c")], NOW, &dir()).unwrap();
+    // While a commit runs, edits are refused rather than acknowledged and lost.
+    if let Some(entry) = lock(&routing.changesets).get_mut(&b) {
+        entry.committing = true;
+    }
+    assert!(matches!(
+        routing.apply(&b, &[create("d")], NOW, &dir()),
+        Err(ManageError::Committing)
+    ));
+}
+
+#[test]
 fn simulations_try_failures_without_touching_live_cooldowns() {
     let routing = Routing::in_memory(&dir(), NOW);
     let cs = routing

@@ -477,6 +477,43 @@ fn a_cooling_stage_hands_new_requests_to_the_stage_its_failure_would_reach() {
 }
 
 #[test]
+fn a_chain_nested_under_a_pool_keeps_its_attempt_budget() {
+    let nested = graph(json!({
+        "id": "nested",
+        "root": { "id": "p", "kind": "pool", "members": [
+            { "id": "c", "kind": "chain", "max_attempts": 1, "stages": [
+                { "id": "s1", "kind": "pool", "members": [
+                    { "id": "a", "kind": "instance", "instance": "agy" }
+                ]},
+                { "id": "s2", "kind": "pool", "when": { "errors": ["quota_exhausted"] }, "members": [
+                    { "id": "z", "kind": "instance", "instance": "anthropic",
+                      "models": { "map": { "*": "claude-sonnet-4-6" } } }
+                ]}
+            ]}
+        ]}
+    }));
+    let health = Health::new();
+    let mut plan = Plan::new(
+        nested,
+        request("gemini-4-carbon-high", SessionRoute::default(), 1),
+        &dir(),
+    );
+    assert_eq!(plan.first(&health, &dir()).unwrap().instance, pid("agy"));
+    // One attempt is the chain's whole budget: its second stage takes nothing over.
+    assert!(
+        plan.failed(
+            ErrorClass::QuotaExhausted,
+            None,
+            10,
+            NOW + 10,
+            &health,
+            &dir()
+        )
+        .is_none()
+    );
+}
+
+#[test]
 fn a_recovering_chain_takes_a_session_back_at_its_next_user_turn() {
     let health = Health::new();
     let raw: RouteGraph = serde_json::from_value(json!({

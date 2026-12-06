@@ -274,7 +274,17 @@ impl Inner {
                 continue;
             }
             match self.aliases.get(key) {
-                Some(owner) if owner == id => continue,
+                Some(owner) if owner == id => {
+                    // A key still in use stays the newest, so the keys a session gains with
+                    // every request (response ids) never push it out.
+                    if let Some(record) = self.sessions.get_mut(id)
+                        && let Some(at) = record.aliases.iter().position(|a| a == key)
+                    {
+                        let used = record.aliases.remove(at);
+                        record.aliases.push(used);
+                    }
+                    continue;
+                }
                 Some(owner) => {
                     let owner = owner.clone();
                     if let Some(other) = self.sessions.get_mut(&owner) {

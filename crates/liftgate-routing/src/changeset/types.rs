@@ -171,6 +171,9 @@ impl Changeset {
 #[derive(Debug)]
 pub(crate) struct Entry {
     pub(crate) cs: Changeset,
+    /// Its commit is running: edits are refused until it ends, so none is acknowledged and then
+    /// lost with the draft.
+    pub(crate) committing: bool,
     /// Before each batch of edits, oldest first.
     undo: Vec<DraftState>,
     /// Before each batch taken back, the latest last.
@@ -188,6 +191,7 @@ impl Entry {
     pub(crate) const fn new(cs: Changeset) -> Self {
         Self {
             cs,
+            committing: false,
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -485,4 +489,6 @@ pub enum ManageError {
     Fragment(#[from] FragmentError),
     #[error("only a person (the dashboard or the CLI) can change this")]
     PersonOnly,
+    #[error("the changeset is being committed")]
+    Committing,
 }

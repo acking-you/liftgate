@@ -2,6 +2,20 @@ use super::*;
 use liftgate_types::openai::normalize_responses_request;
 
 #[test]
+fn compaction_and_auxiliary_requests_start_no_user_turn() {
+    let turn = |input: &str| {
+        let raw = serde_json::from_value(json!({"model": "gpt-5.4", "input": input}))
+            .expect("valid request");
+        normalize_responses_request(&raw).expect("normalized")
+    };
+    assert!(routing::starts_user_turn(&turn("fix the parser")));
+    // A harness's own compaction ends in a user-role summarization prompt.
+    assert!(!routing::starts_user_turn(&turn(
+        "Create a detailed summary of the conversation so far, paying attention to what was asked."
+    )));
+}
+
+#[test]
 fn non_agy_model_resolution_strips_effort_and_window_tags() {
     let gemini = ProviderProfileConfig::builtin(
         ProviderId::try_new("gemini").expect("valid id"),
