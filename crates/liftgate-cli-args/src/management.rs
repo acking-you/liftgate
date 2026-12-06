@@ -384,7 +384,7 @@ impl Default for UpgradeArgs {
 #[command(after_help = "Examples:
   lg provider                          List providers, readiness and the active default
   lg provider login openai             Store an API key (hidden prompt) and test it
-  lg provider use anthropic            Make a provider the default for new sessions
+  lg provider use anthropic            Make it the preferred instance (the default graph's)
   lg provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1 -m qwen3-coder --clear-auth
   lg provider fork agy agy-fast        Same account under another name, e.g. for another default model
   lg cx -P openai                      Run one Codex session on a provider (no global change)
@@ -424,7 +424,8 @@ pub enum ProviderCommand {
     /// Forget the API key stored for a provider.
     Logout(ProviderIdArg),
 
-    /// Make a provider the default for sessions started without `--provider`.
+    /// Make an instance the preferred one: the default graph hands it models no instance serves,
+    /// and launchers take their default model from it.
     #[command(visible_alias = "select")]
     Use(ProviderIdArg),
 
