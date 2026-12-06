@@ -798,6 +798,11 @@ fn a_commit_claims_its_draft_and_a_failed_one_lets_go() {
         routing.apply(&b, &[create("d")], NOW, &dir()),
         Err(ManageError::Committing)
     ));
+    assert!(matches!(routing.discard(&b), Err(ManageError::Committing)));
+    assert!(
+        routing.validate(&b, &dir()).is_ok(),
+        "reading it is no edit"
+    );
 }
 
 #[test]

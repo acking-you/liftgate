@@ -326,13 +326,17 @@ impl Routing {
     pub fn sweep(&self, now_ms: u64) {
         self.sessions.sweep(now_ms);
         self.forget_notes(|id| self.sessions.contains(id));
-        let expired: Vec<String> = lock(&self.changesets)
-            .iter()
-            .filter(|(_, entry)| now_ms.saturating_sub(entry.cs.updated_ms) > CHANGESET_TTL_MS)
-            .map(|(id, _)| id.clone())
-            .collect();
+        // One pass under one lock; a draft whose commit runs is not idle.
+        let mut expired = Vec::new();
+        lock(&self.changesets).retain(|id, entry| {
+            let keep =
+                entry.committing || now_ms.saturating_sub(entry.cs.updated_ms) <= CHANGESET_TTL_MS;
+            if !keep {
+                expired.push(id.clone());
+            }
+            keep
+        });
         for id in expired {
-            lock(&self.changesets).remove(&id);
             let _ = self.store.delete_draft(&id);
         }
     }

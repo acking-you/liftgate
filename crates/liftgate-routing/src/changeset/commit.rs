@@ -368,7 +368,7 @@ impl Routing {
         now_ms: u64,
         dir: &impl InstanceDirectory,
     ) -> Result<CommitOutcome, ManageError> {
-        let draft = self.with_changeset(id, |entry| {
+        let draft = self.read_changeset(id, |entry| {
             entry
                 .cs
                 .session

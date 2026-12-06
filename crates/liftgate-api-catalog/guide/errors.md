@@ -24,7 +24,7 @@ Refusals use one envelope:
 | 404 | `model_not_found` | the graph serves no such model and rejects unknown models; no ready instance serves a new default model (`force` sets it anyway) |
 | 409 | `conflict` | the configuration moved on since the changeset was opened: `conflict.theirs` / `conflict.ours`; commit with `"rebase": true` |
 | 409 | `rebase_failed` | an edit no longer applies on the newer configuration |
-| 409 | `changeset_busy` | the changeset is being committed; edit it again once the commit ends |
+| 409 | `changeset_busy` | the draft is being committed: it takes no edit, undo or discard until the commit ends |
 | 412 | `precondition_failed` | `If-Match` or `expect_version` named another version of the draft: `version.expected`, `version.actual` |
 | 422 | `invalid_draft` | validation found errors; `report` lists them |
 | 429 | `too_many_changesets` | at most 32 open config changesets |

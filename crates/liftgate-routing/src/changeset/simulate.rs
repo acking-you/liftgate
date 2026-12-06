@@ -54,7 +54,7 @@ impl Routing {
     /// What the draft changes, and what changed under it.
     pub fn diff(&self, id: &str) -> Result<DraftDiff, ManageError> {
         let live = self.read_live().current.clone();
-        self.with_changeset(id, |entry| {
+        self.read_changeset(id, |entry| {
             let cs = &entry.cs;
             Ok(match (&cs.config, &cs.session) {
                 (Some(config), _) => {
@@ -97,7 +97,7 @@ impl Routing {
     ) -> Result<crate::GraphCatalog, ManageError> {
         // The graph, and for a config draft the configuration its references resolve in.
         let (graph, draft_config) =
-            self.with_changeset(id, |entry| match (&entry.cs.config, &entry.cs.session) {
+            self.read_changeset(id, |entry| match (&entry.cs.config, &entry.cs.session) {
                 (Some(config), _) => {
                     let route = route.unwrap_or(&config.draft.bindings.default);
                     let graph = config
@@ -131,7 +131,7 @@ impl Routing {
         id: &str,
         dir: &impl InstanceDirectory,
     ) -> Result<ValidationReport, ManageError> {
-        self.with_changeset(id, |entry| Ok(self.report(&entry.cs, dir)))
+        self.read_changeset(id, |entry| Ok(self.report(&entry.cs, dir)))
     }
 
     /// Routes a made-up request through the draft, without touching anything live.
@@ -142,7 +142,7 @@ impl Routing {
         dir: &impl InstanceDirectory,
         now_ms: u64,
     ) -> Result<RouteTrace, ManageError> {
-        let cs = self.with_changeset(id, |entry| Ok(entry.cs.clone()))?;
+        let cs = self.read_changeset(id, |entry| Ok(entry.cs.clone()))?;
         let snapshot = self.read_live().current.clone();
         let (graph, source) = match (&cs.config, &cs.session) {
             (Some(config), _) => match &input.route {

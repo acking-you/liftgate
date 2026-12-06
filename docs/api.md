@@ -100,7 +100,7 @@ commits name their author.
 | `GET /api/harnesses` | each harness, its binding, the graph it uses, its launchers and sessions |
 | `POST /api/changesets` | open a draft: `{"scope": "config"}` or `{"scope": {"session": "ses_… \| self"}}`; `"from": {"route", "revision"}` opens it on a kept revision of a graph (a rollback, committed like any change) |
 | `GET /api/changesets[/{id}]`, `DELETE /api/changesets/{id}` | open drafts; one draft with its validation (`ETag: "v<version>"`); drop one |
-| `POST /api/changesets/{id}/ops`, `…/undo`, `…/redo` | edit the draft (`{"ops": [...]}`, all or nothing; `If-Match: "v<version>"` applies it only to that version, `412 precondition_failed` otherwise); undo or redo a batch |
+| `POST /api/changesets/{id}/ops`, `…/undo`, `…/redo` | edit the draft (`{"ops": [...]}`, all or nothing; `If-Match: "v<version>"` applies it only to that version, `412 precondition_failed` otherwise, `409 changeset_busy` while the draft is being committed); undo or redo a batch |
 | `GET …/diff`, `POST …/validate`, `POST …/simulate`, `GET …/catalog[?route=]` | what changes (and a `conflict` when others committed since); errors and warnings; the trace an imagined request would get (`{"model", "harness", "failures": [{"instance", "error"}]}`); the models the draft graph would serve |
 | `POST …/commit` | apply the draft: `{"message", "apply": "next_user_turn" \| "next_request", "rebase", "expect_version"}`; `409 conflict` when the configuration moved on, `422 invalid_draft` with the report, `412 precondition_failed` for another version; `202` with `awaiting_review` when an agent's commit waits for a person |
 | `POST …/save-as` | save a session draft's graph as a graph of its own (`{"id", "name", "switch_session", "bind_harness"}`) |

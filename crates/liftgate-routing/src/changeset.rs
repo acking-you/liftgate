@@ -62,6 +62,19 @@ impl Routing {
         f(entry)
     }
 
+    /// Reads an open draft, also while it commits.
+    fn read_changeset<R>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&Entry) -> Result<R, ManageError>,
+    ) -> Result<R, ManageError> {
+        let table = lock(&self.changesets);
+        let entry = table
+            .get(id)
+            .ok_or_else(|| ManageError::UnknownChangeset(id.to_owned()))?;
+        f(entry)
+    }
+
     fn compile_draft(
         &self,
         graph: &RouteGraph,

@@ -152,11 +152,9 @@ impl Routing {
 
     /// One draft.
     pub fn changeset(&self, id: &str) -> Result<ChangesetView, ManageError> {
-        let table = lock(&self.changesets);
-        let entry = table
-            .get(id)
-            .ok_or_else(|| ManageError::UnknownChangeset(id.to_owned()))?;
-        Ok(self.view(&entry.cs, entry.steps(), Vec::new(), None))
+        self.read_changeset(id, |entry| {
+            Ok(self.view(&entry.cs, entry.steps(), Vec::new(), None))
+        })
     }
 
     fn view(
@@ -419,9 +417,15 @@ impl Routing {
 
     /// Drops a draft.
     pub fn discard(&self, id: &str) -> Result<(), ManageError> {
-        let entry = lock(&self.changesets)
-            .remove(id)
-            .ok_or_else(|| ManageError::UnknownChangeset(id.to_owned()))?;
+        let entry = {
+            let mut table = lock(&self.changesets);
+            // A draft whose commit runs goes live anyway: dropping it now would only hide that.
+            if table.get(id).is_some_and(|entry| entry.committing) {
+                return Err(ManageError::Committing);
+            }
+            table.remove(id)
+        }
+        .ok_or_else(|| ManageError::UnknownChangeset(id.to_owned()))?;
         let _ = self.store.delete_draft(id);
         self.emit_changeset(
             id,
