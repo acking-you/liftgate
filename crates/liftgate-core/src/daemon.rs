@@ -52,13 +52,82 @@ pub struct ActiveGatewayTarget {
     pub is_remote: bool,
     /// Optional `/p/<spec>` route selector (`<provider_id>` or `<provider_id>@<opt_mode>`).
     pub route_spec: Option<String>,
+    /// The launch scope a launcher gives the harness it starts: `<harness>/<launch id>`.
+    pub launch: Option<String>,
 }
 
 impl ActiveGatewayTarget {
-    /// Effective base URL passed to downstream child harnesses (`http://host:port` or `http://host:port/p/<spec>`).
+    /// Gives this launch of `harness` a scope of its own (`/l/<harness>/<id>`): the gateway then
+    /// knows the harness and launch of every request, and `/api/sessions/self` finds them.
+    #[must_use]
+    pub fn with_launch(mut self, harness: &str) -> Self {
+        let random = uuid::Uuid::new_v4().simple().to_string();
+        let id = random.get(..12).unwrap_or(random.as_str());
+        self.launch = Some(format!("{harness}/l{id}"));
+        self
+    }
+
+    /// The path every request of this launch starts with: `/l/<harness>/<id>`, then `/p/<spec>`.
+    #[must_use]
+    pub fn scope_path(&self) -> String {
+        let mut path = String::new();
+        if let Some(launch) = &self.launch {
+            path.push_str("/l/");
+            path.push_str(launch);
+        }
+        if let Some(spec) = self
+            .route_spec
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            path.push_str("/p/");
+            path.push_str(spec);
+        }
+        path
+    }
+
+    /// Effective base URL passed to downstream child harnesses (`http://host:port`, then the
+    /// launch scope and the `/p/<spec>` route).
     #[must_use]
     pub fn scoped_base_url(&self) -> String {
-        self.client.scoped_base_url(self.route_spec.as_deref())
+        format!("{}{}", self.client.base_url(), self.scope_path())
+    }
+
+    /// What a launched harness's agent needs to reach Liftgate's API: `LIFTGATE_URL`,
+    /// `LIFTGATE_LAUNCH_ID` and, when the gateway has a key, `LIFTGATE_API_KEY`.
+    #[must_use]
+    pub fn launch_env(&self) -> Vec<(String, String)> {
+        let mut env = vec![("LIFTGATE_URL".to_owned(), self.client.base_url().to_owned())];
+        if let Some(launch) = &self.launch {
+            env.push((crate::route_cmd::LAUNCH_ID_ENV.to_owned(), launch.clone()));
+        }
+        if let Some(key) = self
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            env.push(("LIFTGATE_API_KEY".to_owned(), key.to_owned()));
+        }
+        env
+    }
+
+    /// The command that serves Liftgate's MCP tools to this launch: this `lg` running `mcp`
+    /// with the launch scope and the state directory (no key on the command line).
+    #[must_use]
+    pub fn mcp_command(&self, state_paths: &StatePaths) -> (String, Vec<String>) {
+        let program = std::env::current_exe()
+            .ok()
+            .map_or_else(|| "lg".to_owned(), |p| p.to_string_lossy().into_owned());
+        let mut args = vec!["mcp".to_owned()];
+        if let Some(launch) = &self.launch {
+            args.push("--launch".to_owned());
+            args.push(launch.clone());
+        }
+        args.push("--state-dir".to_owned());
+        args.push(state_paths.root().to_string_lossy().into_owned());
+        (program, args)
     }
 }
 

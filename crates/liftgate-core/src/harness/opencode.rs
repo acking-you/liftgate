@@ -99,14 +99,14 @@ pub(super) async fn build_opencode_invocation(
         ),
         detect_opencode_v2(&resolved_cmd),
     );
-    let target = target?;
+    let target = target?.with_launch("opencode");
 
     let primary_model = requested_model
         .map(str::to_owned)
         .unwrap_or_else(|| target.default_model.clone());
     let discovered_models = target
         .client
-        .fetch_models_for_route(target.route_spec.as_deref())
+        .fetch_models_in(&target.scope_path())
         .await
         .unwrap_or_default();
     let fast_model = resolve_fast_model(
@@ -139,6 +139,21 @@ pub(super) async fn build_opencode_invocation(
         == Some(false);
 
     merged_opencode_config_into(&mut cfg_map, &sync_params, v2_runtime);
+    if args.mcp {
+        // Liftgate's MCP tools for this session only, beside any MCP servers already configured.
+        let (program, mcp_args) = target.mcp_command(state_paths);
+        let mut command = vec![Value::String(program)];
+        command.extend(mcp_args.into_iter().map(Value::String));
+        let servers = cfg_map
+            .entry("mcp".to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(servers) = servers.as_object_mut() {
+            servers.insert(
+                "liftgate".to_owned(),
+                serde_json::json!({ "type": "local", "command": command, "enabled": true }),
+            );
+        }
+    }
     if args.full_code_mode {
         set_experimental_full_codemode(&mut cfg_map, true);
     } else if args.mcp_code_mode || (!args.no_code_mode && env_negates_full_cm) {
@@ -190,7 +205,7 @@ pub(super) async fn build_opencode_invocation(
         program: resolved_cmd.program,
         args: full_args,
         cwd,
-        env_set,
+        env_set: super::launch_env_set(env_set, &target),
         env_remove: Vec::new(),
         cleanup_files: Vec::new(),
         hold_open_on_exit: hold_open,

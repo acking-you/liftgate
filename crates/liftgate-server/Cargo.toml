@@ -52,6 +52,7 @@ tokio-stream = { workspace = true, features = ["sync"] }
 tokio-util = { workspace = true, features = ["codec", "rt"] }
 tracing = { workspace = true }
 uuid = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
@@ -63,7 +64,6 @@ windows-sys = { workspace = true, features = [
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
-tower = { workspace = true, features = ["util"] }
 
 [dev-dependencies]
 liftgate-grounding-redirect = { workspace = true, features = ["test-support"] }

@@ -276,6 +276,7 @@ async fn codex_terminal_session_disables_updates_after_passthrough_overrides()
         ]
         .map(str::to_owned)
         .to_vec(),
+        mcp: true,
         ..CodexArgs::default_interactive()
     };
     let serve_gateway = async {
@@ -332,6 +333,43 @@ async fn codex_terminal_session_disables_updates_after_passthrough_overrides()
         key == "AGY_GATEWAY_API_KEY" && value == Some(std::ffi::OsStr::new("test-gateway-key"))
     }));
     assert_eq!(CODEX_UPDATE_PLAN_ENABLED_KEY, "tools.update_plan.enabled");
+
+    // Every request carries this launch's scope, and the agent can reach Liftgate's API.
+    let env = |name: &str| {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .and_then(|(_, value)| value)
+            .and_then(std::ffi::OsStr::to_str)
+            .map(str::to_owned)
+    };
+    let launch = env("LIFTGATE_LAUNCH_ID").expect("launch id");
+    assert!(launch.starts_with("codex/l"), "{launch}");
+    assert!(env("LIFTGATE_URL").is_some_and(|url| url.starts_with("http://127.0.0.1:")));
+    assert_eq!(env("LIFTGATE_API_KEY").as_deref(), Some("test-gateway-key"));
+    let argv_text: Vec<String> = argv
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        argv_text
+            .iter()
+            .any(|a| a.starts_with("model_providers.agy.base_url=")
+                && a.contains(&format!("/l/{launch}/v1"))),
+        "{argv_text:?}"
+    );
+    // `--mcp` adds Liftgate's MCP server for this session only, scoped to the launch.
+    assert!(
+        argv_text
+            .iter()
+            .any(|a| a.starts_with("mcp_servers.liftgate.command="))
+    );
+    assert!(
+        argv_text
+            .iter()
+            .any(|a| a.starts_with("mcp_servers.liftgate.args=") && a.contains(&launch)),
+        "{argv_text:?}"
+    );
     Ok(())
 }
 

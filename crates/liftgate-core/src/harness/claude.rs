@@ -120,7 +120,8 @@ pub(super) async fn build_claude_invocation(
         args.opt.as_deref(),
         true,
     )
-    .await?;
+    .await?
+    .with_launch("claude-code");
 
     let scoped_base_url = target.scoped_base_url();
     let no_proxy =
@@ -132,7 +133,7 @@ pub(super) async fn build_claude_invocation(
 
     let discovered = target
         .client
-        .fetch_models_for_route(target.route_spec.as_deref())
+        .fetch_models_in(&target.scope_path())
         .await
         .unwrap_or_default();
 
@@ -159,7 +160,7 @@ pub(super) async fn build_claude_invocation(
                 program: resolved_cmd.program,
                 args: full_args,
                 cwd,
-                env_set,
+                env_set: super::launch_env_set(env_set, &target),
                 env_remove,
                 cleanup_files: Vec::new(),
                 hold_open_on_exit: hold_open,
@@ -215,6 +216,14 @@ pub(super) async fn build_claude_invocation(
         ) || a.starts_with("--permission-mode=")
     });
 
+    // Liftgate's MCP tools for this session only (`--mcp-config` takes the JSON inline).
+    let mcp_config = args.mcp.then(|| {
+        let (program, mcp_args) = target.mcp_command(state_paths);
+        serde_json::json!({
+            "mcpServers": { "liftgate": { "type": "stdio", "command": program, "args": mcp_args } }
+        })
+        .to_string()
+    });
     let mut full_args: Vec<OsString> = resolved_cmd
         .prefix_args
         .iter()
@@ -228,6 +237,10 @@ pub(super) async fn build_claude_invocation(
             }
             full_args.push(OsString::from("--settings"));
             full_args.push(ephemeral_settings.path().as_os_str().to_os_string());
+            if let Some(config) = &mcp_config {
+                full_args.push(OsString::from("--mcp-config"));
+                full_args.push(OsString::from(config));
+            }
             if !has_explicit_model {
                 full_args.push(OsString::from("--model"));
                 full_args.push(OsString::from(&primary_model));
@@ -242,6 +255,10 @@ pub(super) async fn build_claude_invocation(
             }
             full_args.push(OsString::from("--settings"));
             full_args.push(ephemeral_settings.path().as_os_str().to_os_string());
+            if let Some(config) = &mcp_config {
+                full_args.push(OsString::from("--mcp-config"));
+                full_args.push(OsString::from(config));
+            }
             if !has_explicit_model {
                 full_args.push(OsString::from("--model"));
                 full_args.push(OsString::from(&primary_model));
@@ -257,7 +274,7 @@ pub(super) async fn build_claude_invocation(
             program: resolved_cmd.program,
             args: full_args,
             cwd,
-            env_set,
+            env_set: super::launch_env_set(env_set, &target),
             env_remove,
             cleanup_files: Vec::new(),
             hold_open_on_exit: hold_open,

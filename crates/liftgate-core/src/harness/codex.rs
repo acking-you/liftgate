@@ -114,7 +114,8 @@ pub(super) async fn build_codex_invocation(
         args.opt.as_deref(),
         true,
     )
-    .await?;
+    .await?
+    .with_launch("codex");
 
     let scoped_base_url = target.scoped_base_url();
     let no_proxy =
@@ -135,18 +136,14 @@ pub(super) async fn build_codex_invocation(
 
     let catalog_bytes = match target
         .client
-        .fetch_codex_catalog_json_for_route(
-            target.route_spec.as_deref(),
-            &primary_model,
-            requested_tool_mode,
-        )
+        .fetch_codex_catalog_json_in(&target.scope_path(), &primary_model, requested_tool_mode)
         .await
     {
         Ok(bytes) => bytes,
         Err(_) => {
             let discovered = target
                 .client
-                .fetch_models_for_route(target.route_spec.as_deref())
+                .fetch_models_in(&target.scope_path())
                 .await
                 .unwrap_or_default();
             build_offline_codex_catalog_bytes_with_mode(
@@ -263,6 +260,26 @@ pub(super) async fn build_codex_invocation(
             push_cfg(&mut full_args, format!("{remote_feature}=false"));
         }
     }
+    if args.mcp {
+        // Liftgate's MCP tools for this session only: `lg mcp` with the launch scope.
+        let (program, mcp_args) = target.mcp_command(state_paths);
+        push_cfg(
+            &mut full_args,
+            format!(
+                "mcp_servers.liftgate.command={}",
+                toml_inline_string(&program)
+            ),
+        );
+        let list = mcp_args
+            .iter()
+            .map(|a| toml_inline_string(a))
+            .collect::<Vec<_>>()
+            .join(", ");
+        push_cfg(
+            &mut full_args,
+            format!("mcp_servers.liftgate.args=[{list}]"),
+        );
+    }
     if args.no_code_mode {
         push_cfg(&mut full_args, "features.code_mode=false".to_owned());
         push_cfg(&mut full_args, "features.code_mode_only=false".to_owned());
@@ -299,11 +316,14 @@ pub(super) async fn build_codex_invocation(
             program: resolved_cmd.program,
             args: full_args,
             cwd,
-            env_set: vec![
-                ("AGY_GATEWAY_API_KEY".to_owned(), auth_token),
-                ("NO_PROXY".to_owned(), no_proxy.clone()),
-                ("no_proxy".to_owned(), no_proxy),
-            ],
+            env_set: super::launch_env_set(
+                vec![
+                    ("AGY_GATEWAY_API_KEY".to_owned(), auth_token),
+                    ("NO_PROXY".to_owned(), no_proxy.clone()),
+                    ("no_proxy".to_owned(), no_proxy),
+                ],
+                &target,
+            ),
             env_remove: vec!["AGY_API_KEY".to_owned()],
             cleanup_files: Vec::new(),
             hold_open_on_exit: hold_open,

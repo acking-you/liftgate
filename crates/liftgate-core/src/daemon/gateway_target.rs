@@ -227,6 +227,7 @@ async fn ensure_gateway_base_target(
                 api_key,
                 is_remote: true,
                 route_spec,
+                launch: None,
             })
         }
         EffectiveTargetMode::Local {
@@ -256,6 +257,7 @@ async fn ensure_gateway_base_target(
                         client,
                         is_remote: false,
                         route_spec,
+                        launch: None,
                     });
                 }
                 let conflicting_managed_daemon = daemon
@@ -287,6 +289,7 @@ async fn ensure_gateway_base_target(
                     client,
                     is_remote: false,
                     route_spec,
+                    launch: None,
                 });
             }
 
@@ -315,6 +318,7 @@ async fn ensure_gateway_base_target(
                         client,
                         is_remote: false,
                         route_spec,
+                        launch: None,
                     });
                 }
             }
@@ -336,6 +340,7 @@ async fn ensure_gateway_base_target(
                     client: fallback_client,
                     is_remote: false,
                     route_spec,
+                    launch: None,
                 });
             }
 
@@ -365,6 +370,7 @@ async fn ensure_gateway_base_target(
                 client,
                 is_remote: false,
                 route_spec,
+                launch: None,
             })
         }
     }

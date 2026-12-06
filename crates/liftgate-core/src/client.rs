@@ -101,10 +101,12 @@ impl GatewayClient {
         &self,
         route_spec: Option<&str>,
     ) -> Result<Vec<DiscoveredModel>, CliError> {
-        let path = match route_spec.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(spec) => format!("/p/{spec}/v1/models"),
-            None => "/v1/models".to_owned(),
-        };
+        self.fetch_models_in(&route_prefix(route_spec)).await
+    }
+
+    /// The models of the graph requests under `scope` (a launch scope and/or `/p/<spec>`) use.
+    pub async fn fetch_models_in(&self, scope: &str) -> Result<Vec<DiscoveredModel>, CliError> {
+        let path = format!("{scope}/v1/models");
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_get(&path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
@@ -134,11 +136,19 @@ impl GatewayClient {
         default_model: &str,
         tool_mode: Option<&str>,
     ) -> Result<Vec<u8>, CliError> {
+        self.fetch_codex_catalog_json_in(&route_prefix(route_spec), default_model, tool_mode)
+            .await
+    }
+
+    /// Codex's model catalog for requests under `scope` (a launch scope and/or `/p/<spec>`).
+    pub async fn fetch_codex_catalog_json_in(
+        &self,
+        scope: &str,
+        default_model: &str,
+        tool_mode: Option<&str>,
+    ) -> Result<Vec<u8>, CliError> {
         let encoded = percent_encode_query_component(default_model);
-        let prefix = match route_spec.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(spec) => format!("/p/{spec}"),
-            None => String::new(),
-        };
+        let prefix = scope.to_owned();
         let path = match tool_mode.map(str::trim).filter(|s| !s.is_empty()) {
             Some(mode) => {
                 let encoded_mode = percent_encode_query_component(mode);
@@ -766,6 +776,14 @@ impl GatewayClient {
             }),
         }
     }
+}
+
+/// `/p/<spec>`, or nothing.
+fn route_prefix(route_spec: Option<&str>) -> String {
+    route_spec
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(String::new, |spec| format!("/p/{spec}"))
 }
 
 #[must_use]

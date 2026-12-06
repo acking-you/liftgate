@@ -28,6 +28,11 @@ pub struct ClaudeArgs {
     #[arg(long, value_name = "MODE")]
     pub opt: Option<String>,
 
+    /// Give the harness Liftgate's MCP tools for this session (`lg mcp`), so its agent can read
+    /// and tune its own routing. Nothing outside the session is configured.
+    #[arg(long)]
+    pub mcp: bool,
+
     /// Primary model ID override for this session.
     #[arg(short = 'm', long)]
     pub model: Option<String>,
@@ -78,6 +83,7 @@ impl ClaudeArgs {
             api_key: None,
             provider: None,
             opt: None,
+            mcp: false,
             model: None,
             fast_model: None,
             no_bypass: false,
@@ -186,6 +192,11 @@ pub struct CodexArgs {
     #[arg(long, value_name = "MODE")]
     pub opt: Option<String>,
 
+    /// Give the harness Liftgate's MCP tools for this session (`lg mcp`), so its agent can read
+    /// and tune its own routing. Nothing outside the session is configured.
+    #[arg(long)]
+    pub mcp: bool,
+
     /// Primary model ID override for this session.
     #[arg(short = 'm', long)]
     pub model: Option<String>,
@@ -248,6 +259,7 @@ impl CodexArgs {
             api_key: None,
             provider: None,
             opt: None,
+            mcp: false,
             model: None,
             no_bypass: false,
             code_mode: false,
@@ -436,6 +448,11 @@ pub struct OpencodeArgs {
     #[arg(long, value_name = "MODE")]
     pub opt: Option<String>,
 
+    /// Give the harness Liftgate's MCP tools for this session (`lg mcp`), so its agent can read
+    /// and tune its own routing. Nothing outside the session is configured.
+    #[arg(long)]
+    pub mcp: bool,
+
     /// Primary Antigravity model ID override for this session.
     #[arg(short = 'm', long)]
     pub model: Option<String>,
@@ -482,6 +499,7 @@ impl OpencodeArgs {
             api_key: None,
             provider: None,
             opt: None,
+            mcp: false,
             model: None,
             fast_model: None,
             no_bypass: false,

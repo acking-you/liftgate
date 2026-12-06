@@ -58,6 +58,15 @@ pub fn resolve_dsh_command(explicit: Option<&Path>) -> Result<ResolvedCommand, C
     Ok(liftgate_harness::dsh::resolve_dsh_command(explicit)?)
 }
 
+/// `env` with what the launched harness's agent needs to reach Liftgate's API.
+pub(super) fn launch_env_set(
+    mut env: Vec<(String, String)>,
+    target: &crate::daemon::ActiveGatewayTarget,
+) -> Vec<(String, String)> {
+    env.extend(target.launch_env());
+    env
+}
+
 pub(super) fn command_from_terminal_spec(spec: &TerminalLaunchSpec) -> Command {
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args);
