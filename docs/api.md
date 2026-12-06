@@ -44,15 +44,14 @@ without the `/v1` prefix, and every client route also answers under
 | `POST /api/telemetry/optimization` | `{"mode": "optimized" \| "passthrough"}` or `{"policy": {…}}`: global optimization policy |
 | `GET /api/telemetry/providers/{id}`, `GET /api/telemetry/provider-templates` | one provider's editable profile, `has_stored_key` and live model catalog (never the key); default profiles per driver |
 | `POST /api/telemetry/providers/upsert`, `POST /api/telemetry/providers/remove`, `POST /api/telemetry/providers/enabled` | create or replace a provider (`{"profile", "api_key"?, "create"?}`; `api_key` is write-only, `""` deletes it), delete a custom / reset a built-in provider (`{"provider_id", "purge"?}`; `purge` also deletes the instance's own state directory `~/.liftgate/providers/<id>` once its backend has stopped, never a symlink, a directory the person chose or one another instance signs in with; `state_dir` reports `{"path", "outcome": "deleted" \| "kept" \| "shared" \| "custom" \| "failed", "shared_with"?}` or `null`), enable or disable one. Browser requests must be same-origin |
-| `GET /api/telemetry/routes`, `GET /api/telemetry/routes/{id}` | every model orchestration route (or one) with the active `cooldowns` of its members (`{provider, model?, reason, expires_at_secs}`, soonest first; held in memory, gone on restart) and `recent_fallbacks` (newest first, the last 256 kept: `{timestamp_secs, session_key, route_id, from_provider, from_model?, to_provider, to_model?, reason}`); `404` for an unknown route |
-| `POST /api/telemetry/routes/upsert`, `POST /api/telemetry/routes/remove`, `POST /api/telemetry/routes/enabled`, `POST /api/telemetry/routes/cooldown/clear` | create or replace a route (a `routes.json` entry: `{"id", "strategy"?: "weighted" \| "priority", "members": [{"provider", "model"?, "weight"?, "role"?: "primary" \| "fallback"}], "fallback_on"?: ["quota_exhausted", "rate_limited"], "optimization"?, "cooldown_secs"?, "enabled"?}`, defaults `weighted`, weight `1`, `primary`, `["quota_exhausted"]`, `300`, `true`; every member's provider must exist), delete one (`{"route_id"}`), enable or disable one (`{"route_id", "enabled"}`), end a provider's cooldowns, or only one model's (`{"provider_id", "model"?}`, answering whether one was active as `cleared`). Browser requests must be same-origin |
 | `POST /api/admin/providers/reload` | re-read `providers.json` / `credentials.json` after an out-of-process edit (`lg provider` calls it) |
 | `POST /api/admin/shutdown` | graceful shutdown for managed background daemons (requires `x-liftgate-shutdown-token`) |
 
 ## Providers
 
-Requests run on the provider chosen in this order: an explicit route, the
-provider the caller's session is pinned to, then the active provider
+Requests run on the instance a route graph picks. The graph is chosen in this
+order: an explicit target, the session's tuned graph, the graph the session was
+moved to, the graph its harness is bound to, then the default graph
 ([guide](providers.md)).
 
 | Selector | Example | Effect |
@@ -60,28 +59,53 @@ provider the caller's session is pinned to, then the active provider
 | Route prefix | `POST /p/openai/v1/responses` | provider `openai` with its default optimization |
 | Route prefix with mode | `POST /p/anthropic@passthrough/v1/messages` | provider and optimization preset |
 | Mode only | `POST /p/@passthrough/v1/responses` | pinned or active provider, `passthrough` |
-| Route prefix, orchestration route | `POST /p/route:coding/v1/responses` | a member of route `coding` (see below) |
-| Header | `x-liftgate-provider: gemini` | same as a route prefix; a `/p/<spec>` provider or route wins over it |
+| Route prefix, route graph | `POST /p/route:coding/v1/responses` | route graph `coding` (see below) |
+| Header | `x-liftgate-provider: gemini` | same as a route prefix; a `/p/<spec>` instance or graph wins over it |
+| Launch scope | `POST /l/codex/l1a2b3/v1/responses` | the request continues as `/v1/responses` with `x-liftgate-launch: codex/l1a2b3`: its harness and launch are known (launchers use it) |
 | Header | `x-liftgate-optimization: passthrough` | overrides any route mode |
 
 An unknown provider or malformed spec returns `404`; a disabled provider
 `400` (`provider_disabled`). Upstream `429`s are returned as `429` on the
-requested model; Liftgate never retries on another provider or model, except
-inside an orchestration route.
+requested model; Liftgate never retries on another instance or model, except
+along a transition a route graph names.
 
-A `route:<id>` spec names a route from `routes.json` instead of one provider.
-A new session starts on one of its primary members (drawn by weight, or the
-first by priority), else a fallback member, among those whose provider is
-enabled and holds its key, and stays pinned to it. A member that fails before
-its first byte on a condition the route's `fallback_on` lists
-(`quota_exhausted` by default, `rate_limited` only when listed) is passed over
-for `cooldown_secs`, and the request moves to another member's provider; any
-other failure, and any failure after the first byte, reaches the client. When
-every member is cooling down, the one whose cooldown ends first takes the
-request. An unknown route is `404`, a disabled one `400 route_disabled`, one
-without a ready member `503 no_eligible_route_member`.
+A `route:<id>` spec names a route graph instead of one instance. The graph
+picks the instance: a pool by weight, priority, load or quota, keeping a session
+on the member it got; a chain falls to its next stage when an attempt fails
+before its first byte with a class the stage's condition names. A model no
+instance of the graph serves goes to its preferred instance (or `404
+model_not_found` when the graph rejects unknown models); `503
+no_eligible_instance` when nothing can take the request. An unknown graph is
+`404 route_not_found`.
 `/p/<spec>/v1/models` and `/p/<spec>/v1/codex-models` list that provider's
 models.
+
+## Routing API
+
+Everything about routing is an operation of the routing API. `GET /api/guide`
+lists every operation with its MCP tool, `GET /api/guide/<topic>` explains one
+area in Markdown (`overview`, `routing`, `changesets`, `sessions`,
+`self-tuning`, `traces`, `instances`, `mcp`, `errors`), and
+`GET /api/openapi.json` describes every operation; `/llms.txt` points at them.
+Reads need the gateway key when it has one; writes also keep the dashboard's
+same-origin check. Send `X-Liftgate-Client: dashboard | cli | agent` so
+commits name their author.
+
+| Endpoint | What it does |
+| --- | --- |
+| `GET /api/routing`, `GET /api/routing/history` | the whole picture (revision, default graph, graphs, harness bindings, cooldowns, open changesets, latest commits); the commit history |
+| `GET /api/routes`, `GET /api/routes/{id}`, `…/catalog`, `…/revisions[/{rev}]` | graphs; one graph in effect; the models it serves and each instance's share; saved revisions |
+| `GET /api/harnesses` | each harness, its binding, the graph it uses, its launchers and sessions |
+| `POST /api/changesets` | open a draft: `{"scope": "config"}` or `{"scope": {"session": "ses_… \| self"}}` |
+| `GET /api/changesets[/{id}]`, `DELETE /api/changesets/{id}` | open drafts; one draft with its validation; drop one |
+| `POST /api/changesets/{id}/ops`, `…/undo`, `…/redo` | edit the draft (`{"ops": [...]}`, all or nothing); undo or redo a batch |
+| `GET …/diff`, `POST …/validate`, `POST …/simulate` | what changes (and a `conflict` when others committed since); errors and warnings; the trace an imagined request would get (`{"model", "harness", "failures": [{"instance", "error"}]}`) |
+| `POST …/commit` | apply the draft: `{"message", "apply": "next_user_turn" \| "next_request", "rebase"}`; `409 conflict` when the configuration moved on, `422 invalid_draft` with the report |
+| `POST …/save-as` | save a session draft's graph as a graph of its own (`{"id", "name", "switch_session", "bind_harness"}`) |
+| `GET /api/sessions[?harness&route&instance&active&launch&limit]`, `GET /api/sessions/self`, `GET /api/sessions/{id}`, `…/traces`, `POST …/end` | sessions; the caller's own (by `x-liftgate-launch`); one session's routing; its traces; end it |
+| `GET /api/traces[?session&route&instance&status&before_ms&limit]`, `GET /api/traces/{id}`, `GET /api/traces/stream` | route traces: the graph and why, every pool and chain decision, attempts and moves; live as server-sent `trace` events |
+| `GET /api/instances`, `DELETE /api/instances/{id}/cooldowns[?model=]` | instances as routing sees them (readiness, automatic membership, models, requests in flight, cooldowns); end cooldowns |
+| `POST /mcp` | MCP (Streamable HTTP, JSON answers): the operations above as `liftgate_<operation>` tools, guide topics as `liftgate://guide/<topic>` resources; `lg mcp` bridges it to stdio |
 
 ## Authentication
 

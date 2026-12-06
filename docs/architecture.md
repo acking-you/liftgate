@@ -31,19 +31,22 @@ service. Liftgate does none of that:
 
 ### Route
 
-Each request first resolves its provider: an explicit `/p/<spec>` base URL or
-`x-liftgate-provider` header wins, then the provider the caller's session is
-pinned to (session ids, thread ids, `previous_response_id`, or a first-exchange
-anchor, kept in `session-affinity.json` for 7 days), then the active provider.
-The optimization policy resolves the same way (`@<mode>` in the route, the
-`x-liftgate-optimization` header, a per-provider default, then the global
-policy). Disabled providers are rejected; a provider is never swapped for
-another on failure, except inside a model orchestration route. A `route:<id>`
-target (`routes.json`) starts each new session on one of the route's members,
-by weight or priority, and pins the session to it; a member that runs out of
-quota before its first byte is passed over for the route's cooldown and the
-request moves to another member. `liftgate-route-orchestrator` keeps the
-cooldowns and the bounded fallback history in memory. Provider profiles live in `providers.json`, keys in the
+Each request first picks its route graph: an explicit `/p/<spec>` base URL or
+`x-liftgate-provider` header wins (an instance alone, or `route:<id>`), then the
+session's own tuned graph, the graph the session was moved to, the graph its
+harness is bound to, and the default graph, which pools every instance the
+person set up. Sessions are recognized from session ids, thread ids,
+`previous_response_id`, a first-exchange anchor or a launcher's scope
+(`/l/<harness>/<launch>`), and kept in `session-affinity.json` for 7 days. A
+graph is a tree of instance leaves: pools put members side by side (a model
+several serve is split by weight, priority, load or quota, and a session sticks
+to its member), chains put stages one below the other, each taking the failure
+classes its condition names before the first byte. `liftgate-routing` plans
+each request, keeps sessions, cooldowns and traces, and changes the rules only
+when a changeset is committed. The optimization policy resolves the same way
+(`@<mode>` in the route, the `x-liftgate-optimization` header, the policy the
+session started with, a node's or per-provider default, then the global
+policy). Provider profiles live in `providers.json`, keys in the
 `0600` `credentials.json` vault or environment variables, all owned by
 `liftgate-provider-registry`. The resolver also reports which rule matched
 (`ProviderRouteSource`); task telemetry carries it as `route`, so the
@@ -194,8 +197,15 @@ working directory.
 | `crates/liftgate-provider-instances` | Shared instance defaults, managed state paths, how each Antigravity instance signs in (`AgySignIn`: the user's own sign-in, one of its own in its home, or none) and official Antigravity argument policy. No registry, terminal, HTTP or async dependencies. |
 | `crates/liftgate-agy-home` | The home of its own each isolated Antigravity instance runs in: `HOME` for every `agy` process; on macOS a keychain of its own, made that home's only and default keychain with `/usr/bin/security` and unlocked before every start; on Linux no D-Bus session bus. agy then keeps the instance's sign-in apart from the user's. No async runtime or HTTP. |
 | `crates/liftgate-agy-instances` | Revisioned, cancel-safe lifecycle pool for AGY backends. |
-| `crates/liftgate-provider-registry` | `providers.json`, `routes.json`, the `0600` credential vault, request routing, session pins and continuation / thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
-| `crates/liftgate-route-orchestrator` | member selection for model orchestration routes: weighted / priority picks among ready members, passive cooldowns and the bounded fallback history; no async runtime, HTTP or I/O |
+| `crates/liftgate-provider-registry` | `providers.json`, the `0600` credential vault, instance resolution, which instances automatic pools take in, and continuation / thinking-signature stores, with typed errors and atomic writes: no async runtime or HTTP |
+| `crates/liftgate-route-graph` | the route graph model: instance leaves, pools, chains, transitions and error classes; compile, validation, diff, edit operations, fragments and route traces; no async runtime, HTTP or I/O |
+| `crates/liftgate-route-orchestrator` | the per-request plan (pins, sticky bindings, preferred instance, weighted / priority / least-busy / quota picks, chain stages, failover along transitions) and instance cooldowns; no async runtime, HTTP or I/O |
+| `crates/liftgate-routing` | the routing coordinator: graph choice, sessions, traces, cooldowns, and changesets that only a commit applies (conflict check, rebase, revisions); no async runtime or HTTP |
+| `crates/liftgate-routing-store` | `routing/` on disk: graphs, bindings, revisions, commit history and config drafts, written atomically |
+| `crates/liftgate-session-registry` | routing sessions (`ses_` ids, aliases, launch scope, per-graph routes) and `session-affinity.json` |
+| `crates/liftgate-state-file` | lenient and strict JSON state reads and owner-only atomic writes |
+| `crates/liftgate-api-catalog` | every HTTP operation declared once; the agent guide, OpenAPI document, `llms.txt` and MCP tools are generated from it |
+| `crates/liftgate-mcp-gateway` | MCP JSON-RPC for `POST /mcp` and `lg mcp`: tools are the operations of the catalog, run through the gateway's own router |
 | `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer`, the stateful session pool and the `codex app-server` / `grok` ACP dialects |
 | `crates/liftgate-timing-wheel` | Dependency-free hierarchical index, generic reference wheel and one-shot callbacks. |
 | `crates/liftgate-task-runner` | Async group callbacks and supervised Tokio workers. |

@@ -640,7 +640,7 @@ pub struct CompletionsArgs {
 
 #[derive(Clone, Debug, Default, Args)]
 #[command(
-    after_help = "Route graphs arrange instances: a pool offers several side by side, a chain falls back from one stage to the next. Edits are staged in a changeset (a draft) and take effect when it is committed, by default at each session's next user turn; --commit does both at once.\n\nExamples:\n  lg route\n  lg route show default\n  lg route add coding --member agy=70 --member codex=30 --fallback anthropic\n  lg route bind codex coding\n  lg route diff\n  lg route commit -m \"codex sessions try agy first\"\n  lg route default coding --commit\n  lg cx -P route:coding"
+    after_help = "Route graphs arrange instances: a pool offers several side by side, a chain falls back from one stage to the next. Edits are staged in a changeset (a draft) and take effect when it is committed, by default at each session's next user turn; --commit does both at once.\n\nExamples:\n  lg route\n  lg route show default\n  lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic\n  lg route bind codex coding\n  lg route diff\n  lg route commit -m \"codex sessions try agy first\"\n  lg route default coding --commit\n  lg cx -P route:coding"
 )]
 pub struct RouteArgs {
     #[command(subcommand)]
@@ -877,7 +877,7 @@ pub struct RouteRollbackArgs {
 
 #[derive(Clone, Debug, Default, Args)]
 #[command(
-    after_help = "Sessions live in the running gateway. A session's own changes (rebind, use, tune) are staged in its changeset until committed (--commit, or lg route commit), and kept in memory for the session's lifetime unless saved as a graph.\n\nExamples:\n  lg session\n  lg session show self\n  lg session rebind ses_1a2b3c4d5e6f codex --commit\n  lg session tune ses_1a2b3c4d5e6f\n  lg session save ses_1a2b3c4d5e6f coding-tuned --bind codex"
+    after_help = "Sessions live in the running gateway. A session's own changes (rebind, use, tune) are staged in its changeset until committed (--commit, or lg route commit), and kept in memory for the session's lifetime unless saved as a graph.\n\nExamples:\n  lg session\n  lg session show self\n  lg session rebind ses_1a2b3c4d5e6f anthropic --commit\n  lg session tune ses_1a2b3c4d5e6f\n  lg session save ses_1a2b3c4d5e6f coding-tuned --bind codex"
 )]
 pub struct SessionArgs {
     #[command(subcommand)]

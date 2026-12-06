@@ -61,37 +61,47 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 
 ## 每个请求如何选择 Provider
 
-按以下顺序，先命中者生效：
+每个请求都由一张路由图决定交给哪个实例。用哪张图按以下顺序，先命中者生效：
 
 1. **显式指定**：启动器参数 `-P/--provider <spec>`、`/p/<spec>/…` 形式的 base URL，或
-   `x-liftgate-provider` 请求头。
-2. **会话粘性**：会话始终留在它开始时的 Provider 上，期间切换默认 Provider 也不受影响。Liftgate
-   记录调用方的会话标识（Codex thread id、Claude Code 会话元数据、OpenCode / Oh My Pi 会话头、
-   `previous_response_id`，或对不带标识的客户端使用首轮对话指纹），保存在
-   `~/.liftgate/session-affinity.json`，7 天未使用自动过期。
-3. **默认 Provider**：即 `lg provider use <id>` 设置的当前默认项。
+   `x-liftgate-provider` 请求头：单个实例，或一张路由图（`route:<id>`）。
+2. **会话自己的**：这个会话被特调过，或被改用了另一张图（`lg session`、面板或 agent）。
+3. **harness 绑定的**：这个 harness 绑定的图（`lg route bind`）。
+4. **默认图**：由你配置好的所有实例横向组成，按模型交给能服务它的实例；没有实例服务的模型交给首选实例（`lg provider use <id>`）。
 
-面板的 **路由** 页面会实时画出这一过程：每个客户端、网关和所有实例按最近的请求连线，并标出每个请求命中的规则。任务遥测用 `route` 字段记录这条规则：`path`、`header`、`session_pin` 或 `default`。
+在一张图里，会话始终留在它开始时的实例上，期间规则变化也不受影响。Liftgate 根据调用方的会话标识
+（Codex thread id、Claude Code 会话元数据、OpenCode / Oh My Pi 会话头、`previous_response_id`、
+不带标识的客户端的首轮对话指纹，或启动器给的启动范围）识别会话，保存在
+`~/.liftgate/session-affinity.json`，7 天未使用自动过期。
+
+面板的 **路由** 页面会实时画出这一过程：每个客户端、网关和所有实例按最近的请求连线，并标出每个请求命中的规则。任务遥测用 `route` 字段记录这条规则：`path`、`header`、`session_pin`、`overlay`、`session`、`harness` 或 `default`，并带上所用的图（`route_graph`）和轨迹（`route_trace`）。
 
 ![路由页面：客户端、网关与实例按最近的请求连线（演示数据）。](assets/provider-routing.png)
 
 `<spec>` 的写法是 `<provider>`、`<provider>@<mode>` 或 `@<mode>`，mode 为 `optimized` 或
 `passthrough`。`@passthrough` 沿用上面的 Provider 选择规则，只改变优化模式。
 
-Liftgate 从不在 Provider 或模型之间静默切换：所选 Provider 返回的 `429` 或配额错误，会以 `429`
-原样返回给客户端，并保留它请求的模型。唯一的例外是你为此配置的路由。
+Liftgate 从不自行在实例或模型之间切换：所选实例返回的 `429` 或配额错误，会以 `429`
+原样返回给客户端，并保留它请求的模型。唯一的例外是你在路由图里配置的兜底。
 
-### 路由
+### 路由图
 
-路由（`route:<id>`）把会话分配到多个 Provider 与模型上，并在某个成员配额耗尽时把请求转给另一个成员：
+路由图把实例组织起来。**并列组**让实例横向并列：合起来提供它们服务的所有模型；同一个模型有多个实例能服务时按权重分配（也可以按顺序、按负载或按剩余额度），每个会话固定在分到的实例上。**兜底链**让各层纵向排列：一次尝试在首字节之前失败、而错误类别命中下一层的条件（例如 `quota_exhausted`）时，请求转到下一层。并列组和兜底链可以互相嵌套。
 
 ```bash
-lg route add coding --member agy=70 --member openai:gpt-5.4=30 --fallback anthropic
-lg cx -P route:coding            # 或 /p/route:coding/v1，或 x-liftgate-provider: route:coding
-lg route show coding             # 成员、冷却与最近的切换记录
+lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
+lg route bind codex coding --commit      # Codex 的会话用这张图，其它照旧用默认图
+lg cx -P route:coding                    # 或 /p/route:coding/v1，或 x-liftgate-provider: route:coding
+lg route show coding                     # 以树形显示这张图、它的模型和绑定
+lg route edit coding                     # 在 $EDITOR 里编辑 JSON，改动进入草稿
+lg route diff && lg route commit -m "原因"
+lg session rebind self anthropic --commit  # 在启动器打开的 harness 里：改绑当前会话
+lg trace --follow                        # 每个请求为什么去了那个实例
 ```
 
-新会话按权重抽取一个主成员（`--strategy priority` 则取第一个），没有就绪的主成员时使用备用成员，此后一直留在该成员上。成员在返回第一个字节前配额耗尽时，会在路由的冷却时间内被跳过（`--cooldown`，默认 5 分钟），请求转给另一个成员；加上 `--fallback-on quota_exhausted,rate_limited` 后限流也会切换。第一个字节之后的错误，以及其它任何错误，照常返回给客户端。冷却只保存在网关内存中，可用 `lg route clear-cooldown <provider>` 提前结束。路由保存在 `~/.liftgate/routes.json`。
+改动先进入草稿（变更集），提交后才生效；`--commit` 一步完成。提交后进行中的会话在下一个用户轮次切换（`--now`：下一个请求）。条件按错误类别选择：`quota_exhausted`、`rate_limited`、`auth_failed`、`model_unavailable`、`context_overflow`、`upstream_unavailable`、`timeout`、`connection`、`protocol`、`invalid_request`、`slow_start` 或 `any`；失败的实例会按类别自动冷却（额度到重置为止、限流按 `Retry-After` 等），可用 `lg cooldown clear <instance>` 提前结束。首字节之后不会切换。默认图只收你添加的实例、存了密钥的实例，以及通过测试（`lg provider test`）的内置实例；只是在环境变量里找到密钥的内置实例，测试通过前不会加入。路由图、绑定和修订保存在 `~/.liftgate/routing/`。
+
+面板的 **路由** 页面可以编辑同样的图（分层、成员、条件、复制粘贴）、harness 绑定和会话，并查看轨迹。agent 读 `GET /api/guide` 后，可以通过 REST 接口或 MCP（`lg cx --mcp`）调整自己会话的路由；见 [api.md](api.md)。
 
 ### 启动器
 

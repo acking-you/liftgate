@@ -130,8 +130,9 @@
 
 **其它**：
 
+- `failover`：组内换成员的条件（与 `when` 同样的写法）。成员在首字节之前失败、类别命中时，请求换到同组的另一个成员；没有设置就不在组内换，交给外层的兜底链。
 - `when_all_cooling`：候选全部在冷却时，`soonest`（默认：用冷却最早结束的那个）或 `fail`（交给下一层，或返回错误）。
-- `on_unknown_model`：没有成员服务请求的模型时，`preferred`（默认：交给首选实例 `preferred`，由它自己决定，保持今天的行为）或 `reject`（返回 `404 model_not_found`）。
+- 首选实例与未知模型是**图级**设置：`preferred`（不填时用全局默认实例）和 `on_unknown_model`：没有可用实例服务请求的模型时，`preferred`（默认：交给首选实例，由它自己决定，保持今天的行为）或 `reject`（返回 `404 model_not_found`）。只有不可用实例声明服务的模型，同样按未知模型处理。
 
 **份额示例**：成员 agy 70、agy-2 30、openai 50。请求 `gemini-4-carbon-high`（只有两个 agy 能服务）→ 70% 与 30%；请求 `gpt-5.4`（只有 openai 能服务）→ 100%。编辑器的「模型覆盖」面板直接展示这张表（§6.1）。
 
@@ -140,10 +141,10 @@
 求值：
 
 - 请求从会话在这条链上所处的层开始，新会话从第 1 层开始；
-- 在该层选出实例后发出请求，先拿住它的第一个事件：
+- 在该层选出实例后发出请求；只有还能兜底的请求（某个外层的 `failover` 或下一层的 `when` 可能接手）才先拿住第一个事件，其余请求直接流式转发，首个事件只用来记录轨迹：
   - 第一个事件正常（文本、思考或工具调用）→ 开始向客户端输出，会话记住这一层和这个实例；
-  - 第一个事件之前失败，且错误满足下一层的 `when` → 按条件冷却该实例，记入轨迹，进入下一层；
-  - 其它情况 → 错误原样返回客户端；
+  - 第一个事件之前失败 → 从失败的实例向上找最近的、条件接受该类别的 `failover`（同组换成员）或后续层的 `when`（下一层），按条件冷却该实例，记入轨迹，转过去；
+  - 都不接受 → 错误原样返回客户端；`quota_exhausted`、`rate_limited`、`auth_failed` 即使没有人接手也会冷却该实例，让新会话尽量去别处；
 - 首字节之后的错误一律不切换：已经发给客户端的内容收不回来，换实例会让同一条回复前后不一致；
 - 一个请求最多尝试 `max_attempts` 个实例（默认 8），兜底总耗时不超过 `max_failover_ms`（默认 60 秒）；同一个请求不会两次尝试同一个实例。
 
@@ -190,7 +191,7 @@
 
 - 健康属于实例，所有图共享：一个实例额度用尽，在所有图里都算冷却中。
 - 冷却记录 `{instance, model?, class, until, trace}`，只在内存，重启后清空。
-- 可用 = 已启用、凭据或登录就绪、可执行文件存在，与现在的就绪状态一致。冷却中的实例仍然可用，只是排在不在冷却中的候选之后。
+- 可用 = 已启用、凭据或登录就绪，与现在的就绪状态一致。冷却中的实例仍然可用，只是排在不在冷却中的候选之后。
 - 手动解除冷却是运行时操作，立即生效（§5.1）。
 
 ### 2.6 求值过程
@@ -214,11 +215,11 @@ route(请求):
 
 ### 2.7 全局默认图
 
-- 内置图 `default`，根节点是一个并列组，`auto_members: "all_instances"`：新增的实例自动加入，删除的自动移除；不可用的实例在运行时跳过，它的模型也不进入目录。
+- 内置图 `default`，根节点是一个并列组，`auto_members`：新增的实例自动加入，删除的自动移除。自动加入只收「你选择要用的」实例：首选实例、你自己添加的实例、存了密钥的实例，以及通过过一次登录或连通测试的内置实例（记为 `verified_ms`）。只是在环境变量里碰巧有密钥的内置实例、没人登录过的 CLI 不会自动加入（图里点名仍然可以用），避免悄悄用上付费 key。不可用的实例在运行时跳过，它的模型也不进入目录。
 - 默认 `select: weighted`、`stick: session`、所有权重为 1，没有兜底层，所以默认不会发生任何跨实例切换。
 - `preferred` 就是现在的默认 provider（`active_provider`）：没有实例服务的模型交给它，启动器的默认模型也取自它。`lg provider use <id>` 变成设置首选实例。
 - 它可以像普通的图一样编辑：调权重、排除实例（`auto_members.exclude`）、加兜底层；也可以把另一张图设为全局默认。
-- 与今天的差异：未显式指定实例的请求不再一律去默认 provider，而是按模型去能服务它的实例；`/v1/models` 返回所有可用实例模型的并集。
+- 与今天的差异：未显式指定实例的请求不再一律去默认 provider，而是按模型去能服务它的实例；`/v1/models` 返回请求所用的图里、有可用实例服务的模型的并集。Claude Desktop 的模型菜单取图的首选实例的模型。
 
 ### 2.8 校验
 
@@ -232,7 +233,6 @@ route(请求):
 
 - 实例当前不可用；
 - `stick: request` 的组里有有状态实例；
-- 某个模型只有一个实例能服务（单点）；
 - `any` 包含 `invalid_request`：本身有问题的请求会把每一层都试一遍（受最大尝试次数限制）。
 
 ## 3. 哪张图生效
@@ -241,8 +241,11 @@ route(请求):
 
 1. 请求显式指定：`/p/<instance>`（只有一个实例的图，与今天相同）、`/p/route:<graph>`，或请求头 `x-liftgate-provider`（同样接受这两种写法）；
 2. 会话特调：这个会话已提交的专属图（§4.4）；
-3. Harness 绑定：识别出的 harness 绑定的图（§6.4）；
-4. 全局默认图。
+3. 会话改用的图：会话变更集里的 `use_route` 提交后，这个会话改用指定的图；
+4. Harness 绑定：识别出的 harness 绑定的图（§6.4）；
+5. 全局默认图。
+
+轨迹和任务遥测用 `source` 记录命中的规则：`path`、`header`、`overlay`、`session`、`harness`、`default`。
 
 图内再由会话的绑定和选择策略决定实例。优化模式的优先级：请求头 `x-liftgate-optimization` 或路径里的 `@mode`，然后是最近的节点设置、实例配置、全局设置。
 
@@ -253,7 +256,7 @@ Harness 的识别：启动器显式声明最可靠（§4.1）；其次是请求�
 ### 4.1 识别、别名与启动范围
 
 - 网关为每段对话分配稳定的 `ses_…`。今天的亲和键（`x-liftgate-session-id` 等会话头、Codex thread id、Claude Code `metadata.user_id`、`resp:…`、首轮指纹 `conv:…`）成为它的别名：同一请求里同时出现的键归入同一个会话。
-- 启动范围：启动器（`lg cx`、`lg cc` 等）每次启动生成一个 `launch_id`，在子进程的 base URL 前加 `/l/<launch_id>`（例如 `http://127.0.0.1:8787/l/9f3c/p/route:coding/v1`），并在子进程环境里设置 `LIFTGATE_URL` 和 `LIFTGATE_LAUNCH_ID`。网关因此确切知道请求来自哪个 harness、哪次启动，不需要猜。
+- 启动范围：启动器（`lg cx`、`lg cc`、`lg oc`、`lg omp`、`lg pi`、`lg dsh`）每次启动生成一个 `<harness>/<launch_id>`，在子进程的 base URL 前加 `/l/<harness>/<launch_id>`（例如 `http://127.0.0.1:8787/l/codex/l9f3c…/p/route:coding/v1`），网关去掉这一段后带上请求头 `x-liftgate-launch` 继续处理；子进程环境里设置 `LIFTGATE_URL`、`LIFTGATE_LAUNCH_ID`（网关有密钥时还有 `LIFTGATE_API_KEY`）。网关因此确切知道请求来自哪个 harness、哪次启动，不需要猜。桌面应用（`lg cd`、`lg cxa`）仍按 `/claude-desktop` 接口和请求特征识别。
 - 「我自己的会话」：`GET /api/sessions/self` 加请求头 `x-liftgate-launch: $LIFTGATE_LAUNCH_ID`，返回这次启动中正在进行的会话。agent 调这个接口时，它所在的会话正等着这次工具调用的结果，所以一定处于进行中；有子 agent 时主会话排在第一。通过 MCP 调用时连接本身带着启动范围，不需要参数（§7.6）。
 
 ### 4.2 绑定
@@ -535,9 +538,11 @@ Harness 的识别：启动器显式声明最可靠（§4.1）；其次是请求�
 | `replace` | `route`、`document` | 用完整文档替换一张图 |
 | `set_default` | `route` | 设置全局默认图 |
 | `bind_harness` | `harness`、`route` 或 `null` | 绑定或解除 harness |
-| `rebind` | `node`、`instance` 或 `null` | （会话作用域）把会话在某个并列组上固定到实例，或取消固定 |
+| `rebind` | `instance` 或 `null` | （会话作用域）把会话固定到实例（写在它所在的并列组上），或取消固定、让图重新选择 |
+| `use_route` | `route` 或 `null` | （会话作用域）让会话改用另一张图，`null` 回到 harness 绑定 |
 | `reset_overlay` | — | （会话作用域）删除特调 |
-| `save_as` | `id`、`name`、`switch_session`、`bind_harness` | （会话作用域）把特调另存为持久图，生成一个配置变更集 |
+
+「另存为路由图」不是编辑操作，而是会话变更集上的接口 `POST /api/changesets/{cs}/save-as`（`id`、`name`、`switch_session`、`bind_harness`）：它生成一个配置变更集并提交。
 
 示例：
 
@@ -580,11 +585,11 @@ Content-Type: application/json
 ### 7.6 MCP
 
 - 传输：网关上的 `POST /mcp`（MCP Streamable HTTP，协议版本与现有的回环工具桥一致，`2025-11-25`），以及 `lg mcp` 标准输入输出桥（从本机状态读取网关地址和密钥，密钥不出现在命令行上）。
-- 工具与 REST 操作一一对应，由注册表生成，例如 `liftgate_guide`、`liftgate_routes_list`、`liftgate_route_get`、`liftgate_changeset_open`、`liftgate_changeset_edit`、`liftgate_changeset_validate`、`liftgate_changeset_simulate`、`liftgate_changeset_diff`、`liftgate_changeset_commit`、`liftgate_changeset_discard`、`liftgate_session_self`、`liftgate_traces_list`、`liftgate_instances_list`、`liftgate_cooldown_clear`。
+- 工具与 REST 操作一一对应，由注册表生成（`liftgate_<操作 id>`），例如 `liftgate_guide`、`liftgate_guide_topic`、`liftgate_routes_list`、`liftgate_route_get`、`liftgate_changeset_open`、`liftgate_changeset_edit`、`liftgate_changeset_validate`、`liftgate_changeset_simulate`、`liftgate_changeset_diff`、`liftgate_changeset_commit`、`liftgate_changeset_discard`、`liftgate_session_self`、`liftgate_traces_list`、`liftgate_instances_list`、`liftgate_instance_cooldowns_clear`。工具的参数是操作的路径、查询参数加上请求体的字段；工具调用在网关内部经过同一个路由器执行，作者记为 agent。
 - 工具注解：读接口标 `readOnlyHint`；提交和删除类标 `destructiveHint`，harness 会按自己的规则请用户确认。
 - 服务端的 `instructions` 写明：先在变更集里编辑，模拟确认，全部完成后只提交一次；编辑过程中不要提交。
-- 资源：`liftgate://guide/{topic}`、`liftgate://routes/{id}`、`liftgate://sessions/self/route`。
-- 启动器加 `--mcp` 时，为这次启动把 liftgate MCP 加进 harness 的会话级配置（会话结束后恢复，不改全局配置）；连接带着启动范围，`liftgate_session_self` 不需要参数。
+- 资源：每个指南主题 `liftgate://guide/{topic}`（Markdown）。
+- 启动器加 `--mcp` 时（Codex、Claude Code、OpenCode），为这次启动把 `lg mcp --launch <harness>/<launch>` 加进 harness 的会话级配置（Codex 的 `-c mcp_servers.liftgate…`、Claude Code 的 `--mcp-config`、OpenCode 的 `OPENCODE_CONFIG_CONTENT`），不改任何全局配置；连接带着启动范围，`liftgate_session_self` 和 `{"session": "self"}` 不需要会话 id。
 
 ### 7.7 agent 自助调整的流程
 
@@ -614,8 +619,8 @@ Content-Type: application/json
 | 冷却 | — | `DELETE /api/instances/{id}/cooldowns` | 运行时 |
 | 优化策略 | `POST /api/telemetry/optimization` | — | 配置，即时 |
 | 视觉卸载、MCP 工具桥、缓存与上下文抓取设置 | `POST /api/telemetry/vision-offload`、`/mcp-tool-bridge`、`/cache-config`、`/context-capture` | — | 配置，即时 |
-| 默认模型（`lg m`） | 无 | `GET`、`PUT /api/settings/default-model` | 配置，即时 |
-| 出站代理（`lg proxy`） | 无 | `GET`、`PUT /api/settings/proxy` | 配置，即时 |
+| 默认模型（`lg m`） | 无 | 后续：`GET`、`PUT /api/settings/default-model` | 配置，即时 |
+| 出站代理（`lg proxy`） | 无 | 后续：`GET`、`PUT /api/settings/proxy` | 配置，即时 |
 | 调度器、自动更新 | `/api/telemetry/scheduler*`、`POST /api/telemetry/auto-update` | — | 配置，即时 |
 | 上游热会话 | 快照、`POST /api/telemetry/sessions/{id}/close` | — | 运行时 |
 | 用量、价格、工具调用、上下文抓取 | `/api/telemetry/usage*`、`/pricing`、`/tool-calls*`、`/context-captures*` | — | 读、配置 |
@@ -626,9 +631,9 @@ Content-Type: application/json
 
 ## 8. CLI
 
-- `lg route`：`ls`、`show <id>`（树形）、`new`、`edit <id>`（把草稿打开到 `$EDITOR`，保存时校验）、`rm`、`default <id>`、`bind <harness> <id>`、`diff`、`commit`、`discard`。保留 `lg route add <id> --member … --fallback …` 作为快捷写法，生成「主成员并列组 + 备用并列组」的两层图。
-- `lg session`：`ls`、`show <id 或 self>`、`rebind <id> <instance>`、`tune <id>`（打开会话特调的草稿）、`save <id> <route-id>`。
-- `lg trace`、`lg cooldown clear <instance> [--model]`、`lg mcp`、`lg guide [topic]`。
+- `lg route`：`ls`、`show [<id>] [--revision]`（树形，附模型目录与绑定）、`new <id> [--from|--file]`、`add`、`edit <id> [--file]`（把图的 JSON 打开到 `$EDITOR`，保存时校验）、`rm`、`default <id>`、`bind <harness> <id|default>`、`changesets`、`diff`、`commit [--rebase] [--now]`、`discard`、`history`、`revisions <id>`、`rollback <id> <rev>`。`lg route add <id> --member … --fallback …` 是快捷写法，生成「主成员并列组 + 备用并列组」的两层图。网关在运行时走它的接口，离线时直接改本地的 `routing/`。
+- `lg session`：`ls`、`show <id|self>`、`rebind <id> <instance|auto>`、`use <id> <route|default>`、`tune <id> [--file]`（会话特调，在 `$EDITOR` 里编辑）、`reset`、`save <id> <route-id> [--bind <harness>]`、`traces`、`end`。
+- `lg trace [<id>] [--follow]`、`lg cooldown [ls | clear <instance> [--model]]`、`lg mcp [--launch]`、`lg guide [topic] [--openapi]`。
 - 与面板相同：写操作先进草稿，`commit` 才生效；人在终端里明确要求时可以加 `--commit` 一步完成。
 
 ## 9. 存储与上限
@@ -647,7 +652,8 @@ Content-Type: application/json
 
 ## 10. 不变量（同步修改 AGENTS.md）
 
-- 路由顺序：显式实例或图 → 会话特调 → harness 绑定 → 全局默认图；图内由会话的绑定和选择策略决定实例。
+- 路由顺序：显式实例或图 → 会话特调 → 会话改用的图 → harness 绑定 → 全局默认图；图内由会话的固定、绑定和选择策略决定实例。
+- 默认图的自动成员只收用户选择要用的实例（§2.7）。
 - 跨实例切换只沿着用户或 agent 配置并提交过的兜底连线发生，只在首字节之前，只看类型化错误；全局默认图没有兜底层。
 - 规则只通过提交改变；进行中的请求永不换实例；已有会话默认在下一个用户轮次切换。
 - 会话特调不落盘。
@@ -670,7 +676,9 @@ Content-Type: application/json
 | `liftgate-route-graph`（新） | 图文档类型、校验、编辑操作（含粘贴、撤销）、结构化差异、编译成只读快照；无异步运行时、HTTP、I/O |
 | `liftgate-route-orchestrator`（重写） | 求值游标（选择、粘性、逐层兜底）、实例健康与冷却、轨迹生成；无异步运行时、HTTP、I/O |
 | `liftgate-routing-store`（新） | 图、绑定、修订和配置变更集的持久化，原子写；无异步运行时、HTTP |
-| `liftgate-session-registry`（新） | 会话、别名归并、启动范围、特调、会话变更集，有上限的 LRU；无异步运行时、HTTP |
+| `liftgate-session-registry`（新） | 会话、别名归并、启动范围、特调与待生效的改动，有上限的 LRU；无异步运行时、HTTP |
+| `liftgate-routing`（新） | 协调者：选图、求值、会话、冷却、轨迹，以及变更集（打开、编辑、撤销、对比、校验、模拟、提交、另存）；无异步运行时、HTTP |
+| `liftgate-state-file`（新） | JSON 状态文件的读取与 `0600` 原子写 |
 | `liftgate-api-catalog`（新） | 操作注册表，生成 OpenAPI、指南和 MCP 工具定义 |
 | `liftgate-mcp-gateway`（新） | MCP 服务（HTTP 与 stdio 桥），把工具调用转成操作 |
 | `liftgate-server` | 接口处理；分发循环接入求值游标；轨迹与事件推送 |
@@ -684,17 +692,17 @@ Content-Type: application/json
 | 阶段 | 内容 | 验收 |
 |---|---|---|
 | P1 后端核心 | 图模型与校验、编排器、存储、全局默认图（按模型路由、目录并集）、会话与启动范围、变更集与提交（含生效时机）、轨迹、REST、`lg route` 与 `lg session` 基础命令；补齐缺少的错误类型 | 默认图下除按模型路由外行为不变；PR #59 的所有场景用两层图表达并通过测试；编辑期间请求不变，提交后下一轮生效 |
-| P2 面板 | 五个标签页：编辑器（横向、纵向、嵌套、条件、模型覆盖、复制粘贴、撤销）、harness 绑定、会话（改绑、特调、另存）、轨迹，以及未提交变更的侧边栏 | 浅色、深色、手机宽度、英文界面截图检查 |
+| P2 面板 | 五个标签页：编辑器（横向、纵向、嵌套、条件、模型覆盖、复制粘贴、撤销）、harness 绑定、会话（改绑、特调、另存）、轨迹，以及未提交变更的侧边栏。已实现：分层编辑、条件面板、实例目录、属性栏、复制粘贴与快捷键、撤销重做、模拟、提交对话框（含差异）、harness 绑定、会话详情、轨迹、未提交变更侧边栏；后续：模型覆盖矩阵、编辑器上的实时叠加、拖动排序与拖动分组、方向键选择、他人提交时的通知 | 浅色、深色、手机宽度、英文界面截图检查 |
 | P3 agent 接口 | 操作注册表、指南 API、OpenAPI、`/llms.txt`、MCP（HTTP 与 `lg mcp`）、启动器 `--mcp` 与环境变量、`self-tuning` 指南 | 端到端：agent 通过 MCP 编辑自己会话的路由，提交前后请求都符合预期 |
-| P4 增强 | `least_busy` 与 `quota` 策略、`slow_start` 对冲、片段库、图之间的引用 | — |
+| P4 增强 | `least_busy` 与 `slow_start` 已实现；`quota` 策略接入额度缓存、片段库、图之间的引用、`PUT /api/settings/default-model` 与 `/api/settings/proxy` 留作后续 | — |
 
-## 14. 待确认
+## 14. 已确认的决定
 
-1. 全局默认图按模型路由，会改变「未指定实例的请求都去默认 provider」的现状。建议接受，`lg provider use` 改为设置首选实例。
+1. 全局默认图按模型路由；`lg provider use` 设置首选实例。
 2. 同名模型视为同一个模型，需要区分时用 `model@instance`。
-3. 会话特调在网关重启后消失（按你的描述，不落盘）。
-4. agent 提交是否需要人在面板上确认？建议默认不需要，提供一个开关。
-5. agent 的权限：默认可以编辑全部路由规则，还是默认只能改自己的会话？
-6. 实例配置（增删、启停、密钥）是否也纳入变更集？
-7. `stick: request` 是否允许用于有状态实例？建议允许，但给出提示。
-8. PR #59 是否先不合并，在其上实现 P1？
+3. 会话特调在网关重启后消失（不落盘），需要保留时另存为路由图。
+4. agent 提交不需要人在面板上确认；所有提交都记录作者，面板列出所有打开的变更集。
+5. agent 可以编辑全部路由规则；指南建议只改自己的会话，除非用户要求。
+6. 实例配置（增删、启停、密钥）不纳入变更集，照旧即时生效。
+7. `stick: request` 允许用于有状态实例，校验给出警告。
+8. PR #59 不合并，在其上实现。
