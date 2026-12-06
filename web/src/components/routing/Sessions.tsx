@@ -8,10 +8,11 @@ import { errorMessage } from "@/lib/api";
 import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
 import type { RoutingApi } from "@/lib/routing";
-import type { ChangesetSummary, InstanceView, Overview, RouteTrace, SessionView } from "@/types/routing";
-import { ConfirmDialog, DraftBar } from "./Changes";
+import type { ChangesetSummary, InstanceView, Overview, RevisionDiff, RouteTrace, SessionView } from "@/types/routing";
+import { ConfirmDialog, DraftBar, GraphDiffLines } from "./Changes";
 import { useDraft } from "./draft";
 import { GraphEditor } from "./GraphEditor";
+import { GraphView, type Mark } from "./GraphView";
 import { TraceList, TraceSheet } from "./Traces";
 
 function ago(ms: number, now: number): string {
@@ -62,10 +63,26 @@ function SessionDetail({
   const [bind, setBind] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [trace, setTrace] = useState<RouteTrace | null>(null);
+  const [behindDiff, setBehindDiff] = useState<RevisionDiff | string | null>(null);
   const traces = useRevisionResource(() => api.sessionTraces(session.id, 20), `ses-traces:${session.id}`, tick);
   const detail = useRevisionResource(() => api.session(session.id), `ses:${session.id}`, tick);
   const doc = detail.data?.document ?? null;
   const tunedGraph = draft.view?.session?.graph ?? doc;
+  const view = detail.data ?? session;
+  const behind =
+    view.overlay_base && view.overlay_base_revision !== undefined && view.overlay_base_live !== undefined && view.overlay_base_live > view.overlay_base_revision
+      ? { base: view.overlay_base, from: view.overlay_base_revision, to: view.overlay_base_live }
+      : null;
+  // The session's place: the members it is bound to, the stage it is on.
+  const marks: Record<string, Mark> = {};
+  for (const b of view.bound) {
+    marks[b.member] = { tone: "accent", note: b.pinned ? m.routing.traces.decisions.pinned : m.routing.traces.decisions.sticky };
+  }
+  const stageMarks: Record<number, Mark> = {};
+  const rootStage = doc?.root.id ? view.place.stages?.[doc.root.id] : undefined;
+  if (rootStage !== undefined) stageMarks[rootStage] = { tone: "accent", note: t.route };
+  const graphInstances = new Set(overview.graphs.find((g) => g.id === view.graph.id)?.instances ?? instances.map((i) => i.id));
+  const authorLabel = (kind: string): string => m.routing.changes.authors[kind as keyof typeof m.routing.changes.authors] ?? kind;
 
   const rebind = (value: string): void => {
     void draft.edit([{ op: "rebind", instance: value === "" ? null : value }]).then((ok) => ok && setNote(t.staged));
@@ -109,6 +126,43 @@ function SessionDetail({
         {note && <Note tone="neutral">{note}</Note>}
         {draft.error && <Note tone="err">{draft.error}</Note>}
         {session.pending && <Note tone="accent">{t.pending}</Note>}
+        {behind && (
+          <Note tone="warn">
+            <span className="flex flex-wrap items-center gap-2">
+              {t.overlayBehind(behind.base, behind.from, behind.to)}
+              <button
+                type="button"
+                className="lg-link"
+                onClick={() =>
+                  api.revisionDiff(behind.base, behind.from, behind.to).then(setBehindDiff, (err: unknown) => setBehindDiff(errorMessage(err)))
+                }
+              >
+                {t.compare}
+              </button>
+              <button
+                type="button"
+                className="lg-link"
+                onClick={() => void draft.edit([{ op: "rebase_overlay" }]).then((ok) => ok && (setNote(t.rebased), setTuning(true)))}
+              >
+                {t.rebase}
+              </button>
+            </span>
+          </Note>
+        )}
+        {behindDiff &&
+          (typeof behindDiff === "string" ? (
+            <Note tone="err">{behindDiff}</Note>
+          ) : behindDiff.diff ? (
+            <ul className="m-0 list-none p-0">
+              <GraphDiffLines diff={behindDiff.diff} />
+            </ul>
+          ) : null)}
+        {doc && !tuning && (
+          <div className="flex flex-col gap-2">
+            <h3 className="lg-section-title m-0">{t.route}</h3>
+            <GraphView graph={doc} instances={instances} marks={marks} stageMarks={stageMarks} />
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1">
             <span className="lg-label">{t.rebindTo}</span>
@@ -116,9 +170,13 @@ function SessionDetail({
               value={session.place.pins ? Object.values(session.place.pins)[0] ?? "" : ""}
               onChange={rebind}
               ariaLabel={t.rebindTo}
-              options={[{ value: "", label: t.rebindAuto }, ...instances.map((i) => ({ value: i.id, label: `${i.id}${i.ready ? "" : ` · ${m.routing.picker.notReady}`}` }))]}
+              options={[
+                { value: "", label: t.rebindAuto },
+                ...instances.filter((i) => i.ready && graphInstances.has(i.id)).map((i) => ({ value: i.id, label: i.id })),
+              ]}
             />
             <span className="lg-hint">{t.rebindNote}</span>
+            <span className="lg-hint">{t.rebindCost}</span>
           </label>
           <label className="flex flex-col gap-1">
             <span className="lg-label">{t.useGraph}</span>
@@ -147,14 +205,34 @@ function SessionDetail({
           </button>
         </div>
         {tuning && tunedGraph && (
-          <GraphEditor api={api} graph={tunedGraph} draft={draft} instances={instances} now={now} />
+          <GraphEditor api={api} graph={tunedGraph} draft={draft} instances={instances} now={now} graphs={overview.graphs} sessionScope />
+        )}
+        {(view.notes ?? []).length > 0 && (
+          <div className="flex flex-col gap-2">
+            <h3 className="lg-section-title m-0">{t.timeline}</h3>
+            <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
+              {[...(view.notes ?? [])].reverse().map((n, i) => (
+                <li key={i} className="flex items-start gap-2 text-[12.5px] text-fg-2">
+                  <span className="mt-1.5">
+                    <Dot tone="accent" />
+                  </span>
+                  <span>
+                    {t.note(authorLabel(n.author.kind), n.turn, n.changes.map((c) => t.noteKinds[c] ?? c).join("、"))}
+                    {n.proposed_by ? t.approvedFor(authorLabel(n.proposed_by.kind)) : ""}
+                    {n.message ? " · " + n.message : ""}
+                    <span className="lg-num ml-2 text-fg-4">{ago(n.at_ms, now)}</span>
+                  </span>
+                </li>
+              ))}
+            </ol>
+          </div>
         )}
         <div className="flex flex-col gap-2">
           <h3 className="lg-section-title m-0">{t.traces}</h3>
           <TraceList traces={traces.data ?? []} onOpen={setTrace} now={now} />
         </div>
       </div>
-      <TraceSheet trace={trace} onClose={() => setTrace(null)} />
+      <TraceSheet trace={trace} onClose={() => setTrace(null)} api={api} instances={instances} />
       <Modal open={saveOpen} onOpenChange={setSaveOpen} title={t.saveAs} description={t.tuneNote}>
         <div className="mt-4 flex flex-col gap-3">
           <label className="flex flex-col gap-1">

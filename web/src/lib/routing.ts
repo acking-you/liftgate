@@ -4,14 +4,19 @@ import type {
   CommitOutcome,
   DraftDiff,
   ErrorClass,
+  FailureStats,
   Fragment,
   GraphCatalog,
   InstanceView,
   Op,
   Overview,
+  RevisionDiff,
   RouteGraph,
   RouteNode,
   RouteTrace,
+  RoutingEvent,
+  RoutingSettings,
+  SavedFragment,
   Scope,
   SessionView,
   SimulateInput,
@@ -37,7 +42,13 @@ export class RoutingError extends Error {
 }
 
 /** Sends one routing API call; resolves the JSON answer (`null` for an empty one). */
-export type RoutingTransport = (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>;
+export type RoutingTransport = (
+  path: string,
+  init?: { method?: string; body?: unknown; headers?: Record<string, string> },
+) => Promise<unknown>;
+
+/** Follows a server-sent event stream: `onData` gets each `event` frame's JSON; returns a stop. */
+export type RoutingStream = (path: string, event: string, onData: (data: unknown) => void) => () => void;
 
 const enc = encodeURIComponent;
 
@@ -51,9 +62,78 @@ function query(params: Record<string, string | number | boolean | undefined | nu
 /** Liftgate's routing API: graphs, changesets, sessions, traces and instances. */
 export class RoutingApi {
   private readonly send: RoutingTransport;
+  private readonly stream: RoutingStream | null;
 
-  constructor(send: RoutingTransport) {
+  constructor(send: RoutingTransport, stream: RoutingStream | null = null) {
     this.send = send;
+    this.stream = stream;
+  }
+
+  /** Routing changes as they happen (commits, drafts, settings, fragments). */
+  events(onEvent: (event: RoutingEvent) => void): () => void {
+    return this.stream ? this.stream("/api/routing/events", "routing", (data) => onEvent(data as RoutingEvent)) : () => undefined;
+  }
+
+  /** Every route trace as it is kept. */
+  traceStream(onTrace: (trace: RouteTrace) => void): () => void {
+    return this.stream ? this.stream("/api/traces/stream", "trace", (data) => onTrace(data as RouteTrace)) : () => undefined;
+  }
+
+  defaultModel(): Promise<{ default_model: string }> {
+    return this.get("/api/settings/default-model");
+  }
+
+  setDefaultModel(model: string, force = false): Promise<{ default_model: string }> {
+    return this.send("/api/settings/default-model", { method: "PUT", body: { model, force } }) as Promise<{ default_model: string }>;
+  }
+
+  proxy(): Promise<{ proxy: string | null }> {
+    return this.get("/api/settings/proxy");
+  }
+
+  setProxy(proxy: string | null): Promise<{ proxy: string | null }> {
+    return this.send("/api/settings/proxy", { method: "PUT", body: { proxy } }) as Promise<{ proxy: string | null }>;
+  }
+
+  settings(): Promise<RoutingSettings> {
+    return this.get("/api/routing/settings");
+  }
+
+  setSettings(settings: RoutingSettings): Promise<RoutingSettings> {
+    return this.send("/api/routing/settings", { method: "PUT", body: settings }) as Promise<RoutingSettings>;
+  }
+
+  fragments(): Promise<SavedFragment[]> {
+    return this.get("/api/fragments");
+  }
+
+  saveFragment(
+    name: string,
+    body: { description?: string; fragment?: Fragment; from?: { route: string; nodes: string[] } },
+  ): Promise<SavedFragment> {
+    return this.send(`/api/fragments/${enc(name)}`, { method: "PUT", body }) as Promise<SavedFragment>;
+  }
+
+  deleteFragment(name: string): Promise<{ deleted: boolean }> {
+    return this.send(`/api/fragments/${enc(name)}`, { method: "DELETE" }) as Promise<{ deleted: boolean }>;
+  }
+
+  failureStats(route?: string, windowMs?: number): Promise<FailureStats> {
+    return this.get(`/api/traces/stats${query({ route, window_ms: windowMs })}`);
+  }
+
+  revisionDiff(id: string, from: number, to?: number): Promise<RevisionDiff> {
+    return this.get(`/api/routes/${enc(id)}/diff${query({ from, to })}`);
+  }
+
+  /** The models a draft graph serves (graph `route` of a config draft). */
+  draftCatalog(id: string, route?: string): Promise<GraphCatalog> {
+    return this.get(`/api/changesets/${enc(id)}/catalog${query({ route })}`);
+  }
+
+  /** A config draft that puts revision `revision` of graph `route` back. */
+  openAt(route: string, revision: number): Promise<ChangesetView> {
+    return this.post("/api/changesets", { scope: "config", from: { route, revision } });
   }
 
   private get<T>(path: string): Promise<T> {
@@ -104,8 +184,10 @@ export class RoutingApi {
     return this.post("/api/changesets", { scope });
   }
 
-  apply(id: string, ops: Op[]): Promise<ChangesetView> {
-    return this.post(`/api/changesets/${enc(id)}/ops`, { ops });
+  /** Applies `ops`; with `version`, only to that version of the draft (412 otherwise). */
+  apply(id: string, ops: Op[], version?: number): Promise<ChangesetView> {
+    const headers = version !== undefined ? { "If-Match": `"v${version}"` } : undefined;
+    return this.send(`/api/changesets/${enc(id)}/ops`, { method: "POST", body: { ops }, headers }) as Promise<ChangesetView>;
   }
 
   undo(id: string): Promise<ChangesetView> {
@@ -360,3 +442,160 @@ export function remaining(untilMs: number, nowMs: number): string {
   if (secs >= 60) return `${Math.floor(secs / 60)} m ${secs % 60} s`;
   return `${secs} s`;
 }
+
+/** Where each card of the editor is: stages top to bottom, members left to right. */
+export type Grid = string[][];
+
+/** The editor's grid of node ids (a stage's members, or the stage node itself). */
+export function gridOf(graph: RouteGraph, instances: readonly InstanceView[]): Grid {
+  return stagesOf(graph).map((s) =>
+    s.node.kind === "pool" ? membersOf(s.node, instances).map((m) => m.node.id ?? "") : [s.node.id ?? ""],
+  );
+}
+
+/** The card next to `id` in direction `dir` (the first card when nothing is selected). */
+export function neighbor(grid: Grid, id: string | null, dir: "left" | "right" | "up" | "down"): string | null {
+  const first = grid.find((row) => row.length > 0)?.[0] ?? null;
+  if (!id) return first;
+  const r = grid.findIndex((row) => row.includes(id));
+  if (r < 0) return first;
+  const row = grid[r] ?? [];
+  const c = row.indexOf(id);
+  switch (dir) {
+    case "left":
+      return row[Math.max(0, c - 1)] ?? id;
+    case "right":
+      return row[Math.min(row.length - 1, c + 1)] ?? id;
+    case "up":
+    case "down": {
+      const step = dir === "up" ? -1 : 1;
+      for (let next = r + step; next >= 0 && next < grid.length; next += step) {
+        const target = grid[next] ?? [];
+        if (target.length > 0) return target[Math.min(c, target.length - 1)] ?? id;
+      }
+      return id;
+    }
+  }
+}
+
+/** One row of the model coverage: a model, the share each member gets of it. */
+export interface CoverageRow {
+  model: string;
+  /** Member node id → share in percent (0–100), in the first stage that serves the model. */
+  shares: Record<string, number>;
+  /** Members that serve it only in a later (fallback) stage. */
+  fallback: Record<string, boolean>;
+  /** Served by one instance only. */
+  single: boolean;
+}
+
+/** The coverage of `catalog`: each serve counts in the column `columnOf` names (none: skipped). */
+export function coverageRows(
+  catalog: GraphCatalog,
+  columnOf: (serve: GraphCatalog["models"][number]["served_by"][number]) => string | undefined,
+  stageOf: (serve: GraphCatalog["models"][number]["served_by"][number]) => number = () => 0,
+): CoverageRow[] {
+  return catalog.models
+    .filter((m) => !m.qualified)
+    .map((m) => {
+      const shares: Record<string, number> = {};
+      const fallback: Record<string, boolean> = {};
+      // Requests go to the first stage that serves the model; later ones take them over only
+      // after a failure.
+      const first = Math.min(...m.served_by.map(stageOf));
+      for (const serve of m.served_by) {
+        const key = columnOf(serve);
+        if (key === undefined) continue;
+        if (stageOf(serve) === first) shares[key] = Math.round(((shares[key] ?? 0) + serve.share * 100) * 10) / 10;
+        else fallback[key] = true;
+      }
+      const instances = new Set(m.served_by.map((s) => s.instance));
+      return { model: m.id, shares, fallback, single: instances.size <= 1 };
+    })
+    .sort((a, b) => a.model.localeCompare(b.model));
+}
+
+/**
+ * Which member of a pool a compiled leaf lies under: the member itself, a leaf in a group the
+ * member is, a member graph's expanded leaf (`<member>:…`) or an automatic member
+ * (`<pool>.<instance>`).
+ */
+export function memberOfLeaf(members: readonly RouteNode[], leaf: string): string | undefined {
+  for (const member of members) {
+    const id = member.id ?? "";
+    if (!id) continue;
+    if (leaf === id || leaf.startsWith(`${id}:`) || leaf.startsWith(`${id}.`)) return id;
+    const below = (n: RouteNode): boolean =>
+      n.id === leaf ||
+      (!!n.id && (leaf.startsWith(`${n.id}:`) || leaf.startsWith(`${n.id}.`))) ||
+      [...(n.members ?? []), ...(n.stages ?? [])].some(below);
+    if (below(member)) return id;
+  }
+  return undefined;
+}
+
+/**
+ * Ops that move `node` into `parent` at `index`; into a new stage below the last when `parent`
+ * is `null` (the node keeps its id, so sessions keep their bindings).
+ */
+export function moveOps(graph: RouteGraph, node: string, parent: string | null, index?: number): Op[] {
+  const route = graph.id;
+  if (parent) return [{ op: "move", route, node, parent, index }];
+  const stage = freshId(graph, "stage");
+  return [
+    ...addStageNodeOps(graph, { id: stage, kind: "pool", select: "priority", members: [] }, { errors: ["quota_exhausted"] }),
+    { op: "move", route, node, parent: stage },
+  ];
+}
+
+/** Ops that add `node` as a new stage below the graph's last one, taking `when`. */
+export function addStageNodeOps(graph: RouteGraph, node: RouteNode, when: When): Op[] {
+  const route = graph.id;
+  const stage: RouteNode = { ...node, when };
+  if (graph.root.kind === "chain" && graph.root.id) {
+    return [{ op: "add", route, parent: graph.root.id, node: stage }];
+  }
+  if (!graph.root.id) return [];
+  const chain = freshId(graph, "chain");
+  return [
+    { op: "wrap", route, nodes: [graph.root.id], kind: "chain", id: chain },
+    { op: "add", route, parent: chain, node: stage },
+  ];
+}
+
+/** Instances and stages below a node, for a collapsed group's summary. */
+export function summarize(node: RouteNode): { instances: number; stages: number } {
+  let instances = 0;
+  let stages = 0;
+  const walk = (n: RouteNode): void => {
+    if (n.kind === "instance") instances += 1;
+    if (n.kind === "chain") stages += (n.stages ?? []).length;
+    for (const c of [...(n.members ?? []), ...(n.stages ?? [])]) walk(c);
+  };
+  walk(node);
+  return { instances, stages: Math.max(1, stages) };
+}
+
+/**
+ * About how many running sessions a commit reaches: those on the graphs it changes (or that
+ * refer to them), on harnesses it binds elsewhere, and on the default graph when that changes.
+ * A session draft reaches its one session.
+ */
+export function sessionsReached(diff: DraftDiff, overview: Overview): number {
+  if (diff.graph || diff.pins_changed || diff.reset_overlay || diff.use_route !== undefined) return 1;
+  const config = diff.config;
+  if (!config) return 0;
+  const touched = new Set((config.graphs ?? []).map((g) => g.route));
+  for (const g of overview.graphs) if ((g.uses ?? []).some((u) => touched.has(u))) touched.add(g.id);
+  let n = 0;
+  for (const g of overview.graphs) if (touched.has(g.id)) n += g.sessions;
+  for (const h of config.harness ?? []) {
+    const info = overview.harnesses.find((x) => x.id === h.harness);
+    if (info && !touched.has(info.effective)) n += info.sessions;
+  }
+  if (config.default) {
+    for (const h of overview.harnesses) if (!h.route && !touched.has(h.effective)) n += h.sessions;
+  }
+  return n;
+}
+

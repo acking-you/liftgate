@@ -221,15 +221,53 @@ export class HttpGatewayClient implements GatewayClient {
   constructor(baseUrl: string, apiKey: string) {
     this.base = baseUrl.trim().replace(/\/+$/, "");
     this.key = apiKey.trim();
-    this.routing = new RoutingApi((path, init) => this.routingCall(path, init));
+    this.routing = new RoutingApi(
+      (path, init) => this.routingCall(path, init),
+      (path, event, onData) => this.routingStream(path, event, onData),
+    );
   }
 
   /** A routing API call as the dashboard: refusals keep their code and envelope. */
-  private async routingCall(path: string, init?: { method?: string; body?: unknown }): Promise<unknown> {
+  /** Follows a routing event stream; reconnects after a drop until stopped. */
+  private routingStream(path: string, event: string, onData: (data: unknown) => void): () => void {
+    let stopped = false;
+    let source: EventSource | null = null;
+    let timer: number | null = null;
+    const connect = (): void => {
+      if (stopped) return;
+      // EventSource cannot send headers, so the key rides the query string.
+      const query = this.key.length > 0 ? `?api_key=${encodeURIComponent(this.key)}` : "";
+      source = new EventSource(`${this.base}${path}${query}`);
+      source.addEventListener(event, (ev: MessageEvent<string>) => {
+        if (stopped) return;
+        try {
+          onData(JSON.parse(ev.data));
+        } catch {
+          // A frame that is not JSON is skipped.
+        }
+      });
+      source.onerror = () => {
+        source?.close();
+        source = null;
+        if (!stopped) timer = window.setTimeout(connect, RECONNECT_DELAY_MS);
+      };
+    };
+    connect();
+    return () => {
+      stopped = true;
+      source?.close();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }
+
+  private async routingCall(
+    path: string,
+    init?: { method?: string; body?: unknown; headers?: Record<string, string> },
+  ): Promise<unknown> {
     const hasBody = init?.body !== undefined;
     const resp = await fetch(`${this.base}${path}`, {
       method: init?.method ?? "GET",
-      headers: { ...this.headers(hasBody), "X-Liftgate-Client": "dashboard" },
+      headers: { ...this.headers(hasBody), "X-Liftgate-Client": "dashboard", ...init?.headers },
       body: hasBody ? JSON.stringify(init?.body) : undefined,
     });
     const text = await resp.text();

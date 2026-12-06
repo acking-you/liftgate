@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { HarnessLogo } from "@/components/Brand";
 import { CopyButton } from "@/components/CopyButton";
 import { Sheet } from "@/components/ui/dialog";
@@ -7,7 +7,8 @@ import { Dot, EmptyState, Segmented } from "@/components/ui";
 import { useRevisionResource } from "@/hooks/useResource";
 import { useI18n } from "@/lib/i18n";
 import type { RoutingApi } from "@/lib/routing";
-import type { ErrorClass, RouteTrace, TraceStatus, TraceStep } from "@/types/routing";
+import type { ErrorClass, InstanceView, RouteGraph, RouteTrace, TraceStatus, TraceStep } from "@/types/routing";
+import { GraphView, traceMarks } from "./GraphView";
 
 const classLabel = (classes: Record<string, string>, cls: ErrorClass | undefined): string =>
   cls ? (classes[cls] ?? cls) : "";
@@ -138,13 +139,54 @@ export function TraceList({
   );
 }
 
-export function TraceSheet({ trace, onClose }: { trace: RouteTrace | null; onClose: () => void }): React.JSX.Element {
+export function TraceSheet({
+  trace,
+  onClose,
+  api,
+  instances = [],
+}: {
+  trace: RouteTrace | null;
+  onClose: () => void;
+  /** With the API, the graph the request went through is drawn with its path. */
+  api?: RoutingApi | null;
+  instances?: readonly InstanceView[];
+}): React.JSX.Element {
   const { m } = useI18n();
+  const t = m.routing.traces;
+  const [graph, setGraph] = useState<RouteGraph | null>(null);
+  const graphId = trace?.graph.id;
+  const revision = trace?.graph.revision;
+  const named = !!graphId && !graphId.startsWith("instance:") && !trace?.graph.overlay;
+  useEffect(() => {
+    setGraph(null);
+    if (!api || !named || !graphId || revision === undefined) return;
+    let cancelled = false;
+    api
+      .revision(graphId, revision)
+      .catch(() => api.graph(graphId))
+      .then(
+        (g) => !cancelled && setGraph(g),
+        () => undefined,
+      );
+    return () => {
+      cancelled = true;
+    };
+  }, [api, named, graphId, revision]);
   return (
-    <Sheet open={trace !== null} onOpenChange={(o) => !o && onClose()} title={<span className="lg-num">{trace?.id}</span>}>
+    <Sheet open={trace !== null} onOpenChange={(o) => !o && onClose()} size={graph ? "wide" : undefined} title={<span className="lg-num">{trace?.id}</span>}>
       {trace && (
         <div className="flex flex-col gap-3">
           <TraceSteps trace={trace} />
+          {graph && (
+            <div className="flex flex-col gap-2">
+              <h3 className="lg-section-title m-0">{t.graphView}</h3>
+              <GraphView
+                graph={graph}
+                instances={instances}
+                marks={traceMarks(trace, { candidate: t.candidate, skipped: t.skippedWhy, classes: m.routing.classes as Record<string, string> })}
+              />
+            </div>
+          )}
           <div>
             <CopyButton value={() => JSON.stringify(trace, null, 2)} label={m.routing.traces.copyJson} />
           </div>
@@ -179,7 +221,7 @@ export function TracesTab({ api, tick, now, selected, onSelect }: { api: Routing
         </div>
         <TraceList traces={traces.data ?? []} onOpen={(x) => onSelect(x.id)} now={now} />
       </div>
-      <TraceSheet trace={open} onClose={() => onSelect(null)} />
+      <TraceSheet trace={open} onClose={() => onSelect(null)} api={api} />
     </section>
   );
 }

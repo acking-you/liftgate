@@ -5,8 +5,8 @@ import { Modal, Sheet } from "@/components/ui/dialog";
 import { Dot, EmptyState, Note, Select } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { errorMessage } from "@/lib/api";
-import type { RoutingApi } from "@/lib/routing";
-import type { Apply, ChangesetSummary, ConfigDiff, DraftDiff, GraphDiff, ValidationReport } from "@/types/routing";
+import { type RoutingApi, sessionsReached } from "@/lib/routing";
+import type { Apply, ChangesetSummary, ConfigDiff, DraftDiff, GraphDiff, Overview, ValidationReport } from "@/types/routing";
 import type { Draft } from "./draft";
 
 export function GraphDiffLines({ diff }: { diff: GraphDiff }): React.JSX.Element {
@@ -140,16 +140,19 @@ export function CommitDialog({
   const [message, setMessage] = useState("");
   const [apply, setApply] = useState<Apply>("next_user_turn");
   const [diff, setDiff] = useState<DraftDiff | null>(null);
+  const [overview, setOverview] = useState<Overview | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const id = draft.view?.id;
   const conflict = draft.refusal?.code === "conflict";
 
-  // Opening the dialog reads the draft's diff afresh.
+  // Opening the dialog reads the draft's diff afresh, and who it would reach.
   useEffect(() => {
     if (!open || !id) return;
     setDone(null);
     api.diff(id).then(setDiff, () => setDiff(null));
+    api.overview().then(setOverview, () => setOverview(null));
   }, [open, id, api]);
+  const reach = diff && overview ? sessionsReached(diff, overview) : null;
 
   const submit = async (rebase: boolean): Promise<void> => {
     const outcome = await draft.commit({ message: message.trim() || undefined, apply, rebase });
@@ -172,6 +175,9 @@ export function CommitDialog({
         ) : (
           <>
             {diff && <DraftDiffView diff={diff} />}
+            {reach !== null && reach > 0 && (
+              <p className="m-0 text-[12.5px] text-fg-3">{apply === "next_request" ? t.impactNow(reach) : t.impact(reach)}</p>
+            )}
             {draft.view && !draft.view.report.errors.length ? null : draft.view && (
               <>
                 <p className="m-0 text-[12.5px] text-err">{t.invalid}</p>
@@ -323,8 +329,14 @@ export function ChangesSheet({
                     </p>
                     <p className="m-0 text-[12px] text-fg-3">
                       {t.authors[cs.author.kind] ?? cs.author.kind} · {t.edits(cs.ops)}
-                      {cs.stale ? ` · ${t.stale}` : ""} · <span className="lg-num">{cs.id}</span>
+                      {cs.stale ? " · " + t.stale : ""} · <span className="lg-num">{cs.id}</span>
                     </p>
+                    {cs.submitted && (
+                      <p className="m-0 mt-1 flex flex-wrap items-center gap-1.5 text-[12px] text-accent">
+                        <Dot tone="accent" live /> {t.submittedBy(t.authors[cs.submitted.author.kind] ?? cs.submitted.author.kind)}
+                        {cs.submitted.message ? " · " + cs.submitted.message : ""}
+                      </p>
+                    )}
                   </div>
                   <div className="flex gap-1.5">
                     <button
@@ -349,7 +361,7 @@ export function ChangesSheet({
                       disabled={busy === cs.id}
                       onClick={() => setDiscarding(cs.id)}
                     >
-                      {t.discard}
+                      {cs.submitted ? t.reject : t.discard}
                     </button>
                     <button
                       type="button"
@@ -362,13 +374,14 @@ export function ChangesSheet({
                           cs.id,
                           () => api.commit(cs.id, { rebase: cs.stale }),
                           (r) => {
-                            const o = r as { committed: boolean; revision: number; sessions_switching: number };
+                            const o = r as { committed: boolean; revision: number; sessions_switching: number; awaiting_review?: boolean };
+                            if (o.awaiting_review) return t.awaiting;
                             return o.committed ? t.committed(o.revision, o.sessions_switching) : t.nothing;
                           },
                         )
                       }
                     >
-                      {t.commit}
+                      {cs.submitted ? t.approve : t.commit}
                     </button>
                   </div>
                 </div>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage } from "@/lib/api";
 import { RoutingError, type RoutingApi } from "@/lib/routing";
-import type { Apply, ChangesetSummary, ChangesetView, CommitOutcome, Op, Scope } from "@/types/routing";
+import type { Apply, ChangesetSummary, ChangesetView, CommitOutcome, Op, OpEffectView, Scope } from "@/types/routing";
 
 const sameScope = (a: Scope, b: Scope): boolean =>
   a === b || (typeof a === "object" && typeof b === "object" && a.session === b.session);
@@ -13,6 +13,8 @@ export interface Draft {
   error: string | null;
   /** A refusal's code (`conflict`, `invalid_draft`, …) and envelope. */
   refusal: RoutingError | null;
+  /** What the last batch of edits did besides the obvious (settings it dropped, …). */
+  lastEffects: OpEffectView[];
   /** Applies `ops`, opening the changeset first; whether they applied. */
   edit: (ops: Op[]) => Promise<boolean>;
   undo: () => Promise<void>;
@@ -33,6 +35,7 @@ export function useDraft(api: RoutingApi | null, scope: Scope | null, open: read
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<RoutingError | null>(null);
+  const [lastEffects, setLastEffects] = useState<OpEffectView[]>([]);
   const scopeKey = scope === null ? "" : typeof scope === "string" ? scope : `session:${scope.session}`;
   const adopted = useRef<string | null>(null);
 
@@ -74,12 +77,24 @@ export function useDraft(api: RoutingApi | null, scope: Scope | null, open: read
   const edit = useCallback(
     async (ops: Op[]): Promise<boolean> => {
       if (!api || !scope || ops.length === 0) return false;
+      let reloaded: ChangesetView | null = null;
       const next = await run(async () => {
         const current = view ?? (await api.open(scope));
-        return api.apply(current.id, ops);
+        try {
+          // Only on the version shown: an edit from elsewhere (an agent, the CLI) is not
+          // overwritten unseen.
+          return await api.apply(current.id, ops, view ? view.version : undefined);
+        } catch (err) {
+          if (err instanceof RoutingError && err.code === "precondition_failed") {
+            reloaded = await api.changeset(current.id);
+          }
+          throw err;
+        }
       });
+      if (reloaded) setView(reloaded);
       if (next) {
         setView(next);
+        setLastEffects(next.effects ?? []);
         onChange?.();
       }
       return next !== null;
@@ -130,6 +145,7 @@ export function useDraft(api: RoutingApi | null, scope: Scope | null, open: read
     busy,
     error,
     refusal,
+    lastEffects,
     edit,
     undo: () => step("undo"),
     redo: () => step("redo"),

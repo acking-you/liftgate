@@ -1,16 +1,16 @@
 import type * as React from "react";
-import { useMemo, useState } from "react";
-import { ArrowRight, GitBranch, Plus, Trash2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowRight, Bell, GitBranch, Plus, Trash2, X } from "lucide-react";
 import { HarnessLogo } from "@/components/Brand";
 import { CodeBlock } from "@/components/CodeBlock";
 import { clientOf, isLive, type RouteSource, type Routed, routeCounts, traffic } from "@/components/providers/model";
-import { ChangesSheet, DraftBar } from "@/components/routing/Changes";
+import { ChangesSheet, DraftBar, GraphDiffLines } from "@/components/routing/Changes";
 import { useDraft } from "@/components/routing/draft";
 import { GraphEditor } from "@/components/routing/GraphEditor";
 import { RouteMap } from "@/components/routing/RouteMap";
 import { SessionsTab } from "@/components/routing/Sessions";
 import { TracesTab } from "@/components/routing/Traces";
-import { Modal } from "@/components/ui/dialog";
+import { Modal, Sheet } from "@/components/ui/dialog";
 import { Card, Dot, EmptyState, Note, Select, Tabs, Unsupported } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { useHashRoute } from "@/hooks/useHashRoute";
@@ -19,7 +19,7 @@ import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
 import { sortProviders } from "@/lib/provider";
 import { remaining, type RoutingApi } from "@/lib/routing";
-import type { InstanceView, Overview } from "@/types/routing";
+import type { GraphCatalog, GraphDiff, HarnessInfo, InstanceView, Overview, RoutingEvent, RoutingSettings, SavedFragment } from "@/types/routing";
 
 type Tab = "overview" | "graphs" | "harnesses" | "sessions" | "traces";
 const TABS: readonly Tab[] = ["overview", "graphs", "harnesses", "sessions", "traces"];
@@ -170,7 +170,9 @@ function GraphsCard({ overview, onNew }: { overview: Overview; onNew: () => void
                 </span>
                 <span className="block text-[12px] text-fg-3">
                   {g.automatic ? t.automatic : t.instances(g.instances.length)} · {t.stages(g.stages)} · {t.sessions(g.sessions)}
-                  {g.harnesses.length > 0 && ` · ${t.usedBy(g.harnesses.map((h) => harnessMeta(h).label).join(", "))}`}
+                  {g.harnesses.length > 0 && " · " + t.usedBy(g.harnesses.map((h) => harnessMeta(h).label).join(", "))}
+                  {(g.uses ?? []).length > 0 && " · " + t.uses((g.uses ?? []).join(", "))}
+                  {(g.used_by ?? []).length > 0 && " · " + t.usedByGraphs((g.used_by ?? []).join(", "))}
                 </span>
               </span>
               <ArrowRight className="size-3.5 shrink-0 text-fg-4" aria-hidden="true" />
@@ -339,6 +341,16 @@ function GraphsTab({
                     {m.routing.overview.usedBy(summary.harnesses.map((h) => harnessMeta(h).label).join(", "))}
                   </p>
                 )}
+                {summary && ((summary.uses ?? []).length > 0 || (summary.used_by ?? []).length > 0) && (
+                  <p className="m-0 mt-1 text-[12.5px] text-fg-3">
+                    {[
+                      (summary.uses ?? []).length > 0 ? m.routing.overview.uses((summary.uses ?? []).join(", ")) : "",
+                      (summary.used_by ?? []).length > 0 ? m.routing.overview.usedByGraphs((summary.used_by ?? []).join(", ")) : "",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </p>
+                )}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {overview.default !== id && (
@@ -386,7 +398,7 @@ function GraphsTab({
                 {t.qualified}
               </label>
             </div>
-            <GraphEditor api={api} graph={graph} draft={draft} instances={instances} now={now} />
+            <GraphEditor api={api} graph={graph} draft={draft} instances={instances} now={now} graphs={overview.graphs} />
           </div>
         </section>
       )}
@@ -413,9 +425,258 @@ function GraphsTab({
   );
 }
 
+/** How routing changes are made, and the fragment library. */
+function SettingsCard({ api, tick }: { api: RoutingApi; tick: number }): React.JSX.Element {
+  const { m } = useI18n();
+  const t = m.routing.overview;
+  const settings = useRevisionResource(() => api.settings(), "routing:settings", tick);
+  const fragments = useRevisionResource(() => api.fragments(), "routing:fragments", tick);
+  const [error, setError] = useState<string | null>(null);
+  const review = settings.data?.agent_commits === "review";
+  const model = useRevisionResource(() => api.defaultModel(), "settings:model", tick);
+  const proxy = useRevisionResource(() => api.proxy(), "settings:proxy", tick);
+  const [modelInput, setModelInput] = useState<string | null>(null);
+  const [proxyInput, setProxyInput] = useState<string | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
+  const saveModel = (): void => {
+    const next = (modelInput ?? model.data?.default_model ?? "").trim();
+    if (!next) return;
+    api.setDefaultModel(next).then(
+      () => (setSavedNote(t.saved), setModelInput(null), model.reload()),
+      (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
+    );
+  };
+  const saveProxy = (): void => {
+    const next = (proxyInput ?? "").trim();
+    api.setProxy(next === "" ? null : next).then(
+      () => (setSavedNote(t.saved), setProxyInput(null), proxy.reload()),
+      (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
+    );
+  };
+  const toggle = (on: boolean): void => {
+    const next: RoutingSettings = { agent_commits: on ? "review" : "direct" };
+    api.setSettings(next).then(settings.reload, (err: unknown) => setError(String(err)));
+  };
+  return (
+    <Card title={t.settings} flush>
+      <div className="flex flex-col gap-3 px-5 py-4">
+        <label className="inline-flex items-center gap-2 text-[13px] text-fg">
+          <input type="checkbox" checked={review} disabled={!settings.data} onChange={(e) => toggle(e.target.checked)} />
+          {t.reviewAgents}
+        </label>
+        <p className="m-0 text-[12px] text-fg-3">{t.reviewHint}</p>
+        {error && <Note tone="err">{error}</Note>}
+        <div className="grid gap-3 border-t border-line pt-3 sm:grid-cols-2">
+          <label className="flex flex-col gap-1">
+            <span className="lg-label" title={t.defaultModelHint}>{t.defaultModel}</span>
+            <span className="flex gap-2">
+              <input
+                className="lg-input lg-num min-w-0 flex-1"
+                value={modelInput ?? model.data?.default_model ?? ""}
+                onChange={(e) => setModelInput(e.target.value)}
+              />
+              <button type="button" className="lg-btn" data-size="sm" disabled={modelInput === null} onClick={saveModel}>
+                {m.routing.node.save}
+              </button>
+            </span>
+            <span className="lg-hint">{t.defaultModelHint}</span>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="lg-label" title={t.proxyHint}>{t.proxy}</span>
+            <span className="flex gap-2">
+              <input
+                className="lg-input lg-num min-w-0 flex-1"
+                value={proxyInput ?? proxy.data?.proxy ?? ""}
+                placeholder="http://127.0.0.1:7890"
+                onChange={(e) => setProxyInput(e.target.value)}
+              />
+              <button type="button" className="lg-btn" data-size="sm" disabled={proxyInput === null} onClick={saveProxy}>
+                {m.routing.node.save}
+              </button>
+            </span>
+            <span className="lg-hint">{t.proxyHint}</span>
+          </label>
+        </div>
+        {savedNote && <p className="m-0 text-[12.5px] text-ok" role="status">{savedNote}</p>}
+        <div className="border-t border-line pt-3">
+          <h3 className="lg-section-title m-0">{t.fragments}</h3>
+          <p className="m-0 mt-1 text-[12px] text-fg-3">{t.fragmentsHint}</p>
+          {(fragments.data ?? []).length === 0 ? (
+            <p className="m-0 mt-2 text-[12.5px] text-fg-3">{t.noFragments}</p>
+          ) : (
+            <ul className="m-0 mt-2 flex list-none flex-col gap-1.5 p-0">
+              {(fragments.data ?? []).map((f: SavedFragment) => (
+                <li key={f.name} className="flex items-center gap-2 text-[12.5px]">
+                  <span className="lg-num font-medium text-fg">{f.name}</span>
+                  <span className="min-w-0 flex-1 truncate text-fg-3">
+                    {f.description || f.fragment.nodes.map((n) => n.instance ?? n.route ?? n.kind).join(", ")}
+                  </span>
+                  <button
+                    type="button"
+                    className="lg-btn"
+                    data-size="sm"
+                    data-variant="ghost"
+                    data-icon="true"
+                    title={m.routing.picker.deleteFragment}
+                    onClick={() => void api.deleteFragment(f.name).then(fragments.reload)}
+                  >
+                    <Trash2 aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** A change someone else made, while the dashboard was open. */
+interface Notice {
+  key: string;
+  text: string;
+  /** Graphs to show the diff of (a commit), or none. */
+  routes: string[];
+  review: boolean;
+}
+
+const authorOf = (m: ReturnType<typeof useI18n>["m"], kind: string): string =>
+  m.routing.changes.authors[kind as keyof typeof m.routing.changes.authors] ?? kind;
+
+/** Notices of commits, session changes and drafts waiting for review that others made. */
+function useNotices(api: RoutingApi, onAny: () => void): { notices: Notice[]; dismiss: (key: string) => void } {
+  const { m } = useI18n();
+  const [notices, setNotices] = useState<Notice[]>([]);
+  useEffect(
+    () =>
+      api.events((event: RoutingEvent) => {
+        onAny();
+        const push = (n: Notice): void => setNotices((all) => [n, ...all.filter((x) => x.key !== n.key)].slice(0, 5));
+        if (event.type === "committed" && event.record.author.kind !== "dashboard") {
+          push({
+            key: "c" + event.record.revision,
+            text: m.routing.overview.notice(authorOf(m, event.record.author.kind), event.record.revision) + (event.record.message ? " · " + event.record.message : ""),
+            routes: event.record.routes,
+            review: false,
+          });
+        } else if (event.type === "session_committed" && event.note.author.kind !== "dashboard") {
+          push({ key: "s" + event.changeset, text: m.routing.overview.noticeSession(authorOf(m, event.note.author.kind), event.session), routes: [], review: false });
+        } else if (event.type === "changeset" && event.change === "submitted") {
+          push({ key: "r" + event.changeset, text: m.routing.overview.noticeSubmitted(authorOf(m, event.author.kind)), routes: [], review: true });
+        }
+      }),
+    [api],
+  );
+  return { notices, dismiss: (key) => setNotices((all) => all.filter((x) => x.key !== key)) };
+}
+
+/** Notices of what others changed while the dashboard was open, each with its next step. */
+function Notices({
+  api,
+  onAny,
+  onReview,
+  onDiff,
+}: {
+  api: RoutingApi;
+  onAny: () => void;
+  onReview: () => void;
+  onDiff: (routes: string[]) => void;
+}): React.JSX.Element | null {
+  const { m } = useI18n();
+  const t = m.routing.overview;
+  const { notices, dismiss } = useNotices(api, onAny);
+  if (notices.length === 0) return null;
+  return (
+    <ul className="m-0 flex list-none flex-col gap-1.5 p-0" aria-live="polite">
+      {notices.map((n) => (
+        <li key={n.key} className="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-[12.5px] text-fg-2">
+          <Bell className="size-3.5 text-accent" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{n.text}</span>
+          {n.routes.length > 0 && (
+            <button type="button" className="lg-link text-[12.5px]" onClick={() => onDiff(n.routes)}>
+              {t.viewDiff}
+            </button>
+          )}
+          {n.review && (
+            <button type="button" className="lg-link text-[12.5px]" onClick={onReview}>
+              {t.review}
+            </button>
+          )}
+          <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" data-icon="true" title={t.dismiss} onClick={() => dismiss(n.key)}>
+            <X aria-hidden="true" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** What changed in `routes`: each graph's newest revision against the one before. */
+function CommitDiffModal({ api, routes, onClose }: { api: RoutingApi; routes: string[] | null; onClose: () => void }): React.JSX.Element {
+  const { m } = useI18n();
+  const [diffs, setDiffs] = useState<GraphDiff[]>([]);
+  useEffect(() => {
+    setDiffs([]);
+    if (!routes) return;
+    void Promise.all(
+      routes.map((id) =>
+        api
+          .graph(id)
+          .then((g) => api.revisionDiff(id, Math.max(0, (g.revision ?? 1) - 1), g.revision))
+          .then((d) => d.diff ?? null)
+          .catch(() => null),
+      ),
+    ).then((all) => setDiffs(all.filter((d): d is GraphDiff => d !== null)));
+  }, [api, routes]);
+  return (
+    <Modal open={routes !== null} onOpenChange={(o) => !o && onClose()} title={m.routing.overview.viewDiff}>
+      <ul className="m-0 mt-3 flex list-none flex-col gap-2 p-0">
+        {diffs.length === 0 ? <li className="text-[12.5px] text-fg-3">{m.routing.changes.noDiff}</li> : diffs.map((d) => <GraphDiffLines key={d.route} diff={d} />)}
+      </ul>
+    </Modal>
+  );
+}
+
+/** The models a harness sees: its graph's catalog. */
+function HarnessModels({ api, harness, onClose }: { api: RoutingApi; harness: HarnessInfo | null; onClose: () => void }): React.JSX.Element {
+  const { m } = useI18n();
+  const t = m.routing.harness;
+  const [catalog, setCatalog] = useState<GraphCatalog | null>(null);
+  useEffect(() => {
+    setCatalog(null);
+    if (harness) api.catalog(harness.effective).then(setCatalog, () => setCatalog(null));
+  }, [api, harness]);
+  return (
+    <Sheet open={harness !== null} onOpenChange={(o) => !o && onClose()} title={harness ? t.modelsTitle(harness.label) : ""} description={t.modelsHint}>
+      <div className="lg-table-wrap">
+        <table className="lg-table">
+          <thead>
+            <tr>
+              <th>{m.routing.traces.model}</th>
+              <th>{t.servedBy}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(catalog?.models ?? []).map((model) => (
+              <tr key={model.id}>
+                <td className="lg-num">{model.id}</td>
+                <td className="lg-num text-fg-3">
+                  {model.served_by.map((s) => s.instance + " " + Math.round(s.share * 100) + "%").join(", ")}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Sheet>
+  );
+}
+
 function HarnessesTab({ api, overview, draft }: { api: RoutingApi; overview: Overview; draft: ReturnType<typeof useDraft> }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.harness;
+  const [modelsOf, setModelsOf] = useState<HarnessInfo | null>(null);
   const bindings = draft.view?.config?.bindings;
   const defaultId = bindings?.default ?? overview.default;
   const graphOptions = overview.graphs.map((g) => ({ value: g.id, label: `${g.name || g.id} (${g.id})` }));
@@ -433,6 +694,7 @@ function HarnessesTab({ api, overview, draft }: { api: RoutingApi; overview: Ove
                 <th>{t.harness}</th>
                 <th>{t.launchers}</th>
                 <th>{t.graph}</th>
+                <th>{t.models}</th>
                 <th>{t.sessions}</th>
               </tr>
             </thead>
@@ -443,6 +705,7 @@ function HarnessesTab({ api, overview, draft }: { api: RoutingApi; overview: Ove
                 <td>
                   <Select value={defaultId} onChange={(v) => void draft.edit([{ op: "set_default", route: v }])} ariaLabel={t.global} options={graphOptions} />
                 </td>
+                <td className="text-fg-4">—</td>
                 <td className="text-fg-4">—</td>
               </tr>
               {overview.harnesses.map((h) => {
@@ -464,6 +727,11 @@ function HarnessesTab({ api, overview, draft }: { api: RoutingApi; overview: Ove
                         options={[{ value: "", label: t.followDefault(defaultId) }, ...graphOptions]}
                       />
                     </td>
+                    <td>
+                      <button type="button" className="lg-link text-[12.5px]" onClick={() => setModelsOf(h)}>
+                        {t.models}
+                      </button>
+                    </td>
                     <td className="lg-num">{h.sessions}</td>
                   </tr>
                 );
@@ -472,6 +740,7 @@ function HarnessesTab({ api, overview, draft }: { api: RoutingApi; overview: Ove
           </table>
         </div>
       </div>
+      <HarnessModels api={api} harness={modelsOf} onClose={() => setModelsOf(null)} />
     </section>
   );
 }
@@ -491,6 +760,7 @@ export function RoutingView(): React.JSX.Element {
   const draft = useDraft(api, "config", overview.data?.changesets, overview.reload);
   const [changesOpen, setChangesOpen] = useState(false);
   const [newGraph, setNewGraph] = useState(false);
+  const [diffRoutes, setDiffRoutes] = useState<string[] | null>(null);
 
   if (!api) {
     return (
@@ -519,6 +789,8 @@ export function RoutingView(): React.JSX.Element {
         )}
       </div>
       {data?.load_error && <Note tone="err">{data.load_error}</Note>}
+      <Notices api={api} onAny={overview.reload} onReview={() => setChangesOpen(true)} onDiff={setDiffRoutes} />
+      <CommitDiffModal api={api} routes={diffRoutes} onClose={() => setDiffRoutes(null)} />
       {!data ? (
         <Card>
           <EmptyState title={m.common.loading} hint={overview.error ?? undefined} />
@@ -530,6 +802,7 @@ export function RoutingView(): React.JSX.Element {
               <LiveRouting />
               <GraphsCard overview={data} onNew={() => setNewGraph(true)} />
               <CooldownsCard api={api} overview={data} now={now} onChange={overview.reload} />
+              <SettingsCard api={api} tick={tick} />
               <Card title={m.providers.sdkTitle} sub={m.providers.sdkSub}>
                 <CodeBlock
                   code={`# Route one launch with a graph, or name an instance

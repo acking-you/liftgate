@@ -96,3 +96,86 @@ test("countdowns read in the largest units", () => {
   expect(remaining(0, 10)).toBe("0 s");
   expect(remaining(Number.MAX_SAFE_INTEGER, 0)).toBe("∞");
 });
+
+import { coverageRows, gridOf, memberOfLeaf, moveOps, neighbor, sessionsReached, summarize } from "../src/lib/routing";
+import type { GraphCatalog, Overview } from "../src/types/routing";
+
+test("arrow keys walk the grid: left and right in a stage, up and down across stages", () => {
+  const grid = gridOf(chained, []);
+  expect(grid).toEqual([["main.agy"], ["b1"]]);
+  expect(neighbor(grid, null, "right")).toBe("main.agy");
+  expect(neighbor(grid, "main.agy", "down")).toBe("b1");
+  expect(neighbor(grid, "b1", "up")).toBe("main.agy");
+  expect(neighbor(grid, "b1", "down")).toBe("b1");
+  expect(neighbor([["a", "b", "c"], ["d"]], "c", "down")).toBe("d");
+  expect(neighbor([["a", "b", "c"]], "a", "left")).toBe("a");
+});
+
+test("coverage counts each serve under the member it lies in", () => {
+  const catalog: GraphCatalog = {
+    route: "coding",
+    revision: 1,
+    models: [
+      {
+        id: "gpt-5.4",
+        served_by: [
+          { instance: "openai", node: "n3", share: 0.7, ready: true },
+          { instance: "openai-2", node: "g1:n2", share: 0.3, ready: true },
+        ],
+      },
+      { id: "gemini", served_by: [{ instance: "agy", node: "root.agy", share: 1, ready: true }] },
+    ],
+  };
+  const members = [
+    { id: "n3", kind: "instance" as const, instance: "openai" },
+    { id: "g1", kind: "route" as const, route: "backup" },
+    { id: "root", kind: "pool" as const, auto_members: {} },
+  ];
+  const rows = coverageRows(catalog, (s) => memberOfLeaf(members, s.node));
+  expect(rows).toEqual([
+    { model: "gemini", shares: { root: 100 }, fallback: {}, single: true },
+    { model: "gpt-5.4", shares: { n3: 70, g1: 30 }, fallback: {}, single: false },
+  ]);
+  // A later stage only takes the model over after a failure.
+  const staged = coverageRows(catalog, (s) => s.instance, (s) => (s.node === "g1:n2" ? 1 : 0));
+  expect(staged.find((r) => r.model === "gpt-5.4")).toEqual({
+    model: "gpt-5.4",
+    shares: { openai: 70 },
+    fallback: { "openai-2": true },
+    single: false,
+  });
+});
+
+test("a card moved to a new stage keeps its id", () => {
+  const ops = moveOps(chained, "main.agy", null);
+  expect(ops.at(-1)).toEqual({ op: "move", route: "coding", node: "main.agy", parent: "stage" });
+  expect(ops[0]).toMatchObject({ op: "add", parent: "root", node: { id: "stage", kind: "pool", when: { errors: ["quota_exhausted"] } } });
+  expect(moveOps(chained, "b1", "main", 0)).toEqual([{ op: "move", route: "coding", node: "b1", parent: "main", index: 0 }]);
+});
+
+test("a collapsed group sums up its instances and stages", () => {
+  expect(summarize(chained.root)).toEqual({ instances: 2, stages: 2 });
+});
+
+test("a commit reaches the sessions on what it changes", () => {
+  const overview = {
+    revision: 3,
+    default: "default",
+    graphs: [
+      { id: "default", name: "", revision: 1, default: true, harnesses: [], instances: [], nodes: 1, stages: 1, automatic: true, sessions: 4 },
+      { id: "coding", name: "", revision: 2, default: false, harnesses: ["codex"], instances: [], nodes: 3, stages: 2, automatic: false, sessions: 2, uses: ["backup"] },
+      { id: "backup", name: "", revision: 1, default: false, harnesses: [], instances: [], nodes: 1, stages: 1, automatic: false, sessions: 1 },
+    ],
+    harnesses: [
+      { id: "codex", label: "Codex", route: "coding", effective: "coding", sessions: 2, launchers: [] },
+      { id: "pi", label: "Pi", effective: "default", sessions: 3, launchers: [] },
+    ],
+    cooldowns: [],
+    changesets: [],
+    history: [],
+  } satisfies Overview;
+  // Changing backup reaches coding too (it refers to backup).
+  expect(sessionsReached({ config: { graphs: [{ route: "backup", change: "changed" }] } }, overview)).toBe(3);
+  expect(sessionsReached({ config: { harness: [{ harness: "pi", to: "coding" }] } }, overview)).toBe(3);
+  expect(sessionsReached({ graph: { route: "coding", change: "changed" } }, overview)).toBe(1);
+});

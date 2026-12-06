@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useState } from "react";
-import { CircleAlert, Layers, Library, LoaderCircle, Trash2 } from "lucide-react";
+import { CircleAlert, GitBranch, Layers, Library, LoaderCircle, Trash2 } from "lucide-react";
 import { AutoUpdateCard } from "@/components/AutoUpdateCard";
 import { CopyButton } from "@/components/CopyButton";
 import {
@@ -77,6 +77,11 @@ export function SessionsView({ navigate }: ViewProps): React.JSX.Element {
   const visionOffload = snapshot?.vision_offload_enabled ?? false;
   const thresholdBps = snapshot?.cache_telemetry?.low_cache_threshold_bps ?? 5000;
   const parked = (pool?.idle_cached_sessions ?? 0) + (pool?.suspended_mcp_sessions ?? 0);
+  // The routing session each upstream session serves, as its turns report it.
+  const routingOf = new Map<string, string>();
+  for (const task of [...(snapshot?.recent_tasks ?? []), ...(snapshot?.active_tasks ?? [])]) {
+    if (task.session_id && task.routing_session) routingOf.set(task.session_id, task.routing_session);
+  }
 
   const run = async (key: string, action: () => Promise<unknown>): Promise<void> => {
     setBusy(key);
@@ -284,6 +289,19 @@ export function SessionsView({ navigate }: ViewProps): React.JSX.Element {
                     <td className="num hide-sm whitespace-nowrap">{formatSmartTime(sess.last_active_unix_ms)}</td>
                     <td className="whitespace-nowrap text-right">
                       <span className="inline-flex gap-1.5">
+                        {routingOf.has(sess.session_id) && (
+                          <Button
+                            size="sm"
+                            aria-label={m.shell.views.routing}
+                            title={m.shell.views.routing}
+                            onClick={() => {
+                              window.location.hash = "#/routing/sessions/" + (routingOf.get(sess.session_id) ?? "");
+                            }}
+                          >
+                            <GitBranch />
+                            <span className="max-md:hidden">{m.shell.views.routing}</span>
+                          </Button>
+                        )}
                         {sess.mcp && (
                           <Button
                             size="sm"

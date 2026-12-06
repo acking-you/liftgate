@@ -15,7 +15,7 @@ export type ErrorClass =
   | "any"
   | "unknown";
 
-export type NodeKind = "instance" | "pool" | "chain" | "unknown";
+export type NodeKind = "instance" | "pool" | "chain" | "route" | "unknown";
 export type Select = "weighted" | "priority" | "least_busy" | "quota" | "unknown";
 export type Stick = "session" | "request" | "unknown";
 export type AllCooling = "soonest" | "fail" | "unknown";
@@ -52,6 +52,8 @@ export interface RouteNode {
   optimization?: Record<string, unknown>;
   instance?: string;
   models?: ModelRule;
+  /** (route) The graph this node stands for. */
+  route?: string;
   members?: RouteNode[];
   auto_members?: AutoMembers;
   select?: Select;
@@ -101,6 +103,8 @@ export interface CommitRecord {
   message?: string;
   routes: string[];
   bindings: boolean;
+  /** The agent whose commit a person approved. */
+  proposed_by?: Author;
 }
 
 export type Scope = "config" | { session: string };
@@ -114,6 +118,17 @@ export interface ChangesetSummary {
   ops: number;
   base_revision: number;
   stale: boolean;
+  /** Bumped by every change: what `If-Match` compares. */
+  version: number;
+  /** An agent committed it and it waits for a person. */
+  submitted?: Submission;
+}
+
+export interface Submission {
+  at_ms: number;
+  author: Author;
+  message?: string;
+  apply: Apply;
 }
 
 export interface Issue {
@@ -150,13 +165,21 @@ export interface SessionDraftView {
   pins?: Record<string, string>;
 }
 
+/** What one edit did besides the obvious. */
+export interface OpEffectView {
+  created?: string[];
+  /** Settings a node lost in its new place (`node.field`). */
+  dropped?: string[];
+  routes?: string[];
+}
+
 export interface ChangesetView extends ChangesetSummary {
   config?: RoutingConfig;
   session?: SessionDraftView;
   can_undo: boolean;
   can_redo: boolean;
   report: ValidationReport;
-  effects?: Array<{ created?: string[]; dropped?: string[]; routes?: string[] }>;
+  effects?: OpEffectView[];
 }
 
 export interface NodeChange {
@@ -199,6 +222,9 @@ export interface CommitOutcome {
   apply: Apply;
   sessions_switching: number;
   session?: string;
+  /** An agent's commit waits for a person (the routing settings ask for review). */
+  awaiting_review?: boolean;
+  changeset?: string;
 }
 
 export interface GraphSummary {
@@ -212,6 +238,10 @@ export interface GraphSummary {
   stages: number;
   automatic: boolean;
   sessions: number;
+  /** Graphs its route nodes stand for. */
+  uses?: string[];
+  /** Graphs with a route node that stands for it. */
+  used_by?: string[];
 }
 
 export interface HarnessInfo {
@@ -289,6 +319,11 @@ export interface SessionView {
   graph: TraceGraphRef;
   chosen_graph?: string;
   overlay_base?: string;
+  /** The base graph's revision when the tuned copy was made, and now. */
+  overlay_base_revision?: number;
+  overlay_base_live?: number;
+  /** Changes committed to its own routing, oldest first. */
+  notes?: SessionNote[];
   place: { bindings?: Record<string, string>; pins?: Record<string, string>; stages?: Record<string, number> };
   bound: BoundMember[];
   pending?: { on_user_turn: boolean; committed_ms: number; overlay?: boolean; graph?: string | null; routes: string[] };
@@ -351,13 +386,14 @@ export type Op =
   | { op: "update"; route?: string; node: string; set?: Record<string, unknown>; clear?: string[] }
   | { op: "wrap"; route?: string; nodes: string[]; kind: "pool" | "chain"; id?: string }
   | { op: "unwrap"; route?: string; node: string }
-  | { op: "paste"; route?: string; fragment: Fragment; at?: string; axis: "horizontal" | "vertical" | "inside" }
+  | { op: "paste"; route?: string; fragment?: Fragment; library?: string; at?: string; axis: "horizontal" | "vertical" | "inside" }
   | { op: "replace"; route?: string; document: RouteGraph }
   | { op: "set_default"; route: string }
   | { op: "bind_harness"; harness: string; route: string | null }
   | { op: "rebind"; instance: string | null }
   | { op: "use_route"; route: string | null }
-  | { op: "reset_overlay" };
+  | { op: "reset_overlay" }
+  | { op: "rebase_overlay" };
 
 export interface SimulateInput {
   model?: string;
@@ -368,3 +404,55 @@ export interface SimulateInput {
   seed?: number;
   new_user_turn?: boolean;
 }
+
+export type NoteKind = "tuned" | "reset" | "rebound" | "moved_graph" | "saved_as";
+
+/** A change committed to one session's own routing. */
+export interface SessionNote {
+  at_ms: number;
+  turn: number;
+  author: Author;
+  changes: NoteKind[];
+  message?: string;
+  apply: Apply;
+  proposed_by?: Author;
+}
+
+export interface RoutingSettings {
+  agent_commits: "direct" | "review" | "unknown";
+}
+
+export interface SavedFragment {
+  name: string;
+  description?: string;
+  fragment: Fragment;
+  saved_ms: number;
+  author: Author;
+}
+
+/** Failed attempts in recent traces, by error class and instance. */
+export interface FailureStats {
+  since_ms: number;
+  traces: number;
+  classes: Record<string, number>;
+  instances: Record<string, Record<string, number>>;
+}
+
+export interface RevisionDiff {
+  route: string;
+  from: number;
+  to: number;
+  diff?: GraphDiff;
+  before: RouteGraph;
+  after: RouteGraph;
+}
+
+export type ChangesetChange = "opened" | "edited" | "submitted" | "committed" | "discarded";
+
+/** `GET /api/routing/events`: what changed in routing. */
+export type RoutingEvent =
+  | { type: "committed"; changeset: string; record: CommitRecord }
+  | { type: "session_committed"; changeset: string; session: string; note: SessionNote }
+  | { type: "changeset"; changeset: string; scope: Scope; change: ChangesetChange; author: Author; at_ms: number }
+  | { type: "settings"; settings: RoutingSettings; at_ms: number }
+  | { type: "fragments"; name: string; at_ms: number };
