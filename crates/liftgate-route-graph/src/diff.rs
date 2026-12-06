@@ -110,30 +110,55 @@ fn index(graph: &RouteGraph) -> BTreeMap<&NodeId, Placed<'_>> {
 
 /// The settings of a node that differ, ignoring its children (their own entries cover them).
 fn changed_fields(a: &Node, b: &Node) -> Vec<String> {
+    // Every field is named, so a new one is compared here or left out on purpose: the id is
+    // what nodes are matched by, and children are compared as nodes of their own.
+    let Node {
+        id: _,
+        kind,
+        label,
+        weight,
+        model_weights,
+        when,
+        optimization,
+        instance,
+        models,
+        route,
+        members: _,
+        auto_members,
+        select,
+        stick,
+        failover,
+        when_all_cooling,
+        stages: _,
+        return_policy,
+        max_attempts,
+        max_failover_ms,
+        extra,
+    } = a;
     let mut out = Vec::new();
-    let mut check = |name: &str, same: bool| {
+    let mut check = |field: &str, same: bool| {
         if !same {
-            out.push(name.to_owned());
+            out.push(field.to_owned());
         }
     };
-    check("kind", a.kind == b.kind);
-    check("label", a.label == b.label);
-    check("weight", a.weight == b.weight);
-    check("model_weights", a.model_weights == b.model_weights);
-    check("when", a.when == b.when);
-    check("optimization", a.optimization == b.optimization);
-    check("instance", a.instance == b.instance);
-    check("models", a.models == b.models);
-    check("route", a.route == b.route);
-    check("auto_members", a.auto_members == b.auto_members);
-    check("select", a.select == b.select);
-    check("stick", a.stick == b.stick);
-    check("failover", a.failover == b.failover);
-    check("when_all_cooling", a.when_all_cooling == b.when_all_cooling);
-    check("return", a.return_policy == b.return_policy);
-    check("max_attempts", a.max_attempts == b.max_attempts);
-    check("max_failover_ms", a.max_failover_ms == b.max_failover_ms);
-    check("extra", a.extra == b.extra);
+    check("kind", *kind == b.kind);
+    check("label", *label == b.label);
+    check("weight", *weight == b.weight);
+    check("model_weights", *model_weights == b.model_weights);
+    check("when", *when == b.when);
+    check("optimization", *optimization == b.optimization);
+    check("instance", *instance == b.instance);
+    check("models", *models == b.models);
+    check("route", *route == b.route);
+    check("auto_members", *auto_members == b.auto_members);
+    check("select", *select == b.select);
+    check("stick", *stick == b.stick);
+    check("failover", *failover == b.failover);
+    check("when_all_cooling", *when_all_cooling == b.when_all_cooling);
+    check("return", *return_policy == b.return_policy);
+    check("max_attempts", *max_attempts == b.max_attempts);
+    check("max_failover_ms", *max_failover_ms == b.max_failover_ms);
+    check("extra", *extra == b.extra);
     out
 }
 
@@ -146,19 +171,32 @@ pub fn diff_graphs(old: Option<&RouteGraph>, new: Option<&RouteGraph>) -> Option
         (Some(graph), None) => Some(GraphDiff::new(graph.id.clone(), GraphChange::Removed)),
         (Some(old), Some(new)) => {
             let mut diff = GraphDiff::new(new.id.clone(), GraphChange::Changed);
-            let mut field = |name: &str, same: bool| {
+            // Every field is named, so a new one is compared here or left out on purpose: the
+            // id is the graph's key, the revision is what a commit bumps, and the root is
+            // compared node by node below.
+            let RouteGraph {
+                id: _,
+                name,
+                revision: _,
+                preferred,
+                on_unknown_model,
+                catalog,
+                root: _,
+                extra,
+            } = old;
+            let mut field = |label: &str, same: bool| {
                 if !same {
-                    diff.fields.push(name.to_owned());
+                    diff.fields.push(label.to_owned());
                 }
             };
-            field("name", old.name == new.name);
-            field("preferred", old.preferred == new.preferred);
+            field("name", *name == new.name);
+            field("preferred", *preferred == new.preferred);
             field(
                 "on_unknown_model",
-                old.on_unknown_model == new.on_unknown_model,
+                *on_unknown_model == new.on_unknown_model,
             );
-            field("catalog", old.catalog == new.catalog);
-            field("extra", old.extra == new.extra);
+            field("catalog", *catalog == new.catalog);
+            field("extra", *extra == new.extra);
             let before = index(old);
             let after = index(new);
             for (id, placed) in &after {

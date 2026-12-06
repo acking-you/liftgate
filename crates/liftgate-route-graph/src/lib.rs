@@ -30,7 +30,9 @@ pub use compile::{CKind, CNode, CompiledGraph, leaf_serves, split_qualified_mode
 pub use diff::{
     ConfigDiff, GraphChange, GraphDiff, HarnessChange, NodeChange, diff_configs, diff_graphs,
 };
-pub use directory::{InstanceDirectory, StaticDirectory};
+pub use directory::InstanceDirectory;
+#[cfg(any(test, feature = "test-support"))]
+pub use directory::StaticDirectory;
 pub use error_class::{AutoCooldown, ErrorClass};
 pub use fragment::{Axis, FRAGMENT_MARKER, Fragment};
 pub use ids::{IdAllocator, MAX_NODE_ID_BYTES, NodeId, NodeIdError};
@@ -39,7 +41,7 @@ pub use model::{
     DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, HARNESSES, MAX_DEPTH, MAX_EXPANDED_NODES,
     MAX_GRAPHS, MAX_NODES, MAX_REFERENCE_DEPTH, MAX_SLOW_START_MS, MAX_STAGES, MIN_SLOW_START_MS,
     ModelRule, Node, NodeKind, ReturnPolicy, RouteGraph, RoutingConfig, Select, Stick,
-    UnknownModel, When, harness_label, is_known_harness, normalize_harness,
+    UnknownModel, When, is_known_harness, normalize_harness,
 };
 pub use ops::{
     GraphField, GraphPatch, NodeField, NodePatch, Op, OpEffect, OpError, apply_config_op,

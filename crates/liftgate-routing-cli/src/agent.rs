@@ -3,11 +3,11 @@
 
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
-use crate::cli::{GuideArgs, McpArgs};
-use crate::error::CliError;
-use crate::provider_cmd::{GatewayLink, gateway_link};
-use crate::route_cmd::LAUNCH_ID_ENV;
-use crate::state::StatePaths;
+use liftgate_core::cli::{GuideArgs, McpArgs};
+use liftgate_core::client::LAUNCH_ID_ENV;
+use liftgate_core::error::CliError;
+use liftgate_core::provider_cmd::{GatewayLink, gateway_link};
+use liftgate_core::state::StatePaths;
 
 /// The longest MCP message read from standard input.
 const MAX_MCP_LINE_BYTES: u64 = 8 * 1024 * 1024;

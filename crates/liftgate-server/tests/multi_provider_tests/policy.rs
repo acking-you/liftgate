@@ -312,12 +312,8 @@ async fn requests_that_fail_to_parse_or_normalize_keep_their_raw_body() {
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri} {body}");
         // Captures are written in the background with bounded write slots; wait for this one
         // so the next request never finds the slots busy.
-        for _ in 0..50 {
-            if telemetry.context_captures().records.len() > idx {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
+        telemetry.context_captures_written().await;
+        assert_eq!(telemetry.context_captures().records.len(), idx + 1);
     }
 
     let listed = telemetry.context_captures();

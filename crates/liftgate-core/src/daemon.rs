@@ -100,7 +100,7 @@ impl ActiveGatewayTarget {
     pub fn launch_env(&self) -> Vec<(String, String)> {
         let mut env = vec![("LIFTGATE_URL".to_owned(), self.client.base_url().to_owned())];
         if let Some(launch) = &self.launch {
-            env.push((crate::route_cmd::LAUNCH_ID_ENV.to_owned(), launch.clone()));
+            env.push((crate::client::LAUNCH_ID_ENV.to_owned(), launch.clone()));
         }
         if let Some(key) = self
             .api_key

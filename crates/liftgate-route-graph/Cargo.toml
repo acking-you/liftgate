@@ -9,6 +9,8 @@ repository.workspace = true
 
 [features]
 default = []
+# `StaticDirectory`, a fixed instance directory for the tests of dependent crates.
+test-support = []
 
 [dependencies]
 liftgate-types = { workspace = true }

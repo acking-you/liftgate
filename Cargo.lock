@@ -968,6 +968,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-cli-ui"
+version = "0.3.20"
+dependencies = [
+ "comfy-table",
+ "crossterm",
+ "liftgate-core",
+ "liftgate-display-format",
+ "liftgate-transfer-progress",
+ "owo-colors",
+ "tokio",
+]
+
+[[package]]
 name = "liftgate-codemode-js"
 version = "0.3.20"
 
@@ -994,7 +1007,6 @@ dependencies = [
  "dunce",
  "flate2",
  "libc",
- "liftgate-api-catalog",
  "liftgate-auto-update",
  "liftgate-cli-args",
  "liftgate-desktop-catalog",
@@ -1005,7 +1017,6 @@ dependencies = [
  "liftgate-provider-instances",
  "liftgate-provider-quota",
  "liftgate-proxy-env",
- "liftgate-route-graph",
  "liftgate-routing",
  "liftgate-server",
  "liftgate-transfer-progress",
@@ -1240,6 +1251,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-routing-cli"
+version = "0.3.20"
+dependencies = [
+ "comfy-table",
+ "liftgate-api-catalog",
+ "liftgate-cli-ui",
+ "liftgate-core",
+ "liftgate-route-graph",
+ "liftgate-routing",
+ "liftgate-server",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "liftgate-routing-store"
 version = "0.3.20"
 dependencies = [
@@ -1396,14 +1424,13 @@ dependencies = [
  "liftgate-auto-update",
  "liftgate-auto-update-tui",
  "liftgate-cli-args",
+ "liftgate-cli-ui",
  "liftgate-core",
- "liftgate-display-format",
- "liftgate-route-graph",
  "liftgate-routing",
+ "liftgate-routing-cli",
  "liftgate-server",
  "liftgate-transfer-progress",
  "liftgate-types",
- "owo-colors",
  "ratatui",
  "serde",
  "serde_json",

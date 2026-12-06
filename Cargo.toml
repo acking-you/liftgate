@@ -49,6 +49,8 @@ members = [
     "crates/liftgate-config-defaults",
     "crates/liftgate-cli-args",
     "crates/liftgate-core",
+    "crates/liftgate-cli-ui",
+    "crates/liftgate-routing-cli",
     "crates/liftgate-tui",
     "crates/liftgate",
 ]
@@ -111,6 +113,8 @@ liftgate-transfer-progress = { path = "crates/liftgate-transfer-progress" }
 liftgate-config-defaults = { path = "crates/liftgate-config-defaults" }
 liftgate-cli-args = { path = "crates/liftgate-cli-args" }
 liftgate-core = { path = "crates/liftgate-core", default-features = false }
+liftgate-cli-ui = { path = "crates/liftgate-cli-ui", default-features = false }
+liftgate-routing-cli = { path = "crates/liftgate-routing-cli", default-features = false }
 liftgate-tui = { path = "crates/liftgate-tui", default-features = false }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }

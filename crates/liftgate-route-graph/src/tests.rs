@@ -18,6 +18,13 @@ fn rid(s: &str) -> RouteId {
     RouteId::try_new(s).unwrap()
 }
 
+fn harness_label(id: &str) -> &'static str {
+    HARNESSES
+        .iter()
+        .find(|(known, _)| *known == id)
+        .map_or("Other clients", |(_, label)| label)
+}
+
 fn dir() -> StaticDirectory {
     StaticDirectory::default()
         .with(
@@ -664,15 +671,11 @@ fn compiling_expands_automatic_members_and_finds_paths() {
 #[test]
 fn leaves_serve_listed_mapped_and_declared_models() {
     let mut rule = ModelRule::default();
-    assert_eq!(leaf_serves(&rule, Some(true), "m"), Some("m".to_owned()));
+    assert_eq!(leaf_serves(&rule, Some(true), "m"), Some("m"));
     assert_eq!(leaf_serves(&rule, Some(false), "m"), None);
     assert_eq!(leaf_serves(&rule, None, "m"), None);
     rule.only = vec!["m".into()];
-    assert_eq!(
-        leaf_serves(&rule, None, "m"),
-        Some("m".to_owned()),
-        "declared by only"
-    );
+    assert_eq!(leaf_serves(&rule, None, "m"), Some("m"), "declared by only");
     assert_eq!(
         leaf_serves(&rule, Some(true), "n"),
         None,
@@ -684,14 +687,8 @@ fn leaves_serve_listed_mapped_and_declared_models() {
         ("fast".into(), "gpt-5-mini".into()),
         ("*".into(), "gpt-5.4".into()),
     ]);
-    assert_eq!(
-        leaf_serves(&rule, Some(false), "fast"),
-        Some("gpt-5-mini".to_owned())
-    );
-    assert_eq!(
-        leaf_serves(&rule, Some(false), "other"),
-        Some("gpt-5.4".to_owned())
-    );
+    assert_eq!(leaf_serves(&rule, Some(false), "fast"), Some("gpt-5-mini"));
+    assert_eq!(leaf_serves(&rule, Some(false), "other"), Some("gpt-5.4"));
 
     let instances = [pid("openai")];
     assert_eq!(
@@ -714,11 +711,11 @@ fn harness_ids_normalize_to_known_ones() {
         .bindings
         .harness
         .insert("codex".into(), RouteId::default_route());
-    let (graph, bound) = config.graph_for_harness(Some("codex")).unwrap();
-    assert!(bound);
+    let (graph, source) = config.graph_for_harness(Some("codex")).unwrap();
+    assert_eq!(source, RouteSource::Harness);
     assert_eq!(graph.id, RouteId::default_route());
-    let (_, bound) = config.graph_for_harness(Some("pi")).unwrap();
-    assert!(!bound);
+    let (_, source) = config.graph_for_harness(Some("pi")).unwrap();
+    assert_eq!(source, RouteSource::Default);
 }
 
 fn backup() -> RouteGraph {

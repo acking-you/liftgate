@@ -172,16 +172,4 @@ impl RouteGraph {
         let (&last, parent_path) = path.split_last()?;
         Some((self.root.at_path(parent_path)?, last))
     }
-
-    /// Leaves of `instance`, in tree order.
-    #[must_use]
-    pub fn leaves_of(&self, instance: &ProviderId) -> Vec<NodeId> {
-        let mut out = Vec::new();
-        self.root.visit(&mut |node, _| {
-            if node.kind == NodeKind::Instance && node.instance.as_ref() == Some(instance) {
-                out.push(node.id.clone());
-            }
-        });
-        out
-    }
 }

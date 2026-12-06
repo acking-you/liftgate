@@ -6,6 +6,12 @@ fn keys(list: &[&str]) -> Vec<String> {
     list.iter().map(|k| (*k).to_owned()).collect()
 }
 
+/// Whether `path` holds sessions of an earlier version.
+fn is_legacy_file(path: &std::path::Path) -> bool {
+    liftgate_state_file::read_json_lenient::<StoredSessions>(path)
+        .is_some_and(|stored| !stored.entries.is_empty())
+}
+
 #[test]
 fn keys_find_their_session_and_new_keys_join_it() {
     let reg = SessionRegistry::in_memory();

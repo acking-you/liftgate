@@ -206,7 +206,7 @@ pub struct GatewayDirectory<'a> {
     telemetry: Option<&'a TelemetryHub>,
     /// Plan quota as last read: `quota` pools rank by it, quota cooldowns end at its reset.
     quota: Option<&'a liftgate_provider_quota::QuotaCache>,
-    catalogs: RefCell<HashMap<ProviderId, Vec<String>>>,
+    catalogs: RefCell<HashMap<ProviderId, Arc<[String]>>>,
 }
 
 impl<'a> GatewayDirectory<'a> {
@@ -256,11 +256,11 @@ impl InstanceDirectory for GatewayDirectory<'_> {
             .is_some_and(|p| p.driver.family() != ProviderFamily::StatelessHttp)
     }
 
-    fn models(&self, id: &ProviderId) -> Vec<String> {
+    fn models(&self, id: &ProviderId) -> Arc<[String]> {
         if let Some(cached) = self.catalogs.borrow().get(id) {
-            return cached.clone();
+            return Arc::clone(cached);
         }
-        let models = self
+        let models: Arc<[String]> = self
             .live
             .and_then(|live| live.live_models(id))
             .or_else(|| {
@@ -268,10 +268,11 @@ impl InstanceDirectory for GatewayDirectory<'_> {
                     .catalog_for(id)
                     .map(|catalog| catalog.into_iter().map(|m| m.id).collect())
             })
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .into();
         self.catalogs
             .borrow_mut()
-            .insert(id.clone(), models.clone());
+            .insert(id.clone(), Arc::clone(&models));
         models
     }
 
@@ -360,7 +361,7 @@ impl<D: InstanceDirectory> InstanceDirectory for ForceReady<'_, D> {
     fn stateful(&self, id: &ProviderId) -> bool {
         self.inner.stateful(id)
     }
-    fn models(&self, id: &ProviderId) -> Vec<String> {
+    fn models(&self, id: &ProviderId) -> Arc<[String]> {
         self.inner.models(id)
     }
     fn in_flight(&self, id: &ProviderId) -> u32 {

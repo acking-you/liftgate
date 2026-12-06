@@ -527,5 +527,6 @@ pub use fleet::*;
 mod providers;
 pub use providers::*;
 
-mod routes;
-pub use routes::{run_cooldown, run_guide, run_mcp, run_route, run_session, run_trace};
+pub use liftgate_routing_cli::render::{
+    run_cooldown, run_guide, run_mcp, run_route, run_session, run_trace,
+};

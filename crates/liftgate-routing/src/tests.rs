@@ -356,7 +356,7 @@ fn invalid_drafts_are_not_committed_and_batches_are_all_or_nothing() {
     assert_eq!(after.summary.ops, before);
     assert!(!after.config.unwrap().graphs.contains_key(&rid("y")));
     // Undo and redo.
-    routing.undo(&cs, &dir()).unwrap();
+    routing.step_back(&cs, true, None, NOW, &dir()).unwrap();
     assert!(
         !routing
             .changeset(&cs)
@@ -366,7 +366,7 @@ fn invalid_drafts_are_not_committed_and_batches_are_all_or_nothing() {
             .graphs
             .contains_key(&rid("x"))
     );
-    routing.redo(&cs, &dir()).unwrap();
+    routing.step_back(&cs, false, None, NOW, &dir()).unwrap();
     assert!(
         routing
             .changeset(&cs)
@@ -789,6 +789,18 @@ fn failures_nothing_takes_over_cool_the_instance_and_fail_the_trace() {
         .unwrap();
     assert_eq!(trace.result.status, TraceStatus::Failed);
     assert_eq!(trace.result.error, Some(ErrorClass::QuotaExhausted));
+    // Failed attempts are counted by class and by instance, per graph.
+    let stats = routing.failure_stats(Some("default"), NOW - 1);
+    assert_eq!(stats.traces, 1);
+    assert_eq!(stats.classes.get("quota_exhausted"), Some(&1));
+    assert_eq!(
+        stats
+            .instances
+            .get("openai")
+            .and_then(|m| m.get("quota_exhausted")),
+        Some(&1)
+    );
+    assert_eq!(routing.failure_stats(Some("coding"), 0).traces, 0);
     assert!(routing.clear_cooldowns(&pid("openai"), None, NOW + 6));
 }
 
@@ -811,10 +823,7 @@ fn a_keyless_request_is_remembered_once_it_has_a_key() {
     let remember = outcome.remember.unwrap();
     let session = routing.remember(&remember, &keys("conv:abc"), NOW).unwrap();
     assert_eq!(
-        routing
-            .sessions()
-            .find(&keys("conv:abc"), NOW)
-            .map(|s| s.id),
+        routing.sessions.find(&keys("conv:abc"), NOW).map(|s| s.id),
         Some(session)
     );
 }
@@ -850,19 +859,13 @@ fn the_configuration_and_drafts_survive_a_restart() {
             )
             .unwrap();
         run(&routing, request("gpt-5.4", "sess:id:keep", true), NOW);
-        let (path, stored) = routing.take_sessions_to_write().unwrap();
-        liftgate_state_file::write_json_private(&path, &stored).unwrap();
+        assert!(routing.flush_sessions().unwrap());
     }
     let routing = Routing::open(Some(&root), &dir(), NOW);
     assert_eq!(routing.revision(), 1);
     assert!(routing.graph(&rid("coding")).is_some());
     assert_eq!(routing.changesets().len(), 1, "the draft is still there");
-    assert!(
-        routing
-            .sessions()
-            .find(&keys("sess:id:keep"), NOW)
-            .is_some()
-    );
+    assert!(routing.sessions.find(&keys("sess:id:keep"), NOW).is_some());
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -888,7 +891,10 @@ fn catalogs_list_models_with_their_instances_and_shares() {
     let overview = routing.overview(NOW);
     assert_eq!(overview.graphs.len(), 1);
     assert!(overview.graphs[0].automatic && overview.graphs[0].default);
-    assert_eq!(overview.harnesses.len(), 8);
+    assert_eq!(
+        overview.harnesses.len(),
+        liftgate_route_graph::HARNESSES.len()
+    );
 }
 
 fn agent() -> Author {
@@ -1028,14 +1034,14 @@ fn editing_a_submitted_draft_takes_the_submission_back_and_versions_guard_edits(
         .commit(&cs, &CommitOptions::default(), agent(), NOW, &dir())
         .unwrap();
     assert!(routing.changeset(&cs).unwrap().summary.submitted.is_some());
-    routing.undo(&cs, &dir()).unwrap();
+    routing.step_back(&cs, true, None, NOW, &dir()).unwrap();
     assert!(routing.changeset(&cs).unwrap().summary.submitted.is_none());
 }
 
 #[test]
 fn the_fragment_library_saves_pastes_by_name_and_deletes() {
     let routing = Routing::in_memory(&dir(), NOW);
-    let fragment = Fragment::of(vec![Node::instance(nid_any(), pid("anthropic"))]);
+    let fragment = Fragment::of(vec![Node::instance(NodeId::default(), pid("anthropic"))]);
     let bad = SavedFragment {
         name: "-bad".into(),
         description: String::new(),
@@ -1090,10 +1096,6 @@ fn the_fragment_library_saves_pastes_by_name_and_deletes() {
     assert!(graph.root.instances().contains(&pid("anthropic")));
     assert!(routing.delete_fragment("claude-backup", NOW).unwrap());
     assert!(routing.fragments().is_empty());
-}
-
-fn nid_any() -> NodeId {
-    NodeId::default()
 }
 
 #[test]
@@ -1218,25 +1220,4 @@ fn a_tuned_graph_is_made_again_on_a_newer_base_and_noted_on_the_session() {
     let graph = rebased.session.unwrap().graph;
     assert_eq!(graph.name, "Everything");
     assert_eq!(graph.root.label.as_deref(), Some("tuned"));
-}
-
-#[test]
-fn failure_stats_count_failed_attempts_by_class() {
-    let routing = Routing::in_memory(&dir(), NOW);
-    let (mut routed, _) = routing
-        .route(request("gpt-5.4", "sess:id:s", true), &dir(), NOW)
-        .unwrap();
-    let _ = routing.failed(&mut routed, ErrorClass::RateLimited, None, NOW + 1, &dir());
-    routing.gave_up(routed, Some(ErrorClass::RateLimited), NOW + 1);
-    let stats = routing.failure_stats(Some("default"), NOW - 1);
-    assert_eq!(stats.traces, 1);
-    assert_eq!(stats.classes.get("rate_limited"), Some(&1));
-    assert_eq!(
-        stats
-            .instances
-            .get("openai")
-            .and_then(|m| m.get("rate_limited")),
-        Some(&1)
-    );
-    assert_eq!(routing.failure_stats(Some("coding"), 0).traces, 0);
 }

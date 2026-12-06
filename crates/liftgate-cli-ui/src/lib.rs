@@ -6,10 +6,13 @@
 //! `NO_COLOR`, `TERM=dumb`, `CLICOLOR_FORCE`, and `IsTerminal` independently on
 //! stdout and stderr so piped output stays 100% ANSI-free.
 
+#![forbid(unsafe_code)]
+
 use std::env;
 use std::fmt::Write as _;
 use std::io::{IsTerminal as _, Write as _, stderr, stdout};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use comfy_table::{Attribute, Cell, CellAlignment, Color, ContentArrangement, Table, presets};
@@ -24,6 +27,16 @@ pub use liftgate_display_format::{
     format_tokens, format_transfer_rate, format_utc_hms, progress_bar,
 };
 use liftgate_transfer_progress::{TransferProgress, TransferStage};
+
+/// Set while an interactive full-screen session (the cockpit) owns the terminal: helpers that
+/// would draw on it, such as spinners and progress lines, stay quiet.
+pub static FULL_SCREEN_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a full-screen session owns the terminal.
+#[must_use]
+pub fn full_screen_active() -> bool {
+    FULL_SCREEN_ACTIVE.load(Ordering::Relaxed)
+}
 
 const FALLBACK_TABLE_WIDTH: u16 = 120;
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -399,7 +412,7 @@ pub struct Spinner {
 impl Spinner {
     #[must_use]
     pub fn start(message: impl Into<String>) -> Self {
-        if crate::tui::is_tui_raw_active() {
+        if full_screen_active() {
             return Self {
                 stop_tx: None,
                 join_handle: None,
@@ -497,7 +510,7 @@ pub struct TransferProgressDisplay {
 impl TransferProgressDisplay {
     #[must_use]
     pub fn start(mut progress_rx: watch::Receiver<TransferProgress>) -> Self {
-        if crate::tui::is_tui_raw_active() {
+        if full_screen_active() {
             return Self {
                 stop_tx: None,
                 join_handle: None,

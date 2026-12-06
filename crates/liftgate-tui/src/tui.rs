@@ -7,7 +7,7 @@
 use std::io::{IsTerminal as _, Stdout, stdin, stdout};
 use std::net::SocketAddr;
 use std::sync::Once;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use crossterm::{
@@ -63,14 +63,8 @@ enum TuiActionError {
     Cli(#[from] CliError),
 }
 
-static TUI_RAW_ACTIVE: AtomicBool = AtomicBool::new(false);
+use crate::ui::FULL_SCREEN_ACTIVE as TUI_RAW_ACTIVE;
 static TUI_PANIC_HOOK_ONCE: Once = Once::new();
-
-/// Returns `true` while an interactive `ratatui` alternate-screen session owns the terminal.
-#[must_use]
-pub fn is_tui_raw_active() -> bool {
-    TUI_RAW_ACTIVE.load(Ordering::Relaxed)
-}
 
 const BRAILLE_SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 

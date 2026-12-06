@@ -15,7 +15,7 @@ use liftgate_types::provider::ProviderId;
 use serde::{Deserialize, Serialize};
 
 use crate::changeset::ChangesetSummary;
-use crate::request::{RouteError, RouteRequest};
+use crate::request::{RouteError, RouteRequest, effective_graph};
 use crate::{ACTIVE_WINDOW_MS, Routing, lock};
 
 /// The whole routing picture.
@@ -276,7 +276,22 @@ impl Routing {
     #[must_use]
     pub fn graphs(&self, now_ms: u64) -> Vec<GraphSummary> {
         let snapshot = self.read_live().current.clone();
-        let sessions = self.sessions.list(now_ms);
+        // Sessions whose latest request used each graph, counted in one pass.
+        let mut sessions: BTreeMap<&str, usize> = snapshot
+            .config
+            .graphs
+            .keys()
+            .map(|id| (id.as_str(), 0))
+            .collect();
+        self.sessions.for_each(now_ms, |s| {
+            if let Some(n) = s
+                .last
+                .as_ref()
+                .and_then(|l| sessions.get_mut(l.graph.as_str()))
+            {
+                *n = n.saturating_add(1);
+            }
+        });
         snapshot
             .config
             .graphs
@@ -289,7 +304,7 @@ impl Routing {
                     revision: graph.revision,
                     default: graph.id == snapshot.config.bindings.default,
                     harnesses: snapshot.config.harnesses_of(&graph.id),
-                    instances: compiled.map(|c| c.instances()).unwrap_or_default(),
+                    instances: compiled.map(|c| c.instances().to_vec()).unwrap_or_default(),
                     nodes: graph.root.count(),
                     stages: if graph.root.kind == liftgate_route_graph::NodeKind::Chain {
                         graph.root.stages.len()
@@ -299,14 +314,7 @@ impl Routing {
                     automatic: graph.root.auto_members.is_some(),
                     uses: graph.references().into_iter().collect(),
                     used_by: snapshot.config.graphs_referring_to(&graph.id),
-                    sessions: sessions
-                        .iter()
-                        .filter(|s| {
-                            s.last
-                                .as_ref()
-                                .is_some_and(|l| l.graph == graph.id.as_str())
-                        })
-                        .count(),
+                    sessions: sessions.get(graph.id.as_str()).copied().unwrap_or(0),
                 }
             })
             .collect()
@@ -316,7 +324,14 @@ impl Routing {
     #[must_use]
     pub fn harnesses(&self, now_ms: u64) -> Vec<HarnessInfo> {
         let config = self.config();
-        let sessions = self.sessions.list(now_ms);
+        // Sessions per harness, counted in one pass.
+        let mut sessions: BTreeMap<&'static str, usize> = BTreeMap::new();
+        self.sessions.for_each(now_ms, |s| {
+            let harness =
+                liftgate_route_graph::normalize_harness(s.harness.as_deref().unwrap_or("other"));
+            let n = sessions.entry(harness).or_insert(0);
+            *n = n.saturating_add(1);
+        });
         HARNESSES
             .iter()
             .map(|(id, label)| {
@@ -328,14 +343,7 @@ impl Routing {
                         .clone()
                         .unwrap_or_else(|| config.bindings.default.clone()),
                     route,
-                    sessions: sessions
-                        .iter()
-                        .filter(|s| {
-                            liftgate_route_graph::normalize_harness(
-                                s.harness.as_deref().unwrap_or("other"),
-                            ) == *id
-                        })
-                        .count(),
+                    sessions: sessions.get(id).copied().unwrap_or(0),
                     launchers: launchers_of(id),
                 }
             })
@@ -356,14 +364,7 @@ impl Routing {
         dir: &impl InstanceDirectory,
         now_ms: u64,
     ) -> Result<GraphCatalog, RouteError> {
-        let session = self.sessions.find(&req.keys, now_ms);
-        let harness = req
-            .harness
-            .clone()
-            .or_else(|| session.as_ref().and_then(|s| s.harness.clone()));
-        let snapshot = self.snapshot_for(session.as_ref(), true);
-        let (compiled, _, _) =
-            self.pick_graph(req, session.as_ref(), harness.as_deref(), &snapshot)?;
+        let compiled = self.graph_for(req, now_ms)?;
         Ok(catalog_of(&compiled, dir))
     }
 
@@ -460,14 +461,13 @@ impl Routing {
         now_ms: u64,
         detail: bool,
     ) -> SessionView {
-        let effective = self.effective_graph(session, snapshot);
-        let (graph, document) = match &effective {
+        let (graph, document) = match effective_graph(session, snapshot) {
             Some((graph, source, revision)) => (
                 TraceGraphRef {
                     id: graph.id.to_string(),
-                    revision: *revision,
-                    overlay: *source == RouteSource::Overlay,
-                    source: *source,
+                    revision,
+                    overlay: source == RouteSource::Overlay,
+                    source,
                 },
                 detail.then(|| graph.clone()),
             ),
@@ -577,7 +577,8 @@ impl Routing {
 
     /// Ends a session.
     pub fn end_session(&self, id: &SessionId) -> bool {
-        lock(&self.changesets).retain(|_, cs| cs.scope != crate::Scope::Session(id.clone()));
+        lock(&self.changesets)
+            .retain(|_, entry| entry.cs.scope != crate::Scope::Session(id.clone()));
         self.sessions.end(id)
     }
 
@@ -642,23 +643,19 @@ pub fn catalog_of(graph: &CompiledGraph, dir: &impl InstanceDirectory) -> GraphC
             else {
                 return None;
             };
+            // The catalog is read once: whether a name is native to the instance comes from it
+            // (`None` when it is not known), as `InstanceDirectory::serves` would say.
             let catalog = dir.models(instance);
-            let mut names: Vec<String> = if catalog.is_empty() {
-                rule.only.clone()
-            } else {
-                catalog
-            };
-            names.extend(rule.map.keys().filter(|k| *k != "*").cloned());
-            let mut out = Vec::new();
-            for name in names {
-                let native = dir.serves(instance, &name);
-                if let Some(served) = leaf_serves(rule, native, &name)
-                    && !out
-                        .iter()
-                        .any(|(n, _): &(String, Option<String>)| n == &name)
+            let known = !catalog.is_empty();
+            let listed: &[String] = if known { &catalog } else { &rule.only };
+            let mut out: Vec<(String, Option<String>)> = Vec::new();
+            for name in listed.iter().chain(rule.map.keys().filter(|k| *k != "*")) {
+                let native = known.then(|| catalog.iter().any(|m| m == name));
+                if let Some(served) = leaf_serves(rule, native, name)
+                    && !out.iter().any(|(n, _)| n == name)
                 {
-                    let mapped = (served != name).then_some(served);
-                    out.push((name, mapped));
+                    let mapped = (served != name.as_str()).then(|| served.to_owned());
+                    out.push((name.clone(), mapped));
                 }
             }
             Some((leaf, out))

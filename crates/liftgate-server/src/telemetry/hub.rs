@@ -11,6 +11,8 @@ pub struct TelemetryHub {
     tool_failure_writer: Arc<SnapshotWriter<PendingLedgerFlush>>,
     /// One permit per full-context capture allowed to wait for, or be in, its disk write.
     pub(super) context_write_slots: Arc<Semaphore>,
+    /// How many slots `context_write_slots` has.
+    context_write_slot_count: usize,
     pub(super) settings_path: Option<PathBuf>,
     notify_tx: broadcast::Sender<()>,
     shutdown_tx: watch::Sender<bool>,
@@ -110,9 +112,8 @@ impl TelemetryHub {
         let (notify_tx, _) = broadcast::channel(64);
         let (shutdown_tx, _) = watch::channel(false);
         let settings_path = config.cache.settings_path.clone();
-        let context_write_slots = Arc::new(Semaphore::new(
-            config.context_capture.max_pending_writes.get(),
-        ));
+        let context_write_slot_count = config.context_capture.max_pending_writes.get();
+        let context_write_slots = Arc::new(Semaphore::new(context_write_slot_count));
         let cache_store = CacheTelemetryStore::from_config(config.cache);
         let tool_calls = ToolCallStore::with_failure_ledger(
             config.tool_calls,
@@ -142,6 +143,7 @@ impl TelemetryHub {
             usage_writer: Arc::new(SnapshotWriter::new(write_usage_snapshot)),
             tool_failure_writer: Arc::new(SnapshotWriter::new(write_tool_failure_snapshot)),
             context_write_slots,
+            context_write_slot_count,
             settings_path,
             notify_tx,
             shutdown_tx,
@@ -346,6 +348,13 @@ impl TelemetryHub {
         );
         guard.set_provider(provider_id.unwrap_or("unresolved"), None, None);
         guard.fail_with_raw_request(error_message, raw_body);
+    }
+
+    /// Waits until every full-context capture admitted so far has been written: each pending
+    /// write holds one slot, so all slots free means all writes are done.
+    pub async fn context_captures_written(&self) {
+        let slots = u32::try_from(self.context_write_slot_count).unwrap_or(u32::MAX);
+        drop(self.context_write_slots.acquire_many(slots).await);
     }
 
     /// Registers a newly arrived API turn and returns an RAII `ActiveTaskGuard` that guarantees

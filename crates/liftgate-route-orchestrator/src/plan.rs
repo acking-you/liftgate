@@ -118,9 +118,8 @@ impl Plan {
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map(str::to_owned);
-        let instances = graph.instances();
         let (model, only) = match requested.as_deref() {
-            Some(raw) => match split_qualified_model(raw, &instances) {
+            Some(raw) => match split_qualified_model(raw, graph.instances()) {
                 Some((base, instance)) => (Some(base.to_owned()), Some(instance)),
                 None => (Some(raw.to_owned()), None),
             },
@@ -174,10 +173,6 @@ impl Plan {
         &self.session
     }
 
-    pub fn session_mut(&mut self) -> &mut SessionRoute {
-        &mut self.session
-    }
-
     /// No instance of the graph serves the requested model.
     #[must_use]
     pub const fn unknown_model(&self) -> bool {
@@ -197,12 +192,6 @@ impl Plan {
 
     pub fn take_steps(&mut self) -> Vec<TraceStep> {
         std::mem::take(&mut self.steps)
-    }
-
-    /// The instance of the attempt under way.
-    #[must_use]
-    pub fn current_instance(&self) -> Option<&ProviderId> {
-        self.current.as_ref().map(|c| &c.instance)
     }
 
     /// The first attempt's destination.
@@ -426,7 +415,11 @@ impl Plan {
     }
 
     /// The model a leaf serves the request with: `Some(None)` passes the requested one through.
-    fn served(&self, leaf: &CNode, dir: &impl InstanceDirectory) -> Option<Option<String>> {
+    fn served<'a>(
+        &'a self,
+        leaf: &'a CNode,
+        dir: &impl InstanceDirectory,
+    ) -> Option<Option<&'a str>> {
         let CKind::Instance { instance, models } = &leaf.kind else {
             return None;
         };
@@ -441,12 +434,11 @@ impl Plan {
                 .map
                 .get(model)
                 .or_else(|| models.map.get("*"))
-                .cloned()
-                .unwrap_or_else(|| model.to_owned())
+                .map_or(model, String::as_str)
         } else {
             leaf_serves(models, dir.serves(instance, model), model)?
         };
-        Some((self.requested.as_deref() != Some(served.as_str())).then_some(served))
+        Some((self.requested.as_deref() != Some(served)).then_some(served))
     }
 
     fn probe(&self, idx: usize, health: &Health, dir: &impl InstanceDirectory) -> Option<Probe> {
@@ -456,55 +448,32 @@ impl Plan {
                 if self.tried.contains(instance) || !dir.ready(instance) {
                     return None;
                 }
-                let served = self.served(node, dir)?;
-                let key = served.as_deref().or(self.model.as_deref());
-                let cooling = health
-                    .reason(instance, key, self.now_ms)
-                    .map(|c| (c.until_ms, c.error));
-                Some(Probe { cooling })
+                let key = self.served(node, dir)?.or(self.model.as_deref());
+                Some(Probe {
+                    cooling: health.reason(instance, key, self.now_ms),
+                })
             }
             CKind::Pool {
                 members,
                 all_cooling,
                 ..
-            } => {
-                let probes: Vec<Probe> = members
-                    .iter()
-                    .filter_map(|&m| self.probe(m, health, dir))
-                    .collect();
-                Self::merge_probes(&probes, *all_cooling == AllCooling::Fail)
-            }
+            } => merge_probes(
+                members.iter().filter_map(|&m| self.probe(m, health, dir)),
+                *all_cooling == AllCooling::Fail,
+            ),
             CKind::Chain { stages, .. } => {
                 let start = self.chain_start(&node.id, stages.len());
-                let probes: Vec<Probe> = stages
-                    .iter()
-                    .skip(start)
-                    .chain(stages.iter().take(start))
-                    .filter_map(|&s| self.probe(s, health, dir))
-                    .collect();
-                Self::merge_probes(&probes, false)
+                merge_probes(
+                    stages
+                        .iter()
+                        .skip(start)
+                        .chain(stages.iter().take(start))
+                        .filter_map(|&s| self.probe(s, health, dir)),
+                    false,
+                )
             }
             CKind::Inert => None,
         }
-    }
-
-    fn merge_probes(probes: &[Probe], fail_when_all_cooling: bool) -> Option<Probe> {
-        if probes.is_empty() {
-            return None;
-        }
-        if probes.iter().any(|p| p.cooling.is_none()) {
-            return Some(Probe { cooling: None });
-        }
-        if fail_when_all_cooling {
-            return None;
-        }
-        probes
-            .iter()
-            .filter_map(|p| p.cooling)
-            .min_by_key(|(until, _)| *until)
-            .map(|cooling| Probe {
-                cooling: Some(cooling),
-            })
     }
 
     fn chain_start(&self, chain: &NodeId, len: usize) -> usize {
@@ -576,12 +545,11 @@ impl Plan {
         mode: Mode,
     ) -> Option<usize> {
         let graph = Arc::clone(&self.graph);
-        let model = self.model.clone();
         let mut candidates = Vec::with_capacity(members.len());
         let mut probes = Vec::with_capacity(members.len());
         for &m in members {
             let member = graph.node(m)?;
-            let weight = member.weight_for(model.as_deref());
+            let weight = member.weight_for(self.model.as_deref());
             let probe = self.probe(m, health, dir);
             let status = match (&probe, &member.kind) {
                 (Some(p), _) if p.cooling.is_some() => CandidateStatus::Cooling,
@@ -707,12 +675,12 @@ impl Plan {
         roll: &mut Option<u64>,
     ) -> Option<(PoolDecision, usize)> {
         let first = eligible.first().map(|(m, _)| *m)?;
-        let leaf_instances = |m: usize| -> Vec<ProviderId> {
+        // The instances of the leaves at and below member `m`.
+        let leaf_instances = |m: usize| {
             graph
                 .leaves_under(m)
                 .into_iter()
-                .filter_map(|l| graph.node(l).and_then(CNode::instance).cloned())
-                .collect()
+                .filter_map(|l| graph.node(l).and_then(CNode::instance))
         };
         match select {
             Select::Weighted => {
@@ -738,7 +706,6 @@ impl Plan {
                 .iter()
                 .min_by_key(|(m, w)| {
                     let busy = leaf_instances(*m)
-                        .iter()
                         .map(|i| dir.in_flight(i))
                         .min()
                         .unwrap_or(0);
@@ -747,16 +714,14 @@ impl Plan {
                 .map(|(m, _)| (PoolDecision::LeastBusy, *m)),
             Select::Quota => eligible
                 .iter()
-                .max_by(|(a, _), (b, _)| {
-                    let left = |m: usize| {
-                        leaf_instances(m)
-                            .iter()
-                            .filter_map(|i| dir.quota_remaining(i))
-                            .fold(-1.0_f64, f64::max)
-                    };
-                    left(*a).total_cmp(&left(*b)).then(b.cmp(a))
+                .map(|&(m, _)| {
+                    let left = leaf_instances(m)
+                        .filter_map(|i| dir.quota_remaining(i))
+                        .fold(-1.0_f64, f64::max);
+                    (m, left)
                 })
-                .map(|(m, _)| (PoolDecision::Quota, *m)),
+                .max_by(|(a, left_a), (b, left_b)| left_a.total_cmp(left_b).then(b.cmp(a)))
+                .map(|(m, _)| (PoolDecision::Quota, m)),
             Select::Priority | Select::Unknown => Some((PoolDecision::Priority, first)),
         }
     }
@@ -844,7 +809,7 @@ impl Plan {
         let &leaf = path.last()?;
         let leaf_node = graph.node(leaf)?;
         let instance = leaf_node.instance()?.clone();
-        let served = self.served(leaf_node, dir).flatten();
+        let served = self.served(leaf_node, dir).flatten().map(str::to_owned);
         let optimization = path
             .iter()
             .rev()
@@ -940,4 +905,25 @@ impl Plan {
         );
         Some(until)
     }
+}
+
+/// What a pool or chain can do with its children's probes: take the request now when one of them
+/// can (the rest are not probed), else after the soonest cooldown, unless a pool that fails when
+/// all are cooling says otherwise; nothing when no child can take it at all.
+fn merge_probes(probes: impl Iterator<Item = Probe>, fail_when_all_cooling: bool) -> Option<Probe> {
+    let mut soonest: Option<(u64, ErrorClass)> = None;
+    for probe in probes {
+        let Some(cooling) = probe.cooling else {
+            return Some(Probe { cooling: None });
+        };
+        // The first of equally soon cooldowns wins.
+        if soonest.is_none_or(|(until, _)| cooling.0 < until) {
+            soonest = Some(cooling);
+        }
+    }
+    soonest
+        .filter(|_| !fail_when_all_cooling)
+        .map(|cooling| Probe {
+            cooling: Some(cooling),
+        })
 }

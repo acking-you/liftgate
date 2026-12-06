@@ -1,5 +1,7 @@
 //! What routing needs to know about instances, supplied by whoever owns them.
 
+use std::sync::Arc;
+
 use liftgate_types::provider::ProviderId;
 
 /// The instances a graph orchestrates, as the gateway sees them right now.
@@ -25,8 +27,8 @@ pub trait InstanceDirectory {
         false
     }
 
-    /// The instance's model catalog; empty when it is not known.
-    fn models(&self, id: &ProviderId) -> Vec<String>;
+    /// The instance's model catalog, shared rather than copied; empty when it is not known.
+    fn models(&self, id: &ProviderId) -> Arc<[String]>;
 
     /// Whether the catalog lists `model`; `None` when the catalog is not known.
     fn serves(&self, id: &ProviderId, model: &str) -> Option<bool> {
@@ -60,7 +62,8 @@ pub trait InstanceDirectory {
     }
 }
 
-/// A fixed directory, for tests and offline tools.
+/// A fixed directory, for tests (the `test-support` feature).
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct StaticDirectory {
     pub entries: Vec<StaticInstance>,
@@ -68,15 +71,17 @@ pub struct StaticDirectory {
 }
 
 /// One instance of a [`StaticDirectory`].
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug)]
 pub struct StaticInstance {
     pub id: ProviderId,
     pub ready: bool,
     pub stateful: bool,
-    pub models: Vec<String>,
+    pub models: Arc<[String]>,
     pub verified_ms: Option<u64>,
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl StaticDirectory {
     /// Adds a ready, stateless instance serving `models`.
     #[must_use]
@@ -96,6 +101,7 @@ impl StaticDirectory {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 impl InstanceDirectory for StaticDirectory {
     fn instances(&self) -> Vec<ProviderId> {
         self.entries.iter().map(|e| e.id.clone()).collect()
@@ -109,8 +115,10 @@ impl InstanceDirectory for StaticDirectory {
         self.entry(id).is_some_and(|e| e.stateful)
     }
 
-    fn models(&self, id: &ProviderId) -> Vec<String> {
-        self.entry(id).map(|e| e.models.clone()).unwrap_or_default()
+    fn models(&self, id: &ProviderId) -> Arc<[String]> {
+        self.entry(id)
+            .map(|e| Arc::clone(&e.models))
+            .unwrap_or_default()
     }
 
     fn default_preferred(&self) -> Option<ProviderId> {

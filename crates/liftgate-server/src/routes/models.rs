@@ -104,7 +104,7 @@ pub(super) fn preferred_profile<B: AcpBackend>(
             // the whole catalog.
             let candidates: Vec<ProviderId> = graph
                 .iter()
-                .flat_map(|g| g.preferred.iter().cloned().chain(g.instances()))
+                .flat_map(|g| g.preferred.iter().chain(g.instances()).cloned())
                 .chain(std::iter::once(registry.active_provider()))
                 .collect();
             candidates

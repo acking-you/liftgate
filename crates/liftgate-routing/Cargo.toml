@@ -22,3 +22,6 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
 
+[dev-dependencies]
+liftgate-route-graph = { workspace = true, features = ["test-support"] }
+

@@ -17,4 +17,5 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+liftgate-route-graph = { workspace = true, features = ["test-support"] }
 serde_json = { workspace = true }

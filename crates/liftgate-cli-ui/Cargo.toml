@@ -1,0 +1,20 @@
+[package]
+name = "liftgate-cli-ui"
+description = "Terminal output for the Liftgate CLI: headlines, key-value blocks, tables, spinners and transfer progress, honouring NO_COLOR and pipes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-core = { workspace = true }
+liftgate-display-format.workspace = true
+liftgate-transfer-progress.workspace = true
+comfy-table = { workspace = true }
+crossterm = { workspace = true }
+owo-colors = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

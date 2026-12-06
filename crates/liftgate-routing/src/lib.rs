@@ -6,8 +6,8 @@
 //! keeps its place and a trace is kept. Rules change only through changesets: edits apply to a
 //! draft, and only [`Routing::commit`] makes them live. A request already running keeps the
 //! snapshot it started with; an existing session moves to a new commit at its next user turn
-//! unless the commit asks otherwise. Synchronous, no HTTP: the gateway calls it, and writes the
-//! session file it hands out.
+//! unless the commit asks otherwise. Synchronous, no HTTP: the gateway calls it, and has it write
+//! the session file ([`Routing::flush_sessions`]) off its async workers.
 
 #![forbid(unsafe_code)]
 
@@ -17,7 +17,7 @@ mod request;
 mod views;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -89,7 +89,7 @@ pub struct Routing {
     pub(crate) sessions: SessionRegistry,
     pub(crate) health: Health,
     pub(crate) traces: Mutex<VecDeque<RouteTrace>>,
-    pub(crate) changesets: Mutex<BTreeMap<String, changeset::Changeset>>,
+    pub(crate) changesets: Mutex<BTreeMap<String, changeset::Entry>>,
     pub(crate) singles: Mutex<HashMap<ProviderId, Arc<CompiledGraph>>>,
     pub(crate) load_error: Option<String>,
     pub(crate) settings: RwLock<RoutingSettings>,
@@ -220,15 +220,6 @@ impl Routing {
         write(&self.live)
     }
 
-    /// Why `settings.json` or `fragments.json` could not be read, when one could not.
-    #[must_use]
-    pub fn library_errors(&self) -> (Option<&str>, Option<&str>) {
-        (
-            self.settings_error.as_deref(),
-            self.fragments_error.as_deref(),
-        )
-    }
-
     /// A new id: `prefix` and 12 hex digits.
     pub(crate) fn next_id(&self, prefix: &str) -> String {
         let n = self.seq.fetch_add(1, Ordering::Relaxed);
@@ -259,22 +250,6 @@ impl Routing {
     #[must_use]
     pub fn compiled(&self, id: &RouteId) -> Option<Arc<CompiledGraph>> {
         self.read_live().current.compiled.get(id).cloned()
-    }
-
-    /// Why the configuration on disk could not be read, when it could not.
-    #[must_use]
-    pub fn load_error(&self) -> Option<&str> {
-        self.load_error.as_deref()
-    }
-
-    #[must_use]
-    pub const fn health(&self) -> &Health {
-        &self.health
-    }
-
-    #[must_use]
-    pub const fn sessions(&self) -> &SessionRegistry {
-        &self.sessions
     }
 
     pub(crate) fn single(&self, instance: &ProviderId) -> Arc<CompiledGraph> {
@@ -330,12 +305,6 @@ impl Routing {
         }
     }
 
-    /// Sessions to write, when they changed since the last call.
-    #[must_use]
-    pub fn take_sessions_to_write(&self) -> Option<(PathBuf, StoredSessions)> {
-        self.sessions.take_dirty()
-    }
-
     /// Writes the sessions when they changed (atomically, owner-only); whether it wrote. Blocks:
     /// call it off the async workers.
     pub fn flush_sessions(&self) -> Result<bool, liftgate_state_file::StateFileError> {
@@ -356,10 +325,10 @@ impl Routing {
     /// Drops expired sessions and drafts.
     pub fn sweep(&self, now_ms: u64) {
         self.sessions.sweep(now_ms);
-        self.forget_notes(|id| self.sessions.get(id).is_some());
+        self.forget_notes(|id| self.sessions.contains(id));
         let expired: Vec<String> = lock(&self.changesets)
             .iter()
-            .filter(|(_, cs)| now_ms.saturating_sub(cs.updated_ms) > CHANGESET_TTL_MS)
+            .filter(|(_, entry)| now_ms.saturating_sub(entry.cs.updated_ms) > CHANGESET_TTL_MS)
             .map(|(id, _)| id.clone())
             .collect();
         for id in expired {

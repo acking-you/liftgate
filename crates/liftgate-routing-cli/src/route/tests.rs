@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use liftgate_route_graph::NodeKind;
 
 use super::*;
-use crate::cli::{RouteBindArgs, RouteIdArg, RouteIdStageArgs};
+use liftgate_core::cli::{RouteBindArgs, RouteIdArg, RouteIdStageArgs};
 
 fn temp_state(tag: &str) -> (StatePaths, PathBuf) {
     let root = std::env::temp_dir().join(format!(
@@ -46,17 +46,6 @@ fn member_specs_take_instance_model_and_weight() {
 
     for bad in ["", "agy=0", "agy=abc", "agy:", "bad id=10"] {
         assert!(parse_member_spec(bad).is_err(), "{bad:?} must be refused");
-    }
-}
-
-#[test]
-fn route_ids_take_the_spec_prefix_in_any_case() {
-    for raw in ["coding", "route:coding", " ROUTE:Coding "] {
-        assert_eq!(
-            parse_route_id(raw).map(|id| id.as_str().to_owned()).ok(),
-            Some("coding".to_owned()),
-            "{raw:?}"
-        );
     }
 }
 
@@ -267,7 +256,7 @@ async fn sessions_need_a_running_gateway() {
 
 #[tokio::test]
 async fn fragments_settings_comparisons_and_graph_members_work_offline() {
-    use crate::cli::{
+    use liftgate_core::cli::{
         FragmentArgs, FragmentNameArg, FragmentPasteArgs, FragmentSaveArgs, RouteCompareArgs,
         RouteSettingsArgs,
     };

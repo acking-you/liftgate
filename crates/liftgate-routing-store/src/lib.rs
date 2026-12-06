@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 
 use liftgate_route_graph::{
-    Bindings, Fragment, MAX_NODES, RouteGraph, RouteId, RoutingConfig, diff_graphs,
+    Bindings, ConfigDiff, Fragment, GraphChange, MAX_NODES, RouteGraph, RouteId, RoutingConfig,
 };
 use liftgate_state_file::{
     StateFileError, read_json_lenient, read_json_strict, remove_if_exists, write_json_private,
@@ -213,12 +213,31 @@ struct FragmentFile {
     fragments: Vec<SavedFragment>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct Meta {
     #[serde(default)]
     revision: u64,
     #[serde(default)]
     history: Vec<CommitRecord>,
+}
+
+/// [`Meta`] as it is written, without copying the log.
+#[derive(Serialize)]
+struct MetaOut<'a> {
+    revision: u64,
+    history: &'a [CommitRecord],
+}
+
+/// The commit log with `record` added last, the oldest commits dropped past [`MAX_HISTORY`].
+#[must_use]
+pub fn append_commit(history: &[CommitRecord], record: CommitRecord) -> Vec<CommitRecord> {
+    let skip = history.len().saturating_add(1).saturating_sub(MAX_HISTORY);
+    history
+        .iter()
+        .skip(skip)
+        .cloned()
+        .chain(std::iter::once(record))
+        .collect()
 }
 
 /// What [`RoutingStore::load`] found.
@@ -330,34 +349,43 @@ impl RoutingStore {
         })
     }
 
-    /// Writes what changed from `before` to `after`: changed graphs (and a revision copy of
-    /// each), removed graphs, the bindings, then the log entry `record` on top of `history`.
+    /// Writes the commit from `before` to `after`, whose differences are `diff`: the graphs it
+    /// adds or changes (and a revision copy of each), the graphs it removes, the bindings, then
+    /// configuration revision `revision` and the commit log `history` (the commit's own record
+    /// last, as [`append_commit`] makes it).
     pub fn commit(
         &self,
         before: &RoutingConfig,
         after: &RoutingConfig,
-        record: &CommitRecord,
+        diff: &ConfigDiff,
+        revision: u64,
         history: &[CommitRecord],
     ) -> Result<(), StoreError> {
         let Some(root) = &self.root else {
             return Ok(());
         };
-        for (id, graph) in &after.graphs {
-            if diff_graphs(before.graphs.get(id), Some(graph)).is_none() {
+        for change in diff
+            .graphs
+            .iter()
+            .filter(|g| g.change != GraphChange::Removed)
+        {
+            let Some(graph) = after.graphs.get(&change.route) else {
                 continue;
-            }
-            write_json_private(&Self::graph_path(root, id), graph)?;
-            let dir = Self::revision_dir(root, id);
+            };
+            write_json_private(&Self::graph_path(root, &change.route), graph)?;
+            let dir = Self::revision_dir(root, &change.route);
             write_json_private(&dir.join(format!("{}.json", graph.revision)), graph)?;
             prune_revisions(&dir)?;
         }
-        for id in before.graphs.keys() {
-            if !after.graphs.contains_key(id) {
-                remove_if_exists(&Self::graph_path(root, id))?;
-                let dir = Self::revision_dir(root, id);
-                if dir.exists() {
-                    let _ = fs::remove_dir_all(&dir);
-                }
+        for change in diff
+            .graphs
+            .iter()
+            .filter(|g| g.change == GraphChange::Removed)
+        {
+            remove_if_exists(&Self::graph_path(root, &change.route))?;
+            let dir = Self::revision_dir(root, &change.route);
+            if dir.exists() {
+                let _ = fs::remove_dir_all(&dir);
             }
         }
         let bindings = root.join("bindings.json");
@@ -368,14 +396,7 @@ impl RoutingStore {
                 write_json_private(&bindings, &after.bindings)?;
             }
         }
-        let mut log: Vec<CommitRecord> = history.to_vec();
-        log.push(record.clone());
-        let skip = log.len().saturating_sub(MAX_HISTORY);
-        let meta = Meta {
-            revision: record.revision,
-            history: log.into_iter().skip(skip).collect(),
-        };
-        write_json_private(&root.join("meta.json"), &meta)?;
+        write_json_private(&root.join("meta.json"), &MetaOut { revision, history })?;
         Ok(())
     }
 

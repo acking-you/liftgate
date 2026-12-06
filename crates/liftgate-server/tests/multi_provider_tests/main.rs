@@ -39,6 +39,86 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tower::ServiceExt;
 
+/// One API call with `headers`: status, response headers and the JSON answer (`null` when not
+/// JSON).
+async fn api_with(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    headers: &[(&str, &str)],
+    body: Option<Value>,
+) -> (StatusCode, axum::http::HeaderMap, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "127.0.0.1:8787");
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    let req = match body {
+        Some(body) => req
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let resp = router.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = to_bytes(resp.into_body(), 4 << 20).await.unwrap();
+    (
+        status,
+        headers,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// One API call, from `origin` when given: status and the JSON answer.
+async fn api(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    origin: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let headers: Vec<(&str, &str)> = origin.map(|o| ("origin", o)).into_iter().collect();
+    let (status, _, answer) = api_with(router, method, uri, &headers, body).await;
+    (status, answer)
+}
+
+/// Opens a config changeset, applies `ops` and commits it; the commit's answer.
+async fn commit_ops(router: &axum::Router, ops: Value) -> Value {
+    let (status, opened) = api(
+        router,
+        "POST",
+        "/api/changesets",
+        None,
+        Some(json!({"scope": "config"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{opened}");
+    let id = opened["id"].as_str().unwrap().to_owned();
+    let (status, applied) = api(
+        router,
+        "POST",
+        &format!("/api/changesets/{id}/ops"),
+        None,
+        Some(json!({ "ops": ops })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    let (status, committed) = api(
+        router,
+        "POST",
+        &format!("/api/changesets/{id}/commit"),
+        None,
+        Some(json!({ "message": "test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    committed
+}
+
 struct DummyAcpBackend;
 
 impl liftgate_server::agy_instances::ManagedAgyBackend for DummyAcpBackend {}

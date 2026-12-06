@@ -186,7 +186,7 @@ pub enum SecretInput {
 }
 
 /// The gateway the CLI talks to, if any.
-pub(crate) enum GatewayLink {
+pub enum GatewayLink {
     Local(GatewayClient),
     Remote(GatewayClient),
     Offline,
@@ -290,7 +290,7 @@ pub async fn execute_provider_command(
     }
 }
 
-pub(crate) async fn gateway_link(state_paths: &StatePaths) -> Result<GatewayLink, CliError> {
+pub async fn gateway_link(state_paths: &StatePaths) -> Result<GatewayLink, CliError> {
     let settings = state_paths.read_settings()?;
     match resolve_effective_target_mode(None, None, None, &settings)? {
         EffectiveTargetMode::Remote { endpoint, api_key } => {
@@ -327,9 +327,7 @@ pub(crate) async fn gateway_link(state_paths: &StatePaths) -> Result<GatewayLink
     }
 }
 
-pub(crate) fn load_local_registry(
-    state_paths: &StatePaths,
-) -> Result<ProviderRuntimeRegistry, CliError> {
+pub fn load_local_registry(state_paths: &StatePaths) -> Result<ProviderRuntimeRegistry, CliError> {
     load_local_registry_with_proxy(state_paths, None)
 }
 
@@ -353,7 +351,7 @@ pub(crate) const fn registry_error(source: ProviderRegistryError) -> CliError {
     CliError::ProviderRegistry { source }
 }
 
-pub(crate) fn parse_provider_id(raw: &str) -> Result<ProviderId, CliError> {
+pub fn parse_provider_id(raw: &str) -> Result<ProviderId, CliError> {
     ProviderId::try_new(raw).map_err(|source| CliError::InvalidProviderId {
         raw: raw.to_owned(),
         source,
@@ -399,7 +397,7 @@ async fn inspect_providers(
 }
 
 /// Ways to send traffic to `target`: a provider id, or `route:<id>`.
-pub(crate) fn usage_hints(base_url: &str, target: impl std::fmt::Display) -> ProviderUsageHints {
+pub fn usage_hints(base_url: &str, target: impl std::fmt::Display) -> ProviderUsageHints {
     ProviderUsageHints {
         launch: format!("lg cx -P {target}"),
         openai_base_url: format!("{base_url}/p/{target}/v1"),

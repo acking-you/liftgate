@@ -239,70 +239,6 @@ fn build_two_instance_router(
     )
 }
 
-/// One API call: status and JSON answer (`null` when not JSON).
-async fn api(
-    router: &axum::Router,
-    method: &str,
-    uri: &str,
-    origin: Option<&str>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("host", "127.0.0.1:8787");
-    if let Some(origin) = origin {
-        req = req.header("origin", origin);
-    }
-    let req = match body {
-        Some(body) => req
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-        None => req.body(Body::empty()).unwrap(),
-    };
-    let resp = router.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    let bytes = to_bytes(resp.into_body(), 4 << 20).await.unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
-}
-
-/// Opens a config changeset, applies `ops` and commits it; the commit's answer.
-async fn commit_ops(router: &axum::Router, ops: Value) -> Value {
-    let (status, opened) = api(
-        router,
-        "POST",
-        "/api/changesets",
-        None,
-        Some(json!({"scope": "config"})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{opened}");
-    let id = opened["id"].as_str().unwrap().to_owned();
-    let (status, applied) = api(
-        router,
-        "POST",
-        &format!("/api/changesets/{id}/ops"),
-        None,
-        Some(json!({ "ops": ops })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    let (status, committed) = api(
-        router,
-        "POST",
-        &format!("/api/changesets/{id}/commit"),
-        None,
-        Some(json!({ "message": "test" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{committed}");
-    committed
-}
-
 /// `coding`: `agy` first, then `agy-backup` on the failures `errors` names.
 async fn create_coding_chain(router: &axum::Router, errors: Value) {
     commit_ops(
@@ -763,17 +699,9 @@ async fn a_session_change_waits_for_its_commit() {
 
     let launch = [("x-liftgate-launch", "codex/l_test1")];
     let get_self = || async {
-        let mut req = Request::builder().method("GET").uri("/api/sessions/self");
-        for (k, v) in launch {
-            req = req.header(k, v);
-        }
-        let resp = router
-            .clone()
-            .oneshot(req.body(Body::empty()).unwrap())
+        api_with(&router, "GET", "/api/sessions/self", &launch, None)
             .await
-            .unwrap();
-        let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
-        serde_json::from_slice::<Value>(&bytes).unwrap()
+            .2
     };
     let own = get_self().await;
     let session = own["session"]["id"].as_str().unwrap().to_owned();
@@ -834,25 +762,10 @@ async fn mcp_tools_run_the_gateway_operations() {
     let rpc = |body: Value, origin: Option<&'static str>| {
         let router = router.clone();
         async move {
-            let mut req = Request::builder()
-                .method("POST")
-                .uri("/mcp")
-                .header("host", "127.0.0.1:8787")
-                .header("content-type", "application/json")
-                .header("accept", "application/json, text/event-stream");
-            if let Some(origin) = origin {
-                req = req.header("origin", origin);
-            }
-            let resp = router
-                .oneshot(req.body(Body::from(body.to_string())).unwrap())
-                .await
-                .unwrap();
-            let status = resp.status();
-            let bytes = to_bytes(resp.into_body(), 4 << 20).await.unwrap();
-            (
-                status,
-                serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
-            )
+            let mut headers = vec![("accept", "application/json, text/event-stream")];
+            headers.extend(origin.map(|o| ("origin", o)));
+            let (status, _, answer) = api_with(&router, "POST", "/mcp", &headers, Some(body)).await;
+            (status, answer)
         }
     };
     let (status, init) = rpc(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}), None).await;
@@ -917,6 +830,24 @@ async fn mcp_tools_run_the_gateway_operations() {
     )
     .await;
     assert_eq!(missing["result"]["isError"], true, "{missing}");
+
+    // Resources read the routing in effect through the same operations.
+    let (_, read) = rpc(
+        json!({"jsonrpc": "2.0", "id": 8, "method": "resources/read",
+            "params": {"uri": "liftgate://routes/from-mcp"}}),
+        None,
+    )
+    .await;
+    let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+    let graph: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(graph["id"], "from-mcp");
+    let (_, gone) = rpc(
+        json!({"jsonrpc": "2.0", "id": 9, "method": "resources/read",
+            "params": {"uri": "liftgate://routes/gone"}}),
+        None,
+    )
+    .await;
+    assert_eq!(gone["error"]["code"], -32002);
 }
 
 #[tokio::test]
@@ -996,39 +927,6 @@ fn every_api_route_is_in_the_operation_registry() {
             "{path} is mounted but not in the operation registry"
         );
     }
-}
-
-/// One API call with extra headers: status, response headers and JSON answer.
-async fn api_with(
-    router: &axum::Router,
-    method: &str,
-    uri: &str,
-    headers: &[(&str, &str)],
-    body: Option<Value>,
-) -> (StatusCode, axum::http::HeaderMap, Value) {
-    let mut req = Request::builder()
-        .method(method)
-        .uri(uri)
-        .header("host", "127.0.0.1:8787");
-    for (name, value) in headers {
-        req = req.header(*name, *value);
-    }
-    let req = match body {
-        Some(body) => req
-            .header("content-type", "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-        None => req.body(Body::empty()).unwrap(),
-    };
-    let resp = router.clone().oneshot(req).await.unwrap();
-    let status = resp.status();
-    let headers = resp.headers().clone();
-    let bytes = to_bytes(resp.into_body(), 4 << 20).await.unwrap();
-    (
-        status,
-        headers,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
 }
 
 #[tokio::test]
@@ -1332,33 +1230,4 @@ async fn fragments_settings_and_stats_are_operations() {
         api_with(&router, "GET", "/api/traces/stats?route=coding", &[], None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(stats["classes"].is_object());
-}
-
-#[tokio::test]
-async fn live_resources_read_through_mcp() {
-    let (router, _, _, _) = build_two_instance_router(
-        MockPromptBehavior::Succeed("ok".into()),
-        MockPromptBehavior::Succeed("ok".into()),
-    );
-    let (status, _, answer) = api_with(
-        &router,
-        "POST",
-        "/mcp",
-        &[("accept", "application/json, text/event-stream")],
-        Some(json!({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "liftgate://routes/default"}})),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    let text = answer["result"]["contents"][0]["text"].as_str().unwrap();
-    let graph: Value = serde_json::from_str(text).unwrap();
-    assert_eq!(graph["id"], "default");
-    let (_, _, missing) = api_with(
-        &router,
-        "POST",
-        "/mcp",
-        &[("accept", "application/json, text/event-stream")],
-        Some(json!({"jsonrpc": "2.0", "id": 2, "method": "resources/read", "params": {"uri": "liftgate://routes/gone"}})),
-    )
-    .await;
-    assert_eq!(missing["error"]["code"], -32002);
 }

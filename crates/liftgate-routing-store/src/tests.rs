@@ -1,4 +1,4 @@
-use liftgate_route_graph::{Node, NodeId, Op, apply_config_op};
+use liftgate_route_graph::{Node, NodeId, Op, apply_config_op, diff_configs};
 use liftgate_types::provider::ProviderId;
 
 use super::*;
@@ -18,15 +18,6 @@ fn record(revision: u64) -> CommitRecord {
         bindings: false,
         proposed_by: None,
     }
-}
-
-#[test]
-fn an_empty_directory_loads_the_builtin_default_graph() {
-    let (store, dir) = store();
-    let loaded = store.load().unwrap();
-    assert_eq!(loaded.config, RoutingConfig::builtin());
-    assert_eq!(loaded.revision, 0);
-    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -60,7 +51,15 @@ fn commits_write_changed_graphs_revisions_bindings_and_the_log() {
     )
     .unwrap();
     after.graphs.get_mut(&coding).unwrap().revision = 1;
-    store.commit(&before, &after, &record(1), &[]).unwrap();
+    store
+        .commit(
+            &before,
+            &after,
+            &diff_configs(&before, &after),
+            1,
+            &append_commit(&[], record(1)),
+        )
+        .unwrap();
     assert!(dir.join("graphs/coding.json").exists());
     assert!(
         !dir.join("graphs/default.json").exists(),
@@ -91,7 +90,13 @@ fn commits_write_changed_graphs_revisions_bindings_and_the_log() {
     .unwrap();
     apply_config_op(&mut later, &Op::DeleteRoute { id: coding.clone() }).unwrap();
     store
-        .commit(&after, &later, &record(2), &loaded.history)
+        .commit(
+            &after,
+            &later,
+            &diff_configs(&after, &later),
+            2,
+            &append_commit(&loaded.history, record(2)),
+        )
         .unwrap();
     assert!(!dir.join("graphs/coding.json").exists());
     assert!(!dir.join("bindings.json").exists());
@@ -131,9 +136,16 @@ fn revisions_and_the_log_stay_bounded() {
         let graph = after.graphs.get_mut(&RouteId::default_route()).unwrap();
         graph.revision = revision;
         graph.name = format!("v{revision}");
-        let rec = record(revision);
-        store.commit(&before, &after, &rec, &history).unwrap();
-        history.push(rec);
+        history = append_commit(&history, record(revision));
+        store
+            .commit(
+                &before,
+                &after,
+                &diff_configs(&before, &after),
+                revision,
+                &history,
+            )
+            .unwrap();
         before = after;
     }
     let kept = store.revisions(&RouteId::default_route()).unwrap();
@@ -143,24 +155,19 @@ fn revisions_and_the_log_stay_bounded() {
 }
 
 #[test]
-fn drafts_save_list_and_delete() {
+fn an_empty_store_starts_from_defaults_and_round_trips_its_files() {
+    use liftgate_route_graph::Fragment;
+
     let (store, dir) = store();
+    let loaded = store.load().unwrap();
+    assert_eq!(loaded.config, RoutingConfig::builtin());
+    assert_eq!(loaded.revision, 0);
     store
         .save_draft("cs_1", &serde_json::json!({ "id": "cs_1" }))
         .unwrap();
-    let drafts: Vec<serde_json::Value> = store.drafts();
-    assert_eq!(drafts.len(), 1);
+    assert_eq!(store.drafts::<serde_json::Value>().len(), 1);
     store.delete_draft("cs_1").unwrap();
     assert!(store.drafts::<serde_json::Value>().is_empty());
-    let _ = fs::remove_dir_all(dir);
-}
-
-#[test]
-fn fragments_and_settings_round_trip_and_bad_files_are_reported() {
-    use liftgate_route_graph::{Fragment, Node, NodeId};
-    use liftgate_types::provider::ProviderId;
-
-    let (store, dir) = store();
     assert!(store.fragments().unwrap().is_empty());
     assert_eq!(store.settings().unwrap(), RoutingSettings::default());
     let saved = SavedFragment {

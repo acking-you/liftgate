@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use liftgate_route_graph::{
-    CompiledGraph, ErrorClass, InstanceDirectory, RouteId, RouteSource, RouteTrace, SessionRoute,
-    TraceGraphRef, TraceResult, TraceStatus,
+    CompiledGraph, ErrorClass, InstanceDirectory, RouteGraph, RouteId, RouteSource, RouteTrace,
+    RoutingConfig, SessionRoute, TraceGraphRef, TraceResult, TraceStatus,
 };
 use liftgate_route_orchestrator::{NoRoute, Pick, Plan, PlanRequest};
-use liftgate_session_registry::{LastRoute, OVERLAY_ROUTE, SessionId, SessionRecord};
+use liftgate_session_registry::{LastRoute, OVERLAY_ROUTE, Overlay, SessionId, SessionRecord};
 use liftgate_types::provider::{OptimizationPolicy, ProviderId};
 use thiserror::Error;
 
@@ -80,17 +80,6 @@ impl Routed {
     #[must_use]
     pub fn session_optimization(&self) -> Option<&OptimizationPolicy> {
         self.plan.session().optimization.as_ref()
-    }
-
-    #[must_use]
-    pub const fn attempts(&self) -> u8 {
-        self.plan.attempts()
-    }
-
-    /// The compiled graph the request runs on.
-    #[must_use]
-    pub const fn compiled(&self) -> &Arc<CompiledGraph> {
-        self.plan.graph()
     }
 
     /// More keys for the session (the response's own id, say).
@@ -318,31 +307,37 @@ impl Routing {
         })
     }
 
-    fn close(
-        &self,
-        mut routed: Routed,
-        status: TraceStatus,
-        error: Option<ErrorClass>,
-        now_ms: u64,
-    ) {
-        let trace = RouteTrace {
-            id: routed.trace_id.clone(),
-            started_ms: routed.started_ms,
-            session: routed.session.as_ref().map(|s| s.as_str().to_owned()),
-            harness: routed.harness.clone(),
-            model: routed.model.clone(),
-            task: routed.task.clone(),
-            graph: routed.graph.clone(),
-            steps: routed.plan.take_steps(),
+    fn close(&self, routed: Routed, status: TraceStatus, error: Option<ErrorClass>, now_ms: u64) {
+        let Routed {
+            mut plan,
+            trace_id,
+            graph,
+            session,
+            harness,
+            model,
+            task,
+            started_ms,
+            instance,
+            served,
+            ..
+        } = routed;
+        self.push_trace(RouteTrace {
+            id: trace_id,
+            started_ms,
+            session: session.map(String::from),
+            harness,
+            model,
+            task,
+            graph,
+            steps: plan.take_steps(),
             result: TraceResult {
                 status,
-                instance: routed.instance.take(),
-                model: routed.served.take(),
+                instance,
+                model: served,
                 error,
-                duration_ms: now_ms.saturating_sub(routed.started_ms),
+                duration_ms: now_ms.saturating_sub(started_ms),
             },
-        };
-        self.push_trace(trace);
+        });
     }
 
     /// The configuration a session runs on: the current one, unless the session has not
@@ -411,42 +406,77 @@ impl Routing {
                 }
             };
         }
-        if let Some(session) = session {
-            if let Some(overlay) = &session.overlay {
+        let resolved = resolve(
+            &snapshot.config,
+            session.and_then(|s| s.overlay.as_deref()),
+            session.and_then(|s| s.graph.as_ref()),
+            harness,
+        )
+        .ok_or_else(|| RouteError::UnknownRoute(snapshot.config.bindings.default.clone()))?;
+        match resolved {
+            Resolved::Overlay(overlay) => {
                 let compiled = Arc::clone(&overlay.compiled);
                 let reference = graph_ref(&compiled, RouteSource::Overlay, true);
-                return Ok((compiled, reference, OVERLAY_ROUTE.to_owned()));
+                Ok((compiled, reference, OVERLAY_ROUTE.to_owned()))
             }
-            if let Some(compiled) = session
-                .graph
-                .as_ref()
-                .and_then(|id| snapshot.compiled.get(id))
-            {
-                let reference = graph_ref(compiled, RouteSource::Session, false);
-                return Ok((Arc::clone(compiled), reference, compiled.id.clone()));
+            Resolved::Graph(graph, source) => {
+                let compiled = snapshot
+                    .compiled
+                    .get(&graph.id)
+                    .cloned()
+                    .ok_or_else(|| RouteError::UnknownRoute(graph.id.clone()))?;
+                let reference = graph_ref(&compiled, source, false);
+                let key = compiled.id.clone();
+                Ok((compiled, reference, key))
             }
         }
-        let (graph, bound) = snapshot
-            .config
-            .graph_for_harness(harness)
-            .ok_or_else(|| RouteError::UnknownRoute(snapshot.config.bindings.default.clone()))?;
-        let compiled = snapshot
-            .compiled
-            .get(&graph.id)
-            .cloned()
-            .ok_or_else(|| RouteError::UnknownRoute(graph.id.clone()))?;
-        let source = if bound {
-            RouteSource::Harness
-        } else {
-            RouteSource::Default
-        };
-        let key = compiled.id.clone();
-        Ok((
-            Arc::clone(&compiled),
-            graph_ref(&compiled, source, false),
-            key,
-        ))
     }
+}
+
+/// What a request without an explicit target runs on.
+pub(crate) enum Resolved<'a> {
+    /// The session's tuned graph.
+    Overlay(&'a Overlay),
+    /// A graph of the configuration, and why.
+    Graph(&'a RouteGraph, RouteSource),
+}
+
+/// The one place the order is kept in which a request without an explicit target finds its
+/// graph: the session's tuned graph, the graph the session was moved to, the graph its harness
+/// is bound to, the default graph.
+pub(crate) fn resolve<'a>(
+    config: &'a RoutingConfig,
+    overlay: Option<&'a Overlay>,
+    moved_to: Option<&RouteId>,
+    harness: Option<&str>,
+) -> Option<Resolved<'a>> {
+    if let Some(overlay) = overlay {
+        return Some(Resolved::Overlay(overlay));
+    }
+    if let Some(graph) = moved_to.and_then(|id| config.graphs.get(id)) {
+        return Some(Resolved::Graph(graph, RouteSource::Session));
+    }
+    config
+        .graph_for_harness(harness)
+        .map(|(graph, source)| Resolved::Graph(graph, source))
+}
+
+/// The graph a session uses when nothing explicit is asked, why, and its revision (for a tuned
+/// graph, the revision of the graph it was copied from, at the time).
+pub(crate) fn effective_graph<'a>(
+    session: &'a SessionRecord,
+    snapshot: &'a Snapshot,
+) -> Option<(&'a RouteGraph, RouteSource, u64)> {
+    let resolved = resolve(
+        &snapshot.config,
+        session.overlay.as_deref(),
+        session.graph.as_ref(),
+        session.harness.as_deref(),
+    )?;
+    Some(match resolved {
+        Resolved::Overlay(overlay) => (&overlay.graph, RouteSource::Overlay, overlay.base_revision),
+        Resolved::Graph(graph, source) => (graph, source, graph.revision),
+    })
 }
 
 /// Applies a session's committed changes that waited for this request.

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use liftgate_route_graph::{
     CompiledGraph, ErrorClass, FailoverVia, InstanceDirectory, Node, NodeId, PoolDecision,
-    ReturnPolicy, RouteGraph, Select, SessionRoute, StaticDirectory, Stick, TraceStep, When,
+    ReturnPolicy, RouteGraph, Select, SessionRoute, StaticDirectory, Stick, TraceStep,
 };
 use liftgate_types::provider::ProviderId;
 use liftgate_types::route::RouteId;
@@ -553,7 +553,7 @@ impl InstanceDirectory for Busy {
     fn ready(&self, id: &ProviderId) -> bool {
         self.inner.ready(id)
     }
-    fn models(&self, id: &ProviderId) -> Vec<String> {
+    fn models(&self, id: &ProviderId) -> Arc<[String]> {
         self.inner.models(id)
     }
     fn in_flight(&self, id: &ProviderId) -> u32 {
@@ -601,5 +601,4 @@ fn least_busy_and_quota_policies_read_the_directory() {
             "per-request pools bind nothing"
         );
     }
-    let _ = When::default();
 }

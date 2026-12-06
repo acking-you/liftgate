@@ -787,41 +787,10 @@ async fn switching_default_provider_preserves_inflight_sessions_across_all_harne
 
 /// Commits automatic-member weights for the default graph through the routing API.
 async fn set_default_graph_weights(app: &axum::Router, weights: Value) {
-    let call = |method: &'static str, uri: String, body: Value| {
-        let app = app.clone();
-        async move {
-            let resp = app
-                .oneshot(
-                    Request::builder()
-                        .method(method)
-                        .uri(uri)
-                        .header("host", "127.0.0.1:8787")
-                        .header("content-type", "application/json")
-                        .body(Body::from(body.to_string()))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
-            let status = resp.status();
-            let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
-            let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            assert!(status.is_success(), "{status}: {body}");
-            body
-        }
-    };
-    let opened = call(
-        "POST",
-        "/api/changesets".to_owned(),
-        json!({ "scope": "config" }),
+    commit_ops(
+        app,
+        json!([{ "op": "update", "route": "default", "node": "root",
+            "set": { "auto_members": { "weights": weights } } }]),
     )
     .await;
-    let id = opened["id"].as_str().unwrap().to_owned();
-    call(
-        "POST",
-        format!("/api/changesets/{id}/ops"),
-        json!({ "ops": [{ "op": "update", "route": "default", "node": "root",
-            "set": { "auto_members": { "weights": weights } } }] }),
-    )
-    .await;
-    call("POST", format!("/api/changesets/{id}/commit"), json!({})).await;
 }

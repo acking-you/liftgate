@@ -1,16 +1,17 @@
-//! `lg route`, `lg session`, `lg trace`, `lg cooldown`, `lg guide` and `lg mcp`.
+//! Terminal output of `lg route`, `lg session`, `lg trace`, `lg cooldown`, `lg guide` and
+//! `lg mcp`: each `run_*` runs its command and prints the outcome (or `--json`).
 
 use std::fmt::Write as _;
 
-use liftgate_core::agent_cmd::{GuideOutcome, execute_guide_command, run_mcp_bridge};
-use liftgate_core::cli::{CooldownArgs, GuideArgs, McpArgs, RouteArgs, SessionArgs, TraceArgs};
-use liftgate_core::provider_cmd::RegistrySource;
-use liftgate_core::route_cmd::{
+use crate::agent::{GuideOutcome, execute_guide_command, run_mcp_bridge};
+use crate::route::{
     CommitReport, CooldownCommandOutcome, DiffReport, RouteCommandOutcome, RouteGraphReport,
     RoutingOverviewReport, SessionCommandOutcome, StageReport, TraceCommandOutcome,
     execute_cooldown_command, execute_route_command, execute_session_command,
     execute_trace_command, follow_traces,
 };
+use liftgate_core::cli::{CooldownArgs, GuideArgs, McpArgs, RouteArgs, SessionArgs, TraceArgs};
+use liftgate_core::provider_cmd::RegistrySource;
 use liftgate_core::state::now_unix_ms;
 use liftgate_route_graph::{
     AttemptOutcome, ConfigDiff, CooldownSpec, GraphDiff, Node, NodeKind, RouteTrace, TraceStep,
@@ -18,7 +19,13 @@ use liftgate_route_graph::{
 };
 use liftgate_routing::{Apply, AuthorKind, CommitOutcome, SessionView};
 
-use super::*;
+use comfy_table::Cell;
+use liftgate_cli_ui::{self as ui, Tone};
+use liftgate_core::cli::invoked_bin_name;
+use liftgate_core::error::CliError;
+use liftgate_core::state::StatePaths;
+use serde_json::json;
+use tokio::sync::watch;
 
 fn source_label(source: RegistrySource) -> &'static str {
     match source {
@@ -654,7 +661,7 @@ fn render_diff(report: &DiffReport, bin: &str) {
     );
 }
 
-fn render_compare(report: &liftgate_core::route_cmd::CompareReport) {
+fn render_compare(report: &crate::route::CompareReport) {
     let d = &report.diff;
     ui::headline(
         Tone::Info,
@@ -1183,7 +1190,7 @@ pub async fn run_guide(state_paths: &StatePaths, args: GuideArgs) -> Result<(), 
 }
 
 fn liftgate_api_catalog_topics() -> Vec<(&'static str, &'static str)> {
-    liftgate_core::agent_cmd::guide_topics()
+    crate::agent::guide_topics()
 }
 
 pub async fn run_mcp(state_paths: &StatePaths, args: McpArgs) -> Result<(), CliError> {

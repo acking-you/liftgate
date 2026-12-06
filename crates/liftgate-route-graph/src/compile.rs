@@ -10,7 +10,7 @@ use crate::ids::NodeId;
 use crate::model::{
     AllCooling, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_FAILOVER_MS, MAX_EXPANDED_NODES,
     MAX_REFERENCE_DEPTH, ModelRule, Node, NodeKind, ReturnPolicy, RouteGraph, Select, Stick,
-    UnknownModel, When,
+    UnknownModel, When, pool_weight,
 };
 
 /// A compiled graph.
@@ -27,6 +27,8 @@ pub struct CompiledGraph {
     index: HashMap<NodeId, usize>,
     /// Ids two compiled nodes share (an expanded node and a node of the document, say).
     duplicates: Vec<NodeId>,
+    /// The distinct instances of the leaves, in tree order.
+    instances: Vec<ProviderId>,
 }
 
 /// One node of a [`CompiledGraph`].
@@ -82,10 +84,7 @@ impl CNode {
     /// The weight in the parent pool for `model`.
     #[must_use]
     pub fn weight_for(&self, model: Option<&str>) -> u32 {
-        model
-            .and_then(|m| self.model_weights.get(m).copied())
-            .or(self.weight)
-            .unwrap_or(1)
+        pool_weight(self.weight, &self.model_weights, model)
     }
 
     #[must_use]
@@ -144,6 +143,7 @@ impl CompiledGraph {
             nodes: Vec::new(),
             index: HashMap::new(),
             duplicates: Vec::new(),
+            instances: Vec::new(),
         };
         let mut ctx = Expansion {
             graphs,
@@ -151,6 +151,7 @@ impl CompiledGraph {
             stack: vec![graph.id.clone()],
         };
         out.push(&graph.root, None, 0, "", &mut ctx);
+        out.instances = out.collect_instances();
         out
     }
 
@@ -168,6 +169,7 @@ impl CompiledGraph {
             nodes: Vec::new(),
             index: HashMap::new(),
             duplicates: Vec::new(),
+            instances: Vec::new(),
         };
         let graphs = BTreeMap::new();
         let mut ctx = Expansion {
@@ -176,6 +178,7 @@ impl CompiledGraph {
             stack: Vec::new(),
         };
         out.push(&leaf, None, 0, "", &mut ctx);
+        out.instances = out.collect_instances();
         out
     }
 
@@ -372,7 +375,11 @@ impl CompiledGraph {
 
     /// The distinct instances of the graph, in tree order.
     #[must_use]
-    pub fn instances(&self) -> Vec<ProviderId> {
+    pub fn instances(&self) -> &[ProviderId] {
+        &self.instances
+    }
+
+    fn collect_instances(&self) -> Vec<ProviderId> {
         let mut out: Vec<ProviderId> = Vec::new();
         for leaf in self.leaves_under(Self::ROOT) {
             if let Some(instance) = self.nodes.get(leaf).and_then(CNode::instance)
@@ -426,9 +433,13 @@ impl CompiledGraph {
 /// The model leaf `rule` serves for `model`, given whether the instance's catalog lists it
 /// (`None` when the catalog is not known); `None` when the leaf does not take `model`.
 #[must_use]
-pub fn leaf_serves(rule: &ModelRule, native: Option<bool>, model: &str) -> Option<String> {
+pub fn leaf_serves<'a>(
+    rule: &'a ModelRule,
+    native: Option<bool>,
+    model: &'a str,
+) -> Option<&'a str> {
     if let Some(mapped) = rule.map.get(model) {
-        return Some(mapped.clone());
+        return Some(mapped);
     }
     let listed = match native {
         Some(listed) => listed,
@@ -437,9 +448,9 @@ pub fn leaf_serves(rule: &ModelRule, native: Option<bool>, model: &str) -> Optio
     let allowed = (rule.only.is_empty() || rule.only.iter().any(|m| m == model))
         && !rule.except.iter().any(|m| m == model);
     if listed && allowed {
-        return Some(model.to_owned());
+        return Some(model);
     }
-    rule.map.get("*").cloned()
+    rule.map.get("*").map(String::as_str)
 }
 
 /// Splits `model@instance` when `instance` is one of `instances`; any other `@` is part of a

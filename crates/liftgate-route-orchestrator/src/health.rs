@@ -94,29 +94,20 @@ impl Health {
         all.push(cooldown);
     }
 
-    /// When the cooldowns holding `instance` back for `model` end (the latest of them).
-    #[must_use]
-    pub fn until(&self, instance: &ProviderId, model: Option<&str>, now_ms: u64) -> Option<u64> {
-        self.lock()
-            .iter()
-            .filter(|c| c.until_ms > now_ms && c.holds(instance, model))
-            .map(|c| c.until_ms)
-            .max()
-    }
-
-    /// The cooldown holding `instance` back for `model` the longest.
+    /// The cooldown holding `instance` back for `model` the longest: when it ends, and the
+    /// failure that started it.
     #[must_use]
     pub fn reason(
         &self,
         instance: &ProviderId,
         model: Option<&str>,
         now_ms: u64,
-    ) -> Option<Cooldown> {
+    ) -> Option<(u64, ErrorClass)> {
         self.lock()
             .iter()
             .filter(|c| c.until_ms > now_ms && c.holds(instance, model))
             .max_by_key(|c| c.until_ms)
-            .cloned()
+            .map(|c| (c.until_ms, c.error))
     }
 
     /// Active cooldowns, soonest to end first.

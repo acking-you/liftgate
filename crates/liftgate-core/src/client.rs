@@ -22,6 +22,10 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(45);
 /// An MCP tool can run a provider probe.
 const MCP_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The environment variable a launcher sets to the `<harness>/<launch>` scope of the harness it
+/// starts.
+pub const LAUNCH_ID_ENV: &str = "LIFTGATE_LAUNCH_ID";
+
 /// Typed failure body of `POST /api/telemetry/providers/test`.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub struct ProviderProbeFailure {
@@ -330,7 +334,7 @@ impl GatewayClient {
         })?;
         // Run inside a launched harness, `lg` acts for its agent: a commit then waits for
         // review when the routing settings ask for it.
-        let own_launch = std::env::var(crate::route_cmd::LAUNCH_ID_ENV)
+        let own_launch = std::env::var(LAUNCH_ID_ENV)
             .ok()
             .map(|v| v.trim().to_owned())
             .filter(|v| !v.is_empty());

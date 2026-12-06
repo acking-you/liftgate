@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use liftgate_route_graph::{
@@ -98,7 +98,7 @@ pub struct LastRoute {
 }
 
 /// The session's own tuned graph. Memory only: gone when the session ends or the gateway
-/// restarts.
+/// restarts. Only ever replaced whole, so copies of a session share it behind an `Arc`.
 #[derive(Clone, Debug)]
 pub struct Overlay {
     pub graph: RouteGraph,
@@ -115,7 +115,7 @@ pub struct Overlay {
 #[derive(Clone, Debug, Default)]
 pub struct Pending {
     /// `Some(None)` drops the tuned graph.
-    pub overlay: Option<Option<Overlay>>,
+    pub overlay: Option<Option<Arc<Overlay>>>,
     /// `Some(None)` lets the bindings choose the graph again.
     pub graph: Option<Option<RouteId>>,
     /// Places in graphs to replace (graph key → place).
@@ -152,7 +152,7 @@ pub struct SessionRecord {
     #[serde(default)]
     pub config_revision: u64,
     #[serde(skip)]
-    pub overlay: Option<Overlay>,
+    pub overlay: Option<Arc<Overlay>>,
     #[serde(skip)]
     pub pending: Option<Pending>,
 }
@@ -358,6 +358,40 @@ impl SessionRegistry {
         self.lock().sessions.get(id).cloned()
     }
 
+    /// Whether session `id` exists (expired or not, as [`Self::get`] sees it).
+    #[must_use]
+    pub fn contains(&self, id: &SessionId) -> bool {
+        self.lock().sessions.contains_key(id)
+    }
+
+    /// Reads session `id` without copying it; `None` when it does not exist. `f` runs under the
+    /// registry's lock, so it must not call back into the registry.
+    pub fn read<R>(&self, id: &SessionId, f: impl FnOnce(&SessionRecord) -> R) -> Option<R> {
+        self.lock().sessions.get(id).map(f)
+    }
+
+    /// How many live sessions `pred` holds for. `pred` runs under the registry's lock, so it
+    /// must not call back into the registry.
+    #[must_use]
+    pub fn count(&self, now_ms: u64, mut pred: impl FnMut(&SessionRecord) -> bool) -> usize {
+        self.lock()
+            .sessions
+            .values()
+            .filter(|s| !Inner::expired(s, now_ms) && pred(s))
+            .count()
+    }
+
+    /// Calls `f` with every live session, in no particular order, without copying them. `f`
+    /// runs under the registry's lock, so it must not call back into the registry.
+    pub fn for_each(&self, now_ms: u64, mut f: impl FnMut(&SessionRecord)) {
+        let inner = self.lock();
+        for session in inner.sessions.values() {
+            if !Inner::expired(session, now_ms) {
+                f(session);
+            }
+        }
+    }
+
     /// Changes a session; `None` when it does not exist.
     pub fn update<R>(&self, id: &SessionId, f: impl FnOnce(&mut SessionRecord) -> R) -> Option<R> {
         let mut inner = self.lock();
@@ -418,14 +452,6 @@ impl SessionRegistry {
         out
     }
 
-    /// The sessions of one launch, most recently active first.
-    #[must_use]
-    pub fn by_launch(&self, launch: &str, now_ms: u64) -> Vec<SessionRecord> {
-        let mut out = self.list(now_ms);
-        out.retain(|s| s.launch.as_deref() == Some(launch));
-        out
-    }
-
     /// Ends a session; whether it existed.
     pub fn end(&self, id: &SessionId) -> bool {
         let mut inner = self.lock();
@@ -480,12 +506,6 @@ impl SessionRegistry {
             },
         ))
     }
-
-    /// The file sessions are written to.
-    #[must_use]
-    pub fn path(&self) -> Option<PathBuf> {
-        self.lock().path.clone()
-    }
 }
 
 /// Earlier versions pinned each key to a provider on its own. Each pin becomes a session of its
@@ -522,13 +542,6 @@ fn import_legacy(inner: &mut Inner, entries: Vec<LegacyEntry>, now_ms: u64) {
         inner.evict_for_one_more();
         inner.insert(record);
     }
-}
-
-/// Whether `path` holds sessions of an earlier version.
-#[must_use]
-pub fn is_legacy_file(path: &Path) -> bool {
-    liftgate_state_file::read_json_lenient::<StoredSessions>(path)
-        .is_some_and(|stored| !stored.entries.is_empty())
 }
 
 #[cfg(test)]

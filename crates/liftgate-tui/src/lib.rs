@@ -4,7 +4,7 @@
 
 pub(crate) mod render;
 pub(crate) mod tui;
-pub(crate) mod ui;
+pub(crate) use liftgate_cli_ui as ui;
 
 use std::ffi::OsString;
 use std::io::{IsTerminal as _, Write as _, stdin, stdout};

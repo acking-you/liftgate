@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::error_class::ErrorClass;
 use crate::ids::NodeId;
+use crate::trace::RouteSource;
 
 /// Most nodes one graph holds.
 pub const MAX_NODES: usize = 64;
@@ -63,14 +64,6 @@ pub fn is_known_harness(raw: &str) -> bool {
     HARNESSES.iter().any(|(id, _)| *id == raw)
 }
 
-#[must_use]
-pub fn harness_label(id: &str) -> &'static str {
-    HARNESSES
-        .iter()
-        .find(|(known, _)| *known == id)
-        .map_or("Other clients", |(_, label)| label)
-}
-
 /// One routing graph.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RouteGraph {
@@ -98,19 +91,9 @@ impl RouteGraph {
     /// with no fallback stage.
     #[must_use]
     pub fn builtin_default() -> Self {
-        let mut root = Node::blank(NodeKind::Pool);
-        root.id = NodeId::root();
-        root.auto_members = Some(AutoMembers::default());
-        Self {
-            id: RouteId::default_route(),
-            name: "Default".to_owned(),
-            revision: 0,
-            preferred: None,
-            on_unknown_model: None,
-            catalog: CatalogOptions::default(),
-            root,
-            extra: BTreeMap::new(),
-        }
+        let mut graph = Self::empty(RouteId::default_route(), "Default".to_owned());
+        graph.root.auto_members = Some(AutoMembers::default());
+        graph
     }
 
     /// An empty graph `id`: a pool with no member yet.
@@ -317,10 +300,7 @@ impl Node {
     /// The weight in the parent pool.
     #[must_use]
     pub fn weight_for(&self, model: Option<&str>) -> u32 {
-        model
-            .and_then(|m| self.model_weights.get(m).copied())
-            .or(self.weight)
-            .unwrap_or(1)
+        pool_weight(self.weight, &self.model_weights, model)
     }
 
     #[must_use]
@@ -332,6 +312,18 @@ impl Node {
     pub fn stick_or_default(&self) -> Stick {
         self.stick.unwrap_or_default()
     }
+}
+
+/// A member's weight in its pool for `model`: its weight for that model, else its weight, else 1.
+pub(crate) fn pool_weight(
+    weight: Option<u32>,
+    model_weights: &BTreeMap<String, u32>,
+    model: Option<&str>,
+) -> u32 {
+    model
+        .and_then(|m| model_weights.get(m).copied())
+        .or(weight)
+        .unwrap_or(1)
 }
 
 /// Which of an instance's models a leaf offers, and what it serves a request with.
@@ -637,16 +629,21 @@ impl RoutingConfig {
         }
     }
 
-    /// The graph a request without an explicit target uses: its harness's, else the default.
+    /// The graph a request without an explicit target or session graph uses, and why: the
+    /// graph its harness is bound to ([`RouteSource::Harness`]), else the global default
+    /// ([`RouteSource::Default`]).
     #[must_use]
-    pub fn graph_for_harness(&self, harness: Option<&str>) -> Option<(&RouteGraph, bool)> {
+    pub fn graph_for_harness(&self, harness: Option<&str>) -> Option<(&RouteGraph, RouteSource)> {
         let bound = harness
             .map(normalize_harness)
             .and_then(|h| self.bindings.harness.get(h))
             .and_then(|id| self.graphs.get(id));
         match bound {
-            Some(graph) => Some((graph, true)),
-            None => self.graphs.get(&self.bindings.default).map(|g| (g, false)),
+            Some(graph) => Some((graph, RouteSource::Harness)),
+            None => self
+                .graphs
+                .get(&self.bindings.default)
+                .map(|g| (g, RouteSource::Default)),
         }
     }
 
