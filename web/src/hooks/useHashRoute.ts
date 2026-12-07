@@ -12,6 +12,7 @@ export const VIEW_IDS = [
   "models",
   "providers",
   "routing",
+  "agents",
   "optimization",
   "launchers",
   "diagnostics",

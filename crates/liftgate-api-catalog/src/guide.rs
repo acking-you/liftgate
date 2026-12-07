@@ -165,6 +165,16 @@ pub fn guide_index(version: &str, base_url: &str, keyed: bool) -> Value {
                 "summary": "Find out why a request went where it went",
                 "steps": ["GET /api/sessions/self", "GET /api/sessions/{id}/traces?limit=5"],
                 "topic": "traces"
+            },
+            {
+                "id": "quota-in-usd",
+                "summary": "See how much plan quota is left, in USD, and what each instance cost",
+                "steps": [
+                    "GET /api/telemetry/quota?cache_only=1",
+                    "GET /api/telemetry/quota/estimates",
+                    "GET /api/telemetry/usage?from={unix_ms}&to={unix_ms}"
+                ],
+                "topic": "instances"
             }
         ],
         "mcp": { "endpoint": format!("{base_url}/mcp"), "stdio": "lg mcp" },

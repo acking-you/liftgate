@@ -391,6 +391,15 @@ async fn refresh_quota<B: AcpBackend>(state: AppState<B>, id: &str, revision: &s
         .begin(profile.id.as_str(), driver, probe, false, deadline);
     registry.forget_removed_quota(&registry.profiles_with_effective_proxy());
     let answer = pending.wait().await;
+    if let Ok(snapshot) = &answer.outcome {
+        crate::quota::record_quota_sample(
+            &state.telemetry,
+            &registry,
+            profile.id.as_str(),
+            snapshot,
+            answer.fetched_at_unix_ms,
+        );
+    }
     let failure = match answer.outcome {
         Ok(_) if answer.cached => return "shared".into(),
         Ok(_) => return "ok".into(),

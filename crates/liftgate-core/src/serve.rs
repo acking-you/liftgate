@@ -331,6 +331,7 @@ async fn serve(
         },
         pricing_path: Some(state_paths.model_pricing_file()),
         usage_path: Some(state_paths.usage_ledger_file()),
+        quota_samples_path: Some(state_paths.quota_samples_file()),
     }));
     telemetry.set_provider_registry(Arc::clone(&provider_registry));
     {

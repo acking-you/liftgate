@@ -11,6 +11,7 @@ import type {
 } from "@/lib/api";
 import { ApiError } from "@/lib/api";
 import { demoScheduler } from "./scheduler";
+import { demoGuide, demoGuideTopic, demoQuotaEstimates } from "./guide";
 import type {
   AutoUpdateChange,
   AutoUpdateTelemetrySummary,
@@ -1894,7 +1895,7 @@ export function createDemoClient(): GatewayClient {
       },
     ];
     summary.by_provider = providers;
-    return { summary, models, providers };
+    return { summary, models, providers: providers.map((p) => ({ ...p, models })) };
   };
 
   const usageSeries = (bounds: readonly number[]): UsageSeriesResponse => {
@@ -2659,6 +2660,18 @@ export function createDemoClient(): GatewayClient {
       const latency = options.provider === "agy" ? 1400 : options.provider === "grok-acp" ? 900 : 400;
       return wait({ providers }, latency);
     },
+    quotaEstimates(options: { provider?: string; lookbackHours?: number } = {}) {
+      const now = Date.now();
+      const report = demoQuotaEstimates(demoQuota(now, false), now);
+      return wait({
+        ...report,
+        instances: options.provider
+          ? report.instances.filter((i) => i.provider_id === options.provider)
+          : report.instances,
+      });
+    },
+    guide: () => wait(demoGuide()),
+    guideTopic: (topic: string) => wait(demoGuideTopic(topic)),
 
     usageSeries(bounds: readonly number[]): Promise<UsageSeriesResponse> {
       return wait(usageSeries(bounds));

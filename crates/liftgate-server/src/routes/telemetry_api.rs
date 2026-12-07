@@ -561,7 +561,62 @@ pub(super) async fn handle_get_quota<B: AcpBackend>(
     };
     let ctx = crate::quota::QuotaContext::for_gateway(&state);
     let registry = state.telemetry.provider_registry();
-    Json(crate::quota::read_quota_report(registry, ctx, only, mode).await).into_response()
+    let report = crate::quota::read_quota_report(Arc::clone(&registry), ctx, only, mode).await;
+    crate::quota::record_quota_samples(&state.telemetry, &registry, &report);
+    Json(report).into_response()
+}
+
+/// Longest lookback `GET /api/telemetry/quota/estimates` accepts, in hours: what samples keep.
+const MAX_ESTIMATE_LOOKBACK_HOURS: u64 = liftgate_quota_ledger::RETENTION_MS / 3_600_000;
+
+/// `GET /api/telemetry/quota/estimates`: what each quota window of every configured instance
+/// (or only `?provider=`) is worth in USD, from the gateway's own samples. Never starts a read.
+pub(super) async fn handle_get_quota_estimates<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if let Some(response) =
+        private_dashboard_denial(&headers, &uri, state.config.api_key.as_deref())
+    {
+        return response;
+    }
+    let only = match raw_query_param(&uri, "provider") {
+        None => None,
+        Some(raw) => match liftgate_types::provider::ProviderId::try_new(raw) {
+            Ok(id) => Some(id),
+            Err(_) => return invalid_provider_id_response(),
+        },
+    };
+    let lookback_hours = match query_param(&uri, "lookback_hours") {
+        None => liftgate_quota_ledger::DEFAULT_LOOKBACK_MS / 3_600_000,
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(hours) if (1..=MAX_ESTIMATE_LOOKBACK_HOURS).contains(&hours) => hours,
+            _ => {
+                return telemetry_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_request_error",
+                    format!(
+                        "`lookback_hours` must be a whole number from 1 to {MAX_ESTIMATE_LOOKBACK_HOURS}"
+                    ),
+                );
+            }
+        },
+    };
+    let registry = state.telemetry.provider_registry();
+    let instances: Vec<String> = registry
+        .config_snapshot()
+        .providers
+        .iter()
+        .filter(|p| only.as_ref().is_none_or(|id| *id == p.id))
+        .map(|p| p.id.as_str().to_owned())
+        .collect();
+    Json(state.telemetry.quota_estimates(
+        &instances,
+        unix_timestamp_ms(),
+        lookback_hours.saturating_mul(3_600_000),
+    ))
+    .into_response()
 }
 
 /// The trimmed value of `key` in the query string, empty included.

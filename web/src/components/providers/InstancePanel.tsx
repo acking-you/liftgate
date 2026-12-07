@@ -5,7 +5,6 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
-  Gauge,
   GitFork,
   Link2,
   LogIn,
@@ -18,6 +17,7 @@ import { HarnessLogo, ProviderLogo } from "@/components/Brand";
 import { CopyButton } from "@/components/CopyButton";
 import { InstanceModels } from "@/components/InstanceModels";
 import { InstanceQuota } from "@/components/QuotaPanel";
+import { InstanceUsage } from "./InstanceUsage";
 import { Button, Dot, Pill, Switch } from "@/components/ui";
 import { Sheet } from "@/components/ui/dialog";
 import { useGateway } from "@/hooks/gateway";
@@ -178,7 +178,6 @@ export function InstancePanel({
     setTested(revision);
     setProbe(undefined);
   }
-  const [quota, setQuota] = useState(false);
   const [modelsOpen, setModelsOpen] = useState(false);
   const testing = useRunningProbes(p.id);
 
@@ -352,16 +351,12 @@ export function InstancePanel({
 
           {isStatefulProvider(p) && (
             <Section title={t.sheet.quota}>
-              {quota ? (
-                <InstanceQuota provider={p} />
-              ) : (
-                <Button size="sm" onClick={() => setQuota(true)}>
-                  <Gauge />
-                  {t.sheet.quotaLoad}
-                </Button>
-              )}
+              <InstanceQuota provider={p} />
             </Section>
           )}
+          <Section title={t.sheet.usage}>
+            <InstanceUsage providerId={p.id} />
+          </Section>
         </div>
       </div>
       <Sheet

@@ -192,6 +192,7 @@ working directory.
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (`mcp_lg_*`) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-failures` | tool-output failure classification, stable diagnostic categories, and bounded owner-only `tool-failures.jsonl` ledger |
 | `crates/liftgate-usage-ledger` | per-model quarter-hour token usage ledger (`usage-ledger.json`) and historical USD price book (`model-pricing.json`) |
+| `crates/liftgate-quota-ledger` | plan-quota samples per instance meter (`quota-samples.json`) and the USD size of each quota window estimated from them against priced usage |
 | `crates/liftgate-context-capture` | bounded full-context and failed-turn payload store (`context-captures/`) |
 | `crates/liftgate-media-retention` | outbound multimodal retention pass keeping the 10 most recent media parts without mutating stored/hashed history |
 | `crates/liftgate-provider-instances` | Shared instance defaults, managed state paths, how each Antigravity instance signs in (`AgySignIn`: the user's own sign-in, one of its own in its home, or none) and official Antigravity argument policy. No registry, terminal, HTTP or async dependencies. |
@@ -249,7 +250,7 @@ liftgate-auto-update       -> liftgate-harness
 liftgate-server            -> liftgate-provider-registry, liftgate-provider-http,
                               liftgate-provider-quota, liftgate-task-runner, liftgate-scheduler, liftgate-provider-stateful,
                               liftgate-tool-virtualizer, liftgate-tool-failures,
-                              liftgate-usage-ledger, liftgate-context-capture,
+                              liftgate-usage-ledger, liftgate-quota-ledger, liftgate-context-capture,
                               liftgate-media-retention
 liftgate-provider-http     -> liftgate-http-transport, liftgate-provider-stateful
 liftgate-http-transport, liftgate-provider-stateful -> liftgate-process-group

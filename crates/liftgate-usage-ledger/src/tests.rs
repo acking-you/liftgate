@@ -617,3 +617,76 @@ fn reconcile_scopes_adjustments_to_target_provider_rows_and_history() {
     assert_eq!(gem_ranged.tokens, native_tok);
     assert_eq!(agy_ranged.tokens, agy_auth);
 }
+
+#[test]
+fn providers_list_their_own_models_and_spend_prorates_edge_buckets() {
+    let mut ledger = UsageLedger::load(None, 1_000);
+    let prices = PriceBook::load(None);
+    let bucket_start = (DEC_1_2026 / HISTORY_BUCKET_MS + 4) * HISTORY_BUCKET_MS;
+    let usage = tokens(1_000_000, 0, 1_000_000);
+    ledger.record_with_provider("kiro", "claude-opus-5-5", false, usage, bucket_start + 10);
+    ledger.record_with_provider(
+        "kiro",
+        "gemini-4-carbon-high",
+        false,
+        usage,
+        bucket_start + 20,
+    );
+    ledger.record_with_provider(
+        "anthropic",
+        "claude-opus-5-5",
+        false,
+        usage,
+        bucket_start + 30,
+    );
+
+    for report in [
+        ledger.report(&prices, None),
+        ledger.report(
+            &prices,
+            Some((bucket_start, bucket_start + HISTORY_BUCKET_MS)),
+        ),
+    ] {
+        let Some(kiro) = report.providers.iter().find(|p| p.provider_id == "kiro") else {
+            panic!("kiro has usage");
+        };
+        let models: Vec<&str> = kiro.models.iter().map(|m| m.model_id.as_str()).collect();
+        assert_eq!(models.len(), 2);
+        assert!(models.contains(&"claude-opus-5-5") && models.contains(&"gemini-4-carbon-high"));
+        let priced: f64 = kiro.models.iter().filter_map(|m| m.cost_usd).sum();
+        assert!((priced - kiro.cost_usd).abs() < 1e-9);
+        // The snapshot's summary stays small.
+        assert!(
+            report
+                .summary
+                .by_provider
+                .iter()
+                .all(|p| p.models.is_empty())
+        );
+    }
+
+    let opus = prices
+        .price_for(pricing_key("claude-opus-5-5"), bucket_start)
+        .map(|p| p.cost_usd(&usage))
+        .unwrap_or_default();
+    assert!(opus > 0.0);
+    let whole = ledger.spend_between(
+        &prices,
+        "kiro",
+        bucket_start,
+        bucket_start + HISTORY_BUCKET_MS,
+        |m| m.starts_with("claude"),
+    );
+    assert!((whole.cost_usd - opus).abs() < 1e-9);
+    // A third of the bucket counts a third of its cost; other instances never count.
+    let third = ledger.spend_between(
+        &prices,
+        "kiro",
+        bucket_start + 2 * HISTORY_BUCKET_MS / 3,
+        bucket_start + 2 * HISTORY_BUCKET_MS,
+        |m| m.starts_with("claude"),
+    );
+    assert!((third.cost_usd - opus / 3.0).abs() < 1e-9);
+    let none = ledger.spend_between(&prices, "openai", 0, u64::MAX, |_| true);
+    assert_eq!(none, Spend::default());
+}

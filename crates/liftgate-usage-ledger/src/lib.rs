@@ -363,6 +363,31 @@ fn model_entry<'a>(
     entry
 }
 
+/// Costliest first, unpriced last, then by tokens.
+fn costliest_model_first(a: &ModelUsage, b: &ModelUsage) -> std::cmp::Ordering {
+    b.cost_usd
+        .unwrap_or(-1.0)
+        .total_cmp(&a.cost_usd.unwrap_or(-1.0))
+        .then_with(|| b.tokens.total().cmp(&a.tokens.total()))
+}
+
+/// What one provider's usage cost over a span of time.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spend {
+    /// Cost of priced usage, each edge bucket counted by the share of it inside the span.
+    pub cost_usd: f64,
+    /// Calls on unpriced models in buckets overlapping the span.
+    pub unpriced_calls: u64,
+}
+
+/// Share of `bucket` inside `[from, to)`.
+fn overlap_share(bucket_start: u64, from: u64, to: u64) -> f64 {
+    let end = bucket_start.saturating_add(HISTORY_BUCKET_MS);
+    let overlap = end.min(to).saturating_sub(bucket_start.max(from));
+    // Exact: an overlap is at most one bucket width, far below 2^53 ms.
+    overlap as f64 / HISTORY_BUCKET_MS as f64
+}
+
 impl UsageLedger {
     /// Restores the ledger persisted at `path` (kept in memory only without one); a ledger
     /// without a start time starts at `now_ms`.
@@ -689,6 +714,9 @@ impl UsageLedger {
     pub fn report(&self, prices: &PriceBook, range: Option<(u64, u64)>) -> UsageResponse {
         let mut by_model: BTreeMap<String, ModelUsage> = BTreeMap::new();
         let mut by_provider: BTreeMap<String, ProviderUsage> = BTreeMap::new();
+        // Each provider's own models; their cache savings are already in `cache_savings_usd`.
+        let mut provider_models: BTreeMap<String, BTreeMap<String, ModelUsage>> = BTreeMap::new();
+        let mut counted_savings = 0.0;
         let mut cache_savings_usd = 0.0;
         match range {
             None => {
@@ -713,6 +741,18 @@ impl UsageLedger {
                     } else {
                         row.provider_id.as_str()
                     };
+                    add_usage(
+                        model_entry(
+                            provider_models.entry(prov_key.to_owned()).or_default(),
+                            &row.model_id,
+                            row.first_used_at_unix_ms,
+                            row.last_used_at_unix_ms,
+                        ),
+                        &mut counted_savings,
+                        price,
+                        (row.calls, row.auxiliary_calls),
+                        &row.tokens,
+                    );
                     add_provider_usage(
                         by_provider
                             .entry(prov_key.to_owned())
@@ -741,6 +781,18 @@ impl UsageLedger {
                             (bucket.calls, bucket.auxiliary_calls),
                             &bucket.tokens,
                         );
+                        add_usage(
+                            model_entry(
+                                provider_models.entry(prov_id.to_owned()).or_default(),
+                                model_id,
+                                start,
+                                start,
+                            ),
+                            &mut counted_savings,
+                            p,
+                            (bucket.calls, bucket.auxiliary_calls),
+                            &bucket.tokens,
+                        );
                         add_provider_usage(
                             by_provider.entry(prov_id.to_owned()).or_insert_with(|| {
                                 ProviderUsage {
@@ -757,25 +809,28 @@ impl UsageLedger {
             }
         }
         let mut models: Vec<ModelUsage> = by_model.into_values().collect();
-        models.sort_by(|a, b| {
-            b.cost_usd
-                .unwrap_or(-1.0)
-                .total_cmp(&a.cost_usd.unwrap_or(-1.0))
-                .then_with(|| b.tokens.total().cmp(&a.tokens.total()))
-        });
+        models.sort_by(costliest_model_first);
         let mut providers: Vec<ProviderUsage> = by_provider.into_values().collect();
         providers.sort_by(|a, b| {
             b.cost_usd
                 .total_cmp(&a.cost_usd)
                 .then_with(|| b.tokens.total().cmp(&a.tokens.total()))
         });
+        // The summary rides every snapshot, so only the response carries the per-model lists.
+        let summary_providers = providers.clone();
+        for provider in &mut providers {
+            if let Some(own) = provider_models.remove(&provider.provider_id) {
+                provider.models = own.into_values().collect();
+                provider.models.sort_by(costliest_model_first);
+            }
+        }
         let mut summary = UsageSummary {
             revision: self.revision.saturating_add(prices.revision()),
             since_unix_ms: range.map_or(self.since_unix_ms, |(from, _)| from),
             until_unix_ms: range.map(|(_, to)| to),
             history_from_unix_ms: self.history_from_unix_ms(),
             cache_savings_usd,
-            by_provider: providers.clone(),
+            by_provider: summary_providers,
             ..UsageSummary::default()
         };
         for model in &models {
@@ -876,6 +931,47 @@ impl UsageLedger {
             history_from_unix_ms: self.history_from_unix_ms(),
             intervals,
         }
+    }
+
+    /// What `provider_id`'s usage of the models `takes` accepts cost within `[from, to)`.
+    ///
+    /// History is kept in quarter-hour buckets: a bucket the span cuts through counts by the
+    /// share of it inside the span, as if its usage were spread evenly over it.
+    #[must_use]
+    pub fn spend_between(
+        &self,
+        prices: &PriceBook,
+        provider_id: &str,
+        from: u64,
+        to: u64,
+        takes: impl Fn(&str) -> bool,
+    ) -> Spend {
+        let mut spend = Spend::default();
+        if from >= to {
+            return spend;
+        }
+        let first_start = from.saturating_sub(HISTORY_BUCKET_MS.saturating_sub(1));
+        for (raw_key, buckets) in &self.history {
+            let (prov_id, model_id) = split_history_key(raw_key);
+            if prov_id != provider_id || !takes(model_id) {
+                continue;
+            }
+            let rule = prices.rule_for(pricing_key(model_id));
+            for bucket in buckets_within(buckets, first_start, to) {
+                let start = bucket.start_unix_ms();
+                let share = overlap_share(start, from, to);
+                if share <= 0.0 {
+                    continue;
+                }
+                match rule.at(start) {
+                    Some(price) => spend.cost_usd += price.cost_usd(&bucket.tokens) * share,
+                    None => {
+                        spend.unpriced_calls = spend.unpriced_calls.saturating_add(bucket.calls);
+                    }
+                }
+            }
+        }
+        spend
     }
 
     /// Snapshot for an atomic rewrite of the ledger file; `None` when kept in memory only.

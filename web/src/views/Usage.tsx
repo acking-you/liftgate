@@ -16,6 +16,8 @@ import {
 } from "lucide-react";
 import { type DayBar, DayBars, SegmentedBar } from "@/components/charts";
 import { QuotaPanel, QuotaStatus, useQuota } from "@/components/QuotaPanel";
+import { QuotaUsdCard } from "@/components/QuotaUsd";
+import { InstanceUsageTable } from "@/components/InstanceUsageTable";
 import { Modal } from "@/components/ui/dialog";
 import {
   Button,
@@ -27,7 +29,6 @@ import {
   Meter,
   Note,
   Pill,
-  ProviderBadge,
   Segmented,
   Stat,
   StatGrid,
@@ -67,7 +68,6 @@ import type {
   ModelPricingEntry,
   ModelUsage,
   PricingResponse,
-  ProviderUsage,
   UsageInterval,
   UsageSeriesResponse,
   UsageTokens,
@@ -964,45 +964,10 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
 
       {report && (report.providers ?? report.summary.by_provider ?? []).length > 0 && (
         <Card flush title={t.byProvider} sub={t.byProviderSub} className={dim}>
-          <div className="lg-table-wrap">
-            <table className="lg-table">
-              <thead>
-                <tr>
-                  <th>{t.col.provider}</th>
-                  <th className="num">{t.col.calls}</th>
-                  <th className="num hide-sm">{t.col.input}</th>
-                  <th className="num hide-sm">{t.col.cached}</th>
-                  <th className="num hide-sm">{t.col.output}</th>
-                  <th className="num">{t.col.total}</th>
-                  <th className="num hide-sm">{t.col.savings}</th>
-                  <th className="num">{t.col.cost}</th>
-                  <th className="hide-sm w-[140px]">{t.col.share}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(report.providers ?? report.summary.by_provider ?? []).map((p: ProviderUsage) => {
-                  const share = report.summary.cost_usd > 0 ? p.cost_usd / report.summary.cost_usd : 0;
-                  return (
-                    <tr key={p.provider_id}>
-                      <td>
-                        <ProviderBadge id={p.provider_id} />
-                      </td>
-                      <td className="num">{formatNumber(p.calls)}</td>
-                      <td className="num hide-sm">{formatCompact(p.tokens.input)}</td>
-                      <td className="num hide-sm">{formatCompact(p.tokens.cached_input)}</td>
-                      <td className="num hide-sm">{formatCompact(p.tokens.output)}</td>
-                      <td className="num">{formatCompact(totalTokens(p.tokens))}</td>
-                      <td className="num hide-sm text-ok-fg">{formatUsd(p.cache_savings_usd)}</td>
-                      <td className="num font-medium text-fg">{formatUsd(p.cost_usd)}</td>
-                      <td className="hide-sm">
-                        <Meter ratio={share} label={`${p.provider_id} share`} />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <InstanceUsageTable
+            providers={report.providers ?? report.summary.by_provider ?? []}
+            totalCost={report.summary.cost_usd}
+          />
         </Card>
       )}
 
@@ -1140,6 +1105,7 @@ export function UsageView({ arg, navigate }: ViewProps): React.JSX.Element {
           {...tabPanelProps(tabsId, "quota")}
         >
           <QuotaPanel quota={quota} />
+          <QuotaUsdCard estimates={quota.estimates} />
         </div>
       )}
     </>

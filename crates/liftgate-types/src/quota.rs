@@ -211,6 +211,102 @@ pub struct QuotaReport {
     pub providers: Vec<ProviderQuota>,
 }
 
+/// How much of a quota window an estimate rests on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EstimateConfidence {
+    /// Too little of a window was used while the gateway sampled it: no estimate yet.
+    #[default]
+    None,
+    /// Under a tenth of a window observed.
+    Low,
+    /// A tenth to three tenths.
+    Medium,
+    /// Over three tenths.
+    High,
+    /// A level this build does not know (newer gateway).
+    #[serde(other)]
+    Unknown,
+}
+
+/// The USD size of one quota meter's window, estimated from how far its remaining share fell
+/// while the gateway priced the instance's usage (API-equivalent prices from the price book).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuotaMeterEstimate {
+    pub group_id: String,
+    #[serde(default)]
+    pub group_label: String,
+    pub meter_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Window length in minutes (`300` = 5 hours, `10080` = weekly), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_mins: Option<u32>,
+    /// Share left at the latest sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_unix_ms: Option<u64>,
+    /// When the latest sample was read from the provider.
+    #[serde(default)]
+    pub sampled_at_unix_ms: u64,
+    /// Estimated USD of a full window; absent until enough of a window was observed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_usd: Option<f64>,
+    /// `window_usd` times the share left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_usd: Option<f64>,
+    /// `window_usd` times the share used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_usd: Option<f64>,
+    /// Share of a window consumed across the sampled intervals the estimate uses.
+    #[serde(default)]
+    pub observed_fraction: f64,
+    /// USD the gateway priced for the instance over those same intervals.
+    #[serde(default)]
+    pub observed_usd: f64,
+    /// Sampled intervals behind the estimate.
+    #[serde(default)]
+    pub intervals: u32,
+    /// Distinct windows (between resets) those intervals fall in.
+    #[serde(default)]
+    pub windows: u32,
+    #[serde(default)]
+    pub confidence: EstimateConfidence,
+    /// Calls on unpriced models in those intervals, left out of `observed_usd`.
+    #[serde(default)]
+    pub unpriced_calls: u64,
+    /// When the current window began (`resets_at` minus its length), when both are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_start_unix_ms: Option<u64>,
+    /// What the gateway priced for the instance since the current window began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_spend_usd: Option<f64>,
+    /// What it priced over the last hour, for a burn rate.
+    #[serde(default)]
+    pub last_hour_usd: f64,
+}
+
+/// The quota estimates of one instance, in the order its provider lists its meters.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct InstanceQuotaEstimate {
+    pub provider_id: String,
+    #[serde(default)]
+    pub meters: Vec<QuotaMeterEstimate>,
+}
+
+/// Response of `GET /api/telemetry/quota/estimates`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct QuotaEstimateReport {
+    #[serde(default)]
+    pub generated_at_unix_ms: u64,
+    /// How far back the samples behind the estimates reach.
+    #[serde(default)]
+    pub lookback_ms: u64,
+    #[serde(default)]
+    pub instances: Vec<InstanceQuotaEstimate>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

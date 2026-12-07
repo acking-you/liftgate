@@ -22,7 +22,49 @@ use crate::{
     acp_client::AgyLaunch,
     platform::acp_child_env,
     provider_runtime::{ProviderRuntimeRegistry, stateful_child_env},
+    telemetry::TelemetryHub,
 };
+
+/// Keeps every current answer of `report` as a sample for the USD window estimates
+/// ([`TelemetryHub::quota_estimates`]); an answer seen before adds nothing.
+pub fn record_quota_samples(
+    telemetry: &TelemetryHub,
+    registry: &ProviderRuntimeRegistry,
+    report: &QuotaReport,
+) {
+    for quota in &report.providers {
+        // A last good answer kept through a passing failure was recorded when it was read.
+        if let (Some(snapshot), None) = (&quota.snapshot, &quota.error) {
+            record_quota_sample(
+                telemetry,
+                registry,
+                &quota.provider_id,
+                snapshot,
+                quota.fetched_at_unix_ms,
+            );
+        }
+    }
+}
+
+/// Keeps one answer of `provider_id` as a sample, forgetting instances no longer configured.
+pub fn record_quota_sample(
+    telemetry: &TelemetryHub,
+    registry: &ProviderRuntimeRegistry,
+    provider_id: &str,
+    snapshot: &liftgate_types::quota::QuotaSnapshot,
+    fetched_at_unix_ms: u64,
+) {
+    // Read before the telemetry lock is taken, so the two locks are never held together.
+    let configured: std::collections::BTreeSet<String> = registry
+        .config_snapshot()
+        .providers
+        .iter()
+        .map(|p| p.id.as_str().to_owned())
+        .collect();
+    telemetry.record_quota_sample(provider_id, snapshot, fetched_at_unix_ms, |id| {
+        configured.contains(id)
+    });
+}
 
 /// What a quota read needs from the running gateway besides the registry.
 #[derive(Clone, Debug)]

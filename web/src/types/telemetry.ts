@@ -1080,6 +1080,8 @@ export interface ProviderUsage {
   cost_usd: number;
   cache_savings_usd: number;
   unpriced_calls: number;
+  /** Each model this instance served, costliest first; only `GET /api/telemetry/usage` lists them. */
+  models?: ModelUsage[];
 }
 
 export interface UsageSummary {
@@ -1247,6 +1249,53 @@ export interface ProviderQuota {
 
 export interface QuotaReport {
   providers: ProviderQuota[];
+}
+
+/* ---------- Plan quota in USD (`GET /api/telemetry/quota/estimates`) ---------- */
+
+/** How much of a window an estimate saw: none (< 3 %), low (< 10 %), medium (< 30 %), high. */
+export type EstimateConfidence = "none" | "low" | "medium" | "high" | "unknown" | (string & {});
+
+/**
+ * What one quota window is worth in USD: between two samples of the same window, the share used
+ * against what the instance's usage cost at API prices meanwhile.
+ */
+export interface QuotaMeterEstimate {
+  group_id: string;
+  group_label: string;
+  meter_id: string;
+  label?: string | null;
+  window_mins?: number | null;
+  /** Share left at the latest sample. */
+  remaining?: number | null;
+  resets_at_unix_ms?: number | null;
+  sampled_at_unix_ms: number;
+  /** A full window in USD; absent until enough of one was observed. */
+  window_usd?: number | null;
+  remaining_usd?: number | null;
+  used_usd?: number | null;
+  /** Share of a window the estimate observed, and what it cost. */
+  observed_fraction: number;
+  observed_usd: number;
+  intervals: number;
+  windows: number;
+  confidence: EstimateConfidence;
+  unpriced_calls: number;
+  window_start_unix_ms?: number | null;
+  /** What the gateway priced for the instance since the current window began. */
+  window_spend_usd?: number | null;
+  last_hour_usd: number;
+}
+
+export interface InstanceQuotaEstimate {
+  provider_id: string;
+  meters: QuotaMeterEstimate[];
+}
+
+export interface QuotaEstimateReport {
+  generated_at_unix_ms: number;
+  lookback_ms: number;
+  instances: InstanceQuotaEstimate[];
 }
 
 /** One probe turn: a prompt sent through an instance's own route (`/p/<id>`). */

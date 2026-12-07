@@ -605,6 +605,10 @@ pub struct ProviderUsage {
     pub cache_savings_usd: f64,
     #[serde(default)]
     pub unpriced_calls: u64,
+    /// Usage of each model the provider served, costliest first. Only `GET
+    /// /api/telemetry/usage` fills it in; the snapshot's summary leaves it out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<ModelUsage>,
 }
 
 /// Usage totals carried on the snapshot as `usage` (everything recorded) and served for a time

@@ -8,6 +8,7 @@ pub struct TelemetryHub {
     context_persist_lock: Mutex<u64>,
     pricing_persist_lock: Mutex<u64>,
     usage_writer: Arc<SnapshotWriter<PreparedLedger>>,
+    quota_writer: Arc<SnapshotWriter<PreparedQuotaLedger>>,
     tool_failure_writer: Arc<SnapshotWriter<PendingLedgerFlush>>,
     /// One permit per full-context capture allowed to wait for, or be in, its disk write.
     pub(super) context_write_slots: Arc<Semaphore>,
@@ -32,6 +33,8 @@ pub(super) struct TelemetryInner {
     pub(super) context_store: ContextCaptureStore,
     pub(super) pricing: PriceBook,
     pub(super) usage: UsageLedger,
+    /// Plan-quota samples behind the USD window estimates.
+    pub(super) quota_samples: QuotaLedger,
     auto_update: Option<AutoUpdateTelemetrySummary>,
     session_contexts: HashMap<String, SessionContextSample>,
     pub(super) active_tasks: BTreeMap<String, TaskSnapshot>,
@@ -129,6 +132,7 @@ impl TelemetryHub {
                 context_store: ContextCaptureStore::load(config.context_capture),
                 pricing: PriceBook::load(config.pricing_path),
                 usage: UsageLedger::load(config.usage_path, unix_timestamp_ms()),
+                quota_samples: QuotaLedger::load(config.quota_samples_path, unix_timestamp_ms()),
                 auto_update: None,
                 session_contexts: HashMap::new(),
                 active_tasks: BTreeMap::new(),
@@ -141,6 +145,7 @@ impl TelemetryHub {
             context_persist_lock: Mutex::new(0),
             pricing_persist_lock: Mutex::new(0),
             usage_writer: Arc::new(SnapshotWriter::new(write_usage_snapshot)),
+            quota_writer: Arc::new(SnapshotWriter::new(write_quota_samples_snapshot)),
             tool_failure_writer: Arc::new(SnapshotWriter::new(write_tool_failure_snapshot)),
             context_write_slots,
             context_write_slot_count,
@@ -579,6 +584,68 @@ impl TelemetryHub {
     pub fn usage_series(&self, bounds: &[u64]) -> UsageSeriesResponse {
         let guard = self.lock_inner();
         guard.usage.series(&guard.pricing, bounds)
+    }
+
+    /// Records the plan-quota answer `snapshot` that `provider_id` gave at `fetched_at_ms`, and
+    /// forgets the samples of every instance `alive` rejects (removed from `providers.json`).
+    pub fn record_quota_sample(
+        &self,
+        provider_id: &str,
+        snapshot: &liftgate_types::quota::QuotaSnapshot,
+        fetched_at_ms: u64,
+        alive: impl Fn(&str) -> bool,
+    ) {
+        let prepared = {
+            let mut guard = self.lock_inner();
+            let forgot = guard.quota_samples.retain_instances(&alive);
+            let recorded = alive(provider_id)
+                && guard
+                    .quota_samples
+                    .record(provider_id, snapshot, fetched_at_ms);
+            if forgot || recorded {
+                guard.quota_samples.prepare_persist()
+            } else {
+                None
+            }
+        };
+        if let Some(prepared) = prepared {
+            self.quota_writer.submit(prepared.seq, prepared);
+        }
+    }
+
+    /// USD estimates of each quota window of `instances` (in that order), from the samples
+    /// within `lookback_ms` before `now_ms` and what the usage ledger priced meanwhile.
+    #[must_use]
+    pub fn quota_estimates(
+        &self,
+        instances: &[String],
+        now_ms: u64,
+        lookback_ms: u64,
+    ) -> liftgate_types::quota::QuotaEstimateReport {
+        let guard = self.lock_inner();
+        let TelemetryInner {
+            usage,
+            pricing,
+            quota_samples,
+            ..
+        } = &*guard;
+        let instances = instances
+            .iter()
+            .filter_map(|id| {
+                quota_samples.estimate(id, now_ms, lookback_ms, |from, to, models| {
+                    let spend = usage.spend_between(pricing, id, from, to, |m| models.takes(m));
+                    liftgate_quota_ledger::Spend {
+                        usd: spend.cost_usd,
+                        unpriced_calls: spend.unpriced_calls,
+                    }
+                })
+            })
+            .collect();
+        liftgate_types::quota::QuotaEstimateReport {
+            generated_at_unix_ms: now_ms,
+            lookback_ms,
+            instances,
+        }
     }
 
     /// Prices of every shipped family plus every catalog, recorded, or custom-priced model.

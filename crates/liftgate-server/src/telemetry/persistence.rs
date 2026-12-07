@@ -533,6 +533,16 @@ pub(super) fn write_usage_snapshot(next: PreparedLedger, _: bool) -> bool {
     }
 }
 
+pub(super) fn write_quota_samples_snapshot(next: PreparedQuotaLedger, _: bool) -> bool {
+    match write_bytes_atomic_private(&next.path, next.bytes()) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(path = %next.path.display(), error = ?err, "failed to persist quota samples");
+            false
+        }
+    }
+}
+
 pub(super) fn write_tool_failure_snapshot(
     next: PendingLedgerFlush,
     predecessor_written: bool,

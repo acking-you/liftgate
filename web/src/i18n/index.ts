@@ -1,3 +1,4 @@
+import agents from "./agents";
 import cache from "./cache";
 import catalog from "./catalog";
 import common from "./common";
@@ -25,6 +26,7 @@ const zh = {
   providers: providers.zh,
   routing: routing.zh,
   scheduler: scheduler.zh,
+  agents: agents.zh,
 };
 
 export type Messages = typeof zh;
@@ -42,6 +44,7 @@ const en: Messages = {
   providers: providers.en,
   routing: routing.en,
   scheduler: scheduler.en,
+  agents: agents.en,
 };
 
 export const catalogs: Record<"zh" | "en", Messages> = { zh, en };

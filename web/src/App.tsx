@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useEffect, useState } from "react";
 import {
+  Bot,
   CircleAlert,
   CircleDollarSign,
   Timer,
@@ -34,6 +35,7 @@ import { useI18n } from "@/lib/i18n";
 import { providerMeta, providerReadiness } from "@/lib/provider";
 import { useRunningProbes } from "@/lib/probes";
 import { isFailure } from "@/lib/toolcalls";
+import { AgentsView } from "@/views/Agents";
 import { CacheView } from "@/views/Cache";
 import { CatalogView } from "@/views/Catalog";
 import { ContextView } from "@/views/Context";
@@ -74,6 +76,7 @@ const NAV: ReadonlyArray<{ group: "observe" | "infra"; items: ReadonlyArray<NavI
     items: [
       { id: "providers", icon: Network },
       { id: "routing", icon: Route },
+      { id: "agents", icon: Bot },
       { id: "optimization", icon: SlidersHorizontal },
       { id: "launchers", icon: FolderOpen },
       { id: "sessions", icon: Layers },
@@ -304,6 +307,7 @@ export function App(): React.JSX.Element {
           {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
           {view === "launchers" && <LaunchersView />}
           {view === "routing" && <RoutingView />}
+          {view === "agents" && <AgentsView arg={arg} navigate={navigate} />}
           {view === "optimization" && <OptimizationView />}
           {view === "providers" && (
             <ProvidersView

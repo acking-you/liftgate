@@ -3,17 +3,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RotateCw } from "lucide-react";
 import { Button, Card, Meter, Pill, ProviderBadge } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
+import { useRevisionResource } from "@/hooks/useResource";
 import { ApiError, type GatewayClient, errorMessage, isUnsupported } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, formatPct, formatUsd } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { isStatefulProvider } from "@/lib/provider";
 import { nextQuotaRead, takeDueQuotaReads, type PendingQuotaTurns } from "@/lib/quota-turns";
+import { findEstimate, hoursAtPace, resetSinceSample } from "@/lib/quotaUsd";
 import { cn } from "@/lib/utils";
 import type {
   ProviderQuota,
   ProviderTelemetrySummary,
+  QuotaEstimateReport,
   QuotaFailureKind,
   QuotaMeter,
+  QuotaMeterEstimate,
   UsageSummary,
 } from "@/types/telemetry";
 
@@ -453,7 +457,7 @@ function useMinuteClock(): number {
   return now;
 }
 
-function windowLabel(meter: QuotaMeter, t: QuotaText): string {
+export function windowLabel(meter: Pick<QuotaMeter, "id" | "label" | "window_mins">, t: QuotaText): string {
   const mins = meter.window_mins ?? 0;
   if (mins === 300) return t.window.h5;
   if (mins === 1440) return t.window.daily;
@@ -470,7 +474,7 @@ function windowLabel(meter: QuotaMeter, t: QuotaText): string {
 }
 
 /** The two largest units: "3d 4h", "2h 5m", "12m". */
-function formatSpan(ms: number, t: QuotaText): string {
+export function formatSpan(ms: number, t: QuotaText): string {
   const total = Math.max(1, Math.round(ms / MINUTE));
   const d = Math.floor(total / 1440);
   const h = Math.floor((total % 1440) / 60);
@@ -501,7 +505,48 @@ function meterTone(meter: QuotaMeter): MeterTone {
   return "ok";
 }
 
-function MeterLine({ meter, now, t }: { meter: QuotaMeter; now: number; t: QuotaText }): React.JSX.Element {
+/** The USD reading under a meter: what is left and what a window is worth, or why not yet. */
+function MeterUsd({ estimate, now, t }: { estimate: QuotaMeterEstimate; now: number; t: QuotaText }): React.JSX.Element | null {
+  const u = t.usd;
+  const basis = u.basis(formatPct(estimate.observed_fraction), estimate.windows, estimate.intervals);
+  const confidence = u.confidence[estimate.confidence as keyof typeof u.confidence] ?? u.confidence.unknown;
+  let text: string;
+  if (resetSinceSample(estimate, now)) {
+    text = u.reset;
+  } else if (estimate.window_usd != null) {
+    const parts = [u.left(formatUsd(estimate.remaining_usd ?? 0), formatUsd(estimate.window_usd))];
+    const hours = hoursAtPace(estimate, now);
+    if (estimate.last_hour_usd > 0) parts.push(u.pace(formatUsd(estimate.last_hour_usd)));
+    if (hours !== null) parts.push(u.runsOut(formatSpan(hours * 3_600_000, t)));
+    text = parts.join(" · ");
+  } else if (estimate.observed_fraction > 0) {
+    text = u.collecting(formatPct(estimate.observed_fraction));
+  } else if (estimate.window_spend_usd) {
+    text = u.spent(formatUsd(estimate.window_spend_usd));
+  } else {
+    return null;
+  }
+  return (
+    <span
+      className="col-[1/-1] truncate text-[11.5px] text-fg-3 @min-[520px]:col-[2/-1]"
+      title={`${basis} · ${t.usd.col.confidence}: ${confidence}\n${u.caveat}`}
+    >
+      {text}
+    </span>
+  );
+}
+
+function MeterLine({
+  meter,
+  estimate,
+  now,
+  t,
+}: {
+  meter: QuotaMeter;
+  estimate?: QuotaMeterEstimate;
+  now: number;
+  t: QuotaText;
+}): React.JSX.Element {
   const label = windowLabel(meter, t);
   const paused = meter.status === "paused";
   const tone = paused ? "ok" : meterTone(meter);
@@ -555,6 +600,7 @@ function MeterLine({ meter, now, t }: { meter: QuotaMeter; now: number; t: Quota
         {value}
       </span>
       <span className={cn(AT_RESET, "truncate text-[11.5px]", exhausted ? "text-fg-3" : "text-fg-4")}>{reset}</span>
+      {estimate && !paused && <MeterUsd estimate={estimate} now={now} t={t} />}
     </div>
   );
 }
@@ -577,7 +623,19 @@ function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function ProviderRow({ id, row, now, t }: { id: string; row: Row | undefined; now: number; t: QuotaText }): React.JSX.Element {
+function ProviderRow({
+  id,
+  row,
+  estimates,
+  now,
+  t,
+}: {
+  id: string;
+  row: Row | undefined;
+  estimates: QuotaEstimateReport | null;
+  now: number;
+  t: QuotaText;
+}): React.JSX.Element {
   const quota = row?.quota ?? null;
   const snap = quota?.snapshot;
   const credits = snap?.credits;
@@ -630,7 +688,13 @@ function ProviderRow({ id, row, now, t }: { id: string; row: Row | undefined; no
           </div>
         )}
         {group.meters.map((meter) => (
-          <MeterLine key={meter.id} meter={meter} now={now} t={t} />
+          <MeterLine
+            key={meter.id}
+            meter={meter}
+            estimate={findEstimate(estimates, id, group.id, meter.id)}
+            now={now}
+            t={t}
+          />
         ))}
       </div>
     ));
@@ -679,6 +743,8 @@ export interface QuotaState {
   forcing: boolean;
   /** When the read behind the oldest shown answer started; `null` before any answer. */
   fetchedAt: number | null;
+  /** What each shown window is worth in USD, from the gateway's samples; `null` before an answer or on older gateways. */
+  estimates: QuotaEstimateReport | null;
   refresh: () => void;
 }
 
@@ -730,11 +796,22 @@ export function useQuota(provider?: ProviderTelemetrySummary, watching = true): 
   }
   useRefreshAfterResets(resets, refreshQuietly);
 
+  // Estimates follow every new quota answer and every priced call; reading them never starts a CLI.
+  const providerId = provider?.id;
+  const estimatesKey = useMemo(() => ({ client, providerId }), [client, providerId]);
+  const answeredAt = shown.map(({ row }) => row?.quota?.fetched_at_unix_ms ?? 0).join(",");
+  const estimates = useRevisionResource(
+    watching ? () => client.quotaEstimates(providerId ? { provider: providerId } : {}) : null,
+    estimatesKey,
+    `${answeredAt}:${snapshot?.usage?.revision ?? 0}`,
+  );
+
   return {
     shown,
     available: !unsupported && shown.length > 0,
     forcing,
     fetchedAt: Number.isFinite(fetchedAt) ? fetchedAt : null,
+    estimates: estimates.data,
     refresh,
   };
 }
@@ -786,7 +863,7 @@ export function QuotaPanel({ quota }: { quota: QuotaState }): React.JSX.Element 
     <Card bodyClassName="@container">
       <div className={cn("divide-y divide-line transition-opacity", quota.forcing && "opacity-60")}>
         {quota.shown.map(({ id, row }) => (
-          <ProviderRow key={id} id={id} row={row} now={now} t={t} />
+          <ProviderRow key={id} id={id} row={row} estimates={quota.estimates} now={now} t={t} />
         ))}
       </div>
     </Card>

@@ -99,6 +99,12 @@ impl StatePaths {
         self.root.join("usage-ledger.json")
     }
 
+    /// Plan-quota samples behind the dashboard's USD estimates of each quota window.
+    #[must_use]
+    pub fn quota_samples_file(&self) -> PathBuf {
+        self.root.join("quota-samples.json")
+    }
+
     /// Bounded durable ledger of non-`ok` tool invocations (`~/.liftgate/tool-failures.jsonl`).
     #[must_use]
     pub fn tool_failures_file(&self) -> PathBuf {

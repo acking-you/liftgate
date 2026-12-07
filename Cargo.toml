@@ -24,6 +24,7 @@ members = [
     "crates/liftgate-routing-store",
     "crates/liftgate-routing",
     "crates/liftgate-usage-ledger",
+    "crates/liftgate-quota-ledger",
     "crates/liftgate-context-capture",
     "crates/liftgate-provider-stateful",
     "crates/liftgate-provider-http",
@@ -89,6 +90,7 @@ liftgate-session-registry = { path = "crates/liftgate-session-registry", default
 liftgate-routing-store = { path = "crates/liftgate-routing-store", default-features = false }
 liftgate-routing = { path = "crates/liftgate-routing", default-features = false }
 liftgate-usage-ledger = { path = "crates/liftgate-usage-ledger", default-features = false }
+liftgate-quota-ledger = { path = "crates/liftgate-quota-ledger", default-features = false }
 liftgate-context-capture = { path = "crates/liftgate-context-capture", default-features = false }
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }
 liftgate-provider-http = { path = "crates/liftgate-provider-http", default-features = false }

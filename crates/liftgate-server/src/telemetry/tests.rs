@@ -991,3 +991,67 @@ fn user_preview_skips_ephemeral_dsh_reminders_and_sampled_clock() {
     ];
     assert_eq!(extract_last_user_preview(&msgs), "Fix the TTFT bug");
 }
+
+#[test]
+fn quota_samples_and_priced_usage_estimate_each_window_in_usd() {
+    use liftgate_types::quota::{
+        EstimateConfidence, MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot, RemainingFraction,
+    };
+    const MINUTE: u64 = 60_000;
+    let bucket = crate::usage_ledger::HISTORY_BUCKET_MS;
+    let t0 = 1_800_000_000_000 / bucket * bucket;
+    let reset = t0 + 300 * MINUTE;
+    let answer = |remaining: f64| QuotaSnapshot {
+        groups: vec![QuotaGroup {
+            id: "codex".to_owned(),
+            label: "Codex".to_owned(),
+            models: None,
+            meters: vec![QuotaMeter {
+                id: "primary".to_owned(),
+                label: None,
+                window_mins: Some(300),
+                remaining: RemainingFraction::new(remaining).ok(),
+                resets_at_unix_ms: Some(reset),
+                status: MeterStatus::Active,
+                note: None,
+            }],
+        }],
+        ..QuotaSnapshot::default()
+    };
+    let hub = TelemetryHub::new();
+    let id = "codex-app-server".to_owned();
+    hub.record_quota_sample(&id, &answer(1.0), t0, |_| true);
+    let usage = UsageTokens {
+        input: 2_000_000,
+        output: 1_000_000,
+        ..UsageTokens::default()
+    };
+    let cost = {
+        let mut guard = hub.lock_inner();
+        guard
+            .usage
+            .record_with_provider(&id, "claude-opus-5-5", false, usage, t0 + MINUTE);
+        guard
+            .pricing
+            .cost_of("claude-opus-5-5", &usage, t0)
+            .unwrap_or_default()
+    };
+    assert!(cost > 0.0);
+    // The quarter hour used a tenth of the window: a window is worth ten times its cost.
+    hub.record_quota_sample(&id, &answer(0.9), t0 + bucket, |_| true);
+    let report = hub.quota_estimates(std::slice::from_ref(&id), t0 + bucket, 7 * 24 * 60 * MINUTE);
+    let Some(meter) = report.instances.first().and_then(|i| i.meters.first()) else {
+        panic!("the instance was sampled");
+    };
+    assert_eq!(meter.confidence, EstimateConfidence::Medium);
+    assert!((meter.observed_usd - cost).abs() < 1e-9);
+    assert!((meter.window_usd.unwrap_or_default() - cost * 10.0).abs() < 1e-6);
+    assert!((meter.remaining_usd.unwrap_or_default() - cost * 9.0).abs() < 1e-6);
+
+    // Once the instance is gone from providers.json, its samples go too.
+    hub.record_quota_sample("grok-acp", &answer(1.0), t0 + bucket, |other| {
+        other == "grok-acp"
+    });
+    let report = hub.quota_estimates(std::slice::from_ref(&id), t0 + bucket, 7 * 24 * 60 * MINUTE);
+    assert!(report.instances.is_empty());
+}

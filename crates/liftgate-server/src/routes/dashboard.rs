@@ -153,6 +153,8 @@ pub(super) const LAUNCHERS_PATH: &str = "/api/telemetry/launchers";
 
 /// Path of the plan-quota endpoint.
 pub(super) const QUOTA_PATH: &str = "/api/telemetry/quota";
+/// Path of the USD estimates of each plan-quota window.
+pub(super) const QUOTA_ESTIMATES_PATH: &str = "/api/telemetry/quota/estimates";
 
 /// Every response on the quota, launcher and scheduler paths (answers, refusals, `405`s and CORS preflights alike) is
 /// `Cache-Control: no-store`: account data and the guards' verdicts must never come from an
@@ -160,15 +162,17 @@ pub(super) const QUOTA_PATH: &str = "/api/telemetry/quota";
 pub(super) async fn no_store_for_private_dashboard_reads(req: Request, next: Next) -> Response {
     let path = req.uri().path();
     // Sessions and traces name callers' sessions; drafts may hold what someone is about to change.
-    let private = matches!(path, QUOTA_PATH | LAUNCHERS_PATH | SCHEDULER_PATH)
-        || [
-            "/api/sessions",
-            "/api/traces",
-            "/api/changesets",
-            "/api/routing",
-        ]
-        .iter()
-        .any(|prefix| path.starts_with(prefix));
+    let private = matches!(
+        path,
+        QUOTA_PATH | QUOTA_ESTIMATES_PATH | LAUNCHERS_PATH | SCHEDULER_PATH
+    ) || [
+        "/api/sessions",
+        "/api/traces",
+        "/api/changesets",
+        "/api/routing",
+    ]
+    .iter()
+    .any(|prefix| path.starts_with(prefix));
     let mut resp = next.run(req).await;
     if private {
         resp.headers_mut()

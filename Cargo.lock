@@ -1238,6 +1238,16 @@ name = "liftgate-proxy-env"
 version = "0.3.22"
 
 [[package]]
+name = "liftgate-quota-ledger"
+version = "0.3.22"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "liftgate-route-graph"
 version = "0.3.22"
 dependencies = [
@@ -1339,6 +1349,7 @@ dependencies = [
  "liftgate-provider-registry",
  "liftgate-provider-stateful",
  "liftgate-proxy-env",
+ "liftgate-quota-ledger",
  "liftgate-route-graph",
  "liftgate-routing",
  "liftgate-scheduler",

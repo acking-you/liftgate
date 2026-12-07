@@ -33,7 +33,9 @@ import type {
   UsageResponse,
   UsageSeriesResponse,
   UsageSummary,
+  QuotaEstimateReport,
 } from "@/types/telemetry";
+import type { AgentGuide } from "@/types/guide";
 import { MAX_SSE_PENDING_CHARS, probeEvents, splitSseFrames } from "@/lib/probe-sse";
 import type { Edit as SchedulerEdit, SchedulerReport } from "@/types/scheduler";
 import { RoutingApi, RoutingError } from "@/lib/routing";
@@ -186,6 +188,12 @@ export interface GatewayClient {
    * reads only that cache and wins over `refresh`.
    */
   quota(options?: { provider?: string; refresh?: boolean; cacheOnly?: boolean }): Promise<QuotaReport>;
+  /** What each plan-quota window is worth in USD, from the gateway's own samples (never reads a CLI). */
+  quotaEstimates(options?: { provider?: string; lookbackHours?: number }): Promise<QuotaEstimateReport>;
+  /** The agent guide: conventions, topics, every operation with its MCP tool, workflows. */
+  guide(): Promise<AgentGuide>;
+  /** One guide topic, as Markdown. */
+  guideTopic(topic: string): Promise<string>;
   /** Usage per interval between consecutive `bounds` (ascending unix ms, e.g. local midnights). */
   usageSeries(bounds: readonly number[]): Promise<UsageSeriesResponse>;
   resetUsage(): Promise<UsageSummary>;
@@ -484,6 +492,26 @@ export class HttpGatewayClient implements GatewayClient {
     return this.request(query ? `/api/telemetry/quota?${query}` : "/api/telemetry/quota", {
       headers: { "X-Liftgate-Client": "dashboard" },
     });
+  }
+
+  quotaEstimates(options: { provider?: string; lookbackHours?: number } = {}): Promise<QuotaEstimateReport> {
+    const params = new URLSearchParams();
+    if (options.provider) params.set("provider", options.provider);
+    if (options.lookbackHours) params.set("lookback_hours", String(Math.round(options.lookbackHours)));
+    const query = params.toString();
+    return this.request(query ? `/api/telemetry/quota/estimates?${query}` : "/api/telemetry/quota/estimates", {
+      headers: { "X-Liftgate-Client": "dashboard" },
+    });
+  }
+
+  guide(): Promise<AgentGuide> {
+    return this.request("/api/guide");
+  }
+
+  async guideTopic(topic: string): Promise<string> {
+    const resp = await fetch(`${this.base}/api/guide/${encodeURIComponent(topic)}`, { headers: this.headers() });
+    if (!resp.ok) throw await failureOf(resp);
+    return resp.text();
   }
 
   usageSeries(bounds: readonly number[]): Promise<UsageSeriesResponse> {

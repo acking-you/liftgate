@@ -53,6 +53,7 @@ use crate::tool_calls::{
     ToolCallTaskContext, ToolFailureEntry, ToolFailureLedgerLimits,
 };
 use crate::usage_ledger::{PreparedLedger, PriceBook, PriceUpdate, UsageLedger};
+use liftgate_quota_ledger::{PreparedQuotaLedger, QuotaLedger};
 
 const MAX_RECENT_TASKS: usize = 100;
 const MAX_PROMPT_PREVIEW_CHARS: usize = 180;
@@ -180,6 +181,9 @@ pub struct TelemetryConfig {
     /// Where per-model usage and its quarter-hour history persist
     /// (`~/.liftgate/usage-ledger.json`); `None` keeps them in memory only.
     pub usage_path: Option<PathBuf>,
+    /// Where plan-quota samples persist for the USD window estimates
+    /// (`~/.liftgate/quota-samples.json`); `None` keeps them in memory only.
+    pub quota_samples_path: Option<PathBuf>,
 }
 
 /// Latest context composition observed for a session, used by the tool catalog view.
