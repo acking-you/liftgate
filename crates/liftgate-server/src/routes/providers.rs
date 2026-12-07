@@ -202,6 +202,9 @@ pub(super) async fn handle_reload_providers<B: AcpBackend>(
                     &*state.backend,
                 );
             }
+            state.pool.retain_resumable_providers(|pid| {
+                profiles.iter().any(|(p, _)| p.id.as_str() == pid)
+            });
             registry.evict_all_stateful_providers();
             registry.forget_removed_quota(&profiles);
             tokio::spawn(async move { registry.refresh_http_catalogs(None).await });
@@ -465,6 +468,7 @@ pub(super) async fn handle_remove_provider<B: AcpBackend>(
             let evicted = state.agy_backends.evict(id.as_str());
             let profiles = registry.profiles_with_effective_proxy();
             evict_stale_provider_runtimes(&state, &registry, &profiles);
+            state.pool.forget_provider_resumable_sessions(id.as_str());
             let stopping = if let Some(evicted) = evicted {
                 state.pool.evict_provider_sessions(id.as_str(), &*evicted);
                 Some(tokio::spawn(async move {

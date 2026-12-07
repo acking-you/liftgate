@@ -1041,6 +1041,7 @@ dependencies = [
  "liftgate-provider-instances",
  "liftgate-provider-quota",
  "liftgate-proxy-env",
+ "liftgate-resumable-sessions",
  "liftgate-server",
  "liftgate-transfer-progress",
  "liftgate-types",
@@ -1249,6 +1250,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-resumable-sessions"
+version = "0.3.23"
+dependencies = [
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-route-graph"
 version = "0.3.23"
 dependencies = [
@@ -1351,6 +1364,7 @@ dependencies = [
  "liftgate-provider-stateful",
  "liftgate-proxy-env",
  "liftgate-quota-ledger",
+ "liftgate-resumable-sessions",
  "liftgate-route-graph",
  "liftgate-routing",
  "liftgate-scheduler",

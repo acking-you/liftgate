@@ -54,8 +54,9 @@ use crate::{
     },
     session_pool::{
         CommittedSessionTurn, IdleCheckoutGuard, IdleSessionEntry, McpDriverCommand,
-        McpResumedStepInput, PendingMcpCallInfo, PromotedMcpSession, SessionLeaseGuard,
-        SessionPool, SuspendedCheckoutGuard, SuspendedMcpTurn,
+        McpResumedStepInput, PendingMcpCallInfo, PromotedMcpSession, ResumableSessionConfig,
+        ResumableSessionRecord, SessionLeaseGuard, SessionPool, SuspendedCheckoutGuard,
+        SuspendedMcpTurn,
     },
     spill_store::SpillStore,
     telemetry::{

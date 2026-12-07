@@ -7,6 +7,11 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - Isolated Antigravity (`agy`) instance sign-ins on Windows. Each isolated instance runs `agy` with its state directory as `USERPROFILE` and `HOME`, clears `HOMEDRIVE`/`HOMEPATH`, and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so `agy` stores the sign-in under that home instead of the account-wide Windows Credential Manager.
+- Persistent ACP session resumption (`session/resume`, new crate `liftgate-resumable-sessions`). Cleanly completed ACP turns record bounded owner-only resume metadata in `resumable-sessions.json` (scoped per `agy` instance and flushed off the async workers) so conversations rehydrate transparently with delta-only prompts after 45-minute idle reaps, LRU evictions, `agy` upgrades, or gateway restarts (`persisted_session_resume`), falling back to cold rebuild if `session/resume` fails.
+
+### Fixed
+
+- Cold archival history compaction (`archive.rs`) now anchors Claude Code and OpenAI Codex compaction summaries (up to 36 KB) alongside the initial user prompt instead of dropping or truncating them as middle history, and reclaims unused archival budget slack for recent tail messages before spilling.
 
 ## [0.3.23] - 2026-12-08
 

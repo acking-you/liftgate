@@ -23,6 +23,7 @@ liftgate-desktop-catalog.workspace = true
 liftgate-auto-update = { workspace = true }
 liftgate-codex-home = { workspace = true }
 liftgate-harness = { workspace = true }
+liftgate-resumable-sessions = { workspace = true }
 liftgate-server = { workspace = true }
 liftgate-types = { workspace = true }
 dunce = { workspace = true }
