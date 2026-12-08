@@ -2,7 +2,7 @@
 //! auto-update sweeps. Snapshots never contain commands or credentials.
 use crate::{
     acp_client::AcpBackend,
-    quota::{QuotaContext, WARMUP, automatic, plan_probe},
+    quota::{QuotaContext, WARMUP, plan_quota_probe},
     routes::AppState,
 };
 use liftgate_provider_registry::{
@@ -336,8 +336,8 @@ fn specs<B: AcpBackend>(
     let profiles = registry.profiles_with_effective_proxy();
     registry.forget_removed_quota(&profiles);
     for (profile, proxy) in profiles {
-        let eligible = plan_probe(&registry, ctx, &profile, proxy.as_ref())
-            .is_some_and(|(_, probe)| automatic(&profile, &probe, ctx));
+        let eligible = plan_quota_probe(&registry, ctx, &profile, proxy.as_ref(), false)
+            .is_some_and(|planned| planned.is_automatic(&profile, ctx));
         if eligible {
             let spec = Spec {
                 group: QUOTA.into(),
@@ -379,16 +379,16 @@ async fn refresh_quota<B: AcpBackend>(state: AppState<B>, id: &str, revision: &s
     };
     let ctx = QuotaContext::for_gateway(&state);
     let proxy = registry.effective_proxy_for(&profile);
-    let Some((driver, probe)) = plan_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
+    let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref(), false) else {
         return "cancelled".into();
     };
-    if !automatic(&profile, &probe, &ctx) || launch_revision(&profile, proxy.as_ref()) != revision {
+    if !planned.is_automatic(&profile, &ctx)
+        || launch_revision(&profile, proxy.as_ref()) != revision
+    {
         return "cancelled".into();
     }
     let deadline = Instant::now() + ctx.limits.timeout;
-    let pending = registry
-        .quota_cache()
-        .begin(profile.id.as_str(), driver, probe, false, deadline);
+    let pending = planned.begin(&registry, profile.id.as_str(), false, deadline);
     registry.forget_removed_quota(&registry.profiles_with_effective_proxy());
     let answer = pending.wait().await;
     if let Ok(snapshot) = &answer.outcome {

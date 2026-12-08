@@ -7,14 +7,14 @@ use std::sync::Arc;
 
 use liftgate_provider_instances::AgySignIn;
 use liftgate_provider_quota::{
-    LastGood, ProbeLogin, QuotaDriver, QuotaFailed, QuotaLimits, QuotaProbe, QuotaReading,
-    QuotaSource,
+    LastGood, PendingQuota, ProbeLogin, QuotaDriver, QuotaFailed, QuotaLimits, QuotaProbe,
+    QuotaReading, QuotaSource,
 };
 use liftgate_provider_registry::launch_revision;
 use liftgate_types::{
     config::ProxyUrl,
-    provider::{ApiKeySource, ProviderId, ProviderProfileConfig},
-    quota::{ProviderQuota, QuotaReport, QuotaSnapshot},
+    provider::{ApiKeySource, ProviderDriverKind, ProviderId, ProviderProfileConfig},
+    quota::{ProviderQuota, QuotaFailure, QuotaFailureKind, QuotaReport, QuotaSnapshot},
 };
 use tokio::time::Instant;
 
@@ -109,6 +109,172 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
     liftgate_provider_quota::check_sign_in(driver, &probe).await
 }
 
+/// Planned plan-quota probe for an enabled provider: either a local stateful CLI or a
+/// Grok Bot Connect RPC instance.
+pub(crate) enum PlannedQuotaProbe {
+    Cli {
+        driver: QuotaDriver,
+        probe: QuotaProbe,
+    },
+    GrokBot {
+        config: liftgate_provider_grok_bot::GrokBotInstanceConfig,
+        cache_key: (ProviderDriverKind, String),
+        automatic: bool,
+    },
+}
+
+impl PlannedQuotaProbe {
+    pub(crate) fn is_automatic(&self, profile: &ProviderProfileConfig, ctx: &QuotaContext) -> bool {
+        match self {
+            Self::Cli { probe, .. } => automatic(profile, probe, ctx),
+            Self::GrokBot { automatic, .. } => *automatic,
+        }
+    }
+
+    pub(crate) fn cached(
+        &self,
+        registry: &ProviderRuntimeRegistry,
+        provider_id: &str,
+    ) -> Option<PendingQuota> {
+        let cache = registry.quota_cache();
+        match self {
+            Self::Cli { driver, probe } => cache.cached(provider_id, driver, probe),
+            Self::GrokBot { cache_key, .. } => cache.cached_for(provider_id, cache_key),
+        }
+    }
+
+    pub(crate) fn begin(
+        self,
+        registry: &Arc<ProviderRuntimeRegistry>,
+        provider_id: &str,
+        force: bool,
+        deadline: Instant,
+    ) -> PendingQuota {
+        let cache = registry.quota_cache();
+        match self {
+            Self::Cli { driver, probe } => cache.begin(provider_id, driver, probe, force, deadline),
+            Self::GrokBot {
+                config, cache_key, ..
+            } => {
+                let reg = Arc::clone(registry);
+                cache.begin_external(
+                    provider_id,
+                    &cache_key,
+                    force,
+                    deadline,
+                    move || async move {
+                        tokio::time::timeout_at(
+                            deadline,
+                            reg.grok_bot_pool().read_plan_quota(&config),
+                        )
+                        .await
+                        .map_err(|_| QuotaFailure {
+                            kind: QuotaFailureKind::Timeout,
+                            message: "Grok Bot quota query timed out".to_owned(),
+                        })
+                        .and_then(|res| res.map_err(|err| err.to_quota_failure()))
+                    },
+                )
+            }
+        }
+    }
+}
+
+/// Keychain-popup guard for unattended background warmup on `GrokBot` profiles:
+/// - `ApiKeySource::None` (macOS desktop `sand-secrets.json` + Keychain): ONLY warm up
+///   automatically when `uses_installation_launch`, `has_desktop_sign_in_configured`, and
+///   either `profile.verified_ms.is_some()` or the profile is the active provider.
+/// - `ApiKeySource::Stored` (vault PKCE bundle, never touches OS Keychain): warm up
+///   automatically whenever `uses_installation_launch` and `auth_configured`.
+/// - `ApiKeySource::Env { .. }`: never warmed unattended.
+pub(crate) fn grok_bot_automatic(
+    profile: &ProviderProfileConfig,
+    active_provider: &ProviderId,
+    data_dir: Option<&Path>,
+    auth_configured: bool,
+    ctx: &QuotaContext,
+) -> bool {
+    if !profile.enabled
+        || profile.driver != ProviderDriverKind::GrokBot
+        || !liftgate_provider_instances::uses_installation_launch(
+            profile,
+            ctx.state_root.as_deref(),
+        )
+    {
+        return false;
+    }
+    match profile.auth {
+        ApiKeySource::None => {
+            liftgate_grok_bot_auth::has_desktop_sign_in_configured(data_dir)
+                && (profile.verified_ms.is_some() || *active_provider == profile.id)
+        }
+        ApiKeySource::Stored => auth_configured,
+        ApiKeySource::Env { .. } => false,
+    }
+}
+
+/// Plans a quota probe for any enabled quota-capable provider (stateful CLI or Grok Bot RPC).
+///
+/// When `explicit_only` is `false` (unfiltered `/api/telemetry/quota` or background scheduler
+/// sweeps), an unverified non-active built-in desktop `GrokBot` profile with no explicit
+/// `data_dir` is skipped so macOS never shows an unsolicited Keychain prompt.
+pub(crate) fn plan_quota_probe(
+    registry: &ProviderRuntimeRegistry,
+    ctx: &QuotaContext,
+    profile: &ProviderProfileConfig,
+    proxy: Option<&ProxyUrl>,
+    explicit_only: bool,
+) -> Option<PlannedQuotaProbe> {
+    if !profile.enabled {
+        return None;
+    }
+    if profile.driver == ProviderDriverKind::GrokBot {
+        let dir = registry.resolved_data_dir(profile);
+        let api_key = registry
+            .probe_target(&profile.id)
+            .ok()
+            .and_then(|(_, key, _)| key);
+        let auth_configured = match &profile.auth {
+            ApiKeySource::None => {
+                liftgate_grok_bot_auth::has_desktop_sign_in_configured(dir.as_deref())
+            }
+            ApiKeySource::Stored | ApiKeySource::Env { .. } => {
+                api_key.as_deref().is_some_and(|k| !k.trim().is_empty())
+            }
+        };
+        if !auth_configured {
+            return None;
+        }
+        let active_provider = registry.active_provider();
+        if !explicit_only
+            && matches!(profile.auth, ApiKeySource::None)
+            && profile.explicit_data_dir().is_none()
+            && profile.verified_ms.is_none()
+            && active_provider != profile.id
+        {
+            return None;
+        }
+        let (config, _) = registry
+            .grok_bot_instance_config(profile, api_key.as_deref(), proxy.cloned())
+            .ok()?;
+        let cache_key = (ProviderDriverKind::GrokBot, config.revision());
+        let automatic = grok_bot_automatic(
+            profile,
+            &active_provider,
+            dir.as_deref(),
+            auth_configured,
+            ctx,
+        );
+        return Some(PlannedQuotaProbe::GrokBot {
+            config,
+            cache_key,
+            automatic,
+        });
+    }
+    let (driver, probe) = probe_for(registry, ctx, profile, proxy)?;
+    Some(PlannedQuotaProbe::Cli { driver, probe })
+}
+
 /// Whether the scheduler may read this quota unattended: never with a command, arguments or a
 /// state directory taken from an editable profile, and only under the CLI's own login.
 pub(crate) fn automatic(
@@ -119,18 +285,6 @@ pub(crate) fn automatic(
     profile.enabled
         && liftgate_provider_instances::uses_installation_launch(profile, ctx.state_root.as_deref())
         && probe.login == ProbeLogin::Cli
-}
-
-pub(crate) fn plan_probe(
-    registry: &ProviderRuntimeRegistry,
-    ctx: &QuotaContext,
-    profile: &ProviderProfileConfig,
-    proxy: Option<&ProxyUrl>,
-) -> Option<(QuotaDriver, QuotaProbe)> {
-    if !profile.enabled {
-        return None;
-    }
-    probe_for(registry, ctx, profile, proxy)
 }
 
 /// What `profile`'s CLI is asked, started like a turn of it.
@@ -176,11 +330,14 @@ pub async fn read_quota_report(
     // Every read is registered with the cache before anything awaits, so a provider removed
     // meanwhile is forgotten below together with its reads.
     let mut pending = Vec::new();
+    let explicit_only = only.is_some();
     for (profile, proxy) in profiles {
         if !profile.enabled || only.as_ref().is_some_and(|id| *id != profile.id) {
             continue;
         }
-        let Some((driver, probe)) = plan_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
+        let Some(planned) =
+            plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref(), explicit_only)
+        else {
             continue;
         };
         let revision = launch_revision(&profile, proxy.as_ref());
@@ -189,25 +346,21 @@ pub async fn read_quota_report(
         let background = registry
             .scheduler
             .get()
-            .filter(|_| *WARMUP && automatic(&profile, &probe, &ctx))
+            .filter(|_| *WARMUP && planned.is_automatic(&profile, &ctx))
             .and_then(|service| service.quota_warming(profile.id.as_str()));
-        let cache = registry.quota_cache();
         let read = match mode {
             QuotaRead::CacheOnly => {
-                let Some(read) = cache.cached(profile.id.as_str(), &driver, &probe) else {
+                let Some(read) = planned.cached(&registry, profile.id.as_str()) else {
                     continue;
                 };
                 read
             }
-            QuotaRead::Normal if background == Some(true) => cache
-                .cached(profile.id.as_str(), &driver, &probe)
-                .unwrap_or_else(|| {
-                    cache.begin(profile.id.as_str(), driver, probe, false, deadline)
-                }),
-            QuotaRead::Normal | QuotaRead::Force => cache.begin(
+            QuotaRead::Normal if background == Some(true) => planned
+                .cached(&registry, profile.id.as_str())
+                .unwrap_or_else(|| planned.begin(&registry, profile.id.as_str(), false, deadline)),
+            QuotaRead::Normal | QuotaRead::Force => planned.begin(
+                &registry,
                 profile.id.as_str(),
-                driver,
-                probe,
                 matches!(mode, QuotaRead::Force),
                 deadline,
             ),
@@ -591,5 +744,88 @@ mod tests {
                 "{var}"
             );
         }
+    }
+
+    #[test]
+    fn grok_bot_automatic_warmup_guards_macos_keychain_while_allowing_vault_pkce() {
+        let dir = std::env::temp_dir().join(format!("lg-gb-quota-guard-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = dir.join(liftgate_grok_bot_auth::SAND_SECRETS_FILE_NAME);
+        let scope = "a".repeat(64);
+        std::fs::write(
+            &secrets,
+            format!(r#"{{"version":1,"cursor-access-token":"scoped:v1:{scope}:YWJj"}}"#),
+        )
+        .unwrap();
+
+        let active_agy = ProviderId::agy();
+        let gb_id = ProviderId::grok_bot();
+        let c = ctx();
+
+        // 1. Desktop `ApiKeySource::None`, unverified, non-active: must NOT warm up automatically
+        //    (avoids surprise macOS Keychain popup).
+        let mut desktop = profile("grok-bot", ProviderDriverKind::GrokBot);
+        desktop.auth = ApiKeySource::None;
+        desktop.verified_ms = None;
+        assert!(!grok_bot_automatic(
+            &desktop,
+            &active_agy,
+            Some(&dir),
+            true,
+            &c
+        ));
+
+        // 2. Desktop `ApiKeySource::None` once verified: eligible for automatic warmup.
+        let mut verified_desktop = desktop.clone();
+        verified_desktop.verified_ms = Some(1_700_000_000_000);
+        assert!(grok_bot_automatic(
+            &verified_desktop,
+            &active_agy,
+            Some(&dir),
+            true,
+            &c
+        ));
+
+        // 3. Desktop `ApiKeySource::None` when active provider: eligible for automatic warmup.
+        assert!(grok_bot_automatic(&desktop, &gb_id, Some(&dir), true, &c));
+
+        // 4. Desktop `ApiKeySource::None` without `sand-secrets.json`: NOT eligible.
+        let empty_dir =
+            std::env::temp_dir().join(format!("lg-gb-quota-empty-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        assert!(!grok_bot_automatic(
+            &verified_desktop,
+            &gb_id,
+            Some(&empty_dir),
+            false,
+            &c
+        ));
+
+        // 5. Vault `ApiKeySource::Stored` (never touches Keychain): eligible whenever configured
+        //    and `uses_installation_launch`, even if unverified and not active.
+        let mut stored = profile("grok-bot-2", ProviderDriverKind::GrokBot);
+        stored.auth = ApiKeySource::Stored;
+        stored.verified_ms = None;
+        assert!(grok_bot_automatic(&stored, &active_agy, None, true, &c));
+        assert!(!grok_bot_automatic(&stored, &active_agy, None, false, &c));
+
+        // 6. Custom unmanaged `data_dir` or `Env` auth: NOT eligible for unattended warmup.
+        let mut custom_dir = verified_desktop.clone();
+        custom_dir.data_dir = Some(PathBuf::from("/unmanaged/sand"));
+        assert!(!grok_bot_automatic(
+            &custom_dir,
+            &gb_id,
+            Some(&dir),
+            true,
+            &c
+        ));
+        let mut env_auth = profile("grok-bot-env", ProviderDriverKind::GrokBot);
+        env_auth.auth = ApiKeySource::Env {
+            var: "GROK_BOT_TOKEN".to_owned(),
+        };
+        assert!(!grok_bot_automatic(&env_auth, &active_agy, None, true, &c));
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&empty_dir);
     }
 }

@@ -476,6 +476,9 @@ pub(super) async fn handle_remove_provider<B: AcpBackend>(
                     .evict_provider_sessions(id.as_str(), &*state.backend);
                 None
             };
+            registry
+                .evict_grok_bot_provider_and_shutdown(id.as_str())
+                .await;
             registry.evict_stateful_provider(id.as_str());
             registry.forget_removed_quota(&profiles);
             state.telemetry.notify_change();
@@ -589,8 +592,15 @@ pub(super) async fn handle_set_provider_enabled<B: AcpBackend>(
     };
     let (target, enabled) = (id.clone(), payload.enabled);
     let registry = state.telemetry.provider_registry();
-    match write_off_workers(registry, move |r| r.set_provider_enabled(&target, enabled)).await {
+    match write_off_workers(Arc::clone(&registry), move |r| {
+        r.set_provider_enabled(&target, enabled)
+    })
+    .await
+    {
         Ok(()) => {
+            if !payload.enabled {
+                registry.evict_stateful_provider(id.as_str());
+            }
             state.telemetry.notify_change();
             Json(json!({ "ok": true, "provider_id": id.as_str(), "enabled": payload.enabled }))
                 .into_response()
@@ -684,6 +694,7 @@ fn evict_stale_provider_runtimes<B: AcpBackend>(
         Option<liftgate_types::config::ProxyUrl>,
     )],
 ) {
+    registry.retain_live_grok_bot_runtimes(profiles);
     let live_revisions: HashMap<String, String> = profiles
         .iter()
         .map(|(profile, proxy)| {
