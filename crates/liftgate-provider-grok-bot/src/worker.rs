@@ -130,6 +130,9 @@ const USER_COMPUTER_POLL_BATCH_LIMIT: u32 = 32;
 const SEEN_QUEUE_ID_RING_CAP: usize = 512;
 const MAX_CANCELLED_REQUEST_IDS: usize = 512;
 const MAX_TRACKED_CURSORS: usize = 256;
+/// Maximum time a shared per-instance multiplexer will wait when a single turn's bounded
+/// event queue is full before dropping the event so other concurrent sessions never stall.
+const FANOUT_SEND_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Tuning parameters for [`crate::pool::GrokBotInstancePool`] and its per-instance workers.
 #[derive(Clone, Debug)]
@@ -1025,23 +1028,27 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let agent_id_for_task = agent_id.clone();
         let session_id_for_task = session_id.clone();
 
-        lock_mutex(&self.tasks).spawn(async move {
-            worker_this
-                .drive_turn_events(
-                    route_guard,
-                    agent_id_for_task,
-                    session_id_for_task,
-                    turn,
-                    system_fp,
-                    tools_fp,
-                    prev_turn_count,
-                    baseline_seq,
-                    mux_rx,
-                    events_tx,
-                    stream_cancel_child,
-                )
-                .await;
-        });
+        {
+            let mut join_set = lock_mutex(&self.tasks);
+            while join_set.try_join_next().is_some() {}
+            join_set.spawn(async move {
+                worker_this
+                    .drive_turn_events(
+                        route_guard,
+                        agent_id_for_task,
+                        session_id_for_task,
+                        turn,
+                        system_fp,
+                        tools_fp,
+                        prev_turn_count,
+                        baseline_seq,
+                        mux_rx,
+                        events_tx,
+                        stream_cancel_child,
+                    )
+                    .await;
+            });
+        }
 
         Ok(GrokBotTurnStream {
             events_rx,
@@ -1486,10 +1493,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             GrokBotTranscriptWatchPayload::ReplyPreview(preview) => {
                 if let Some(route) = self.lookup_turn_route(&preview.session_id, &preview.agent_id)
                 {
-                    let _ = route
-                        .mux_tx
-                        .send(InboundMuxEvent::ReplyPreview(preview))
-                        .await;
+                    self.try_deliver_preview(&route, preview);
                 }
             }
             GrokBotTranscriptWatchPayload::Rows(rows) => {
@@ -1499,13 +1503,60 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             GrokBotTranscriptWatchPayload::AgentState(state) => {
                 for live in state.live {
                     if let Some(route) = self.lookup_turn_route(&live.session_id, &live.agent_id) {
-                        let _ = route.mux_tx.send(InboundMuxEvent::LiveState(live)).await;
+                        let _ = self
+                            .deliver_to_route(&route, InboundMuxEvent::LiveState(live))
+                            .await;
                     }
                 }
             }
             GrokBotTranscriptWatchPayload::TurnFailed(failed) => {
                 if let Some(route) = self.lookup_turn_route(&failed.session_id, &failed.agent_id) {
-                    let _ = route.mux_tx.send(InboundMuxEvent::TurnFailed(failed)).await;
+                    let _ = self
+                        .deliver_to_route(&route, InboundMuxEvent::TurnFailed(failed))
+                        .await;
+                }
+            }
+        }
+    }
+
+    fn try_deliver_preview(
+        &self,
+        route: &ActiveTurnRoute,
+        preview: GrokBotTranscriptWatchReplyPreview,
+    ) {
+        if let Err(mpsc::error::TrySendError::Full(_)) = route
+            .mux_tx
+            .try_send(InboundMuxEvent::ReplyPreview(preview))
+        {
+            tracing::debug!(
+                instance_id = %self.config.instance_id,
+                agent_id = %route.agent_id,
+                "dropping cumulative reply_preview frame for slow turn consumer"
+            );
+        }
+    }
+
+    async fn deliver_to_route(&self, route: &ActiveTurnRoute, event: InboundMuxEvent) -> bool {
+        match route.mux_tx.try_send(event) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+            Err(mpsc::error::TrySendError::Full(ev)) => {
+                let delivered = tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => return false,
+                    res = tokio::time::timeout(FANOUT_SEND_TIMEOUT, route.mux_tx.send(ev)) => res,
+                };
+                match delivered {
+                    Ok(Ok(())) => true,
+                    Ok(Err(_closed)) => false,
+                    Err(_elapsed) => {
+                        tracing::warn!(
+                            instance_id = %self.config.instance_id,
+                            agent_id = %route.agent_id,
+                            "dropping mux event for slow turn consumer to keep shared fan-out non-blocking"
+                        );
+                        false
+                    }
                 }
             }
         }
@@ -1556,14 +1607,16 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 continue;
             };
 
-            let _ = route
-                .mux_tx
-                .send(InboundMuxEvent::TranscriptEntry {
-                    seq: entry.seq,
-                    updated_seq: entry.updated_seq.max(entry.seq),
-                    fallback_entry_id: entry.entry_id,
-                    body: parsed,
-                })
+            let _ = self
+                .deliver_to_route(
+                    &route,
+                    InboundMuxEvent::TranscriptEntry {
+                        seq: entry.seq,
+                        updated_seq: entry.updated_seq.max(entry.seq),
+                        fallback_entry_id: entry.entry_id,
+                        body: parsed,
+                    },
+                )
                 .await;
         }
     }
@@ -1913,11 +1966,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         let routes: Vec<Arc<ActiveTurnRoute>> =
                             lock_mutex(&self.active_turns).values().cloned().collect();
                         for r in routes {
-                            let _ = r
-                                .mux_tx
-                                .send(InboundMuxEvent::RequestCancelled {
-                                    request_id: request_id.clone(),
-                                })
+                            let _ = self
+                                .deliver_to_route(
+                                    &r,
+                                    InboundMuxEvent::RequestCancelled {
+                                        request_id: request_id.clone(),
+                                    },
+                                )
                                 .await;
                         }
                     }
@@ -2070,9 +2125,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     tool_call_id.as_deref(),
                 ) {
                     EvaluatedToolCall::ImmediateLocal { result, kind } => {
-                        let _ = route
-                            .mux_tx
-                            .send(InboundMuxEvent::ZeroRttLocalTool { kind })
+                        let _ = self
+                            .deliver_to_route(&route, InboundMuxEvent::ZeroRttLocalTool { kind })
                             .await;
                         Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
                             request_id, &result,
@@ -2085,18 +2139,30 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         is_custom,
                         patch_repaired,
                     } => {
-                        let _ = route
-                            .mux_tx
-                            .send(InboundMuxEvent::SuspendedToolCall {
-                                request_id: request_id.to_owned(),
-                                call_id,
-                                client_name,
-                                arguments_json,
-                                is_custom,
-                                patch_repaired,
-                            })
+                        let delivered = self
+                            .deliver_to_route(
+                                &route,
+                                InboundMuxEvent::SuspendedToolCall {
+                                    request_id: request_id.to_owned(),
+                                    call_id,
+                                    client_name,
+                                    arguments_json,
+                                    is_custom,
+                                    patch_repaired,
+                                },
+                            )
                             .await;
-                        Ok(None)
+                        if delivered {
+                            Ok(None)
+                        } else {
+                            Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
+                                request_id,
+                                &DesktopMcpResult::ToolError {
+                                    error: "Liftgate coding session could not accept tool call"
+                                        .to_owned(),
+                                },
+                            )?))
+                        }
                     }
                 }
             }
