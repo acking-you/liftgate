@@ -159,6 +159,7 @@ struct CachedEntry {
     source_fingerprint: [u8; 32],
     session: GrokBotAuthSession,
     refresh_token: Option<String>,
+    last_disk_access_token: Option<String>,
     unauthenticated: bool,
     rotated_vault_credentials: Option<StoredGrokBotCredentials>,
 }
@@ -567,29 +568,46 @@ async fn resolve_desktop_entry<T: HttpSseTransport>(
             .await?;
 
     let now_ms = clock();
-    let disk_session = desktop_creds_to_session(&disk_creds);
-    let was_rejected = prev_cached.is_some_and(|prev| {
-        prev.unauthenticated && prev.session.access_token == disk_session.access_token
-    });
-    let needs_refresh = was_rejected || is_near_or_past_expiry(disk_session.expires_at_ms, now_ms);
+    let disk_access_token = disk_creds.access_token.clone();
+    let (base_session, base_refresh_token, was_rejected) = match prev_cached {
+        Some(prev)
+            if prev.last_disk_access_token.as_deref() == Some(disk_access_token.as_str()) =>
+        {
+            (
+                prev.session.clone(),
+                prev.refresh_token.clone(),
+                prev.unauthenticated,
+            )
+        }
+        _ => {
+            let disk_session = desktop_creds_to_session(&disk_creds);
+            let rejected = prev_cached.is_some_and(|prev| {
+                prev.unauthenticated && prev.session.access_token == disk_session.access_token
+            });
+            (disk_session, disk_creds.refresh_token, rejected)
+        }
+    };
+    let needs_refresh = was_rejected || is_near_or_past_expiry(base_session.expires_at_ms, now_ms);
 
     if !needs_refresh {
         return Ok(CachedEntry {
             source_fingerprint: fingerprint,
-            session: disk_session,
-            refresh_token: disk_creds.refresh_token,
+            session: base_session,
+            refresh_token: base_refresh_token,
+            last_disk_access_token: Some(disk_access_token),
             unauthenticated: false,
             rotated_vault_credentials: None,
         });
     }
 
-    let must_replace = was_rejected || is_past_expiry(disk_session.expires_at_ms, now_ms);
-    let Some(raw_rt) = disk_creds.refresh_token.as_deref() else {
+    let must_replace = was_rejected || is_past_expiry(base_session.expires_at_ms, now_ms);
+    let Some(raw_rt) = base_refresh_token.as_deref() else {
         if !must_replace {
             return Ok(CachedEntry {
                 source_fingerprint: fingerprint,
-                session: disk_session,
+                session: base_session,
                 refresh_token: None,
+                last_disk_access_token: Some(disk_access_token),
                 unauthenticated: false,
                 rotated_vault_credentials: None,
             });
@@ -599,34 +617,38 @@ async fn resolve_desktop_entry<T: HttpSseTransport>(
 
     match refresh_access_token(transport, api_url, raw_rt, refresh_opts).await {
         Ok(refreshed) => {
-            let email = refreshed.email.or(disk_session.email);
+            let email = refreshed.email.or(base_session.email);
             Ok(CachedEntry {
                 source_fingerprint: fingerprint,
                 session: GrokBotAuthSession {
                     access_token: refreshed.access_token,
-                    team_id: disk_session.team_id,
-                    machine_id: disk_session.machine_id,
+                    team_id: base_session.team_id,
+                    machine_id: base_session.machine_id,
                     expires_at_ms: refreshed.expires_at_ms,
                     email,
                 },
                 refresh_token: Some(refreshed.refresh_token),
+                last_disk_access_token: Some(disk_access_token),
                 unauthenticated: false,
                 rotated_vault_credentials: None,
             })
         }
         Err(refresh_err) => {
             // Re-read `sand-secrets.json` once more before failing in case `Grok Bot.app`
-            // concurrently renewed the desktop session on disk.
+            // concurrently renewed the desktop session on disk during the refresh call.
             if let Ok(reread) = read_desktop_credentials_with_key(&user_data_dir, &safe_key) {
+                let reread_disk_token = reread.access_token.clone();
                 let reread_session = desktop_creds_to_session(&reread);
                 let now_after = clock();
-                if reread_session.access_token != disk_session.access_token
+                if reread_disk_token != disk_access_token
+                    && reread_session.access_token != base_session.access_token
                     && !is_past_expiry(reread_session.expires_at_ms, now_after)
                 {
                     return Ok(CachedEntry {
                         source_fingerprint: fingerprint,
                         session: reread_session,
                         refresh_token: reread.refresh_token,
+                        last_disk_access_token: Some(reread_disk_token),
                         unauthenticated: false,
                         rotated_vault_credentials: None,
                     });
@@ -636,8 +658,9 @@ async fn resolve_desktop_entry<T: HttpSseTransport>(
             if !must_replace {
                 return Ok(CachedEntry {
                     source_fingerprint: fingerprint,
-                    session: disk_session,
-                    refresh_token: disk_creds.refresh_token,
+                    session: base_session,
+                    refresh_token: base_refresh_token,
+                    last_disk_access_token: Some(disk_access_token),
                     unauthenticated: false,
                     rotated_vault_credentials: None,
                 });
@@ -727,6 +750,7 @@ async fn resolve_vault_entry<T: HttpSseTransport>(
                 email,
             },
             refresh_token: stored.refresh_token,
+            last_disk_access_token: None,
             unauthenticated: false,
             rotated_vault_credentials: None,
         }
@@ -772,6 +796,7 @@ async fn resolve_vault_entry<T: HttpSseTransport>(
                     email,
                 },
                 refresh_token: Some(refreshed.refresh_token),
+                last_disk_access_token: None,
                 unauthenticated: false,
                 rotated_vault_credentials: Some(rotated),
             })
@@ -1022,6 +1047,145 @@ mod tests {
             .await
             .expect_err("expired hw-dpop without desktop renewal");
         assert!(matches!(err, GrokBotAuthError::HardwareDpopBound));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    struct SequencedDesktopRefreshTransport {
+        seen_refresh_tokens: Mutex<Vec<String>>,
+        issued_pairs: Mutex<std::collections::VecDeque<(String, String)>>,
+    }
+
+    impl SequencedDesktopRefreshTransport {
+        fn new(pairs: Vec<(String, String)>) -> Self {
+            Self {
+                seen_refresh_tokens: Mutex::new(Vec::new()),
+                issued_pairs: Mutex::new(pairs.into()),
+            }
+        }
+    }
+
+    impl HttpSseTransport for SequencedDesktopRefreshTransport {
+        async fn open_sse(&self, _req: HttpRequestSpec) -> Result<HttpSseStream, PlatformApiError> {
+            Err(PlatformApiError::Protocol {
+                message: "unused".to_owned(),
+            })
+        }
+
+        async fn send_buffered(
+            &self,
+            req: HttpRequestSpec,
+        ) -> Result<HttpJsonResponse, PlatformApiError> {
+            let body: serde_json::Value =
+                serde_json::from_slice(req.body.as_deref().expect("body")).expect("json");
+            let rt = body["refresh_token"].as_str().expect("rt").to_owned();
+            self.seen_refresh_tokens.lock().expect("lock").push(rt);
+
+            let (next_at, next_rt) = self
+                .issued_pairs
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .expect("queued pair");
+            Ok(HttpJsonResponse {
+                status: 200,
+                retry_after_ms: None,
+                body: serde_json::json!({
+                    "access_token": next_at,
+                    "refresh_token": next_rt,
+                })
+                .to_string(),
+            })
+        }
+
+        async fn send_head(
+            &self,
+            _req: HttpRequestSpec,
+        ) -> Result<HttpHeadResponse, PlatformApiError> {
+            Err(PlatformApiError::Protocol {
+                message: "unused".to_owned(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn desktop_instance_supports_consecutive_in_memory_refreshes_without_disk_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "lg-grok-bot-desk-seq-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let key_bytes = pbkdf2_hmac_sha1_array::<16>(
+            b"desktop-seq-key",
+            OSCRYPT_PBKDF2_SALT,
+            OSCRYPT_MACOS_ITERATIONS,
+        )
+        .expect("key");
+        let enc = |pt: &str| -> String {
+            STANDARD.encode(encrypt_oscrypt_aes128_cbc(
+                b"v10",
+                &key_bytes,
+                pt.as_bytes(),
+            ))
+        };
+
+        let now_ms = Arc::new(AtomicU64::new(1_500_000_000_000));
+        // Disk token has far-future JWT `exp` (+50_000s), and sand-secrets.json will NEVER change on disk.
+        let t_disk = make_jwt("sub-seq", "seq@example.com", 1_500_050_000);
+        let t_mem_1 = make_jwt("sub-seq", "seq@example.com", 1_500_010_000);
+        let t_mem_2 = make_jwt("sub-seq", "seq@example.com", 1_500_020_000);
+        let t_mem_3 = make_jwt("sub-seq", "seq@example.com", 1_500_080_000);
+
+        std::fs::write(
+            dir.join(SAND_SECRETS_FILE_NAME),
+            serde_json::json!({
+                "version": 1,
+                "cursor-access-token": enc(&t_disk),
+                "cursor-refresh-token": enc("rt_1"),
+                "cursor-machine-id": enc("seq-machine-uuid"),
+            })
+            .to_string(),
+        )
+        .expect("write sand-secrets");
+
+        let clock_ref = Arc::clone(&now_ms);
+        let cache = GrokBotAuthCache::with_transport(SequencedDesktopRefreshTransport::new(vec![
+            (t_mem_1.clone(), "rt_2".to_owned()),
+            (t_mem_2.clone(), "rt_3".to_owned()),
+            (t_mem_3.clone(), "rt_4".to_owned()),
+        ]))
+        .with_clock(Arc::new(move || clock_ref.load(Ordering::SeqCst)))
+        .with_desktop_safestorage_key(DesktopSafeStorageKey::MacOsAes128(key_bytes));
+
+        let req =
+            GrokBotAuthRequest::desktop("grok-bot", Some(dir.clone()), "https://api2.cursor.sh");
+
+        // Initial resolve loads T_disk from sand-secrets.json.
+        let s0 = cache.resolve(&req).await.expect("initial");
+        assert_eq!(s0.access_token, t_disk);
+
+        // Refresh #1: T_disk is rejected -> refreshes using rt_1 -> (T_mem_1, rt_2).
+        cache.note_unauthenticated("grok-bot", &t_disk);
+        let s1 = cache.resolve(&req).await.expect("refresh 1");
+        assert_eq!(s1.access_token, t_mem_1);
+
+        // Refresh #2: T_mem_1 is rejected while sand-secrets.json still holds (T_disk, rt_1) ->
+        // must NOT revert to T_disk or rt_1; must refresh using rt_2 -> (T_mem_2, rt_3).
+        cache.note_unauthenticated("grok-bot", &t_mem_1);
+        let s2 = cache.resolve(&req).await.expect("refresh 2");
+        assert_eq!(s2.access_token, t_mem_2);
+
+        // Refresh #3: T_mem_2 expires while T_disk's `exp` (1_500_050_000) is still in the future ->
+        // must NOT revert to T_disk; must refresh using rt_3 -> (T_mem_3, rt_4).
+        now_ms.store(1_500_021_000_000, Ordering::SeqCst);
+        let s3 = cache.resolve(&req).await.expect("refresh 3");
+        assert_eq!(s3.access_token, t_mem_3);
+
+        assert_eq!(
+            *cache.transport.seen_refresh_tokens.lock().expect("lock"),
+            vec!["rt_1".to_owned(), "rt_2".to_owned(), "rt_3".to_owned()]
+        );
 
         let _ = std::fs::remove_dir_all(dir);
     }

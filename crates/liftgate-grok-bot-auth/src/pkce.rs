@@ -198,14 +198,14 @@ fn build_login_deep_control_url(website_url: &str, challenge: &str, session_uuid
 
 pub(crate) fn parse_http_base_url(raw: &str) -> Result<Url, GrokBotAuthError> {
     let trimmed = raw.trim();
-    let parsed = Url::parse(trimmed).map_err(|e| GrokBotAuthError::InvalidUrl {
+    let parsed = Url::parse(trimmed).map_err(|source| GrokBotAuthError::InvalidUrl {
         url: trimmed.to_owned(),
-        reason: e.to_string(),
+        source,
     })?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return Err(GrokBotAuthError::InvalidUrl {
+        return Err(GrokBotAuthError::UnsupportedUrl {
             url: trimmed.to_owned(),
-            reason: "URL must use http:// or https:// with a valid host".to_owned(),
+            reason: "URL must use http:// or https:// with a valid host",
         });
     }
     Ok(parsed)
@@ -517,6 +517,16 @@ mod tests {
             params.get("supportsSelectedTeamLogin").map(String::as_str),
             Some("true")
         );
+
+        let invalid_err = try_prepare_pkce_login("://bad-url").expect_err("invalid url");
+        assert!(matches!(invalid_err, GrokBotAuthError::InvalidUrl { .. }));
+        assert!(std::error::Error::source(&invalid_err).is_some());
+
+        let scheme_err = try_prepare_pkce_login("ftp://cursor.com").expect_err("ftp scheme");
+        assert!(matches!(
+            scheme_err,
+            GrokBotAuthError::UnsupportedUrl { .. }
+        ));
     }
 
     #[tokio::test(start_paused = true)]

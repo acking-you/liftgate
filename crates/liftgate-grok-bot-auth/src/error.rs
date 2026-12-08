@@ -108,9 +108,17 @@ pub enum GrokBotAuthError {
     #[error("Grok Bot refresh token uses unsupported DPoP key kind `{kind}`")]
     UnsupportedDpopKey { kind: String },
 
-    /// An upstream website or API base URL is invalid.
-    #[error("invalid Grok Bot auth URL `{url}`: {reason}")]
-    InvalidUrl { url: String, reason: String },
+    /// An upstream website or API base URL failed syntax parsing.
+    #[error("invalid Grok Bot auth URL `{url}`")]
+    InvalidUrl {
+        url: String,
+        #[source]
+        source: url::ParseError,
+    },
+
+    /// An upstream website or API base URL uses an unsupported scheme or lacks a host.
+    #[error("unsupported Grok Bot auth URL `{url}`: {reason}")]
+    UnsupportedUrl { url: String, reason: &'static str },
 
     /// Upstream refused login or refresh due to account/team policy (`HTTP 403`).
     #[error("Cursor account or team policy refused Grok Bot authentication (HTTP {status})")]
@@ -200,6 +208,7 @@ impl GrokBotAuthError {
             | Self::HardwareDpopBound
             | Self::UnsupportedDpopKey { .. }
             | Self::InvalidUrl { .. }
+            | Self::UnsupportedUrl { .. }
             | Self::PolicyRefused { .. }
             | Self::SessionRevoked { .. }
             | Self::PkceTimedOut { .. }
