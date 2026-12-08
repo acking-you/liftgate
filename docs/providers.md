@@ -110,14 +110,24 @@ dashboard), which completes Cursor's official browser PKCE flow
 (`/loginDeepControl` + `/auth/poll`), stores the credential bundle in
 `0600` `~/.liftgate/credentials.json`, and refreshes tokens automatically via
 `/oauth/token`. Every active `grok-bot` instance multiplexes
-`WatchGrokBotTranscripts` and `WatchGrokBotUserComputerRequests` behind a
-dedicated Bridge Agent hidden from the `Grok Bot.app` sidebar and notifications,
-bridging client harness tools and 0-RTT virtualized `tool_search` / spill reads
-in memory over `desktop_mcp_op` while keeping `shell`, `messages_op` and
+`WatchGrokBotTranscripts` and `WatchGrokBotUserComputerRequests` across
+dedicated **1-to-1 per-session hidden bots** (each coding session mints its own
+hidden Temporal `agent_id` with sidebar visibility and notifications muted,
+streaming concurrently without cross-talk, minting a fresh bot on `/compact` or
+history edits, and retiring ephemeral title bots or LRU-evicted session bots via
+`DeleteGrokBotAgent`). To inspect a session live inside `Grok Bot.app` instead,
+pin an existing bot ID on the profile via `extra.agent_id` (or `extra.bot_id`;
+it stays visible in the sidebar unless `extra.hidden_from_sidebar: true`, is
+never auto-deleted, serializes turns targeting it, and still routes ephemeral
+title turns to a separate temporary hidden bot). Client harness tools and 0-RTT
+virtualized `tool_search` / spill reads bridge in memory over `desktop_mcp_op`
+(attaching an inline `lg` desktop MCP plugin via `SetGrokBotAgentPlugins` where
+the account allows it) while keeping `shell`, `messages_op` and
 `url_file_transfer` disabled so host commands run only in your harness. When
-desktop connectors are disabled upstream, Liftgate automatically falls back to
-a streaming XML tool-call channel (`<agy_tool_call>`) with holdback buffering
-and 0-RTT local tool handling so client harness tools still execute cleanly.
+per-agent desktop connectors are unavailable upstream (e.g. personal owner
+bots), Liftgate automatically falls back to a streaming XML tool-call channel
+(`<agy_tool_call>`) with holdback buffering and 0-RTT local tool handling while
+overriding consumer Grok Bot persona and card chatter.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard

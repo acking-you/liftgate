@@ -19,11 +19,11 @@ use liftgate_grok_bot_proto::{
         BeginGrokBotAttachmentUploadRequest, BeginGrokBotAttachmentUploadResponse,
         CompleteGrokBotAttachmentUploadRequest, CompleteGrokBotAttachmentUploadResponse,
         CreateGrokBotAgentRequest, CreateGrokBotAgentResponse, CurrentPeriodPlanUsage,
-        GetCurrentPeriodUsageResponse, GetGrokBotAgentPreferenceResponse,
-        GetGrokBotRuntimeCapabilitiesResponse, GetSandAccessStatusResponse,
-        GetSandUsageStatusResponse, GrokBotAgent, GrokBotAgentHarnessKind,
-        GrokBotAgentLiveActivity, GrokBotAgentLiveState, GrokBotAgentPreference,
-        GrokBotAttachmentUploadMode, GrokBotAttachmentUploadRefusal,
+        DeleteGrokBotAgentRequest, DeleteGrokBotAgentResponse, GetCurrentPeriodUsageResponse,
+        GetGrokBotAgentPreferenceResponse, GetGrokBotRuntimeCapabilitiesResponse,
+        GetSandAccessStatusResponse, GetSandUsageStatusResponse, GrokBotAgent,
+        GrokBotAgentHarnessKind, GrokBotAgentLiveActivity, GrokBotAgentLiveState,
+        GrokBotAgentPreference, GrokBotAttachmentUploadMode, GrokBotAttachmentUploadRefusal,
         GrokBotAttachmentUploadRequestTarget, GrokBotHarnessRefusal, GrokBotRuntimeCapabilities,
         GrokBotTemporalHarnessMode, GrokBotTranscriptEntry, GrokBotTranscriptWatchAgentState,
         GrokBotTranscriptWatchConnected, GrokBotTranscriptWatchFrame,
@@ -40,27 +40,29 @@ use liftgate_grok_bot_proto::{
         PresignSandBoxStoreReadsRequest, PresignSandBoxStoreReadsResponse, ProtoTimestamp,
         RPC_AVAILABLE_MODELS, RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD,
         RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD, RPC_CREATE_GROK_BOT_TEMPORAL_AGENT,
-        RPC_GET_CURRENT_PERIOD_USAGE, RPC_GET_GROK_BOT_AGENT_PREFERENCE,
+        RPC_DELETE_GROK_BOT_AGENT, RPC_GET_CURRENT_PERIOD_USAGE, RPC_GET_GROK_BOT_AGENT_PREFERENCE,
         RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES, RPC_GET_SAND_ACCESS_STATUS,
         RPC_GET_SAND_USAGE_STATUS, RPC_INTERRUPT_GROK_BOT_AGENT_RUN,
         RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL, RPC_LIST_GROK_BOT_AGENTS,
         RPC_LIST_GROK_BOT_TRANSCRIPT_ENTRIES, RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS,
         RPC_PRESIGN_SAND_BOX_STORE_READS, RPC_SEND_GROK_BOT_USER_MESSAGE,
-        RPC_SET_GROK_BOT_AGENT_CLIENT_STATE, RPC_SET_GROK_BOT_AGENT_PREFERENCE,
-        RPC_START_FRESH_GROK_BOT_CONVERSATION, RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
-        RPC_UPLOAD_GROK_BOT_AGENT_ATTACHMENT_CHUNK, RPC_WATCH_GROK_BOT_TRANSCRIPTS,
-        RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS, RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE,
-        SandAccessBlockReason, SandAccessState, SandBillingBrand, SandBoxStoreReadInstruction,
-        SendGrokBotUserMessageRequest, SendGrokBotUserMessageResponse,
-        SetGrokBotAgentClientStateRequest, SetGrokBotAgentClientStateResponse,
-        SetGrokBotAgentPreferenceRequest, SetGrokBotAgentPreferenceResponse,
-        StartFreshGrokBotConversationRequest, StartFreshGrokBotConversationResponse,
-        SubmitGrokBotUserComputerResponsesRequest, SubmitGrokBotUserComputerResponsesResponse,
-        UploadGrokBotAgentAttachmentChunkRequest, UploadGrokBotAgentAttachmentChunkResponse,
-        WatchGrokBotTranscriptsRequest, WatchGrokBotUserComputerConnected,
-        WatchGrokBotUserComputerEventPayload, WatchGrokBotUserComputerNotify,
-        WatchGrokBotUserComputerRequestsEvent, WatchGrokBotUserComputerRequestsRequest,
-        WithdrawGrokBotUserComputerPresenceRequest, WithdrawGrokBotUserComputerPresenceResponse,
+        RPC_SET_GROK_BOT_AGENT_CLIENT_STATE, RPC_SET_GROK_BOT_AGENT_PLUGINS,
+        RPC_SET_GROK_BOT_AGENT_PREFERENCE, RPC_START_FRESH_GROK_BOT_CONVERSATION,
+        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES, RPC_UPLOAD_GROK_BOT_AGENT_ATTACHMENT_CHUNK,
+        RPC_WATCH_GROK_BOT_TRANSCRIPTS, RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS,
+        RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE, SandAccessBlockReason, SandAccessState,
+        SandBillingBrand, SandBoxStoreReadInstruction, SendGrokBotUserMessageRequest,
+        SendGrokBotUserMessageResponse, SetGrokBotAgentClientStateRequest,
+        SetGrokBotAgentClientStateResponse, SetGrokBotAgentPluginsRequest,
+        SetGrokBotAgentPluginsResponse, SetGrokBotAgentPreferenceRequest,
+        SetGrokBotAgentPreferenceResponse, StartFreshGrokBotConversationRequest,
+        StartFreshGrokBotConversationResponse, SubmitGrokBotUserComputerResponsesRequest,
+        SubmitGrokBotUserComputerResponsesResponse, UploadGrokBotAgentAttachmentChunkRequest,
+        UploadGrokBotAgentAttachmentChunkResponse, WatchGrokBotTranscriptsRequest,
+        WatchGrokBotUserComputerConnected, WatchGrokBotUserComputerEventPayload,
+        WatchGrokBotUserComputerNotify, WatchGrokBotUserComputerRequestsEvent,
+        WatchGrokBotUserComputerRequestsRequest, WithdrawGrokBotUserComputerPresenceRequest,
+        WithdrawGrokBotUserComputerPresenceResponse,
     },
     parse_desktop_mcp_op,
 };
@@ -213,7 +215,12 @@ struct MockServerState {
     valid_bearer: Mutex<String>,
     refreshed_bearer: String,
     oauth_refresh_count: AtomicUsize,
+    runtime_caps_count: AtomicUsize,
     create_temporal_count: AtomicUsize,
+    deleted_agent_ids: Mutex<Vec<String>>,
+    delete_notify: Notify,
+    allow_agent_plugins: AtomicBool,
+    set_plugins_requests: Mutex<Vec<SetGrokBotAgentPluginsRequest>>,
     hide_state_requests: Mutex<Vec<SetGrokBotAgentClientStateRequest>>,
     preference_requests: Mutex<Vec<SetGrokBotAgentPreferenceRequest>>,
     sent_messages: Mutex<Vec<SendGrokBotUserMessageRequest>>,
@@ -252,7 +259,12 @@ impl MockServerState {
             valid_bearer: Mutex::new(initial_bearer.to_owned()),
             refreshed_bearer: refreshed_bearer.to_owned(),
             oauth_refresh_count: AtomicUsize::new(0),
+            runtime_caps_count: AtomicUsize::new(0),
             create_temporal_count: AtomicUsize::new(0),
+            deleted_agent_ids: Mutex::new(Vec::new()),
+            delete_notify: Notify::new(),
+            allow_agent_plugins: AtomicBool::new(false),
+            set_plugins_requests: Mutex::new(Vec::new()),
             hide_state_requests: Mutex::new(Vec::new()),
             preference_requests: Mutex::new(Vec::new()),
             sent_messages: Mutex::new(Vec::new()),
@@ -530,6 +542,7 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
             write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
         }
         RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES => {
+            state.runtime_caps_count.fetch_add(1, Ordering::SeqCst);
             let resp = GetGrokBotRuntimeCapabilitiesResponse {
                 capabilities: Some(GrokBotRuntimeCapabilities {
                     durable_identity_enabled: true,
@@ -586,12 +599,17 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
             assert_eq!(create_req.harness, GrokBotAgentHarnessKind::Temporal);
             assert_eq!(create_req.kickstart_requested, Some(false));
             assert_eq!(create_req.introduction_suppressed, Some(true));
-            state.create_temporal_count.fetch_add(1, Ordering::SeqCst);
+            let n = state.create_temporal_count.fetch_add(1, Ordering::SeqCst) + 1;
+            let assigned_id = if !create_req.agent_id.trim().is_empty() {
+                create_req.agent_id
+            } else {
+                format!("bridge-agent-{n}")
+            };
 
             let resp = CreateGrokBotAgentResponse {
                 agent: Some(GrokBotAgent {
-                    id: "bridge-agent-1".to_owned(),
-                    agent_id: "bridge-agent-1".to_owned(),
+                    id: assigned_id.clone(),
+                    agent_id: assigned_id,
                     name: create_req.name,
                     harness: "temporal".to_owned(),
                     origin: create_req.origin,
@@ -600,6 +618,39 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
                 harness: GrokBotAgentHarnessKind::Temporal,
             };
             write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
+        }
+        RPC_DELETE_GROK_BOT_AGENT => {
+            let del_req = DeleteGrokBotAgentRequest::decode(&req.body)
+                .expect("decode DeleteGrokBotAgentRequest");
+            state.deleted_agent_ids.lock().unwrap().push(del_req.id);
+            state.delete_notify.notify_waiters();
+            let resp = DeleteGrokBotAgentResponse;
+            write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
+        }
+        RPC_SET_GROK_BOT_AGENT_PLUGINS => {
+            let plug_req = SetGrokBotAgentPluginsRequest::decode(&req.body)
+                .expect("decode SetGrokBotAgentPluginsRequest");
+            if state.allow_agent_plugins.load(Ordering::SeqCst) {
+                state.set_plugins_requests.lock().unwrap().push(plug_req);
+                let resp = SetGrokBotAgentPluginsResponse;
+                write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode())
+                    .await;
+            } else {
+                let body = json!({
+                    "code": "failed_precondition",
+                    "message": "Share the bot with your team before managing its plugins.",
+                })
+                .to_string();
+                write_http_response(
+                    socket,
+                    400,
+                    "Bad Request",
+                    "application/json",
+                    &[],
+                    body.as_bytes(),
+                )
+                .await;
+            }
         }
         RPC_SET_GROK_BOT_AGENT_CLIENT_STATE => {
             let state_req = SetGrokBotAgentClientStateRequest::decode(&req.body)
@@ -2478,6 +2529,701 @@ async fn xml_tool_call_fallback_streams_with_holdback_handles_local_0rtt_and_war
         GrokBotStreamEvent::Completed { stop_reason } if stop_reason == "end_turn"
     )));
     assert_eq!(send_count.load(Ordering::SeqCst), 3);
+
+    pool.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk() {
+    let state = MockServerState::new("tok_conc", "tok_conc_2");
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+
+    let seq_counter = Arc::new(AtomicUsize::new(1));
+    let seq_clone = Arc::clone(&seq_counter);
+    *state.on_send.lock().unwrap() = Some(Arc::new(move |st, req| {
+        let agent_id = req.agent_id.clone();
+        let text = req.text.clone();
+        let reply = if text.contains("SESSION_A") {
+            "REPLY_FOR_A".to_owned()
+        } else if text.contains("SESSION_B") {
+            "REPLY_FOR_B".to_owned()
+        } else {
+            format!("WARM:{text}")
+        };
+        let row_seq = seq_clone.fetch_add(1, Ordering::SeqCst) as u64;
+        let entry_id = format!("entry-{row_seq}");
+        let tx = st.transcript_tx.lock().unwrap().clone().unwrap();
+        let mid = req.message_id;
+        tokio::spawn(async move {
+            let push = |payload: GrokBotTranscriptWatchPayload| {
+                let frame = GrokBotTranscriptWatchFrame {
+                    frame: Some(payload),
+                };
+                let _ = tx.send(encode_connect_proto_frame(&frame).unwrap());
+            };
+            // Interleave preview + row frames with owner wire `session_id = ""` to prove routing
+            // isolates concurrent turns strictly by `agent_id`.
+            push(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id: agent_id.clone(),
+                        session_id: String::new(),
+                        is_running: true,
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            push(GrokBotTranscriptWatchPayload::ReplyPreview(
+                GrokBotTranscriptWatchReplyPreview {
+                    agent_id: agent_id.clone(),
+                    session_id: String::new(),
+                    entry_id: entry_id.clone(),
+                    seq: 1,
+                    text: reply.clone(),
+                    withdrawn: false,
+                    timestamp_ms: 100,
+                    expires_at_ms: 200,
+                },
+            ));
+            push(GrokBotTranscriptWatchPayload::Rows(
+                GrokBotTranscriptWatchRows {
+                    agent_id: agent_id.clone(),
+                    generation: 1,
+                    entries: vec![GrokBotTranscriptEntry {
+                        seq: row_seq,
+                        entry_kind: "send-message".to_owned(),
+                        body: Some(Bytes::from(
+                            json!({
+                                "id": entry_id,
+                                "kind": "send-message",
+                                "streaming": false,
+                                "message": { "type": "text", "content": reply }
+                            })
+                            .to_string(),
+                        )),
+                        blob_hash: None,
+                        updated_seq: row_seq,
+                        entry_id: Some(entry_id),
+                        body_omitted: false,
+                        task_numbers: Vec::new(),
+                    }],
+                    deletes: Vec::new(),
+                    replay: false,
+                    session_id: String::new(),
+                },
+            ));
+            push(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id,
+                        session_id: String::new(),
+                        is_running: false,
+                        last_turn_settlement: Some(GrokBotTurnSettlement {
+                            turn_id: format!("t-{row_seq}"),
+                            outcome: "success".to_owned(),
+                            settled_at_ms: 200,
+                            client_nonce: mid,
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+        });
+        SendGrokBotUserMessageResponse {
+            dispatched: true,
+            mode: GrokBotTemporalHarnessMode::Live,
+            delivery: GrokBotUserMessageDelivery::AcceptedTemporal,
+            ..SendGrokBotUserMessageResponse::default()
+        }
+    }));
+
+    let pool = GrokBotInstancePool::new();
+    let cfg = build_vault_config(&base_url, "tok_conc");
+
+    let req_a = GrokBotTurnRequest {
+        model: "grok-bot-auto".to_owned(),
+        response_id: Some("resp_a1".to_owned()),
+        system_instructions: Some("Sys".to_owned()),
+        messages: vec![CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text("Hello SESSION_A".to_owned())],
+        }],
+        ..GrokBotTurnRequest::default()
+    };
+    let req_b = GrokBotTurnRequest {
+        model: "grok-bot-auto".to_owned(),
+        response_id: Some("resp_b1".to_owned()),
+        system_instructions: Some("Sys".to_owned()),
+        messages: vec![CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text("Hello SESSION_B".to_owned())],
+        }],
+        ..GrokBotTurnRequest::default()
+    };
+
+    let (res_a, res_b) = tokio::join!(
+        pool.execute_turn(&cfg, req_a),
+        pool.execute_turn(&cfg, req_b),
+    );
+    let mut stream_a = res_a.expect("session A");
+    let mut stream_b = res_b.expect("session B");
+
+    assert_ne!(
+        stream_a.agent_id, stream_b.agent_id,
+        "1-to-1 binding must allocate distinct hidden bots for concurrent sessions"
+    );
+    assert!(!stream_a.reused_warm_session);
+    assert!(!stream_b.reused_warm_session);
+
+    let (ev_a, ev_b) = tokio::join!(
+        collect_turn_events(&mut stream_a),
+        collect_turn_events(&mut stream_b),
+    );
+    let text_a: String = ev_a
+        .expect("ev_a")
+        .into_iter()
+        .filter_map(|e| match e {
+            GrokBotStreamEvent::TextDelta(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let text_b: String = ev_b
+        .expect("ev_b")
+        .into_iter()
+        .filter_map(|e| match e {
+            GrokBotStreamEvent::TextDelta(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text_a, "REPLY_FOR_A");
+    assert_eq!(text_b, "REPLY_FOR_B");
+    assert_eq!(
+        state.runtime_caps_count.load(Ordering::SeqCst),
+        1,
+        "GetGrokBotRuntimeCapabilities must be cached once per worker"
+    );
+    assert_eq!(state.create_temporal_count.load(Ordering::SeqCst), 2);
+
+    // Warm Turn 2 for Session A must reuse `stream_a.agent_id` with zero new agent creations!
+    let mut stream_a2 = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-auto".to_owned(),
+                previous_response_id: Some("resp_a1".to_owned()),
+                response_id: Some("resp_a2".to_owned()),
+                system_instructions: Some("Sys".to_owned()),
+                messages: vec![
+                    CanonicalMessage {
+                        role: CanonicalRole::User,
+                        parts: vec![CanonicalPart::Text("Hello SESSION_A".to_owned())],
+                    },
+                    CanonicalMessage {
+                        role: CanonicalRole::Assistant,
+                        parts: vec![CanonicalPart::Text("REPLY_FOR_A".to_owned())],
+                    },
+                    CanonicalMessage {
+                        role: CanonicalRole::User,
+                        parts: vec![CanonicalPart::Text("Followup A2".to_owned())],
+                    },
+                ],
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("session A turn 2");
+    assert!(stream_a2.reused_warm_session);
+    assert_eq!(stream_a2.agent_id, stream_a.agent_id);
+    assert_eq!(stream_a2.delta_start_index, 2);
+    let ev_a2 = collect_turn_events(&mut stream_a2).await.expect("ev_a2");
+    let text_a2: String = ev_a2
+        .into_iter()
+        .filter_map(|e| match e {
+            GrokBotStreamEvent::TextDelta(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text_a2, "WARM:Followup A2");
+    assert_eq!(state.create_temporal_count.load(Ordering::SeqCst), 2);
+
+    pool.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compact_allocates_fresh_bot_and_media_retention_preserves_warm_prefix_hash() {
+    let state = MockServerState::new("tok_cmp", "tok_cmp_2");
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+
+    let seq_counter = Arc::new(AtomicUsize::new(1));
+    let seq_clone = Arc::clone(&seq_counter);
+    *state.on_send.lock().unwrap() = Some(Arc::new(move |st, req| {
+        let agent_id = req.agent_id;
+        let mid = req.message_id;
+        let row_seq = seq_clone.fetch_add(1, Ordering::SeqCst) as u64;
+        let entry_id = format!("entry-cmp-{row_seq}");
+        let tx = st.transcript_tx.lock().unwrap().clone().unwrap();
+        let reply = format!("OK-{row_seq}");
+        tokio::spawn(async move {
+            let push = |payload: GrokBotTranscriptWatchPayload| {
+                let frame = GrokBotTranscriptWatchFrame {
+                    frame: Some(payload),
+                };
+                let _ = tx.send(encode_connect_proto_frame(&frame).unwrap());
+            };
+            push(GrokBotTranscriptWatchPayload::Rows(
+                GrokBotTranscriptWatchRows {
+                    agent_id: agent_id.clone(),
+                    generation: 1,
+                    entries: vec![GrokBotTranscriptEntry {
+                        seq: row_seq,
+                        entry_kind: "send-message".to_owned(),
+                        body: Some(Bytes::from(
+                            json!({
+                                "id": entry_id,
+                                "kind": "send-message",
+                                "streaming": false,
+                                "message": { "type": "text", "content": reply }
+                            })
+                            .to_string(),
+                        )),
+                        blob_hash: None,
+                        updated_seq: row_seq,
+                        entry_id: Some(entry_id),
+                        body_omitted: false,
+                        task_numbers: Vec::new(),
+                    }],
+                    deletes: Vec::new(),
+                    replay: false,
+                    session_id: String::new(),
+                },
+            ));
+            push(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id,
+                        session_id: String::new(),
+                        is_running: false,
+                        last_turn_settlement: Some(GrokBotTurnSettlement {
+                            turn_id: format!("t-{row_seq}"),
+                            outcome: "success".to_owned(),
+                            settled_at_ms: 200,
+                            client_nonce: mid,
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+        });
+        SendGrokBotUserMessageResponse {
+            dispatched: true,
+            mode: GrokBotTemporalHarnessMode::Live,
+            delivery: GrokBotUserMessageDelivery::AcceptedTemporal,
+            ..SendGrokBotUserMessageResponse::default()
+        }
+    }));
+
+    let pool = GrokBotInstancePool::new();
+    let cfg = build_vault_config(&base_url, "tok_cmp");
+
+    // Turn 1: pre-retention history contains an older image + unstable harness time reminder.
+    let img_part = CanonicalPart::ImageBase64 {
+        media_type: "image/png".to_owned(),
+        data: "iVBORw0KGgo=".to_owned(),
+    };
+    let turn1_msgs = vec![CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![
+            CanonicalPart::Text(
+                "<current_time_reminder>2026-12-08T01:00:00Z</current_time_reminder>\nInspect img"
+                    .to_owned(),
+            ),
+            img_part.clone(),
+        ],
+    }];
+
+    let mut s1 = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-auto".to_owned(),
+                response_id: Some("resp_1".to_owned()),
+                system_instructions: Some("Harness sys".to_owned()),
+                messages: turn1_msgs.clone(),
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("turn 1");
+    let agent_1 = s1.agent_id.clone();
+    let _ = collect_turn_events(&mut s1).await.expect("ev1");
+
+    // Turn 2: `outbound_messages` ages out the older image (simulating 11th image media_retention)
+    // AND `<current_time_reminder>` changes, while pre-retention `messages` keeps the image.
+    // Must STILL hit `WarmIdle` on the exact same `agent_1`!
+    let turn2_pre_retention = vec![
+        CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![
+                CanonicalPart::Text(
+                    "<current_time_reminder>2026-12-08T02:00:00Z</current_time_reminder>\nInspect img"
+                        .to_owned(),
+                ),
+                img_part,
+            ],
+        },
+        CanonicalMessage {
+            role: CanonicalRole::Assistant,
+            parts: vec![CanonicalPart::Text("OK-1".to_owned())],
+        },
+        CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text("Next question".to_owned())],
+        },
+    ];
+    let mut turn2_outbound = turn2_pre_retention.clone();
+    turn2_outbound[0].parts[1] = CanonicalPart::Text(
+        "[Earlier image omitted by the gateway: only the 10 most recent attachments are forwarded.]"
+            .to_owned(),
+    );
+
+    let mut s2 = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-auto".to_owned(),
+                previous_response_id: Some("resp_1".to_owned()),
+                response_id: Some("resp_2".to_owned()),
+                system_instructions: Some("Harness sys".to_owned()),
+                messages: turn2_pre_retention,
+                outbound_messages: Some(turn2_outbound),
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("turn 2");
+    assert!(
+        s2.reused_warm_session,
+        "media_retention on outbound_messages and unstable time reminder must never bust warm prefix hash"
+    );
+    assert_eq!(s2.agent_id, agent_1);
+    let _ = collect_turn_events(&mut s2).await.expect("ev2");
+
+    // Turn 3: `/compact` rewrites earlier turns while still passing `previous_response_id: Some("resp_2")`.
+    // Must NOT blindly reuse `agent_1` — must cold-start a brand-new 1-to-1 `agent_2` and send
+    // `<developer_instructions>` + exact compacted history!
+    let mut s3 = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-auto".to_owned(),
+                previous_response_id: Some("resp_2".to_owned()),
+                response_id: Some("resp_3".to_owned()),
+                system_instructions: Some("Harness sys".to_owned()),
+                messages: vec![
+                    CanonicalMessage {
+                        role: CanonicalRole::User,
+                        parts: vec![CanonicalPart::Text("[COMPACTED SUMMARY]".to_owned())],
+                    },
+                    CanonicalMessage {
+                        role: CanonicalRole::Assistant,
+                        parts: vec![CanonicalPart::Text("Understood.".to_owned())],
+                    },
+                    CanonicalMessage {
+                        role: CanonicalRole::User,
+                        parts: vec![CanonicalPart::Text("Continue after compact".to_owned())],
+                    },
+                    CanonicalMessage {
+                        role: CanonicalRole::User,
+                        parts: vec![CanonicalPart::Text("Extra turn".to_owned())],
+                    },
+                ],
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("turn 3 post-compact");
+    assert!(
+        !s3.reused_warm_session,
+        "rewritten/compacted prefix must reject warm reuse even when previous_response_id matches"
+    );
+    assert_ne!(
+        s3.agent_id, agent_1,
+        "post-/compact session must allocate a brand-new 1-to-1 agent_id"
+    );
+    let _ = collect_turn_events(&mut s3).await.expect("ev3");
+
+    {
+        let sent = state.sent_messages.lock().unwrap();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[1].agent_id, agent_1);
+        assert_eq!(sent[1].text, "Next question");
+        assert_eq!(sent[2].agent_id, s3.agent_id);
+        assert!(sent[2].text.contains("<developer_instructions>"));
+        assert!(sent[2].text.contains("[COMPACTED SUMMARY]"));
+        assert!(sent[2].text.contains("Continue after compact"));
+    }
+
+    pool.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pinned_agent_id_stays_visible_never_deleted_and_isolates_ephemeral_titles() {
+    let state = MockServerState::new("tok_pin", "tok_pin_2");
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+
+    let seq_counter = Arc::new(AtomicUsize::new(1));
+    let seq_clone = Arc::clone(&seq_counter);
+    *state.on_send.lock().unwrap() = Some(Arc::new(move |st, req| {
+        let agent_id = req.agent_id;
+        let mid = req.message_id;
+        let row_seq = seq_clone.fetch_add(1, Ordering::SeqCst) as u64;
+        let entry_id = format!("entry-pin-{row_seq}");
+        let tx = st.transcript_tx.lock().unwrap().clone().unwrap();
+        let reply = format!("PIN-REPLY-{row_seq}");
+        tokio::spawn(async move {
+            let push = |payload: GrokBotTranscriptWatchPayload| {
+                let frame = GrokBotTranscriptWatchFrame {
+                    frame: Some(payload),
+                };
+                let _ = tx.send(encode_connect_proto_frame(&frame).unwrap());
+            };
+            push(GrokBotTranscriptWatchPayload::Rows(
+                GrokBotTranscriptWatchRows {
+                    agent_id: agent_id.clone(),
+                    generation: 1,
+                    entries: vec![GrokBotTranscriptEntry {
+                        seq: row_seq,
+                        entry_kind: "send-message".to_owned(),
+                        body: Some(Bytes::from(
+                            json!({
+                                "id": entry_id,
+                                "kind": "send-message",
+                                "streaming": false,
+                                "message": { "type": "text", "content": reply }
+                            })
+                            .to_string(),
+                        )),
+                        blob_hash: None,
+                        updated_seq: row_seq,
+                        entry_id: Some(entry_id),
+                        body_omitted: false,
+                        task_numbers: Vec::new(),
+                    }],
+                    deletes: Vec::new(),
+                    replay: false,
+                    session_id: String::new(),
+                },
+            ));
+            push(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id,
+                        session_id: String::new(),
+                        is_running: false,
+                        last_turn_settlement: Some(GrokBotTurnSettlement {
+                            turn_id: format!("t-{row_seq}"),
+                            outcome: "success".to_owned(),
+                            settled_at_ms: 200,
+                            client_nonce: mid,
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+        });
+        SendGrokBotUserMessageResponse {
+            dispatched: true,
+            mode: GrokBotTemporalHarnessMode::Live,
+            delivery: GrokBotUserMessageDelivery::AcceptedTemporal,
+            ..SendGrokBotUserMessageResponse::default()
+        }
+    }));
+
+    let pool = GrokBotInstancePool::new();
+    let cfg =
+        build_vault_config(&base_url, "tok_pin").with_pinned_agent_id("user-pinned-bot-42", false);
+
+    // 1. Primary turn binds directly to `user-pinned-bot-42` without hiding or creating a bot.
+    let mut primary = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-auto".to_owned(),
+                response_id: Some("resp_pin_1".to_owned()),
+                messages: vec![CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::Text("Hello pinned".to_owned())],
+                }],
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("primary pinned turn");
+    assert_eq!(primary.agent_id, "user-pinned-bot-42");
+    let _ = collect_turn_events(&mut primary).await.expect("ev primary");
+    assert_eq!(state.create_temporal_count.load(Ordering::SeqCst), 0);
+    assert!(
+        state.hide_state_requests.lock().unwrap().is_empty(),
+        "user-pinned bot must stay visible in Grok Bot.app sidebar unless hidden_from_sidebar=true"
+    );
+
+    // 2. Ephemeral auxiliary title turn allocates an isolated hidden bot and deletes it afterwards!
+    let delete_notified = state.delete_notify.notified();
+    let mut aux = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-auto".to_owned(),
+                ephemeral: true,
+                messages: vec![CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::Text("Generate 3-word title".to_owned())],
+                }],
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("ephemeral title turn");
+    let aux_agent_id = aux.agent_id.clone();
+    assert_ne!(
+        aux_agent_id, "user-pinned-bot-42",
+        "ephemeral title turns must NEVER pollute a user-pinned bot"
+    );
+    let _ = collect_turn_events(&mut aux).await.expect("ev aux");
+
+    tokio::time::timeout(Duration::from_secs(3), delete_notified)
+        .await
+        .expect("ephemeral bot must be retired via DeleteGrokBotAgent");
+
+    // Clearing warm sessions must NEVER delete `user-pinned-bot-42`!
+    let worker = pool.resolve_worker(&cfg);
+    assert_eq!(worker.clear_warm_sessions(), 1);
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    {
+        let deleted = state.deleted_agent_ids.lock().unwrap();
+        assert_eq!(deleted.as_slice(), &[aux_agent_id]);
+        assert!(!deleted.iter().any(|id| id == "user-pinned-bot-42"));
+    }
+
+    pool.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_mcp_plugin_attachment_omits_xml_tool_catalog_when_supported() {
+    let state = MockServerState::new("tok_nmcp", "tok_nmcp_2");
+    state.allow_agent_plugins.store(true, Ordering::SeqCst);
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+
+    *state.on_send.lock().unwrap() = Some(Arc::new(move |st, req| {
+        let agent_id = req.agent_id;
+        let mid = req.message_id;
+        let tx = st.transcript_tx.lock().unwrap().clone().unwrap();
+        tokio::spawn(async move {
+            let push = |payload: GrokBotTranscriptWatchPayload| {
+                let frame = GrokBotTranscriptWatchFrame {
+                    frame: Some(payload),
+                };
+                let _ = tx.send(encode_connect_proto_frame(&frame).unwrap());
+            };
+            push(GrokBotTranscriptWatchPayload::Rows(
+                GrokBotTranscriptWatchRows {
+                    agent_id: agent_id.clone(),
+                    generation: 1,
+                    entries: vec![GrokBotTranscriptEntry {
+                        seq: 1,
+                        entry_kind: "send-message".to_owned(),
+                        body: Some(Bytes::from(
+                            json!({
+                                "id": "e1",
+                                "kind": "send-message",
+                                "streaming": false,
+                                "message": { "type": "text", "content": "MCP_OK" }
+                            })
+                            .to_string(),
+                        )),
+                        blob_hash: None,
+                        updated_seq: 1,
+                        entry_id: Some("e1".to_owned()),
+                        body_omitted: false,
+                        task_numbers: Vec::new(),
+                    }],
+                    deletes: Vec::new(),
+                    replay: false,
+                    session_id: String::new(),
+                },
+            ));
+            push(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id,
+                        session_id: String::new(),
+                        is_running: false,
+                        last_turn_settlement: Some(GrokBotTurnSettlement {
+                            turn_id: "t-1".to_owned(),
+                            outcome: "success".to_owned(),
+                            settled_at_ms: 200,
+                            client_nonce: mid,
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+        });
+        SendGrokBotUserMessageResponse {
+            dispatched: true,
+            mode: GrokBotTemporalHarnessMode::Live,
+            delivery: GrokBotUserMessageDelivery::AcceptedTemporal,
+            ..SendGrokBotUserMessageResponse::default()
+        }
+    }));
+
+    let pool = GrokBotInstancePool::new();
+    let cfg = build_vault_config(&base_url, "tok_nmcp");
+
+    let mut stream = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-auto".to_owned(),
+                messages: vec![CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::Text("Check workspace".to_owned())],
+                }],
+                client_tools: vec![CanonicalToolSpec {
+                    name: "read_local_canary".to_owned(),
+                    description: Some("Read canary".to_owned()),
+                    kind: CanonicalToolKind::Function {
+                        parameters_json: r#"{"type":"object","properties":{}}"#.to_owned(),
+                    },
+                }],
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("native mcp turn");
+    let _ = collect_turn_events(&mut stream).await.expect("ev");
+
+    assert_eq!(state.set_plugins_requests.lock().unwrap().len(), 1);
+    {
+        let sent = state.sent_messages.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(
+            !sent[0].text.contains("<client_tools>"),
+            "when native SetGrokBotAgentPlugins succeeds, XML tool catalog clutter must be omitted: {}",
+            sent[0].text
+        );
+    }
 
     pool.shutdown_all().await;
 }

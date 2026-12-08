@@ -70,6 +70,13 @@ pub struct GrokBotInstanceConfig {
     pub ghost_mode: bool,
     /// Optional IANA timezone forwarded in `x-cursor-timezone` on user-message dispatch.
     pub timezone: Option<String>,
+    /// Optional existing Grok Bot `agent_id` explicitly pinned by the user (`extra.agent_id` /
+    /// `extra.bot_id`). When `None` (default), each Liftgate coding session mints its own
+    /// dedicated 1-to-1 hidden bot for strict cross-session and post-`/compact` isolation.
+    pub pinned_agent_id: Option<String>,
+    /// Whether to hide an explicitly pinned bot from the `Grok Bot.app` sidebar
+    /// (`extra.hidden_from_sidebar == true`). Auto-created 1-to-1 bots are always hidden.
+    pub pinned_hide_from_sidebar: bool,
 }
 
 impl GrokBotInstanceConfig {
@@ -88,6 +95,8 @@ impl GrokBotInstanceConfig {
             force_direct_proxy: false,
             ghost_mode: true,
             timezone: None,
+            pinned_agent_id: None,
+            pinned_hide_from_sidebar: false,
         }
     }
 
@@ -108,7 +117,23 @@ impl GrokBotInstanceConfig {
             force_direct_proxy: false,
             ghost_mode: true,
             timezone: None,
+            pinned_agent_id: None,
+            pinned_hide_from_sidebar: false,
         }
+    }
+
+    /// Pins this instance to an existing Grok Bot `agent_id` (optionally hiding it from the sidebar).
+    #[must_use]
+    pub fn with_pinned_agent_id(
+        mut self,
+        agent_id: impl Into<String>,
+        hide_from_sidebar: bool,
+    ) -> Self {
+        let trimmed = agent_id.into();
+        let trimmed = trimmed.trim();
+        self.pinned_agent_id = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self.pinned_hide_from_sidebar = hide_from_sidebar;
+        self
     }
 
     /// Resolves a [`GrokBotInstanceConfig`] from a [`ProviderProfileConfig`], its resolved
@@ -157,6 +182,19 @@ impl GrokBotInstanceConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let pinned_agent_id = profile
+            .extra
+            .get("agent_id")
+            .or_else(|| profile.extra.get("bot_id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let pinned_hide_from_sidebar = profile
+            .extra
+            .get("hidden_from_sidebar")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
 
         Ok(Self {
             instance_id: profile.id.clone(),
@@ -166,6 +204,8 @@ impl GrokBotInstanceConfig {
             force_direct_proxy: profile.force_direct_proxy,
             ghost_mode,
             timezone,
+            pinned_agent_id,
+            pinned_hide_from_sidebar,
         })
     }
 
@@ -218,6 +258,15 @@ impl GrokBotInstanceConfig {
             b"\0ghost:1"
         } else {
             b"\0ghost:0"
+        });
+        hasher.update(b"\0pinned:");
+        if let Some(ref pinned) = self.pinned_agent_id {
+            hasher.update(pinned.trim().as_bytes());
+        }
+        hasher.update(if self.pinned_hide_from_sidebar {
+            b"\0pin_hide:1"
+        } else {
+            b"\0pin_hide:0"
         });
         let digest = hasher.finalize();
         encode_hex(digest.as_slice())
@@ -775,6 +824,9 @@ mod tests {
         direct.force_direct_proxy = true;
         let mut ghost = base.clone();
         ghost.ghost_mode = false;
+        let pinned_a = base.clone().with_pinned_agent_id("bot-a", false);
+        let pinned_a_hidden = base.clone().with_pinned_agent_id("bot-a", true);
+        let pinned_b = base.clone().with_pinned_agent_id("bot-b", false);
         let other_id =
             GrokBotInstanceConfig::desktop(id("grok-bot-2"), "https://api2.cursor.sh", None);
 
@@ -786,6 +838,9 @@ mod tests {
             vault_b.revision(),
             direct.revision(),
             ghost.revision(),
+            pinned_a.revision(),
+            pinned_a_hidden.revision(),
+            pinned_b.revision(),
             other_id.revision(),
         ];
         for (i, a) in revisions.iter().enumerate() {

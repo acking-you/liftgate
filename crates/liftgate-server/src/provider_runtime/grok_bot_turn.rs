@@ -309,10 +309,7 @@ pub(super) async fn execute_grok_bot_turn(
         .and_then(|c| c.orchestrator_contract().map(|o| o.mode_id()));
     task_guard.set_tool_context(harness_id, orch_mode, 1);
 
-    let rendered_cow = retain_outbound_media(
-        req.render_messages_for_outbound(0, None),
-        &resolved.optimization,
-    );
+    let rendered_cow = req.render_messages_for_outbound(0, None);
     let forwarded_system_bytes = measure_system_slot_bytes(&rendered_cow);
     let (mut sys_blocks, mut conv_msgs) = split_system_and_conversation_messages(
         &rendered_cow,
@@ -333,6 +330,16 @@ pub(super) async fn execute_grok_bot_turn(
             })
             .unwrap_or_default(),
     );
+
+    // Apply `media_retention` ONLY to the outbound copy; `conv_msgs` stays pre-retention so
+    // prefix hashes (`hash_conversation_prefix`) remain invariant when an 11th image arrives.
+    let outbound_messages = match retain_outbound_media(
+        std::borrow::Cow::Borrowed(&conv_msgs),
+        &resolved.optimization,
+    ) {
+        std::borrow::Cow::Owned(retained) => Some(retained),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
 
     let is_passthrough = matches!(opt_mode, OptimizationMode::Passthrough);
     let mut bridge_rules: Option<String> = None;
@@ -400,6 +407,7 @@ pub(super) async fn execute_grok_bot_turn(
         response_id: Some(response_id.clone()),
         system_instructions: joined_system_instructions,
         messages: conv_msgs,
+        outbound_messages,
         explicit_prompt_text: None,
         explicit_images: Vec::new(),
         explicit_tool_results: Vec::new(),
@@ -432,6 +440,7 @@ pub(super) async fn execute_grok_bot_turn(
     let session_label = format!("grok-bot:{}:{}", provider_id_str, grok_stream.session_id);
     let reused_warm = grok_stream.reused_warm_session;
     let turn_index = grok_stream.turn_index;
+    let delta_start_index = grok_stream.delta_start_index;
     task_guard.bind_session(&session_label, reused_warm, resolved_model.as_str());
     task_guard.set_tool_context(harness_id, orch_mode, turn_index);
 
@@ -588,7 +597,7 @@ pub(super) async fn execute_grok_bot_turn(
         }
 
         let mut final_parts = Vec::new();
-        if !assistant_text.is_empty() {
+        if !assistant_text.trim().is_empty() {
             final_parts.push(CanonicalPart::Text(assistant_text));
         }
         final_parts.extend(assistant_tool_calls);
@@ -644,7 +653,7 @@ pub(super) async fn execute_grok_bot_turn(
         };
         let diag = TurnCompletionDiagnostics {
             routing_strategy,
-            delta_start_index: 0,
+            delta_start_index,
             session_turn_index: turn_index,
             session_idle_ms: None,
             previous_session_context_tokens: 0,

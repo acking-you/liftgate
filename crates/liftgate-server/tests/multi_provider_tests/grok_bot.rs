@@ -8,12 +8,12 @@ use liftgate_grok_bot_proto::{
     DesktopMcpResult, ProtoMessage, encode_connect_proto_frame,
     messages::{
         AvailableModel as ProtoAvailableModel, AvailableModelsResponse, CreateGrokBotAgentRequest,
-        CreateGrokBotAgentResponse, GetCurrentPeriodUsageResponse,
-        GetGrokBotAgentPreferenceResponse, GetGrokBotRuntimeCapabilitiesResponse,
-        GetSandAccessStatusResponse, GetSandUsageStatusResponse, GrokBotAgent,
-        GrokBotAgentHarnessKind, GrokBotAgentLiveState, GrokBotHarnessRefusal,
-        GrokBotRuntimeCapabilities, GrokBotTemporalHarnessMode, GrokBotTranscriptEntry,
-        GrokBotTranscriptWatchAgentState, GrokBotTranscriptWatchConnected,
+        CreateGrokBotAgentResponse, DeleteGrokBotAgentRequest, DeleteGrokBotAgentResponse,
+        GetCurrentPeriodUsageResponse, GetGrokBotAgentPreferenceResponse,
+        GetGrokBotRuntimeCapabilitiesResponse, GetSandAccessStatusResponse,
+        GetSandUsageStatusResponse, GrokBotAgent, GrokBotAgentHarnessKind, GrokBotAgentLiveState,
+        GrokBotHarnessRefusal, GrokBotRuntimeCapabilities, GrokBotTemporalHarnessMode,
+        GrokBotTranscriptEntry, GrokBotTranscriptWatchAgentState, GrokBotTranscriptWatchConnected,
         GrokBotTranscriptWatchFrame, GrokBotTranscriptWatchPayload,
         GrokBotTranscriptWatchReplyPreview, GrokBotTranscriptWatchRows,
         GrokBotTranscriptWatchTurnFailed, GrokBotTurnFailureAccount, GrokBotTurnFailureCode,
@@ -22,20 +22,21 @@ use liftgate_grok_bot_proto::{
         GrokBotUserComputerResponsePayload, GrokBotUserMessageDelivery,
         IssueGrokBotUserComputerCredentialResponse, ListGrokBotAgentsResponse,
         PollGrokBotUserComputerRequestsResponse, ProtoTimestamp, RPC_AVAILABLE_MODELS,
-        RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_GET_CURRENT_PERIOD_USAGE,
-        RPC_GET_GROK_BOT_AGENT_PREFERENCE, RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES,
-        RPC_GET_SAND_ACCESS_STATUS, RPC_GET_SAND_USAGE_STATUS,
-        RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL, RPC_LIST_GROK_BOT_AGENTS,
-        RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS, RPC_SEND_GROK_BOT_USER_MESSAGE,
-        RPC_SET_GROK_BOT_AGENT_CLIENT_STATE, RPC_SET_GROK_BOT_AGENT_PREFERENCE,
-        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES, RPC_WATCH_GROK_BOT_TRANSCRIPTS,
-        RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS, RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE,
-        SandAccessBlockReason, SandAccessState, SendGrokBotUserMessageRequest,
-        SendGrokBotUserMessageResponse, SetGrokBotAgentClientStateResponse,
-        SetGrokBotAgentPreferenceResponse, SubmitGrokBotUserComputerResponsesRequest,
-        SubmitGrokBotUserComputerResponsesResponse, WatchGrokBotUserComputerConnected,
-        WatchGrokBotUserComputerEventPayload, WatchGrokBotUserComputerNotify,
-        WatchGrokBotUserComputerRequestsEvent, WithdrawGrokBotUserComputerPresenceResponse,
+        RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_DELETE_GROK_BOT_AGENT,
+        RPC_GET_CURRENT_PERIOD_USAGE, RPC_GET_GROK_BOT_AGENT_PREFERENCE,
+        RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES, RPC_GET_SAND_ACCESS_STATUS,
+        RPC_GET_SAND_USAGE_STATUS, RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL,
+        RPC_LIST_GROK_BOT_AGENTS, RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS,
+        RPC_SEND_GROK_BOT_USER_MESSAGE, RPC_SET_GROK_BOT_AGENT_CLIENT_STATE,
+        RPC_SET_GROK_BOT_AGENT_PREFERENCE, RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
+        RPC_WATCH_GROK_BOT_TRANSCRIPTS, RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS,
+        RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE, SandAccessBlockReason, SandAccessState,
+        SendGrokBotUserMessageRequest, SendGrokBotUserMessageResponse,
+        SetGrokBotAgentClientStateResponse, SetGrokBotAgentPreferenceResponse,
+        SubmitGrokBotUserComputerResponsesRequest, SubmitGrokBotUserComputerResponsesResponse,
+        WatchGrokBotUserComputerConnected, WatchGrokBotUserComputerEventPayload,
+        WatchGrokBotUserComputerNotify, WatchGrokBotUserComputerRequestsEvent,
+        WithdrawGrokBotUserComputerPresenceResponse,
     },
 };
 use liftgate_types::acp::AcpPromptBlock;
@@ -92,6 +93,7 @@ struct MockConnectState {
     computer_tx: broadcast::Sender<Bytes>,
     queued_computer_reqs: Mutex<VecDeque<GrokBotUserComputerQueuedRequest>>,
     sent_messages: Mutex<Vec<SendGrokBotUserMessageRequest>>,
+    deleted_agents: Mutex<Vec<String>>,
     submitted_mcp_results: Mutex<Vec<(String, DesktopMcpResult)>>,
     active_tool_session: Mutex<Option<(String, String)>>,
     seq: AtomicUsize,
@@ -107,6 +109,7 @@ impl MockConnectState {
             computer_tx,
             queued_computer_reqs: Mutex::new(VecDeque::new()),
             sent_messages: Mutex::new(Vec::new()),
+            deleted_agents: Mutex::new(Vec::new()),
             submitted_mcp_results: Mutex::new(Vec::new()),
             active_tool_session: Mutex::new(None),
             seq: AtomicUsize::new(1),
@@ -260,6 +263,14 @@ async fn spawn_mock_grok_bot_server(state: Arc<MockConnectState>) -> String {
                     }),
                     harness: GrokBotAgentHarnessKind::Temporal,
                 })
+            }),
+        )
+        .route(
+            RPC_DELETE_GROK_BOT_AGENT,
+            post(|AxumState(st): AxumState<Arc<MockConnectState>>, body: Bytes| async move {
+                let req = DeleteGrokBotAgentRequest::decode(&body).unwrap();
+                st.deleted_agents.lock().unwrap().push(req.id);
+                proto_response(&DeleteGrokBotAgentResponse)
             }),
         )
         .route(
@@ -1464,4 +1475,263 @@ async fn grok_bot_auto_and_alias_route_automatically_without_provider_prefix() {
         assert_eq!(task.provider_id, "grok-bot");
         assert_eq!(task.resolved_model, "grok-bot-auto");
     }
+}
+
+#[tokio::test]
+async fn grok_bot_anthropic_three_turn_tool_and_followup_keeps_same_agent_and_sends_delta_only() {
+    let mock = MockConnectState::new(MockSendMode::ToolCallThenStream {
+        tool_name: "read_local_canary".to_owned(),
+        args_json: json!({}),
+        preview_chunks: vec!["Read CANARY-9931.".to_owned()],
+    });
+    let endpoint = spawn_mock_grok_bot_server(Arc::clone(&mock)).await;
+    let reg = configure_grok_bot_registry(&endpoint);
+    let (router, _telemetry) = build_test_router(reg, None);
+
+    let tools = json!([{
+        "name": "read_local_canary",
+        "description": "Reads the local canary token.",
+        "input_schema": { "type": "object", "properties": {} }
+    }]);
+
+    // Turn 1: Anthropic `/v1/messages` -> emits `toolu_*` tool_use block.
+    let resp1 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/grok-bot/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-auto",
+                        "max_tokens": 256,
+                        "system": "You are a coding assistant.",
+                        "tools": tools,
+                        "messages": [{ "role": "user", "content": "Call read_local_canary." }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let body1: Value =
+        serde_json::from_slice(&to_bytes(resp1.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(body1["stop_reason"], "tool_use");
+    let toolu_id = body1["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "tool_use")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(toolu_id.starts_with("toolu_"), "got {toolu_id}");
+
+    // Turn 2: Anthropic client echoes `tool_use` + `tool_result` (`toolu_*`).
+    let resp2 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/grok-bot/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-auto",
+                        "max_tokens": 256,
+                        "system": "You are a coding assistant.",
+                        "tools": tools,
+                        "messages": [
+                            { "role": "user", "content": "Call read_local_canary." },
+                            {
+                                "role": "assistant",
+                                "content": [{
+                                    "type": "tool_use",
+                                    "id": toolu_id,
+                                    "name": "read_local_canary",
+                                    "input": {}
+                                }]
+                            },
+                            {
+                                "role": "user",
+                                "content": [{
+                                    "type": "tool_result",
+                                    "tool_use_id": toolu_id,
+                                    "content": "CANARY-9931"
+                                }]
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let body2: Value =
+        serde_json::from_slice(&to_bytes(resp2.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(body2["stop_reason"], "end_turn");
+    assert_eq!(body2["content"][0]["text"], "Read CANARY-9931.");
+
+    // Turn 3: Follow-up user turn echoing the full history (`tool_use` + `tool_result` + assistant
+    // reply + new user turn). Must hit `WarmIdle` on the EXACT same 1-to-1 `agent_id` and forward
+    // ONLY Turn 3's user delta!
+    mock.set_mode(MockSendMode::StreamReply {
+        preview_chunks: vec!["CANARY-9931-VERIFIED".to_owned()],
+    });
+    let resp3 = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/grok-bot/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-auto",
+                        "max_tokens": 256,
+                        "system": "You are a coding assistant.",
+                        "tools": tools,
+                        "messages": [
+                            { "role": "user", "content": "Call read_local_canary." },
+                            {
+                                "role": "assistant",
+                                "content": [{
+                                    "type": "tool_use",
+                                    "id": toolu_id,
+                                    "name": "read_local_canary",
+                                    "input": {}
+                                }]
+                            },
+                            {
+                                "role": "user",
+                                "content": [{
+                                    "type": "tool_result",
+                                    "tool_use_id": toolu_id,
+                                    "content": "CANARY-9931"
+                                }]
+                            },
+                            { "role": "assistant", "content": "Read CANARY-9931." },
+                            { "role": "user", "content": "Now append -VERIFIED." }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp3.status(), StatusCode::OK);
+    let body3: Value =
+        serde_json::from_slice(&to_bytes(resp3.into_body(), 1 << 20).await.unwrap()).unwrap();
+    assert_eq!(body3["content"][0]["text"], "CANARY-9931-VERIFIED");
+
+    // Verify Turn 1 and Turn 3 both targeted the exact same 1-to-1 `agent_id` and Turn 3 sent
+    // ONLY the delta (`"Now append -VERIFIED."`) without `<developer_instructions>`!
+    let sent = mock.sent_messages.lock().unwrap();
+    assert_eq!(
+        sent.len(),
+        2,
+        "Turn 2 resumed via desktop_mcp_result, so only Turn 1 and Turn 3 call SendGrokBotUserMessage"
+    );
+    assert_eq!(
+        sent[0].agent_id, sent[1].agent_id,
+        "Turn 3 must reuse Turn 1's exact 1-to-1 agent_id"
+    );
+    assert!(sent[0].text.contains("<developer_instructions>"));
+    assert!(
+        !sent[1].text.contains("<developer_instructions>"),
+        "Turn 3 must hit WarmIdle and send delta only: {}",
+        sent[1].text
+    );
+    assert_eq!(sent[1].text, "Now append -VERIFIED.");
+}
+
+#[tokio::test]
+async fn grok_bot_extra_agent_id_pins_bot_and_keeps_ephemeral_titles_on_separate_bot() {
+    let mock = MockConnectState::new(MockSendMode::StreamReply {
+        preview_chunks: vec!["Pinned OK".to_owned()],
+    });
+    let endpoint = spawn_mock_grok_bot_server(Arc::clone(&mock)).await;
+
+    let mut cfg = ProviderRegistryConfig::default();
+    let mut gb =
+        ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+    gb.endpoint = Some(endpoint);
+    gb.auth = ApiKeySource::Stored;
+    gb.extra
+        .insert("agent_id".to_owned(), json!("pinned-user-bot-7"));
+    cfg.upsert(gb.clone());
+    let provider_registry = ProviderRuntimeRegistry::in_memory(cfg, None);
+    provider_registry
+        .upsert_provider(gb, Some(synthetic_grok_bot_vault_bundle()))
+        .unwrap();
+
+    let (router, _telemetry) = build_test_router(provider_registry, None);
+
+    // 1. Primary turn must bind directly to `pinned-user-bot-7`.
+    let resp_primary = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/grok-bot/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-auto",
+                        "stream": false,
+                        "input": "Hello pinned bot"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_primary.status(), StatusCode::OK);
+
+    // 2. Auxiliary title turn (recognized by `generate a concise title` prompt) must use a
+    //    separate ephemeral bot and retire it cleanly without touching `pinned-user-bot-7`.
+    let resp_title = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/grok-bot/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-auto",
+                        "max_tokens": 32,
+                        "system": "You are a title generator. Write a short title for this conversation.",
+                        "messages": [{ "role": "user", "content": "Generate a concise title for: fixing rust tests" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_title.status(), StatusCode::OK);
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let sent = mock.sent_messages.lock().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].agent_id, "pinned-user-bot-7");
+    assert_ne!(
+        sent[1].agent_id, "pinned-user-bot-7",
+        "auxiliary title request must use an isolated ephemeral agent_id"
+    );
+    let deleted = mock.deleted_agents.lock().unwrap();
+    assert!(
+        deleted.contains(&sent[1].agent_id),
+        "ephemeral title bot must be deleted after completion: {deleted:?}"
+    );
+    assert!(!deleted.iter().any(|id| id == "pinned-user-bot-7"));
 }

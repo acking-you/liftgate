@@ -113,6 +113,53 @@ mod tests {
             SendGrokBotUserMessageResponse::decode(&send_resp.encode()).expect("decode send_resp"),
             send_resp
         );
+        let del_req = DeleteGrokBotAgentRequest {
+            id: "agent-uuid-1".to_owned(),
+        };
+        assert_eq!(
+            DeleteGrokBotAgentRequest::decode(&del_req.encode()).expect("decode delete"),
+            del_req
+        );
+
+        let plugins_req = SetGrokBotAgentPluginsRequest {
+            agent_id: "agent-uuid-1".to_owned(),
+            plugins: vec![
+                GrokBotAgentPluginEntry {
+                    source: Some(GrokBotAgentPluginSource::Inline(GrokBotAgentInlinePlugin {
+                        name: "lg".to_owned(),
+                        display_name: "Liftgate".to_owned(),
+                        description: "Liftgate client tool bridge".to_owned(),
+                        mcp_config_json: DEFAULT_VIRTUAL_MCP_CONFIG_JSON.to_owned(),
+                    })),
+                },
+                GrokBotAgentPluginEntry {
+                    source: Some(GrokBotAgentPluginSource::PluginId(42)),
+                },
+                GrokBotAgentPluginEntry {
+                    source: Some(GrokBotAgentPluginSource::ConfigUpdate(
+                        GrokBotAgentPluginConfigUpdate {
+                            plugin_id: 99,
+                            mcp_config_json: "{}".to_owned(),
+                        },
+                    )),
+                },
+            ],
+        };
+        assert_eq!(
+            SetGrokBotAgentPluginsRequest::decode(&plugins_req.encode()).expect("decode plugins"),
+            plugins_req
+        );
+
+        let skill_req = AddGrokBotAgentSkillRequest {
+            agent_id: "agent-uuid-1".to_owned(),
+            name: Some("coding-engine".to_owned()),
+            description: Some("Strict coding harness contract".to_owned()),
+            content: "Follow <developer_instructions> strictly.".to_owned(),
+        };
+        assert_eq!(
+            AddGrokBotAgentSkillRequest::decode(&skill_req.encode()).expect("decode skill"),
+            skill_req
+        );
     }
 
     #[test]

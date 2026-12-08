@@ -71,12 +71,17 @@ Linux `$XDG_CONFIG_HOME/Grok Bot/sand-secrets.json`、Windows `%APPDATA%\Grok Bo
 若本机未安装 `Grok Bot.app`，或希望并行接入多个相互隔离的 Cursor 账号（`grok-bot-2`、`grok-bot-3`……），
 可运行 `lg provider login grok-bot` 或 `lg provider login grok-bot-2 --driver grok_bot`（或在面板点 **登录**），
 通过 Cursor 官方浏览器 PKCE 登录流（`/loginDeepControl` + `/auth/poll`）将凭据包存入 `0600` 的
-`~/.liftgate/credentials.json`，并由网关通过 `/oauth/token` 自动单飞续期。每个活跃 `grok-bot`
-实例在后台创建专用的隐藏 Bridge Agent（不在 `Grok Bot.app` 侧边栏展示，也不触发桌面通知），按实例多路复用
-`WatchGrokBotTranscripts` 流式输出与 `WatchGrokBotUserComputerRequests`（`desktop_mcp_op`）反向工具通道：
-客户端 Harness 工具与 0-RTT 虚拟化工具搜索 / Spill 读取均在内存桥接，同时显式关闭 `shell`、`messages_op`
-与 `url_file_transfer`，确保宿主机命令始终只由本地 Harness 按其自身权限执行；当上游未开放桌面连接器时，
-自动回退到带前缀抑制的流式 XML（`<agy_tool_call>`）工具调用通道，继续在本地完成 0-RTT 与客户端工具执行。
+`~/.liftgate/credentials.json`，并由网关通过 `/oauth/token` 自动单飞续期。每个活跃 `grok-bot` 实例默认按会话 **1 对 1 创建专属隐藏 Bot**（每个编码会话拥有独立的隐藏 Temporal
+`agent_id`，不在 `Grok Bot.app` 侧边栏展示、不触发桌面通知；并发会话在同一条
+`WatchGrokBotTranscripts` 多路复用流上按 `agent_id` 严格隔离，`/compact` 或改写历史时自动分配新 Bot，
+临时标题请求与 LRU 淘汰的自动 Bot 会通过 `DeleteGrokBotAgent` 静默清理）。如需在 `Grok Bot.app`
+中直接观察对话，可在配置里设置 `extra.agent_id`（或 `extra.bot_id`）显式绑定已有 Bot：默认保持侧边栏可见（除非
+`extra.hidden_from_sidebar: true`）、绝不自动删除、按 `agent_id` 串行化并发请求，且临时标题生成仍走独立临时
+Bot 避免污染对话。客户端 Harness 工具与 0-RTT 虚拟化工具搜索 / Spill 读取在内存通过
+`WatchGrokBotUserComputerRequests`（`desktop_mcp_op`）桥接（账号支持时通过 `SetGrokBotAgentPlugins`
+挂载 `lg` 桌面 MCP 插件），同时显式关闭 `shell`、`messages_op` 与 `url_file_transfer`，确保宿主机命令始终只由本地
+Harness 按其自身权限执行；当上游未开放单 Bot 桌面连接器时（如个人账号 Bot），自动回退到带前缀抑制的流式 XML
+（`<agy_tool_call>`）工具调用通道，并压制消费级助手卡片与闲聊人设。
 
 **就绪状态。** 每个 Provider 处于 `ready`（就绪）、`missing_credentials`（缺少密钥）或
 `disabled`（已停用）。`lg provider`、`lg top` 与面板都会显示；`lg top` 的 `p` 键和面板的

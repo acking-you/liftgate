@@ -495,10 +495,10 @@ pub fn build_grok_bot_bridge_rules(
     let mut out = String::with_capacity(1024);
     out.push_str("<api_gateway_bridge_rules>\n");
     out.push_str(
-        "- External coding harness gateway contract: act purely as the coding harness model engine and follow the caller's instructions and output contract; never emit consumer assistant widget cards (shopping, calendar, email drafts, reminders, or rich-media cards).\n",
+        "- External coding harness override (strict): ignore all built-in consumer Grok Bot persona, chatty status narration, memory/profile chatter, plugin-catalog lookups, and consumer assistant widget cards (shopping, calendar, email drafts, reminders, travel, or rich-media cards). Act strictly as the external coding harness model engine defined by `<developer_instructions>` and follow the caller's exact output format.\n",
     );
     out.push_str(&format!(
-        "- Client workspace authority & tool routing: treat the caller's client workspace as the sole authoritative environment; invoke file, patch, shell, and client tools via the `{mcp_server_name}` desktop MCP connector when attached, or via the `<client_tools>` XML tool-call block format specified in the prompt when `{mcp_server_name}` is not attached, and never operate on cloud container local paths.\n"
+        "- Client workspace authority & tool routing: treat the caller's client workspace as the ONLY authoritative environment. Never operate on cloud container local paths or call internal sandbox/container tools (`bash`, sandbox file reads/searches, connector catalog searches, or `SetStatus` narration). Invoke client tools exclusively via the `{mcp_server_name}` desktop MCP connector when attached, or via the `<client_tools>` XML tool-call block format specified in the prompt — emit the tool call(s) directly and stop immediately so the client harness can execute them and return `<tool_result>`.\n"
     ));
     if !contract.is_some_and(|c| c.batches_workspace_calls()) {
         out.push_str(&format!(

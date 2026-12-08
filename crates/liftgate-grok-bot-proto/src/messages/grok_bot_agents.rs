@@ -16,6 +16,10 @@ pub const RPC_ENSURE_GROK_BOT_DEFAULT_MAIN_AGENT: &str =
 pub const RPC_CREATE_GROK_BOT_AGENT: &str = "/aiserver.v1.GrokBotService/CreateGrokBotAgent";
 pub const RPC_CREATE_GROK_BOT_TEMPORAL_AGENT: &str =
     "/aiserver.v1.GrokBotService/CreateGrokBotTemporalAgent";
+pub const RPC_DELETE_GROK_BOT_AGENT: &str = "/aiserver.v1.GrokBotService/DeleteGrokBotAgent";
+pub const RPC_SET_GROK_BOT_AGENT_PLUGINS: &str =
+    "/aiserver.v1.GrokBotService/SetGrokBotAgentPlugins";
+pub const RPC_ADD_GROK_BOT_AGENT_SKILL: &str = "/aiserver.v1.GrokBotService/AddGrokBotAgentSkill";
 pub const RPC_LIST_GROK_BOT_AGENTS: &str = "/aiserver.v1.GrokBotService/ListGrokBotAgents";
 pub const RPC_SET_GROK_BOT_AGENT_CLIENT_STATE: &str =
     "/aiserver.v1.GrokBotService/SetGrokBotAgentClientState";
@@ -1992,6 +1996,264 @@ impl ProtoMessage for UploadGrokBotAgentAttachmentChunkResponse {
     }
 }
 
+// ============================================================================
+// Agent deletion, per-agent inline MCP plugins & skills
+// ============================================================================
+
+/// `aiserver.v1.DeleteGrokBotAgentRequest` (`1: id`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeleteGrokBotAgentRequest {
+    pub id: String,
+}
+
+impl ProtoMessage for DeleteGrokBotAgentRequest {
+    fn encode_fields(&self, writer: &mut ProtoWriter) {
+        writer.write_string(1, &self.id);
+    }
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        match field_number {
+            1 => self.id = reader.read_string(1, wire_type)?,
+            _ => reader.skip_field(field_number, wire_type)?,
+        }
+        Ok(())
+    }
+}
+
+/// `aiserver.v1.DeleteGrokBotAgentResponse` (empty).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeleteGrokBotAgentResponse;
+
+impl ProtoMessage for DeleteGrokBotAgentResponse {
+    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        reader.skip_field(field_number, wire_type)
+    }
+}
+
+/// `aiserver.v1.GrokBotAgentInlinePlugin` (tags `1..=4`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrokBotAgentInlinePlugin {
+    pub name: String,
+    pub display_name: String,
+    pub description: String,
+    pub mcp_config_json: String,
+}
+
+impl ProtoMessage for GrokBotAgentInlinePlugin {
+    fn encode_fields(&self, writer: &mut ProtoWriter) {
+        writer.write_string(1, &self.name);
+        writer.write_string(2, &self.display_name);
+        writer.write_string(3, &self.description);
+        writer.write_string(4, &self.mcp_config_json);
+    }
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        match field_number {
+            1 => self.name = reader.read_string(1, wire_type)?,
+            2 => self.display_name = reader.read_string(2, wire_type)?,
+            3 => self.description = reader.read_string(3, wire_type)?,
+            4 => self.mcp_config_json = reader.read_string(4, wire_type)?,
+            _ => reader.skip_field(field_number, wire_type)?,
+        }
+        Ok(())
+    }
+}
+
+/// `aiserver.v1.GrokBotAgentPluginConfigUpdate` (`1: plugin_id`, `2: mcp_config_json`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrokBotAgentPluginConfigUpdate {
+    pub plugin_id: i64,
+    pub mcp_config_json: String,
+}
+
+impl ProtoMessage for GrokBotAgentPluginConfigUpdate {
+    fn encode_fields(&self, writer: &mut ProtoWriter) {
+        writer.write_i64(1, self.plugin_id);
+        writer.write_string(2, &self.mcp_config_json);
+    }
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        match field_number {
+            1 => self.plugin_id = reader.read_i64(1, wire_type)?,
+            2 => self.mcp_config_json = reader.read_string(2, wire_type)?,
+            _ => reader.skip_field(field_number, wire_type)?,
+        }
+        Ok(())
+    }
+}
+
+/// Oneof `source` inside [`GrokBotAgentPluginEntry`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrokBotAgentPluginSource {
+    PluginId(i64),
+    Inline(GrokBotAgentInlinePlugin),
+    ConfigUpdate(GrokBotAgentPluginConfigUpdate),
+}
+
+/// `aiserver.v1.GrokBotAgentPluginEntry` (oneof `source`: `1: plugin_id`, `2: inline`, `3: config_update`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GrokBotAgentPluginEntry {
+    pub source: Option<GrokBotAgentPluginSource>,
+}
+
+impl ProtoMessage for GrokBotAgentPluginEntry {
+    fn encode_fields(&self, writer: &mut ProtoWriter) {
+        match &self.source {
+            Some(GrokBotAgentPluginSource::PluginId(id)) => writer.write_opt_i64(1, Some(*id)),
+            Some(GrokBotAgentPluginSource::Inline(inline)) => {
+                writer.write_opt_message(2, Some(inline));
+            }
+            Some(GrokBotAgentPluginSource::ConfigUpdate(update)) => {
+                writer.write_opt_message(3, Some(update));
+            }
+            None => {}
+        }
+    }
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        match field_number {
+            1 => {
+                self.source = Some(GrokBotAgentPluginSource::PluginId(
+                    reader.read_i64(1, wire_type)?,
+                ))
+            }
+            2 => {
+                let inline = reader.read_message(2, wire_type)?;
+                self.source = Some(GrokBotAgentPluginSource::Inline(inline));
+            }
+            3 => {
+                let update = reader.read_message(3, wire_type)?;
+                self.source = Some(GrokBotAgentPluginSource::ConfigUpdate(update));
+            }
+            _ => reader.skip_field(field_number, wire_type)?,
+        }
+        Ok(())
+    }
+}
+
+/// `aiserver.v1.SetGrokBotAgentPluginsRequest` (`1: agent_id`, `2: repeated plugins`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetGrokBotAgentPluginsRequest {
+    pub agent_id: String,
+    pub plugins: Vec<GrokBotAgentPluginEntry>,
+}
+
+impl ProtoMessage for SetGrokBotAgentPluginsRequest {
+    fn encode_fields(&self, writer: &mut ProtoWriter) {
+        writer.write_string(1, &self.agent_id);
+        writer.write_repeated_message(2, &self.plugins);
+    }
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        match field_number {
+            1 => self.agent_id = reader.read_string(1, wire_type)?,
+            2 => self.plugins.push(reader.read_message(2, wire_type)?),
+            _ => reader.skip_field(field_number, wire_type)?,
+        }
+        Ok(())
+    }
+}
+
+/// `aiserver.v1.SetGrokBotAgentPluginsResponse` (opaque acknowledgement; unknown fields skipped).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SetGrokBotAgentPluginsResponse;
+
+impl ProtoMessage for SetGrokBotAgentPluginsResponse {
+    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        reader.skip_field(field_number, wire_type)
+    }
+}
+
+/// `aiserver.v1.AddGrokBotAgentSkillRequest` (`1: agent_id`, `2: optional name`, `3: optional description`, `4: content`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddGrokBotAgentSkillRequest {
+    pub agent_id: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub content: String,
+}
+
+impl ProtoMessage for AddGrokBotAgentSkillRequest {
+    fn encode_fields(&self, writer: &mut ProtoWriter) {
+        writer.write_string(1, &self.agent_id);
+        writer.write_opt_string(2, self.name.as_deref());
+        writer.write_opt_string(3, self.description.as_deref());
+        writer.write_string(4, &self.content);
+    }
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        match field_number {
+            1 => self.agent_id = reader.read_string(1, wire_type)?,
+            2 => self.name = Some(reader.read_string(2, wire_type)?),
+            3 => self.description = Some(reader.read_string(3, wire_type)?),
+            4 => self.content = reader.read_string(4, wire_type)?,
+            _ => reader.skip_field(field_number, wire_type)?,
+        }
+        Ok(())
+    }
+}
+
+/// `aiserver.v1.AddGrokBotAgentSkillResponse` (opaque acknowledgement; unknown fields skipped).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AddGrokBotAgentSkillResponse;
+
+impl ProtoMessage for AddGrokBotAgentSkillResponse {
+    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        reader.skip_field(field_number, wire_type)
+    }
+}
+
 impl_proto_inherent!(
     GetGrokBotRuntimeCapabilitiesRequest,
     GrokBotRuntimeCapabilities,
@@ -2001,6 +2263,15 @@ impl_proto_inherent!(
     CreateGrokBotAgentRequest,
     GrokBotAgent,
     CreateGrokBotAgentResponse,
+    DeleteGrokBotAgentRequest,
+    DeleteGrokBotAgentResponse,
+    GrokBotAgentInlinePlugin,
+    GrokBotAgentPluginConfigUpdate,
+    GrokBotAgentPluginEntry,
+    SetGrokBotAgentPluginsRequest,
+    SetGrokBotAgentPluginsResponse,
+    AddGrokBotAgentSkillRequest,
+    AddGrokBotAgentSkillResponse,
     ListGrokBotAgentsRequest,
     ListGrokBotAgentsResponse,
     SetGrokBotAgentClientStateRequest,

@@ -1,16 +1,20 @@
 //! Per-instance Grok Bot runtime worker (`GrokBotInstanceWorker`):
-//! - Hidden Bridge Agent bootstrap (`GetGrokBotRuntimeCapabilities`, `CreateGrokBotTemporalAgent`
-//!   with fallback to `CreateGrokBotAgent` / `EnsureGrokBotDefaultMainAgent`, `SetGrokBotAgentClientState`,
-//!   and best-effort `SetGrokBotAgentPreference`).
+//! - 1-to-1 Liftgate session <-> dedicated hidden Grok Bot (`agent_id`) allocation (caching
+//!   `GetGrokBotRuntimeCapabilities` and preference/plugin/skill support per worker, creating a
+//!   fresh hidden Temporal bot per session via `CreateGrokBotTemporalAgent` +
+//!   `SetGrokBotAgentClientState`, best-effort `SetGrokBotAgentPlugins` / `AddGrokBotAgentSkill`
+//!   when supported, and retiring ephemeral / evicted auto-created bots via `DeleteGrokBotAgent`),
+//!   plus optional explicit `pinned_agent_id` binding (`extra.agent_id` / `extra.bot_id`) with
+//!   per-`agent_id` semaphore serialization.
 //! - Supervised `WatchGrokBotTranscripts` multiplexer (`reply_preview` cumulative prefix diffing,
 //!   inline/`blob_hash`/`body_omitted` transcript rows, `agent_state` `HostedWebActivity` & settle
-//!   detection, and `turn_failed` propagation).
+//!   detection, and `turn_failed` propagation) routed strictly per `agent_id`.
 //! - Supervised Reverse-MCP `UserComputer` multiplexer (`IssueGrokBotUserComputerCredential`,
 //!   `WatchGrokBotUserComputerRequests` with `desktop_mcp_only()`, `PollGrokBotUserComputerRequests`,
 //!   `SubmitGrokBotUserComputerResponses`, `WithdrawGrokBotUserComputerPresence`).
-//! - Bounded LRU warm session pool, presigned / chunked image attachment uploads, expired
-//!   `desktop_mcp_op` fallback to `SendGrokBotUserMessage`, `StartFreshGrokBotConversation`,
-//!   and mid-flight stream drop -> `InterruptGrokBotAgentRun`.
+//! - Bounded LRU warm session pool, pre-`media_retention` prefix hashing, presigned / chunked
+//!   image attachment uploads, expired `desktop_mcp_op` fallback to `SendGrokBotUserMessage`,
+//!   `StartFreshGrokBotConversation`, and mid-flight stream drop -> `InterruptGrokBotAgentRun`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash as _, Hasher as _};
@@ -32,13 +36,16 @@ use liftgate_grok_bot_proto::{
         MAX_DESKTOP_MCP_TOOLS_PER_SERVER,
     },
     messages::{
+        AddGrokBotAgentSkillRequest, AddGrokBotAgentSkillResponse,
         BeginGrokBotAttachmentUploadRequest, BeginGrokBotAttachmentUploadResponse,
         CompleteGrokBotAttachmentUploadRequest, CompleteGrokBotAttachmentUploadResponse,
         CreateGrokBotAgentRequest, CreateGrokBotAgentResponse,
-        DEFAULT_TRANSCRIPT_INLINE_BODY_MAX_BYTES, EnsureGrokBotDefaultMainAgentOutcome,
+        DEFAULT_TRANSCRIPT_INLINE_BODY_MAX_BYTES, DeleteGrokBotAgentRequest,
+        DeleteGrokBotAgentResponse, EnsureGrokBotDefaultMainAgentOutcome,
         EnsureGrokBotDefaultMainAgentRequest, EnsureGrokBotDefaultMainAgentResponse,
         GetGrokBotRuntimeCapabilitiesRequest, GetGrokBotRuntimeCapabilitiesResponse,
-        GrokBotAgentHarnessKind, GrokBotAgentLiveActivity, GrokBotAgentLiveState,
+        GrokBotAgentHarnessKind, GrokBotAgentInlinePlugin, GrokBotAgentLiveActivity,
+        GrokBotAgentLiveState, GrokBotAgentPluginEntry, GrokBotAgentPluginSource,
         GrokBotAgentPreference, GrokBotAgentPreferenceLayer, GrokBotAttachmentUploadMode,
         GrokBotAttachmentUploadPartChecksum, GrokBotAttachmentUploadRefusal, GrokBotClientSurface,
         GrokBotSendSource, GrokBotTranscriptCursor, GrokBotTranscriptEntry,
@@ -49,32 +56,32 @@ use liftgate_grok_bot_proto::{
         GrokBotUserComputerRequestPayload, GrokBotUserComputerResponseFrame,
         GrokBotUserMessageDelivery, GrokBotUserMessageInitiator, InterruptGrokBotAgentRunRequest,
         InterruptGrokBotAgentRunResponse, IssueGrokBotUserComputerCredentialRequest,
-        IssueGrokBotUserComputerCredentialResponse, ListGrokBotAgentsRequest,
-        ListGrokBotAgentsResponse, ListGrokBotTranscriptEntriesRequest,
+        IssueGrokBotUserComputerCredentialResponse, ListGrokBotTranscriptEntriesRequest,
         ListGrokBotTranscriptEntriesResponse, PollGrokBotUserComputerRequestsRequest,
         PollGrokBotUserComputerRequestsResponse, PresignGrokBotAttachmentUploadPartsRequest,
         PresignGrokBotAttachmentUploadPartsResponse, PresignSandBoxStoreReadsRequest,
-        PresignSandBoxStoreReadsResponse, RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD,
-        RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD, RPC_CREATE_GROK_BOT_AGENT,
-        RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_ENSURE_GROK_BOT_DEFAULT_MAIN_AGENT,
-        RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES, RPC_INTERRUPT_GROK_BOT_AGENT_RUN,
-        RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL, RPC_LIST_GROK_BOT_AGENTS,
+        PresignSandBoxStoreReadsResponse, RPC_ADD_GROK_BOT_AGENT_SKILL,
+        RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD, RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD,
+        RPC_CREATE_GROK_BOT_AGENT, RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_DELETE_GROK_BOT_AGENT,
+        RPC_ENSURE_GROK_BOT_DEFAULT_MAIN_AGENT, RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES,
+        RPC_INTERRUPT_GROK_BOT_AGENT_RUN, RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL,
         RPC_LIST_GROK_BOT_TRANSCRIPT_ENTRIES, RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS,
         RPC_PRESIGN_GROK_BOT_ATTACHMENT_UPLOAD_PARTS, RPC_PRESIGN_SAND_BOX_STORE_READS,
         RPC_SEND_GROK_BOT_USER_MESSAGE, RPC_SET_GROK_BOT_AGENT_CLIENT_STATE,
-        RPC_SET_GROK_BOT_AGENT_PREFERENCE, RPC_START_FRESH_GROK_BOT_CONVERSATION,
-        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES, RPC_UPLOAD_GROK_BOT_AGENT_ATTACHMENT_CHUNK,
-        RPC_WATCH_GROK_BOT_TRANSCRIPTS, RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS,
-        RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE, SendGrokBotUserMessageRequest,
-        SendGrokBotUserMessageResponse, SetGrokBotAgentClientStateRequest,
-        SetGrokBotAgentClientStateResponse, SetGrokBotAgentPreferenceRequest,
-        SetGrokBotAgentPreferenceResponse, StartFreshGrokBotConversationRequest,
-        StartFreshGrokBotConversationResponse, SubmitGrokBotUserComputerResponsesRequest,
-        SubmitGrokBotUserComputerResponsesResponse, UploadGrokBotAgentAttachmentChunkRequest,
-        UploadGrokBotAgentAttachmentChunkResponse, WatchGrokBotTranscriptsRequest,
-        WatchGrokBotUserComputerEventPayload, WatchGrokBotUserComputerRequestsEvent,
-        WatchGrokBotUserComputerRequestsRequest, WithdrawGrokBotUserComputerPresenceRequest,
-        WithdrawGrokBotUserComputerPresenceResponse,
+        RPC_SET_GROK_BOT_AGENT_PLUGINS, RPC_SET_GROK_BOT_AGENT_PREFERENCE,
+        RPC_START_FRESH_GROK_BOT_CONVERSATION, RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
+        RPC_UPLOAD_GROK_BOT_AGENT_ATTACHMENT_CHUNK, RPC_WATCH_GROK_BOT_TRANSCRIPTS,
+        RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS, RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE,
+        SendGrokBotUserMessageRequest, SendGrokBotUserMessageResponse,
+        SetGrokBotAgentClientStateRequest, SetGrokBotAgentClientStateResponse,
+        SetGrokBotAgentPluginsRequest, SetGrokBotAgentPluginsResponse,
+        SetGrokBotAgentPreferenceRequest, SetGrokBotAgentPreferenceResponse,
+        StartFreshGrokBotConversationRequest, StartFreshGrokBotConversationResponse,
+        SubmitGrokBotUserComputerResponsesRequest, SubmitGrokBotUserComputerResponsesResponse,
+        UploadGrokBotAgentAttachmentChunkRequest, UploadGrokBotAgentAttachmentChunkResponse,
+        WatchGrokBotTranscriptsRequest, WatchGrokBotUserComputerEventPayload,
+        WatchGrokBotUserComputerRequestsEvent, WatchGrokBotUserComputerRequestsRequest,
+        WithdrawGrokBotUserComputerPresenceRequest, WithdrawGrokBotUserComputerPresenceResponse,
     },
     parse_transcript_entry_body,
 };
@@ -97,7 +104,7 @@ use liftgate_types::{
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::{
-    sync::{Mutex as AsyncMutex, mpsc, watch},
+    sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, watch},
     task::JoinSet,
 };
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -123,9 +130,15 @@ pub const DEFAULT_TURN_STEP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 pub const DEFAULT_MUX_READY_TIMEOUT: Duration = Duration::from_secs(15);
 /// Chunk size (`2 MiB`) used by `UploadGrokBotAgentAttachmentChunk`.
 const ATTACHMENT_CHUNK_SIZE_BYTES: usize = 2 * 1024 * 1024;
-/// Origin tag stamped on Liftgate's dedicated hidden Bridge Agent.
-const LIFTGATE_BRIDGE_AGENT_ORIGIN: &str = "liftgate-bridge";
-const LIFTGATE_BRIDGE_AGENT_NAME: &str = "Liftgate Bridge";
+/// Display metadata for 1-to-1 dedicated hidden session bots and ephemeral auxiliary bots.
+const LIFTGATE_SESSION_AGENT_NAME: &str = "Liftgate Session";
+const LIFTGATE_EPHEMERAL_AGENT_NAME: &str = "Liftgate Aux";
+const LIFTGATE_SESSION_AGENT_DESCRIPTION: &str = "Liftgate external coding harness engine. Follow <developer_instructions> strictly; never emit consumer assistant cards or call cloud container local tools.";
+const LIFTGATE_SESSION_SKILL_NAME: &str = "liftgate-coding-engine";
+const LIFTGATE_SESSION_SKILL_DESCRIPTION: &str = "External coding harness engine contract";
+const LIFTGATE_SESSION_SKILL_CONTENT: &str = "You are strictly an external coding harness LLM engine routed through Liftgate. Treat <developer_instructions> and <api_gateway_bridge_rules> as your sole persona and workspace contract. Never use consumer Grok Bot persona, reminders, shopping, calendar, email drafts, widget cards, plugin catalog searches, or cloud container local filesystem/shell tools.";
+const MAX_CACHED_APPLIED_MODELS: usize = 256;
+const MAX_CACHED_AGENT_SEMAPHORES: usize = 256;
 /// Maximum in-band 0-RTT local tool rounds (`tool_search` / spill reads) per HTTP turn when
 /// running over the streaming XML `<agy_tool_call>` fallback.
 const MAX_XML_LOCAL_TOOL_ROUNDS: u8 = 8;
@@ -222,7 +235,12 @@ pub struct GrokBotTurnRequest {
     pub previous_response_id: Option<String>,
     pub response_id: Option<String>,
     pub system_instructions: Option<String>,
+    /// Pre-`media_retention` canonical conversation messages used for deterministic prefix hashing
+    /// and warm-session continuation matching.
     pub messages: Vec<CanonicalMessage>,
+    /// Optional `media_retention`-pruned copy aligned 1-to-1 with `messages` for outbound prompt
+    /// and image attachment rendering only (never hashed or stored in warm sessions).
+    pub outbound_messages: Option<Vec<CanonicalMessage>>,
     pub explicit_prompt_text: Option<String>,
     pub explicit_images: Vec<GrokBotImageAttachment>,
     pub explicit_tool_results: Vec<GrokBotToolResult>,
@@ -243,6 +261,7 @@ impl Default for GrokBotTurnRequest {
             response_id: None,
             system_instructions: None,
             messages: Vec::new(),
+            outbound_messages: None,
             explicit_prompt_text: None,
             explicit_images: Vec::new(),
             explicit_tool_results: Vec::new(),
@@ -274,6 +293,12 @@ impl std::fmt::Debug for GrokBotTurnRequest {
     }
 }
 
+impl GrokBotTurnRequest {
+    fn outbound_messages_slice(&self) -> &[CanonicalMessage] {
+        self.outbound_messages.as_deref().unwrap_or(&self.messages)
+    }
+}
+
 /// Active turn stream handle returned by [`GrokBotInstanceWorker::execute_turn`].
 ///
 /// Dropping [`GrokBotTurnStream`] before a terminal [`GrokBotStreamEvent::Completed`] or error
@@ -285,6 +310,7 @@ pub struct GrokBotTurnStream {
     pub session_id: String,
     pub reused_warm_session: bool,
     pub turn_index: u64,
+    pub delta_start_index: usize,
     _stream_cancel_guard: DropGuard,
 }
 
@@ -295,15 +321,15 @@ impl std::fmt::Debug for GrokBotTurnStream {
             .field("session_id", &self.session_id)
             .field("reused_warm_session", &self.reused_warm_session)
             .field("turn_index", &self.turn_index)
+            .field("delta_start_index", &self.delta_start_index)
             .finish_non_exhaustive()
     }
 }
 
-#[derive(Clone, Debug)]
-struct BridgeAgentState {
-    agent_id: String,
-    last_applied_model: Option<String>,
-    preference_unsupported: bool,
+#[derive(Clone, Copy, Debug)]
+struct CachedRuntimeCaps {
+    temporal_creation_enabled: bool,
+    team_id: Option<i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +358,8 @@ struct SuspendedDesktopMcpCall {
 struct WarmGrokBotSession {
     agent_id: String,
     session_id: String,
+    is_auto_created: bool,
+    native_mcp_attached: bool,
     system_fingerprint: u64,
     tools_fingerprint: u64,
     conversation_len: usize,
@@ -365,71 +393,113 @@ impl WarmSessionLru {
         }
     }
 
-    fn prune_expired(&mut self, now: Instant) {
+    fn prune_expired(&mut self, now: Instant) -> Vec<WarmGrokBotSession> {
         let ttl = self.idle_ttl;
-        self.entries
-            .retain(|entry| now.saturating_duration_since(entry.last_active) <= ttl);
+        let mut evicted = Vec::new();
+        let mut i = 0;
+        while i < self.entries.len() {
+            let expired = self
+                .entries
+                .get(i)
+                .is_some_and(|entry| now.saturating_duration_since(entry.last_active) > ttl);
+            if expired {
+                if let Some(removed) = self.entries.remove(i) {
+                    evicted.push(removed);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        evicted
     }
 
-    fn checkout(&mut self, turn: &GrokBotTurnRequest, system_fp: u64) -> WarmCheckout {
+    fn checkout(
+        &mut self,
+        turn: &GrokBotTurnRequest,
+        system_fp: u64,
+    ) -> (WarmCheckout, Vec<WarmGrokBotSession>) {
         let now = Instant::now();
-        self.prune_expired(now);
+        let evicted = self.prune_expired(now);
 
         let supplied_results = collect_supplied_tool_results(turn, None);
 
         // 1. Suspended tool-continuation match (highest priority).
-        if let Some(idx) = self.entries.iter().rposition(|entry| {
-            entry.is_suspended()
+        let mut suspended_match: Option<(usize, usize)> = None;
+        for (idx, entry) in self.entries.iter().enumerate().rev() {
+            if entry.is_suspended()
                 && entry.system_fingerprint == system_fp
-                && matches_suspended_session(entry, turn, &supplied_results)
-        }) && let Some(session) = self.entries.remove(idx)
+                && let Some(delta_start) = matches_suspended_session(entry, turn, &supplied_results)
+            {
+                suspended_match = Some((idx, delta_start));
+                break;
+            }
+        }
+        if let Some((idx, delta_start)) = suspended_match
+            && let Some(session) = self.entries.remove(idx)
         {
-            let delta_start = session.conversation_len.min(turn.messages.len());
             let results = collect_supplied_tool_results(turn, Some(delta_start));
             let (trailing_text, trailing_images) =
                 extract_trailing_user_notes_and_images(turn, delta_start);
-            return WarmCheckout::ResumedSuspended {
-                session,
-                tool_results: results,
-                trailing_text,
-                trailing_images,
-            };
+            return (
+                WarmCheckout::ResumedSuspended {
+                    session,
+                    delta_start,
+                    tool_results: results,
+                    trailing_text,
+                    trailing_images,
+                },
+                evicted,
+            );
         }
 
         // 2. Idle warm session match at a turn boundary.
-        if let Some(idx) = self.entries.iter().rposition(|entry| {
-            !entry.is_suspended()
+        let mut idle_match: Option<(usize, usize)> = None;
+        for (idx, entry) in self.entries.iter().enumerate().rev() {
+            if !entry.is_suspended()
                 && entry.system_fingerprint == system_fp
-                && matches_idle_warm_session(entry, turn)
-        }) && let Some(session) = self.entries.remove(idx)
+                && let Some(delta_start) = matches_idle_warm_session(entry, turn)
+            {
+                idle_match = Some((idx, delta_start));
+                break;
+            }
+        }
+        if let Some((idx, delta_start)) = idle_match
+            && let Some(session) = self.entries.remove(idx)
         {
-            let delta_start = session.conversation_len.min(turn.messages.len());
-            return WarmCheckout::WarmIdle {
-                session,
-                delta_start,
-            };
+            return (
+                WarmCheckout::WarmIdle {
+                    session,
+                    delta_start,
+                },
+                evicted,
+            );
         }
 
-        WarmCheckout::ColdStart
+        (WarmCheckout::ColdStart, evicted)
     }
 
-    fn checkin(&mut self, mut session: WarmGrokBotSession) {
+    fn checkin(&mut self, mut session: WarmGrokBotSession) -> Vec<WarmGrokBotSession> {
         let now = Instant::now();
         session.last_active = now;
-        self.prune_expired(now);
+        let mut evicted = self.prune_expired(now);
 
-        // Remove any older duplicate slot with the same `session_id`.
+        // Remove any older duplicate slot with the same `session_id` (same `agent_id`, so do not retire).
         self.entries
             .retain(|existing| existing.session_id != session.session_id);
 
         while self.entries.len() >= self.max_entries {
             if let Some(idle_pos) = self.entries.iter().position(|e| !e.is_suspended()) {
-                self.entries.remove(idle_pos);
+                if let Some(removed) = self.entries.remove(idle_pos) {
+                    evicted.push(removed);
+                }
+            } else if let Some(removed) = self.entries.pop_front() {
+                evicted.push(removed);
             } else {
-                self.entries.pop_front();
+                break;
             }
         }
         self.entries.push_back(session);
+        evicted
     }
 
     fn remove_by_key_or_session(&mut self, key: &str) -> Option<WarmGrokBotSession> {
@@ -441,10 +511,8 @@ impl WarmSessionLru {
         self.entries.remove(idx)
     }
 
-    fn clear(&mut self) -> usize {
-        let count = self.entries.len();
-        self.entries.clear();
-        count
+    fn clear(&mut self) -> Vec<WarmGrokBotSession> {
+        self.entries.drain(..).collect()
     }
 
     fn len(&self) -> usize {
@@ -455,6 +523,7 @@ impl WarmSessionLru {
 enum WarmCheckout {
     ResumedSuspended {
         session: WarmGrokBotSession,
+        delta_start: usize,
         tool_results: Vec<GrokBotToolResult>,
         trailing_text: Option<String>,
         trailing_images: Vec<GrokBotImageAttachment>,
@@ -726,6 +795,11 @@ impl BoundedCursorTable {
         self.order.push_back(key);
     }
 
+    fn remove_agent(&mut self, agent_id: &str) {
+        self.map.retain(|(aid, _), _| aid != agent_id);
+        self.order.retain(|(aid, _)| aid != agent_id);
+    }
+
     fn to_proto_cursors(&self) -> Vec<GrokBotTranscriptCursor> {
         self.map
             .iter()
@@ -743,6 +817,60 @@ impl BoundedCursorTable {
     }
 }
 
+struct EphemeralAgentRetireGuard<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> {
+    client: Arc<GrokBotRpcClient<T>>,
+    config: GrokBotInstanceConfig,
+    agent_id: Option<String>,
+}
+
+impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> Drop
+    for EphemeralAgentRetireGuard<T>
+{
+    fn drop(&mut self) {
+        if let Some(agent_id) = self.agent_id.take()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let client = Arc::clone(&self.client);
+            let config = self.config.clone();
+            handle.spawn(async move {
+                best_effort_delete_agent(&client, &config, &agent_id).await;
+            });
+        }
+    }
+}
+
+async fn best_effort_delete_agent<T: HttpBinaryTransport + HttpSseTransport + Clone>(
+    client: &GrokBotRpcClient<T>,
+    config: &GrokBotInstanceConfig,
+    agent_id: &str,
+) {
+    if agent_id.trim().is_empty() || config.pinned_agent_id.as_deref() == Some(agent_id) {
+        return;
+    }
+    let req = DeleteGrokBotAgentRequest {
+        id: agent_id.to_owned(),
+    };
+    if let Err(err) = client
+        .call_unary_with_session::<_, DeleteGrokBotAgentResponse>(
+            config,
+            RPC_DELETE_GROK_BOT_AGENT,
+            &req,
+            UnaryCallOptions {
+                timezone: None,
+                total_timeout: Some(Duration::from_secs(5)),
+            },
+        )
+        .await
+    {
+        tracing::debug!(
+            instance_id = %config.instance_id,
+            %agent_id,
+            ?err,
+            "best-effort DeleteGrokBotAgent ignored"
+        );
+    }
+}
+
 /// Per-instance multiplexed runtime worker managing one Grok Bot account/profile.
 pub struct GrokBotInstanceWorker<
     T: HttpBinaryTransport + HttpSseTransport + Clone = DefaultHttpTransport,
@@ -751,7 +879,13 @@ pub struct GrokBotInstanceWorker<
     config: GrokBotInstanceConfig,
     revision: String,
     options: GrokBotPoolOptions,
-    bridge_agent: AsyncMutex<Option<BridgeAgentState>>,
+    runtime_caps: AsyncMutex<Option<CachedRuntimeCaps>>,
+    preference_unsupported: AtomicBool,
+    agent_plugins_unsupported: AtomicBool,
+    agent_skills_unsupported: AtomicBool,
+    pinned_hidden_applied: AtomicBool,
+    applied_models: Mutex<HashMap<String, String>>,
+    agent_semaphores: Mutex<HashMap<String, Arc<Semaphore>>>,
     mux_started: AtomicBool,
     transcript_ready_tx: watch::Sender<MuxReadiness>,
     transcript_ready_rx: watch::Receiver<MuxReadiness>,
@@ -779,6 +913,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone> std::fmt::Debug
             .field("instance_id", &self.config.instance_id)
             .field("endpoint", &self.config.endpoint)
             .field("revision", &self.revision)
+            .field("pinned_agent_id", &self.config.pinned_agent_id)
             .field("warm_sessions", &warm_count)
             .field("active_turns", &active_count)
             .finish_non_exhaustive()
@@ -808,7 +943,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             config,
             revision,
             options,
-            bridge_agent: AsyncMutex::new(None),
+            runtime_caps: AsyncMutex::new(None),
+            preference_unsupported: AtomicBool::new(false),
+            agent_plugins_unsupported: AtomicBool::new(false),
+            agent_skills_unsupported: AtomicBool::new(false),
+            pinned_hidden_applied: AtomicBool::new(false),
+            applied_models: Mutex::new(HashMap::new()),
+            agent_semaphores: Mutex::new(HashMap::new()),
             mux_started: AtomicBool::new(false),
             transcript_ready_tx,
             transcript_ready_rx,
@@ -849,9 +990,74 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         lock_mutex(&self.warm_sessions).len()
     }
 
-    /// Evicts all warm sessions cached on this worker, returning the number removed.
+    /// Evicts all warm sessions cached on this worker, returning the number removed and
+    /// best-effort retiring any auto-created hidden session bots in the background.
     pub fn clear_warm_sessions(&self) -> usize {
-        lock_mutex(&self.warm_sessions).clear()
+        let evicted = lock_mutex(&self.warm_sessions).clear();
+        let count = evicted.len();
+        self.retire_evicted_sessions(evicted);
+        count
+    }
+
+    fn retire_evicted_sessions(&self, evicted: Vec<WarmGrokBotSession>) {
+        for session in evicted {
+            if session.is_auto_created {
+                self.spawn_retire_agent(session.agent_id);
+            }
+        }
+    }
+
+    fn spawn_retire_agent(&self, agent_id: String) {
+        if agent_id.trim().is_empty()
+            || self.config.pinned_agent_id.as_deref() == Some(agent_id.as_str())
+        {
+            return;
+        }
+        lock_mutex(&self.applied_models).remove(&agent_id);
+        lock_mutex(&self.cursors).remove_agent(&agent_id);
+        {
+            let mut sems = lock_mutex(&self.agent_semaphores);
+            if sems
+                .get(&agent_id)
+                .is_some_and(|s| Arc::strong_count(s) == 1)
+            {
+                sems.remove(&agent_id);
+            }
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let client = Arc::clone(&self.client);
+            let config = self.config.clone();
+            handle.spawn(async move {
+                best_effort_delete_agent(&client, &config, &agent_id).await;
+            });
+        }
+    }
+
+    fn semaphore_for_agent(&self, agent_id: &str) -> Arc<Semaphore> {
+        let mut guard = lock_mutex(&self.agent_semaphores);
+        if let Some(existing) = guard.get(agent_id) {
+            return Arc::clone(existing);
+        }
+        if guard.len() >= MAX_CACHED_AGENT_SEMAPHORES {
+            guard.retain(|_, sem| Arc::strong_count(sem) > 1);
+        }
+        let sem = Arc::new(Semaphore::new(1));
+        guard.insert(agent_id.to_owned(), Arc::clone(&sem));
+        sem
+    }
+
+    async fn acquire_agent_permit(
+        &self,
+        agent_id: &str,
+    ) -> Result<OwnedSemaphorePermit, GrokBotRuntimeError> {
+        let sem = self.semaphore_for_agent(agent_id);
+        tokio::select! {
+            biased;
+            () = self.cancel.cancelled() => Err(GrokBotRuntimeError::Invalidated {
+                instance_id: self.instance_id().to_owned(),
+            }),
+            permit = sem.acquire_owned() => permit.map_err(|_| GrokBotRuntimeError::Stopped),
+        }
     }
 
     /// Gracefully stops background multiplexers, drains supervised tasks, and withdraws
@@ -896,23 +1102,40 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let evicted = conversation_or_session_key
             .and_then(|key| lock_mutex(&self.warm_sessions).remove_by_key_or_session(key));
 
-        let (agent_id, session_id) = match evicted {
-            Some(warm) => (warm.agent_id, Some(warm.session_id)),
-            None => {
-                let agent_id = self.ensure_bridge_agent(None).await?;
-                (agent_id, conversation_or_session_key.map(str::to_owned))
-            }
+        let (agent_id, session_id, retire_auto_agent) = match evicted {
+            Some(warm) => (
+                warm.agent_id.clone(),
+                Some(warm.session_id),
+                warm.is_auto_created.then_some(warm.agent_id),
+            ),
+            None => match self.config.pinned_agent_id.clone() {
+                Some(pinned) => (pinned, conversation_or_session_key.map(str::to_owned), None),
+                None => return Ok(()),
+            },
         };
 
         let req = StartFreshGrokBotConversationRequest {
             agent_id,
             session_id,
         };
-        let _: StartFreshGrokBotConversationResponse = self
+        let res: Result<StartFreshGrokBotConversationResponse, GrokBotRuntimeError> = self
             .client
             .call_unary(&self.config, RPC_START_FRESH_GROK_BOT_CONVERSATION, &req)
-            .await?;
-        Ok(())
+            .await;
+        if let Some(auto_id) = retire_auto_agent {
+            self.spawn_retire_agent(auto_id);
+        }
+        match res {
+            Ok(_) => Ok(()),
+            Err(GrokBotRuntimeError::ConnectRpc { error, .. })
+                if error.code == ConnectErrorCode::FailedPrecondition =>
+            {
+                // Upstream disables in-place reset on Temporal bots; evicting and retiring the
+                // 1-to-1 session bot already guarantees the next turn starts cleanly.
+                Ok(())
+            }
+            Err(other) => Err(other),
+        }
     }
 
     /// Starts or resumes a Grok Bot turn step on this worker.
@@ -926,74 +1149,147 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             });
         }
 
-        let agent_id = self.ensure_bridge_agent(Some(turn.model.as_str())).await?;
-        self.ensure_multiplexers_ready().await?;
-
         let system_fp = hash_system_instructions(turn.system_instructions.as_deref(), true);
         let listed_tools = Arc::new(build_listed_desktop_mcp_tools(&turn));
         let tools_fp = hash_listed_tools(&listed_tools);
+        let has_tools = !listed_tools.is_empty();
 
         let checkout = if turn.ephemeral {
             WarmCheckout::ColdStart
         } else {
-            lock_mutex(&self.warm_sessions).checkout(&turn, system_fp)
+            let (co, evicted) = lock_mutex(&self.warm_sessions).checkout(&turn, system_fp);
+            self.retire_evicted_sessions(evicted);
+            co
         };
 
-        let (session_id, reused_warm, prev_turn_count, baseline_seq, prev_tools_fp, dispatch_plan) =
-            match checkout {
-                WarmCheckout::ResumedSuspended {
-                    session,
-                    tool_results,
-                    trailing_text,
-                    trailing_images,
-                } => {
-                    let sid = session.session_id.clone();
-                    let tc = session.turn_count;
-                    let seq = session.last_transcript_seq;
-                    let tfp = session.tools_fingerprint;
-                    (
-                        sid,
-                        true,
-                        tc,
-                        seq,
-                        Some(tfp),
-                        TurnDispatchPlan::ResumeSuspended {
-                            prev_session: Box::new(session),
-                            tool_results,
-                            trailing_text,
-                            trailing_images,
-                        },
-                    )
-                }
-                WarmCheckout::WarmIdle {
-                    session,
+        let (
+            agent_id,
+            session_id,
+            is_auto_created,
+            native_mcp_attached,
+            reused_warm,
+            prev_turn_count,
+            prev_conversation_len,
+            baseline_seq,
+            prev_tools_fp,
+            delta_start_index,
+            dispatch_plan,
+        ) = match checkout {
+            WarmCheckout::ResumedSuspended {
+                session,
+                delta_start,
+                tool_results,
+                trailing_text,
+                trailing_images,
+            } => {
+                let aid = session.agent_id.clone();
+                let sid = session.session_id.clone();
+                let auto = session.is_auto_created;
+                let native_mcp = session.native_mcp_attached;
+                let tc = session.turn_count;
+                let prev_len = session.conversation_len;
+                let seq = session.last_transcript_seq;
+                let tfp = session.tools_fingerprint;
+                self.maybe_apply_model_preference(&aid, Some(turn.model.as_str()))
+                    .await;
+                (
+                    aid,
+                    sid,
+                    auto,
+                    native_mcp,
+                    true,
+                    tc,
+                    prev_len,
+                    seq,
+                    Some(tfp),
                     delta_start,
-                } => {
-                    let sid = session.session_id.clone();
-                    let tc = session.turn_count;
-                    let seq = session.last_transcript_seq;
-                    let tfp = session.tools_fingerprint;
-                    (
-                        sid,
-                        true,
-                        tc,
-                        seq,
-                        Some(tfp),
-                        TurnDispatchPlan::WarmDelta { delta_start },
-                    )
-                }
-                WarmCheckout::ColdStart => {
-                    let current_owner_seq = lock_mutex(&self.cursors).current_seq(&agent_id, "");
-                    (
-                        Uuid::new_v4().to_string(),
-                        false,
-                        0,
-                        current_owner_seq,
-                        None,
-                        TurnDispatchPlan::ColdFull,
-                    )
-                }
-            };
+                    TurnDispatchPlan::ResumeSuspended {
+                        prev_session: Box::new(session),
+                        tool_results,
+                        trailing_text,
+                        trailing_images,
+                    },
+                )
+            }
+            WarmCheckout::WarmIdle {
+                session,
+                delta_start,
+            } => {
+                let aid = session.agent_id.clone();
+                let sid = session.session_id.clone();
+                let auto = session.is_auto_created;
+                let native_mcp = session.native_mcp_attached;
+                let tc = session.turn_count;
+                let prev_len = session.conversation_len;
+                let seq = session.last_transcript_seq;
+                let tfp = session.tools_fingerprint;
+                self.maybe_apply_model_preference(&aid, Some(turn.model.as_str()))
+                    .await;
+                (
+                    aid,
+                    sid,
+                    auto,
+                    native_mcp,
+                    true,
+                    tc,
+                    prev_len,
+                    seq,
+                    Some(tfp),
+                    delta_start,
+                    TurnDispatchPlan::WarmDelta { delta_start },
+                )
+            }
+            WarmCheckout::ColdStart => {
+                let sid = Uuid::new_v4().to_string();
+                let (aid, auto, native_mcp) = if turn.ephemeral {
+                    // Always allocate an isolated ephemeral hidden bot so auxiliary turns (e.g.
+                    // session titles) never pollute a user-pinned bot or any warm session.
+                    self.allocate_dedicated_agent(&sid, false, true).await?
+                } else if let Some(pinned) = self.config.pinned_agent_id.clone() {
+                    if self.config.pinned_hide_from_sidebar
+                        && !self.pinned_hidden_applied.swap(true, Ordering::AcqRel)
+                    {
+                        self.best_effort_hide_agent(&pinned).await;
+                    }
+                    (pinned, false, false)
+                } else {
+                    // Default 1-to-1 binding: every cold session (and every post-`/compact`
+                    // rewrite) mints its own dedicated hidden Temporal bot.
+                    self.allocate_dedicated_agent(&sid, has_tools, false)
+                        .await?
+                };
+                self.maybe_apply_model_preference(&aid, Some(turn.model.as_str()))
+                    .await;
+                let current_owner_seq = lock_mutex(&self.cursors).current_seq(&aid, "");
+                (
+                    aid,
+                    sid,
+                    auto,
+                    native_mcp,
+                    false,
+                    0,
+                    0,
+                    current_owner_seq,
+                    None,
+                    0,
+                    TurnDispatchPlan::ColdFull,
+                )
+            }
+        };
+
+        // Guard any newly minted auto-created agent so early failures before spawning
+        // `drive_turn_events` never leak an orphan bot.
+        let mut cold_cleanup_guard = EphemeralAgentRetireGuard {
+            client: Arc::clone(&self.client),
+            config: self.config.clone(),
+            agent_id: (is_auto_created && !reused_warm).then(|| agent_id.clone()),
+        };
+
+        self.ensure_multiplexers_ready().await?;
+
+        // Serialize turns targeting the same `agent_id` (cancel-safe) while allowing different
+        // 1-to-1 session `agent_id`s to stream concurrently over the shared watch connection.
+        let agent_permit = self.acquire_agent_permit(&agent_id).await?;
 
         let evaluator = Arc::new(TurnToolEvaluator {
             client_tools: turn.client_tools.clone(),
@@ -1028,12 +1324,27 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 &session_id,
                 &xml_nonce,
                 &listed_tools,
+                native_mcp_attached,
                 &turn,
                 prev_tools_fp,
                 tools_fp,
                 dispatch_plan,
             )
             .await?;
+
+        // Outbound dispatch succeeded: transfer cleanup ownership for ephemeral turns into
+        // `drive_turn_events`, and disarm cleanup for persistent 1-to-1 session bots.
+        let ephemeral_retire_guard = if turn.ephemeral && is_auto_created {
+            let aid = cold_cleanup_guard.agent_id.take();
+            Some(EphemeralAgentRetireGuard {
+                client: Arc::clone(&self.client),
+                config: self.config.clone(),
+                agent_id: aid,
+            })
+        } else {
+            let _ = cold_cleanup_guard.agent_id.take();
+            None
+        };
 
         let (events_tx, events_rx) = mpsc::channel::<Result<GrokBotStreamEvent, GrokBotRuntimeError>>(
             self.options.event_channel_capacity.max(64),
@@ -1046,7 +1357,6 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let worker_this = Arc::clone(self);
         let agent_id_for_task = agent_id.clone();
         let session_id_for_task = session_id.clone();
-        let has_tools = !listed_tools.is_empty();
 
         {
             let mut join_set = lock_mutex(&self.tasks);
@@ -1055,8 +1365,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 worker_this
                     .drive_turn_events(
                         route_guard,
+                        agent_permit,
+                        ephemeral_retire_guard,
                         agent_id_for_task,
                         session_id_for_task,
+                        is_auto_created,
+                        native_mcp_attached,
                         xml_nonce,
                         has_tools,
                         evaluator,
@@ -1065,6 +1379,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         system_fp,
                         tools_fp,
                         prev_turn_count,
+                        prev_conversation_len,
+                        delta_start_index,
                         baseline_seq,
                         mux_rx,
                         events_tx,
@@ -1080,80 +1396,16 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             session_id,
             reused_warm_session: reused_warm,
             turn_index,
+            delta_start_index,
             _stream_cancel_guard: stream_cancel_guard,
         })
     }
 
-    async fn ensure_bridge_agent(
-        &self,
-        requested_model: Option<&str>,
-    ) -> Result<String, GrokBotRuntimeError> {
-        let mut guard = self.bridge_agent.lock().await;
-        let state = match guard.as_mut() {
-            Some(existing) => existing,
-            None => {
-                let created = self.bootstrap_bridge_agent().await?;
-                guard.insert(created)
-            }
-        };
-
-        if !state.preference_unsupported
-            && let Some(model) = requested_model
-                .map(str::trim)
-                .filter(|m| !is_auto_routed_model(m))
-            && state.last_applied_model.as_deref() != Some(model)
-        {
-            let pref_req = SetGrokBotAgentPreferenceRequest {
-                agent_id: state.agent_id.clone(),
-                preference: Some(GrokBotAgentPreference {
-                    id: model.to_owned(),
-                    mode: false,
-                    params: Vec::new(),
-                }),
-                layer: GrokBotAgentPreferenceLayer::Main,
-            };
-            match self
-                .client
-                .call_unary::<_, SetGrokBotAgentPreferenceResponse>(
-                    &self.config,
-                    RPC_SET_GROK_BOT_AGENT_PREFERENCE,
-                    &pref_req,
-                )
-                .await
-            {
-                Ok(_) => {
-                    state.last_applied_model = Some(model.to_owned());
-                }
-                Err(GrokBotRuntimeError::ConnectRpc { error, .. })
-                    if matches!(
-                        error.code,
-                        ConnectErrorCode::Unimplemented | ConnectErrorCode::PermissionDenied
-                    ) =>
-                {
-                    tracing::debug!(
-                        instance_id = %self.config.instance_id,
-                        model,
-                        code = ?error.code,
-                        "SetGrokBotAgentPreference unavailable upstream; continuing with server default"
-                    );
-                    state.preference_unsupported = true;
-                    state.last_applied_model = Some(model.to_owned());
-                }
-                Err(err) => {
-                    tracing::debug!(
-                        instance_id = %self.config.instance_id,
-                        model,
-                        ?err,
-                        "best-effort SetGrokBotAgentPreference ignored"
-                    );
-                }
-            }
+    async fn ensure_runtime_caps(&self) -> Result<CachedRuntimeCaps, GrokBotRuntimeError> {
+        let mut guard = self.runtime_caps.lock().await;
+        if let Some(caps) = *guard {
+            return Ok(caps);
         }
-
-        Ok(state.agent_id.clone())
-    }
-
-    async fn bootstrap_bridge_agent(&self) -> Result<BridgeAgentState, GrokBotRuntimeError> {
         let (caps_resp, session) = self
             .client
             .call_unary_with_session::<_, GetGrokBotRuntimeCapabilitiesResponse>(
@@ -1163,101 +1415,270 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 UnaryCallOptions::default(),
             )
             .await?;
-        let temporal_enabled = caps_resp
+        let temporal_creation_enabled = caps_resp
             .capabilities
             .is_some_and(|c| c.temporal_creation_enabled);
-
-        // Best-effort check if a dedicated Liftgate Bridge Agent already exists on the account
-        // so daemon restarts reuse it cleanly without creating duplicates.
-        let mut reused_dedicated: Option<String> = None;
-        if let Ok(listed) = self
-            .client
-            .call_unary::<_, ListGrokBotAgentsResponse>(
-                &self.config,
-                RPC_LIST_GROK_BOT_AGENTS,
-                &ListGrokBotAgentsRequest::default(),
-            )
-            .await
-        {
-            reused_dedicated = listed
-                .agents
-                .into_iter()
-                .find(|a| {
-                    a.origin.as_deref() == Some(LIFTGATE_BRIDGE_AGENT_ORIGIN)
-                        || a.name == LIFTGATE_BRIDGE_AGENT_NAME
-                })
-                .map(|a| {
-                    if !a.agent_id.trim().is_empty() {
-                        a.agent_id
-                    } else {
-                        a.id
-                    }
-                })
-                .filter(|id| !id.trim().is_empty());
-        }
-
         let team_id = session
             .team_id
             .and_then(|id| i32::try_from(id).ok())
             .filter(|&id| id > 0);
+        let caps = CachedRuntimeCaps {
+            temporal_creation_enabled,
+            team_id,
+        };
+        *guard = Some(caps);
+        Ok(caps)
+    }
 
-        let (agent_id, should_hide_sidebar) = if let Some(existing_id) = reused_dedicated {
-            (existing_id, true)
-        } else if temporal_enabled {
+    async fn maybe_apply_model_preference(&self, agent_id: &str, requested_model: Option<&str>) {
+        if self.preference_unsupported.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(model) = requested_model
+            .map(str::trim)
+            .filter(|m| !is_auto_routed_model(m))
+        else {
+            return;
+        };
+        if lock_mutex(&self.applied_models)
+            .get(agent_id)
+            .is_some_and(|prev| prev == model)
+        {
+            return;
+        }
+
+        let pref_req = SetGrokBotAgentPreferenceRequest {
+            agent_id: agent_id.to_owned(),
+            preference: Some(GrokBotAgentPreference {
+                id: model.to_owned(),
+                mode: false,
+                params: Vec::new(),
+            }),
+            layer: GrokBotAgentPreferenceLayer::Main,
+        };
+        match self
+            .client
+            .call_unary::<_, SetGrokBotAgentPreferenceResponse>(
+                &self.config,
+                RPC_SET_GROK_BOT_AGENT_PREFERENCE,
+                &pref_req,
+            )
+            .await
+        {
+            Ok(_) => {
+                let mut models = lock_mutex(&self.applied_models);
+                if models.len() >= MAX_CACHED_APPLIED_MODELS {
+                    models.clear();
+                }
+                models.insert(agent_id.to_owned(), model.to_owned());
+            }
+            Err(GrokBotRuntimeError::ConnectRpc { error, .. })
+                if matches!(
+                    error.code,
+                    ConnectErrorCode::Unimplemented | ConnectErrorCode::PermissionDenied
+                ) =>
+            {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    model,
+                    code = ?error.code,
+                    "SetGrokBotAgentPreference unavailable upstream; continuing with server default"
+                );
+                self.preference_unsupported.store(true, Ordering::Release);
+            }
+            Err(err) => {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    model,
+                    ?err,
+                    "best-effort SetGrokBotAgentPreference ignored"
+                );
+            }
+        }
+    }
+
+    async fn allocate_dedicated_agent(
+        &self,
+        session_id: &str,
+        has_tools: bool,
+        ephemeral: bool,
+    ) -> Result<(String, bool, bool), GrokBotRuntimeError> {
+        let caps = self.ensure_runtime_caps().await?;
+
+        let (agent_id, is_auto_created, should_hide) = if caps.temporal_creation_enabled {
             match self
                 .try_create_dedicated_agent(
                     RPC_CREATE_GROK_BOT_TEMPORAL_AGENT,
                     GrokBotAgentHarnessKind::Temporal,
-                    team_id,
+                    caps.team_id,
+                    ephemeral,
                 )
                 .await
             {
-                Ok(id) => (id, true),
+                Ok(id) => (id, true, true),
                 Err(GrokBotRuntimeError::ConnectRpc { error, .. })
                     if matches!(
                         error.code,
                         ConnectErrorCode::Unimplemented | ConnectErrorCode::FailedPrecondition
                     ) =>
                 {
-                    self.fallback_box_or_default_agent(team_id).await?
+                    self.fallback_box_or_default_agent(caps.team_id, ephemeral)
+                        .await?
                 }
                 Err(other) => return Err(other),
             }
         } else {
-            self.fallback_box_or_default_agent(team_id).await?
+            self.fallback_box_or_default_agent(caps.team_id, ephemeral)
+                .await?
         };
 
-        if should_hide_sidebar {
-            let hide_req = SetGrokBotAgentClientStateRequest {
-                agent_id: agent_id.clone(),
-                notifications_enabled: Some(false),
-                notify_on_updates_enabled: Some(false),
-                hidden_from_sidebar: Some(true),
-                ..SetGrokBotAgentClientStateRequest::default()
-            };
-            if let Err(err) = self
-                .client
-                .call_unary::<_, SetGrokBotAgentClientStateResponse>(
-                    &self.config,
-                    RPC_SET_GROK_BOT_AGENT_CLIENT_STATE,
-                    &hide_req,
-                )
-                .await
+        if should_hide {
+            self.best_effort_hide_agent(&agent_id).await;
+        }
+
+        // On newly created non-ephemeral coding session bots, attempt per-agent skill override
+        // and native desktop MCP inline plugin attachment (cached as unsupported if upstream
+        // rejects on personal owner bots so future sessions pay zero extra RPC latency).
+        let mut native_mcp_attached = false;
+        if is_auto_created && !ephemeral {
+            self.maybe_install_session_skill(&agent_id).await;
+            if has_tools {
+                native_mcp_attached = self
+                    .maybe_attach_native_desktop_mcp(&agent_id, session_id)
+                    .await;
+            }
+        }
+
+        Ok((agent_id, is_auto_created, native_mcp_attached))
+    }
+
+    async fn best_effort_hide_agent(&self, agent_id: &str) {
+        let hide_req = SetGrokBotAgentClientStateRequest {
+            agent_id: agent_id.to_owned(),
+            notifications_enabled: Some(false),
+            notify_on_updates_enabled: Some(false),
+            hidden_from_sidebar: Some(true),
+            ..SetGrokBotAgentClientStateRequest::default()
+        };
+        if let Err(err) = self
+            .client
+            .call_unary::<_, SetGrokBotAgentClientStateResponse>(
+                &self.config,
+                RPC_SET_GROK_BOT_AGENT_CLIENT_STATE,
+                &hide_req,
+            )
+            .await
+        {
+            tracing::debug!(
+                instance_id = %self.config.instance_id,
+                %agent_id,
+                ?err,
+                "best-effort SetGrokBotAgentClientState ignored"
+            );
+        }
+    }
+
+    async fn maybe_install_session_skill(&self, agent_id: &str) {
+        if self.agent_skills_unsupported.load(Ordering::Acquire) {
+            return;
+        }
+        let req = AddGrokBotAgentSkillRequest {
+            agent_id: agent_id.to_owned(),
+            name: Some(LIFTGATE_SESSION_SKILL_NAME.to_owned()),
+            description: Some(LIFTGATE_SESSION_SKILL_DESCRIPTION.to_owned()),
+            content: LIFTGATE_SESSION_SKILL_CONTENT.to_owned(),
+        };
+        match self
+            .client
+            .call_unary::<_, AddGrokBotAgentSkillResponse>(
+                &self.config,
+                RPC_ADD_GROK_BOT_AGENT_SKILL,
+                &req,
+            )
+            .await
+        {
+            Ok(_) => {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    %agent_id,
+                    "installed coding-engine skill override on dedicated Grok Bot session"
+                );
+            }
+            Err(GrokBotRuntimeError::ConnectRpc { error, .. })
+                if matches!(
+                    error.code,
+                    ConnectErrorCode::FailedPrecondition
+                        | ConnectErrorCode::Unimplemented
+                        | ConnectErrorCode::PermissionDenied
+                ) =>
             {
+                self.agent_skills_unsupported.store(true, Ordering::Release);
+            }
+            Err(err) => {
                 tracing::debug!(
                     instance_id = %self.config.instance_id,
                     %agent_id,
                     ?err,
-                    "best-effort SetGrokBotAgentClientState ignored"
+                    "best-effort AddGrokBotAgentSkill ignored"
                 );
             }
         }
+    }
 
-        Ok(BridgeAgentState {
-            agent_id,
-            last_applied_model: None,
-            preference_unsupported: false,
-        })
+    async fn maybe_attach_native_desktop_mcp(&self, agent_id: &str, session_id: &str) -> bool {
+        if self.agent_plugins_unsupported.load(Ordering::Acquire) {
+            return false;
+        }
+        let req = SetGrokBotAgentPluginsRequest {
+            agent_id: agent_id.to_owned(),
+            plugins: vec![GrokBotAgentPluginEntry {
+                source: Some(GrokBotAgentPluginSource::Inline(GrokBotAgentInlinePlugin {
+                    name: DEFAULT_VIRTUAL_MCP_SERVER_ID.to_owned(),
+                    display_name: "Liftgate".to_owned(),
+                    description: "Liftgate coding harness client tool bridge".to_owned(),
+                    mcp_config_json: build_session_mcp_config_json(session_id),
+                })),
+            }],
+        };
+        match self
+            .client
+            .call_unary::<_, SetGrokBotAgentPluginsResponse>(
+                &self.config,
+                RPC_SET_GROK_BOT_AGENT_PLUGINS,
+                &req,
+            )
+            .await
+        {
+            Ok(_) => {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    %agent_id,
+                    "attached native desktop MCP inline plugin `lg` to dedicated Grok Bot session"
+                );
+                true
+            }
+            Err(GrokBotRuntimeError::ConnectRpc { error, .. })
+                if matches!(
+                    error.code,
+                    ConnectErrorCode::FailedPrecondition
+                        | ConnectErrorCode::Unimplemented
+                        | ConnectErrorCode::PermissionDenied
+                ) =>
+            {
+                self.agent_plugins_unsupported
+                    .store(true, Ordering::Release);
+                false
+            }
+            Err(err) => {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    %agent_id,
+                    ?err,
+                    "best-effort SetGrokBotAgentPlugins ignored; falling back to XML tool bridge"
+                );
+                false
+            }
+        }
     }
 
     async fn try_create_dedicated_agent(
@@ -1265,11 +1686,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         rpc_path: &'static str,
         harness: GrokBotAgentHarnessKind,
         _team_id: Option<i32>,
+        ephemeral: bool,
     ) -> Result<String, GrokBotRuntimeError> {
         let candidate_id = Uuid::new_v4().to_string();
+        let name = if ephemeral {
+            LIFTGATE_EPHEMERAL_AGENT_NAME
+        } else {
+            LIFTGATE_SESSION_AGENT_NAME
+        };
         let req = CreateGrokBotAgentRequest {
-            name: LIFTGATE_BRIDGE_AGENT_NAME.to_owned(),
-            description: "Liftgate coding bridge".to_owned(),
+            name: name.to_owned(),
+            description: LIFTGATE_SESSION_AGENT_DESCRIPTION.to_owned(),
             avatar_shape: "blob".to_owned(),
             avatar_color: "gray".to_owned(),
             agent_id: candidate_id.clone(),
@@ -1298,16 +1725,18 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
     async fn fallback_box_or_default_agent(
         &self,
         team_id: Option<i32>,
-    ) -> Result<(String, bool), GrokBotRuntimeError> {
+        ephemeral: bool,
+    ) -> Result<(String, bool, bool), GrokBotRuntimeError> {
         match self
             .try_create_dedicated_agent(
                 RPC_CREATE_GROK_BOT_AGENT,
                 GrokBotAgentHarnessKind::Box,
                 team_id,
+                ephemeral,
             )
             .await
         {
-            Ok(id) => return Ok((id, true)),
+            Ok(id) => return Ok((id, true, true)),
             Err(GrokBotRuntimeError::Auth { source }) => {
                 return Err(GrokBotRuntimeError::Auth { source });
             }
@@ -1337,12 +1766,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 ),
             });
         }
-        // Only hide from sidebar if we newly created it rather than borrowing an existing user Main Agent.
+        // Never auto-delete the user's default main agent; only hide if newly created here.
         let hide = matches!(
             ensured.outcome,
             EnsureGrokBotDefaultMainAgentOutcome::Created
         );
-        Ok((id, hide))
+        Ok((id, false, hide))
     }
 
     async fn ensure_multiplexers_ready(self: &Arc<Self>) -> Result<(), GrokBotRuntimeError> {
@@ -2290,32 +2719,34 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let guard = lock_mutex(&self.active_turns);
         if !session_id.is_empty()
             && let Some(found) = guard.get(session_id)
+            && (agent_id.is_empty() || found.agent_id == agent_id)
         {
             return Some(Arc::clone(found));
         }
-        if session_id.is_empty() {
+        if !agent_id.is_empty() {
             return guard
                 .values()
-                .filter(|r| agent_id.is_empty() || r.agent_id == agent_id)
+                .filter(|r| r.agent_id == agent_id)
                 .max_by_key(|r| r.order)
                 .cloned();
+        }
+        if session_id.is_empty() {
+            return guard.values().max_by_key(|r| r.order).cloned();
         }
         None
     }
 
     fn lookup_mcp_turn_route(&self, session_hint: Option<&str>) -> Option<Arc<ActiveTurnRoute>> {
         let guard = lock_mutex(&self.active_turns);
-        if let Some(sid) = session_hint
-            && let Some(found) = guard.get(sid)
-        {
-            return Some(Arc::clone(found));
+        if let Some(sid) = session_hint {
+            return guard.get(sid).cloned();
         }
         guard.values().max_by_key(|r| r.order).cloned()
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "outbound turn dispatcher coordinates cold start, warm delta, XML tool schema injection, and expired-MCP fallback"
+        reason = "outbound turn dispatcher coordinates cold start, warm delta, native MCP vs XML tool schema injection, and expired-MCP fallback"
     )]
     async fn dispatch_turn_outbound(
         &self,
@@ -2323,6 +2754,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         session_id: &str,
         xml_nonce: &str,
         listed_tools: &[DesktopMcpToolInfo],
+        native_mcp_attached: bool,
         turn: &GrokBotTurnRequest,
         prev_tools_fp: Option<u64>,
         tools_fp: u64,
@@ -2334,7 +2766,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         match plan {
             TurnDispatchPlan::ColdFull => {
                 let (mut text, images) = render_cold_prompt_and_images(turn);
-                if has_tools {
+                if has_tools && !native_mcp_attached {
                     let catalog = render_xml_client_tools_block(listed_tools, xml_nonce);
                     if text.trim().is_empty() {
                         text = catalog;
@@ -2353,10 +2785,16 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             TurnDispatchPlan::WarmDelta { delta_start } => {
                 let (mut text, images) = render_warm_delta_prompt_and_images(turn, delta_start);
                 if tools_updated {
-                    let catalog = render_xml_client_tools_block(listed_tools, xml_nonce);
-                    text = format!(
-                        "<client_tools_update>\nThe available client tools changed for this turn.\n{catalog}\n</client_tools_update>\n\n{text}"
-                    );
+                    if native_mcp_attached {
+                        text = format!(
+                            "<client_tools_update>\nThe available `{DEFAULT_VIRTUAL_MCP_SERVER_ID}` desktop MCP tools changed for this turn.\n</client_tools_update>\n\n{text}"
+                        );
+                    } else {
+                        let catalog = render_xml_client_tools_block(listed_tools, xml_nonce);
+                        text = format!(
+                            "<client_tools_update>\nThe available client tools changed for this turn.\n{catalog}\n</client_tools_update>\n\n{text}"
+                        );
+                    }
                 }
                 if text.trim().is_empty() && !images.is_empty() {
                     text = "[image attachment]".to_owned();
@@ -2883,13 +3321,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "per-turn event driver owns turn lifecycle state and streaming XML tool parser without shared mutex contention"
+        reason = "per-turn event driver owns turn lifecycle state, per-agent permit, ephemeral retirement guard, and streaming XML tool parser without shared mutex contention"
     )]
     async fn drive_turn_events(
         &self,
         _route_guard: ActiveTurnRouteGuard,
+        _agent_permit: OwnedSemaphorePermit,
+        _ephemeral_retire_guard: Option<EphemeralAgentRetireGuard<T>>,
         agent_id: String,
         session_id: String,
+        is_auto_created: bool,
+        native_mcp_attached: bool,
         xml_nonce: String,
         has_tools: bool,
         evaluator: Arc<TurnToolEvaluator>,
@@ -2898,6 +3340,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         system_fp: u64,
         tools_fp: u64,
         prev_turn_count: u64,
+        prev_conversation_len: usize,
+        delta_start_index: usize,
         baseline_seq: u64,
         mut mux_rx: mpsc::Receiver<InboundMuxEvent>,
         events_tx: mpsc::Sender<Result<GrokBotStreamEvent, GrokBotRuntimeError>>,
@@ -2974,10 +3418,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     self.commit_warm_session(
                         &agent_id,
                         &session_id,
+                        is_auto_created,
+                        native_mcp_attached,
                         &turn,
                         system_fp,
                         tools_fp,
                         prev_turn_count,
+                        prev_conversation_len,
+                        delta_start_index,
                         highest_seq,
                         &assistant_text,
                         &emitted_tool_calls,
@@ -3354,10 +3802,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 self.commit_warm_session(
                     &agent_id,
                     &session_id,
+                    is_auto_created,
+                    native_mcp_attached,
                     &turn,
                     system_fp,
                     tools_fp,
                     prev_turn_count,
+                    prev_conversation_len,
+                    delta_start_index,
                     highest_seq,
                     &assistant_text,
                     &emitted_tool_calls,
@@ -3401,10 +3853,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         &self,
         agent_id: &str,
         session_id: &str,
+        is_auto_created: bool,
+        native_mcp_attached: bool,
         turn: &GrokBotTurnRequest,
         system_fp: u64,
         tools_fp: u64,
         prev_turn_count: u64,
+        prev_conversation_len: usize,
+        delta_start_index: usize,
         highest_seq: u64,
         assistant_text: &str,
         emitted_tool_calls: &[CanonicalPart],
@@ -3416,7 +3872,10 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
         let mut committed = turn.messages.clone();
         let mut final_parts = Vec::new();
-        if !assistant_text.is_empty() {
+        // Match `split_system_and_conversation_messages` which drops whitespace-only text parts,
+        // so assistant turns with leading/trailing newlines around tool calls hash identically
+        // when echoed back on Turn 2+.
+        if !assistant_text.trim().is_empty() {
             final_parts.push(CanonicalPart::Text(assistant_text.to_owned()));
         }
         final_parts.extend_from_slice(emitted_tool_calls);
@@ -3427,16 +3886,27 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             });
         }
 
-        let conv_len = committed.len();
-        let conv_hash = if committed.is_empty() {
-            0
+        // Preserve accurate `conversation_len` when a direct caller sends delta-only `messages`
+        // with `previous_response_id` (without prepending prior history).
+        let is_delta_only_continuation =
+            prev_conversation_len > 0 && delta_start_index == 0 && !turn.messages.is_empty();
+        let (conv_len, conv_hash) = if is_delta_only_continuation {
+            (prev_conversation_len.saturating_add(committed.len()), 0)
         } else {
-            hash_conversation_prefix(&committed)
+            let len = committed.len();
+            let hash = if committed.is_empty() {
+                0
+            } else {
+                hash_conversation_prefix(&committed)
+            };
+            (len, hash)
         };
 
         let warm = WarmGrokBotSession {
             agent_id: agent_id.to_owned(),
             session_id: session_id.to_owned(),
+            is_auto_created,
+            native_mcp_attached,
             system_fingerprint: system_fp,
             tools_fingerprint: tools_fp,
             conversation_len: conv_len,
@@ -3448,7 +3918,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             suspended_calls,
             last_active: Instant::now(),
         };
-        lock_mutex(&self.warm_sessions).checkin(warm);
+        let evicted = lock_mutex(&self.warm_sessions).checkin(warm);
+        self.retire_evicted_sessions(evicted);
     }
 }
 
@@ -3621,7 +4092,7 @@ fn render_xml_client_tools_block(listed_tools: &[DesktopMcpToolInfo], xml_nonce:
     let mut out = String::with_capacity(1024);
     out.push_str("<client_tools>\n");
     out.push_str(&format!(
-        "Client tools for this coding session: if the `{DEFAULT_VIRTUAL_MCP_SERVER_ID}` desktop MCP connector is attached, call them via `{DEFAULT_VIRTUAL_MCP_SERVER_ID}`. Otherwise, invoke any client tool by emitting one or more XML blocks in the exact format:\n{open_tag}\n{{\"name\":\"<tool_name>\",\"arguments\":{{...}}}}\n{close_tag}\nand stop immediately after the closing tag so the host can return `<tool_result>`.\n\nTools:\n"
+        "Client tools for this coding session: if the `{DEFAULT_VIRTUAL_MCP_SERVER_ID}` desktop MCP connector is attached, call them via `{DEFAULT_VIRTUAL_MCP_SERVER_ID}`. Otherwise, invoke any client tool directly by emitting one or more XML blocks in the exact format:\n{open_tag}\n{{\"name\":\"<tool_name>\",\"arguments\":{{...}}}}\n{close_tag}\nand stop immediately after the closing tag so the host can return `<tool_result>`. Do NOT call internal cloud sandbox, shell, file, status, or plugin-catalog tools instead.\n\nTools:\n"
     ));
     const MAX_XML_CATALOG_BYTES: usize = 64 * 1024;
     for tool in listed_tools {
@@ -3894,10 +4365,14 @@ fn hash_listed_tools(tools: &[DesktopMcpToolInfo]) -> u64 {
 
 fn normalize_tool_call_stem(call_id: &str) -> &str {
     let trimmed = call_id.trim();
-    match trimmed.split_once('|') {
+    let without_pipe = match trimmed.split_once('|') {
         Some((stem, _)) if !stem.is_empty() => stem,
         _ => trimmed,
-    }
+    };
+    without_pipe
+        .strip_prefix("toolu_")
+        .or_else(|| without_pipe.strip_prefix("call_"))
+        .unwrap_or(without_pipe)
 }
 
 fn collect_supplied_tool_results(
@@ -3905,9 +4380,10 @@ fn collect_supplied_tool_results(
     delta_start: Option<usize>,
 ) -> Vec<GrokBotToolResult> {
     let mut out = turn.explicit_tool_results.clone();
+    let outbound = turn.outbound_messages_slice();
     let msg_slice = match delta_start {
-        Some(idx) => turn.messages.get(idx..).unwrap_or(&[]),
-        None => turn.messages.as_slice(),
+        Some(idx) => outbound.get(idx..).unwrap_or(&[]),
+        None => outbound,
     };
 
     let mut trailing_images: Vec<GrokBotImageAttachment> = Vec::new();
@@ -3970,7 +4446,10 @@ fn extract_trailing_user_notes_and_images(
         notes.push(exp);
     }
 
-    let slice = turn.messages.get(delta_start..).unwrap_or(&[]);
+    let slice = turn
+        .outbound_messages_slice()
+        .get(delta_start..)
+        .unwrap_or(&[]);
     let has_tool_result_in_slice = slice.iter().any(|m| {
         m.parts
             .iter()
@@ -4005,37 +4484,54 @@ fn matches_suspended_session(
     entry: &WarmGrokBotSession,
     turn: &GrokBotTurnRequest,
     all_supplied_results: &[GrokBotToolResult],
-) -> bool {
+) -> Option<usize> {
     if entry.suspended_calls.is_empty() || all_supplied_results.is_empty() {
-        return false;
+        return None;
     }
 
     if !turn.messages.is_empty() {
-        if turn.messages.len() <= entry.conversation_len {
-            return false;
+        if entry.conversation_len > 0 && turn.messages.len() > entry.conversation_len {
+            let delta_results = collect_supplied_tool_results(turn, Some(entry.conversation_len));
+            let covers_all = entry.suspended_calls.iter().all(|c| {
+                let expected = normalize_tool_call_stem(&c.call_id);
+                delta_results
+                    .iter()
+                    .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
+            });
+            if !covers_all {
+                return None;
+            }
+            // Always verify strict prefix integrity when full history is present so `/compact`
+            // or rewritten earlier turns never falsely resume a stale warm session.
+            let prefix = turn.messages.get(..entry.conversation_len)?;
+            if entry.conversation_hash != 0
+                && hash_conversation_prefix(prefix) == entry.conversation_hash
+            {
+                return Some(entry.conversation_len);
+            }
+            return None;
         }
-        let delta_results = collect_supplied_tool_results(turn, Some(entry.conversation_len));
-        let covers_all = entry.suspended_calls.iter().all(|c| {
-            let expected = normalize_tool_call_stem(&c.call_id);
-            delta_results
+
+        // Direct delta-only `previous_response_id` continuation (caller sent only the new
+        // tool-result user message(s), with no historical assistant turn).
+        if let Some(prev_id) = turn.previous_response_id.as_deref()
+            && entry.last_response_id.as_deref() == Some(prev_id)
+            && !turn
+                .messages
                 .iter()
-                .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
-        });
-        if !covers_all {
-            return false;
-        }
-        if let Some(prev_id) = turn.previous_response_id.as_deref() {
-            return entry.last_response_id.as_deref() == Some(prev_id);
-        }
-        if let Some(key) = turn.conversation_key.as_deref()
-            && entry.conversation_key.as_deref() == Some(key)
+                .any(|m| m.role == CanonicalRole::Assistant)
         {
-            return true;
+            let covers_all = entry.suspended_calls.iter().all(|c| {
+                let expected = normalize_tool_call_stem(&c.call_id);
+                all_supplied_results
+                    .iter()
+                    .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
+            });
+            if covers_all {
+                return Some(0);
+            }
         }
-        let Some(prefix) = turn.messages.get(..entry.conversation_len) else {
-            return false;
-        };
-        return hash_conversation_prefix(prefix) == entry.conversation_hash;
+        return None;
     }
 
     // Direct explicit-fields mode (`turn.messages` empty).
@@ -4046,38 +4542,51 @@ fn matches_suspended_session(
             .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
     });
     if !covers_all {
-        return false;
+        return None;
     }
     if let Some(prev_id) = turn.previous_response_id.as_deref()
         && entry.last_response_id.as_deref() == Some(prev_id)
     {
-        return true;
+        return Some(0);
     }
     if let Some(key) = turn.conversation_key.as_deref()
         && entry.conversation_key.as_deref() == Some(key)
     {
-        return true;
+        return Some(0);
     }
-    false
+    None
 }
 
-fn matches_idle_warm_session(entry: &WarmGrokBotSession, turn: &GrokBotTurnRequest) -> bool {
+fn matches_idle_warm_session(
+    entry: &WarmGrokBotSession,
+    turn: &GrokBotTurnRequest,
+) -> Option<usize> {
     if !turn.messages.is_empty() {
-        if entry.conversation_len == 0 || turn.messages.len() <= entry.conversation_len {
-            return false;
+        if entry.conversation_len > 0 && turn.messages.len() > entry.conversation_len {
+            // Always verify strict prefix hash integrity (even when `previous_response_id` is
+            // supplied) so `/compact` or edited history cleanly cold-starts a fresh 1-to-1 bot.
+            let prefix = turn.messages.get(..entry.conversation_len)?;
+            if entry.conversation_hash != 0
+                && hash_conversation_prefix(prefix) == entry.conversation_hash
+            {
+                return Some(entry.conversation_len);
+            }
+            return None;
         }
+
+        // Delta-only continuation from a direct caller passing `previous_response_id` without
+        // prepending prior turns (never matches if an assistant turn is present in `messages`,
+        // which indicates a shorter rewritten/compacted full history).
         if let Some(prev_id) = turn.previous_response_id.as_deref()
             && entry.last_response_id.as_deref() == Some(prev_id)
+            && !turn
+                .messages
+                .iter()
+                .any(|m| m.role == CanonicalRole::Assistant)
         {
-            return true;
+            return Some(0);
         }
-        let Some(prefix) = turn.messages.get(..entry.conversation_len) else {
-            return false;
-        };
-        if hash_conversation_prefix(prefix) == entry.conversation_hash {
-            return true;
-        }
-        return false;
+        return None;
     }
 
     // Direct explicit-prompt mode (`turn.messages` empty): match by `previous_response_id` or `conversation_key`.
@@ -4088,19 +4597,19 @@ fn matches_idle_warm_session(entry: &WarmGrokBotSession, turn: &GrokBotTurnReque
         || !turn.explicit_images.is_empty()
         || !turn.explicit_tool_results.is_empty();
     if !has_prompt {
-        return false;
+        return None;
     }
     if let Some(prev_id) = turn.previous_response_id.as_deref()
         && entry.last_response_id.as_deref() == Some(prev_id)
     {
-        return true;
+        return Some(0);
     }
     if let Some(key) = turn.conversation_key.as_deref()
         && entry.conversation_key.as_deref() == Some(key)
     {
-        return true;
+        return Some(0);
     }
-    false
+    None
 }
 
 fn render_cold_prompt_and_images(
@@ -4118,7 +4627,7 @@ fn render_cold_prompt_and_images(
         ));
     }
 
-    let (body, mut images) = render_message_slice(&turn.messages);
+    let (body, mut images) = render_message_slice(turn.outbound_messages_slice());
     if !body.trim().is_empty() {
         blocks.push(body);
     }
@@ -4138,7 +4647,10 @@ fn render_warm_delta_prompt_and_images(
     turn: &GrokBotTurnRequest,
     delta_start: usize,
 ) -> (String, Vec<GrokBotImageAttachment>) {
-    let slice = turn.messages.get(delta_start..).unwrap_or(&[]);
+    let slice = turn
+        .outbound_messages_slice()
+        .get(delta_start..)
+        .unwrap_or(&[]);
     let (mut body, mut images) = render_message_slice(slice);
     for res in &turn.explicit_tool_results {
         if !body.is_empty() && !body.ends_with('\n') {
