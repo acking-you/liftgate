@@ -1,0 +1,33 @@
+[package]
+name = "liftgate-grok-bot-auth"
+description = "Grok Bot desktop credential reader (sand-secrets.json + cross-platform safeStorage), official Cursor PKCE browser login, and single-flight OAuth token refresh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+liftgate-http-transport = { workspace = true }
+liftgate-process-group = { workspace = true }
+liftgate-state-file = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "test-util"] }

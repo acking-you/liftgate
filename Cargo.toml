@@ -33,6 +33,7 @@ members = [
     "crates/liftgate-agy-home",
     "crates/liftgate-provider-instances",
     "crates/liftgate-agy-instances",
+    "crates/liftgate-grok-bot-auth",
     "crates/liftgate-provider-quota",
     "crates/liftgate-scheduler",
     "crates/liftgate-task-runner",
@@ -99,6 +100,7 @@ liftgate-login-sessions = { path = "crates/liftgate-login-sessions" }
 liftgate-agy-home = { path = "crates/liftgate-agy-home" }
 liftgate-provider-instances = { path = "crates/liftgate-provider-instances" }
 liftgate-agy-instances = { path = "crates/liftgate-agy-instances", default-features = false }
+liftgate-grok-bot-auth = { path = "crates/liftgate-grok-bot-auth", default-features = false }
 liftgate-provider-quota = { path = "crates/liftgate-provider-quota", default-features = false }
 liftgate-scheduler = { path = "crates/liftgate-scheduler", default-features = false }
 liftgate-task-runner = { path = "crates/liftgate-task-runner", default-features = false }

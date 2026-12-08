@@ -1077,6 +1077,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-grok-bot-auth"
+version = "0.3.23"
+dependencies = [
+ "base64",
+ "bytes",
+ "liftgate-http-transport",
+ "liftgate-process-group",
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+ "windows-sys",
+]
+
+[[package]]
 name = "liftgate-grounding-redirect"
 version = "0.3.23"
 dependencies = [
