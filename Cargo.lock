@@ -1077,6 +1077,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-grok-bot-proto"
+version = "0.3.23"
+dependencies = [
+ "base64",
+ "bytes",
+ "flate2",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "liftgate-grounding-redirect"
 version = "0.3.23"
 dependencies = [

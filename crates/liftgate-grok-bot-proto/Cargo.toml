@@ -1,0 +1,16 @@
+[package]
+name = "liftgate-grok-bot-proto"
+description = "Pure Protobuf v3, Connect RPC v1, and wire types for Grok Bot (Cursor Sand)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

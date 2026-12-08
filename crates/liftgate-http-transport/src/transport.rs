@@ -31,6 +31,9 @@ const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 const MAX_HTTP_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 const STREAM_READ_SCRATCH_BYTES: usize = 8 * 1024;
 
+/// Maximum buffered unary HTTP response body size (4 MiB).
+pub const MAX_BUFFERED_BODY_BYTES: usize = 4 * 1024 * 1024;
+
 /// Outbound HTTP request descriptor.
 #[derive(Clone, Debug)]
 pub struct HttpRequestSpec {
@@ -67,6 +70,24 @@ pub struct HttpHeadResponse {
     pub retry_after_ms: Option<u64>,
 }
 
+/// Buffered binary HTTP response (used by unary Connect RPCs; returned as `Ok` for all HTTP statuses
+/// so callers can inspect 4xx/5xx Connect JSON error payloads).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpBytesResponse {
+    pub status: u16,
+    pub retry_after_ms: Option<u64>,
+    pub content_type: Option<String>,
+    pub body: Bytes,
+}
+
+/// Streaming raw-byte HTTP response handle opened after upstream HTTP headers arrive with 2xx.
+pub struct HttpByteStream {
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub chunks_rx: mpsc::Receiver<Result<Bytes, PlatformApiError>>,
+    _cancel_guard: tokio_util::sync::DropGuard,
+}
+
 /// Static-dispatch trait for outbound HTTP/SSE execution (no `#[async_trait]`).
 pub trait HttpSseTransport: Send + Sync + 'static {
     fn open_sse(
@@ -83,6 +104,19 @@ pub trait HttpSseTransport: Send + Sync + 'static {
         &self,
         req: HttpRequestSpec,
     ) -> impl Future<Output = Result<HttpHeadResponse, PlatformApiError>> + Send;
+}
+
+/// Static-dispatch trait for binary HTTP requests and streaming Connect RPCs (no `#[async_trait]`).
+pub trait HttpBinaryTransport: Send + Sync + 'static {
+    fn send_bytes(
+        &self,
+        req: HttpRequestSpec,
+    ) -> impl Future<Output = Result<HttpBytesResponse, PlatformApiError>> + Send;
+
+    fn open_byte_stream(
+        &self,
+        req: HttpRequestSpec,
+    ) -> impl Future<Output = Result<HttpByteStream, PlatformApiError>> + Send;
 }
 
 /// Production dual-mode transport.
@@ -215,11 +249,40 @@ impl HttpSseTransport for DefaultHttpTransport {
     }
 }
 
+impl HttpBinaryTransport for DefaultHttpTransport {
+    async fn send_bytes(
+        &self,
+        req: HttpRequestSpec,
+    ) -> Result<HttpBytesResponse, PlatformApiError> {
+        let parsed = parse_http_url(&req.url)?;
+        let use_direct_tokio = !parsed.is_https && req.proxy.is_none();
+        if use_direct_tokio {
+            send_tokio_http1_bytes(&parsed, req).await
+        } else {
+            send_curl_bytes(req, parsed.is_https).await
+        }
+    }
+
+    async fn open_byte_stream(
+        &self,
+        req: HttpRequestSpec,
+    ) -> Result<HttpByteStream, PlatformApiError> {
+        let parsed = parse_http_url(&req.url)?;
+        let use_direct_tokio = !parsed.is_https && req.proxy.is_none();
+        if use_direct_tokio {
+            open_tokio_http1_byte_stream(&parsed, req).await
+        } else {
+            open_curl_byte_stream(req, parsed.is_https).await
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct ParsedResponseHeaders {
     status: u16,
     chunked: bool,
     content_length: Option<usize>,
+    content_type: Option<String>,
     location: Option<String>,
     retry_after_ms: Option<u64>,
 }
@@ -287,6 +350,12 @@ async fn read_http_response_headers<R: AsyncRead + Unpin>(
                     headers.chunked = true;
                 } else if name.eq_ignore_ascii_case("content-length") {
                     headers.content_length = val.parse::<usize>().ok();
+                } else if name.eq_ignore_ascii_case("content-type")
+                    && headers.content_type.is_none()
+                {
+                    if !val.is_empty() {
+                        headers.content_type = Some(val.to_owned());
+                    }
                 } else if name.eq_ignore_ascii_case("location") && headers.location.is_none() {
                     if !val.is_empty() {
                         headers.location = Some(val.to_owned());
@@ -443,6 +512,144 @@ async fn read_http_body_bounded<R: AsyncRead + Unpin>(
             })?;
     }
     Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+async fn read_http_bytes_bounded<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    headers: &ParsedResponseHeaders,
+    method: &str,
+    max_bytes: usize,
+) -> Result<Bytes, PlatformApiError> {
+    if method.eq_ignore_ascii_case("HEAD") || matches!(headers.status, 204 | 304) {
+        return Ok(Bytes::new());
+    }
+    let mut buf = Vec::new();
+    if headers.chunked {
+        let mut size_line = String::new();
+        let mut scratch = [0u8; STREAM_READ_SCRATCH_BYTES];
+        loop {
+            size_line.clear();
+            let n = read_bounded_line(reader, &mut size_line, 256).await?;
+            if n == 0 {
+                return Err(PlatformApiError::Transport {
+                    message: "truncated chunked HTTP response body".to_owned(),
+                    source: None,
+                });
+            }
+            let hex_part = size_line.trim().split(';').next().unwrap_or("").trim();
+            if hex_part.is_empty() {
+                continue;
+            }
+            let chunk_len =
+                usize::from_str_radix(hex_part, 16).map_err(|_| PlatformApiError::Protocol {
+                    message: format!("invalid chunk size `{hex_part}`"),
+                })?;
+            if chunk_len == 0 {
+                loop {
+                    size_line.clear();
+                    let tn =
+                        read_bounded_line(reader, &mut size_line, MAX_HEADER_LINE_BYTES).await?;
+                    if tn == 0 || size_line.trim().is_empty() {
+                        break;
+                    }
+                }
+                break;
+            }
+            if chunk_len > MAX_HTTP_CHUNK_BYTES {
+                return Err(PlatformApiError::Protocol {
+                    message: format!(
+                        "HTTP chunk size {chunk_len} exceeded {MAX_HTTP_CHUNK_BYTES} byte safety bound"
+                    ),
+                });
+            }
+            if buf.len().saturating_add(chunk_len) > max_bytes {
+                return Err(PlatformApiError::Protocol {
+                    message: format!("HTTP response body exceeded {max_bytes} byte safety bound"),
+                });
+            }
+            let mut remaining = chunk_len;
+            while remaining > 0 {
+                let step = remaining.min(scratch.len());
+                let Some(buf_slice) = scratch.get_mut(..step) else {
+                    break;
+                };
+                reader
+                    .read_exact(buf_slice)
+                    .await
+                    .map_err(|e| PlatformApiError::Transport {
+                        message: "truncated HTTP chunk".to_owned(),
+                        source: Some(e),
+                    })?;
+                buf.extend_from_slice(buf_slice);
+                remaining -= step;
+            }
+            let mut crlf = [0u8; 2];
+            reader
+                .read_exact(&mut crlf)
+                .await
+                .map_err(|e| PlatformApiError::Transport {
+                    message: "missing chunk trailing CRLF".to_owned(),
+                    source: Some(e),
+                })?;
+        }
+    } else if let Some(len) = headers.content_length {
+        if len > max_bytes {
+            return Err(PlatformApiError::Protocol {
+                message: format!(
+                    "HTTP Content-Length {len} exceeded {max_bytes} byte safety bound"
+                ),
+            });
+        }
+        buf.reserve(len.min(64 * 1024));
+        let mut scratch = [0u8; STREAM_READ_SCRATCH_BYTES];
+        let mut remaining = len;
+        while remaining > 0 {
+            let step = remaining.min(scratch.len());
+            let Some(buf_slice) = scratch.get_mut(..step) else {
+                break;
+            };
+            let n = reader
+                .read(buf_slice)
+                .await
+                .map_err(|e| PlatformApiError::Transport {
+                    message: "failed reading Content-Length body".to_owned(),
+                    source: Some(e),
+                })?;
+            if n == 0 {
+                return Err(PlatformApiError::Transport {
+                    message: "truncated Content-Length body".to_owned(),
+                    source: None,
+                });
+            }
+            if let Some(read_slice) = buf_slice.get(..n) {
+                buf.extend_from_slice(read_slice);
+            }
+            remaining = remaining.saturating_sub(n);
+        }
+    } else {
+        let mut scratch = [0u8; STREAM_READ_SCRATCH_BYTES];
+        loop {
+            let n = reader
+                .read(&mut scratch)
+                .await
+                .map_err(|e| PlatformApiError::Transport {
+                    message: "failed reading response body".to_owned(),
+                    source: Some(e),
+                })?;
+            if n == 0 {
+                break;
+            }
+            if buf.len().saturating_add(n) > max_bytes {
+                return Err(PlatformApiError::Protocol {
+                    message: format!("HTTP response body exceeded {max_bytes} byte safety bound"),
+                });
+            }
+            if let Some(read_slice) = scratch.get(..n) {
+                buf.extend_from_slice(read_slice);
+            }
+        }
+    }
+    Ok(Bytes::from(buf))
 }
 
 async fn write_http1_request(
@@ -785,6 +992,362 @@ async fn send_tokio_http1_head(
     })
 }
 
+async fn send_tokio_http1_bytes(
+    parsed: &ParsedHttpUrl,
+    req: HttpRequestSpec,
+) -> Result<HttpBytesResponse, PlatformApiError> {
+    let (mut reader, headers, deadline, total_timeout_ms) =
+        send_tokio_http1_headers(parsed, &req).await?;
+    let body = timeout_at(
+        deadline,
+        read_http_bytes_bounded(&mut reader, &headers, req.method, MAX_BUFFERED_BODY_BYTES),
+    )
+    .await
+    .map_err(|_| PlatformApiError::Timeout {
+        elapsed_ms: total_timeout_ms,
+    })??;
+    Ok(HttpBytesResponse {
+        status: headers.status,
+        retry_after_ms: headers.retry_after_ms,
+        content_type: headers.content_type,
+        body,
+    })
+}
+
+async fn open_tokio_http1_byte_stream(
+    parsed: &ParsedHttpUrl,
+    req: HttpRequestSpec,
+) -> Result<HttpByteStream, PlatformApiError> {
+    let total_timeout_ms = u64::try_from(req.total_timeout.as_millis()).unwrap_or(u64::MAX);
+    let deadline = Instant::now() + req.total_timeout;
+    let connect_limit = req.connect_timeout.min(req.total_timeout);
+    let connect_fut = TcpStream::connect((parsed.host.as_str(), parsed.port));
+    let mut stream = timeout(connect_limit, connect_fut)
+        .await
+        .map_err(|_| PlatformApiError::Timeout {
+            elapsed_ms: u64::try_from(connect_limit.as_millis()).unwrap_or(u64::MAX),
+        })?
+        .map_err(|e| PlatformApiError::Transport {
+            message: format!("connect failed to {}:{}", parsed.host, parsed.port),
+            source: Some(e),
+        })?;
+    let _ = stream.set_nodelay(true);
+
+    timeout_at(deadline, write_http1_request(&mut stream, parsed, &req))
+        .await
+        .map_err(|_| PlatformApiError::Timeout {
+            elapsed_ms: total_timeout_ms,
+        })??;
+
+    let mut reader = BufReader::new(stream);
+    let header_deadline = Instant::now() + req.connect_timeout;
+    let eff_header_deadline = header_deadline.min(deadline);
+    let headers = timeout_at(eff_header_deadline, read_http_response_headers(&mut reader))
+        .await
+        .map_err(|_| PlatformApiError::Timeout {
+            elapsed_ms: u64::try_from(req.connect_timeout.min(req.total_timeout).as_millis())
+                .unwrap_or(u64::MAX),
+        })??;
+
+    if !(200..300).contains(&headers.status) {
+        let err_body = timeout_at(
+            deadline,
+            read_http_body_bounded(&mut reader, &headers, MAX_ERROR_BODY_BYTES),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        return Err(PlatformApiError::from_http_status(
+            headers.status,
+            headers.retry_after_ms,
+            &err_body,
+        ));
+    }
+
+    let (tx, rx) = mpsc::channel(128);
+    let cancel = CancellationToken::new();
+    let cancel_child = cancel.clone();
+    let cancel_guard = cancel.drop_guard();
+    let is_chunked = headers.chunked;
+    let content_length = headers.content_length;
+    let content_type = headers.content_type;
+
+    tokio::spawn(async move {
+        let res = pump_http1_byte_stream_body(
+            &mut reader,
+            is_chunked,
+            content_length,
+            deadline,
+            total_timeout_ms,
+            &tx,
+            &cancel_child,
+        )
+        .await;
+        if let Err(err) = res {
+            let _ = tx.send(Err(err)).await;
+        }
+    });
+
+    Ok(HttpByteStream {
+        status: headers.status,
+        content_type,
+        chunks_rx: rx,
+        _cancel_guard: cancel_guard,
+    })
+}
+
+async fn cancel_safe_read_line_ascii<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+    deadline: Instant,
+    total_timeout_ms: u64,
+    cancel: &CancellationToken,
+) -> Result<Option<usize>, PlatformApiError> {
+    out.clear();
+    let mut total = 0usize;
+    loop {
+        let fill_fut = timeout_at(deadline, reader.fill_buf());
+        let available = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Ok(None),
+            r = fill_fut => r
+                .map_err(|_| PlatformApiError::Timeout { elapsed_ms: total_timeout_ms })?
+                .map_err(|e| PlatformApiError::Transport {
+                    message: "byte stream read failed".to_owned(),
+                    source: Some(e),
+                })?,
+        };
+        if available.is_empty() {
+            break;
+        }
+        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
+            let take = nl_pos + 1;
+            if total.saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return Err(PlatformApiError::Protocol {
+                    message: format!("HTTP chunk header exceeded {max_bytes} byte safety bound"),
+                });
+            }
+            if let Some(slice) = available.get(..take) {
+                out.extend_from_slice(slice);
+            }
+            reader.consume(take);
+            total = total.saturating_add(take);
+            break;
+        }
+        let len = available.len();
+        if total.saturating_add(len) > max_bytes {
+            reader.consume(len);
+            return Err(PlatformApiError::Protocol {
+                message: format!("HTTP chunk header exceeded {max_bytes} byte safety bound"),
+            });
+        }
+        out.extend_from_slice(available);
+        reader.consume(len);
+        total = total.saturating_add(len);
+    }
+    Ok(Some(total))
+}
+
+async fn pump_http1_byte_stream_body<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
+    is_chunked: bool,
+    content_length: Option<usize>,
+    deadline: Instant,
+    total_timeout_ms: u64,
+    tx: &mpsc::Sender<Result<Bytes, PlatformApiError>>,
+    cancel: &CancellationToken,
+) -> Result<(), PlatformApiError> {
+    if is_chunked {
+        let mut line_buf = Vec::with_capacity(64);
+        loop {
+            let Some(n) = cancel_safe_read_line_ascii(
+                reader,
+                &mut line_buf,
+                256,
+                deadline,
+                total_timeout_ms,
+                cancel,
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            if n == 0 {
+                return Err(PlatformApiError::Transport {
+                    message: "truncated chunked HTTP byte stream".to_owned(),
+                    source: None,
+                });
+            }
+            let line_str =
+                std::str::from_utf8(&line_buf).map_err(|_| PlatformApiError::Protocol {
+                    message: "non-ASCII HTTP chunk size line".to_owned(),
+                })?;
+            let hex_part = line_str.trim().split(';').next().unwrap_or("").trim();
+            if hex_part.is_empty() {
+                continue;
+            }
+            let chunk_len =
+                usize::from_str_radix(hex_part, 16).map_err(|_| PlatformApiError::Protocol {
+                    message: format!("invalid HTTP chunk size `{hex_part}`"),
+                })?;
+            if chunk_len == 0 {
+                loop {
+                    let Some(tn) = cancel_safe_read_line_ascii(
+                        reader,
+                        &mut line_buf,
+                        MAX_HEADER_LINE_BYTES,
+                        deadline,
+                        total_timeout_ms,
+                        cancel,
+                    )
+                    .await?
+                    else {
+                        return Ok(());
+                    };
+                    if tn == 0 || line_buf.iter().all(u8::is_ascii_whitespace) {
+                        break;
+                    }
+                }
+                break;
+            }
+            if chunk_len > MAX_HTTP_CHUNK_BYTES {
+                return Err(PlatformApiError::Protocol {
+                    message: format!(
+                        "HTTP chunk size {chunk_len} exceeded {MAX_HTTP_CHUNK_BYTES} byte safety bound"
+                    ),
+                });
+            }
+            let mut remaining = chunk_len;
+            while remaining > 0 {
+                let fill_fut = timeout_at(deadline, reader.fill_buf());
+                let available = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
+                    r = fill_fut => r
+                        .map_err(|_| PlatformApiError::Timeout { elapsed_ms: total_timeout_ms })?
+                        .map_err(|e| PlatformApiError::Transport {
+                            message: "byte stream chunk read failed".to_owned(),
+                            source: Some(e),
+                        })?,
+                };
+                if available.is_empty() {
+                    return Err(PlatformApiError::Transport {
+                        message: "truncated HTTP chunk in byte stream".to_owned(),
+                        source: None,
+                    });
+                }
+                let step = remaining.min(available.len());
+                let payload = match available.get(..step) {
+                    Some(slice) => Bytes::copy_from_slice(slice),
+                    None => break,
+                };
+                reader.consume(step);
+                remaining -= step;
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
+                    sent = tx.send(Ok(payload)) => {
+                        if sent.is_err() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            // Consume trailing `\r\n` (or `\n`) after chunk payload.
+            let Some(crlf_n) = cancel_safe_read_line_ascii(
+                reader,
+                &mut line_buf,
+                16,
+                deadline,
+                total_timeout_ms,
+                cancel,
+            )
+            .await?
+            else {
+                return Ok(());
+            };
+            if crlf_n == 0 {
+                return Err(PlatformApiError::Transport {
+                    message: "missing trailing CRLF after HTTP chunk".to_owned(),
+                    source: None,
+                });
+            }
+        }
+    } else if let Some(mut remaining) = content_length {
+        let mut scratch = [0u8; STREAM_READ_SCRATCH_BYTES];
+        while remaining > 0 {
+            let max_step = remaining.min(scratch.len());
+            let Some(dst) = scratch.get_mut(..max_step) else {
+                break;
+            };
+            let read_fut = timeout_at(deadline, reader.read(dst));
+            let n = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(()),
+                r = read_fut => r
+                    .map_err(|_| PlatformApiError::Timeout { elapsed_ms: total_timeout_ms })?
+                    .map_err(|e| PlatformApiError::Transport {
+                        message: "byte stream read failed".to_owned(),
+                        source: Some(e),
+                    })?,
+            };
+            if n == 0 {
+                return Err(PlatformApiError::Transport {
+                    message: "truncated Content-Length byte stream".to_owned(),
+                    source: None,
+                });
+            }
+            remaining = remaining.saturating_sub(n);
+            if let Some(slice) = dst.get(..n) {
+                let payload = Bytes::copy_from_slice(slice);
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
+                    sent = tx.send(Ok(payload)) => {
+                        if sent.is_err() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        let mut scratch = [0u8; STREAM_READ_SCRATCH_BYTES];
+        loop {
+            let read_fut = timeout_at(deadline, reader.read(&mut scratch));
+            let n = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Ok(()),
+                r = read_fut => r
+                    .map_err(|_| PlatformApiError::Timeout { elapsed_ms: total_timeout_ms })?
+                    .map_err(|e| PlatformApiError::Transport {
+                        message: "byte stream read failed".to_owned(),
+                        source: Some(e),
+                    })?,
+            };
+            if n == 0 {
+                break;
+            }
+            if let Some(slice) = scratch.get(..n) {
+                let payload = Bytes::copy_from_slice(slice);
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
+                    sent = tx.send(Ok(payload)) => {
+                        if sent.is_err() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 mod curl;
 use curl::*;
 
@@ -904,5 +1467,463 @@ mod tests {
             0,
             "`--disable` must prevent `.curlrc` `location` from following redirects"
         );
+    }
+
+    async fn read_raw_http1_request(sock: &mut TcpStream) -> (String, Vec<u8>) {
+        let mut raw = Vec::new();
+        let mut scratch = [0u8; 4096];
+        let header_end = loop {
+            let n = sock.read(&mut scratch).await.expect("read req");
+            assert!(n > 0, "unexpected EOF before request headers completed");
+            raw.extend_from_slice(&scratch[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head_str = String::from_utf8_lossy(&raw[..header_end]).into_owned();
+        let content_len = head_str
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().expect("parse content-length"))
+            })
+            .unwrap_or(0);
+        while raw.len() < header_end + content_len {
+            let n = sock.read(&mut scratch).await.expect("read req body");
+            assert!(n > 0, "unexpected EOF while reading request body");
+            raw.extend_from_slice(&scratch[..n]);
+        }
+        (head_str, raw[header_end..header_end + content_len].to_vec())
+    }
+
+    #[tokio::test]
+    async fn send_bytes_preserves_binary_payloads_and_non_2xx_bodies_over_tcp_and_curl() {
+        let req_payload =
+            Bytes::from_static(&[0x00, 0x0a, 0x05, 0xff, 0x80, b'\r', b'\n', 0x00, 0xfe, 0x7f]);
+        let resp_payload: Vec<u8> = vec![
+            0x00, 0x00, 0x00, 0x00, 0x08, 0x08, 0x96, 0x01, 0xff, 0x00, 0xfe, 0x81, 0x00,
+        ];
+
+        // 1. Direct TcpStream Content-Length binary round-trip
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let expected_req = req_payload.clone();
+        let reply_bytes = resp_payload.clone();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let (head, body) = read_raw_http1_request(&mut sock).await;
+            assert!(head.starts_with("POST /aiserver.v1.GrokBotService/Test HTTP/1.1\r\n"));
+            assert_eq!(body.as_slice(), expected_req.as_ref());
+            let resp_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {}\r\n\r\n",
+                reply_bytes.len()
+            );
+            sock.write_all(resp_head.as_bytes()).await.expect("write");
+            sock.write_all(&reply_bytes).await.expect("write body");
+            sock.flush().await.expect("flush");
+        });
+
+        let resp = DefaultHttpTransport
+            .send_bytes(HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/aiserver.v1.GrokBotService/Test"),
+                headers: vec![("Content-Type".to_owned(), "application/proto".to_owned())],
+                body: Some(req_payload.clone()),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(3),
+            })
+            .await
+            .expect("send_bytes tcp");
+        server.await.expect("server");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.content_type.as_deref(), Some("application/proto"));
+        assert_eq!(resp.body.as_ref(), resp_payload.as_slice());
+
+        // 2. Direct TcpStream chunked binary + 401 Connect JSON non-2xx returned as Ok
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let chunked_reply = resp_payload.clone();
+        let server = tokio::spawn(async move {
+            // First connection: chunked binary 200 with 0-byte request body
+            let (mut sock1, _) = listener.accept().await.expect("accept 1");
+            let (head1, body1) = read_raw_http1_request(&mut sock1).await;
+            assert!(head1.to_ascii_lowercase().contains("content-length: 0\r\n"));
+            assert!(body1.is_empty());
+            sock1
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nTransfer-Encoding: chunked\r\n\r\n",
+                )
+                .await
+                .expect("write h1");
+            let mid = 5;
+            sock1
+                .write_all(format!("{mid:x}\r\n").as_bytes())
+                .await
+                .expect("c1");
+            sock1.write_all(&chunked_reply[..mid]).await.expect("c1b");
+            sock1.write_all(b"\r\n").await.expect("c1e");
+            let rem = chunked_reply.len() - mid;
+            sock1
+                .write_all(format!("{rem:x};ext=1\r\n").as_bytes())
+                .await
+                .expect("c2");
+            sock1.write_all(&chunked_reply[mid..]).await.expect("c2b");
+            sock1
+                .write_all(b"\r\n0\r\nX-Trailer: ok\r\n\r\n")
+                .await
+                .expect("c2e");
+
+            // Second connection: 429 Connect JSON error returned as Ok(HttpBytesResponse)
+            let (mut sock2, _) = listener.accept().await.expect("accept 2");
+            let _ = read_raw_http1_request(&mut sock2).await;
+            let err_json = br#"{"code":"resource_exhausted","message":"rate limited"}"#;
+            let h2 = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: 4\r\nContent-Length: {}\r\n\r\n",
+                err_json.len()
+            );
+            sock2.write_all(h2.as_bytes()).await.expect("write h2");
+            sock2.write_all(err_json).await.expect("write err");
+        });
+
+        let chunked_resp = DefaultHttpTransport
+            .send_bytes(HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/empty-req"),
+                headers: vec![("Content-Type".to_owned(), "application/proto".to_owned())],
+                body: Some(Bytes::new()),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(3),
+            })
+            .await
+            .expect("chunked send_bytes");
+        assert_eq!(chunked_resp.status, 200);
+        assert_eq!(chunked_resp.body.as_ref(), resp_payload.as_slice());
+
+        let err_resp = DefaultHttpTransport
+            .send_bytes(HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/err-req"),
+                headers: Vec::new(),
+                body: Some(Bytes::new()),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(3),
+            })
+            .await
+            .expect("non-2xx send_bytes returns Ok");
+        assert_eq!(err_resp.status, 429);
+        assert_eq!(err_resp.retry_after_ms, Some(4_000));
+        assert_eq!(err_resp.content_type.as_deref(), Some("application/json"));
+        assert_eq!(
+            err_resp.body.as_ref(),
+            br#"{"code":"resource_exhausted","message":"rate limited"}"#
+        );
+        server.await.expect("server 2");
+
+        // 3. Supervised curl binary round-trip (with 100 Continue + binary payload containing \0 and non-UTF8)
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind curl");
+        let addr = listener.local_addr().expect("addr curl");
+        let expected_req = req_payload.clone();
+        let reply_bytes = resp_payload.clone();
+        let curl_server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept curl");
+            let (_head, body) = read_raw_http1_request(&mut sock).await;
+            assert_eq!(body.as_slice(), expected_req.as_ref());
+            sock.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .await
+                .expect("100");
+            let resp_head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/proto\r\nContent-Length: {}\r\n\r\n",
+                reply_bytes.len()
+            );
+            sock.write_all(resp_head.as_bytes()).await.expect("200");
+            sock.write_all(&reply_bytes).await.expect("body");
+            sock.flush().await.expect("flush");
+        });
+
+        let curl_resp = send_curl_bytes(
+            HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/curl-binary"),
+                headers: vec![("Content-Type".to_owned(), "application/proto".to_owned())],
+                body: Some(req_payload),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(3),
+            },
+            false,
+        )
+        .await
+        .expect("send_curl_bytes");
+        curl_server.await.expect("curl server");
+        assert_eq!(curl_resp.status, 200);
+        assert_eq!(curl_resp.content_type.as_deref(), Some("application/proto"));
+        assert_eq!(curl_resp.body.as_ref(), resp_payload.as_slice());
+    }
+
+    #[tokio::test]
+    async fn open_byte_stream_streams_frames_handles_errors_and_cancels_on_drop() {
+        let frame1: &[u8] = &[0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0xff, 0x80, 0x01];
+        let frame2: &[u8] = &[0x02, 0x00, 0x00, 0x00, 0x02, b'{', b'}'];
+
+        // 1. Direct TcpStream chunked Connect binary stream
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let f1 = frame1.to_vec();
+        let f2 = frame2.to_vec();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let _ = read_raw_http1_request(&mut sock).await;
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/connect+proto\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )
+            .await
+            .expect("headers");
+            sock.write_all(format!("{:x}\r\n", f1.len()).as_bytes())
+                .await
+                .expect("f1 len");
+            sock.write_all(&f1).await.expect("f1");
+            sock.write_all(b"\r\n").await.expect("f1 crlf");
+            sock.flush().await.expect("flush 1");
+
+            sock.write_all(format!("{:x}\r\n", f2.len()).as_bytes())
+                .await
+                .expect("f2 len");
+            sock.write_all(&f2).await.expect("f2");
+            sock.write_all(b"\r\n0\r\n\r\n").await.expect("end");
+            sock.flush().await.expect("flush 2");
+        });
+
+        let mut stream = DefaultHttpTransport
+            .open_byte_stream(HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/watch"),
+                headers: vec![(
+                    "Content-Type".to_owned(),
+                    "application/connect+proto".to_owned(),
+                )],
+                body: Some(Bytes::from_static(&[0x00, 0x00, 0x00, 0x00, 0x00])),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(3),
+            })
+            .await
+            .expect("open_byte_stream");
+        assert_eq!(stream.status, 200);
+        assert_eq!(
+            stream.content_type.as_deref(),
+            Some("application/connect+proto")
+        );
+        let mut collected = Vec::new();
+        while let Some(item) = stream.chunks_rx.recv().await {
+            collected.extend_from_slice(&item.expect("chunk ok"));
+        }
+        server.await.expect("server");
+        let mut expected_total = Vec::from(frame1);
+        expected_total.extend_from_slice(frame2);
+        assert_eq!(collected, expected_total);
+
+        // 2. Supervised curl streaming + non-2xx error + drop cancellation
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind curl stream");
+        let addr = listener.local_addr().expect("addr curl stream");
+        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+        let f1_curl = frame1.to_vec();
+        let curl_server = tokio::spawn(async move {
+            // Connection 1: non-2xx 401
+            let (mut sock1, _) = listener.accept().await.expect("accept 1");
+            let _ = read_raw_http1_request(&mut sock1).await;
+            let body = br#"{"code":"unauthenticated","message":"invalid token"}"#;
+            sock1
+                .write_all(
+                    format!(
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("401");
+            sock1.write_all(body).await.expect("401 body");
+
+            // Connection 2: long-lived stream cancelled by dropping HttpByteStream
+            let (mut sock2, _) = listener.accept().await.expect("accept 2");
+            let _ = read_raw_http1_request(&mut sock2).await;
+            sock2
+                .write_all(
+                    b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/connect+proto\r\n\r\n",
+                )
+                .await
+                .expect("200");
+            sock2.write_all(&f1_curl).await.expect("f1");
+            sock2.flush().await.expect("flush");
+            let mut probe = [0u8; 16];
+            let _ = sock2.read(&mut probe).await;
+            let _ = closed_tx.send(());
+        });
+
+        let err = match open_curl_byte_stream(
+            HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/watch-401"),
+                headers: Vec::new(),
+                body: Some(Bytes::from_static(&[0x00, 0x00, 0x00, 0x00, 0x00])),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(3),
+            },
+            false,
+        )
+        .await
+        {
+            Ok(_) => panic!("expected 401 error"),
+            Err(err) => err,
+        };
+        assert!(matches!(
+            err,
+            PlatformApiError::AuthenticationFailed { status: 401, .. }
+        ));
+
+        let mut live_stream = open_curl_byte_stream(
+            HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/watch-cancel"),
+                headers: Vec::new(),
+                body: Some(Bytes::from_static(&[0x00, 0x00, 0x00, 0x00, 0x00])),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(10),
+            },
+            false,
+        )
+        .await
+        .expect("open_curl_byte_stream 200");
+        let first_chunk = live_stream
+            .chunks_rx
+            .recv()
+            .await
+            .expect("first chunk present")
+            .expect("first chunk ok");
+        assert_eq!(first_chunk.as_ref(), frame1);
+
+        // Drop the stream handle; _cancel_guard + ProcessGroupGuard must kill curl immediately.
+        drop(live_stream);
+        timeout(Duration::from_secs(3), closed_rx)
+            .await
+            .expect("curl stream socket must close promptly on drop")
+            .expect("closed signal");
+        curl_server.await.expect("curl server");
+
+        // 3. Direct TcpStream Content-Length, EOF-delimited, 200 Connection established, and drop cancellation
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind tcp extra");
+        let addr = listener.local_addr().expect("addr tcp extra");
+        let (tcp_closed_tx, tcp_closed_rx) = tokio::sync::oneshot::channel::<()>();
+        let f1_cl = frame1.to_vec();
+        let f2_eof = frame2.to_vec();
+        let tcp_server = tokio::spawn(async move {
+            // Connection 1: 200 Connection established tunnel banner + Content-Length stream
+            let (mut s1, _) = listener.accept().await.expect("accept s1");
+            let _ = read_raw_http1_request(&mut s1).await;
+            let h1 = format!(
+                "HTTP/1.1 200 Connection established\r\nProxy-Agent: mock\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: application/connect+proto\r\nContent-Length: {}\r\n\r\n",
+                f1_cl.len()
+            );
+            s1.write_all(h1.as_bytes()).await.expect("write h1");
+            s1.write_all(&f1_cl).await.expect("write f1_cl");
+
+            // Connection 2: EOF-delimited stream
+            let (mut s2, _) = listener.accept().await.expect("accept s2");
+            let _ = read_raw_http1_request(&mut s2).await;
+            s2.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n")
+                .await
+                .expect("write h2");
+            s2.write_all(&f2_eof).await.expect("write f2_eof");
+            drop(s2);
+
+            // Connection 3: TCP stream drop cancellation
+            let (mut s3, _) = listener.accept().await.expect("accept s3");
+            let _ = read_raw_http1_request(&mut s3).await;
+            s3.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/connect+proto\r\n\r\n\x01")
+                .await
+                .expect("write h3");
+            s3.flush().await.expect("flush h3");
+            let mut probe = [0u8; 8];
+            let _ = s3.read(&mut probe).await;
+            let _ = tcp_closed_tx.send(());
+        });
+
+        let mut s1 = DefaultHttpTransport
+            .open_byte_stream(HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/cl"),
+                headers: Vec::new(),
+                body: Some(Bytes::new()),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(3),
+            })
+            .await
+            .expect("cl stream");
+        let mut s1_bytes = Vec::new();
+        while let Some(c) = s1.chunks_rx.recv().await {
+            s1_bytes.extend_from_slice(&c.expect("s1 chunk"));
+        }
+        assert_eq!(s1_bytes, frame1);
+
+        let mut s2 = DefaultHttpTransport
+            .open_byte_stream(HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/eof"),
+                headers: Vec::new(),
+                body: Some(Bytes::new()),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(3),
+            })
+            .await
+            .expect("eof stream");
+        let mut s2_bytes = Vec::new();
+        while let Some(c) = s2.chunks_rx.recv().await {
+            s2_bytes.extend_from_slice(&c.expect("s2 chunk"));
+        }
+        assert_eq!(s2_bytes, frame2);
+
+        let mut s3 = DefaultHttpTransport
+            .open_byte_stream(HttpRequestSpec {
+                method: "POST",
+                url: format!("http://{addr}/tcp-cancel"),
+                headers: Vec::new(),
+                body: Some(Bytes::new()),
+                proxy: None,
+                force_direct_proxy: true,
+                connect_timeout: Duration::from_secs(2),
+                total_timeout: Duration::from_secs(10),
+            })
+            .await
+            .expect("tcp cancel stream");
+        let first = s3.chunks_rx.recv().await.expect("chunk").expect("ok");
+        assert_eq!(first.as_ref(), &[0x01]);
+        drop(s3);
+        timeout(Duration::from_secs(3), tcp_closed_rx)
+            .await
+            .expect("tcp socket must close promptly on drop")
+            .expect("tcp closed signal");
+        tcp_server.await.expect("tcp server");
     }
 }

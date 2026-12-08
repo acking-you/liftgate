@@ -8,6 +8,7 @@ members = [
     "crates/liftgate-v4a",
     "crates/liftgate-ts-sdk-compact",
     "crates/liftgate-http-transport",
+    "crates/liftgate-grok-bot-proto",
     "crates/liftgate-grounding-redirect",
     "crates/liftgate-codemode-js",
     "crates/liftgate-prompt-compact",
@@ -73,6 +74,7 @@ liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
 liftgate-v4a = { path = "crates/liftgate-v4a" }
 liftgate-ts-sdk-compact = { path = "crates/liftgate-ts-sdk-compact" }
 liftgate-http-transport = { path = "crates/liftgate-http-transport" }
+liftgate-grok-bot-proto = { path = "crates/liftgate-grok-bot-proto", default-features = false }
 liftgate-grounding-redirect = { path = "crates/liftgate-grounding-redirect" }
 liftgate-desktop-catalog = { path = "crates/liftgate-desktop-catalog" }
 base64 = "0.22.1"
