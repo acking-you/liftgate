@@ -137,6 +137,19 @@ condition names (say `quota_exhausted`), the request moves down. Pools and
 chains nest, and a graph can use another graph as a member or a stage
 (`{"kind": "route", "route": "backup"}`), so one fallback serves many graphs.
 
+Harness model menus name each model's instance (`Claude Opus 5.5 · Kiro Gateway`).
+A model that instances share side by side is listed once per instance as
+`model@instance`, so you can pick where it runs; picking one pins that instance,
+which then takes no fallback. Every other model keeps its id, and a request for a
+plain id is still shared out by weight. A graph's **Model menus** setting
+(`catalog.listing`) can list every model once instead (`merged`) or both (`all`).
+
+A **model group** offers several instances' models under one name: say
+`claude-opus-5-5` on `anthropic` and `kiro` with weights 1 and 3, or a name of your
+own for models the instances call differently. Only its members serve the name, and
+`<group>@<instance>` picks one. Add groups under **Model groups** on a graph in the
+dashboard, or with a `set_model_group` edit.
+
 ```bash
 lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
 lg route bind codex coding --commit      # Codex sessions use it; others keep the default

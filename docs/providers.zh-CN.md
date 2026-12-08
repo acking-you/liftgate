@@ -88,6 +88,10 @@ Liftgate 从不自行在实例或模型之间切换：所选实例返回的 `429
 
 路由图把实例组织起来。**并列组**让实例横向并列：合起来提供它们服务的所有模型；同一个模型有多个实例能服务时按权重分配（也可以按顺序、按负载或按剩余额度），每个会话固定在分到的实例上。**兜底链**让各层纵向排列：一次尝试在首字节之前失败、而错误类别命中下一层的条件（例如 `quota_exhausted`）时，请求转到下一层。并列组和兜底链可以互相嵌套；一张图还可以把另一张图当作成员或一层（`{"kind": "route", "route": "backup"}`），同一套兜底可以给多张图共用。
 
+Harness 的模型菜单会标出每个模型所在的实例（`Claude Opus 5.5 · Kiro Gateway`）。多个实例并列分担的模型按实例分别列为 `model@instance`，可以直接选在哪个实例上跑；选了就固定在这个实例上，不再走兜底。其余模型保留原来的 ID，直接请求原 ID 仍按权重分配。图的**模型菜单**设置（`catalog.listing`）可以改成每个模型只列一次（`merged`）或两种都列（`all`）。
+
+**组合模型**把多个实例的模型合成一个名字：比如 `claude-opus-5-5` 由 `anthropic` 和 `kiro` 按 1 : 3 分担，或者给各实例叫法不同的模型起一个统一的名字。只有成员接这个名字的请求，`<组合名>@<实例>` 指定单个成员。在面板里路由图的**组合模型**处添加，或用 `set_model_group` 编辑。
+
 ```bash
 lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
 lg route bind codex coding --commit      # Codex 的会话用这张图，其它照旧用默认图
