@@ -270,11 +270,28 @@ fn public_context_windows_follow_provider_docs() {
 
     let grok_bot = ProviderDriverKind::GrokBot;
     assert_eq!(
+        context_limits_for_driver("grok-bot-auto", grok_bot),
+        (256_000, 217_600)
+    );
+    assert_eq!(
+        context_limits_for_driver("grok-bot", grok_bot),
+        (256_000, 217_600)
+    );
+    assert_eq!(
         context_limits_for_driver("grok-4.5", grok_bot),
         (256_000, 217_600)
     );
     assert_eq!(
         context_limits_for_driver("grok-4.6", grok_bot),
+        (256_000, 217_600)
+    );
+    assert_eq!(
+        crate::model::context_limits("grok-bot-auto"),
+        (256_000, 217_600)
+    );
+    assert_eq!(crate::model::context_limits("grok-bot"), (256_000, 217_600));
+    assert_eq!(
+        crate::model::context_limits("grok-bot-auto-high"),
         (256_000, 217_600)
     );
 }
@@ -574,8 +591,8 @@ fn grok_bot_driver_defaults_capabilities_and_bridge_rules() {
     assert_eq!(driver.default_api_key_env(), None);
     assert!(driver.child_api_key_envs().is_empty());
     assert_eq!(driver.default_binary_name(), None);
-    assert_eq!(driver.default_primary_model(), "grok-4.5");
-    assert_eq!(driver.default_fast_model(), "grok-4.5");
+    assert_eq!(driver.default_primary_model(), "grok-bot-auto");
+    assert_eq!(driver.default_fast_model(), "grok-bot-auto");
     assert_eq!(driver.default_instance_id_prefix(), ProviderId::GROK_BOT);
     assert!(!driver.uses_isolated_state_dir());
 
@@ -621,13 +638,33 @@ fn grok_bot_driver_defaults_capabilities_and_bridge_rules() {
 
     let models = builtin_models_for_driver(ProviderDriverKind::GrokBot);
     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, vec!["grok-4.5"]);
+    assert_eq!(ids, vec!["grok-bot-auto"]);
+    assert_eq!(models[0].display_name, "Grok Bot Auto");
+    assert_eq!(models[0].max_output_tokens, 65_536);
     for m in &models {
         assert_eq!(m.context_window_tokens, 256_000);
         assert_eq!(m.auto_compact_token_limit, 217_600);
         assert!(m.supports_reasoning);
         assert!(m.supports_vision);
     }
+
+    // Legacy persisted `grok-4.5` placeholder defaults on GrokBot migrate cleanly to `grok-bot-auto`.
+    let mut legacy = ProviderRegistryConfig::default();
+    let gb = legacy.get_mut(&ProviderId::grok_bot()).unwrap();
+    gb.default_model = ModelId::try_new("grok-4.5").unwrap();
+    gb.fast_model = Some(ModelId::try_new("grok-4.5").unwrap());
+    gb.title_model = Some(ModelId::try_new("grok-4.5").unwrap());
+    let migrated = legacy.normalized();
+    let gb = migrated.get(&ProviderId::grok_bot()).unwrap();
+    assert_eq!(gb.default_model.as_str(), "grok-bot-auto");
+    assert_eq!(
+        gb.fast_model.as_ref().map(ModelId::as_str),
+        Some("grok-bot-auto")
+    );
+    assert_eq!(
+        gb.title_model.as_ref().map(ModelId::as_str),
+        Some("grok-bot-auto")
+    );
 
     assert!(
         builtin_provider_profiles()

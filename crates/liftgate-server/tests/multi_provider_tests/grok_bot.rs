@@ -9,10 +9,11 @@ use liftgate_grok_bot_proto::{
     messages::{
         AvailableModel as ProtoAvailableModel, AvailableModelsResponse, CreateGrokBotAgentRequest,
         CreateGrokBotAgentResponse, GetCurrentPeriodUsageResponse,
-        GetGrokBotRuntimeCapabilitiesResponse, GetSandAccessStatusResponse,
-        GetSandUsageStatusResponse, GrokBotAgent, GrokBotAgentHarnessKind, GrokBotAgentLiveState,
-        GrokBotHarnessRefusal, GrokBotRuntimeCapabilities, GrokBotTemporalHarnessMode,
-        GrokBotTranscriptEntry, GrokBotTranscriptWatchAgentState, GrokBotTranscriptWatchConnected,
+        GetGrokBotAgentPreferenceResponse, GetGrokBotRuntimeCapabilitiesResponse,
+        GetSandAccessStatusResponse, GetSandUsageStatusResponse, GrokBotAgent,
+        GrokBotAgentHarnessKind, GrokBotAgentLiveState, GrokBotHarnessRefusal,
+        GrokBotRuntimeCapabilities, GrokBotTemporalHarnessMode, GrokBotTranscriptEntry,
+        GrokBotTranscriptWatchAgentState, GrokBotTranscriptWatchConnected,
         GrokBotTranscriptWatchFrame, GrokBotTranscriptWatchPayload,
         GrokBotTranscriptWatchReplyPreview, GrokBotTranscriptWatchRows,
         GrokBotTranscriptWatchTurnFailed, GrokBotTurnFailureAccount, GrokBotTurnFailureCode,
@@ -22,19 +23,19 @@ use liftgate_grok_bot_proto::{
         IssueGrokBotUserComputerCredentialResponse, ListGrokBotAgentsResponse,
         PollGrokBotUserComputerRequestsResponse, ProtoTimestamp, RPC_AVAILABLE_MODELS,
         RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_GET_CURRENT_PERIOD_USAGE,
-        RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES, RPC_GET_SAND_ACCESS_STATUS,
-        RPC_GET_SAND_USAGE_STATUS, RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL,
-        RPC_LIST_GROK_BOT_AGENTS, RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS,
-        RPC_SEND_GROK_BOT_USER_MESSAGE, RPC_SET_GROK_BOT_AGENT_CLIENT_STATE,
-        RPC_SET_GROK_BOT_AGENT_PREFERENCE, RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
-        RPC_WATCH_GROK_BOT_TRANSCRIPTS, RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS,
-        RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE, SandAccessBlockReason, SandAccessState,
-        SendGrokBotUserMessageRequest, SendGrokBotUserMessageResponse,
-        SetGrokBotAgentClientStateResponse, SetGrokBotAgentPreferenceResponse,
-        SubmitGrokBotUserComputerResponsesRequest, SubmitGrokBotUserComputerResponsesResponse,
-        WatchGrokBotUserComputerConnected, WatchGrokBotUserComputerEventPayload,
-        WatchGrokBotUserComputerNotify, WatchGrokBotUserComputerRequestsEvent,
-        WithdrawGrokBotUserComputerPresenceResponse,
+        RPC_GET_GROK_BOT_AGENT_PREFERENCE, RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES,
+        RPC_GET_SAND_ACCESS_STATUS, RPC_GET_SAND_USAGE_STATUS,
+        RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL, RPC_LIST_GROK_BOT_AGENTS,
+        RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS, RPC_SEND_GROK_BOT_USER_MESSAGE,
+        RPC_SET_GROK_BOT_AGENT_CLIENT_STATE, RPC_SET_GROK_BOT_AGENT_PREFERENCE,
+        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES, RPC_WATCH_GROK_BOT_TRANSCRIPTS,
+        RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS, RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE,
+        SandAccessBlockReason, SandAccessState, SendGrokBotUserMessageRequest,
+        SendGrokBotUserMessageResponse, SetGrokBotAgentClientStateResponse,
+        SetGrokBotAgentPreferenceResponse, SubmitGrokBotUserComputerResponsesRequest,
+        SubmitGrokBotUserComputerResponsesResponse, WatchGrokBotUserComputerConnected,
+        WatchGrokBotUserComputerEventPayload, WatchGrokBotUserComputerNotify,
+        WatchGrokBotUserComputerRequestsEvent, WithdrawGrokBotUserComputerPresenceResponse,
     },
 };
 use liftgate_types::acp::AcpPromptBlock;
@@ -170,6 +171,15 @@ async fn spawn_mock_grok_bot_server(state: Arc<MockConnectState>) -> String {
                         temporal_creation_enabled: true,
                         ..GrokBotRuntimeCapabilities::default()
                     }),
+                })
+            }),
+        )
+        .route(
+            RPC_GET_GROK_BOT_AGENT_PREFERENCE,
+            post(|| async {
+                proto_response(&GetGrokBotAgentPreferenceResponse {
+                    enabled: true,
+                    ..GetGrokBotAgentPreferenceResponse::default()
                 })
             }),
         )
@@ -687,7 +697,7 @@ async fn grok_bot_responses_and_messages_stream_deltas_and_resume_client_tools()
                 .header("x-liftgate-session-id", "sess-gb-oai-1")
                 .body(Body::from(
                     json!({
-                        "model": "grok-4.5",
+                        "model": "grok-bot-auto",
                         "stream": true,
                         "input": "Inspect Cargo.toml",
                         "tools": [{
@@ -765,7 +775,7 @@ async fn grok_bot_responses_and_messages_stream_deltas_and_resume_client_tools()
                 .header("x-liftgate-session-id", "sess-gb-oai-1")
                 .body(Body::from(
                     json!({
-                        "model": "grok-4.5",
+                        "model": "grok-bot-auto",
                         "stream": true,
                         "previous_response_id": prev_resp_id,
                         "input": [{
@@ -827,7 +837,7 @@ async fn grok_bot_responses_and_messages_stream_deltas_and_resume_client_tools()
                 .header("x-claude-session-id", "sess-gb-anth-1")
                 .body(Body::from(
                     json!({
-                        "model": "grok-4.5",
+                        "model": "grok-bot-auto",
                         "max_tokens": 256,
                         "stream": true,
                         "messages": [{ "role": "user", "content": "Explain routing" }],
@@ -869,7 +879,7 @@ async fn grok_bot_responses_and_messages_stream_deltas_and_resume_client_tools()
                 .header("x-claude-session-id", "sess-gb-anth-1")
                 .body(Body::from(
                     json!({
-                        "model": "grok-4.5",
+                        "model": "grok-bot-auto",
                         "max_tokens": 256,
                         "stream": true,
                         "messages": [
@@ -944,7 +954,7 @@ async fn grok_bot_probe_discovers_models_marks_verified_and_reads_quota_with_est
     assert_eq!(probe["ok"], true);
     assert_eq!(probe["provider_id"], "grok-bot");
     assert_eq!(probe["driver"], "grok_bot");
-    assert_eq!(probe["models_discovered"], 2);
+    assert_eq!(probe["models_discovered"], 3);
 
     let (status, detail) = api(
         &router,
@@ -962,13 +972,24 @@ async fn grok_bot_probe_discovers_models_marks_verified_and_reads_quota_with_est
 
     let (status, models) = api(&router, "GET", "/p/grok-bot/v1/models", None, None).await;
     assert_eq!(status, StatusCode::OK, "{models}");
+    let model_ids: Vec<&str> = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert_eq!(
+        model_ids.first().copied(),
+        Some("grok-bot-auto"),
+        "grok-bot-auto must be the first advertised model: {models}"
+    );
     assert!(
-        models["data"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|m| m["id"] == "grok-4.6"),
+        model_ids.contains(&"grok-4.6"),
         "discovered model grok-4.6 must appear in /p/grok-bot/v1/models: {models}"
+    );
+    assert!(
+        !model_ids.contains(&"grok-bot"),
+        "convenience alias grok-bot must not duplicate the advertised catalog: {models}"
     );
 
     // 2. Plan quota (`GET /api/telemetry/quota?provider=grok-bot`) reads `GetSandUsageStatus`
@@ -1022,7 +1043,7 @@ impl liftgate_server::agy_instances::ManagedAgyBackend for FallbackAgyBackend {}
 impl AcpBackend for FallbackAgyBackend {
     fn available_models(&self) -> Vec<AvailableModel> {
         vec![AvailableModel {
-            model_id: "grok-4.5".to_owned(),
+            model_id: "grok-bot-auto".to_owned(),
             name: "Fallback Grok".to_owned(),
         }]
     }
@@ -1033,7 +1054,7 @@ impl AcpBackend for FallbackAgyBackend {
             modes: ModesCatalog::default(),
             models: ModelsCatalog {
                 available_models: self.available_models(),
-                current_model_id: Some("grok-4.5".to_owned()),
+                current_model_id: Some("grok-bot-auto".to_owned()),
             },
         })
     }
@@ -1154,7 +1175,7 @@ async fn grok_bot_route_failover_on_free_tier_busy_and_quota_exhausted() {
                 .uri("/p/route:gb-failover/v1/responses")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "model": "grok-4.5", "input": "hi", "stream": false }).to_string(),
+                    json!({ "model": "grok-bot-auto", "input": "hi", "stream": false }).to_string(),
                 ))
                 .unwrap(),
         )
@@ -1206,7 +1227,7 @@ async fn grok_bot_route_failover_on_free_tier_busy_and_quota_exhausted() {
                 .uri("/p/route:gb-failover/v1/responses")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "model": "grok-4.5", "input": "hi again", "stream": false })
+                    json!({ "model": "grok-bot-auto", "input": "hi again", "stream": false })
                         .to_string(),
                 ))
                 .unwrap(),
@@ -1255,7 +1276,7 @@ async fn grok_bot_auxiliary_turn_is_ephemeral_and_disable_evicts_worker() {
                 .header("x-liftgate-session-id", "sess-gb-warm-1")
                 .body(Body::from(
                     json!({
-                        "model": "grok-4.5",
+                        "model": "grok-bot-auto",
                         "stream": false,
                         "input": "Check README.md",
                         "tools": [{
@@ -1293,7 +1314,7 @@ async fn grok_bot_auxiliary_turn_is_ephemeral_and_disable_evicts_worker() {
                 .header("x-claude-session-id", "sess-gb-warm-1")
                 .body(Body::from(
                     json!({
-                        "model": "grok-4.5",
+                        "model": "grok-bot-auto",
                         "max_tokens": 64,
                         "stream": false,
                         "system": "You name conversations so the user can find them later.",
@@ -1333,4 +1354,114 @@ async fn grok_bot_auxiliary_turn_is_ephemeral_and_disable_evicts_worker() {
             .is_none(),
         "disabling grok-bot must immediately evict its cached worker"
     );
+}
+
+#[tokio::test]
+async fn grok_bot_auto_and_alias_route_automatically_without_provider_prefix() {
+    let mock = MockConnectState::new(MockSendMode::StreamReply {
+        preview_chunks: vec!["PONG".to_owned()],
+    });
+    let endpoint = spawn_mock_grok_bot_server(Arc::clone(&mock)).await;
+    let reg = configure_grok_bot_registry(&endpoint);
+    // Keep `agy` as active default provider; `grok-bot` has stored vault credentials so it
+    // enters the automatic default pool alongside `agy`.
+    let (router, telemetry) = build_test_router(reg, None);
+
+    // 1. Default `/v1/models` advertises `grok-bot-auto` cleanly without duplicating `grok-bot`,
+    //    and `GET /v1/models/grok-bot` resolves the alias to `grok-bot` with its 256k limits.
+    let (status, models) = api(&router, "GET", "/v1/models", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    let ids: Vec<&str> = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&"grok-bot-auto"),
+        "default /v1/models must include grok-bot-auto: {models}"
+    );
+    assert!(
+        !ids.contains(&"grok-bot"),
+        "default /v1/models must not duplicate grok-bot alias: {models}"
+    );
+
+    let (status, card) = api(&router, "GET", "/v1/models/grok-bot", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["id"], "grok-bot");
+    assert_eq!(card["context_window"], 256_000, "{card}");
+
+    // 2. `POST /v1/responses` WITHOUT `/p/grok-bot` with `model: "grok-bot-auto"` routes straight
+    //    to `grok-bot`!
+    let resp_auto = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-auto",
+                        "stream": true,
+                        "input": "Reply PONG"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_auto.status(), StatusCode::OK);
+    let sse_auto = String::from_utf8(
+        to_bytes(resp_auto.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(sse_auto.contains("PONG"), "{sse_auto}");
+
+    // 3. `POST /v1/responses` WITHOUT `/p/grok-bot` with alias `model: "grok-bot"` normalizes to
+    //    `grok-bot-auto`, routes to `grok-bot`, and records `grok-bot-auto` as `resolved_model`!
+    let resp_alias = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot",
+                        "stream": true,
+                        "input": "Reply PONG"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_alias.status(), StatusCode::OK);
+    let sse_alias = String::from_utf8(
+        to_bytes(resp_alias.into_body(), 1 << 20)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(sse_alias.contains("PONG"), "{sse_alias}");
+
+    // Both requests ran on `grok-bot` (2 Connect RPC messages sent) and recorded `grok-bot-auto`.
+    assert_eq!(mock.sent_messages.lock().unwrap().len(), 2);
+    let (_, _, _, recent_tasks) = telemetry.snapshot_tasks();
+    assert!(
+        recent_tasks.len() >= 2,
+        "expected both turns in telemetry snapshot"
+    );
+    for task in recent_tasks.iter().take(2) {
+        assert_eq!(task.provider_id, "grok-bot");
+        assert_eq!(task.resolved_model, "grok-bot-auto");
+    }
 }

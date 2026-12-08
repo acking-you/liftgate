@@ -58,8 +58,12 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 | `grok-bot` | 云端 RPC 会话 | `aiserver.v1.GrokBotService`（`api2.cursor.sh` Connect RPC） | 本机 `Grok Bot.app` 登录（`sand-secrets.json`），或 `lg provider login grok-bot` 浏览器 PKCE 登录 |
 
 **Grok Bot（`grok-bot`）。** Grok Bot 没有公开 REST API 或本地 CLI 服务，因此 Liftgate 通过
-`https://api2.cursor.sh` 上的 `aiserver.v1.GrokBotService` Connect RPC 接入（默认模型 `grok-4.5`，
-含 `grok-4.6` 及 `AiService/AvailableModels` 实时模型发现）。内置的 `grok-bot` 实例默认直接识别本机
+`https://api2.cursor.sh` 上的 `aiserver.v1.GrokBotService` Connect RPC 接入。由于标准账号上 Grok Bot
+由云端自动路由模型（`GetGrokBotAgentPreference.enabled == false`），Liftgate 为其提供专属模型 ID
+`grok-bot-auto`（**Grok Bot Auto**，256K 上下文；同时支持 `"grok-bot"` 模型别名，因此无需 `-P grok-bot`
+也能在默认池中直接路由到 `grok-bot`，且不会与 `grok-acp` 的 `grok-4.5`/`4.6`/`4.7` 冲突）；若账号开启了模型选择
+（`enabled == true`），`grok-bot-auto` 保持首位，后接 `AiService/AvailableModels` 实时发现的可选模型。内置的
+`grok-bot` 实例默认直接识别本机
 `Grok Bot.app` 的 `sand-secrets.json`（macOS `~/Library/Application Support/Grok Bot/sand-secrets.json`、
 Linux `$XDG_CONFIG_HOME/Grok Bot/sand-secrets.json`、Windows `%APPDATA%\Grok Bot\sand-secrets.json`
 或环境变量 `SAND_USER_DATA_DIR`）：就绪探测只检查文件结构，保证 `lg start` 与 `lg provider list`
@@ -71,7 +75,8 @@ Linux `$XDG_CONFIG_HOME/Grok Bot/sand-secrets.json`、Windows `%APPDATA%\Grok Bo
 实例在后台创建专用的隐藏 Bridge Agent（不在 `Grok Bot.app` 侧边栏展示，也不触发桌面通知），按实例多路复用
 `WatchGrokBotTranscripts` 流式输出与 `WatchGrokBotUserComputerRequests`（`desktop_mcp_op`）反向工具通道：
 客户端 Harness 工具与 0-RTT 虚拟化工具搜索 / Spill 读取均在内存桥接，同时显式关闭 `shell`、`messages_op`
-与 `url_file_transfer`，确保宿主机命令始终只由本地 Harness 按其自身权限执行。
+与 `url_file_transfer`，确保宿主机命令始终只由本地 Harness 按其自身权限执行；当上游未开放桌面连接器时，
+自动回退到带前缀抑制的流式 XML（`<agy_tool_call>`）工具调用通道，继续在本地完成 0-RTT 与客户端工具执行。
 
 **就绪状态。** 每个 Provider 处于 `ready`（就绪）、`missing_credentials`（缺少密钥）或
 `disabled`（已停用）。`lg provider`、`lg top` 与面板都会显示；`lg top` 的 `p` 键和面板的

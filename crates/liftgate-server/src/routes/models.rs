@@ -673,10 +673,12 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
             Err(err) => return err.into_openai_response(),
         }
     };
-    let requested = view
-        .entries
-        .iter()
-        .find(|e| e.model.model_id.eq_ignore_ascii_case(&model_id));
+    let lookup_model_id = liftgate_types::model::normalize_grok_bot_model_alias(&model_id);
+    let requested = view.entries.iter().find(|e| {
+        e.model
+            .model_id
+            .eq_ignore_ascii_case(lookup_model_id.as_ref())
+    });
     let resolved_prov: &ProviderProfileConfig = requested.map_or(&view.preferred, |e| &e.profile);
     let prov_default = view.default_model.clone();
     let available: Vec<AvailableModel> = view.entries.iter().map(|e| e.model.clone()).collect();
@@ -697,10 +699,10 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
     };
     if effective_lookup
         .as_deref()
-        .is_none_or(|mapped| mapped.eq_ignore_ascii_case(&model_id))
+        .is_none_or(|mapped| mapped.eq_ignore_ascii_case(lookup_model_id.as_ref()))
         && let Some(exact) = available
             .iter()
-            .find(|m| m.model_id.eq_ignore_ascii_case(&model_id))
+            .find(|m| m.model_id.eq_ignore_ascii_case(lookup_model_id.as_ref()))
     {
         let display = if exact.name.is_empty() {
             exact.model_id.clone()
@@ -710,15 +712,12 @@ async fn handle_get_model_for_uri<B: AcpBackend>(
         let meta = ProviderModelMeta::new(&state, resolved_prov);
         let served = requested.map_or(exact.model_id.as_str(), CatalogEntry::served);
         let via = requested.map_or(meta.label.as_str(), |e| e.via.as_str());
-        return Json(build_model_card(
-            exact.model_id.clone(),
-            served,
-            display,
-            now,
-            &meta,
-            via,
-        ))
-        .into_response();
+        let card_id = if lookup_model_id.eq_ignore_ascii_case(&model_id) {
+            exact.model_id.clone()
+        } else {
+            model_id
+        };
+        return Json(build_model_card(card_id, served, display, now, &meta, via)).into_response();
     }
     let lookup_id = effective_lookup.as_deref().unwrap_or(&model_id);
     let resolved =

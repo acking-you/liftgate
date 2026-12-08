@@ -344,6 +344,29 @@ impl ProviderRegistryConfig {
                     profile.title_model = Some(tm);
                 }
             }
+            if profile.driver == ProviderDriverKind::GrokBot
+                && let Ok(auto_model) = ModelId::try_new(crate::model::GROK_BOT_AUTO_MODEL_ID)
+            {
+                // Migrate the pre-release `grok-4.5` placeholder default to `grok-bot-auto` so
+                // persisted profiles stop colliding with `grok-acp`'s `grok-4.5`.
+                if profile.default_model.as_str() == "grok-4.5" {
+                    profile.default_model = auto_model.clone();
+                }
+                if profile
+                    .fast_model
+                    .as_ref()
+                    .is_some_and(|m| m.as_str() == "grok-4.5")
+                {
+                    profile.fast_model = Some(auto_model.clone());
+                }
+                if profile
+                    .title_model
+                    .as_ref()
+                    .is_some_and(|m| m.as_str() == "grok-4.5")
+                {
+                    profile.title_model = Some(auto_model);
+                }
+            }
         }
         if !self.providers.iter().any(|p| p.id == self.active_provider) {
             self.active_provider = ProviderId::agy();

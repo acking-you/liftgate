@@ -924,10 +924,12 @@ async fn probe_discover_models_plan_quota_and_401_oauth_refresh_retry() {
     assert_eq!(state.oauth_refresh_count.load(Ordering::SeqCst), 1);
     assert_eq!(probe.instance_id, "grok-bot");
     assert_eq!(probe.team_id, Some(77));
-    assert_eq!(probe.models.len(), 2);
-    assert_eq!(probe.models[0].id, "grok-4.5");
+    assert_eq!(probe.models.len(), 3);
+    assert_eq!(probe.models[0].id, "grok-bot-auto");
+    assert_eq!(probe.models[0].display_name, "Grok Bot Auto");
     assert_eq!(probe.models[0].context_window_tokens, 256_000);
-    assert_eq!(probe.models[1].id, "grok-4.6");
+    assert_eq!(probe.models[1].id, "grok-4.5");
+    assert_eq!(probe.models[2].id, "grok-4.6");
 
     // Verify `read_plan_quota` maps `GetSandUsageStatus` + `GetCurrentPeriodUsage`.
     let quota = pool.read_plan_quota(&cfg).await.expect("read_plan_quota");
@@ -1177,7 +1179,7 @@ async fn cold_and_warm_streaming_with_reply_preview_diffing_blobs_omitted_rows_a
         .execute_turn(
             &cfg,
             GrokBotTurnRequest {
-                model: "grok-4.5".to_owned(),
+                model: "grok-bot-auto".to_owned(),
                 response_id: Some("resp_1".to_owned()),
                 system_instructions: Some("Use workspace tools only.".to_owned()),
                 messages: turn1_msgs.clone(),
@@ -1210,8 +1212,13 @@ async fn cold_and_warm_streaming_with_reply_preview_diffing_blobs_omitted_rows_a
         stop_reason: "end_turn".to_owned(),
     }));
 
-    // Verify hidden Bridge Agent state & attachment upload security invariant.
+    // Verify hidden Bridge Agent state, skipped SetGrokBotAgentPreference for `grok-bot-auto`,
+    // and attachment upload security invariant.
     assert_eq!(state.create_temporal_count.load(Ordering::SeqCst), 1);
+    assert!(
+        state.preference_requests.lock().unwrap().is_empty(),
+        "grok-bot-auto must skip SetGrokBotAgentPreference RPC"
+    );
     {
         let hides = state.hide_state_requests.lock().unwrap();
         assert_eq!(hides.len(), 1);
@@ -1239,7 +1246,7 @@ async fn cold_and_warm_streaming_with_reply_preview_diffing_blobs_omitted_rows_a
         .execute_turn(
             &cfg,
             GrokBotTurnRequest {
-                model: "grok-4.5".to_owned(),
+                model: "grok-bot".to_owned(),
                 previous_response_id: Some("resp_1".to_owned()),
                 response_id: Some("resp_2".to_owned()),
                 system_instructions: Some("Use workspace tools only.".to_owned()),
@@ -1268,6 +1275,10 @@ async fn cold_and_warm_streaming_with_reply_preview_diffing_blobs_omitted_rows_a
         })
         .collect();
     assert_eq!(text2, "Warm reply part 1. Omitted part 2!");
+    assert!(
+        state.preference_requests.lock().unwrap().is_empty(),
+        "grok-bot alias must also skip SetGrokBotAgentPreference RPC"
+    );
     assert!(
         !state.blob_get_had_auth_header.load(Ordering::SeqCst),
         "presigned blob GET must never leak Cursor Authorization header"
@@ -1520,7 +1531,7 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
         .execute_turn(
             &cfg,
             GrokBotTurnRequest {
-                model: "grok-4.5".to_owned(),
+                model: "grok-bot-auto".to_owned(),
                 conversation_key: Some("conv-mcp-1".to_owned()),
                 response_id: Some("resp_mcp_1".to_owned()),
                 messages: turn1_msgs.clone(),
@@ -1584,7 +1595,7 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
         .execute_turn(
             &cfg,
             GrokBotTurnRequest {
-                model: "grok-4.5".to_owned(),
+                model: "grok-bot-auto".to_owned(),
                 conversation_key: Some("conv-mcp-1".to_owned()),
                 previous_response_id: Some("resp_mcp_1".to_owned()),
                 response_id: Some("resp_mcp_2".to_owned()),
@@ -2029,13 +2040,15 @@ async fn probe_converges_models_when_agent_preference_locked_and_keeps_quota_not
     let cfg = build_vault_config(&base_url, "tok_locked");
     let pool = GrokBotInstancePool::new();
 
-    // 1. When `GetGrokBotAgentPreference.enabled == false`, discover_models converges to `[grok-4.5]`.
+    // 1. When `GetGrokBotAgentPreference.enabled == false`, discover_models converges to
+    //    `[grok-bot-auto]` ("Grok Bot Auto").
     let probe = pool.probe_instance(&cfg).await.expect("locked probe");
     assert_eq!(probe.models.len(), 1);
-    assert_eq!(probe.models[0].id, "grok-4.5");
+    assert_eq!(probe.models[0].id, "grok-bot-auto");
+    assert_eq!(probe.models[0].display_name, "Grok Bot Auto");
     assert_eq!(probe.models[0].context_window_tokens, 256_000);
 
-    // 2. When `main_default` names a different server default while locked, converge to that id.
+    // 2. Even when `main_default` names a backend id while locked, advertise `[grok-bot-auto]`.
     *state.agent_preference_response.lock().unwrap() = Some(GetGrokBotAgentPreferenceResponse {
         enabled: false,
         main_default: Some(GrokBotAgentPreference {
@@ -2050,13 +2063,15 @@ async fn probe_converges_models_when_agent_preference_locked_and_keeps_quota_not
         .await
         .expect("locked main_default");
     assert_eq!(probe_default.models.len(), 1);
-    assert_eq!(probe_default.models[0].id, "grok-4.6");
+    assert_eq!(probe_default.models[0].id, "grok-bot-auto");
+    assert_eq!(probe_default.models[0].display_name, "Grok Bot Auto");
 
-    // 2b. When `GetGrokBotAgentPreference` returns `PermissionDenied`, converge to `[grok-4.5]`.
+    // 2b. When `GetGrokBotAgentPreference` returns `PermissionDenied`, converge to `[grok-bot-auto]`.
     *state.agent_preference_response.lock().unwrap() = None;
     let probe_denied = pool.probe_instance(&cfg).await.expect("permission denied");
     assert_eq!(probe_denied.models.len(), 1);
-    assert_eq!(probe_denied.models[0].id, "grok-4.5");
+    assert_eq!(probe_denied.models[0].id, "grok-bot-auto");
+    assert_eq!(probe_denied.models[0].display_name, "Grok Bot Auto");
 
     // 3. Quota meter must NOT attach Cursor monthly `GetCurrentPeriodUsage.display_message`
     //    when `GetSandUsageStatus.usage_percent` supplied `remaining`.
@@ -2344,7 +2359,7 @@ async fn xml_tool_call_fallback_streams_with_holdback_handles_local_0rtt_and_war
         .execute_turn(
             &cfg,
             GrokBotTurnRequest {
-                model: "grok-4.5".to_owned(),
+                model: "grok-bot-auto".to_owned(),
                 conversation_key: Some("conv-xml-1".to_owned()),
                 response_id: Some("resp_xml_1".to_owned()),
                 messages: turn1_msgs.clone(),
@@ -2424,7 +2439,7 @@ async fn xml_tool_call_fallback_streams_with_holdback_handles_local_0rtt_and_war
         .execute_turn(
             &cfg,
             GrokBotTurnRequest {
-                model: "grok-4.5".to_owned(),
+                model: "grok-bot-auto".to_owned(),
                 conversation_key: Some("conv-xml-1".to_owned()),
                 response_id: Some("resp_xml_2".to_owned()),
                 previous_response_id: Some("resp_xml_1".to_owned()),

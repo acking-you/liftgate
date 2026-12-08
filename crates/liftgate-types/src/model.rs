@@ -35,6 +35,44 @@ const _: () = {
     );
 };
 
+/// Canonical synthetic auto-routed model identifier for `ProviderDriverKind::GrokBot`.
+pub const GROK_BOT_AUTO_MODEL_ID: &str = "grok-bot-auto";
+
+/// Normalizes caller-supplied Grok Bot model aliases (`"grok-bot"` → `"grok-bot-auto"`,
+/// preserving any `@<instance>` qualifier or trailing effort suffix).
+///
+/// Returns `Cow::Borrowed` untouched for every other model ID.
+#[must_use]
+pub fn normalize_grok_bot_model_alias(raw: &str) -> std::borrow::Cow<'_, str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return std::borrow::Cow::Borrowed(raw);
+    }
+    let (head, qualifier) = match trimmed.rsplit_once('@') {
+        Some((base, suffix)) if !base.is_empty() && !suffix.is_empty() => (base, Some(suffix)),
+        _ => (trimmed, None),
+    };
+    let (base, effort) = split_known_effort_suffix(head);
+    if base.eq_ignore_ascii_case("grok-bot") {
+        let mut out = String::with_capacity(
+            GROK_BOT_AUTO_MODEL_ID.len()
+                + effort.map_or(0, |e| 1 + e.as_suffix().len())
+                + qualifier.map_or(0, |q| 1 + q.len()),
+        );
+        out.push_str(GROK_BOT_AUTO_MODEL_ID);
+        if let Some(e) = effort {
+            out.push('-');
+            out.push_str(e.as_suffix());
+        }
+        if let Some(q) = qualifier {
+            out.push('@');
+            out.push_str(q);
+        }
+        return std::borrow::Cow::Owned(out);
+    }
+    std::borrow::Cow::Borrowed(raw)
+}
+
 /// Advertised context window and client compaction threshold for the ACP transport.
 #[must_use]
 pub fn context_limits(model_id: &str) -> (u64, u64) {
@@ -45,6 +83,9 @@ pub fn context_limits(model_id: &str) -> (u64, u64) {
     }
     if lower.starts_with("gpt-5") {
         return (400_000, 272_000);
+    }
+    if lower.starts_with("grok-bot") {
+        return (256_000, 217_600);
     }
     if lower.starts_with("grok-") {
         return (256_000, 215_000);
@@ -79,7 +120,9 @@ pub fn resolve_model_id(
     };
     let raw_stripped = strip_context_window_tag(raw_input);
     let decoded_desktop = decode_claude_desktop_route_id(raw_stripped);
-    let raw = decoded_desktop.as_deref().unwrap_or(raw_stripped);
+    let raw_decoded = decoded_desktop.as_deref().unwrap_or(raw_stripped);
+    let alias_normalized = normalize_grok_bot_model_alias(raw_decoded);
+    let raw = alias_normalized.as_ref();
 
     // 1. Exact match in ACP catalog — except when caller kept a `-high` or `-xhigh` model while
     //    explicitly lowering `--effort` (`-high` -> `low`/`medium`; `-xhigh` -> `low`/`medium`/`high`).
@@ -859,5 +902,46 @@ mod tests {
         );
         let neon_low_route = encode_claude_desktop_route_id("gemini-4-neon-low");
         assert!(neon_low_route.starts_with("claude-haiku-5-5-lg--"));
+    }
+
+    #[test]
+    fn grok_bot_auto_and_alias_resolve_cleanly_without_gemini_fast_misclassification() {
+        assert_eq!(normalize_grok_bot_model_alias("grok-bot"), "grok-bot-auto");
+        assert_eq!(normalize_grok_bot_model_alias("GROK-BOT"), "grok-bot-auto");
+        assert_eq!(
+            normalize_grok_bot_model_alias("grok-bot@grok-bot-2"),
+            "grok-bot-auto@grok-bot-2"
+        );
+        assert_eq!(
+            normalize_grok_bot_model_alias("grok-bot-high"),
+            "grok-bot-auto-high"
+        );
+        assert_eq!(
+            normalize_grok_bot_model_alias("grok-bot-auto"),
+            "grok-bot-auto"
+        );
+        assert_eq!(normalize_grok_bot_model_alias("grok-4.5"), "grok-4.5");
+
+        assert_eq!(context_limits("grok-bot-auto"), (256_000, 217_600));
+        assert_eq!(context_limits("grok-bot"), (256_000, 217_600));
+
+        let mut catalog = sample_catalog();
+        catalog.push(AvailableModel {
+            model_id: "grok-bot-auto".to_owned(),
+            name: "Grok Bot Auto".to_owned(),
+        });
+        let default = ModelId::fallback_primary();
+        assert_eq!(
+            resolve_model_id(Some("grok-bot-auto"), None, &catalog, &default).as_str(),
+            "grok-bot-auto"
+        );
+        assert_eq!(
+            resolve_model_id(Some("grok-bot"), None, &catalog, &default).as_str(),
+            "grok-bot-auto"
+        );
+        assert_eq!(
+            select_fastest_gemini_model(&catalog, &default).as_str(),
+            "gemini-4-hydrogen-low"
+        );
     }
 }

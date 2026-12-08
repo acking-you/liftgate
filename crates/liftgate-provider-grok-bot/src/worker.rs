@@ -23,9 +23,9 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use bytes::Bytes;
 use liftgate_grok_bot_proto::{
-    ConnectErrorCode, DEFAULT_VIRTUAL_MCP_SERVER_ID, DesktopMcpContentBlock,
-    DesktopMcpListedServer, DesktopMcpOp, DesktopMcpResult, DesktopMcpServerConfig,
-    DesktopMcpServerStatus, DesktopMcpToolInfo, TranscriptEntryBody,
+    ConnectErrorCode, DEFAULT_GROK_BOT_MODEL_ID, DEFAULT_VIRTUAL_MCP_SERVER_ID,
+    DesktopMcpContentBlock, DesktopMcpListedServer, DesktopMcpOp, DesktopMcpResult,
+    DesktopMcpServerConfig, DesktopMcpServerStatus, DesktopMcpToolInfo, TranscriptEntryBody,
     desktop_mcp::{
         MAX_DESKTOP_MCP_IDENTIFIER_BYTES, MAX_DESKTOP_MCP_INPUT_SCHEMA_JSON_BYTES,
         MAX_DESKTOP_MCP_SERVERS, MAX_DESKTOP_MCP_TOOL_DESCRIPTION_BYTES,
@@ -236,7 +236,7 @@ pub struct GrokBotTurnRequest {
 impl Default for GrokBotTurnRequest {
     fn default() -> Self {
         Self {
-            model: "grok-4.5".to_owned(),
+            model: DEFAULT_GROK_BOT_MODEL_ID.to_owned(),
             effort: None,
             conversation_key: None,
             previous_response_id: None,
@@ -1098,7 +1098,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         };
 
         if !state.preference_unsupported
-            && let Some(model) = requested_model.map(str::trim).filter(|m| !m.is_empty())
+            && let Some(model) = requested_model
+                .map(str::trim)
+                .filter(|m| !is_auto_routed_model(m))
             && state.last_applied_model.as_deref() != Some(model)
         {
             let pref_req = SetGrokBotAgentPreferenceRequest {
@@ -4432,4 +4434,52 @@ fn encode_lower_hex(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// Returns `true` when `model` requests Grok Bot's native server-routed default model, so
+/// `SetGrokBotAgentPreference` should be skipped instead of issuing a needless unary RPC.
+fn is_auto_routed_model(model: &str) -> bool {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let base = liftgate_types::model::strip_known_effort_suffix(trimmed);
+    base.eq_ignore_ascii_case(DEFAULT_GROK_BOT_MODEL_ID)
+        || base.eq_ignore_ascii_case("grok-bot")
+        || base.eq_ignore_ascii_case("auto")
+        || base.eq_ignore_ascii_case("default")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_routed_model_detection_skips_aliases_and_preserves_concrete_models() {
+        for auto in [
+            "",
+            "   ",
+            "grok-bot-auto",
+            "GROK-BOT-AUTO",
+            "grok-bot-auto-high",
+            "grok-bot",
+            "Grok-Bot",
+            "grok-bot-low",
+            "auto",
+            "AUTO",
+            "default",
+            "Default",
+        ] {
+            assert!(
+                is_auto_routed_model(auto),
+                "`{auto}` should skip SetGrokBotAgentPreference"
+            );
+        }
+        for concrete in ["grok-4.5", "grok-4.6", "grok-4.7-sand", "claude-opus-5-5"] {
+            assert!(
+                !is_auto_routed_model(concrete),
+                "`{concrete}` should remain eligible for SetGrokBotAgentPreference"
+            );
+        }
+    }
 }

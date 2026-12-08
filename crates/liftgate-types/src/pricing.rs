@@ -463,6 +463,13 @@ pub const DEFAULT_PRICING: &[PricingFamily] = &[
         source_url: GEMINI_PRICING_URL,
     },
     PricingFamily {
+        key: "grok-bot-auto",
+        label: "Grok Bot Auto",
+        aliases: &["grok-bot"],
+        schedule: &[from_start(price(2.00, 0.50, 2.00, 6.00))],
+        source_url: XAI_PRICING_URL,
+    },
+    PricingFamily {
         key: "grok-4.7-build-fast",
         label: "Grok 4.7 Fast",
         aliases: &["grok-4.7-fast"],
@@ -733,6 +740,11 @@ mod tests {
             ("grok-4.6", "grok-4.7"),
             ("grok-4.5-high", "grok-4.7"),
             ("grok-4.6-low", "grok-4.7"),
+            ("grok-bot-auto", "grok-bot-auto"),
+            ("grok-bot-auto-high", "grok-bot-auto"),
+            ("grok-bot-auto-low", "grok-bot-auto"),
+            ("grok-bot", "grok-bot-auto"),
+            ("grok-bot-high", "grok-bot-auto"),
         ] {
             assert_eq!(pricing_key(id), key, "{id}");
             assert!(family_for_model(id).is_some(), "{id}");

@@ -2366,9 +2366,9 @@ mod tests {
         let fallback = ModelId::fallback_primary();
         let (default_model, curated) =
             reg.models_for_provider(&ProviderId::grok_bot(), &[], &fallback);
-        assert_eq!(default_model.as_str(), "grok-4.5");
+        assert_eq!(default_model.as_str(), "grok-bot-auto");
         let curated_ids: Vec<&str> = curated.iter().map(|m| m.model_id.as_str()).collect();
-        assert_eq!(curated_ids, ["grok-4.5"]);
+        assert_eq!(curated_ids, ["grok-bot-auto"]);
 
         reg.set_discovered_models(
             &ProviderId::grok_bot(),
@@ -2385,8 +2385,8 @@ mod tests {
                     harness_auto_compact_token_limit: None,
                 },
                 ProviderModelEntry {
-                    id: "grok-4.5".to_owned(),
-                    display_name: "raw-grok-4.5".to_owned(),
+                    id: "grok-bot-auto".to_owned(),
+                    display_name: "raw-grok-bot-auto".to_owned(),
                     context_window_tokens: 128_000,
                     auto_compact_token_limit: 100_000,
                     max_output_tokens: 32_768,
@@ -2399,14 +2399,14 @@ mod tests {
         );
         let (live_default, live_models) =
             reg.models_for_provider(&ProviderId::grok_bot(), &[], &fallback);
-        assert_eq!(live_default.as_str(), "grok-4.5");
+        assert_eq!(live_default.as_str(), "grok-bot-auto");
         assert_eq!(
             live_models
                 .iter()
                 .map(|m| (m.model_id.as_str(), m.name.as_str()))
                 .collect::<Vec<_>>(),
             vec![
-                ("grok-4.5", "Grok 4.5 (Grok Bot)"),
+                ("grok-bot-auto", "Grok Bot Auto"),
                 ("grok-4.7-sand", "Grok 4.7 Sand"),
             ]
         );

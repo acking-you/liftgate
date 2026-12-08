@@ -2147,9 +2147,9 @@ export function createDemoClient(): GatewayClient {
       auth_configured: true,
       auth_source: "cli/none",
       endpoint: "https://api2.cursor.sh",
-      default_model: "grok-4.5",
-      fast_model: "grok-4.5",
-      title_model: "grok-4.5",
+      default_model: "grok-bot-auto",
+      fast_model: "grok-bot-auto",
+      title_model: "grok-bot-auto",
       spill_enabled: false,
     },
     {

@@ -271,12 +271,24 @@ fn fallback_model_entry(id: &str, curated: &[ProviderModelEntry]) -> ProviderMod
     }
 }
 
+/// Result of probing `GrokBotService/GetGrokBotAgentPreference`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModelPreferenceAccess {
+    /// Upstream locks model selection (`enabled == false`, `PermissionDenied`, or `Unimplemented`);
+    /// advertise only the synthetic server-routed `grok-bot-auto` entry.
+    Locked,
+    /// Upstream exposes selectable models (`enabled == true` or non-lock error); prepend
+    /// `grok-bot-auto` ahead of the discovered selectable entries.
+    Selectable,
+}
+
 /// Probes `GrokBotService/GetGrokBotAgentPreference` to determine whether upstream locks
-/// model selection to a single default model (`enabled == false` or `PermissionDenied`).
-async fn probe_locked_model_id<T: HttpBinaryTransport + HttpSseTransport + Clone>(
+/// model selection to server-side auto routing (`enabled == false`, `PermissionDenied`, or
+/// `Unimplemented`).
+async fn probe_model_preference_access<T: HttpBinaryTransport + HttpSseTransport + Clone>(
     client: &GrokBotRpcClient<T>,
     config: &GrokBotInstanceConfig,
-) -> Option<String> {
+) -> ModelPreferenceAccess {
     let agent_id = client
         .call_unary::<_, ListGrokBotAgentsResponse>(
             config,
@@ -306,37 +318,36 @@ async fn probe_locked_model_id<T: HttpBinaryTransport + HttpSseTransport + Clone
         )
         .await
     {
-        Ok(pref) if !pref.enabled => {
-            let locked = pref
-                .main_default
-                .as_ref()
-                .map(|p| p.id.trim())
-                .filter(|s| !s.is_empty())
-                .unwrap_or(DEFAULT_GROK_BOT_MODEL_ID);
-            Some(locked.to_owned())
-        }
+        Ok(pref) if !pref.enabled => ModelPreferenceAccess::Locked,
         Err(GrokBotRuntimeError::ConnectRpc { error, .. })
-            if error.code == ConnectErrorCode::PermissionDenied =>
+            if matches!(
+                error.code,
+                ConnectErrorCode::PermissionDenied | ConnectErrorCode::Unimplemented
+            ) =>
         {
-            Some(DEFAULT_GROK_BOT_MODEL_ID.to_owned())
+            ModelPreferenceAccess::Locked
         }
-        Ok(_) | Err(_) => None,
+        Ok(_) | Err(_) => ModelPreferenceAccess::Selectable,
     }
 }
 
 /// Queries `AiService/AvailableModels` (and checks `GetGrokBotAgentPreference`) for `config`
 /// and normalizes the result into [`ProviderModelEntry`] items.
 ///
-/// When `GrokBotService` reports `GetGrokBotAgentPreference.enabled == false` (model selector
-/// locked upstream on standard accounts), converges the catalog to the single effective default
-/// model (`main_default` if provided, else `grok-4.5`) instead of exposing unrelated Cursor IDE
-/// models from `AiService/AvailableModels`.
+/// When `GrokBotService` locks model selection (`GetGrokBotAgentPreference.enabled == false`,
+/// `PermissionDenied`, or `Unimplemented`), returns only the synthetic `grok-bot-auto`
+/// (`"Grok Bot Auto"`) entry instead of exposing unrelated Cursor IDE models. When selection
+/// is enabled (`enabled == true`), always includes `grok-bot-auto` first followed by discovered
+/// selectable models.
 pub async fn discover_models<T: HttpBinaryTransport + HttpSseTransport + Clone>(
     client: &GrokBotRpcClient<T>,
     config: &GrokBotInstanceConfig,
 ) -> Result<Vec<ProviderModelEntry>, GrokBotRuntimeError> {
     let session = client.auth_cache().resolve(&config.auth_request()).await?;
-    let locked_model_id = probe_locked_model_id(client, config).await;
+    let curated = builtin_models_for_driver(ProviderDriverKind::GrokBot);
+    if probe_model_preference_access(client, config).await == ModelPreferenceAccess::Locked {
+        return Ok(curated);
+    }
     let scope_target = match session
         .team_id
         .and_then(|id| i32::try_from(id).ok())
@@ -362,15 +373,16 @@ pub async fn discover_models<T: HttpBinaryTransport + HttpSseTransport + Clone>(
         .call_unary(config, RPC_AVAILABLE_MODELS, &req)
         .await?;
     let mapped = map_available_models_response(&resp);
-    if let Some(locked_id) = locked_model_id {
-        let curated = builtin_models_for_driver(ProviderDriverKind::GrokBot);
-        let entry = mapped
-            .into_iter()
-            .find(|m| m.id.eq_ignore_ascii_case(&locked_id))
-            .unwrap_or_else(|| fallback_model_entry(&locked_id, &curated));
-        return Ok(vec![entry]);
+    let mut out = curated;
+    for entry in mapped {
+        if !out
+            .iter()
+            .any(|existing| existing.id.eq_ignore_ascii_case(&entry.id))
+        {
+            out.push(entry);
+        }
     }
-    Ok(mapped)
+    Ok(out)
 }
 
 /// Verifies Grok Bot connectivity, account access entitlement (`DashboardService/GetSandAccessStatus`),

@@ -87,9 +87,16 @@ the account of both; a copied key is independent from then on. `lg provider add
 
 **Grok Bot (`grok-bot`).** Grok Bot has no public REST API or local CLI server,
 so Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
-`https://api2.cursor.sh` (`grok-4.5` by default, `grok-4.6`, plus live
-`AiService/AvailableModels` discovery). By default, the built-in `grok-bot`
-instance picks up `Grok Bot.app`'s own sign-in from `sand-secrets.json` (macOS
+`https://api2.cursor.sh`. Because Grok Bot automatically routes its cloud agent
+model on standard accounts (`GetGrokBotAgentPreference.enabled == false`),
+Liftgate exposes the dedicated model ID `grok-bot-auto` (**Grok Bot Auto**,
+256K context window; `"grok-bot"` is also accepted as a caller model alias so
+both `-m grok-bot-auto` and `-m grok-bot` route straight to `grok-bot` in the
+default pool without colliding with `grok-acp`'s `grok-4.5`/`4.6`/`4.7`). When
+an account enables model selection (`enabled == true`), `grok-bot-auto` stays
+first followed by live `AiService/AvailableModels` entries. By default, the
+built-in `grok-bot` instance picks up `Grok Bot.app`'s own sign-in from
+`sand-secrets.json` (macOS
 `~/Library/Application Support/Grok Bot/sand-secrets.json`, Linux
 `$XDG_CONFIG_HOME/Grok Bot/sand-secrets.json`, Windows
 `%APPDATA%\Grok Bot\sand-secrets.json`, or `SAND_USER_DATA_DIR`). Readiness uses
@@ -107,7 +114,10 @@ dashboard), which completes Cursor's official browser PKCE flow
 dedicated Bridge Agent hidden from the `Grok Bot.app` sidebar and notifications,
 bridging client harness tools and 0-RTT virtualized `tool_search` / spill reads
 in memory over `desktop_mcp_op` while keeping `shell`, `messages_op` and
-`url_file_transfer` disabled so host commands run only in your harness.
+`url_file_transfer` disabled so host commands run only in your harness. When
+desktop connectors are disabled upstream, Liftgate automatically falls back to
+a streaming XML tool-call channel (`<agy_tool_call>`) with holdback buffering
+and 0-RTT local tool handling so client harness tools still execute cleanly.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard

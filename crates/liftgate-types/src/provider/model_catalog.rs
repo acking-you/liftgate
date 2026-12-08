@@ -573,8 +573,8 @@ pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderMode
             },
         ],
         ProviderDriverKind::GrokBot => vec![ProviderModelEntry {
-            id: "grok-4.5".to_owned(),
-            display_name: "Grok 4.5 (Grok Bot)".to_owned(),
+            id: "grok-bot-auto".to_owned(),
+            display_name: "Grok Bot Auto".to_owned(),
             context_window_tokens: 256_000,
             auto_compact_token_limit: 217_600,
             max_output_tokens: 65_536,

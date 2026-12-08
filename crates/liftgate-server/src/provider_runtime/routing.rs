@@ -532,12 +532,14 @@ impl ProviderRuntimeRegistry {
                 });
             }
         }
+        let normalized_model =
+            model.map(|m| liftgate_types::model::normalize_grok_bot_model_alias(m).into_owned());
         let request = RouteRequest {
             target: scope.target.clone(),
             keys: keys.keys,
             harness: scope.harness(detected),
             launch: scope.launch.as_ref().map(|l| l.launch.clone()),
-            model: model.map(str::to_owned),
+            model: normalized_model,
             new_user_turn,
             auxiliary,
             task: None,
