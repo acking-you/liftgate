@@ -1204,6 +1204,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-provider-grok-bot"
+version = "0.3.23"
+dependencies = [
+ "base64",
+ "bytes",
+ "liftgate-grok-bot-auth",
+ "liftgate-grok-bot-proto",
+ "liftgate-http-transport",
+ "liftgate-provider-stateful",
+ "liftgate-route-graph",
+ "liftgate-tool-virtualizer",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-provider-http"
 version = "0.3.23"
 dependencies = [

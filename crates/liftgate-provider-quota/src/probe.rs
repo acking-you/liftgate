@@ -342,14 +342,17 @@ pub enum QuotaDriver {
 }
 
 impl QuotaDriver {
-    /// `None` for metered HTTP APIs, which have no plan allowance to read.
+    /// `None` for metered HTTP APIs (which have no plan allowance to read) and for
+    /// [`ProviderDriverKind::GrokBot`] (which reads plan quota via Connect RPC
+    /// `DashboardService/GetSandUsageStatus` rather than a local CLI binary).
     #[must_use]
     pub const fn for_driver(kind: ProviderDriverKind) -> Option<Self> {
         match kind {
             ProviderDriverKind::AgyAcp => Some(Self::Agy(AgyUsage)),
             ProviderDriverKind::CodexAppServer => Some(Self::Codex(CodexRateLimits)),
             ProviderDriverKind::GrokAcp => Some(Self::Grok(GrokUsage)),
-            ProviderDriverKind::OpenAiResponses
+            ProviderDriverKind::GrokBot
+            | ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini => None,
         }
@@ -432,7 +435,7 @@ mod tests {
     #[test]
     fn only_stateful_drivers_have_a_quota_source() {
         for kind in ProviderDriverKind::ALL {
-            let stateful = matches!(
+            let cli_quota = matches!(
                 kind,
                 ProviderDriverKind::AgyAcp
                     | ProviderDriverKind::CodexAppServer
@@ -440,10 +443,11 @@ mod tests {
             );
             assert_eq!(
                 QuotaDriver::for_driver(kind).is_some(),
-                stateful,
+                cli_quota,
                 "{kind:?}"
             );
         }
+        assert!(QuotaDriver::for_driver(ProviderDriverKind::GrokBot).is_none());
     }
 
     #[tokio::test]

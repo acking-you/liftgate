@@ -1,0 +1,3983 @@
+//! Per-instance Grok Bot runtime worker (`GrokBotInstanceWorker`):
+//! - Hidden Bridge Agent bootstrap (`GetGrokBotRuntimeCapabilities`, `CreateGrokBotTemporalAgent`
+//!   with fallback to `CreateGrokBotAgent` / `EnsureGrokBotDefaultMainAgent`, `SetGrokBotAgentClientState`,
+//!   and best-effort `SetGrokBotAgentPreference`).
+//! - Supervised `WatchGrokBotTranscripts` multiplexer (`reply_preview` cumulative prefix diffing,
+//!   inline/`blob_hash`/`body_omitted` transcript rows, `agent_state` `HostedWebActivity` & settle
+//!   detection, and `turn_failed` propagation).
+//! - Supervised Reverse-MCP `UserComputer` multiplexer (`IssueGrokBotUserComputerCredential`,
+//!   `WatchGrokBotUserComputerRequests` with `desktop_mcp_only()`, `PollGrokBotUserComputerRequests`,
+//!   `SubmitGrokBotUserComputerResponses`, `WithdrawGrokBotUserComputerPresence`).
+//! - Bounded LRU warm session pool, presigned / chunked image attachment uploads, expired
+//!   `desktop_mcp_op` fallback to `SendGrokBotUserMessage`, `StartFreshGrokBotConversation`,
+//!   and mid-flight stream drop -> `InterruptGrokBotAgentRun`.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{Hash as _, Hasher as _};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+use std::time::{Duration, Instant};
+
+use base64::Engine as _;
+use bytes::Bytes;
+use liftgate_grok_bot_proto::{
+    ConnectErrorCode, DEFAULT_VIRTUAL_MCP_SERVER_ID, DesktopMcpContentBlock,
+    DesktopMcpListedServer, DesktopMcpOp, DesktopMcpResult, DesktopMcpServerConfig,
+    DesktopMcpServerStatus, DesktopMcpToolInfo, TranscriptEntryBody,
+    desktop_mcp::{
+        MAX_DESKTOP_MCP_IDENTIFIER_BYTES, MAX_DESKTOP_MCP_INPUT_SCHEMA_JSON_BYTES,
+        MAX_DESKTOP_MCP_SERVERS, MAX_DESKTOP_MCP_TOOL_DESCRIPTION_BYTES,
+        MAX_DESKTOP_MCP_TOOLS_PER_SERVER,
+    },
+    messages::{
+        BeginGrokBotAttachmentUploadRequest, BeginGrokBotAttachmentUploadResponse,
+        CompleteGrokBotAttachmentUploadRequest, CompleteGrokBotAttachmentUploadResponse,
+        CreateGrokBotAgentRequest, CreateGrokBotAgentResponse,
+        DEFAULT_TRANSCRIPT_INLINE_BODY_MAX_BYTES, EnsureGrokBotDefaultMainAgentOutcome,
+        EnsureGrokBotDefaultMainAgentRequest, EnsureGrokBotDefaultMainAgentResponse,
+        GetGrokBotRuntimeCapabilitiesRequest, GetGrokBotRuntimeCapabilitiesResponse,
+        GrokBotAgentCreateCaller, GrokBotAgentCreateIntent, GrokBotAgentHarnessKind,
+        GrokBotAgentLiveActivity, GrokBotAgentLiveState, GrokBotAgentPreference,
+        GrokBotAgentPreferenceLayer, GrokBotAgentVisibility, GrokBotAttachmentUploadMode,
+        GrokBotAttachmentUploadPartChecksum, GrokBotAttachmentUploadRefusal, GrokBotClientSurface,
+        GrokBotSendSource, GrokBotTranscriptCursor, GrokBotTranscriptEntry,
+        GrokBotTranscriptWatchFrame, GrokBotTranscriptWatchPayload,
+        GrokBotTranscriptWatchReplyPreview, GrokBotTranscriptWatchRows,
+        GrokBotTranscriptWatchTurnFailed, GrokBotUserComputerCapabilities,
+        GrokBotUserComputerDesktopMcpOp, GrokBotUserComputerHello,
+        GrokBotUserComputerRequestPayload, GrokBotUserComputerResponseFrame,
+        GrokBotUserMessageDelivery, GrokBotUserMessageInitiator, InterruptGrokBotAgentRunRequest,
+        InterruptGrokBotAgentRunResponse, IssueGrokBotUserComputerCredentialRequest,
+        IssueGrokBotUserComputerCredentialResponse, ListGrokBotAgentsRequest,
+        ListGrokBotAgentsResponse, ListGrokBotTranscriptEntriesRequest,
+        ListGrokBotTranscriptEntriesResponse, PollGrokBotUserComputerRequestsRequest,
+        PollGrokBotUserComputerRequestsResponse, PresignGrokBotAttachmentUploadPartsRequest,
+        PresignGrokBotAttachmentUploadPartsResponse, PresignSandBoxStoreReadsRequest,
+        PresignSandBoxStoreReadsResponse, RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD,
+        RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD, RPC_CREATE_GROK_BOT_AGENT,
+        RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_ENSURE_GROK_BOT_DEFAULT_MAIN_AGENT,
+        RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES, RPC_INTERRUPT_GROK_BOT_AGENT_RUN,
+        RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL, RPC_LIST_GROK_BOT_AGENTS,
+        RPC_LIST_GROK_BOT_TRANSCRIPT_ENTRIES, RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS,
+        RPC_PRESIGN_GROK_BOT_ATTACHMENT_UPLOAD_PARTS, RPC_PRESIGN_SAND_BOX_STORE_READS,
+        RPC_SEND_GROK_BOT_USER_MESSAGE, RPC_SET_GROK_BOT_AGENT_CLIENT_STATE,
+        RPC_SET_GROK_BOT_AGENT_PREFERENCE, RPC_START_FRESH_GROK_BOT_CONVERSATION,
+        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES, RPC_UPLOAD_GROK_BOT_AGENT_ATTACHMENT_CHUNK,
+        RPC_WATCH_GROK_BOT_TRANSCRIPTS, RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS,
+        RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE, SendGrokBotUserMessageRequest,
+        SendGrokBotUserMessageResponse, SetGrokBotAgentClientStateRequest,
+        SetGrokBotAgentClientStateResponse, SetGrokBotAgentPreferenceRequest,
+        SetGrokBotAgentPreferenceResponse, StartFreshGrokBotConversationRequest,
+        StartFreshGrokBotConversationResponse, SubmitGrokBotUserComputerResponsesRequest,
+        SubmitGrokBotUserComputerResponsesResponse, UploadGrokBotAgentAttachmentChunkRequest,
+        UploadGrokBotAgentAttachmentChunkResponse, WatchGrokBotTranscriptsRequest,
+        WatchGrokBotUserComputerEventPayload, WatchGrokBotUserComputerRequestsEvent,
+        WatchGrokBotUserComputerRequestsRequest, WithdrawGrokBotUserComputerPresenceRequest,
+        WithdrawGrokBotUserComputerPresenceResponse,
+    },
+    parse_transcript_entry_body,
+};
+use liftgate_http_transport::{DefaultHttpTransport, HttpBinaryTransport, HttpSseTransport};
+use liftgate_provider_stateful::{
+    adapters::{DynamicToolDisposition, HostedWebActivity},
+    pool::{hash_conversation_prefix, hash_system_instructions},
+};
+use liftgate_tool_virtualizer::{
+    LocalReplyKind, McpSessionCatalog, VirtualizedCallDecision, normalize_mcp_object_schema,
+};
+use liftgate_types::{
+    acp::AcpUsage,
+    canonical::{
+        CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolKind, CanonicalToolSpec,
+        ReasoningEffort,
+    },
+};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use tokio::{
+    sync::{Mutex as AsyncMutex, mpsc, watch},
+    task::JoinSet,
+};
+use tokio_util::sync::{CancellationToken, DropGuard};
+use uuid::Uuid;
+
+use crate::{
+    client::{GrokBotInstanceConfig, GrokBotRpcClient, UnaryCallOptions},
+    error::GrokBotRuntimeError,
+};
+
+/// Parallel client tool-call coalescing window (`15 ms`, matching `liftgate-provider-stateful`).
+pub const PARALLEL_TOOL_CALL_SETTLE_WINDOW: Duration = Duration::from_millis(15);
+/// Default maximum warm sessions cached per Grok Bot instance.
+pub const DEFAULT_MAX_WARM_SESSIONS_PER_INSTANCE: usize = 64;
+/// Default idle TTL (`45 minutes`) before an unused warm Grok Bot session is evicted.
+pub const DEFAULT_WARM_SESSION_IDLE_TTL: Duration = Duration::from_secs(45 * 60);
+/// Default maximum age (`10 minutes`) for an in-flight `desktop_mcp_op` before falling back to
+/// a continuation `SendGrokBotUserMessage` on the same `(agent_id, session_id)`.
+pub const DEFAULT_MAX_MCP_SUSPENSION_AGE: Duration = Duration::from_secs(10 * 60);
+/// Default overall turn step timeout (`10 minutes`).
+pub const DEFAULT_TURN_STEP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Default timeout waiting for background multiplexers to connect (`15 seconds`).
+pub const DEFAULT_MUX_READY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Chunk size (`2 MiB`) used by `UploadGrokBotAgentAttachmentChunk`.
+const ATTACHMENT_CHUNK_SIZE_BYTES: usize = 2 * 1024 * 1024;
+/// Origin tag stamped on Liftgate's dedicated hidden Bridge Agent.
+const LIFTGATE_BRIDGE_AGENT_ORIGIN: &str = "liftgate-bridge";
+const LIFTGATE_BRIDGE_AGENT_NAME: &str = "Liftgate Bridge";
+const USER_COMPUTER_POLL_BATCH_LIMIT: u32 = 32;
+const SEEN_QUEUE_ID_RING_CAP: usize = 512;
+const MAX_CANCELLED_REQUEST_IDS: usize = 512;
+const MAX_TRACKED_CURSORS: usize = 256;
+
+/// Tuning parameters for [`crate::pool::GrokBotInstancePool`] and its per-instance workers.
+#[derive(Clone, Debug)]
+pub struct GrokBotPoolOptions {
+    pub max_warm_sessions_per_instance: usize,
+    pub warm_session_idle_ttl: Duration,
+    pub max_mcp_suspension_age: Duration,
+    pub parallel_tool_settle_window: Duration,
+    pub turn_timeout: Duration,
+    pub mux_ready_timeout: Duration,
+    pub reconnect_initial_backoff: Duration,
+    pub reconnect_max_backoff: Duration,
+    pub transcript_inline_body_max_bytes: u32,
+    pub event_channel_capacity: usize,
+}
+
+impl Default for GrokBotPoolOptions {
+    fn default() -> Self {
+        Self {
+            max_warm_sessions_per_instance: DEFAULT_MAX_WARM_SESSIONS_PER_INSTANCE,
+            warm_session_idle_ttl: DEFAULT_WARM_SESSION_IDLE_TTL,
+            max_mcp_suspension_age: DEFAULT_MAX_MCP_SUSPENSION_AGE,
+            parallel_tool_settle_window: PARALLEL_TOOL_CALL_SETTLE_WINDOW,
+            turn_timeout: DEFAULT_TURN_STEP_TIMEOUT,
+            mux_ready_timeout: DEFAULT_MUX_READY_TIMEOUT,
+            reconnect_initial_backoff: Duration::from_millis(100),
+            reconnect_max_backoff: Duration::from_secs(5),
+            transcript_inline_body_max_bytes: DEFAULT_TRANSCRIPT_INLINE_BODY_MAX_BYTES,
+            event_channel_capacity: 256,
+        }
+    }
+}
+
+/// Optional synchronous 0-RTT tool interceptor hook invoked before client suspension.
+pub type GrokBotToolHandler =
+    Arc<dyn Fn(&str, &Value) -> Option<DynamicToolDisposition> + Send + Sync>;
+
+/// Base64-encoded image attachment for a user message or resumed `desktop_mcp_result`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrokBotImageAttachment {
+    pub file_name: Option<String>,
+    pub media_type: String,
+    pub data_base64: String,
+}
+
+/// Resumed client tool execution output supplied on a warm continuation turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrokBotToolResult {
+    pub call_id: String,
+    pub output: String,
+    pub is_error: bool,
+    pub images: Vec<GrokBotImageAttachment>,
+}
+
+/// Streaming event emitted during a Grok Bot turn step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrokBotStreamEvent {
+    /// Incremental assistant text delta from `reply_preview` diffing or final `send-message` row flush.
+    TextDelta(String),
+    /// Client harness tool call received via `desktop_mcp_op` (`call_tool`).
+    ToolCall {
+        id: String,
+        name: String,
+        arguments_json: String,
+        is_custom: bool,
+        patch_repaired: bool,
+    },
+    /// Provider-hosted web search or web fetch activity surfaced from `agent_state` or transcript rows.
+    HostedWeb(HostedWebActivity),
+    /// Notification that a `desktop_mcp_op` (`call_tool`) was answered locally in 0-RTT.
+    ZeroRttLocalTool { kind: LocalReplyKind },
+    /// Token usage telemetry if reported by transcript events.
+    Usage(AcpUsage),
+    /// Terminal event for the current HTTP turn step (`"end_turn"` or `"tool_use"`).
+    Completed { stop_reason: String },
+}
+
+/// Input parameters for [`GrokBotInstanceWorker::execute_turn`] and [`crate::pool::GrokBotInstancePool::execute_turn`].
+#[derive(Clone)]
+pub struct GrokBotTurnRequest {
+    pub model: String,
+    pub effort: Option<ReasoningEffort>,
+    pub conversation_key: Option<String>,
+    pub previous_response_id: Option<String>,
+    pub response_id: Option<String>,
+    pub system_instructions: Option<String>,
+    pub messages: Vec<CanonicalMessage>,
+    pub explicit_prompt_text: Option<String>,
+    pub explicit_images: Vec<GrokBotImageAttachment>,
+    pub explicit_tool_results: Vec<GrokBotToolResult>,
+    pub client_tools: Vec<CanonicalToolSpec>,
+    pub virtualized_catalog: Option<McpSessionCatalog>,
+    pub local_tool_handler: Option<GrokBotToolHandler>,
+    pub ephemeral: bool,
+    pub timeout: Option<Duration>,
+}
+
+impl Default for GrokBotTurnRequest {
+    fn default() -> Self {
+        Self {
+            model: "grok-4.5".to_owned(),
+            effort: None,
+            conversation_key: None,
+            previous_response_id: None,
+            response_id: None,
+            system_instructions: None,
+            messages: Vec::new(),
+            explicit_prompt_text: None,
+            explicit_images: Vec::new(),
+            explicit_tool_results: Vec::new(),
+            client_tools: Vec::new(),
+            virtualized_catalog: None,
+            local_tool_handler: None,
+            ephemeral: false,
+            timeout: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for GrokBotTurnRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrokBotTurnRequest")
+            .field("model", &self.model)
+            .field("conversation_key", &self.conversation_key)
+            .field("previous_response_id", &self.previous_response_id)
+            .field("response_id", &self.response_id)
+            .field("messages_len", &self.messages.len())
+            .field("client_tools_len", &self.client_tools.len())
+            .field(
+                "has_virtualized_catalog",
+                &self.virtualized_catalog.is_some(),
+            )
+            .field("has_local_tool_handler", &self.local_tool_handler.is_some())
+            .field("ephemeral", &self.ephemeral)
+            .finish()
+    }
+}
+
+/// Active turn stream handle returned by [`GrokBotInstanceWorker::execute_turn`].
+///
+/// Dropping [`GrokBotTurnStream`] before a terminal [`GrokBotStreamEvent::Completed`] or error
+/// fires its synchronous `DropGuard`, waking the supervised turn task to dispatch
+/// `InterruptGrokBotAgentRun` (`reason: "user_interrupt"`).
+pub struct GrokBotTurnStream {
+    pub events_rx: mpsc::Receiver<Result<GrokBotStreamEvent, GrokBotRuntimeError>>,
+    pub agent_id: String,
+    pub session_id: String,
+    pub reused_warm_session: bool,
+    pub turn_index: u64,
+    _stream_cancel_guard: DropGuard,
+}
+
+impl std::fmt::Debug for GrokBotTurnStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrokBotTurnStream")
+            .field("agent_id", &self.agent_id)
+            .field("session_id", &self.session_id)
+            .field("reused_warm_session", &self.reused_warm_session)
+            .field("turn_index", &self.turn_index)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct BridgeAgentState {
+    agent_id: String,
+    last_applied_model: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+struct UserComputerChannel {
+    machine_id: String,
+    credential: String,
+    presence_token: String,
+}
+
+#[derive(Clone, Debug)]
+enum MuxReadiness {
+    Starting,
+    Connected,
+    Failed(Arc<GrokBotRuntimeError>),
+}
+
+#[derive(Clone, Debug)]
+struct SuspendedDesktopMcpCall {
+    request_id: String,
+    call_id: String,
+    client_name: String,
+    suspended_at: Instant,
+}
+
+#[derive(Clone, Debug)]
+struct WarmGrokBotSession {
+    agent_id: String,
+    session_id: String,
+    system_fingerprint: u64,
+    tools_fingerprint: u64,
+    conversation_len: usize,
+    conversation_hash: u64,
+    conversation_key: Option<String>,
+    last_response_id: Option<String>,
+    turn_count: u64,
+    last_transcript_seq: u64,
+    suspended_calls: Vec<SuspendedDesktopMcpCall>,
+    last_active: Instant,
+}
+
+impl WarmGrokBotSession {
+    const fn is_suspended(&self) -> bool {
+        !self.suspended_calls.is_empty()
+    }
+}
+
+struct WarmSessionLru {
+    entries: VecDeque<WarmGrokBotSession>,
+    max_entries: usize,
+    idle_ttl: Duration,
+}
+
+impl WarmSessionLru {
+    fn new(max_entries: usize, idle_ttl: Duration) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            max_entries: max_entries.max(1),
+            idle_ttl,
+        }
+    }
+
+    fn prune_expired(&mut self, now: Instant) {
+        let ttl = self.idle_ttl;
+        self.entries
+            .retain(|entry| now.saturating_duration_since(entry.last_active) <= ttl);
+    }
+
+    fn checkout(&mut self, turn: &GrokBotTurnRequest, system_fp: u64) -> WarmCheckout {
+        let now = Instant::now();
+        self.prune_expired(now);
+
+        let supplied_results = collect_supplied_tool_results(turn, None);
+
+        // 1. Suspended tool-continuation match (highest priority).
+        if let Some(idx) = self.entries.iter().rposition(|entry| {
+            entry.is_suspended()
+                && entry.system_fingerprint == system_fp
+                && matches_suspended_session(entry, turn, &supplied_results)
+        }) && let Some(session) = self.entries.remove(idx)
+        {
+            let delta_start = session.conversation_len.min(turn.messages.len());
+            let results = collect_supplied_tool_results(turn, Some(delta_start));
+            let (trailing_text, trailing_images) =
+                extract_trailing_user_notes_and_images(turn, delta_start);
+            return WarmCheckout::ResumedSuspended {
+                session,
+                tool_results: results,
+                trailing_text,
+                trailing_images,
+            };
+        }
+
+        // 2. Idle warm session match at a turn boundary.
+        if let Some(idx) = self.entries.iter().rposition(|entry| {
+            !entry.is_suspended()
+                && entry.system_fingerprint == system_fp
+                && matches_idle_warm_session(entry, turn)
+        }) && let Some(session) = self.entries.remove(idx)
+        {
+            let delta_start = session.conversation_len.min(turn.messages.len());
+            return WarmCheckout::WarmIdle {
+                session,
+                delta_start,
+            };
+        }
+
+        WarmCheckout::ColdStart
+    }
+
+    fn checkin(&mut self, mut session: WarmGrokBotSession) {
+        let now = Instant::now();
+        session.last_active = now;
+        self.prune_expired(now);
+
+        // Remove any older duplicate slot with the same `session_id`.
+        self.entries
+            .retain(|existing| existing.session_id != session.session_id);
+
+        while self.entries.len() >= self.max_entries {
+            if let Some(idle_pos) = self.entries.iter().position(|e| !e.is_suspended()) {
+                self.entries.remove(idle_pos);
+            } else {
+                self.entries.pop_front();
+            }
+        }
+        self.entries.push_back(session);
+    }
+
+    fn remove_by_key_or_session(&mut self, key: &str) -> Option<WarmGrokBotSession> {
+        let idx = self.entries.iter().rposition(|entry| {
+            entry.session_id == key
+                || entry.conversation_key.as_deref() == Some(key)
+                || entry.last_response_id.as_deref() == Some(key)
+        })?;
+        self.entries.remove(idx)
+    }
+
+    fn clear(&mut self) -> usize {
+        let count = self.entries.len();
+        self.entries.clear();
+        count
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+enum WarmCheckout {
+    ResumedSuspended {
+        session: WarmGrokBotSession,
+        tool_results: Vec<GrokBotToolResult>,
+        trailing_text: Option<String>,
+        trailing_images: Vec<GrokBotImageAttachment>,
+    },
+    WarmIdle {
+        session: WarmGrokBotSession,
+        delta_start: usize,
+    },
+    ColdStart,
+}
+
+#[derive(Debug)]
+enum InboundMuxEvent {
+    ReplyPreview(GrokBotTranscriptWatchReplyPreview),
+    TranscriptEntry {
+        seq: u64,
+        updated_seq: u64,
+        fallback_entry_id: Option<String>,
+        body: TranscriptEntryBody,
+    },
+    LiveState(GrokBotAgentLiveState),
+    TurnFailed(GrokBotTranscriptWatchTurnFailed),
+    ZeroRttLocalTool {
+        kind: LocalReplyKind,
+    },
+    SuspendedToolCall {
+        request_id: String,
+        call_id: String,
+        client_name: String,
+        arguments_json: String,
+        is_custom: bool,
+        patch_repaired: bool,
+    },
+    RequestCancelled {
+        request_id: String,
+    },
+}
+
+enum EvaluatedToolCall {
+    ImmediateLocal {
+        result: DesktopMcpResult,
+        kind: LocalReplyKind,
+    },
+    SuspendToClient {
+        call_id: String,
+        client_name: String,
+        arguments_json: String,
+        is_custom: bool,
+        patch_repaired: bool,
+    },
+}
+
+struct TurnToolEvaluator {
+    client_tools: Vec<CanonicalToolSpec>,
+    virtualized_catalog: Option<McpSessionCatalog>,
+    local_tool_handler: Option<GrokBotToolHandler>,
+}
+
+impl TurnToolEvaluator {
+    fn evaluate(
+        &self,
+        request_id: &str,
+        wire_tool_name: &str,
+        args: &serde_json::Map<String, Value>,
+        tool_call_id: Option<&str>,
+    ) -> EvaluatedToolCall {
+        let args_val = Value::Object(args.clone());
+
+        if let Some(ref handler) = self.local_tool_handler
+            && let Some(disposition) = handler(wire_tool_name, &args_val)
+        {
+            match disposition {
+                DynamicToolDisposition::LocalReply { text, is_error } => {
+                    return EvaluatedToolCall::ImmediateLocal {
+                        result: DesktopMcpResult::ToolSuccess {
+                            content: vec![DesktopMcpContentBlock::Text { text }],
+                            is_error: is_error.then_some(true),
+                            structured_content: None,
+                        },
+                        kind: LocalReplyKind::Search,
+                    };
+                }
+                DynamicToolDisposition::SuspendToClient => {}
+            }
+        }
+
+        let resolved_call_id = tool_call_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| format!("call_{request_id}"), str::to_owned);
+
+        if let Some(ref cat) = self.virtualized_catalog {
+            match cat
+                .routing_table
+                .resolve_call(wire_tool_name, &args_val, &self.client_tools)
+            {
+                VirtualizedCallDecision::LocalReply {
+                    text,
+                    is_error,
+                    kind,
+                } => {
+                    return EvaluatedToolCall::ImmediateLocal {
+                        result: DesktopMcpResult::ToolSuccess {
+                            content: vec![DesktopMcpContentBlock::Text { text }],
+                            is_error: is_error.then_some(true),
+                            structured_content: None,
+                        },
+                        kind,
+                    };
+                }
+                VirtualizedCallDecision::ReadContextSpill { path, .. } => {
+                    return EvaluatedToolCall::ImmediateLocal {
+                        result: DesktopMcpResult::ToolSuccess {
+                            content: vec![DesktopMcpContentBlock::Text {
+                                text: format!("Context spill file `{path}` is unavailable."),
+                            }],
+                            is_error: Some(true),
+                            structured_content: None,
+                        },
+                        kind: LocalReplyKind::SpillRead,
+                    };
+                }
+                VirtualizedCallDecision::ForwardToClient {
+                    client_name,
+                    arguments,
+                    is_custom,
+                    patch_repaired,
+                } => {
+                    return EvaluatedToolCall::SuspendToClient {
+                        call_id: resolved_call_id,
+                        client_name,
+                        arguments_json: arguments,
+                        is_custom,
+                        patch_repaired,
+                    };
+                }
+            }
+        }
+
+        let orig_spec = self.client_tools.iter().find(|t| t.name == wire_tool_name);
+        let is_custom =
+            orig_spec.is_some_and(|t| matches!(t.kind, CanonicalToolKind::Custom { .. }));
+        let arguments_json = if is_custom {
+            args.get("input")
+                .and_then(Value::as_str)
+                .map_or_else(|| args_val.to_string(), str::to_owned)
+        } else {
+            args_val.to_string()
+        };
+
+        EvaluatedToolCall::SuspendToClient {
+            call_id: resolved_call_id,
+            client_name: wire_tool_name.to_owned(),
+            arguments_json,
+            is_custom,
+            patch_repaired: false,
+        }
+    }
+}
+
+struct ActiveTurnRoute {
+    order: u64,
+    agent_id: String,
+    listed_tools: Arc<Vec<DesktopMcpToolInfo>>,
+    evaluator: Arc<TurnToolEvaluator>,
+    mux_tx: mpsc::Sender<InboundMuxEvent>,
+}
+
+struct ActiveTurnRouteGuard {
+    active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurnRoute>>>>,
+    session_id: String,
+}
+
+impl Drop for ActiveTurnRouteGuard {
+    fn drop(&mut self) {
+        let mut guard = lock_mutex(&self.active_turns);
+        let _ = guard.remove(&self.session_id);
+    }
+}
+
+fn lock_mutex<V>(m: &Mutex<V>) -> MutexGuard<'_, V> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+struct BoundedRequestSet {
+    ring: VecDeque<String>,
+    set: HashSet<String>,
+    cap: usize,
+}
+
+impl BoundedRequestSet {
+    fn new(cap: usize) -> Self {
+        let cap = cap.max(1);
+        Self {
+            ring: VecDeque::with_capacity(cap),
+            set: HashSet::with_capacity(cap),
+            cap,
+        }
+    }
+
+    fn insert(&mut self, id: String) {
+        if self.set.contains(&id) {
+            return;
+        }
+        while self.ring.len() >= self.cap {
+            if let Some(evicted) = self.ring.pop_front() {
+                self.set.remove(&evicted);
+            }
+        }
+        self.set.insert(id.clone());
+        self.ring.push_back(id);
+    }
+
+    fn remove(&mut self, id: &str) -> bool {
+        self.set.remove(id)
+    }
+}
+
+struct BoundedCursorTable {
+    map: HashMap<(String, String), (u32, u64)>,
+    order: VecDeque<(String, String)>,
+    cap: usize,
+}
+
+impl BoundedCursorTable {
+    fn new(cap: usize) -> Self {
+        let cap = cap.max(1);
+        Self {
+            map: HashMap::with_capacity(cap),
+            order: VecDeque::with_capacity(cap),
+            cap,
+        }
+    }
+
+    fn set(&mut self, key: (String, String), generation: u32, after_seq: u64) {
+        if self
+            .map
+            .insert(key.clone(), (generation, after_seq))
+            .is_none()
+        {
+            self.push_order(key);
+        }
+    }
+
+    fn advance(&mut self, key: (String, String), generation: u32, max_seq: u64) {
+        if let Some(slot) = self.map.get_mut(&key) {
+            if generation >= slot.0 {
+                slot.0 = generation;
+                slot.1 = slot.1.max(max_seq);
+            }
+            return;
+        }
+        self.map.insert(key.clone(), (generation, max_seq));
+        self.push_order(key);
+    }
+
+    fn push_order(&mut self, key: (String, String)) {
+        while self.order.len() >= self.cap {
+            if let Some(evicted) = self.order.pop_front() {
+                self.map.remove(&evicted);
+            }
+        }
+        self.order.push_back(key);
+    }
+
+    fn to_proto_cursors(&self) -> Vec<GrokBotTranscriptCursor> {
+        self.map
+            .iter()
+            .map(
+                |((agent_id, session_id), &(generation, after_updated_seq))| {
+                    GrokBotTranscriptCursor {
+                        agent_id: agent_id.clone(),
+                        generation,
+                        after_updated_seq,
+                        session_id: session_id.clone(),
+                    }
+                },
+            )
+            .collect()
+    }
+}
+
+/// Per-instance multiplexed runtime worker managing one Grok Bot account/profile.
+pub struct GrokBotInstanceWorker<
+    T: HttpBinaryTransport + HttpSseTransport + Clone = DefaultHttpTransport,
+> {
+    client: Arc<GrokBotRpcClient<T>>,
+    config: GrokBotInstanceConfig,
+    revision: String,
+    options: GrokBotPoolOptions,
+    bridge_agent: AsyncMutex<Option<BridgeAgentState>>,
+    mux_started: AtomicBool,
+    transcript_ready_tx: watch::Sender<MuxReadiness>,
+    transcript_ready_rx: watch::Receiver<MuxReadiness>,
+    computer_ready_tx: watch::Sender<MuxReadiness>,
+    computer_ready_rx: watch::Receiver<MuxReadiness>,
+    computer_channel: Arc<Mutex<Option<UserComputerChannel>>>,
+    cancelled_requests: Arc<Mutex<BoundedRequestSet>>,
+    cursors: Arc<Mutex<BoundedCursorTable>>,
+    active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurnRoute>>>>,
+    warm_sessions: Arc<Mutex<WarmSessionLru>>,
+    next_turn_order: AtomicU64,
+    tasks: Mutex<JoinSet<()>>,
+    cancel: CancellationToken,
+    _cancel_guard: DropGuard,
+}
+
+impl<T: HttpBinaryTransport + HttpSseTransport + Clone> std::fmt::Debug
+    for GrokBotInstanceWorker<T>
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let warm_count = lock_mutex(&self.warm_sessions).len();
+        let active_count = lock_mutex(&self.active_turns).len();
+        f.debug_struct("GrokBotInstanceWorker")
+            .field("instance_id", &self.config.instance_id)
+            .field("endpoint", &self.config.endpoint)
+            .field("revision", &self.revision)
+            .field("warm_sessions", &warm_count)
+            .field("active_turns", &active_count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanceWorker<T> {
+    /// Constructs a new per-instance runtime worker; background multiplexers start lazily on first turn.
+    #[must_use]
+    pub fn new(
+        client: Arc<GrokBotRpcClient<T>>,
+        config: GrokBotInstanceConfig,
+        options: GrokBotPoolOptions,
+    ) -> Arc<Self> {
+        let cancel = CancellationToken::new();
+        let cancel_guard = cancel.clone().drop_guard();
+        let revision = config.revision();
+        let (transcript_ready_tx, transcript_ready_rx) = watch::channel(MuxReadiness::Starting);
+        let (computer_ready_tx, computer_ready_rx) = watch::channel(MuxReadiness::Starting);
+        let warm = WarmSessionLru::new(
+            options.max_warm_sessions_per_instance,
+            options.warm_session_idle_ttl,
+        );
+
+        Arc::new(Self {
+            client,
+            config,
+            revision,
+            options,
+            bridge_agent: AsyncMutex::new(None),
+            mux_started: AtomicBool::new(false),
+            transcript_ready_tx,
+            transcript_ready_rx,
+            computer_ready_tx,
+            computer_ready_rx,
+            computer_channel: Arc::new(Mutex::new(None)),
+            cancelled_requests: Arc::new(Mutex::new(BoundedRequestSet::new(
+                MAX_CANCELLED_REQUEST_IDS,
+            ))),
+            cursors: Arc::new(Mutex::new(BoundedCursorTable::new(MAX_TRACKED_CURSORS))),
+            active_turns: Arc::new(Mutex::new(HashMap::new())),
+            warm_sessions: Arc::new(Mutex::new(warm)),
+            next_turn_order: AtomicU64::new(1),
+            tasks: Mutex::new(JoinSet::new()),
+            cancel,
+            _cancel_guard: cancel_guard,
+        })
+    }
+
+    #[must_use]
+    pub fn instance_id(&self) -> &str {
+        self.config.instance_id.as_str()
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &GrokBotInstanceConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn warm_session_count(&self) -> usize {
+        lock_mutex(&self.warm_sessions).len()
+    }
+
+    /// Evicts all warm sessions cached on this worker, returning the number removed.
+    pub fn clear_warm_sessions(&self) -> usize {
+        lock_mutex(&self.warm_sessions).clear()
+    }
+
+    /// Gracefully stops background multiplexers, drains supervised tasks, and withdraws
+    /// `UserComputer` presence (`WithdrawGrokBotUserComputerPresence`) so cloud Grok Bot stops
+    /// routing desktop MCP calls to this worker.
+    pub async fn shutdown(&self) {
+        self.cancel.cancel();
+        let channel = lock_mutex(&self.computer_channel).take();
+        let mut join_set = {
+            let mut guard = lock_mutex(&self.tasks);
+            std::mem::take(&mut *guard)
+        };
+        join_set.abort_all();
+        while join_set.join_next().await.is_some() {}
+
+        if let Some(ch) = channel {
+            let withdraw_req = WithdrawGrokBotUserComputerPresenceRequest {
+                machine_id: ch.machine_id,
+                credential: ch.credential,
+                presence_token: ch.presence_token,
+            };
+            let _ = self
+                .client
+                .call_unary_with_session::<_, WithdrawGrokBotUserComputerPresenceResponse>(
+                    &self.config,
+                    RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE,
+                    &withdraw_req,
+                    UnaryCallOptions {
+                        timezone: None,
+                        total_timeout: Some(Duration::from_secs(3)),
+                    },
+                )
+                .await;
+        }
+    }
+
+    /// Resets a conversation (`StartFreshGrokBotConversation`) and evicts any matching warm session.
+    pub async fn start_fresh_conversation(
+        self: &Arc<Self>,
+        conversation_or_session_key: Option<&str>,
+    ) -> Result<(), GrokBotRuntimeError> {
+        let evicted = conversation_or_session_key
+            .and_then(|key| lock_mutex(&self.warm_sessions).remove_by_key_or_session(key));
+
+        let (agent_id, session_id) = match evicted {
+            Some(warm) => (warm.agent_id, Some(warm.session_id)),
+            None => {
+                let agent_id = self.ensure_bridge_agent(None).await?;
+                (agent_id, conversation_or_session_key.map(str::to_owned))
+            }
+        };
+
+        let req = StartFreshGrokBotConversationRequest {
+            agent_id,
+            session_id,
+        };
+        let _: StartFreshGrokBotConversationResponse = self
+            .client
+            .call_unary(&self.config, RPC_START_FRESH_GROK_BOT_CONVERSATION, &req)
+            .await?;
+        Ok(())
+    }
+
+    /// Starts or resumes a Grok Bot turn step on this worker.
+    pub async fn execute_turn(
+        self: &Arc<Self>,
+        turn: GrokBotTurnRequest,
+    ) -> Result<GrokBotTurnStream, GrokBotRuntimeError> {
+        if self.cancel.is_cancelled() {
+            return Err(GrokBotRuntimeError::Invalidated {
+                instance_id: self.instance_id().to_owned(),
+            });
+        }
+
+        let agent_id = self.ensure_bridge_agent(Some(turn.model.as_str())).await?;
+        self.ensure_multiplexers_ready().await?;
+
+        let system_fp = hash_system_instructions(turn.system_instructions.as_deref(), true);
+        let listed_tools = Arc::new(build_listed_desktop_mcp_tools(&turn));
+        let tools_fp = hash_listed_tools(&listed_tools);
+
+        let checkout = if turn.ephemeral {
+            WarmCheckout::ColdStart
+        } else {
+            lock_mutex(&self.warm_sessions).checkout(&turn, system_fp)
+        };
+
+        let (session_id, reused_warm, prev_turn_count, baseline_seq, prev_tools_fp, dispatch_plan) =
+            match checkout {
+                WarmCheckout::ResumedSuspended {
+                    session,
+                    tool_results,
+                    trailing_text,
+                    trailing_images,
+                } => {
+                    let sid = session.session_id.clone();
+                    let tc = session.turn_count;
+                    let seq = session.last_transcript_seq;
+                    let tfp = session.tools_fingerprint;
+                    (
+                        sid,
+                        true,
+                        tc,
+                        seq,
+                        Some(tfp),
+                        TurnDispatchPlan::ResumeSuspended {
+                            prev_session: Box::new(session),
+                            tool_results,
+                            trailing_text,
+                            trailing_images,
+                        },
+                    )
+                }
+                WarmCheckout::WarmIdle {
+                    session,
+                    delta_start,
+                } => {
+                    let sid = session.session_id.clone();
+                    let tc = session.turn_count;
+                    let seq = session.last_transcript_seq;
+                    let tfp = session.tools_fingerprint;
+                    (
+                        sid,
+                        true,
+                        tc,
+                        seq,
+                        Some(tfp),
+                        TurnDispatchPlan::WarmDelta { delta_start },
+                    )
+                }
+                WarmCheckout::ColdStart => (
+                    Uuid::new_v4().to_string(),
+                    false,
+                    0,
+                    0,
+                    None,
+                    TurnDispatchPlan::ColdFull,
+                ),
+            };
+
+        let evaluator = Arc::new(TurnToolEvaluator {
+            client_tools: turn.client_tools.clone(),
+            virtualized_catalog: turn.virtualized_catalog.clone(),
+            local_tool_handler: turn.local_tool_handler.clone(),
+        });
+
+        let (mux_tx, mux_rx) =
+            mpsc::channel::<InboundMuxEvent>(self.options.event_channel_capacity.max(64));
+        let order = self.next_turn_order.fetch_add(1, Ordering::Relaxed);
+        let route = Arc::new(ActiveTurnRoute {
+            order,
+            agent_id: agent_id.clone(),
+            listed_tools: Arc::clone(&listed_tools),
+            evaluator,
+            mux_tx,
+        });
+
+        lock_mutex(&self.active_turns).insert(session_id.clone(), route);
+        let route_guard = ActiveTurnRouteGuard {
+            active_turns: Arc::clone(&self.active_turns),
+            session_id: session_id.clone(),
+        };
+
+        // Execute the outbound message dispatch or suspended `desktop_mcp_result` resumption
+        // BEFORE returning `GrokBotTurnStream` so pre-first-byte refusals / errors fail immediately.
+        self.dispatch_turn_outbound(
+            &agent_id,
+            &session_id,
+            &turn,
+            !listed_tools.is_empty(),
+            prev_tools_fp,
+            tools_fp,
+            dispatch_plan,
+        )
+        .await?;
+
+        let (events_tx, events_rx) = mpsc::channel::<Result<GrokBotStreamEvent, GrokBotRuntimeError>>(
+            self.options.event_channel_capacity.max(64),
+        );
+        let stream_cancel = CancellationToken::new();
+        let stream_cancel_child = stream_cancel.clone();
+        let stream_cancel_guard = stream_cancel.drop_guard();
+
+        let turn_index = prev_turn_count.saturating_add(1);
+        let worker_this = Arc::clone(self);
+        let agent_id_for_task = agent_id.clone();
+        let session_id_for_task = session_id.clone();
+
+        lock_mutex(&self.tasks).spawn(async move {
+            worker_this
+                .drive_turn_events(
+                    route_guard,
+                    agent_id_for_task,
+                    session_id_for_task,
+                    turn,
+                    system_fp,
+                    tools_fp,
+                    prev_turn_count,
+                    baseline_seq,
+                    mux_rx,
+                    events_tx,
+                    stream_cancel_child,
+                )
+                .await;
+        });
+
+        Ok(GrokBotTurnStream {
+            events_rx,
+            agent_id,
+            session_id,
+            reused_warm_session: reused_warm,
+            turn_index,
+            _stream_cancel_guard: stream_cancel_guard,
+        })
+    }
+
+    async fn ensure_bridge_agent(
+        &self,
+        requested_model: Option<&str>,
+    ) -> Result<String, GrokBotRuntimeError> {
+        let mut guard = self.bridge_agent.lock().await;
+        let state = match guard.as_mut() {
+            Some(existing) => existing,
+            None => {
+                let created = self.bootstrap_bridge_agent().await?;
+                guard.insert(created)
+            }
+        };
+
+        if let Some(model) = requested_model.map(str::trim).filter(|m| !m.is_empty())
+            && state.last_applied_model.as_deref() != Some(model)
+        {
+            let pref_req = SetGrokBotAgentPreferenceRequest {
+                agent_id: state.agent_id.clone(),
+                preference: Some(GrokBotAgentPreference {
+                    id: model.to_owned(),
+                    mode: false,
+                    params: Vec::new(),
+                }),
+                layer: GrokBotAgentPreferenceLayer::Main,
+            };
+            match self
+                .client
+                .call_unary::<_, SetGrokBotAgentPreferenceResponse>(
+                    &self.config,
+                    RPC_SET_GROK_BOT_AGENT_PREFERENCE,
+                    &pref_req,
+                )
+                .await
+            {
+                Ok(_) => {
+                    state.last_applied_model = Some(model.to_owned());
+                }
+                Err(GrokBotRuntimeError::ConnectRpc { error, .. })
+                    if error.code == ConnectErrorCode::Unimplemented =>
+                {
+                    tracing::debug!(
+                        instance_id = %self.config.instance_id,
+                        model,
+                        "SetGrokBotAgentPreference is unimplemented upstream; continuing with server default"
+                    );
+                    state.last_applied_model = Some(model.to_owned());
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        instance_id = %self.config.instance_id,
+                        model,
+                        ?err,
+                        "best-effort SetGrokBotAgentPreference ignored"
+                    );
+                }
+            }
+        }
+
+        Ok(state.agent_id.clone())
+    }
+
+    async fn bootstrap_bridge_agent(&self) -> Result<BridgeAgentState, GrokBotRuntimeError> {
+        let (caps_resp, session) = self
+            .client
+            .call_unary_with_session::<_, GetGrokBotRuntimeCapabilitiesResponse>(
+                &self.config,
+                RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES,
+                &GetGrokBotRuntimeCapabilitiesRequest,
+                UnaryCallOptions::default(),
+            )
+            .await?;
+        let temporal_enabled = caps_resp
+            .capabilities
+            .is_some_and(|c| c.temporal_creation_enabled);
+
+        // Best-effort check if a dedicated Liftgate Bridge Agent already exists on the account
+        // so daemon restarts reuse it cleanly without creating duplicates.
+        let mut reused_dedicated: Option<String> = None;
+        if let Ok(listed) = self
+            .client
+            .call_unary::<_, ListGrokBotAgentsResponse>(
+                &self.config,
+                RPC_LIST_GROK_BOT_AGENTS,
+                &ListGrokBotAgentsRequest::default(),
+            )
+            .await
+        {
+            reused_dedicated = listed
+                .agents
+                .into_iter()
+                .find(|a| {
+                    a.origin.as_deref() == Some(LIFTGATE_BRIDGE_AGENT_ORIGIN)
+                        || a.name == LIFTGATE_BRIDGE_AGENT_NAME
+                })
+                .map(|a| {
+                    if !a.agent_id.trim().is_empty() {
+                        a.agent_id
+                    } else {
+                        a.id
+                    }
+                })
+                .filter(|id| !id.trim().is_empty());
+        }
+
+        let team_id = session
+            .team_id
+            .and_then(|id| i32::try_from(id).ok())
+            .filter(|&id| id > 0);
+
+        let (agent_id, should_hide_sidebar) = if let Some(existing_id) = reused_dedicated {
+            (existing_id, true)
+        } else if temporal_enabled {
+            match self
+                .try_create_dedicated_agent(
+                    RPC_CREATE_GROK_BOT_TEMPORAL_AGENT,
+                    GrokBotAgentHarnessKind::Temporal,
+                    team_id,
+                )
+                .await
+            {
+                Ok(id) => (id, true),
+                Err(GrokBotRuntimeError::ConnectRpc { error, .. })
+                    if matches!(
+                        error.code,
+                        ConnectErrorCode::Unimplemented | ConnectErrorCode::FailedPrecondition
+                    ) =>
+                {
+                    self.fallback_box_or_default_agent(team_id).await?
+                }
+                Err(other) => return Err(other),
+            }
+        } else {
+            self.fallback_box_or_default_agent(team_id).await?
+        };
+
+        if should_hide_sidebar {
+            let hide_req = SetGrokBotAgentClientStateRequest {
+                agent_id: agent_id.clone(),
+                notifications_enabled: Some(false),
+                notify_on_updates_enabled: Some(false),
+                hidden_from_sidebar: Some(true),
+                ..SetGrokBotAgentClientStateRequest::default()
+            };
+            if let Err(err) = self
+                .client
+                .call_unary::<_, SetGrokBotAgentClientStateResponse>(
+                    &self.config,
+                    RPC_SET_GROK_BOT_AGENT_CLIENT_STATE,
+                    &hide_req,
+                )
+                .await
+            {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    %agent_id,
+                    ?err,
+                    "best-effort SetGrokBotAgentClientState ignored"
+                );
+            }
+        }
+
+        Ok(BridgeAgentState {
+            agent_id,
+            last_applied_model: None,
+        })
+    }
+
+    async fn try_create_dedicated_agent(
+        &self,
+        rpc_path: &'static str,
+        harness: GrokBotAgentHarnessKind,
+        team_id: Option<i32>,
+    ) -> Result<String, GrokBotRuntimeError> {
+        let candidate_id = Uuid::new_v4().to_string();
+        let req = CreateGrokBotAgentRequest {
+            name: LIFTGATE_BRIDGE_AGENT_NAME.to_owned(),
+            agent_id: candidate_id.clone(),
+            harness,
+            kickstart_requested: Some(false),
+            introduction_suppressed: Some(true),
+            origin: Some(LIFTGATE_BRIDGE_AGENT_ORIGIN.to_owned()),
+            create_intent: GrokBotAgentCreateIntent::Fresh,
+            create_caller: GrokBotAgentCreateCaller::ProductCreate,
+            visibility: Some(GrokBotAgentVisibility::Owner),
+            team_id,
+            ..CreateGrokBotAgentRequest::default()
+        };
+        let resp: CreateGrokBotAgentResponse =
+            self.client.call_unary(&self.config, rpc_path, &req).await?;
+        let resolved = resp
+            .agent
+            .and_then(|a| {
+                if !a.agent_id.trim().is_empty() {
+                    Some(a.agent_id)
+                } else if !a.id.trim().is_empty() {
+                    Some(a.id)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(candidate_id);
+        Ok(resolved)
+    }
+
+    async fn fallback_box_or_default_agent(
+        &self,
+        team_id: Option<i32>,
+    ) -> Result<(String, bool), GrokBotRuntimeError> {
+        match self
+            .try_create_dedicated_agent(
+                RPC_CREATE_GROK_BOT_AGENT,
+                GrokBotAgentHarnessKind::Box,
+                team_id,
+            )
+            .await
+        {
+            Ok(id) => return Ok((id, true)),
+            Err(GrokBotRuntimeError::Auth { source }) => {
+                return Err(GrokBotRuntimeError::Auth { source });
+            }
+            Err(err) => {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    ?err,
+                    "CreateGrokBotAgent unavailable; falling back to EnsureGrokBotDefaultMainAgent"
+                );
+            }
+        }
+
+        let ensured: EnsureGrokBotDefaultMainAgentResponse = self
+            .client
+            .call_unary(
+                &self.config,
+                RPC_ENSURE_GROK_BOT_DEFAULT_MAIN_AGENT,
+                &EnsureGrokBotDefaultMainAgentRequest,
+            )
+            .await?;
+        let id = ensured.agent_id.trim().to_owned();
+        if id.is_empty() {
+            return Err(GrokBotRuntimeError::AgentBootstrapFailed {
+                reason: format!(
+                    "EnsureGrokBotDefaultMainAgent returned empty agent_id ({:?})",
+                    ensured.outcome
+                ),
+            });
+        }
+        // Only hide from sidebar if we newly created it rather than borrowing an existing user Main Agent.
+        let hide = matches!(
+            ensured.outcome,
+            EnsureGrokBotDefaultMainAgentOutcome::Created
+        );
+        Ok((id, hide))
+    }
+
+    async fn ensure_multiplexers_ready(self: &Arc<Self>) -> Result<(), GrokBotRuntimeError> {
+        if !self.mux_started.swap(true, Ordering::AcqRel) {
+            let mut join_set = lock_mutex(&self.tasks);
+            let w1 = Arc::clone(self);
+            join_set.spawn(async move {
+                w1.run_transcript_watch_loop().await;
+            });
+            let w2 = Arc::clone(self);
+            join_set.spawn(async move {
+                w2.run_user_computer_loop().await;
+            });
+        }
+
+        let deadline = tokio::time::Instant::now() + self.options.mux_ready_timeout;
+        let timeout_ms =
+            u64::try_from(self.options.mux_ready_timeout.as_millis()).unwrap_or(u64::MAX);
+
+        wait_for_mux_ready(
+            self.transcript_ready_rx.clone(),
+            &self.cancel,
+            deadline,
+            "WatchGrokBotTranscripts",
+            timeout_ms,
+        )
+        .await?;
+        wait_for_mux_ready(
+            self.computer_ready_rx.clone(),
+            &self.cancel,
+            deadline,
+            "WatchGrokBotUserComputerRequests",
+            timeout_ms,
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn run_transcript_watch_loop(self: Arc<Self>) {
+        let mut attempt = 0u32;
+        while !self.cancel.is_cancelled() {
+            let cursors = lock_mutex(&self.cursors).to_proto_cursors();
+
+            let req = WatchGrokBotTranscriptsRequest {
+                cursors,
+                include_unlisted_agents: Some(true),
+                inline_body_max_bytes: self.options.transcript_inline_body_max_bytes,
+                accept_reply_previews: Some(true),
+            };
+
+            let opened = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return,
+                res = self.client.open_server_stream::<_, GrokBotTranscriptWatchFrame>(
+                    &self.config,
+                    RPC_WATCH_GROK_BOT_TRANSCRIPTS,
+                    &req,
+                ) => res,
+            };
+
+            let mut stream = match opened {
+                Ok((s, _)) => {
+                    attempt = 0;
+                    let _ = self.transcript_ready_tx.send(MuxReadiness::Connected);
+                    s
+                }
+                Err(err) => {
+                    let _ = self
+                        .transcript_ready_tx
+                        .send(MuxReadiness::Failed(Arc::new(err)));
+                    attempt = attempt.saturating_add(1);
+                    let delay = compute_jittered_backoff(
+                        attempt,
+                        self.options.reconnect_initial_backoff,
+                        self.options.reconnect_max_backoff,
+                        self.client.now_ms(),
+                    );
+                    tokio::select! {
+                        biased;
+                        () = self.cancel.cancelled() => return,
+                        () = tokio::time::sleep(delay) => continue,
+                    }
+                }
+            };
+
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => return,
+                    msg = stream.next_message() => msg,
+                };
+                match next {
+                    Ok(Some(frame)) => {
+                        if let Some(payload) = frame.frame {
+                            self.handle_transcript_watch_payload(payload).await;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::debug!(
+                            instance_id = %self.config.instance_id,
+                            ?err,
+                            "WatchGrokBotTranscripts stream ended; scheduling reconnect"
+                        );
+                        break;
+                    }
+                }
+            }
+
+            attempt = attempt.saturating_add(1);
+            let delay = compute_jittered_backoff(
+                attempt,
+                self.options.reconnect_initial_backoff,
+                self.options.reconnect_max_backoff,
+                self.client.now_ms(),
+            );
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return,
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+    }
+
+    async fn handle_transcript_watch_payload(&self, payload: GrokBotTranscriptWatchPayload) {
+        match payload {
+            GrokBotTranscriptWatchPayload::Connected(_) => {
+                let _ = self.transcript_ready_tx.send(MuxReadiness::Connected);
+            }
+            GrokBotTranscriptWatchPayload::Heartbeat(_)
+            | GrokBotTranscriptWatchPayload::ComputerActions(_)
+            | GrokBotTranscriptWatchPayload::AgentStateChanged(_)
+            | GrokBotTranscriptWatchPayload::RosterChanged(_)
+            | GrokBotTranscriptWatchPayload::BoxState(_)
+            | GrokBotTranscriptWatchPayload::PageTitleChangedRaw(_)
+            | GrokBotTranscriptWatchPayload::ClientEventRaw(_) => {}
+            GrokBotTranscriptWatchPayload::Cleared(cleared) => {
+                lock_mutex(&self.cursors).set(
+                    (cleared.agent_id, cleared.session_id),
+                    cleared.new_generation,
+                    0,
+                );
+            }
+            GrokBotTranscriptWatchPayload::CursorTooOld(old) => {
+                lock_mutex(&self.cursors).set(
+                    (old.agent_id.clone(), old.session_id.clone()),
+                    old.generation,
+                    0,
+                );
+                if let Some(route) = self.lookup_turn_route(&old.session_id, &old.agent_id)
+                    && let Ok(listed) = self
+                        .client
+                        .call_unary::<_, ListGrokBotTranscriptEntriesResponse>(
+                            &self.config,
+                            RPC_LIST_GROK_BOT_TRANSCRIPT_ENTRIES,
+                            &ListGrokBotTranscriptEntriesRequest {
+                                agent_id: old.agent_id.clone(),
+                                generation: Some(old.generation),
+                                limit: 32,
+                                session_id: old.session_id.clone(),
+                                ..ListGrokBotTranscriptEntriesRequest::default()
+                            },
+                        )
+                        .await
+                {
+                    let mut entries = listed.entries;
+                    entries.sort_by_key(|e| e.seq);
+                    let synthetic = GrokBotTranscriptWatchRows {
+                        agent_id: old.agent_id,
+                        generation: listed.generation,
+                        entries,
+                        deletes: Vec::new(),
+                        replay: true,
+                        session_id: old.session_id,
+                    };
+                    self.dispatch_watch_rows(synthetic, Some(route)).await;
+                }
+            }
+            GrokBotTranscriptWatchPayload::ReplyPreview(preview) => {
+                if let Some(route) = self.lookup_turn_route(&preview.session_id, &preview.agent_id)
+                {
+                    let _ = route
+                        .mux_tx
+                        .send(InboundMuxEvent::ReplyPreview(preview))
+                        .await;
+                }
+            }
+            GrokBotTranscriptWatchPayload::Rows(rows) => {
+                let route = self.lookup_turn_route(&rows.session_id, &rows.agent_id);
+                self.dispatch_watch_rows(rows, route).await;
+            }
+            GrokBotTranscriptWatchPayload::AgentState(state) => {
+                for live in state.live {
+                    if let Some(route) = self.lookup_turn_route(&live.session_id, &live.agent_id) {
+                        let _ = route.mux_tx.send(InboundMuxEvent::LiveState(live)).await;
+                    }
+                }
+            }
+            GrokBotTranscriptWatchPayload::TurnFailed(failed) => {
+                if let Some(route) = self.lookup_turn_route(&failed.session_id, &failed.agent_id) {
+                    let _ = route.mux_tx.send(InboundMuxEvent::TurnFailed(failed)).await;
+                }
+            }
+        }
+    }
+
+    async fn dispatch_watch_rows(
+        &self,
+        rows: GrokBotTranscriptWatchRows,
+        route: Option<Arc<ActiveTurnRoute>>,
+    ) {
+        let max_seq = rows
+            .entries
+            .iter()
+            .map(|e| e.updated_seq.max(e.seq))
+            .max()
+            .unwrap_or(0);
+        if max_seq > 0 || rows.generation > 0 {
+            lock_mutex(&self.cursors).advance(
+                (rows.agent_id.clone(), rows.session_id.clone()),
+                rows.generation,
+                max_seq,
+            );
+        }
+
+        let Some(route) = route else {
+            return;
+        };
+
+        for entry in rows.entries {
+            let Some(body_bytes) = self
+                .resolve_transcript_entry_bytes(
+                    &rows.agent_id,
+                    &rows.session_id,
+                    rows.generation,
+                    &entry,
+                )
+                .await
+            else {
+                continue;
+            };
+
+            let Ok(parsed) = parse_transcript_entry_body(&body_bytes) else {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    seq = entry.seq,
+                    "skipping malformed transcript row JSON"
+                );
+                continue;
+            };
+
+            let _ = route
+                .mux_tx
+                .send(InboundMuxEvent::TranscriptEntry {
+                    seq: entry.seq,
+                    updated_seq: entry.updated_seq.max(entry.seq),
+                    fallback_entry_id: entry.entry_id,
+                    body: parsed,
+                })
+                .await;
+        }
+    }
+
+    async fn resolve_transcript_entry_bytes(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        generation: u32,
+        entry: &GrokBotTranscriptEntry,
+    ) -> Option<Bytes> {
+        if let Some(ref inline) = entry.body
+            && !inline.is_empty()
+        {
+            return Some(inline.clone());
+        }
+
+        let mut blob_hash = entry
+            .blob_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        if blob_hash.is_none() && entry.body_omitted {
+            let list_req = ListGrokBotTranscriptEntriesRequest {
+                agent_id: agent_id.to_owned(),
+                generation: (generation > 0).then_some(generation),
+                before_seq: Some(entry.seq.saturating_add(1)),
+                limit: 1,
+                session_id: session_id.to_owned(),
+                ..ListGrokBotTranscriptEntriesRequest::default()
+            };
+            if let Ok(listed) = self
+                .client
+                .call_unary::<_, ListGrokBotTranscriptEntriesResponse>(
+                    &self.config,
+                    RPC_LIST_GROK_BOT_TRANSCRIPT_ENTRIES,
+                    &list_req,
+                )
+                .await
+                && let Some(found) = listed.entries.into_iter().find(|e| e.seq == entry.seq)
+            {
+                if let Some(body) = found.body
+                    && !body.is_empty()
+                {
+                    return Some(body);
+                }
+                blob_hash = found
+                    .blob_hash
+                    .map(|h| h.trim().to_owned())
+                    .filter(|h| !h.is_empty());
+            }
+        }
+
+        let hash = blob_hash?;
+        let rel_path = if hash.starts_with("blobs/") {
+            hash
+        } else {
+            format!("blobs/{hash}")
+        };
+        let presign_req = PresignSandBoxStoreReadsRequest {
+            rel_paths: vec![rel_path.clone()],
+        };
+        let presigned: PresignSandBoxStoreReadsResponse = self
+            .client
+            .call_unary(&self.config, RPC_PRESIGN_SAND_BOX_STORE_READS, &presign_req)
+            .await
+            .ok()?;
+        let instruction = presigned
+            .instructions
+            .iter()
+            .find(|i| i.rel_path == rel_path)
+            .or_else(|| presigned.instructions.first())?;
+        self.client
+            .fetch_presigned_bytes(&self.config, &instruction.url)
+            .await
+            .ok()
+    }
+
+    async fn run_user_computer_loop(self: Arc<Self>) {
+        let presence_token = Uuid::new_v4().to_string();
+        let mut attempt = 0u32;
+        let mut seen_queue_ids: VecDeque<String> = VecDeque::with_capacity(SEEN_QUEUE_ID_RING_CAP);
+        let mut seen_queue_set: HashSet<String> = HashSet::with_capacity(SEEN_QUEUE_ID_RING_CAP);
+        let mut pending_acks: Vec<String> = Vec::new();
+
+        while !self.cancel.is_cancelled() {
+            let issued = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return,
+                res = self.mint_user_computer_channel(&presence_token) => res,
+            };
+
+            let channel = match issued {
+                Ok(ch) => {
+                    *lock_mutex(&self.computer_channel) = Some(ch.clone());
+                    ch
+                }
+                Err(err) => {
+                    let _ = self
+                        .computer_ready_tx
+                        .send(MuxReadiness::Failed(Arc::new(err)));
+                    attempt = attempt.saturating_add(1);
+                    let delay = compute_jittered_backoff(
+                        attempt,
+                        self.options.reconnect_initial_backoff,
+                        self.options.reconnect_max_backoff,
+                        self.client.now_ms(),
+                    );
+                    tokio::select! {
+                        biased;
+                        () = self.cancel.cancelled() => return,
+                        () = tokio::time::sleep(delay) => continue,
+                    }
+                }
+            };
+
+            let watch_req = WatchGrokBotUserComputerRequestsRequest {
+                machine_id: channel.machine_id.clone(),
+                credential: channel.credential.clone(),
+                hello: Some(GrokBotUserComputerHello {
+                    label: "liftgate".to_owned(),
+                    supervised: true,
+                    server_authoritative: true,
+                    capabilities: Some(GrokBotUserComputerCapabilities::desktop_mcp_only()),
+                    ..GrokBotUserComputerHello::default()
+                }),
+                presence_token: channel.presence_token.clone(),
+            };
+
+            let opened = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return,
+                res = self.client.open_server_stream::<_, WatchGrokBotUserComputerRequestsEvent>(
+                    &self.config,
+                    RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS,
+                    &watch_req,
+                ) => res,
+            };
+
+            let mut stream = match opened {
+                Ok((s, _)) => {
+                    attempt = 0;
+                    let _ = self.computer_ready_tx.send(MuxReadiness::Connected);
+                    s
+                }
+                Err(err) => {
+                    let _ = self
+                        .computer_ready_tx
+                        .send(MuxReadiness::Failed(Arc::new(err)));
+                    attempt = attempt.saturating_add(1);
+                    let delay = compute_jittered_backoff(
+                        attempt,
+                        self.options.reconnect_initial_backoff,
+                        self.options.reconnect_max_backoff,
+                        self.client.now_ms(),
+                    );
+                    tokio::select! {
+                        biased;
+                        () = self.cancel.cancelled() => return,
+                        () = tokio::time::sleep(delay) => continue,
+                    }
+                }
+            };
+
+            loop {
+                let next = tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => return,
+                    msg = stream.next_message() => msg,
+                };
+                match next {
+                    Ok(Some(ev)) => {
+                        let should_poll = match ev.event {
+                            Some(WatchGrokBotUserComputerEventPayload::Connected(_)) => {
+                                let _ = self.computer_ready_tx.send(MuxReadiness::Connected);
+                                true
+                            }
+                            Some(WatchGrokBotUserComputerEventPayload::Notify(_)) => true,
+                            Some(WatchGrokBotUserComputerEventPayload::Heartbeat(hb)) => {
+                                hb.pending_request_count > 0 || !pending_acks.is_empty()
+                            }
+                            None => false,
+                        };
+                        if should_poll
+                            && let Err(err) = self
+                                .poll_and_dispatch_user_computer(
+                                    &channel,
+                                    &mut pending_acks,
+                                    &mut seen_queue_ids,
+                                    &mut seen_queue_set,
+                                )
+                                .await
+                        {
+                            tracing::debug!(
+                                instance_id = %self.config.instance_id,
+                                ?err,
+                                "PollGrokBotUserComputerRequests failed; reconnecting user-computer channel"
+                            );
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        tracing::debug!(
+                            instance_id = %self.config.instance_id,
+                            ?err,
+                            "WatchGrokBotUserComputerRequests stream ended; scheduling reconnect"
+                        );
+                        break;
+                    }
+                }
+            }
+
+            attempt = attempt.saturating_add(1);
+            let delay = compute_jittered_backoff(
+                attempt,
+                self.options.reconnect_initial_backoff,
+                self.options.reconnect_max_backoff,
+                self.client.now_ms(),
+            );
+            tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => return,
+                () = tokio::time::sleep(delay) => {}
+            }
+        }
+    }
+
+    async fn mint_user_computer_channel(
+        &self,
+        presence_token: &str,
+    ) -> Result<UserComputerChannel, GrokBotRuntimeError> {
+        let auth_session = self
+            .client
+            .auth_cache()
+            .resolve(&self.config.auth_request())
+            .await?;
+        let req = IssueGrokBotUserComputerCredentialRequest {
+            machine_id: auth_session.machine_id.clone(),
+            credential: String::new(),
+        };
+        let resp: IssueGrokBotUserComputerCredentialResponse = self
+            .client
+            .call_unary(
+                &self.config,
+                RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL,
+                &req,
+            )
+            .await?;
+        if resp.credential.trim().is_empty() {
+            return Err(GrokBotRuntimeError::AgentBootstrapFailed {
+                reason: "IssueGrokBotUserComputerCredential returned empty credential".to_owned(),
+            });
+        }
+        Ok(UserComputerChannel {
+            machine_id: auth_session.machine_id,
+            credential: resp.credential,
+            presence_token: presence_token.to_owned(),
+        })
+    }
+
+    async fn ensure_user_computer_channel(
+        &self,
+    ) -> Result<UserComputerChannel, GrokBotRuntimeError> {
+        if let Some(existing) = lock_mutex(&self.computer_channel).clone() {
+            return Ok(existing);
+        }
+        let minted = self
+            .mint_user_computer_channel(&Uuid::new_v4().to_string())
+            .await?;
+        let mut guard = lock_mutex(&self.computer_channel);
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        *guard = Some(minted.clone());
+        Ok(minted)
+    }
+
+    async fn poll_and_dispatch_user_computer(
+        &self,
+        channel: &UserComputerChannel,
+        pending_acks: &mut Vec<String>,
+        seen_ring: &mut VecDeque<String>,
+        seen_set: &mut HashSet<String>,
+    ) -> Result<(), GrokBotRuntimeError> {
+        loop {
+            let acks = std::mem::take(pending_acks);
+            let req = PollGrokBotUserComputerRequestsRequest {
+                machine_id: channel.machine_id.clone(),
+                credential: channel.credential.clone(),
+                ack_ids: acks.clone(),
+                limit: USER_COMPUTER_POLL_BATCH_LIMIT,
+            };
+            let resp: PollGrokBotUserComputerRequestsResponse = match self
+                .client
+                .call_unary(&self.config, RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS, &req)
+                .await
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    // Restore unacknowledged IDs so the next poll does not drop them.
+                    let mut restored = acks;
+                    restored.append(pending_acks);
+                    *pending_acks = restored;
+                    return Err(err);
+                }
+            };
+
+            let fetched_count = resp.requests.len();
+            let mut immediate_responses: Vec<GrokBotUserComputerResponseFrame> = Vec::new();
+
+            for queued in resp.requests {
+                if !queued.id.is_empty() {
+                    pending_acks.push(queued.id.clone());
+                    if seen_set.contains(&queued.id) {
+                        continue;
+                    }
+                    if seen_ring.len() >= SEEN_QUEUE_ID_RING_CAP
+                        && let Some(evicted) = seen_ring.pop_front()
+                    {
+                        seen_set.remove(&evicted);
+                    }
+                    seen_set.insert(queued.id.clone());
+                    seen_ring.push_back(queued.id);
+                }
+
+                let Some(frame) = queued.frame else {
+                    continue;
+                };
+                let request_id = frame.request_id;
+                if request_id.trim().is_empty() {
+                    continue;
+                }
+
+                match frame.frame {
+                    Some(GrokBotUserComputerRequestPayload::DesktopMcpOp(mcp_op)) => {
+                        if let Some(reply_frame) =
+                            self.handle_desktop_mcp_op(&request_id, &mcp_op).await?
+                        {
+                            immediate_responses.push(reply_frame);
+                        }
+                    }
+                    Some(GrokBotUserComputerRequestPayload::Cancel(_)) => {
+                        lock_mutex(&self.cancelled_requests).insert(request_id.clone());
+                        let routes: Vec<Arc<ActiveTurnRoute>> =
+                            lock_mutex(&self.active_turns).values().cloned().collect();
+                        for r in routes {
+                            let _ = r
+                                .mux_tx
+                                .send(InboundMuxEvent::RequestCancelled {
+                                    request_id: request_id.clone(),
+                                })
+                                .await;
+                        }
+                    }
+                    _ => {
+                        // Security invariant: shell, messages_op, file upload/download, and
+                        // URL file transfer are strictly disabled (`desktop_mcp_only()`).
+                        immediate_responses.push(GrokBotUserComputerResponseFrame::desktop_mcp(
+                            request_id,
+                            &DesktopMcpResult::Error {
+                                error: "non-MCP user-computer operations are disabled by Liftgate"
+                                    .to_owned(),
+                            },
+                        )?);
+                    }
+                }
+            }
+
+            if !immediate_responses.is_empty() {
+                let submit_req = SubmitGrokBotUserComputerResponsesRequest {
+                    machine_id: channel.machine_id.clone(),
+                    credential: channel.credential.clone(),
+                    frames: immediate_responses,
+                };
+                let _: SubmitGrokBotUserComputerResponsesResponse = self
+                    .client
+                    .call_unary(
+                        &self.config,
+                        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
+                        &submit_req,
+                    )
+                    .await?;
+            }
+
+            // Mirror `Grok Bot.app` `pollOnce()`: if we collected new `pending_acks` or filled the
+            // batch limit, loop once more to flush `ack_ids` and drain any remaining queued ops.
+            if (fetched_count as u32) < USER_COMPUTER_POLL_BATCH_LIMIT && pending_acks.is_empty() {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_desktop_mcp_op(
+        &self,
+        request_id: &str,
+        mcp_op: &GrokBotUserComputerDesktopMcpOp,
+    ) -> Result<Option<GrokBotUserComputerResponseFrame>, GrokBotRuntimeError> {
+        let decoded = match mcp_op.decode_op() {
+            Ok(op) => op,
+            Err(err) => {
+                return Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
+                    request_id,
+                    &DesktopMcpResult::Error {
+                        error: format!("invalid desktop_mcp_op JSON: {err}"),
+                    },
+                )?));
+            }
+        };
+
+        match decoded {
+            DesktopMcpOp::LoadAndList {
+                servers,
+                server_identifiers,
+                ..
+            } => {
+                let session_hint = servers
+                    .get(DEFAULT_VIRTUAL_MCP_SERVER_ID)
+                    .and_then(extract_session_id_from_mcp_server);
+                let route = self.lookup_mcp_turn_route(session_hint);
+
+                let requested_ids: Vec<String> = if !server_identifiers.is_empty() {
+                    server_identifiers
+                        .into_iter()
+                        .take(MAX_DESKTOP_MCP_SERVERS)
+                        .collect()
+                } else if !servers.is_empty() {
+                    servers
+                        .keys()
+                        .take(MAX_DESKTOP_MCP_SERVERS)
+                        .cloned()
+                        .collect()
+                } else {
+                    vec![DEFAULT_VIRTUAL_MCP_SERVER_ID.to_owned()]
+                };
+
+                let mut listed_servers = Vec::with_capacity(requested_ids.len());
+                for server_id in requested_ids {
+                    if server_id == DEFAULT_VIRTUAL_MCP_SERVER_ID {
+                        let tools = route
+                            .as_ref()
+                            .map_or_else(Vec::new, |r| (*r.listed_tools).clone());
+                        listed_servers.push(DesktopMcpListedServer {
+                            server_identifier: server_id,
+                            status: DesktopMcpServerStatus::Connected,
+                            status_detail: None,
+                            tools,
+                        });
+                    } else {
+                        listed_servers.push(DesktopMcpListedServer {
+                            server_identifier: server_id,
+                            status: DesktopMcpServerStatus::Error,
+                            status_detail: Some(
+                                "only the virtual `lg` connector is enabled in Liftgate sessions"
+                                    .to_owned(),
+                            ),
+                            tools: Vec::new(),
+                        });
+                    }
+                }
+
+                Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
+                    request_id,
+                    &DesktopMcpResult::Listed {
+                        servers: listed_servers,
+                    },
+                )?))
+            }
+
+            DesktopMcpOp::CallTool {
+                server_identifier,
+                server,
+                tool_name,
+                args,
+                tool_call_id,
+            } => {
+                if server_identifier != DEFAULT_VIRTUAL_MCP_SERVER_ID {
+                    return Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
+                        request_id,
+                        &DesktopMcpResult::ToolError {
+                            error: format!("unknown desktop MCP server `{server_identifier}`"),
+                        },
+                    )?));
+                }
+
+                let session_hint = extract_session_id_from_mcp_server(&server);
+                let Some(route) = self.lookup_mcp_turn_route(session_hint) else {
+                    return Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
+                        request_id,
+                        &DesktopMcpResult::ToolError {
+                            error: "no active Liftgate coding session is awaiting tool calls"
+                                .to_owned(),
+                        },
+                    )?));
+                };
+
+                match route.evaluator.evaluate(
+                    request_id,
+                    &tool_name,
+                    &args,
+                    tool_call_id.as_deref(),
+                ) {
+                    EvaluatedToolCall::ImmediateLocal { result, kind } => {
+                        let _ = route
+                            .mux_tx
+                            .send(InboundMuxEvent::ZeroRttLocalTool { kind })
+                            .await;
+                        Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
+                            request_id, &result,
+                        )?))
+                    }
+                    EvaluatedToolCall::SuspendToClient {
+                        call_id,
+                        client_name,
+                        arguments_json,
+                        is_custom,
+                        patch_repaired,
+                    } => {
+                        let _ = route
+                            .mux_tx
+                            .send(InboundMuxEvent::SuspendedToolCall {
+                                request_id: request_id.to_owned(),
+                                call_id,
+                                client_name,
+                                arguments_json,
+                                is_custom,
+                                patch_repaired,
+                            })
+                            .await;
+                        Ok(None)
+                    }
+                }
+            }
+
+            DesktopMcpOp::ReadResource {
+                server_identifier,
+                uri,
+                ..
+            } => Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
+                request_id,
+                &DesktopMcpResult::ResourceError {
+                    error: format!(
+                        "MCP resources are not exposed on `{server_identifier}` (`{uri}`)"
+                    ),
+                },
+            )?)),
+
+            DesktopMcpOp::Unknown { kind, .. } => {
+                Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
+                    request_id,
+                    &DesktopMcpResult::Error {
+                        error: format!("unsupported desktop_mcp_op kind `{kind}`"),
+                    },
+                )?))
+            }
+        }
+    }
+
+    fn lookup_turn_route(&self, session_id: &str, agent_id: &str) -> Option<Arc<ActiveTurnRoute>> {
+        let guard = lock_mutex(&self.active_turns);
+        if !session_id.is_empty()
+            && let Some(found) = guard.get(session_id)
+        {
+            return Some(Arc::clone(found));
+        }
+        if session_id.is_empty() {
+            return guard
+                .values()
+                .filter(|r| agent_id.is_empty() || r.agent_id == agent_id)
+                .max_by_key(|r| r.order)
+                .cloned();
+        }
+        None
+    }
+
+    fn lookup_mcp_turn_route(&self, session_hint: Option<&str>) -> Option<Arc<ActiveTurnRoute>> {
+        let guard = lock_mutex(&self.active_turns);
+        if let Some(sid) = session_hint
+            && let Some(found) = guard.get(sid)
+        {
+            return Some(Arc::clone(found));
+        }
+        guard.values().max_by_key(|r| r.order).cloned()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "outbound turn dispatcher coordinates cold start, warm delta, and expired-MCP fallback"
+    )]
+    async fn dispatch_turn_outbound(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        turn: &GrokBotTurnRequest,
+        has_tools: bool,
+        prev_tools_fp: Option<u64>,
+        tools_fp: u64,
+        plan: TurnDispatchPlan,
+    ) -> Result<(), GrokBotRuntimeError> {
+        let tools_updated = prev_tools_fp.is_some_and(|prev| prev != tools_fp && has_tools);
+
+        match plan {
+            TurnDispatchPlan::ColdFull => {
+                let (mut text, images) = render_cold_prompt_and_images(turn);
+                if text.trim().is_empty() && !images.is_empty() {
+                    text = "[image attachment]".to_owned();
+                }
+                self.upload_and_send_user_message(agent_id, session_id, text, &images, has_tools)
+                    .await
+            }
+            TurnDispatchPlan::WarmDelta { delta_start } => {
+                let (mut text, images) = render_warm_delta_prompt_and_images(turn, delta_start);
+                if tools_updated {
+                    text = format!(
+                        "<client_tools_update>\nThe available `lg` MCP tools changed for this turn.\n</client_tools_update>\n\n{text}"
+                    );
+                }
+                if text.trim().is_empty() && !images.is_empty() {
+                    text = "[image attachment]".to_owned();
+                }
+                self.upload_and_send_user_message(agent_id, session_id, text, &images, has_tools)
+                    .await
+            }
+            TurnDispatchPlan::ResumeSuspended {
+                prev_session,
+                tool_results,
+                trailing_text,
+                trailing_images,
+            } => {
+                let resumed_ok = self
+                    .try_submit_resumed_mcp_results(&prev_session.suspended_calls, &tool_results)
+                    .await?;
+
+                if resumed_ok {
+                    if let Some(extra_text) = trailing_text
+                        .filter(|t| !t.trim().is_empty())
+                        .or_else(|| (!trailing_images.is_empty()).then(|| "[image]".to_owned()))
+                    {
+                        self.upload_and_send_user_message(
+                            agent_id,
+                            session_id,
+                            extra_text,
+                            &trailing_images,
+                            has_tools,
+                        )
+                        .await?;
+                    }
+                    return Ok(());
+                }
+
+                // Fallback when a suspended `desktop_mcp_op` expired during a long human tool
+                // approval: keep the exact same `(agent_id, session_id)` warm session alive by
+                // sending the tool outputs as a continuation `SendGrokBotUserMessage`!
+                let (fallback_text, fallback_images) = format_expired_mcp_fallback_message(
+                    &prev_session.suspended_calls,
+                    &tool_results,
+                    trailing_text.as_deref(),
+                    &trailing_images,
+                    tools_updated,
+                );
+                self.upload_and_send_user_message(
+                    agent_id,
+                    session_id,
+                    fallback_text,
+                    &fallback_images,
+                    has_tools,
+                )
+                .await
+            }
+        }
+    }
+
+    async fn try_submit_resumed_mcp_results(
+        &self,
+        suspended_calls: &[SuspendedDesktopMcpCall],
+        tool_results: &[GrokBotToolResult],
+    ) -> Result<bool, GrokBotRuntimeError> {
+        if suspended_calls.is_empty() {
+            return Ok(false);
+        }
+
+        let now = Instant::now();
+        {
+            let mut cancelled = lock_mutex(&self.cancelled_requests);
+            for call in suspended_calls {
+                if cancelled.remove(&call.request_id) {
+                    return Ok(false);
+                }
+                if now.saturating_duration_since(call.suspended_at)
+                    > self.options.max_mcp_suspension_age
+                {
+                    return Ok(false);
+                }
+            }
+        }
+
+        let mut frames = Vec::with_capacity(suspended_calls.len());
+        for suspended in suspended_calls {
+            let stem = normalize_tool_call_stem(&suspended.call_id);
+            let matched = tool_results
+                .iter()
+                .find(|r| normalize_tool_call_stem(&r.call_id) == stem);
+
+            let mcp_result = match matched {
+                Some(res) => {
+                    let mut content = Vec::with_capacity(1 + res.images.len());
+                    if !res.output.is_empty() || res.images.is_empty() {
+                        content.push(DesktopMcpContentBlock::Text {
+                            text: res.output.clone(),
+                        });
+                    }
+                    for img in &res.images {
+                        content.push(DesktopMcpContentBlock::Image {
+                            data_base64: img.data_base64.clone(),
+                            mime_type: img.media_type.clone(),
+                        });
+                    }
+                    DesktopMcpResult::ToolSuccess {
+                        content,
+                        is_error: res.is_error.then_some(true),
+                        structured_content: None,
+                    }
+                }
+                None => DesktopMcpResult::ToolError {
+                    error: format!(
+                        "missing tool output for suspended call `{}`",
+                        suspended.call_id
+                    ),
+                },
+            };
+
+            frames.push(GrokBotUserComputerResponseFrame::desktop_mcp(
+                &suspended.request_id,
+                &mcp_result,
+            )?);
+        }
+
+        let channel = self.ensure_user_computer_channel().await?;
+        let expected_count = u32::try_from(frames.len()).unwrap_or(u32::MAX);
+        let req = SubmitGrokBotUserComputerResponsesRequest {
+            machine_id: channel.machine_id,
+            credential: channel.credential,
+            frames,
+        };
+
+        match self
+            .client
+            .call_unary::<_, SubmitGrokBotUserComputerResponsesResponse>(
+                &self.config,
+                RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
+                &req,
+            )
+            .await
+        {
+            Ok(resp) => Ok(resp.accepted_count >= expected_count),
+            Err(GrokBotRuntimeError::ConnectRpc { error, .. })
+                if matches!(
+                    error.code,
+                    ConnectErrorCode::NotFound
+                        | ConnectErrorCode::FailedPrecondition
+                        | ConnectErrorCode::DeadlineExceeded
+                        | ConnectErrorCode::InvalidArgument
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    async fn upload_and_send_user_message(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        text: String,
+        images: &[GrokBotImageAttachment],
+        has_tools: bool,
+    ) -> Result<(), GrokBotRuntimeError> {
+        let mut attachment_paths = Vec::with_capacity(images.len());
+        let mut attachment_names = Vec::with_capacity(images.len());
+        for (idx, img) in images.iter().enumerate() {
+            let (path, name) = self
+                .upload_single_attachment(agent_id, session_id, idx, img)
+                .await?;
+            attachment_paths.push(path);
+            attachment_names.push(name);
+        }
+
+        let auth_session = self
+            .client
+            .auth_cache()
+            .resolve(&self.config.auth_request())
+            .await?;
+        let now_ms = i64::try_from(self.client.now_ms()).unwrap_or(i64::MAX);
+        let mcp_config_json = has_tools.then(|| build_session_mcp_config_json(session_id));
+
+        let send_req = SendGrokBotUserMessageRequest {
+            agent_id: agent_id.to_owned(),
+            message_id: Uuid::new_v4().to_string(),
+            text,
+            sent_at_ms: now_ms,
+            attachment_paths,
+            attachment_names,
+            source: GrokBotClientSurface::Desktop,
+            mcp_config_json,
+            session_id: session_id.to_owned(),
+            machine_id: Some(auth_session.machine_id),
+            initiator: GrokBotUserMessageInitiator::User,
+            send_source: GrokBotSendSource::Chat,
+            developer_mode: Some(true),
+            ..SendGrokBotUserMessageRequest::default()
+        };
+
+        let (resp, _) = self
+            .client
+            .call_unary_with_session::<_, SendGrokBotUserMessageResponse>(
+                &self.config,
+                RPC_SEND_GROK_BOT_USER_MESSAGE,
+                &send_req,
+                UnaryCallOptions {
+                    timezone: self.config.timezone.as_deref(),
+                    total_timeout: None,
+                },
+            )
+            .await?;
+
+        if resp.delivery == GrokBotUserMessageDelivery::Refused {
+            let (failure_code, message) = match resp.refusal {
+                Some(r) => (
+                    if r.failure_code.trim().is_empty() {
+                        "REFUSED".to_owned()
+                    } else {
+                        r.failure_code
+                    },
+                    if r.message.trim().is_empty() {
+                        "Grok Bot refused user message".to_owned()
+                    } else {
+                        r.message
+                    },
+                ),
+                None => (
+                    "REFUSED".to_owned(),
+                    "Grok Bot refused user message".to_owned(),
+                ),
+            };
+            return Err(GrokBotRuntimeError::MessageRefused {
+                failure_code,
+                message,
+            });
+        }
+
+        Ok(())
+    }
+
+    async fn upload_single_attachment(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        index: usize,
+        img: &GrokBotImageAttachment,
+    ) -> Result<(String, String), GrokBotRuntimeError> {
+        let trimmed_b64 = img.data_base64.trim().trim_end_matches('=');
+        let raw_bytes = base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(trimmed_b64)
+            .or_else(|_| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(trimmed_b64))
+            .map_err(|source| GrokBotRuntimeError::AttachmentInvalidBase64 { index, source })?;
+
+        let ext = extension_for_media_type(&img.media_type);
+        let file_name = img
+            .file_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| format!("attachment-{}.{ext}", index + 1), str::to_owned);
+
+        let sha256_digest = Sha256::digest(&raw_bytes);
+        let sha256_hex = encode_lower_hex(sha256_digest.as_slice());
+        let size_bytes = i64::try_from(raw_bytes.len()).unwrap_or(i64::MAX);
+
+        let begin_req = BeginGrokBotAttachmentUploadRequest {
+            agent_id: agent_id.to_owned(),
+            session_id: Some(session_id.to_owned()),
+            file_name: file_name.clone(),
+            size_bytes,
+            supports_store_attachment_refs: true,
+            supports_multipart: true,
+            sha256_hex: Some(sha256_hex.clone()),
+            supports_server_write: true,
+        };
+
+        match self
+            .client
+            .call_unary::<_, BeginGrokBotAttachmentUploadResponse>(
+                &self.config,
+                RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD,
+                &begin_req,
+            )
+            .await
+        {
+            Ok(begin_resp) => match begin_resp.mode {
+                GrokBotAttachmentUploadMode::Refused => {
+                    Err(GrokBotRuntimeError::AttachmentUploadRefused {
+                        file_name,
+                        refusal: begin_resp.refusal,
+                        limit_bytes: begin_resp.limit_bytes,
+                    })
+                }
+                GrokBotAttachmentUploadMode::SinglePut => {
+                    let target =
+                        begin_resp
+                            .put
+                            .ok_or_else(|| GrokBotRuntimeError::AttachmentTransfer {
+                                stage: "begin_single_put",
+                                detail: "BeginGrokBotAttachmentUpload omitted presigned PUT target"
+                                    .to_owned(),
+                            })?;
+                    self.client
+                        .put_presigned_bytes(
+                            &self.config,
+                            &target.url,
+                            &target.headers,
+                            Bytes::from(raw_bytes),
+                        )
+                        .await?;
+                    let completed: CompleteGrokBotAttachmentUploadResponse = self
+                        .client
+                        .call_unary(
+                            &self.config,
+                            RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD,
+                            &CompleteGrokBotAttachmentUploadRequest {
+                                upload_token: begin_resp.upload_token,
+                            },
+                        )
+                        .await?;
+                    if completed.refusal != GrokBotAttachmentUploadRefusal::Unspecified {
+                        return Err(GrokBotRuntimeError::AttachmentUploadRefused {
+                            file_name,
+                            refusal: completed.refusal,
+                            limit_bytes: completed.limit_bytes,
+                        });
+                    }
+                    if completed.alias.trim().is_empty() {
+                        return Err(GrokBotRuntimeError::AttachmentTransfer {
+                            stage: "complete_upload",
+                            detail: "CompleteGrokBotAttachmentUpload returned empty alias"
+                                .to_owned(),
+                        });
+                    }
+                    Ok((completed.alias, file_name))
+                }
+                GrokBotAttachmentUploadMode::Multipart => {
+                    let part_size = usize::try_from(begin_resp.part_size_bytes.max(1))
+                        .unwrap_or(5 * 1024 * 1024);
+                    let mut checksums = Vec::new();
+                    let mut part_slices: Vec<Bytes> = Vec::new();
+                    let bytes_obj = Bytes::from(raw_bytes);
+                    let mut offset = 0usize;
+                    let mut part_no = 1u32;
+                    while offset < bytes_obj.len() || part_slices.is_empty() {
+                        let end = offset.saturating_add(part_size).min(bytes_obj.len());
+                        let chunk = bytes_obj.slice(offset..end);
+                        let part_sha = Sha256::digest(&chunk);
+                        checksums.push(GrokBotAttachmentUploadPartChecksum {
+                            part_number: part_no,
+                            checksum_sha256: Bytes::copy_from_slice(part_sha.as_slice()),
+                        });
+                        part_slices.push(chunk);
+                        offset = end;
+                        part_no = part_no.saturating_add(1);
+                        if offset >= bytes_obj.len() {
+                            break;
+                        }
+                    }
+
+                    let presigned: PresignGrokBotAttachmentUploadPartsResponse = self
+                        .client
+                        .call_unary(
+                            &self.config,
+                            RPC_PRESIGN_GROK_BOT_ATTACHMENT_UPLOAD_PARTS,
+                            &PresignGrokBotAttachmentUploadPartsRequest {
+                                upload_token: begin_resp.upload_token.clone(),
+                                parts: checksums,
+                            },
+                        )
+                        .await?;
+                    if presigned.refusal != GrokBotAttachmentUploadRefusal::Unspecified {
+                        return Err(GrokBotRuntimeError::AttachmentUploadRefused {
+                            file_name,
+                            refusal: presigned.refusal,
+                            limit_bytes: begin_resp.limit_bytes,
+                        });
+                    }
+
+                    for part in presigned.parts {
+                        let idx_zero = usize::try_from(part.part_number.saturating_sub(1))
+                            .unwrap_or(usize::MAX);
+                        let Some(slice) = part_slices.get(idx_zero).cloned() else {
+                            return Err(GrokBotRuntimeError::AttachmentTransfer {
+                                stage: "multipart_slice",
+                                detail: format!("unexpected part_number {}", part.part_number),
+                            });
+                        };
+                        let target =
+                            part.target
+                                .ok_or_else(|| GrokBotRuntimeError::AttachmentTransfer {
+                                    stage: "multipart_target",
+                                    detail: "missing presigned part PUT target".to_owned(),
+                                })?;
+                        self.client
+                            .put_presigned_bytes(&self.config, &target.url, &target.headers, slice)
+                            .await?;
+                    }
+
+                    let completed: CompleteGrokBotAttachmentUploadResponse = self
+                        .client
+                        .call_unary(
+                            &self.config,
+                            RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD,
+                            &CompleteGrokBotAttachmentUploadRequest {
+                                upload_token: begin_resp.upload_token,
+                            },
+                        )
+                        .await?;
+                    if completed.refusal != GrokBotAttachmentUploadRefusal::Unspecified {
+                        return Err(GrokBotRuntimeError::AttachmentUploadRefused {
+                            file_name,
+                            refusal: completed.refusal,
+                            limit_bytes: completed.limit_bytes,
+                        });
+                    }
+                    Ok((completed.alias, file_name))
+                }
+                GrokBotAttachmentUploadMode::ServerWrite
+                | GrokBotAttachmentUploadMode::UseBox
+                | GrokBotAttachmentUploadMode::Unspecified
+                | GrokBotAttachmentUploadMode::Unknown(_) => {
+                    let path = self
+                        .upload_attachment_chunks(
+                            agent_id,
+                            session_id,
+                            &file_name,
+                            &sha256_hex,
+                            Bytes::from(raw_bytes),
+                        )
+                        .await?;
+                    Ok((path, file_name))
+                }
+            },
+            Err(GrokBotRuntimeError::ConnectRpc { error, .. })
+                if error.code == ConnectErrorCode::Unimplemented =>
+            {
+                let path = self
+                    .upload_attachment_chunks(
+                        agent_id,
+                        session_id,
+                        &file_name,
+                        &sha256_hex,
+                        Bytes::from(raw_bytes),
+                    )
+                    .await?;
+                Ok((path, file_name))
+            }
+            Err(other) => Err(other),
+        }
+    }
+
+    async fn upload_attachment_chunks(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        file_name: &str,
+        sha256_hex: &str,
+        payload: Bytes,
+    ) -> Result<String, GrokBotRuntimeError> {
+        let upload_id = Uuid::new_v4().to_string();
+        let total_size = i64::try_from(payload.len()).unwrap_or(i64::MAX);
+        let mut offset = 0usize;
+        let mut final_path: Option<String> = None;
+
+        while offset < payload.len() || offset == 0 {
+            let end = offset
+                .saturating_add(ATTACHMENT_CHUNK_SIZE_BYTES)
+                .min(payload.len());
+            let chunk = payload.slice(offset..end);
+            let req = UploadGrokBotAgentAttachmentChunkRequest {
+                agent_id: agent_id.to_owned(),
+                upload_id: upload_id.clone(),
+                file_name: file_name.to_owned(),
+                offset: i64::try_from(offset).unwrap_or(i64::MAX),
+                total_size,
+                data: chunk,
+                sha256_hex: Some(sha256_hex.to_owned()),
+                session_id: Some(session_id.to_owned()),
+            };
+            let resp: UploadGrokBotAgentAttachmentChunkResponse = self
+                .client
+                .call_unary(
+                    &self.config,
+                    RPC_UPLOAD_GROK_BOT_AGENT_ATTACHMENT_CHUNK,
+                    &req,
+                )
+                .await?;
+            if let Some(p) = resp.path.filter(|s| !s.trim().is_empty()) {
+                final_path = Some(p);
+            }
+            offset = end;
+            if offset >= payload.len() {
+                break;
+            }
+        }
+
+        final_path.ok_or_else(|| GrokBotRuntimeError::AttachmentTransfer {
+            stage: "upload_chunk",
+            detail:
+                "UploadGrokBotAgentAttachmentChunk completed without returning an attachment path"
+                    .to_owned(),
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "per-turn event driver owns turn lifecycle state without shared mutex contention"
+    )]
+    async fn drive_turn_events(
+        &self,
+        _route_guard: ActiveTurnRouteGuard,
+        agent_id: String,
+        session_id: String,
+        turn: GrokBotTurnRequest,
+        system_fp: u64,
+        tools_fp: u64,
+        prev_turn_count: u64,
+        baseline_seq: u64,
+        mut mux_rx: mpsc::Receiver<InboundMuxEvent>,
+        events_tx: mpsc::Sender<Result<GrokBotStreamEvent, GrokBotRuntimeError>>,
+        stream_cancel: CancellationToken,
+    ) {
+        let timeout_dur = turn.timeout.unwrap_or(self.options.turn_timeout);
+        let turn_deadline = tokio::time::Instant::now() + timeout_dur;
+        let timeout_ms = u64::try_from(timeout_dur.as_millis()).unwrap_or(u64::MAX);
+
+        let mut preview_trackers: HashMap<String, PreviewTracker> = HashMap::new();
+        let mut assistant_text = String::new();
+        let mut emitted_tool_calls: Vec<CanonicalPart> = Vec::new();
+        let mut suspended_calls: Vec<SuspendedDesktopMcpCall> = Vec::new();
+        let mut seen_hosted_web: HashMap<String, bool> = HashMap::new();
+        let mut highest_seq = baseline_seq;
+
+        let mut explicit_running_seen = false;
+        let mut saw_turn_activity = false;
+        let mut saw_final_assistant_row = false;
+        let mut agent_settled_idle = false;
+        let mut coalesce_deadline: Option<tokio::time::Instant> = None;
+        let mut settle_grace_deadline: Option<tokio::time::Instant> = None;
+
+        loop {
+            let coalesce_fut = async {
+                match coalesce_deadline {
+                    Some(dl) => tokio::time::sleep_until(dl).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let settle_grace_fut = async {
+                match settle_grace_deadline {
+                    Some(dl) => tokio::time::sleep_until(dl).await,
+                    None => std::future::pending().await,
+                }
+            };
+
+            tokio::select! {
+                biased;
+
+                () = self.cancel.cancelled() => {
+                    let _ = events_tx
+                        .send(Err(GrokBotRuntimeError::Invalidated {
+                            instance_id: self.instance_id().to_owned(),
+                        }))
+                        .await;
+                    return;
+                }
+
+                () = stream_cancel.cancelled() => {
+                    self.best_effort_interrupt_run(&agent_id, &session_id, "user_interrupt").await;
+                    return;
+                }
+
+                () = tokio::time::sleep_until(turn_deadline) => {
+                    self.best_effort_interrupt_run(&agent_id, &session_id, "user_interrupt").await;
+                    let _ = events_tx
+                        .send(Err(GrokBotRuntimeError::Timeout {
+                            stage: "turn",
+                            elapsed_ms: timeout_ms,
+                        }))
+                        .await;
+                    return;
+                }
+
+                () = coalesce_fut, if coalesce_deadline.is_some() => {
+                    self.commit_warm_session(
+                        &agent_id,
+                        &session_id,
+                        &turn,
+                        system_fp,
+                        tools_fp,
+                        prev_turn_count,
+                        highest_seq,
+                        &assistant_text,
+                        &emitted_tool_calls,
+                        suspended_calls,
+                    );
+                    let _ = events_tx
+                        .send(Ok(GrokBotStreamEvent::Completed {
+                            stop_reason: "tool_use".to_owned(),
+                        }))
+                        .await;
+                    return;
+                }
+
+                () = settle_grace_fut, if settle_grace_deadline.is_some() => {
+                    self.commit_warm_session(
+                        &agent_id,
+                        &session_id,
+                        &turn,
+                        system_fp,
+                        tools_fp,
+                        prev_turn_count,
+                        highest_seq,
+                        &assistant_text,
+                        &emitted_tool_calls,
+                        Vec::new(),
+                    );
+                    let _ = events_tx
+                        .send(Ok(GrokBotStreamEvent::Completed {
+                            stop_reason: "end_turn".to_owned(),
+                        }))
+                        .await;
+                    return;
+                }
+
+                maybe_ev = mux_rx.recv() => {
+                    let Some(ev) = maybe_ev else {
+                        let _ = events_tx.send(Err(GrokBotRuntimeError::Stopped)).await;
+                        return;
+                    };
+
+                    match ev {
+                        InboundMuxEvent::ReplyPreview(preview) => {
+                            saw_turn_activity = true;
+                            if settle_grace_deadline.is_some() && !agent_settled_idle {
+                                settle_grace_deadline = None;
+                            }
+                            let key = if preview.entry_id.trim().is_empty() {
+                                "__default__".to_owned()
+                            } else {
+                                preview.entry_id.clone()
+                            };
+                            let tracker = preview_trackers.entry(key).or_default();
+                            if let Some(delta) = tracker.apply_preview(
+                                preview.seq,
+                                &preview.text,
+                                preview.withdrawn,
+                            ) {
+                                assistant_text.push_str(&delta);
+                                if events_tx
+                                    .send(Ok(GrokBotStreamEvent::TextDelta(delta)))
+                                    .await
+                                    .is_err()
+                                {
+                                    self.best_effort_interrupt_run(&agent_id, &session_id, "user_interrupt").await;
+                                    return;
+                                }
+                            }
+                        }
+
+                        InboundMuxEvent::TranscriptEntry {
+                            seq,
+                            updated_seq,
+                            fallback_entry_id,
+                            body,
+                        } => {
+                            if seq > 0 && seq <= baseline_seq {
+                                continue;
+                            }
+                            highest_seq = highest_seq.max(updated_seq.max(seq));
+
+                            match body {
+                                TranscriptEntryBody::SendMessage(send_msg) => {
+                                    saw_turn_activity = true;
+                                    let entry_key = if !send_msg.id.trim().is_empty() {
+                                        send_msg.id.clone()
+                                    } else {
+                                        fallback_entry_id
+                                            .filter(|s| !s.trim().is_empty())
+                                            .unwrap_or_else(|| "__default__".to_owned())
+                                    };
+
+                                    let is_text = send_msg.message.message_type.is_empty()
+                                        || send_msg.message.message_type == "text";
+                                    if is_text
+                                        && let Some(full_text) = send_msg.message.content.as_deref()
+                                    {
+                                        let delta = flush_row_against_preview(
+                                            &mut preview_trackers,
+                                            &entry_key,
+                                            full_text,
+                                        );
+                                        if let Some(rem) = delta {
+                                            assistant_text.push_str(&rem);
+                                            if events_tx
+                                                .send(Ok(GrokBotStreamEvent::TextDelta(rem)))
+                                                .await
+                                                .is_err()
+                                            {
+                                                self.best_effort_interrupt_run(
+                                                    &agent_id,
+                                                    &session_id,
+                                                    "user_interrupt",
+                                                )
+                                                .await;
+                                                return;
+                                            }
+                                        }
+                                    }
+
+                                    if !send_msg.streaming {
+                                        saw_final_assistant_row = true;
+                                        if suspended_calls.is_empty() {
+                                            if agent_settled_idle {
+                                                self.commit_warm_session(
+                                                    &agent_id,
+                                                    &session_id,
+                                                    &turn,
+                                                    system_fp,
+                                                    tools_fp,
+                                                    prev_turn_count,
+                                                    highest_seq,
+                                                    &assistant_text,
+                                                    &emitted_tool_calls,
+                                                    Vec::new(),
+                                                );
+                                                let _ = events_tx
+                                                    .send(Ok(GrokBotStreamEvent::Completed {
+                                                        stop_reason: "end_turn".to_owned(),
+                                                    }))
+                                                    .await;
+                                                return;
+                                            } else if !explicit_running_seen {
+                                                // Fallback for minimal mocks that stream `rows(streaming=false)`
+                                                // without emitting `agent_state` frames.
+                                                settle_grace_deadline = Some(
+                                                    tokio::time::Instant::now()
+                                                        + Duration::from_millis(50),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+
+                                TranscriptEntryBody::ToolCall(tc) => {
+                                    saw_turn_activity = true;
+                                    if let Some(web) = map_transcript_tool_to_hosted_web(&tc)
+                                        && should_emit_hosted_web(&mut seen_hosted_web, &web)
+                                        && events_tx
+                                            .send(Ok(GrokBotStreamEvent::HostedWeb(web)))
+                                            .await
+                                            .is_err()
+                                    {
+                                        self.best_effort_interrupt_run(
+                                            &agent_id,
+                                            &session_id,
+                                            "user_interrupt",
+                                        )
+                                        .await;
+                                        return;
+                                    }
+                                }
+
+                                TranscriptEntryBody::Message(_)
+                                | TranscriptEntryBody::Event(_)
+                                | TranscriptEntryBody::Notice(_)
+                                | TranscriptEntryBody::Other(_) => {}
+                            }
+                        }
+
+                        InboundMuxEvent::LiveState(live) => {
+                            if let Some(ref act) = live.activity
+                                && let Some(web) = map_live_activity_to_hosted_web(act)
+                                && should_emit_hosted_web(&mut seen_hosted_web, &web)
+                                && events_tx
+                                    .send(Ok(GrokBotStreamEvent::HostedWeb(web)))
+                                    .await
+                                    .is_err()
+                            {
+                                self.best_effort_interrupt_run(
+                                    &agent_id,
+                                    &session_id,
+                                    "user_interrupt",
+                                )
+                                .await;
+                                return;
+                            }
+
+                            let busy =
+                                live.is_running || live.is_composing_message || live.is_retrying;
+                            if busy {
+                                explicit_running_seen = true;
+                                saw_turn_activity = true;
+                                agent_settled_idle = false;
+                                settle_grace_deadline = None;
+                            } else if explicit_running_seen
+                                || saw_turn_activity
+                                || saw_final_assistant_row
+                                || live.last_turn_settlement.is_some()
+                            {
+                                agent_settled_idle = true;
+                                if suspended_calls.is_empty() {
+                                    if saw_final_assistant_row {
+                                        self.commit_warm_session(
+                                            &agent_id,
+                                            &session_id,
+                                            &turn,
+                                            system_fp,
+                                            tools_fp,
+                                            prev_turn_count,
+                                            highest_seq,
+                                            &assistant_text,
+                                            &emitted_tool_calls,
+                                            Vec::new(),
+                                        );
+                                        let _ = events_tx
+                                            .send(Ok(GrokBotStreamEvent::Completed {
+                                                stop_reason: "end_turn".to_owned(),
+                                            }))
+                                            .await;
+                                        return;
+                                    }
+                                    if settle_grace_deadline.is_none() {
+                                        settle_grace_deadline = Some(
+                                            tokio::time::Instant::now() + Duration::from_millis(25),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+
+                        InboundMuxEvent::ZeroRttLocalTool { kind } => {
+                            saw_turn_activity = true;
+                            settle_grace_deadline = None;
+                            if events_tx
+                                .send(Ok(GrokBotStreamEvent::ZeroRttLocalTool { kind }))
+                                .await
+                                .is_err()
+                            {
+                                self.best_effort_interrupt_run(
+                                    &agent_id,
+                                    &session_id,
+                                    "user_interrupt",
+                                )
+                                .await;
+                                return;
+                            }
+                        }
+
+                        InboundMuxEvent::SuspendedToolCall {
+                            request_id,
+                            call_id,
+                            client_name,
+                            arguments_json,
+                            is_custom,
+                            patch_repaired,
+                        } => {
+                            saw_turn_activity = true;
+                            settle_grace_deadline = None;
+                            suspended_calls.push(SuspendedDesktopMcpCall {
+                                request_id,
+                                call_id: call_id.clone(),
+                                client_name: client_name.clone(),
+                                suspended_at: Instant::now(),
+                            });
+                            emitted_tool_calls.push(CanonicalPart::ToolCall {
+                                call_id: call_id.clone(),
+                                name: client_name.clone(),
+                                arguments: arguments_json.clone(),
+                                is_custom,
+                            });
+                            if coalesce_deadline.is_none() {
+                                coalesce_deadline = Some(
+                                    tokio::time::Instant::now()
+                                        + self.options.parallel_tool_settle_window,
+                                );
+                            }
+                            if events_tx
+                                .send(Ok(GrokBotStreamEvent::ToolCall {
+                                    id: call_id,
+                                    name: client_name,
+                                    arguments_json,
+                                    is_custom,
+                                    patch_repaired,
+                                }))
+                                .await
+                                .is_err()
+                            {
+                                self.best_effort_interrupt_run(
+                                    &agent_id,
+                                    &session_id,
+                                    "user_interrupt",
+                                )
+                                .await;
+                                return;
+                            }
+                        }
+
+                        InboundMuxEvent::RequestCancelled { request_id } => {
+                            suspended_calls.retain(|c| c.request_id != request_id);
+                            if suspended_calls.is_empty() {
+                                coalesce_deadline = None;
+                            }
+                        }
+
+                        InboundMuxEvent::TurnFailed(failed) => {
+                            let _ = events_tx
+                                .send(Err(GrokBotRuntimeError::TurnFailed {
+                                    code: failed.code,
+                                    summary: failed.summary,
+                                    error_details: failed.error_details.map(Box::new),
+                                }))
+                                .await;
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn best_effort_interrupt_run(&self, agent_id: &str, session_id: &str, reason: &str) {
+        let req = InterruptGrokBotAgentRunRequest {
+            agent_id: agent_id.to_owned(),
+            reason: reason.to_owned(),
+            session_id: Some(session_id.to_owned()),
+        };
+        let _ = self
+            .client
+            .call_unary_with_session::<_, InterruptGrokBotAgentRunResponse>(
+                &self.config,
+                RPC_INTERRUPT_GROK_BOT_AGENT_RUN,
+                &req,
+                UnaryCallOptions {
+                    timezone: None,
+                    total_timeout: Some(Duration::from_secs(5)),
+                },
+            )
+            .await;
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "warm session check-in records conversation hash, response chaining, and suspended MCP calls"
+    )]
+    fn commit_warm_session(
+        &self,
+        agent_id: &str,
+        session_id: &str,
+        turn: &GrokBotTurnRequest,
+        system_fp: u64,
+        tools_fp: u64,
+        prev_turn_count: u64,
+        highest_seq: u64,
+        assistant_text: &str,
+        emitted_tool_calls: &[CanonicalPart],
+        suspended_calls: Vec<SuspendedDesktopMcpCall>,
+    ) {
+        if turn.ephemeral {
+            return;
+        }
+
+        let mut committed = turn.messages.clone();
+        let mut final_parts = Vec::new();
+        if !assistant_text.is_empty() {
+            final_parts.push(CanonicalPart::Text(assistant_text.to_owned()));
+        }
+        final_parts.extend_from_slice(emitted_tool_calls);
+        if !committed.is_empty() && !final_parts.is_empty() {
+            committed.push(CanonicalMessage {
+                role: CanonicalRole::Assistant,
+                parts: final_parts,
+            });
+        }
+
+        let conv_len = committed.len();
+        let conv_hash = if committed.is_empty() {
+            0
+        } else {
+            hash_conversation_prefix(&committed)
+        };
+
+        let warm = WarmGrokBotSession {
+            agent_id: agent_id.to_owned(),
+            session_id: session_id.to_owned(),
+            system_fingerprint: system_fp,
+            tools_fingerprint: tools_fp,
+            conversation_len: conv_len,
+            conversation_hash: conv_hash,
+            conversation_key: turn.conversation_key.clone(),
+            last_response_id: turn.response_id.clone(),
+            turn_count: prev_turn_count.saturating_add(1),
+            last_transcript_seq: highest_seq,
+            suspended_calls,
+            last_active: Instant::now(),
+        };
+        lock_mutex(&self.warm_sessions).checkin(warm);
+    }
+}
+
+enum TurnDispatchPlan {
+    ColdFull,
+    WarmDelta {
+        delta_start: usize,
+    },
+    ResumeSuspended {
+        prev_session: Box<WarmGrokBotSession>,
+        tool_results: Vec<GrokBotToolResult>,
+        trailing_text: Option<String>,
+        trailing_images: Vec<GrokBotImageAttachment>,
+    },
+}
+
+#[derive(Default)]
+struct PreviewTracker {
+    last_seq: u32,
+    seen_any: bool,
+    emitted_text: String,
+}
+
+impl PreviewTracker {
+    fn apply_preview(&mut self, seq: u32, text: &str, withdrawn: bool) -> Option<String> {
+        if self.seen_any && seq <= self.last_seq {
+            return None;
+        }
+        self.seen_any = true;
+        self.last_seq = seq;
+        if withdrawn || text.is_empty() {
+            return None;
+        }
+
+        if let Some(delta) = text.strip_prefix(&self.emitted_text) {
+            if delta.is_empty() {
+                return None;
+            }
+            let out = delta.to_owned();
+            self.emitted_text.push_str(delta);
+            return Some(out);
+        }
+
+        // If upstream revised earlier whitespace/characters, emit only newly appended suffix
+        // beyond the longest char-aligned prefix or beyond already emitted char length.
+        let emitted_chars = self.emitted_text.chars().count();
+        let new_chars: String = text.chars().skip(emitted_chars).collect();
+        self.emitted_text.clear();
+        self.emitted_text.push_str(text);
+        (!new_chars.is_empty()).then_some(new_chars)
+    }
+}
+
+fn flush_row_against_preview(
+    trackers: &mut HashMap<String, PreviewTracker>,
+    entry_key: &str,
+    full_text: &str,
+) -> Option<String> {
+    if full_text.is_empty() {
+        return None;
+    }
+
+    if !trackers.contains_key(entry_key)
+        && let Some(default_tracker) = trackers.get("__default__")
+        && !default_tracker.emitted_text.is_empty()
+        && full_text.starts_with(&default_tracker.emitted_text)
+        && let Some(moved) = trackers.remove("__default__")
+    {
+        trackers.insert(entry_key.to_owned(), moved);
+    }
+
+    let tracker = trackers.entry(entry_key.to_owned()).or_default();
+    if let Some(remainder) = full_text.strip_prefix(&tracker.emitted_text) {
+        if remainder.is_empty() {
+            return None;
+        }
+        let out = remainder.to_owned();
+        tracker.emitted_text.clear();
+        tracker.emitted_text.push_str(full_text);
+        return Some(out);
+    }
+
+    let emitted_chars = tracker.emitted_text.chars().count();
+    let suffix: String = full_text.chars().skip(emitted_chars).collect();
+    tracker.emitted_text.clear();
+    tracker.emitted_text.push_str(full_text);
+    (!suffix.is_empty()).then_some(suffix)
+}
+
+async fn wait_for_mux_ready(
+    mut rx: watch::Receiver<MuxReadiness>,
+    cancel: &CancellationToken,
+    deadline: tokio::time::Instant,
+    stage: &'static str,
+    timeout_ms: u64,
+) -> Result<(), GrokBotRuntimeError> {
+    loop {
+        {
+            let cur = rx.borrow_and_update().clone();
+            match cur {
+                MuxReadiness::Connected => return Ok(()),
+                MuxReadiness::Failed(err)
+                    if matches!(
+                        err.error_class(),
+                        liftgate_route_graph::ErrorClass::AuthFailed
+                    ) =>
+                {
+                    return Err(GrokBotRuntimeError::MultiplexerFailed { stage, source: err });
+                }
+                MuxReadiness::Starting | MuxReadiness::Failed(_) => {}
+            }
+        }
+
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(GrokBotRuntimeError::Stopped),
+            () = tokio::time::sleep_until(deadline) => {
+                return Err(GrokBotRuntimeError::Timeout {
+                    stage,
+                    elapsed_ms: timeout_ms,
+                });
+            }
+            changed = rx.changed() => {
+                if changed.is_err() {
+                    return Err(GrokBotRuntimeError::Stopped);
+                }
+            }
+        }
+    }
+}
+
+fn compute_jittered_backoff(
+    attempt: u32,
+    initial: Duration,
+    max: Duration,
+    now_ms: u64,
+) -> Duration {
+    let shift = attempt.saturating_sub(1).min(12);
+    let factor = 1u32 << shift;
+    let base = initial.saturating_mul(factor).min(max);
+    let base_ms = u64::try_from(base.as_millis()).unwrap_or(100);
+    if base_ms <= 4 {
+        return base;
+    }
+    let spread = (base_ms / 4).max(1);
+    let jitter = (now_ms ^ u64::from(attempt.wrapping_mul(2_654_435_761))) % spread;
+    Duration::from_millis(base_ms.saturating_sub(spread / 2).saturating_add(jitter)).min(max)
+}
+
+fn build_session_mcp_config_json(session_id: &str) -> String {
+    json!({
+        "mcpServers": {
+            DEFAULT_VIRTUAL_MCP_SERVER_ID: {
+                "command": "liftgate",
+                "args": ["--session", session_id],
+            }
+        }
+    })
+    .to_string()
+}
+
+fn extract_session_id_from_mcp_server(cfg: &DesktopMcpServerConfig) -> Option<&str> {
+    let DesktopMcpServerConfig::Stdio(stdio) = cfg else {
+        return None;
+    };
+    let args = stdio.args.as_deref()?;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--session" {
+            return iter
+                .next()
+                .map(String::as_str)
+                .filter(|s| !s.trim().is_empty());
+        }
+    }
+    None
+}
+
+fn build_listed_desktop_mcp_tools(turn: &GrokBotTurnRequest) -> Vec<DesktopMcpToolInfo> {
+    if let Some(ref cat) = turn.virtualized_catalog {
+        return cat
+            .wire_tools
+            .iter()
+            .take(MAX_DESKTOP_MCP_TOOLS_PER_SERVER)
+            .filter_map(|wt| {
+                sanitize_desktop_mcp_tool_info(
+                    &wt.name,
+                    wt.description.as_deref(),
+                    &wt.input_schema,
+                )
+            })
+            .collect();
+    }
+
+    turn.client_tools
+        .iter()
+        .take(MAX_DESKTOP_MCP_TOOLS_PER_SERVER)
+        .filter_map(|spec| {
+            let schema = match &spec.kind {
+                CanonicalToolKind::Function { parameters_json } => {
+                    normalize_mcp_object_schema(parameters_json)
+                }
+                CanonicalToolKind::Custom { .. } => json!({
+                    "type": "object",
+                    "properties": {
+                        "input": {
+                            "type": "string",
+                            "description": "Raw freeform tool input text."
+                        }
+                    },
+                    "required": ["input"]
+                }),
+            };
+            sanitize_desktop_mcp_tool_info(&spec.name, spec.description.as_deref(), &schema)
+        })
+        .collect()
+}
+
+fn sanitize_desktop_mcp_tool_info(
+    name: &str,
+    description: Option<&str>,
+    input_schema: &Value,
+) -> Option<DesktopMcpToolInfo> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() || trimmed_name.len() > MAX_DESKTOP_MCP_IDENTIFIER_BYTES {
+        return None;
+    }
+    let clean_desc = description
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_utf8_bytes(s, MAX_DESKTOP_MCP_TOOL_DESCRIPTION_BYTES).to_owned());
+
+    let schema_str = input_schema.to_string();
+    let input_schema_json = if schema_str.len() <= MAX_DESKTOP_MCP_INPUT_SCHEMA_JSON_BYTES {
+        Some(schema_str)
+    } else {
+        Some(r#"{"type":"object"}"#.to_owned())
+    };
+
+    Some(DesktopMcpToolInfo {
+        name: trimmed_name.to_owned(),
+        description: clean_desc,
+        input_schema_json,
+        read_only_hint: None,
+        destructive_hint: None,
+        idempotent_hint: None,
+        open_world_hint: None,
+    })
+}
+
+fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.get(..end).unwrap_or("")
+}
+
+fn hash_listed_tools(tools: &[DesktopMcpToolInfo]) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    tools.len().hash(&mut hasher);
+    for t in tools {
+        t.name.hash(&mut hasher);
+        t.input_schema_json.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn normalize_tool_call_stem(call_id: &str) -> &str {
+    let trimmed = call_id.trim();
+    match trimmed.split_once('|') {
+        Some((stem, _)) if !stem.is_empty() => stem,
+        _ => trimmed,
+    }
+}
+
+fn collect_supplied_tool_results(
+    turn: &GrokBotTurnRequest,
+    delta_start: Option<usize>,
+) -> Vec<GrokBotToolResult> {
+    let mut out = turn.explicit_tool_results.clone();
+    let msg_slice = match delta_start {
+        Some(idx) => turn.messages.get(idx..).unwrap_or(&[]),
+        None => turn.messages.as_slice(),
+    };
+
+    let mut trailing_images: Vec<GrokBotImageAttachment> = Vec::new();
+    let base_len = out.len();
+    for msg in msg_slice {
+        for part in &msg.parts {
+            match part {
+                CanonicalPart::ToolResult {
+                    call_id,
+                    output,
+                    is_error,
+                } => {
+                    let stem = normalize_tool_call_stem(call_id);
+                    if !out
+                        .iter()
+                        .any(|existing| normalize_tool_call_stem(&existing.call_id) == stem)
+                    {
+                        out.push(GrokBotToolResult {
+                            call_id: call_id.clone(),
+                            output: output.clone(),
+                            is_error: *is_error,
+                            images: Vec::new(),
+                        });
+                    }
+                }
+                CanonicalPart::ImageBase64 { media_type, data }
+                    if msg.role == CanonicalRole::User =>
+                {
+                    trailing_images.push(GrokBotImageAttachment {
+                        file_name: None,
+                        media_type: media_type.clone(),
+                        data_base64: data.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if !trailing_images.is_empty()
+        && out.len() > base_len
+        && let Some(last) = out.last_mut()
+    {
+        last.images.extend(trailing_images);
+    }
+    out
+}
+
+fn extract_trailing_user_notes_and_images(
+    turn: &GrokBotTurnRequest,
+    delta_start: usize,
+) -> (Option<String>, Vec<GrokBotImageAttachment>) {
+    let mut notes: Vec<&str> = Vec::new();
+    if let Some(exp) = turn
+        .explicit_prompt_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        notes.push(exp);
+    }
+
+    let slice = turn.messages.get(delta_start..).unwrap_or(&[]);
+    let has_tool_result_in_slice = slice.iter().any(|m| {
+        m.parts
+            .iter()
+            .any(|p| matches!(p, CanonicalPart::ToolResult { .. }))
+    });
+    let mut images = turn.explicit_images.clone();
+
+    for msg in slice {
+        if msg.role != CanonicalRole::User {
+            continue;
+        }
+        for part in &msg.parts {
+            match part {
+                CanonicalPart::Text(t) if !t.trim().is_empty() => notes.push(t.trim()),
+                CanonicalPart::ImageBase64 { media_type, data } if !has_tool_result_in_slice => {
+                    images.push(GrokBotImageAttachment {
+                        file_name: None,
+                        media_type: media_type.clone(),
+                        data_base64: data.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let text = (!notes.is_empty()).then(|| notes.join("\n\n"));
+    (text, images)
+}
+
+fn matches_suspended_session(
+    entry: &WarmGrokBotSession,
+    turn: &GrokBotTurnRequest,
+    all_supplied_results: &[GrokBotToolResult],
+) -> bool {
+    if entry.suspended_calls.is_empty() || all_supplied_results.is_empty() {
+        return false;
+    }
+
+    if !turn.messages.is_empty() {
+        if turn.messages.len() <= entry.conversation_len {
+            return false;
+        }
+        let delta_results = collect_supplied_tool_results(turn, Some(entry.conversation_len));
+        let covers_all = entry.suspended_calls.iter().all(|c| {
+            let expected = normalize_tool_call_stem(&c.call_id);
+            delta_results
+                .iter()
+                .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
+        });
+        if !covers_all {
+            return false;
+        }
+        if let Some(prev_id) = turn.previous_response_id.as_deref() {
+            return entry.last_response_id.as_deref() == Some(prev_id);
+        }
+        if let Some(key) = turn.conversation_key.as_deref()
+            && entry.conversation_key.as_deref() == Some(key)
+        {
+            return true;
+        }
+        let Some(prefix) = turn.messages.get(..entry.conversation_len) else {
+            return false;
+        };
+        return hash_conversation_prefix(prefix) == entry.conversation_hash;
+    }
+
+    // Direct explicit-fields mode (`turn.messages` empty).
+    let covers_all = entry.suspended_calls.iter().all(|c| {
+        let expected = normalize_tool_call_stem(&c.call_id);
+        all_supplied_results
+            .iter()
+            .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
+    });
+    if !covers_all {
+        return false;
+    }
+    if let Some(prev_id) = turn.previous_response_id.as_deref()
+        && entry.last_response_id.as_deref() == Some(prev_id)
+    {
+        return true;
+    }
+    if let Some(key) = turn.conversation_key.as_deref()
+        && entry.conversation_key.as_deref() == Some(key)
+    {
+        return true;
+    }
+    false
+}
+
+fn matches_idle_warm_session(entry: &WarmGrokBotSession, turn: &GrokBotTurnRequest) -> bool {
+    if !turn.messages.is_empty() {
+        if entry.conversation_len == 0 || turn.messages.len() <= entry.conversation_len {
+            return false;
+        }
+        if let Some(prev_id) = turn.previous_response_id.as_deref()
+            && entry.last_response_id.as_deref() == Some(prev_id)
+        {
+            return true;
+        }
+        let Some(prefix) = turn.messages.get(..entry.conversation_len) else {
+            return false;
+        };
+        if hash_conversation_prefix(prefix) == entry.conversation_hash {
+            return true;
+        }
+        return false;
+    }
+
+    // Direct explicit-prompt mode (`turn.messages` empty): match by `previous_response_id` or `conversation_key`.
+    let has_prompt = turn
+        .explicit_prompt_text
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || !turn.explicit_images.is_empty();
+    if !has_prompt {
+        return false;
+    }
+    if let Some(prev_id) = turn.previous_response_id.as_deref()
+        && entry.last_response_id.as_deref() == Some(prev_id)
+    {
+        return true;
+    }
+    if let Some(key) = turn.conversation_key.as_deref()
+        && entry.conversation_key.as_deref() == Some(key)
+    {
+        return true;
+    }
+    false
+}
+
+fn render_cold_prompt_and_images(
+    turn: &GrokBotTurnRequest,
+) -> (String, Vec<GrokBotImageAttachment>) {
+    let mut blocks: Vec<String> = Vec::new();
+    if let Some(sys) = turn
+        .system_instructions
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        blocks.push(format!(
+            "<developer_instructions>\n{sys}\n</developer_instructions>"
+        ));
+    }
+
+    let (body, mut images) = render_message_slice(&turn.messages);
+    if !body.trim().is_empty() {
+        blocks.push(body);
+    }
+    if let Some(exp) = turn
+        .explicit_prompt_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        blocks.push(exp.to_owned());
+    }
+    images.extend(turn.explicit_images.iter().cloned());
+    (blocks.join("\n\n"), images)
+}
+
+fn render_warm_delta_prompt_and_images(
+    turn: &GrokBotTurnRequest,
+    delta_start: usize,
+) -> (String, Vec<GrokBotImageAttachment>) {
+    let slice = turn.messages.get(delta_start..).unwrap_or(&[]);
+    let (mut body, mut images) = render_message_slice(slice);
+    if let Some(exp) = turn
+        .explicit_prompt_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if body.trim().is_empty() {
+            body = exp.to_owned();
+        } else {
+            body.push_str("\n\n");
+            body.push_str(exp);
+        }
+    }
+    images.extend(turn.explicit_images.iter().cloned());
+    (body, images)
+}
+
+fn render_message_slice(msgs: &[CanonicalMessage]) -> (String, Vec<GrokBotImageAttachment>) {
+    let mut images = Vec::new();
+    if let [single] = msgs
+        && single.role == CanonicalRole::User
+        && single.parts.iter().all(|p| {
+            matches!(
+                p,
+                CanonicalPart::Text(_) | CanonicalPart::ImageBase64 { .. }
+            )
+        })
+    {
+        let mut texts = Vec::new();
+        for p in &single.parts {
+            match p {
+                CanonicalPart::Text(t) if !t.is_empty() => texts.push(t.as_str()),
+                CanonicalPart::ImageBase64 { media_type, data } => {
+                    images.push(GrokBotImageAttachment {
+                        file_name: None,
+                        media_type: media_type.clone(),
+                        data_base64: data.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        return (texts.join("\n\n"), images);
+    }
+
+    let mut buf = String::new();
+    for m in msgs {
+        let tag = match m.role {
+            CanonicalRole::User => "user",
+            CanonicalRole::Assistant => "assistant",
+        };
+        for p in &m.parts {
+            match p {
+                CanonicalPart::Text(t) => {
+                    buf.push_str(&format!("<{tag}>\n{t}\n</{tag}>\n"));
+                }
+                CanonicalPart::Reasoning(r) | CanonicalPart::SignedThinking { thinking: r, .. } => {
+                    buf.push_str(&format!(
+                        "<{tag}>\n<thinking>\n{r}\n</thinking>\n</{tag}>\n"
+                    ));
+                }
+                CanonicalPart::RedactedThinking { .. } => {}
+                CanonicalPart::ToolCall {
+                    call_id,
+                    name,
+                    arguments,
+                    ..
+                } => {
+                    buf.push_str(&format!(
+                        "<assistant>\n<tool_call id=\"{call_id}\" name=\"{name}\">\n{arguments}\n</tool_call>\n</assistant>\n"
+                    ));
+                }
+                CanonicalPart::ToolResult {
+                    call_id,
+                    output,
+                    is_error,
+                } => {
+                    buf.push_str(&format!(
+                        "<user>\n<tool_result call_id=\"{call_id}\" is_error=\"{is_error}\">\n{output}\n</tool_result>\n</user>\n"
+                    ));
+                }
+                CanonicalPart::ImageBase64 { media_type, data } => {
+                    let idx = images.len() + 1;
+                    images.push(GrokBotImageAttachment {
+                        file_name: None,
+                        media_type: media_type.clone(),
+                        data_base64: data.clone(),
+                    });
+                    buf.push_str(&format!("<{tag}>[image #{idx}: {media_type}]</{tag}>\n"));
+                }
+            }
+        }
+    }
+    (buf, images)
+}
+
+fn format_expired_mcp_fallback_message(
+    suspended_calls: &[SuspendedDesktopMcpCall],
+    tool_results: &[GrokBotToolResult],
+    trailing_text: Option<&str>,
+    trailing_images: &[GrokBotImageAttachment],
+    tools_updated: bool,
+) -> (String, Vec<GrokBotImageAttachment>) {
+    let mut out = String::new();
+    if tools_updated {
+        out.push_str(
+            "<client_tools_update>\nThe available `lg` MCP tools changed for this turn.\n</client_tools_update>\n\n",
+        );
+    }
+    let mut images = Vec::new();
+    for suspended in suspended_calls {
+        let stem = normalize_tool_call_stem(&suspended.call_id);
+        if let Some(res) = tool_results
+            .iter()
+            .find(|r| normalize_tool_call_stem(&r.call_id) == stem)
+        {
+            out.push_str(&format!(
+                "<tool_result call_id=\"{}\" name=\"{}\" is_error=\"{}\">\n{}\n</tool_result>\n",
+                suspended.call_id, suspended.client_name, res.is_error, res.output
+            ));
+            images.extend(res.images.iter().cloned());
+        } else {
+            out.push_str(&format!(
+                "<tool_result call_id=\"{}\" name=\"{}\" is_error=\"true\">\nmissing tool output\n</tool_result>\n",
+                suspended.call_id, suspended.client_name
+            ));
+        }
+    }
+    if let Some(note) = trailing_text.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push('\n');
+        out.push_str(note);
+    }
+    images.extend_from_slice(trailing_images);
+    (out, images)
+}
+
+fn map_live_activity_to_hosted_web(act: &GrokBotAgentLiveActivity) -> Option<HostedWebActivity> {
+    let kind_lower = act.kind.trim().to_ascii_lowercase();
+    let tool_lower = act.tool.trim().to_ascii_lowercase();
+    let target = act.target.trim();
+    let detail = act.detail.trim();
+
+    let is_fetch = matches!(
+        tool_lower.as_str(),
+        "web_fetch" | "webfetch" | "fetch_url" | "open_page" | "browse" | "browse_page"
+    ) || matches!(kind_lower.as_str(), "fetch" | "web_fetch" | "browse")
+        || ((kind_lower == "web" || tool_lower.contains("web"))
+            && (target.starts_with("http://") || target.starts_with("https://")));
+
+    if is_fetch {
+        let url = if target.starts_with("http://") || target.starts_with("https://") {
+            target.to_owned()
+        } else if detail.starts_with("http://") || detail.starts_with("https://") {
+            detail.to_owned()
+        } else if !target.is_empty() {
+            target.to_owned()
+        } else {
+            return None;
+        };
+        let id = if !act.call_id.trim().is_empty() {
+            act.call_id.trim().to_owned()
+        } else {
+            format!("web_fetch:{url}")
+        };
+        let pattern = (!detail.is_empty() && detail != url).then(|| detail.to_owned());
+        return Some(HostedWebActivity::Fetch { id, url, pattern });
+    }
+
+    let is_search = matches!(
+        tool_lower.as_str(),
+        "web_search" | "websearch" | "x_search" | "xsearch" | "search_web" | "internet_search"
+    ) || matches!(kind_lower.as_str(), "search" | "web_search" | "x_search");
+
+    if is_search {
+        let query = if !target.is_empty() {
+            Some(target.to_owned())
+        } else if !detail.is_empty() {
+            Some(detail.to_owned())
+        } else {
+            None
+        };
+        let id = if !act.call_id.trim().is_empty() {
+            act.call_id.trim().to_owned()
+        } else {
+            format!("web_search:{}", query.as_deref().unwrap_or("live"))
+        };
+        return Some(HostedWebActivity::Search { id, query });
+    }
+
+    None
+}
+
+fn map_transcript_tool_to_hosted_web(
+    tc: &liftgate_grok_bot_proto::TranscriptToolCallEntry,
+) -> Option<HostedWebActivity> {
+    let name_lower = tc.name.trim().to_ascii_lowercase();
+    // Skip client MCP tools routed through `lg`.
+    if name_lower.starts_with("lg__") || name_lower.starts_with("mcp__lg__") {
+        return None;
+    }
+
+    let id = tc
+        .tool_call_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| (!tc.id.trim().is_empty()).then_some(tc.id.as_str()))
+        .unwrap_or("hosted_web")
+        .to_owned();
+
+    let str_arg = |key: &str| -> Option<String> {
+        tc.args
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+
+    if matches!(
+        name_lower.as_str(),
+        "web_search" | "websearch" | "x_search" | "xsearch" | "search_web"
+    ) {
+        let query = str_arg("query").or_else(|| str_arg("q"));
+        return Some(HostedWebActivity::Search { id, query });
+    }
+
+    if matches!(
+        name_lower.as_str(),
+        "web_fetch" | "webfetch" | "fetch_url" | "open_page" | "browse_page"
+    ) {
+        let url = str_arg("url").or_else(|| str_arg("href"))?;
+        let pattern = str_arg("pattern").or_else(|| str_arg("prompt"));
+        return Some(HostedWebActivity::Fetch { id, url, pattern });
+    }
+
+    None
+}
+
+fn should_emit_hosted_web(seen: &mut HashMap<String, bool>, act: &HostedWebActivity) -> bool {
+    let has_detail = match act {
+        HostedWebActivity::Search { query, .. } => query.is_some(),
+        HostedWebActivity::Fetch { .. } => true,
+    };
+    match seen.get(act.id()).copied() {
+        None => {
+            seen.insert(act.id().to_owned(), has_detail);
+            true
+        }
+        Some(false) if has_detail => {
+            seen.insert(act.id().to_owned(), true);
+            true
+        }
+        Some(_) => false,
+    }
+}
+
+fn extension_for_media_type(media_type: &str) -> &'static str {
+    let lower = media_type.trim().to_ascii_lowercase();
+    if lower.contains("jpeg") || lower.contains("jpg") {
+        "jpg"
+    } else if lower.contains("webp") {
+        "webp"
+    } else if lower.contains("gif") {
+        "gif"
+    } else {
+        "png"
+    }
+}
+
+fn encode_lower_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for &b in bytes {
+        let hi = usize::from(b >> 4);
+        let lo = usize::from(b & 0x0f);
+        if let Some(&c) = HEX.get(hi) {
+            out.push(char::from(c));
+        }
+        if let Some(&c) = HEX.get(lo) {
+            out.push(char::from(c));
+        }
+    }
+    out
+}

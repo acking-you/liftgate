@@ -96,16 +96,38 @@ impl Entry {
     }
 }
 
+/// Failure returned by either a local CLI [`QuotaSource`] or an external fetcher
+/// ([`QuotaCache::begin_external`]).
+enum FetchFailure {
+    Cli(QuotaError),
+    External(QuotaFailure),
+}
+
 /// What one read produced: its answer, and what its CLI said about the login on the way.
 struct Fetched {
-    result: Result<QuotaSnapshot, QuotaError>,
+    result: Result<QuotaSnapshot, FetchFailure>,
     login: LoginSeen,
+}
+
+impl Fetched {
+    fn from_cli(result: Result<QuotaSnapshot, QuotaError>, login: LoginSeen) -> Self {
+        Self {
+            result: result.map_err(FetchFailure::Cli),
+            login,
+        }
+    }
 }
 
 impl From<Result<QuotaSnapshot, QuotaError>> for Fetched {
     fn from(result: Result<QuotaSnapshot, QuotaError>) -> Self {
+        Self::from_cli(result, LoginSeen::Unseen)
+    }
+}
+
+impl From<Result<QuotaSnapshot, QuotaFailure>> for Fetched {
+    fn from(result: Result<QuotaSnapshot, QuotaFailure>) -> Self {
         Self {
-            result,
+            result: result.map_err(FetchFailure::External),
             login: LoginSeen::Unseen,
         }
     }
@@ -253,7 +275,16 @@ impl QuotaCache {
         source: &S,
         probe: &QuotaProbe,
     ) -> Option<PendingQuota> {
-        let key = fingerprint(source, probe);
+        self.cached_by_fingerprint(id, fingerprint(source, probe))
+    }
+
+    /// Last completed answer for an external quota probe keyed by `key`, even while a
+    /// replacement is running. Pairs with [`QuotaCache::begin_external`].
+    pub fn cached_for<K: Hash>(&self, id: &str, key: &K) -> Option<PendingQuota> {
+        self.cached_by_fingerprint(id, fingerprint_key(key))
+    }
+
+    fn cached_by_fingerprint(&self, id: &str, key: u64) -> Option<PendingQuota> {
         let slots = lock(&self.slots);
         let entry = slots.get(id)?.entry(key)?;
         Some(PendingQuota {
@@ -289,9 +320,49 @@ impl QuotaCache {
             move || async move {
                 let mut login = LoginSeen::Unseen;
                 let result = read_quota_until(&source, &probe, deadline, &mut login).await;
-                Fetched { result, login }
+                Fetched::from_cli(result, login)
             },
         )
+    }
+
+    /// Hands an external (non-CLI, e.g. Connect RPC) quota read for `provider_id` to the cache
+    /// under the same single-flight coalescing, TTL, `last_good` retention, [`QuotaCache::latest`],
+    /// and [`QuotaCache::retain`] rules as [`QuotaCache::begin`].
+    ///
+    /// `fetch` is invoked only when starting a new read (never on a fresh cache hit or when
+    /// joining an in-flight read of the same `key`), and the returned future is bounded by
+    /// `deadline`.
+    pub fn begin_external<K, F, Fut>(
+        &self,
+        provider_id: &str,
+        key: &K,
+        force: bool,
+        deadline: Instant,
+        fetch: F,
+    ) -> PendingQuota
+    where
+        K: Hash,
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<QuotaSnapshot, QuotaFailure>> + Send + 'static,
+    {
+        let fingerprint = fingerprint_key(key);
+        let queued_at = Instant::now();
+        self.begin_with(provider_id, fingerprint, force, deadline, move || {
+            let fut = fetch();
+            async move {
+                if Instant::now() >= deadline {
+                    return Fetched::from(Err(QuotaError::Timeout {
+                        after: deadline.saturating_duration_since(queued_at),
+                    }));
+                }
+                match timeout_at(deadline, fut).await {
+                    Ok(res) => Fetched::from(res),
+                    Err(_elapsed) => Fetched::from(Err(QuotaError::Timeout {
+                        after: deadline.saturating_duration_since(queued_at),
+                    })),
+                }
+            }
+        })
     }
 
     fn begin_with<F, Fut>(
@@ -415,15 +486,25 @@ impl QuotaCache {
                     )
                 }
             };
-            let result = fetched.result.map_err(|err| {
-                let failure = err.to_failure();
-                tracing::warn!(
-                    provider = %finish.provider_id,
-                    kind = ?failure.kind,
-                    error = ?err,
-                    "provider quota read failed"
-                );
-                failure
+            let result = fetched.result.map_err(|err| match err {
+                FetchFailure::Cli(err) => {
+                    let failure = err.to_failure();
+                    tracing::warn!(
+                        provider = %finish.provider_id,
+                        kind = ?failure.kind,
+                        error = ?err,
+                        "provider quota read failed"
+                    );
+                    failure
+                }
+                FetchFailure::External(failure) => {
+                    tracing::warn!(
+                        provider = %finish.provider_id,
+                        kind = ?failure.kind,
+                        "provider quota read failed"
+                    );
+                    failure
+                }
             });
             // Stored before callers wake, so one that refreshes right away finds it.
             tx.send_replace(Some(finish.store(result, fetched.login, started)));
@@ -569,8 +650,16 @@ impl Drop for Finish {
 
 fn fingerprint<S: Hash>(source: &S, probe: &QuotaProbe) -> u64 {
     let mut hasher = DefaultHasher::new();
+    0u8.hash(&mut hasher);
     source.hash(&mut hasher);
     probe.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn fingerprint_key<K: Hash>(key: &K) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    1u8.hash(&mut hasher);
+    key.hash(&mut hasher);
     hasher.finish()
 }
 

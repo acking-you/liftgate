@@ -1,0 +1,33 @@
+[package]
+name = "liftgate-provider-grok-bot"
+description = "Connect RPC runtime, per-instance multiplexed transcript and Desktop MCP worker pool, warm session continuations, connectivity probe, model discovery, and plan-quota reader for Grok Bot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+liftgate-grok-bot-auth = { workspace = true }
+liftgate-grok-bot-proto = { workspace = true }
+liftgate-http-transport = { workspace = true }
+liftgate-provider-stateful = { workspace = true }
+liftgate-route-graph = { workspace = true }
+liftgate-tool-virtualizer = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
