@@ -303,6 +303,8 @@ export interface CatalogServe {
   served_as?: string;
   share: number;
   ready: boolean;
+  /** An earlier stage serves the model too: this one only takes it over after a failure. */
+  fallback?: boolean;
 }
 
 export interface CatalogModel {

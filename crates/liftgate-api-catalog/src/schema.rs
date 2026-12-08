@@ -108,7 +108,7 @@ fn graph() -> Value {
                     "listing": {
                         "type": "string",
                         "enum": ["split", "merged", "all"],
-                        "description": "How harness model menus list the models: `split` (default) lists a model several instances serve once per instance as `model@instance`, `merged` lists every model once, `all` both. Model groups are always listed."
+                        "description": "How harness model menus list the models: `split` (default) lists a model instances share side by side once per instance as `model@instance`, `merged` lists every model once, `all` both. Model groups are always listed."
                     },
                     "qualified": { "type": "boolean", "description": "Earlier versions' listing: `true` reads as `listing: all`." }
                 }
@@ -165,7 +165,7 @@ fn op_item() -> Value {
                     "set_default", "bind_harness", "rebind", "reset_overlay", "use_route",
                     "rebase_overlay"
                 ],
-                "description": "create_route {id, name?, from?, root?}; delete_route {id}; set_route {route?, set: {name?, preferred?, on_unknown_model?, listing?: split|merged|all}, clear?}; add {route?, parent, index?, node}; remove {route?, node}; move {route?, node, parent, index?}; update {route?, node, set: {<node fields>}, clear?: [field]}; wrap {route?, nodes, kind: pool|chain, id?}; unwrap {route?, node}; paste {route?, fragment | library, at?, axis: horizontal|vertical|inside}; replace {route?, document}; set_model_group {route?, name, group: {label?, members: [{instance, model?, weight?}]}}: several instances' models as one model `name`, shared out by weight (replaces the group of that name); remove_model_group {route?, name}; set_default {route}; bind_harness {harness, route|null}; (session) rebind {instance|null}; (session) reset_overlay; (session) use_route {route|null}; (session) rebase_overlay: make the tuned graph again from the current version of the graph it was copied from."
+                "description": "create_route {id, name?, from?, root?}; delete_route {id}; set_route {route?, set: {name?, preferred?, on_unknown_model?, listing?: split|merged|all}, clear?}; add {route?, parent, index?, node}; remove {route?, node}; move {route?, node, parent, index?}; update {route?, node, set: {<node fields>}, clear?: [field]}; wrap {route?, nodes, kind: pool|chain, id?}; unwrap {route?, node}; paste {route?, fragment | library, at?, axis: horizontal|vertical|inside}; replace {route?, document}; set_model_group {route?, name, group} (replaces the group of that name); remove_model_group {route?, name}; set_default {route}; bind_harness {harness, route|null}; (session) rebind {instance|null}; (session) reset_overlay; (session) use_route {route|null}; (session) rebase_overlay: make the tuned graph again from the current version of the graph it was copied from."
             },
             "route": { "type": ["string", "null"], "description": "Graph id." },
             "id": { "type": "string" },

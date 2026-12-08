@@ -453,6 +453,9 @@ fn render_graph(report: &RouteGraphReport) {
                     if let Some(as_model) = &s.served_as {
                         let _ = write!(t, " as {as_model}");
                     }
+                    if s.fallback {
+                        t.push_str(" (fallback)");
+                    }
                     if !s.ready {
                         t.push_str(" (not ready)");
                     }

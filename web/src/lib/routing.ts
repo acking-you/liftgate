@@ -555,10 +555,12 @@ export function modelsByInstance(catalog: GraphCatalog): Record<string, string[]
   return Object.fromEntries(Object.entries(out).map(([id, models]) => [id, [...models].sort()]));
 }
 
-/** Models several instances serve and no group names yet: what a new group can start from. */
+/** Models several instances share side by side and no group names yet: what a new group can start from. */
 export function sharedModels(catalog: GraphCatalog): string[] {
+  const sharing = (m: GraphCatalog["models"][number]): number =>
+    new Set(m.served_by.filter((s) => !s.fallback).map((s) => s.instance)).size;
   return catalog.models
-    .filter((m) => !m.qualified && !m.group && new Set(m.served_by.map((s) => s.instance)).size > 1)
+    .filter((m) => !m.qualified && !m.group && sharing(m) > 1)
     .map((m) => m.id)
     .sort();
 }
@@ -575,31 +577,40 @@ export function groupFromModel(catalog: GraphCatalog, model: string): ModelGroup
   return { members };
 }
 
-/** Each member's share of a group's new sessions, in percent (members with weight 0 get 0). */
-export function groupShares(group: ModelGroup): number[] {
-  const weights = group.members.map((m) => Math.max(0, m.weight ?? 1));
-  const total = weights.reduce((sum, w) => sum + w, 0);
-  return weights.map((w) => (total > 0 ? Math.round((w / total) * 1000) / 10 : 0));
-}
-
-/** The group as the API stores it: trimmed models, the group's own name left out, no blanks. */
-export function normalizeGroup(name: string, group: ModelGroup): ModelGroup {
+/**
+ * The group as it is sent: rows without an instance dropped, text trimmed, weights whole
+ * numbers. Keys this dashboard does not know stay as they are.
+ */
+export function normalizeGroup(group: ModelGroup): ModelGroup {
   const members = group.members
     .filter((m) => m.instance.trim() !== "")
     .map((m): GroupMember => {
-      const model = m.model?.trim();
-      const out: GroupMember = { instance: m.instance.trim() };
-      if (model && model !== name.trim()) out.model = model;
-      if (m.weight !== undefined && m.weight !== 1) out.weight = Math.max(0, Math.floor(m.weight));
+      const { model, weight, ...rest } = m;
+      const out: GroupMember = { ...rest, instance: m.instance.trim() };
+      if (model?.trim()) out.model = model.trim();
+      if (weight !== undefined && weight !== 1) out.weight = Math.max(0, Math.floor(weight));
       return out;
     });
-  const label = group.label?.trim();
-  return label ? { label, members } : { members };
+  const { label, ...rest } = group;
+  return label?.trim() ? { ...rest, label: label.trim(), members } : { ...rest, members };
 }
 
-/** Whether `name` can name a model group: not empty, no `@` (it picks a member), no spaces at its ends. */
-export function validGroupName(name: string): boolean {
-  return name.trim() !== "" && name.trim() === name && !name.includes("@") && name.length <= 256;
+/** Why a model group cannot be saved. */
+export type GroupProblem = "name" | "taken" | "members" | "duplicate" | "weights";
+
+/**
+ * What keeps `group` (as [`normalizeGroup`] leaves it) from being saved as `name`: a name that
+ * is empty, holds an `@` (it picks a member) or spaces at its ends, or that another group has
+ * (`taken`); no member; an instance twice; no member with a weight above 0.
+ */
+export function groupProblem(name: string, group: ModelGroup, taken: boolean): GroupProblem | null {
+  if (name.trim() === "" || name.trim() !== name || name.includes("@") || name.length > 256) return "name";
+  if (taken) return "taken";
+  const { members } = group;
+  if (members.length === 0) return "members";
+  if (new Set(members.map((m) => m.instance)).size < members.length) return "duplicate";
+  if (members.every((m) => (m.weight ?? 1) <= 0)) return "weights";
+  return null;
 }
 
 /**

@@ -444,6 +444,3 @@ mod tests;
 
 mod normalize;
 pub use normalize::*;
-
-mod models;
-pub use models::{ClaudeModelTraits, ClaudeThinkingMode, ClaudeThinkingOff, claude_model_traits};

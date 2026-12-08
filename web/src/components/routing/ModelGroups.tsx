@@ -3,19 +3,18 @@ import { useMemo, useState } from "react";
 import { ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { Button, Note, Select } from "@/components/ui";
 import { Modal } from "@/components/ui/dialog";
-import { useRevisionResource } from "@/hooks/useResource";
 import { useI18n } from "@/lib/i18n";
 import {
   graphInstances,
   groupFromModel,
-  groupShares,
+  groupProblem,
   modelsByInstance,
   normalizeGroup,
   type RoutingApi,
   sharedModels,
-  validGroupName,
 } from "@/lib/routing";
 import type { GroupMember, InstanceView, ModelGroup, Op, RouteGraph } from "@/types/routing";
+import { useGraphCatalog } from "./catalog";
 import type { Draft } from "./draft";
 
 /** The group being edited: its name now, the name it was saved under (`null`: new), its members. */
@@ -26,23 +25,27 @@ interface Editing {
 }
 
 /**
- * The graph's model groups: several instances' models offered as one model, shared out by
- * weight. Edits go into the draft like every other routing change.
+ * The graph's model groups: several instances' models offered as one model. A row opens the
+ * group in a dialog; edits go into the draft like every other routing change. Render it with
+ * the graph's id as `key`, so a dialog never outlives a switch to another graph.
  */
 export function ModelGroups({
   api,
   graph,
   draft,
   instances,
+  sessionScope = false,
 }: {
   api: RoutingApi;
   graph: RouteGraph;
   draft: Draft;
   instances: readonly InstanceView[];
+  /** A session's tuned graph. */
+  sessionScope?: boolean;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.modelGroups;
-  const catalog = useRevisionResource(() => api.catalog(graph.id), `catalog:${graph.id}`, graph.revision ?? 0).data;
+  const { catalog } = useGraphCatalog(api, graph, draft, sessionScope);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const groups = graph.model_groups ?? {};
@@ -50,16 +53,20 @@ export function ModelGroups({
 
   const models = useMemo(() => (catalog ? modelsByInstance(catalog) : {}), [catalog]);
   const shared = useMemo(() => (catalog ? sharedModels(catalog).filter((id) => !(id in groups)) : []), [catalog, groups]);
-  // The graph's own instances first: a member outside the graph takes no requests.
-  const instanceOptions = useMemo(
-    () => [...new Set([...graphInstances(graph, instances), ...instances].map((i) => i.id))].map((id) => ({ value: id, label: id })),
-    [graph, instances],
-  );
-  /** A member on the first instance `members` does not use yet. */
-  const nextMember = (members: readonly GroupMember[]): GroupMember => ({
-    instance: instanceOptions.find((o) => !members.some((member) => member.instance === o.value))?.value ?? "",
-    weight: 1,
-  });
+  // The graph's own instances, then the others: a member outside the graph takes no requests.
+  const inGraph = useMemo(() => graphInstances(graph, instances).map((i) => i.id), [graph, instances]);
+  const others = instances.map((i) => i.id).filter((id) => !inGraph.includes(id));
+  /** The instances a member row offers: every known one, and its own when that is gone. */
+  const instanceOptions = (current: string): Array<{ value: string; label: string }> => [
+    ...inGraph.map((id) => ({ value: id, label: id })),
+    ...[...others, ...(current && ![...inGraph, ...others].includes(current) ? [current] : [])].map((id) => ({
+      value: id,
+      label: t.outside(id),
+    })),
+  ];
+  /** The first instance `members` does not use yet, the graph's own first. */
+  const unused = (members: readonly GroupMember[]): string | undefined =>
+    [...inGraph, ...others].find((id) => !members.some((member) => member.instance === id));
 
   const open = (next: Editing): void => {
     setError(null);
@@ -74,9 +81,9 @@ export function ModelGroups({
   const save = async (): Promise<void> => {
     if (!editing) return;
     const name = editing.name.trim();
-    const group = normalizeGroup(name, editing.group);
-    const problem = !validGroupName(name) ? t.badName : group.members.length === 0 ? t.noMembers : null;
-    setError(problem);
+    const group = normalizeGroup(editing.group);
+    const problem = groupProblem(editing.name, group, name !== editing.original && name in groups);
+    setError(problem && t.problems[problem]);
     if (problem) return;
     const ops: Op[] = [];
     if (editing.original !== null && editing.original !== name) {
@@ -89,7 +96,8 @@ export function ModelGroups({
     if (await draft.edit([{ op: "remove_model_group", route: graph.id, name }])) close();
   };
 
-  const shares = editing ? groupShares(editing.group) : [];
+  const first = unused([]);
+  const next = editing ? unused(editing.group.members) : undefined;
   return (
     <div className="flex flex-col gap-2 border-t border-line pt-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
@@ -99,7 +107,8 @@ export function ModelGroups({
         </div>
         <Button
           size="sm"
-          onClick={() => open({ name: "", original: null, group: { members: [nextMember([])] } })}
+          disabled={first === undefined}
+          onClick={() => first !== undefined && open({ name: "", original: null, group: { members: [{ instance: first, weight: 1 }] } })}
         >
           <Plus aria-hidden="true" /> {t.add}
         </Button>
@@ -108,7 +117,6 @@ export function ModelGroups({
         <ul className="m-0 list-none divide-y divide-line rounded-lg border border-line p-0">
           {names.map((name) => {
             const group = groups[name] ?? { members: [] };
-            const groupShare = groupShares(group);
             return (
               <li key={name}>
                 <button
@@ -118,9 +126,10 @@ export function ModelGroups({
                 >
                   <span className="lg-num font-medium text-fg [overflow-wrap:anywhere]">{name}</span>
                   {group.label && <span className="text-fg-2">{group.label}</span>}
+                  {/* Weights, as on the graph's cards: what share they give depends on the graph. */}
                   <span className="lg-num min-w-0 flex-1 basis-40 text-fg-3 [overflow-wrap:anywhere]">
                     {group.members
-                      .map((member, i) => `${member.instance}${member.model ? ` (${member.model})` : ""} ${groupShare[i] ?? 0}%`)
+                      .map((member) => `${member.instance}${member.model ? ` (${member.model})` : ""} w${member.weight ?? 1}`)
                       .join(" · ")}
                   </span>
                   <ChevronRight className="size-4 shrink-0 text-fg-4" aria-hidden="true" />
@@ -132,10 +141,10 @@ export function ModelGroups({
       )}
       <Modal
         open={editing !== null}
-        onOpenChange={(next) => !next && close()}
+        onOpenChange={(isOpen) => !isOpen && close()}
         title={editing?.original ? <span className="lg-num">{editing.original}</span> : t.newTitle}
         description={t.about}
-        className="max-w-[680px]"
+        className="max-w-[640px]"
       >
         {editing && (
           <form
@@ -169,7 +178,7 @@ export function ModelGroups({
                 <input
                   className="lg-input"
                   value={editing.group.label ?? ""}
-                  placeholder={t.optional}
+                  placeholder={editing.name || t.optional}
                   onChange={(e) => setEditing({ ...editing, group: { ...editing.group, label: e.target.value } })}
                 />
               </label>
@@ -180,8 +189,7 @@ export function ModelGroups({
                   <tr>
                     <th>{t.instance}</th>
                     <th>{t.model}</th>
-                    <th>{t.weight}</th>
-                    <th className="num">{t.share}</th>
+                    <th title={t.weightHint}>{t.weight}</th>
                     <th aria-label={t.removeMember} />
                   </tr>
                 </thead>
@@ -193,13 +201,13 @@ export function ModelGroups({
                           value={member.instance}
                           onChange={(instance) => setMember(i, { instance })}
                           ariaLabel={t.instance}
-                          options={instanceOptions}
-                          className="w-full min-w-36"
+                          options={instanceOptions(member.instance)}
+                          className="w-full min-w-32"
                         />
                       </td>
                       <td>
                         <input
-                          className="lg-input lg-num w-full min-w-36"
+                          className="lg-input lg-num w-full min-w-32"
                           aria-label={t.model}
                           list={`lg-group-models-${i}`}
                           value={member.model ?? ""}
@@ -214,15 +222,16 @@ export function ModelGroups({
                       </td>
                       <td>
                         <input
-                          className="lg-input lg-num w-20"
+                          className="lg-input lg-num w-16"
                           aria-label={t.weight}
+                          title={t.weightHint}
                           type="number"
                           min={0}
+                          step={1}
                           value={member.weight ?? 1}
-                          onChange={(e) => setMember(i, { weight: Math.max(0, Number(e.target.value) || 0) })}
+                          onChange={(e) => setMember(i, { weight: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
                         />
                       </td>
-                      <td className="num lg-num text-fg-3">{shares[i] ?? 0}%</td>
                       <td>
                         <Button
                           size="sm"
@@ -241,7 +250,12 @@ export function ModelGroups({
               </table>
             </div>
             <div>
-              <Button size="sm" variant="ghost" onClick={() => setMembers((members) => [...members, nextMember(members)])}>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={next === undefined}
+                onClick={() => next !== undefined && setMembers((members) => [...members, { instance: next, weight: 1 }])}
+              >
                 <Plus aria-hidden="true" /> {t.addMember}
               </Button>
             </div>

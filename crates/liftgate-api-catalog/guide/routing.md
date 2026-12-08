@@ -83,19 +83,19 @@ Graphs may use one another 4 levels deep; a loop (`a` uses `b`, `b` uses `a`) is
 
 ## Model groups
 
-`model_groups` makes one model of several instances' models: `{"<name>": {"label"?, "members": [{"instance", "model"?, "weight"?}]}}`. A request for `<name>` goes to one member (each serving its own `model`, the group's name by default), picked by the members' `weight` (default 1, 0 takes no new sessions) among those the graph's pools and chains reach; a session keeps its member, and failover, cooldowns and stages work as for any model. The group takes the name over: an instance that serves a model of that name but is not a member takes none of its requests. `<name>@<instance>` picks one member.
+`model_groups` makes one model of several instances' models: `{"<name>": {"label"?, "members": [{"instance", "model"?, "weight"?}]}}`. A request for `<name>` goes to one member, each serving its own `model` (the group's name by default). The graph routes it as it routes any model: pools pick, chains fall back stage by stage, a session keeps its member, cooldowns apply. A member's `weight` (default 1, 0 takes no new sessions) stands in for its node's weight, so it decides the share among members side by side in one `weighted` pool, not between stages. The group takes the name over: an instance that serves a model of that name but is not a member takes none of its requests. `<name>@<instance>` picks one member.
 
-Use a group to share one model between instances by weight (`claude-opus-5-5` on `anthropic` and `kiro`), to give it another name, or to join models the instances name differently. At most 64 groups per graph and 32 members per group, each instance once; the name holds no `@`. Edit groups with `set_model_group` / `remove_model_group` (topic `changesets`). A graph used inside another through a `route` node keeps its groups to itself.
+A group can also rename a model or join models the instances name differently. At most 64 groups per graph and 32 members per group, each instance once. Edit groups with `set_model_group` / `remove_model_group` (topic `changesets`). A graph used inside another through a `route` node keeps its groups to itself.
 
 ## Model menus
 
-`catalog.listing` decides what harness model menus (`/v1/models`, Codex's catalog) list; requests can name every model either way:
+`catalog.listing` decides what harness model menus (`/v1/models`, Codex's catalog) list; requests can name every model either way, and every entry's name ends with its instance (`Claude Opus 5.5 · Kiro Gateway`):
 
-- `split` (default): a model one instance serves under its own id, a model several serve once per instance as `model@instance`. Every entry's name ends with the instance (`Claude Opus 5.5 · Kiro Gateway`).
+- `split` (default): a model instances share side by side is listed once per instance as `model@instance`, every other model under its own id. An instance in a later stage does not share a model, it only takes it over after a failure, so such a model keeps its own id: `model@instance` pins the instance and never falls back.
 - `merged`: every model once, shared out by weight.
 - `all`: both.
 
-Model groups are always listed, by their name, first. `GET /api/routes/{id}/catalog` returns every entry with `listed`, `qualified` and `group`, the instances serving it and their shares. (`catalog.qualified: true`, from earlier versions, reads as `all`.)
+Model groups are always listed, by their name, first. `GET /api/routes/{id}/catalog` returns every entry with `listed`, `qualified` and `group`, and the instances serving it with their `share` (`fallback: true` on one that only takes the model over after a failure). (`catalog.qualified: true`, from earlier versions, reads as `all`.)
 
 ## Transitions and error classes
 

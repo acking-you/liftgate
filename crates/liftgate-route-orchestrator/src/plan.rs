@@ -452,9 +452,9 @@ impl Plan {
     /// A member's weight in its pool for this request: a leaf of a model group's request
     /// weighs what its instance's member does.
     fn weight_of(&self, member: &CNode) -> u32 {
-        match (&self.group, member.instance()) {
-            (Some(group), Some(instance)) => group.member(instance).map_or(0, |m| m.weight),
-            _ => member.weight_for(self.model.as_deref()),
+        match &self.group {
+            Some(group) => group.weight_of(member),
+            None => member.weight_for(self.model.as_deref()),
         }
     }
 

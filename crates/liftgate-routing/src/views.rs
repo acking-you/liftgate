@@ -228,14 +228,29 @@ impl CatalogModel {
     #[must_use]
     pub fn instances(&self) -> Vec<&ProviderId> {
         let ready = self.served_by.iter().any(|s| s.ready);
-        let mut out: Vec<&ProviderId> = Vec::new();
-        for serve in self.served_by.iter().filter(|s| s.ready || !ready) {
-            if !out.contains(&&serve.instance) {
-                out.push(&serve.instance);
-            }
-        }
-        out
+        distinct_instances(self.served_by.iter().filter(|s| s.ready || !ready))
     }
+
+    /// The instances that take new sessions for it side by side: [`Self::instances`] without
+    /// those that only take it over after a failure.
+    #[must_use]
+    pub fn sharing(&self) -> Vec<&ProviderId> {
+        let first_hand = distinct_instances(self.served_by.iter().filter(|s| !s.fallback));
+        let mut instances = self.instances();
+        instances.retain(|i| first_hand.contains(i));
+        instances
+    }
+}
+
+/// The instances of `serves`, each once, in order.
+fn distinct_instances<'a>(serves: impl Iterator<Item = &'a CatalogServe>) -> Vec<&'a ProviderId> {
+    let mut out: Vec<&ProviderId> = Vec::new();
+    for serve in serves {
+        if !out.contains(&&serve.instance) {
+            out.push(&serve.instance);
+        }
+    }
+    out
 }
 
 /// One leaf serving a model.
@@ -249,6 +264,9 @@ pub struct CatalogServe {
     /// Its share of new sessions for the model among the members of its pool.
     pub share: f64,
     pub ready: bool,
+    /// An earlier stage serves the model too: this one only takes it over after a failure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fallback: bool,
 }
 
 const HISTORY_SHOWN: usize = 20;
@@ -732,22 +750,18 @@ pub fn catalog_of(graph: &CompiledGraph, dir: &impl InstanceDirectory) -> GraphC
             continue;
         };
         for (name, served_as) in names {
-            let share = share_of(
-                graph,
-                leaf,
-                |l| {
-                    offered
-                        .get(&l)
-                        .is_some_and(|names| names.iter().any(|(n, _)| n == name))
-                },
-                |n| n.weight_for(Some(name)),
-            );
+            let offers = |l: usize| {
+                offered
+                    .get(&l)
+                    .is_some_and(|names| names.iter().any(|(n, _)| n == name))
+            };
             let serve = CatalogServe {
                 instance: instance.clone(),
                 node: node.id.clone(),
                 served_as: served_as.clone(),
-                share,
+                share: share_of(graph, leaf, offers, |n| n.weight_for(Some(name))),
                 ready: dir.ready(&instance),
+                fallback: behind_earlier_stage(graph, leaf, offers),
             };
             match index.get(name) {
                 Some(&i) => {
@@ -773,24 +787,28 @@ pub fn catalog_of(graph: &CompiledGraph, dir: &impl InstanceDirectory) -> GraphC
     // Per instance: one entry for each instance serving a model, where the listing asks for it.
     let mut qualified: Vec<CatalogModel> = Vec::new();
     for model in &mut models {
-        let several = model.instances().len() > 1;
-        let (bare_listed, per_instance) = match listing {
-            ModelListing::Merged => (true, false),
-            ModelListing::All => (true, true),
-            ModelListing::Split | ModelListing::Unknown => (!several, several),
+        // Instances share a model when they take new sessions for it side by side. One in a
+        // later stage only takes it over after a failure, which the plain id alone follows.
+        let sharing: Vec<ProviderId> = model.sharing().into_iter().cloned().collect();
+        let per_instance: Vec<ProviderId> = match listing {
+            ModelListing::Merged => Vec::new(),
+            ModelListing::All => distinct_instances(model.served_by.iter())
+                .into_iter()
+                .cloned()
+                .collect(),
+            ModelListing::Split | ModelListing::Unknown if sharing.len() > 1 => sharing,
+            ModelListing::Split | ModelListing::Unknown => Vec::new(),
         };
-        model.listed = bare_listed;
-        if !per_instance {
-            continue;
-        }
-        let mut seen: Vec<&ProviderId> = Vec::new();
-        for serve in &model.served_by {
-            if seen.contains(&&serve.instance) {
+        model.listed = match listing {
+            ModelListing::Merged | ModelListing::All => true,
+            ModelListing::Split | ModelListing::Unknown => per_instance.is_empty(),
+        };
+        for instance in per_instance {
+            let Some(serve) = model.served_by.iter().find(|s| s.instance == instance) else {
                 continue;
-            }
-            seen.push(&serve.instance);
+            };
             qualified.push(CatalogModel {
-                id: format!("{}@{}", model.id, serve.instance),
+                id: format!("{}@{instance}", model.id),
                 served_by: vec![CatalogServe {
                     share: 1.0,
                     ..serve.clone()
@@ -826,10 +844,6 @@ fn group_entry(
             .and_then(CNode::instance)
             .is_some_and(|i| group.member(i).is_some())
     };
-    let weight = |node: &CNode| match node.instance() {
-        Some(instance) => group.member(instance).map_or(0, |m| m.weight),
-        None => node.weight_for(Some(&group.name)),
-    };
     let served_by = graph
         .leaves_under(CompiledGraph::ROOT)
         .into_iter()
@@ -842,8 +856,9 @@ fn group_entry(
                 instance: instance.clone(),
                 node: node.id.clone(),
                 served_as: (member.model != group.name).then(|| member.model.clone()),
-                share: share_of(graph, leaf, member_leaf, weight),
+                share: share_of(graph, leaf, member_leaf, |node| group.weight_of(node)),
                 ready: dir.ready(instance),
+                fallback: behind_earlier_stage(graph, leaf, member_leaf),
             })
         })
         .collect();
@@ -855,6 +870,31 @@ fn group_entry(
         label: group.label.clone(),
         listed: true,
     }
+}
+
+/// Whether an earlier stage of a chain above `leaf` holds a leaf `offers` accepts: `leaf` then
+/// only takes the model over after a failure.
+fn behind_earlier_stage(
+    graph: &CompiledGraph,
+    leaf: usize,
+    offers: impl Fn(usize) -> bool,
+) -> bool {
+    let mut at = leaf;
+    while let Some(node) = graph.node(at)
+        && let Some(parent_at) = node.parent
+        && let Some(parent) = graph.node(parent_at)
+    {
+        if let CKind::Chain { stages, .. } = &parent.kind
+            && stages
+                .iter()
+                .take_while(|&&stage| stage != at)
+                .any(|&stage| graph.leaves_under(stage).into_iter().any(&offers))
+        {
+            return true;
+        }
+        at = parent_at;
+    }
+    false
 }
 
 /// The share of new sessions for a model that `leaf` gets within its stage: its share in its

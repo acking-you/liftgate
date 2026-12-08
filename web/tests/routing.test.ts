@@ -12,11 +12,10 @@ import {
   freshId,
   graphInstances,
   groupFromModel,
-  groupShares,
+  groupProblem,
   modelsByInstance,
   normalizeGroup,
   sharedModels,
-  validGroupName,
   gridOf,
   locate,
   memberOfLeaf,
@@ -191,20 +190,23 @@ test("model groups start from a shared model and keep only what the API stores",
   expect(modelsByInstance(catalog)).toEqual({ anthropic: ["claude-opus-5-5"], kiro: ["claude-opus-5-5"], openai: ["gpt-6"] });
   const group = groupFromModel(catalog, "claude-opus-5-5");
   expect(group).toEqual({ members: [{ instance: "anthropic", weight: 1 }, { instance: "kiro", weight: 1 }] });
-  expect(groupShares({ members: [{ instance: "a", weight: 1 }, { instance: "b", weight: 3 }, { instance: "c", weight: 0 }] })).toEqual([25, 75, 0]);
-  expect(
-    normalizeGroup("opus", {
-      label: "  ",
-      members: [
-        { instance: "kiro", model: " opus ", weight: 3 },
-        { instance: "anthropic", model: "claude-opus-5-5", weight: 1 },
-        { instance: " ", weight: 2 },
-      ],
-    }),
-  ).toEqual({ members: [{ instance: "kiro", weight: 3 }, { instance: "anthropic", model: "claude-opus-5-5" }] });
-  expect(validGroupName("opus")).toBe(true);
-  expect(validGroupName("opus@kiro")).toBe(false);
-  expect(validGroupName(" opus")).toBe(false);
+  // What is sent: blank rows dropped, text trimmed, whole weights, unknown keys kept.
+  const sent = normalizeGroup({
+    label: "  ",
+    members: [
+      { instance: "kiro", model: " opus ", weight: 3.7 },
+      { instance: "anthropic", weight: 1, note: "kept" } as never,
+      { instance: " ", weight: 2 },
+    ],
+  });
+  expect(sent).toEqual({ members: [{ instance: "kiro", model: "opus", weight: 3 }, { instance: "anthropic", note: "kept" }] } as never);
+  expect(groupProblem("opus", sent, false)).toBeNull();
+  expect(groupProblem("opus@kiro", sent, false)).toBe("name");
+  expect(groupProblem(" opus", sent, false)).toBe("name");
+  expect(groupProblem("opus", sent, true)).toBe("taken");
+  expect(groupProblem("opus", { members: [] }, false)).toBe("members");
+  expect(groupProblem("opus", { members: [{ instance: "a" }, { instance: "a", weight: 2 }] }, false)).toBe("duplicate");
+  expect(groupProblem("opus", { members: [{ instance: "a", weight: 0 }, { instance: "b", weight: 0 }] }, false)).toBe("weights");
 });
 
 test("a card moved to a new stage keeps its id", () => {

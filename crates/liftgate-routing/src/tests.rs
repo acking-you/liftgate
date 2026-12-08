@@ -1485,6 +1485,39 @@ fn a_tuned_graph_is_made_again_on_a_newer_base_and_noted_on_the_session() {
 }
 
 #[test]
+fn a_model_with_a_fallback_stage_keeps_its_plain_menu_entry() {
+    let routing = Routing::in_memory(&dir(), NOW);
+    commit_ops(
+        &routing,
+        &[Op::CreateRoute {
+            id: rid("coding"),
+            name: None,
+            from: None,
+            root: Some(coding_root()),
+        }],
+        Apply::NextUserTurn,
+    );
+    let catalog = routing.catalog(&rid("coding"), &dir()).unwrap();
+    // The stage below only takes the model over after a failure. The instances do not share
+    // it, so the plain id stays listed (the entry that follows the chain) and nothing is
+    // split into `model@instance`, which would pin an instance and skip the fallback.
+    let carbon = catalog
+        .models
+        .iter()
+        .find(|m| m.id == "gemini-4-carbon-high")
+        .unwrap();
+    assert!(carbon.listed);
+    let served: Vec<(&str, bool)> = carbon
+        .served_by
+        .iter()
+        .map(|s| (s.instance.as_str(), s.fallback))
+        .collect();
+    assert_eq!(served, [("agy", false), ("anthropic", true)]);
+    assert_eq!(carbon.sharing(), [&pid("agy")]);
+    assert!(catalog.models.iter().all(|m| !m.qualified));
+}
+
+#[test]
 fn catalogs_split_shared_models_by_instance_and_list_model_groups_first() {
     let routing = Routing::in_memory(&dir(), NOW);
     let listed = |catalog: &GraphCatalog| -> Vec<String> {

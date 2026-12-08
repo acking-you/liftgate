@@ -177,6 +177,9 @@ pub struct CodexCatalogModel {
     pub effort_field: bool,
     /// Picker position, before the built-in order (equal keys keep it).
     pub order: u32,
+    /// The instance of a `model@instance` entry: its effort, its place in the built-in order
+    /// and its effort variants come from the model part, on that instance.
+    pub instance: Option<String>,
 }
 
 impl CodexCatalogModel {
@@ -189,7 +192,16 @@ impl CodexCatalogModel {
             listed: true,
             effort_field: false,
             order: 0,
+            instance: None,
         }
+    }
+
+    /// The model part of `slug`: without `@instance` on an entry of one instance.
+    fn model_of<'a>(&self, slug: &'a str) -> &'a str {
+        self.instance
+            .as_deref()
+            .and_then(|instance| slug.strip_suffix(instance)?.strip_suffix('@'))
+            .unwrap_or(slug)
     }
 }
 
@@ -225,13 +237,13 @@ pub fn build_codex_model_catalog_with_limits(
             } else {
                 m.name.trim().to_owned()
             };
-            let tier = codex_catalog_sort_tier(id, default_model);
             let meta = meta_for(id);
+            let tier = codex_catalog_sort_tier(meta.model_of(id), default_model);
             // The default model first, hidden entries last.
             let order = match (tier, meta.listed) {
-                (0, _) => 0,
-                (_, true) => meta.order.saturating_add(1),
                 (_, false) => u32::MAX,
+                (0, true) => 0,
+                (_, true) => meta.order.saturating_add(1),
             };
             (order, tier, idx, id, display, meta)
         })
@@ -243,19 +255,15 @@ pub fn build_codex_model_catalog_with_limits(
     }
 
     ordered.sort_by_key(|(order, tier, idx, ..)| (*order, *tier, *idx));
-    let listed: Vec<&str> = ordered
-        .iter()
-        .filter(|(.., meta)| meta.listed)
-        .map(|(_, _, _, id, ..)| *id)
-        .collect();
+    // Hidden entries are models too: their effort variants count like the listed ones.
+    let ids: Vec<&str> = ordered.iter().map(|(_, _, _, id, ..)| *id).collect();
 
     let models = ordered
         .iter()
         .enumerate()
         .map(|(rank, (_, _, _, slug, display_name, meta))| {
             let slug = *slug;
-            let (model_part, _) = split_instance_qualifier(slug);
-            let lower = model_part.to_ascii_lowercase();
+            let lower = meta.model_of(slug).to_ascii_lowercase();
             let limits = meta.limits;
             let window = limits.context_window;
             let context_window = i64::try_from(window).unwrap_or(i64::MAX);
@@ -273,7 +281,7 @@ pub fn build_codex_model_catalog_with_limits(
                 "high"
             };
             let supported_reasoning_levels =
-                supported_reasoning_levels_for_model(slug, default_effort, &listed, meta);
+                supported_reasoning_levels_for_model(slug, default_effort, &ids, meta);
             let ctx_k = context_window / 1_000;
             let description = format!("{ctx_k}k ctx · {} ({slug})", meta.via);
             let priority = i32::try_from(rank).unwrap_or(i32::MAX);
@@ -335,30 +343,31 @@ fn codex_reasoning_preset(effort: &'static str) -> CodexReasoningPreset {
     }
 }
 
+/// The effort levels of the entry `slug`: every level where the provider takes the effort as
+/// a field, else the levels its `-low` … `-xhigh` variants among the catalog's `ids` cover.
 fn supported_reasoning_levels_for_model(
     slug: &str,
     default_effort: &'static str,
-    listed: &[&str],
+    ids: &[&str],
     meta: &CodexCatalogModel,
 ) -> Vec<CodexReasoningPreset> {
     const ORDERED_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
-    if meta.effort_field || listed.is_empty() {
+    if meta.effort_field {
         return ORDERED_EFFORTS
             .into_iter()
             .map(codex_reasoning_preset)
             .collect();
     }
     // `model-high@instance`: the variants are the same instance's.
-    let (model, instance) = split_instance_qualifier(slug);
-    let base = crate::model::strip_known_effort_suffix(model);
+    let base = crate::model::strip_known_effort_suffix(meta.model_of(slug));
 
     let mut levels = Vec::with_capacity(4);
     for effort in ORDERED_EFFORTS {
-        let candidate = match instance {
+        let candidate = match &meta.instance {
             Some(instance) => format!("{base}-{effort}@{instance}"),
             None => format!("{base}-{effort}"),
         };
-        if listed.iter().any(|m| m.eq_ignore_ascii_case(&candidate)) {
+        if ids.iter().any(|m| m.eq_ignore_ascii_case(&candidate)) {
             levels.push(codex_reasoning_preset(effort));
         }
     }
@@ -367,24 +376,6 @@ fn supported_reasoning_levels_for_model(
         levels.push(codex_reasoning_preset(default_effort));
     }
     levels
-}
-
-/// `model@instance` as `(model, Some(instance))`; any other id as `(id, None)`. Only a suffix
-/// that reads as an instance id counts (`claude-opus-4-5@20251101` keeps its `@`).
-fn split_instance_qualifier(slug: &str) -> (&str, Option<&str>) {
-    match slug.rsplit_once('@') {
-        Some((model, instance))
-            if !model.is_empty()
-                && instance
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic())
-                && crate::provider::ProviderId::try_new(instance).is_ok() =>
-        {
-            (model, Some(instance))
-        }
-        _ => (slug, None),
-    }
 }
 
 fn codex_catalog_sort_tier(model_id: &str, default_model: &str) -> u8 {

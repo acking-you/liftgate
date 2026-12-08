@@ -648,6 +648,19 @@ fn codex_catalog_takes_descriptions_visibility_and_efforts_from_each_entry() {
             model_id: "gemini-4-carbon-low@agy".to_owned(),
             name: "Gemini 4 Carbon (Low) · Google Antigravity".to_owned(),
         },
+        // Instance ids may start with a digit, and the plain ids stay as hidden entries.
+        AvailableModel {
+            model_id: "gemini-4-carbon-low@302ai".to_owned(),
+            name: "Gemini 4 Carbon (Low) · 302.AI".to_owned(),
+        },
+        AvailableModel {
+            model_id: "gemini-4-carbon-high".to_owned(),
+            name: "Gemini 4 Carbon (High)".to_owned(),
+        },
+        AvailableModel {
+            model_id: "gemini-4-carbon-low".to_owned(),
+            name: "Gemini 4 Carbon (Low)".to_owned(),
+        },
     ];
     let limits = CodexCatalogLimits {
         context_window: 500_000,
@@ -664,9 +677,10 @@ fn codex_catalog_takes_descriptions_visibility_and_efforts_from_each_entry() {
                 "Antigravity ACP"
             }
             .to_owned(),
-            listed: slug != "claude-opus-5-5",
+            listed: slug.contains('@'),
             effort_field: native,
             order: u32::from(!native),
+            instance: slug.rsplit_once('@').map(|(_, i)| i.to_owned()),
         }
     });
     let entry = |slug: &str| {
@@ -683,12 +697,25 @@ fn codex_catalog_takes_descriptions_visibility_and_efforts_from_each_entry() {
             .map(|p| p.effort)
             .collect()
     };
-    // An unlisted entry stays as a hidden one, last.
+    // Unlisted entries stay as hidden ones, after every listed one.
     assert_eq!(entry("claude-opus-5-5").visibility, "hide");
+    let mut hidden: Vec<&str> = catalog
+        .models
+        .iter()
+        .skip_while(|m| m.visibility == "list")
+        .map(|m| m.slug.as_str())
+        .collect();
+    hidden.sort_unstable();
     assert_eq!(
-        catalog.models.last().map(|m| m.slug.as_str()),
-        Some("claude-opus-5-5")
+        hidden,
+        [
+            "claude-opus-5-5",
+            "gemini-4-carbon-high",
+            "gemini-4-carbon-low"
+        ]
     );
+    // A hidden model keeps the levels its variants cover.
+    assert_eq!(efforts("gemini-4-carbon-high"), ["low", "high"]);
     // A provider that takes the effort as a field offers every level.
     assert_eq!(
         efforts("claude-opus-5-5@anthropic"),
@@ -704,6 +731,19 @@ fn codex_catalog_takes_descriptions_visibility_and_efforts_from_each_entry() {
         entry("gemini-4-carbon-low@agy").default_reasoning_level,
         "low"
     );
+    assert_eq!(
+        entry("gemini-4-carbon-low@302ai").default_reasoning_level,
+        "low"
+    );
+    assert_eq!(efforts("gemini-4-carbon-low@302ai"), ["low"]);
+    // One instance's entries keep the built-in order: `-high` before `-low`.
+    let agy: Vec<&str> = catalog
+        .models
+        .iter()
+        .filter(|m| m.slug.ends_with("@agy"))
+        .map(|m| m.slug.as_str())
+        .collect();
+    assert_eq!(agy, ["gemini-4-carbon-high@agy", "gemini-4-carbon-low@agy"]);
     // Entries keep the order they are given: the Anthropic one before the agy ones.
     assert_eq!(catalog.models[0].slug, "claude-opus-5-5@anthropic");
 }

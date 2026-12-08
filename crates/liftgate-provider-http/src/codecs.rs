@@ -7,7 +7,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use liftgate_types::{
     acp::AcpUsage,
-    anthropic::{ClaudeModelTraits, ClaudeThinkingMode, ClaudeThinkingOff, claude_model_traits},
     canonical::{CanonicalMessage, CanonicalPart, CanonicalRole, ReasoningEffort},
     config::ProxyUrl,
     provider::{ProviderDriverKind, is_official_openai_endpoint},

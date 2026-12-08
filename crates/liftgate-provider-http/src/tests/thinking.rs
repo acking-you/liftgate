@@ -187,6 +187,22 @@ fn anthropic_thinking_follows_each_models_rules(base: &crate::NativeDriverInput)
     assert_eq!(haiku_off["thinking"], json!({"type": "disabled"}));
     assert!(haiku_off.get("output_config").is_none());
 
+    // Another vendor's model behind an Anthropic-compatible endpoint gets nothing it did not
+    // ask for: no `thinking` without an effort, extended thinking with one, `disabled` as said.
+    for model in ["glm-4.6", "deepseek-chat", "auto"] {
+        let plain = anthropic_body(&with(model, None, false));
+        assert!(plain.get("thinking").is_none(), "{model}");
+        let asked = anthropic_body(&with(model, Some(ReasoningEffort::Low), false));
+        assert_eq!(
+            asked["thinking"],
+            json!({"type": "enabled", "budget_tokens": 2_048}),
+            "{model}"
+        );
+        assert!(asked.get("output_config").is_none(), "{model}");
+        let off = anthropic_body(&with(model, None, true));
+        assert_eq!(off["thinking"], json!({"type": "disabled"}), "{model}");
+    }
+
     // A forced web tool is dropped on models that refuse it, and rules extended thinking out
     // where it is kept.
     let mut forced = with("claude-opus-5-5", Some(ReasoningEffort::High), false);

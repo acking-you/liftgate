@@ -1,5 +1,10 @@
 use super::*;
 
+mod models;
+use models::{
+    ClaudeEffort, ClaudeModelTraits, ClaudeThinkingMode, ClaudeThinkingOff, claude_model_traits,
+};
+
 // ============================================================================
 // 2. Anthropic Platform (/v1/messages) with Prompt Cache Breakpoint Alignment
 // ============================================================================
@@ -294,8 +299,11 @@ pub(super) fn build_anthropic_messages_request(
     if let Some(thinking) = thinking {
         body.insert("thinking".to_owned(), thinking);
     }
-    if let Some(effort) = input.effort.and_then(|e| traits.effort_value(e)) {
-        body.insert("output_config".to_owned(), json!({ "effort": effort }));
+    if let Some(effort) = input.effort.and_then(|e| traits.effort_for(e)) {
+        body.insert(
+            "output_config".to_owned(),
+            json!({ "effort": effort.as_str() }),
+        );
     }
 
     let raw_bytes =
@@ -364,8 +372,8 @@ fn thinking_config(
             let adaptive = json!({ "type": "adaptive", "display": "summarized" });
             if disabled {
                 let above_high = effort
-                    .and_then(|e| traits.effort_value(e))
-                    .is_some_and(|e| matches!(e, "xhigh" | "max"));
+                    .and_then(|e| traits.effort_for(e))
+                    .is_some_and(ClaudeEffort::above_high);
                 return Some(match traits.thinking_off {
                     ClaudeThinkingOff::Disabled => disabled_value,
                     ClaudeThinkingOff::DisabledUpToHigh if !above_high => disabled_value,

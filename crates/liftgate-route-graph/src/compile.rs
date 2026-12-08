@@ -80,6 +80,17 @@ impl CompiledGroup {
     pub fn member(&self, instance: &ProviderId) -> Option<&GroupServe> {
         self.members.iter().find(|m| &m.instance == instance)
     }
+
+    /// What `node` weighs in its pool for a request of this group: a leaf weighs what its
+    /// instance's member does (nothing when its instance is no member), a pool or chain its
+    /// own weight for the group's name.
+    #[must_use]
+    pub fn weight_of(&self, node: &CNode) -> u32 {
+        match node.instance() {
+            Some(instance) => self.member(instance).map_or(0, |m| m.weight),
+            None => node.weight_for(Some(&self.name)),
+        }
+    }
 }
 
 /// One node of a [`CompiledGraph`].

@@ -1,11 +1,11 @@
 import type * as React from "react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Note } from "@/components/ui";
-import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { coverageRows, memberOfLeaf, type RoutingApi, stagesOf } from "@/lib/routing";
 import { cn } from "@/lib/utils";
-import type { GraphCatalog, Op, RouteGraph, RouteNode } from "@/types/routing";
+import type { Op, RouteGraph, RouteNode } from "@/types/routing";
+import { useGraphCatalog } from "./catalog";
 import type { Draft } from "./draft";
 
 /** Column of the coverage matrix: a member of the pool, or an instance of the graph. */
@@ -45,31 +45,11 @@ export function Coverage({
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.graph;
-  const [catalog, setCatalog] = useState<GraphCatalog | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { catalog, error } = useGraphCatalog(api, graph, draft, sessionScope);
   const [search, setSearch] = useState("");
   const [single, setSingle] = useState(false);
   const [cell, setCell] = useState<{ model: string; column: CoverageColumn } | null>(null);
   const [weight, setWeight] = useState("");
-  const draftId = draft.view?.id;
-  const version = draft.view?.version;
-
-  useEffect(() => {
-    let cancelled = false;
-    const load = draftId
-      ? api.draftCatalog(draftId, sessionScope ? undefined : graph.id)
-      : sessionScope
-        ? Promise.resolve(null)
-        : api.catalog(graph.id);
-    load.then(
-      (c) => !cancelled && (setCatalog(c), setError(null)),
-      (err: unknown) => !cancelled && setError(errorMessage(err)),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [api, draftId, version, graph.id, sessionScope]);
-
   const rows = useMemo(() => {
     if (!catalog) return [];
     const stages = stagesOf(graph).map((s) => s.node);

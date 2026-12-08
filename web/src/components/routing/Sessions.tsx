@@ -11,6 +11,7 @@ import type { RoutingApi } from "@/lib/routing";
 import type { ChangesetSummary, InstanceView, Overview, RevisionDiff, RouteTrace, SessionView } from "@/types/routing";
 import { ConfirmDialog, DraftBar, GraphDiffLines } from "./Changes";
 import { useDraft } from "./draft";
+import { ModelGroups } from "./ModelGroups";
 import { GraphEditor } from "./GraphEditor";
 import { GraphView, type Mark } from "./GraphView";
 import { authorLabel } from "./labels";
@@ -207,7 +208,10 @@ function SessionDetail({
           </button>
         </div>
         {editing && (
-          <GraphEditor api={api} graph={tunedGraph} draft={draft} instances={instances} now={now} graphs={overview.graphs} sessionScope />
+          <>
+            <ModelGroups key={tunedGraph.id} api={api} graph={tunedGraph} draft={draft} instances={instances} sessionScope />
+            <GraphEditor api={api} graph={tunedGraph} draft={draft} instances={instances} now={now} graphs={overview.graphs} sessionScope />
+          </>
         )}
         {(view.notes ?? []).length > 0 && (
           <div className="flex flex-col gap-2">

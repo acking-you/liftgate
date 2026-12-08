@@ -406,7 +406,7 @@ function GraphsTab({
                 />
               </label>
             </div>
-            <ModelGroups api={api} graph={graph} draft={draft} instances={instances} />
+            <ModelGroups key={graph.id} api={api} graph={graph} draft={draft} instances={instances} />
             <GraphEditor api={api} graph={graph} draft={draft} instances={instances} now={now} graphs={overview.graphs} />
           </div>
         </section>
@@ -670,7 +670,7 @@ function HarnessModels({ api, harness, onClose }: { api: RoutingApi; harness: Ha
               <tr key={model.id}>
                 <td className="lg-num">
                   {model.id}
-                  {model.group && <span className="lg-chip ml-2">{model.label || t.group}</span>}
+                  {model.group && <span className="lg-chip ml-2">{model.label || m.routing.modelGroups.badge}</span>}
                 </td>
                 <td className="lg-num text-fg-3">
                   {model.served_by.map((s) => s.instance + " " + Math.round(s.share * 100) + "%").join(", ")}
