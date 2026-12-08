@@ -413,12 +413,14 @@ fn gateway_bridge_rules_never_inject_persona_identity_sentences() {
         false,
     );
     let grok_rules = crate::provider::build_grok_acp_bridge_rules("lg", None, &[], false);
+    let grok_bot_rules = crate::provider::build_grok_bot_bridge_rules("lg", None, &[], false);
 
     for (label, text) in [
         ("mcp_append", mcp_append.as_str()),
         ("xml_append", xml_append.as_str()),
         ("codex_rules", codex_rules.as_str()),
         ("grok_rules", grok_rules.as_str()),
+        ("grok_bot_rules", grok_bot_rules.as_str()),
     ] {
         assert!(
             !text.contains("You are ") && !text.contains("The assistant is "),

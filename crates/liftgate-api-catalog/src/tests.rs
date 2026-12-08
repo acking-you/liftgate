@@ -113,4 +113,32 @@ fn openapi_resolves_its_references() {
         doc.pointer("/paths/~1api~1changesets~1{changeset_id}~1commit/post")
             .is_some()
     );
+    let add_drivers = by_tool("liftgate_provider_add_instance")
+        .expect("provider_add_instance tool")
+        .input_schema();
+    let drivers: Vec<&str> = add_drivers
+        .pointer("/properties/driver/enum")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert_eq!(
+        drivers,
+        vec![
+            "agy_acp",
+            "codex_app_server",
+            "grok_acp",
+            "grok_bot",
+            "openai_responses",
+            "anthropic_messages",
+            "google_gemini",
+        ]
+    );
+    let login_drivers: Vec<&str> = doc
+        .pointer(
+            "/paths/~1api~1telemetry~1providers~1login/post/requestBody/content/application~1json/schema/properties/driver/enum",
+        )
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    assert_eq!(login_drivers, drivers);
 }

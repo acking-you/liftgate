@@ -14,12 +14,18 @@ pub fn provider_instance_dir(state_root: &Path, id: &ProviderId) -> PathBuf {
 }
 
 /// How a new instance signs in: a local CLI logs in again in the instance's own directory, and
-/// an API needs a key of its own. Never another instance's key, login or environment variable.
+/// an API or Cursor RPC account needs a stored credential of its own. Never another instance's
+/// key, login or environment variable.
 #[must_use]
 pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
-    match driver.family() {
-        ProviderFamily::StatefulSession => ApiKeySource::None,
-        ProviderFamily::StatelessHttp => ApiKeySource::Stored,
+    match driver {
+        ProviderDriverKind::AgyAcp
+        | ProviderDriverKind::CodexAppServer
+        | ProviderDriverKind::GrokAcp => ApiKeySource::None,
+        ProviderDriverKind::GrokBot
+        | ProviderDriverKind::OpenAiResponses
+        | ProviderDriverKind::AnthropicMessages
+        | ProviderDriverKind::GoogleGemini => ApiKeySource::Stored,
     }
 }
 
@@ -59,6 +65,8 @@ pub fn fork(
         } else if !source.uses_default_isolated_dir() {
             fork.cli_default_state = true;
         }
+    } else if source.driver == ProviderDriverKind::GrokBot && source.auth == ApiKeySource::None {
+        fork.cli_default_state = true;
     }
     fork
 }
@@ -86,30 +94,43 @@ pub fn uses_installation_launch(p: &ProviderProfileConfig, state_root: Option<&P
             .is_none_or(|dir| is_managed_dir(state_root, dir))
 }
 
-/// Dashboard login starts only the installation's own CLI sign-in (`agy acp --login`, or
-/// `codex login` / `grok login` for an instance without an API key) in the instance's managed
-/// state location. Custom launch profiles sign in through the interactive CLI.
+/// Dashboard login starts only the installation's own CLI sign-in (`agy acp --login`,
+/// `codex login` / `grok login` for an instance without an API key, or Grok Bot browser PKCE on
+/// the official Cursor RPC endpoint unless bound to an environment variable) in the instance's
+/// managed state location. Custom launch profiles sign in through the interactive CLI.
 #[must_use]
 pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
-    let cli_login = match p.driver {
+    match p.driver {
+        ProviderDriverKind::GrokBot => {
+            p.command.is_none()
+                && p.command_args.is_empty()
+                && p.explicit_data_dir().is_none()
+                && p.proxy.is_none()
+                && p.endpoint
+                    .as_deref()
+                    .is_none_or(|ep| ep.trim().trim_end_matches('/') == "https://api2.cursor.sh")
+                && !matches!(p.auth, ApiKeySource::Env { .. })
+        }
         // Where no home keeps a sign-in apart, only an instance on agy's own sign-in may sign
         // in: any other would replace that sign-in.
         ProviderDriverKind::AgyAcp => {
-            ISOLATES_SIGN_IN
+            (ISOLATES_SIGN_IN
                 || p.is_builtin_default()
-                || (p.explicit_data_dir().is_none() && !p.uses_default_isolated_dir())
+                || (p.explicit_data_dir().is_none() && !p.uses_default_isolated_dir()))
+                && uses_installation_launch(p, state_root)
+                && p.proxy.is_none()
+                && p.endpoint.is_none()
         }
         ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
             p.auth == ApiKeySource::None
+                && uses_installation_launch(p, state_root)
+                && p.proxy.is_none()
+                && p.endpoint.is_none()
         }
         ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
-    };
-    cli_login
-        && uses_installation_launch(p, state_root)
-        && p.proxy.is_none()
-        && p.endpoint.is_none()
+    }
 }
 
 enum DirArg<'a> {
@@ -194,6 +215,7 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
         ProviderDriverKind::CodexAppServer => &["CODEX_HOME"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
         ProviderDriverKind::AgyAcp
+        | ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => &[],
@@ -330,6 +352,22 @@ mod tests {
         assert_eq!(grok.auth, ApiKeySource::None);
         assert!(grok.uses_default_isolated_dir());
 
+        let grok_bot_builtin = new_instance(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+        assert_eq!(grok_bot_builtin.auth, ApiKeySource::None);
+        assert!(!grok_bot_builtin.cli_default_state);
+        assert!(!grok_bot_builtin.uses_default_isolated_dir());
+        let grok_bot_2 = new_instance(id("grok-bot-2"), ProviderDriverKind::GrokBot);
+        assert_eq!(grok_bot_2.auth, ApiKeySource::Stored);
+        assert!(!grok_bot_2.cli_default_state);
+        assert!(!grok_bot_2.uses_default_isolated_dir());
+        assert!(state_dir_vars(ProviderDriverKind::GrokBot).is_empty());
+
+        let mut grok_bot_clone = grok_bot_builtin;
+        grok_bot_clone.cli_default_state = true;
+        detach_sign_in(&mut grok_bot_clone);
+        assert_eq!(grok_bot_clone.auth, ApiKeySource::Stored);
+        assert!(!grok_bot_clone.cli_default_state);
+
         let mut clone =
             ProviderProfileConfig::builtin(id("corp"), ProviderDriverKind::AnthropicMessages);
         detach_sign_in(&mut clone);
@@ -390,6 +428,41 @@ mod tests {
         let mut elsewhere = codex;
         elsewhere.data_dir = Some("/state/other/codex-2".into());
         assert!(!native(&elsewhere));
+
+        // Grok Bot signs in via browser PKCE for both built-in (`None`) and isolated (`Stored`)
+        // instances on the official Cursor endpoint, unless bound to an env var or custom launch.
+        let gb_builtin = new_instance(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+        assert!(native(&gb_builtin));
+        let gb_second = new_instance(id("grok-bot-2"), ProviderDriverKind::GrokBot);
+        assert_eq!(gb_second.auth, ApiKeySource::Stored);
+        assert!(native(&gb_second));
+        let mut gb_trailing = gb_second.clone();
+        gb_trailing.endpoint = Some("https://api2.cursor.sh/".into());
+        assert!(native(&gb_trailing));
+        let mut gb_no_ep = gb_second.clone();
+        gb_no_ep.endpoint = None;
+        assert!(native(&gb_no_ep));
+        let mut gb_env = gb_second.clone();
+        gb_env.auth = ApiKeySource::Env {
+            var: "CURSOR_ACCESS_TOKEN".into(),
+        };
+        assert!(!native(&gb_env));
+        let mut gb_custom_ep = gb_second.clone();
+        gb_custom_ep.endpoint = Some("https://relay.example.com".into());
+        assert!(!native(&gb_custom_ep));
+        let mut gb_cmd = gb_second.clone();
+        gb_cmd.command = Some("/opt/sand".into());
+        assert!(!native(&gb_cmd));
+        let mut gb_args = gb_second.clone();
+        gb_args.command_args = vec!["--flag".into()];
+        assert!(!native(&gb_args));
+        let mut gb_dir = gb_second.clone();
+        gb_dir.data_dir = Some("/state/providers/grok-bot-2".into());
+        assert!(!native(&gb_dir));
+        let mut gb_proxy = gb_second;
+        gb_proxy.proxy =
+            Some(liftgate_types::config::ProxyUrl::try_new("http://127.0.0.1:7890").unwrap());
+        assert!(!native(&gb_proxy));
     }
 
     #[test]
@@ -430,6 +503,18 @@ mod tests {
             (keyed.auth, keyed.endpoint)
         );
         assert!(of_keyed.data_dir.is_none() && !of_keyed.cli_default_state);
+
+        // Forking a Grok Bot profile on desktop sign-in (`None`) marks `cli_default_state = true`
+        // so the fork shares desktop sign-in, whereas forking a `Stored` instance keeps `Stored`.
+        let gb_desktop = new_instance(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+        let of_gb_desktop = fork(&gb_desktop, id("grok-bot-fast"), None);
+        assert_eq!(of_gb_desktop.auth, ApiKeySource::None);
+        assert!(of_gb_desktop.cli_default_state && of_gb_desktop.data_dir.is_none());
+
+        let gb_stored = new_instance(id("grok-bot-2"), ProviderDriverKind::GrokBot);
+        let of_gb_stored = fork(&gb_stored, id("grok-bot-2-fork"), None);
+        assert_eq!(of_gb_stored.auth, ApiKeySource::Stored);
+        assert!(!of_gb_stored.cli_default_state && of_gb_stored.data_dir.is_none());
     }
 
     #[test]

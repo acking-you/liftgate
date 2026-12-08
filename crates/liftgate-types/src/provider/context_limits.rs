@@ -49,6 +49,7 @@ pub fn context_limits_for_driver(model_id: &str, driver: ProviderDriverKind) -> 
                 (256_000, 215_000)
             }
         }
+        ProviderDriverKind::GrokBot => (256_000, 217_600),
     }
 }
 

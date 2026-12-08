@@ -1446,6 +1446,23 @@ function demoQuota(now: number, refresh: boolean): QuotaReport {
           ],
         },
       },
+      {
+        provider_id: "grok-bot",
+        display_name: "Grok Bot (Cursor RPC)",
+        driver: "grok_bot",
+        fetched_at_unix_ms: fetched,
+        cached: !refresh,
+        snapshot: {
+          plan: "Cursor Pro",
+          groups: [
+            {
+              id: "grok-bot",
+              label: "Grok Bot",
+              meters: [{ id: "period", window_mins: 43_200, remaining: 0.72, resets_at_unix_ms: now + 240 * HOUR, status: "active" }],
+            },
+          ],
+        },
+      },
     ],
   };
 }
@@ -2118,6 +2135,24 @@ export function createDemoClient(): GatewayClient {
       spill_enabled: false,
     },
     {
+      id: "grok-bot",
+      display_name: "Grok Bot (Cursor RPC)",
+      driver: "grok_bot",
+      family: "stateful_session",
+      wire_protocol: "grok_bot_rpc",
+      tool_wire_mode: "native_api_tools",
+      enabled: true,
+      active: false,
+      status: "ready",
+      auth_configured: true,
+      auth_source: "cli/none",
+      endpoint: "https://api2.cursor.sh",
+      default_model: "grok-4.5",
+      fast_model: "grok-4.5",
+      title_model: "grok-4.5",
+      spill_enabled: false,
+    },
+    {
       id: "my-vllm",
       display_name: "Local vLLM (OpenAI-compatible)",
       driver: "openai_responses",
@@ -2403,7 +2438,7 @@ export function createDemoClient(): GatewayClient {
           fast_model: p.fast_model ?? null,
           title_model: p.title_model ?? null,
         },
-        builtin: ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp"].includes(p.id),
+        builtin: ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot"].includes(p.id),
         has_stored_key: p.auth_source === "stored:vault",
         status: p.status ?? null,
         catalog: demoModelCatalog(p.default_model, true),
@@ -2411,7 +2446,9 @@ export function createDemoClient(): GatewayClient {
       });
     },
     providerTemplates() {
-      const builtins = DEMO_PROVIDERS.filter((p) => ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp"].includes(p.id));
+      const builtins = DEMO_PROVIDERS.filter((p) =>
+        ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot"].includes(p.id),
+      );
       const suggest = (base: string): string => {
         let n = 2;
         while (DEMO_PROVIDERS.some((x) => x.id === `${base}-${n}`)) n++;
@@ -2430,7 +2467,13 @@ export function createDemoClient(): GatewayClient {
             display_name: p.display_name,
             enabled: true,
             endpoint: p.endpoint ?? null,
-            auth: { kind: "none" as const },
+            auth:
+              p.driver === "openai_responses" ||
+              p.driver === "anthropic_messages" ||
+              p.driver === "google_gemini" ||
+              p.driver === "grok_bot"
+                ? { kind: "stored" as const }
+                : { kind: "none" as const },
             force_direct_proxy: false,
             default_model: p.default_model,
           },
@@ -2467,6 +2510,7 @@ export function createDemoClient(): GatewayClient {
       if (state === "ready" && run.new_instance && !DEMO_PROVIDERS.some((p) => p.id === run.provider_id)) {
         const source = DEMO_PROVIDERS.find((p) => p.driver === run.driver);
         if (source) {
+          const isGrokBot = run.driver === "grok_bot";
           DEMO_PROVIDERS.push({
             ...source,
             id: run.provider_id,
@@ -2476,9 +2520,10 @@ export function createDemoClient(): GatewayClient {
             builtin: false,
             enabled: true,
             status: "ready",
-            isolated_state: true,
-            data_dir: `~/.liftgate/providers/${run.provider_id}`,
-            managed_state: true,
+            auth_source: isGrokBot ? "stored:vault" : source.auth_source,
+            isolated_state: !isGrokBot,
+            data_dir: isGrokBot ? null : `~/.liftgate/providers/${run.provider_id}`,
+            managed_state: !isGrokBot,
             shares_sign_in_with: [],
           });
         }
@@ -2497,7 +2542,13 @@ export function createDemoClient(): GatewayClient {
         id: profile.id,
         display_name: profile.display_name || profile.id,
         driver: profile.driver,
-        family: profile.driver === "agy_acp" || profile.driver === "codex_app_server" || profile.driver === "grok_acp" ? "stateful_session" : "stateless_http",
+        family:
+          profile.driver === "agy_acp" ||
+          profile.driver === "codex_app_server" ||
+          profile.driver === "grok_acp" ||
+          profile.driver === "grok_bot"
+            ? "stateful_session"
+            : "stateless_http",
         wire_protocol: profile.driver,
         tool_wire_mode: "native_api_tools",
         enabled: profile.enabled,

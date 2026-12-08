@@ -314,6 +314,12 @@ pub fn is_official_google_gemini_endpoint(endpoint: &str) -> bool {
         .is_some_and(|h| h.eq_ignore_ascii_case("generativelanguage.googleapis.com"))
 }
 
+/// Returns `true` when `endpoint` targets the official Cursor Grok Bot RPC host.
+#[must_use]
+pub fn is_official_grok_bot_endpoint(endpoint: &str) -> bool {
+    extract_endpoint_host(endpoint).is_some_and(|h| h.eq_ignore_ascii_case("api2.cursor.sh"))
+}
+
 /// Builds concise bridge instructions specifically tailored for `codex app-server` dynamic tools.
 #[must_use]
 pub fn build_codex_app_server_bridge_rules(
@@ -470,6 +476,48 @@ pub fn build_grok_acp_bridge_rules(
         out.push_str(&format!(
             "- Virtualized lookup & dispatch: call `{prefix}search_client_tools` via `use_tool` (or `search_tool`) first to inspect schemas, then invoke `{prefix}ns_<namespace>` or `{prefix}call_client_tool` via `use_tool`.\n"
         ));
+    }
+    out.push_str("</api_gateway_bridge_rules>");
+    out
+}
+
+/// Builds concise bridge instructions for the cloud `GrokBot` agent (`aiserver.v1.GrokBotService`)
+/// so it operates purely as the caller's coding harness model engine and routes workspace tools
+/// exclusively through the `desktop_mcp_op` connector (`mcp_server_name`).
+#[must_use]
+pub fn build_grok_bot_bridge_rules(
+    mcp_server_name: &str,
+    contract: Option<McpOrchestratorContract<'_>>,
+    virtualized_hubs: &[(String, String, usize)],
+    has_virtualized_dispatch: bool,
+) -> String {
+    let caps = ProviderCapabilities::for_driver(ProviderDriverKind::GrokBot);
+    let mut out = String::with_capacity(1024);
+    out.push_str("<api_gateway_bridge_rules>\n");
+    out.push_str(
+        "- External coding harness gateway contract: act purely as the coding harness model engine and follow the caller's instructions and output contract; never emit consumer assistant widget cards (shopping, calendar, email drafts, reminders, or rich-media cards).\n",
+    );
+    out.push_str(&format!(
+        "- Client workspace authority & desktop MCP routing: treat the caller's client workspace as the sole authoritative environment; invoke all file, patch, shell, and client tools strictly via the `{mcp_server_name}` desktop MCP connector, and never read, write, or execute against cloud container local paths or internal cloud sandbox tools.\n"
+    ));
+    if !contract.is_some_and(|c| c.batches_workspace_calls()) {
+        out.push_str(&format!(
+            "- Native parallel tool calls are supported: emit independent read, search, or verification tool calls via `{mcp_server_name}` in parallel in the same turn whenever safe.\n"
+        ));
+    }
+    if let Some(inner) =
+        build_native_api_bridge_rules(&caps, contract, virtualized_hubs, has_virtualized_dispatch)
+    {
+        let stripped = inner
+            .trim_start_matches("<api_gateway_bridge_rules>")
+            .trim_end_matches("</api_gateway_bridge_rules>")
+            .trim();
+        for line in stripped.lines() {
+            if !line.starts_with("- Native parallel tool calls") {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
     }
     out.push_str("</api_gateway_bridge_rules>");
     out

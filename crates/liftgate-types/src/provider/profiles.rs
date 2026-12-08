@@ -132,6 +132,13 @@ impl ProviderProfileConfig {
                         caps.supports_native_web_search = false;
                     }
                 }
+                ProviderDriverKind::GrokBot => {
+                    let builtin_loopback_mock =
+                        self.id.as_str() == ProviderId::GROK_BOT && is_loopback_endpoint(trimmed);
+                    if !is_official_grok_bot_endpoint(trimmed) && !builtin_loopback_mock {
+                        caps.supports_native_web_search = false;
+                    }
+                }
                 ProviderDriverKind::AgyAcp
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp => {}
@@ -278,6 +285,7 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
             ProviderDriverKind::CodexAppServer,
         ),
         ProviderProfileConfig::builtin(ProviderId::grok_acp(), ProviderDriverKind::GrokAcp),
+        ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot),
     ]
 }
 

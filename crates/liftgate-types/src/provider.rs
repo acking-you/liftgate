@@ -1,8 +1,8 @@
 //! Provider identity, capability matrix, optimization policy, and multi-provider configuration models.
 //!
 //! This module contains zero async runtime, HTTP, or filesystem dependencies. It models both:
-//! - **Camp A (`ProviderFamily::StatefulSession`)**: Stateful JSON-RPC `stdio` session protocols
-//!   such as `agy acp`, `codex app-server`, and `grok acp`.
+//! - **Camp A (`ProviderFamily::StatefulSession`)**: Stateful session protocols
+//!   such as `agy acp`, `codex app-server`, `grok acp`, and `grok-bot` (Cursor Connect RPC).
 //! - **Camp B (`ProviderFamily::StatelessHttp`)**: Official stateless Platform HTTP/SSE APIs
 //!   such as OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), and
 //!   Google Gemini (`streamGenerateContent`), as well as compatible custom endpoints.
@@ -100,6 +100,7 @@ impl ProviderId {
     pub const GEMINI: &'static str = "gemini";
     pub const CODEX_APP_SERVER: &'static str = "codex-app-server";
     pub const GROK_ACP: &'static str = "grok-acp";
+    pub const GROK_BOT: &'static str = "grok-bot";
 
     /// Normalizes common human aliases and validates slug syntax.
     pub fn try_new(raw: impl AsRef<str>) -> Result<Self, ProviderIdError> {
@@ -122,6 +123,7 @@ impl ProviderId {
             "google" | "google-gemini" | "gemini-api" => Self::GEMINI.to_owned(),
             "codex" | "codex-acp" | "codex_app_server" => Self::CODEX_APP_SERVER.to_owned(),
             "grok" | "grok_acp" => Self::GROK_ACP.to_owned(),
+            "grok-bot" | "grok_bot" | "grokbot" => Self::GROK_BOT.to_owned(),
             _ => lower,
         }
     }
@@ -151,6 +153,9 @@ impl ProviderId {
                 | "grok-acp"
                 | "grok"
                 | "grok_acp"
+                | "grok-bot"
+                | "grok_bot"
+                | "grokbot"
         )
     }
 
@@ -182,6 +187,11 @@ impl ProviderId {
     #[must_use]
     pub fn grok_acp() -> Self {
         Self(Arc::from(Self::GROK_ACP))
+    }
+
+    #[must_use]
+    pub fn grok_bot() -> Self {
+        Self(Arc::from(Self::GROK_BOT))
     }
 
     #[must_use]
@@ -244,6 +254,7 @@ impl ProviderFamily {
 pub enum UpstreamWireProtocol {
     AcpSession,
     AppServerSession,
+    GrokBotRpc,
     #[serde(rename = "openai_responses", alias = "open_ai_responses")]
     OpenAiResponses,
     AnthropicMessages,
@@ -256,6 +267,7 @@ impl UpstreamWireProtocol {
         match self {
             Self::AcpSession => "acp_session",
             Self::AppServerSession => "app_server_session",
+            Self::GrokBotRpc => "grok_bot_rpc",
             Self::OpenAiResponses => "openai_responses",
             Self::AnthropicMessages => "anthropic_messages",
             Self::GoogleGenerateContent => "google_generate_content",
@@ -303,6 +315,7 @@ pub enum ProviderDriverKind {
     AgyAcp,
     CodexAppServer,
     GrokAcp,
+    GrokBot,
     #[serde(rename = "openai_responses", alias = "open_ai_responses")]
     OpenAiResponses,
     AnthropicMessages,
@@ -310,13 +323,14 @@ pub enum ProviderDriverKind {
 }
 
 impl ProviderDriverKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::AgyAcp,
         Self::OpenAiResponses,
         Self::AnthropicMessages,
         Self::GoogleGemini,
         Self::CodexAppServer,
         Self::GrokAcp,
+        Self::GrokBot,
     ];
 
     #[must_use]
@@ -325,6 +339,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "agy_acp",
             Self::CodexAppServer => "codex_app_server",
             Self::GrokAcp => "grok_acp",
+            Self::GrokBot => "grok_bot",
             Self::OpenAiResponses => "openai_responses",
             Self::AnthropicMessages => "anthropic_messages",
             Self::GoogleGemini => "google_gemini",
@@ -339,6 +354,7 @@ impl ProviderDriverKind {
                 Some(Self::CodexAppServer)
             }
             "grok" | "grok_acp" | "grok-acp" => Some(Self::GrokAcp),
+            "grok-bot" | "grok_bot" | "grokbot" | "sand" => Some(Self::GrokBot),
             "openai" | "openai_responses" | "openai-responses" => Some(Self::OpenAiResponses),
             "anthropic" | "anthropic_messages" | "anthropic-messages" | "claude" => {
                 Some(Self::AnthropicMessages)
@@ -354,6 +370,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "Google Antigravity (agy acp)",
             Self::CodexAppServer => "OpenAI Codex App-Server (stdio)",
             Self::GrokAcp => "Grok ACP (stdio)",
+            Self::GrokBot => "Grok Bot (Cursor RPC)",
             Self::OpenAiResponses => "OpenAI Platform (/v1/responses)",
             Self::AnthropicMessages => "Anthropic Platform (/v1/messages)",
             Self::GoogleGemini => "Google Gemini API (streamGenerateContent)",
@@ -363,7 +380,9 @@ impl ProviderDriverKind {
     #[must_use]
     pub const fn family(self) -> ProviderFamily {
         match self {
-            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp => ProviderFamily::StatefulSession,
+            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp | Self::GrokBot => {
+                ProviderFamily::StatefulSession
+            }
             Self::OpenAiResponses | Self::AnthropicMessages | Self::GoogleGemini => {
                 ProviderFamily::StatelessHttp
             }
@@ -375,6 +394,7 @@ impl ProviderDriverKind {
         match self {
             Self::AgyAcp | Self::GrokAcp => UpstreamWireProtocol::AcpSession,
             Self::CodexAppServer => UpstreamWireProtocol::AppServerSession,
+            Self::GrokBot => UpstreamWireProtocol::GrokBotRpc,
             Self::OpenAiResponses => UpstreamWireProtocol::OpenAiResponses,
             Self::AnthropicMessages => UpstreamWireProtocol::AnthropicMessages,
             Self::GoogleGemini => UpstreamWireProtocol::GoogleGenerateContent,
@@ -385,6 +405,7 @@ impl ProviderDriverKind {
     pub const fn default_endpoint(self) -> Option<&'static str> {
         match self {
             Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp => None,
+            Self::GrokBot => Some("https://api2.cursor.sh"),
             Self::OpenAiResponses => Some("https://api.openai.com/v1"),
             Self::AnthropicMessages => Some("https://api.anthropic.com"),
             Self::GoogleGemini => Some("https://generativelanguage.googleapis.com"),
@@ -392,11 +413,11 @@ impl ProviderDriverKind {
     }
 
     /// Environment variable a built-in profile reads its API key from. Stdio agents (`agy`,
-    /// `codex`, `grok`) default to their CLI's own login instead.
+    /// `codex`, `grok`) and Grok Bot default to their own sign-in instead.
     #[must_use]
     pub const fn default_api_key_env(self) -> Option<&'static str> {
         match self {
-            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp => None,
+            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp | Self::GrokBot => None,
             Self::OpenAiResponses => Some("OPENAI_API_KEY"),
             Self::AnthropicMessages => Some("ANTHROPIC_API_KEY"),
             Self::GoogleGemini => Some("GEMINI_API_KEY"),
@@ -409,9 +430,11 @@ impl ProviderDriverKind {
         match self {
             Self::CodexAppServer => &["OPENAI_API_KEY", "CODEX_API_KEY"],
             Self::GrokAcp => &["XAI_API_KEY"],
-            Self::AgyAcp | Self::OpenAiResponses | Self::AnthropicMessages | Self::GoogleGemini => {
-                &[]
-            }
+            Self::AgyAcp
+            | Self::GrokBot
+            | Self::OpenAiResponses
+            | Self::AnthropicMessages
+            | Self::GoogleGemini => &[],
         }
     }
 
@@ -421,7 +444,10 @@ impl ProviderDriverKind {
             Self::AgyAcp => Some("agy"),
             Self::CodexAppServer => Some("codex"),
             Self::GrokAcp => Some("grok"),
-            Self::OpenAiResponses | Self::AnthropicMessages | Self::GoogleGemini => None,
+            Self::GrokBot
+            | Self::OpenAiResponses
+            | Self::AnthropicMessages
+            | Self::GoogleGemini => None,
         }
     }
 
@@ -431,6 +457,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "gemini-4-carbon-high",
             Self::CodexAppServer => "gpt-6.2-astra",
             Self::GrokAcp => "grok-4.7",
+            Self::GrokBot => "grok-4.5",
             Self::OpenAiResponses => "gpt-6.2-astra",
             Self::AnthropicMessages => "claude-opus-5-5",
             Self::GoogleGemini => "gemini-4-carbon",
@@ -443,6 +470,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "gemini-4-hydrogen-low",
             Self::CodexAppServer => "gpt-6-luna",
             Self::GrokAcp => "grok-4.7-build-fast",
+            Self::GrokBot => "grok-4.5",
             Self::OpenAiResponses => "gpt-6-luna",
             Self::AnthropicMessages => "claude-haiku-5-5",
             Self::GoogleGemini => "gemini-3.5-flash-lite",
@@ -463,6 +491,7 @@ impl ProviderDriverKind {
             Self::GoogleGemini => ProviderId::GEMINI,
             Self::CodexAppServer => ProviderId::CODEX_APP_SERVER,
             Self::GrokAcp => ProviderId::GROK_ACP,
+            Self::GrokBot => ProviderId::GROK_BOT,
         }
     }
 
@@ -558,6 +587,20 @@ impl ProviderCapabilities {
                 supports_native_web_search: true,
                 supports_vision_inline: true,
                 default_context_window_tokens: 500_000,
+            },
+            ProviderDriverKind::GrokBot => Self {
+                family: ProviderFamily::StatefulSession,
+                wire_protocol: UpstreamWireProtocol::GrokBotRpc,
+                tool_wire_mode: ToolWireMode::NativeApiTools,
+                tool_dispatch: ToolDispatchStyle::NativeParallel,
+                cache_semantics: PromptCacheSemantics::ImplicitPrefix,
+                single_turn_input_limit_bytes: None,
+                tool_result_spill_limit_bytes: None,
+                eager_tool_wire_budget_bytes: NonZeroUsize::new(NATIVE_API_EAGER_TOOL_BUDGET_BYTES),
+                supports_custom_freeform_tools: false,
+                supports_native_web_search: true,
+                supports_vision_inline: true,
+                default_context_window_tokens: 256_000,
             },
             ProviderDriverKind::OpenAiResponses => Self {
                 family: ProviderFamily::StatelessHttp,
