@@ -58,12 +58,15 @@ interface Draft {
 }
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
+/** Local stdio binary CLIs that take an executable `command` and isolated `data_dir`. */
+const CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp"]);
 const DRIVER_ORDER = [
   "openai_responses",
   "anthropic_messages",
   "google_gemini",
   "codex_app_server",
   "grok_acp",
+  "grok_bot",
   "agy_acp",
 ] as const;
 
@@ -123,16 +126,16 @@ function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
 }
 
 function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
-  const isHttp = HTTP_DRIVERS.has(d.driver);
+  const isCli = CLI_DRIVERS.has(d.driver);
   const out: ProviderProfile = {
     ...base,
     id: d.id.trim(),
     driver: d.driver,
     display_name: d.displayName.trim(),
     enabled: d.enabled,
-    endpoint: isHttp ? d.endpoint.trim() || null : null,
-    command: !isHttp ? d.command.trim() || null : null,
-    data_dir: !isHttp ? d.dataDir.trim() || null : null,
+    endpoint: !isCli ? d.endpoint.trim() || null : null,
+    command: isCli ? d.command.trim() || null : null,
+    data_dir: isCli ? d.dataDir.trim() || null : null,
     auth:
       d.authKind === "env"
         ? { kind: "env", var: d.envVar.trim() }
@@ -247,7 +250,7 @@ export function ProviderEditor({
               id: fresh ? "" : (first.suggested_id ?? first.profile.id),
               displayName: fresh ? "" : (first.suggested_display_name ?? first.profile.display_name),
               ...(fresh ? { endpoint: "" } : {}),
-              authKind: HTTP_DRIVERS.has(first.driver) ? "stored" : "none",
+              authKind: !CLI_DRIVERS.has(first.driver) ? "stored" : "none",
             });
           }
           setHasStoredKey(false);
@@ -277,7 +280,7 @@ export function ProviderEditor({
       displayName: nameTouched || custom ? draft.displayName : (tpl.suggested_display_name ?? tpl.profile.display_name),
       // A custom URL keeps the one typed; only the API it speaks changes.
       ...(custom ? { endpoint: draft.endpoint } : {}),
-      authKind: HTTP_DRIVERS.has(tpl.driver) ? "stored" : "none",
+      authKind: !CLI_DRIVERS.has(tpl.driver) ? "stored" : "none",
     });
   };
 
@@ -358,6 +361,7 @@ export function ProviderEditor({
     }
   };
 
+  const isCli = draft ? CLI_DRIVERS.has(draft.driver) : false;
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";
@@ -442,7 +446,7 @@ export function ProviderEditor({
             </Field>
           </div>
 
-          {isHttp ? (
+          {!isCli ? (
             <Field label={t.endpoint} htmlFor="pe-endpoint" hint={t.endpointHint}>
               <input
                 id="pe-endpoint"
@@ -640,7 +644,7 @@ export function ProviderEditor({
             </div>
           </div>
 
-          {isHttp && (
+          {!isCli && (
             <div className="flex flex-col gap-2.5">
               <span className="lg-label">{t.capabilities}</span>
               <CapabilityOverride
@@ -659,7 +663,7 @@ export function ProviderEditor({
             </div>
           )}
 
-          {!isHttp && <p className="lg-hint m-0">{t.capabilitiesCli}</p>}
+          {isCli && <p className="lg-hint m-0">{t.capabilitiesCli}</p>}
           </>
           )}
 

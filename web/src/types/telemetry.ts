@@ -67,6 +67,7 @@ export type ProviderDriverKind =
   | "google_gemini"
   | "codex_app_server"
   | "grok_acp"
+  | "grok_bot"
   | (string & {});
 
 export type ProviderFamily = "stateful_session" | "stateless_http" | (string & {});
@@ -74,6 +75,7 @@ export type ProviderFamily = "stateful_session" | "stateless_http" | (string & {
 export type UpstreamWireProtocol =
   | "acp_session"
   | "app_server_session"
+  | "grok_bot_rpc"
   | "openai_responses"
   | "anthropic_messages"
   | "google_generate_content"

@@ -92,8 +92,8 @@ export function links(tasks: readonly Routed[]): Link[] {
   return [...byKey.values()];
 }
 
-/** Drivers whose instances sign in through their own CLI: a new instance logs in to an account. */
-export const CLI_DRIVERS: readonly ProviderDriverKind[] = ["agy_acp", "codex_app_server", "grok_acp"];
+/** Drivers whose instances sign in to an account (through their own CLI or browser PKCE). */
+export const CLI_DRIVERS: readonly ProviderDriverKind[] = ["agy_acp", "codex_app_server", "grok_acp", "grok_bot"];
 /** Drivers of the vendors' own APIs: a new instance gets its own key. */
 export const API_DRIVERS: readonly ProviderDriverKind[] = ["openai_responses", "anthropic_messages", "google_gemini"];
 

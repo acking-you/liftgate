@@ -46,6 +46,11 @@ fn codex_exec_bridge_rules_make_code_mode_the_default() {
     assert!(grok.contains("Codex Code Mode (`lg__exec` via `use_tool`) is the default"));
     assert!(!grok.contains("Native parallel tool calls are supported"));
 
+    let grok_bot = build_grok_bot_bridge_rules("lg", codex, &[], false);
+    assert!(grok_bot.contains("Codex Code Mode (`exec`) is the default for workspace work"));
+    assert!(grok_bot.contains("`lg` desktop MCP connector"));
+    assert!(!grok_bot.contains("Native parallel tool calls are supported"));
+
     // Harnesses without Code Mode keep the native parallel-call hint.
     let claude = build_native_api_bridge_rules(
         &caps,
@@ -262,6 +267,16 @@ fn public_context_windows_follow_provider_docs() {
     let grok = ProviderDriverKind::GrokAcp;
     assert_eq!(window("grok-4.20-0309-reasoning", grok), 1_000_000);
     assert_eq!(window("grok-4.5", grok), 500_000);
+
+    let grok_bot = ProviderDriverKind::GrokBot;
+    assert_eq!(
+        context_limits_for_driver("grok-4.5", grok_bot),
+        (256_000, 217_600)
+    );
+    assert_eq!(
+        context_limits_for_driver("grok-4.6", grok_bot),
+        (256_000, 217_600)
+    );
 }
 
 #[test]
@@ -279,6 +294,25 @@ fn provider_id_validates_and_normalizes_aliases() {
         ProviderId::anthropic()
     );
     assert_eq!(ProviderId::try_new("google").unwrap(), ProviderId::gemini());
+    assert_eq!(
+        ProviderId::try_new("grok").unwrap(),
+        ProviderId::grok_acp(),
+        "`grok` must remain an alias for `grok-acp`"
+    );
+    for alias in ["grok-bot", "grok_bot", "grokbot", "GrokBot"] {
+        assert_eq!(ProviderId::try_new(alias).unwrap(), ProviderId::grok_bot());
+        assert!(ProviderId::is_builtin_id_or_alias(alias));
+    }
+    for slug in ["grok-bot", "grok_bot", "grokbot", "sand", "SAND"] {
+        assert_eq!(
+            ProviderDriverKind::from_slug(slug),
+            Some(ProviderDriverKind::GrokBot)
+        );
+    }
+    assert_eq!(
+        ProviderDriverKind::from_slug("grok"),
+        Some(ProviderDriverKind::GrokAcp)
+    );
     assert_eq!(
         ProviderId::try_new("my-openrouter_1").unwrap().as_str(),
         "my-openrouter_1"
@@ -526,4 +560,90 @@ fn backward_compatible_deserialization_without_multi_instance_fields() {
     assert!(!summary.is_builtin);
     assert!(!summary.isolated_state);
     assert_eq!(summary.data_dir, None);
+}
+
+#[test]
+fn grok_bot_driver_defaults_capabilities_and_bridge_rules() {
+    let driver = ProviderDriverKind::GrokBot;
+    assert_eq!(driver.as_str(), "grok_bot");
+    assert_eq!(driver.display_name(), "Grok Bot (Cursor RPC)");
+    assert_eq!(driver.family(), ProviderFamily::StatefulSession);
+    assert_eq!(driver.wire_protocol(), UpstreamWireProtocol::GrokBotRpc);
+    assert_eq!(driver.wire_protocol().as_str(), "grok_bot_rpc");
+    assert_eq!(driver.default_endpoint(), Some("https://api2.cursor.sh"));
+    assert_eq!(driver.default_api_key_env(), None);
+    assert!(driver.child_api_key_envs().is_empty());
+    assert_eq!(driver.default_binary_name(), None);
+    assert_eq!(driver.default_primary_model(), "grok-4.5");
+    assert_eq!(driver.default_fast_model(), "grok-4.5");
+    assert_eq!(driver.default_instance_id_prefix(), ProviderId::GROK_BOT);
+    assert!(!driver.uses_isolated_state_dir());
+
+    let mut profile =
+        ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+    assert_eq!(profile.auth, ApiKeySource::None);
+    assert_eq!(profile.effective_endpoint(), Some("https://api2.cursor.sh"));
+    let caps = profile.capabilities();
+    assert_eq!(caps.family, ProviderFamily::StatefulSession);
+    assert_eq!(caps.wire_protocol, UpstreamWireProtocol::GrokBotRpc);
+    assert_eq!(caps.tool_wire_mode, ToolWireMode::NativeApiTools);
+    assert_eq!(caps.tool_dispatch, ToolDispatchStyle::NativeParallel);
+    assert_eq!(caps.cache_semantics, PromptCacheSemantics::ImplicitPrefix);
+    assert_eq!(caps.single_turn_input_limit_bytes, None);
+    assert_eq!(caps.tool_result_spill_limit_bytes, None);
+    assert_eq!(
+        caps.eager_tool_wire_budget_bytes,
+        NonZeroUsize::new(NATIVE_API_EAGER_TOOL_BUDGET_BYTES)
+    );
+    assert!(!caps.supports_custom_freeform_tools);
+    assert!(caps.supports_native_web_search);
+    assert!(caps.supports_vision_inline);
+    assert_eq!(caps.default_context_window_tokens, 256_000);
+
+    // Built-in loopback mock keeps native web search; custom non-official endpoint disables it
+    // unless overridden in `extra`.
+    profile.endpoint = Some("http://127.0.0.1:19090".to_owned());
+    assert!(profile.capabilities().supports_native_web_search);
+    profile.endpoint = Some("https://relay.example.com".to_owned());
+    assert!(!profile.capabilities().supports_native_web_search);
+    profile.extra.insert(
+        "supports_native_web_search".to_owned(),
+        serde_json::Value::Bool(true),
+    );
+    assert!(profile.capabilities().supports_native_web_search);
+
+    let mut second = ProviderProfileConfig::builtin(
+        ProviderId::try_new("grok-bot-2").unwrap(),
+        ProviderDriverKind::GrokBot,
+    );
+    second.endpoint = Some("http://127.0.0.1:19090".to_owned());
+    assert!(!second.capabilities().supports_native_web_search);
+
+    let models = builtin_models_for_driver(ProviderDriverKind::GrokBot);
+    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, vec!["grok-4.5", "grok-4.6"]);
+    for m in &models {
+        assert_eq!(m.context_window_tokens, 256_000);
+        assert_eq!(m.auto_compact_token_limit, 217_600);
+        assert!(m.supports_reasoning);
+        assert!(m.supports_vision);
+    }
+
+    assert!(
+        builtin_provider_profiles()
+            .iter()
+            .any(|p| p.id == ProviderId::grok_bot() && p.driver == ProviderDriverKind::GrokBot)
+    );
+
+    let hubs = vec![("ns__github".to_owned(), "github".to_owned(), 14)];
+    let rules = build_grok_bot_bridge_rules("lg", None, &hubs, true);
+    assert!(rules.starts_with("<api_gateway_bridge_rules>\n"));
+    assert!(rules.ends_with("</api_gateway_bridge_rules>"));
+    assert!(rules.contains("coding harness model engine"));
+    assert!(rules.contains("consumer assistant widget cards"));
+    assert!(rules.contains("`lg` desktop MCP connector"));
+    assert!(rules.contains("cloud container local paths"));
+    assert!(rules.contains("Native parallel tool calls are supported"));
+    assert!(rules.contains("`ns__github` (github: 14 actions)"));
+    assert!(rules.contains("search_client_tools"));
 }

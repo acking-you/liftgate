@@ -201,14 +201,16 @@ impl PricingFamily {
     }
 
     /// `true` when `model_id` is this family's key, its key with a reasoning-effort suffix, or
-    /// one of its aliases.
+    /// one of its aliases (with or without a reasoning-effort suffix).
     #[must_use]
     pub fn covers(&self, model_id: &str) -> bool {
-        self.aliases.contains(&model_id)
-            || model_id == self.key
-            || model_id
-                .strip_prefix(self.key)
-                .is_some_and(|rest| EFFORT_SUFFIXES.contains(&rest))
+        let matches_base = |base: &str| {
+            model_id == base
+                || model_id
+                    .strip_prefix(base)
+                    .is_some_and(|rest| EFFORT_SUFFIXES.contains(&rest))
+        };
+        matches_base(self.key) || self.aliases.iter().any(|alias| matches_base(alias))
     }
 }
 
@@ -470,7 +472,7 @@ pub const DEFAULT_PRICING: &[PricingFamily] = &[
     PricingFamily {
         key: "grok-4.7",
         label: "Grok 4.7",
-        aliases: &["grok-4.6", "grok-4.5"],
+        aliases: &["grok-4.6", "grok-4.5", "grok-4-6", "grok-4-5"],
         schedule: &[from_start(price(2.00, 0.50, 2.00, 6.00))],
         source_url: XAI_PRICING_URL,
     },
@@ -727,6 +729,10 @@ mod tests {
             ("claude-opus-5-5-high", "claude-opus-5-5"),
             ("claude-sonnet-5-5-low", "claude-sonnet-5-5"),
             ("gpt-oss-120b-medium", "gpt-oss-120b"),
+            ("grok-4.5", "grok-4.7"),
+            ("grok-4.6", "grok-4.7"),
+            ("grok-4.5-high", "grok-4.7"),
+            ("grok-4.6-low", "grok-4.7"),
         ] {
             assert_eq!(pricing_key(id), key, "{id}");
             assert!(family_for_model(id).is_some(), "{id}");
@@ -844,7 +850,8 @@ mod tests {
         assert!((gpt5_mini.input - 0.25).abs() < 1e-9 && (gpt5_mini.output - 2.00).abs() < 1e-9);
         assert!((o4_mini.input - 1.10).abs() < 1e-9 && (o4_mini.output - 4.40).abs() < 1e-9);
 
-        // Every built-in provider's default primary and fast model has a shipped price.
+        // Every built-in provider's default primary and fast model has a shipped price, and every
+        // curated Grok Bot model resolves to a valid price so quota estimates never go unpriced.
         for drv in crate::provider::ProviderDriverKind::ALL {
             let primary = drv.default_primary_model();
             let fast = drv.default_fast_model();
@@ -855,6 +862,17 @@ mod tests {
             assert!(
                 family_for_model(fast).is_some(),
                 "missing default pricing for fast model `{fast}` ({drv:?})"
+            );
+        }
+        for model in
+            crate::provider::builtin_models_for_driver(crate::provider::ProviderDriverKind::GrokBot)
+        {
+            assert!(
+                family_for_model(&model.id)
+                    .and_then(|f| f.price_at(0))
+                    .is_some(),
+                "missing pricing for curated GrokBot model `{}`",
+                model.id
             );
         }
     }

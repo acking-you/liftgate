@@ -23,7 +23,10 @@ const profile = (id: string, driver: ProviderTelemetrySummary["driver"], extra: 
     id,
     display_name: "",
     driver,
-    family: driver.endsWith("_acp") || driver === "codex_app_server" ? "stateful_session" : "stateless_http",
+    family:
+      driver.endsWith("_acp") || driver === "codex_app_server" || driver === "grok_bot"
+        ? "stateful_session"
+        : "stateless_http",
     wire_protocol: "acp_session",
     tool_wire_mode: "native_api_tools",
     enabled: true,
@@ -62,7 +65,8 @@ test("the flow groups its tabs by sign-in and shows one lane's instances, the li
     </I18nProvider>,
   );
   // A tab for every kind, grouped by how it signs in; Antigravity is selected and counts its three instances.
-  expect(html.match(/role="tab"/g)).toHaveLength(7);
+  expect(html.match(/role="tab"/g)).toHaveLength(8);
+  expect(html).toContain("Grok Bot");
   for (const group of ["Sign in", "Official API key", "Custom"]) expect(html).toContain(`>${group}</span>`);
   expect(html).toMatch(/aria-selected="true"[^>]*>[^]*?Antigravity[^]*?>3</);
   // The self-hosted endpoint is a custom URL, not an OpenAI instance.
@@ -84,21 +88,31 @@ test("lanes split API instances by endpoint, open on the default and forks get a
     profile("anthropic", "anthropic_messages"),
     profile("agy-2", "agy_acp"),
     profile("agy", "agy_acp", { active: true }),
+    profile("grok-bot", "grok_bot", { endpoint: "https://api2.cursor.sh" }),
   ];
   expect(laneGroups(providers)).toEqual([
-    { group: "login", lanes: ["agy_acp", "codex_app_server", "grok_acp"] },
+    { group: "login", lanes: ["agy_acp", "codex_app_server", "grok_acp", "grok_bot"] },
     { group: "official", lanes: ["openai_responses", "anthropic_messages", "google_gemini"] },
     { group: "custom", lanes: ["custom"] },
   ]);
-  expect(providers.map(laneOf)).toEqual(["custom", "openai_responses", "custom", "anthropic_messages", "agy_acp", "agy_acp"]);
+  expect(providers.map(laneOf)).toEqual([
+    "custom",
+    "openai_responses",
+    "custom",
+    "anthropic_messages",
+    "agy_acp",
+    "agy_acp",
+    "grok_bot",
+  ]);
   expect(laneCount(providers, "custom")).toBe(2);
   expect(leadInstance(providers, "agy_acp")?.id).toBe("agy");
+  expect(leadInstance(providers, "grok_bot")?.id).toBe("grok-bot");
   expect(leadInstance(providers, "custom")?.id).toBe("my-vllm");
   expect(leadInstance(providers, "anthropic_messages")?.id).toBe("anthropic");
   expect(leadInstance(providers, "grok_acp")).toBeUndefined();
   // The Models menu lists the same instances under the same groups, in tab order.
   expect(instancesByGroup(providers).map((g) => [g.group, g.instances.map((p) => p.id)])).toEqual([
-    ["login", ["agy-2", "agy"]],
+    ["login", ["agy-2", "agy", "grok-bot"]],
     ["official", ["openai", "anthropic"]],
     ["custom", ["my-vllm", "kiro"]],
   ]);
@@ -144,16 +158,28 @@ test("deleting an instance takes its own sign-in and key, never a shared or chos
   expect([env.ownDir, env.shared]).toEqual(["/home/me/.liftgate/providers/codex-2", []]);
   const keyed = removalPlan(profile("kiro", "anthropic_messages", { auth_source: "stored:vault" }));
   expect(keyed).toEqual({ ownDir: null, customDir: null, storedKey: true, shared: [], cli: null });
+  const grokBot = removalPlan(profile("grok-bot-2", "grok_bot", { auth_source: "stored:vault" }));
+  expect(grokBot).toEqual({ ownDir: null, customDir: null, storedKey: true, shared: [], cli: null });
 });
 
 test("each kind of instance signs in its own way", () => {
   const kind = (driver: ProviderTelemetrySummary["driver"], auth_source: string) =>
-    signInKind({ driver, auth_source, family: driver.endsWith("_acp") || driver === "codex_app_server" ? "stateful_session" : "stateless_http" });
+    signInKind({
+      driver,
+      auth_source,
+      family:
+        driver.endsWith("_acp") || driver === "codex_app_server" || driver === "grok_bot"
+          ? "stateful_session"
+          : "stateless_http",
+    });
   expect(kind("agy_acp", "cli/none")).toBe("login");
   expect(kind("codex_app_server", "cli/none")).toBe("login");
   expect(kind("codex_app_server", "stored:vault")).toBe("key");
   expect(kind("grok_acp", "cli/none")).toBe("login");
   expect(kind("grok_acp", "stored:vault")).toBe("key");
+  expect(kind("grok_bot", "cli/none")).toBe("login");
+  expect(kind("grok_bot", "stored:vault")).toBe("login");
+  expect(kind("grok_bot", "env:CURSOR_ACCESS_TOKEN")).toBe("key");
   expect(kind("openai_responses", "env:OPENAI_API_KEY")).toBe("key");
   expect(kind("openai_responses", "cli/none")).toBeNull();
 });
@@ -184,6 +210,8 @@ test("vendor marks only for the vendor's own endpoint", () => {
   expect(providerBrand({ driver: "openai_responses", endpoint: "http://127.0.0.1:8000/v1" })).toBeNull();
   expect(providerBrand({ driver: "anthropic_messages", endpoint: "https://kiro.example/api" })).toBeNull();
   expect(providerBrand({ driver: "agy_acp" })).toBe("antigravity");
+  expect(providerBrand({ driver: "grok_bot" })).toBe("grok");
+  expect(providerBrand({ driver: "grok_bot", endpoint: "https://api2.cursor.sh" })).toBe("grok");
 });
 
 test("traffic keeps each routed turn once, newest first, and wires clients to instances", () => {
@@ -217,4 +245,12 @@ test("Codex key-based profiles are not prompted to clear their key by switching 
   expect(providerLoginCommand({ id: "grok-2", driver: "grok_acp", auth_source: "cli/none" })).toBe("lg provider login grok-2 --cli");
   expect(opensLoginTerminal({ driver: "grok_acp", auth_source: "cli/none" })).toBe(true);
   expect(providerLoginCommand({ id: "grok-3", driver: "grok_acp", auth_source: "stored:vault" })).toBe("lg provider login grok-3");
+  // Grok Bot uses terminal browser PKCE for both desktop-backed (`cli/none`) and isolated vault
+  // (`stored:vault`) instances, falling back to key prompt only when bound to an env variable.
+  expect(providerLoginCommand({ id: "grok-bot", driver: "grok_bot", auth_source: "cli/none" })).toBe("lg provider login grok-bot --cli");
+  expect(opensLoginTerminal({ driver: "grok_bot", auth_source: "cli/none" })).toBe(true);
+  expect(providerLoginCommand({ id: "grok-bot-2", driver: "grok_bot", auth_source: "stored:vault" })).toBe("lg provider login grok-bot-2 --cli");
+  expect(opensLoginTerminal({ driver: "grok_bot", auth_source: "stored:vault" })).toBe(true);
+  expect(providerLoginCommand({ id: "grok-bot-env", driver: "grok_bot", auth_source: "env:CURSOR_ACCESS_TOKEN" })).toBe("lg provider login grok-bot-env");
+  expect(opensLoginTerminal({ driver: "grok_bot", auth_source: "env:CURSOR_ACCESS_TOKEN" })).toBe(false);
 });
