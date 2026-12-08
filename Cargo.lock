@@ -1027,6 +1027,7 @@ dependencies = [
 name = "liftgate-core"
 version = "0.3.23"
 dependencies = [
+ "base64",
  "dunce",
  "flate2",
  "libc",
@@ -1036,7 +1037,10 @@ dependencies = [
  "liftgate-desktop-catalog",
  "liftgate-display-format",
  "liftgate-executable-path",
+ "liftgate-grok-bot-auth",
+ "liftgate-grok-bot-proto",
  "liftgate-harness",
+ "liftgate-http-transport",
  "liftgate-launcher-history",
  "liftgate-provider-instances",
  "liftgate-provider-quota",
@@ -1050,6 +1054,7 @@ dependencies = [
  "tar",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "uuid",
  "windows-sys",

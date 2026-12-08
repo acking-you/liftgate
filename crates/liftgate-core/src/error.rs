@@ -422,8 +422,15 @@ pub enum CliError {
     #[error("`{id}` is not signed in: its CLI reports no signed-in account after the sign-in")]
     ProviderNotSignedIn { id: String },
 
-    #[error("the sign-in of `{id}` was cancelled from the dashboard")]
+    #[error("the sign-in of `{id}` was cancelled")]
     LoginCancelled { id: String },
+
+    #[error("Grok Bot authentication failed for `{id}`")]
+    GrokBotAuth {
+        id: String,
+        #[source]
+        source: liftgate_grok_bot_auth::GrokBotAuthError,
+    },
 
     #[error("`{id}` signs in to Antigravity on its own, in its own home")]
     AgySignsInOnItsOwn { id: String },
@@ -872,9 +879,27 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         | CliError::CustomProviderNeedsDriver { .. }
         | CliError::ProviderAddNeedsIdOrDriver => {
             Some(format!(
-                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
+                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
+        CliError::GrokBotAuth { id, source } => Some(match source {
+            liftgate_grok_bot_auth::GrokBotAuthError::VaultMalformed { .. } => format!(
+                "Provide a valid Cursor JWT/Bearer token or StoredGrokBotCredentials JSON, or run `{bin} provider login {id}` for browser PKCE sign-in."
+            ),
+            liftgate_grok_bot_auth::GrokBotAuthError::PkceTimedOut { .. } => format!(
+                "Run `{bin} provider login {id}` again and finish the Cursor sign-in in your browser."
+            ),
+            liftgate_grok_bot_auth::GrokBotAuthError::PolicyRefused { .. } => format!(
+                "Verify that your Cursor account or team allows Grok Bot access, or sign in with another account via `{bin} provider login {id}`."
+            ),
+            liftgate_grok_bot_auth::GrokBotAuthError::DesktopSignInNotFound { .. }
+            | liftgate_grok_bot_auth::GrokBotAuthError::HardwareDpopBound => format!(
+                "Sign in to Grok Bot.app on this machine, or run `{bin} provider login {id}` to store an independent Cursor PKCE sign-in."
+            ),
+            _ => format!(
+                "Run `{bin} provider login {id}` to complete browser PKCE sign-in, or check your network and proxy settings (`{bin} proxy`)."
+            ),
+        }),
         CliError::InvalidOptimizationMode { .. } => {
             Some("Use `optimized` (default) or `passthrough` (forward harness context verbatim).".to_owned())
         }

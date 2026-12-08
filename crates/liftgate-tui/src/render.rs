@@ -41,7 +41,7 @@ use liftgate_core::{
     harness,
     provider_cmd::{
         GatewaySync, ProviderCommandOutcome, ProviderDetailReport, ProviderListReport,
-        ProviderTestRow, RegistrySource, SecretInput, execute_provider_command,
+        ProviderTestRow, RegistrySource, SecretInput, execute_provider_command_with_prompt,
     },
     state::{DaemonState, EffectiveTargetMode, StatePaths, resolve_effective_target_mode},
     upgrade::execute_upgrade_with_progress,
