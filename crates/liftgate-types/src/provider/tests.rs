@@ -638,15 +638,48 @@ fn grok_bot_driver_defaults_capabilities_and_bridge_rules() {
 
     let models = builtin_models_for_driver(ProviderDriverKind::GrokBot);
     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, vec!["grok-bot-auto"]);
+    assert_eq!(ids, vec!["grok-bot-auto", "grok-bot-chat"]);
     assert_eq!(models[0].display_name, "Grok Bot Auto");
     assert_eq!(models[0].max_output_tokens, 65_536);
+    assert_eq!(models[1].display_name, "Grok Bot Chat");
+    assert_eq!(models[1].max_output_tokens, 65_536);
     for m in &models {
         assert_eq!(m.context_window_tokens, 256_000);
         assert_eq!(m.auto_compact_token_limit, 217_600);
         assert!(m.supports_reasoning);
         assert!(m.supports_vision);
     }
+
+    // Native Pure-Chat Mode detection from model ID, alias, or instance-level `extra` toggles.
+    let plain_gb =
+        ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+    assert!(!is_grok_bot_native_chat_mode(&plain_gb, "grok-bot-auto"));
+    assert!(!is_grok_bot_native_chat_mode(&plain_gb, "grok-bot"));
+    assert!(is_grok_bot_native_chat_mode(&plain_gb, "grok-bot-chat"));
+    assert!(is_grok_bot_native_chat_mode(
+        &plain_gb,
+        "GROK-BOT-CHAT-high@grok-bot-2"
+    ));
+    assert!(is_grok_bot_native_chat_mode(&plain_gb, "grok-bot-native"));
+    assert!(is_grok_bot_native_chat_mode(
+        &plain_gb,
+        "grok-bot-native-low@grok-bot"
+    ));
+
+    let mut native_extra = plain_gb.clone();
+    native_extra
+        .extra
+        .insert("native_chat".to_owned(), serde_json::Value::Bool(true));
+    assert!(is_grok_bot_native_chat_mode(&native_extra, "grok-bot-auto"));
+
+    let mut chat_only_extra = plain_gb;
+    chat_only_extra
+        .extra
+        .insert("chat_only".to_owned(), serde_json::Value::Bool(true));
+    assert!(is_grok_bot_native_chat_mode(
+        &chat_only_extra,
+        "grok-bot-auto"
+    ));
 
     // Legacy persisted `grok-4.5` placeholder defaults on GrokBot migrate cleanly to `grok-bot-auto`.
     let mut legacy = ProviderRegistryConfig::default();

@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { HarnessLogo, ProviderLogo, providerBrand } from "../src/components/Brand";
+import { fromDraft, toDraft } from "../src/components/ProviderEditor";
 import { InstanceFlow } from "../src/components/providers/InstanceFlow";
+import { createDemoClient } from "../src/dev/demo";
+import providersI18n from "../src/i18n/providers";
 import {
   accountCount,
   instancesByGroup,
@@ -253,4 +256,47 @@ test("Codex key-based profiles are not prompted to clear their key by switching 
   expect(opensLoginTerminal({ driver: "grok_bot", auth_source: "stored:vault" })).toBe(true);
   expect(providerLoginCommand({ id: "grok-bot-env", driver: "grok_bot", auth_source: "env:CURSOR_ACCESS_TOKEN" })).toBe("lg provider login grok-bot-env");
   expect(opensLoginTerminal({ driver: "grok_bot", auth_source: "env:CURSOR_ACCESS_TOKEN" })).toBe(false);
+});
+
+test("Grok Bot editor draft round-trips extra.native_chat and demo data lists grok-bot-chat alongside grok-bot-auto", async () => {
+  const baseProfile = {
+    id: "grok-bot",
+    driver: "grok_bot" as const,
+    display_name: "Grok Bot (Cursor RPC)",
+    enabled: true,
+    endpoint: "https://api2.cursor.sh",
+    auth: { kind: "none" as const },
+    force_direct_proxy: false,
+    default_model: "grok-bot-auto",
+    fast_model: "grok-bot-auto",
+    title_model: "grok-bot-auto",
+  };
+  expect(toDraft(baseProfile, false).nativeChat).toBe(false);
+  expect(toDraft({ ...baseProfile, native_chat: true }, false).nativeChat).toBe(true);
+  expect(toDraft({ ...baseProfile, chat_only: true }, false).nativeChat).toBe(true);
+
+  const enabled = fromDraft(baseProfile, { ...toDraft(baseProfile, false), nativeChat: true });
+  expect(enabled.native_chat).toBe(true);
+
+  const disabled = fromDraft(
+    { ...baseProfile, native_chat: true, chat_only: true },
+    { ...toDraft({ ...baseProfile, native_chat: true, chat_only: true }, false), nativeChat: false },
+  );
+  expect(disabled.native_chat).toBeUndefined();
+  expect(disabled.chat_only).toBeUndefined();
+
+  // Non-grok_bot drivers never emit native_chat.
+  const openaiProfile = { ...baseProfile, id: "openai", driver: "openai_responses" as const, default_model: "gpt-6.2-astra" };
+  expect(fromDraft(openaiProfile, { ...toDraft(openaiProfile, false), nativeChat: true }).native_chat).toBeUndefined();
+
+  // Both zh and en locales expose the Native chat mode toggle text.
+  expect(providersI18n.zh.editor.nativeChat).toBe("原生纯对话模式（不注入客户端工具与代理提示词，保留 Grok 内置工具）");
+  expect(providersI18n.en.editor.nativeChat).toBe("Native chat mode (skip client tools & harness prompts; keep Grok built-in tools)");
+
+  // Demo catalog and provider models list both grok-bot-auto and grok-bot-chat.
+  const demo = createDemoClient();
+  const detail = await demo.providerDetail("grok-bot");
+  expect(detail.catalog.map((m) => m.id)).toEqual(["grok-bot-auto", "grok-bot-chat"]);
+  const models = await demo.providerModels("grok-bot");
+  expect(models.map((m) => m.id)).toEqual(["grok-bot-auto", "grok-bot-chat"]);
 });

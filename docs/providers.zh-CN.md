@@ -59,10 +59,11 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 
 **Grok Bot（`grok-bot`）。** Grok Bot 没有公开 REST API 或本地 CLI 服务，因此 Liftgate 通过
 `https://api2.cursor.sh` 上的 `aiserver.v1.GrokBotService` Connect RPC 接入。由于标准账号上 Grok Bot
-由云端自动路由模型（`GetGrokBotAgentPreference.enabled == false`），Liftgate 为其提供专属模型 ID
-`grok-bot-auto`（**Grok Bot Auto**，256K 上下文；同时支持 `"grok-bot"` 模型别名，因此无需 `-P grok-bot`
-也能在默认池中直接路由到 `grok-bot`，且不会与 `grok-acp` 的 `grok-4.5`/`4.6`/`4.7` 冲突）；若账号开启了模型选择
-（`enabled == true`），`grok-bot-auto` 保持首位，后接 `AiService/AvailableModels` 实时发现的可选模型。内置的
+由云端自动路由模型（`GetGrokBotAgentPreference.enabled == false`），Liftgate 为其提供两个专属模型 ID：
+`grok-bot-auto`（**Grok Bot Auto**，编码 Harness 模式，256K 上下文，支持 `"grok-bot"` 别名）与
+`grok-bot-chat`（**Grok Bot Chat**，100% 原生纯对话模式，适用于翻译与直接 API 调用，支持 `"grok-bot-native"`
+别名；也可在实例上配置 `extra.native_chat: true` / `extra.chat_only: true` 或在面板编辑框里勾选开启）。两者均可在默认池中无需 `-P grok-bot` 直接路由到 `grok-bot`，且不会与 `grok-acp` 的 `grok-4.5`/`4.6`/`4.7` 冲突。在原生纯对话模式下，Liftgate 零客户端工具注入、不注入 `<api_gateway_bridge_rules>`、不写入编码 Bot 描述/技能/插件、省略 `developer_mode` / `mcp_config_json` / `machine_id`，并关闭 `IncrementalToolParser` 以原样透传输出（包括字面 `<agy_tool_call>` 文本），同时完全保留 Grok Bot 自身云端内置工具（Web 搜索、X 搜索等），且热会话与 `grok-bot-auto` 严格隔离；若账号开启了模型选择
+（`enabled == true`），`grok-bot-auto` 与 `grok-bot-chat` 保持首位，后接 `AiService/AvailableModels` 实时发现的可选模型。内置的
 `grok-bot` 实例默认直接识别本机
 `Grok Bot.app` 的 `sand-secrets.json`（macOS `~/Library/Application Support/Grok Bot/sand-secrets.json`、
 Linux `$XDG_CONFIG_HOME/Grok Bot/sand-secrets.json`、Windows `%APPDATA%\Grok Bot\sand-secrets.json`

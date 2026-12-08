@@ -1235,6 +1235,12 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
 
 /** Built-in models of a demo provider; `edited` applies one user override to show the limits editor. */
 function demoModelCatalog(defaultModel: string, edited: boolean): ProviderModelEntry[] {
+  if (defaultModel === "grok-bot-auto" || defaultModel === "grok-bot-chat") {
+    return [
+      { id: "grok-bot-auto", display_name: "Grok Bot Auto", context_window_tokens: 256_000, auto_compact_token_limit: 217_600 },
+      { id: "grok-bot-chat", display_name: "Grok Bot Chat", context_window_tokens: 256_000, auto_compact_token_limit: 217_600 },
+    ];
+  }
   const base: ProviderModelEntry[] = [
     { id: defaultModel, display_name: defaultModel, context_window_tokens: 1_000_000, auto_compact_token_limit: 850_000, harness_context_window_tokens: 500_000, harness_auto_compact_token_limit: 425_000 },
     { id: `${defaultModel}-mini`, display_name: `${defaultModel} mini`, context_window_tokens: 400_000, auto_compact_token_limit: 340_000 },
@@ -2311,7 +2317,7 @@ export function createDemoClient(): GatewayClient {
   };
 
   const wait = <T,>(value: T, ms = 120): Promise<T> =>
-    new Promise((resolve) => window.setTimeout(() => resolve(value), ms));
+    new Promise((resolve) => globalThis.setTimeout(() => resolve(value), ms));
 
   return {
     demo: true,
@@ -2770,12 +2776,17 @@ export function createDemoClient(): GatewayClient {
       const cards =
         p.driver === "agy_acp"
           ? MODELS.map((model) => ({ id: model.modelId, name: model.name, contextWindow: window(model.modelId), maxOutputTokens: 65_536 }))
-          : [...new Set([p.default_model, p.fast_model, p.title_model].filter((id): id is string => !!id))].map((id) => ({
-              id,
-              name: "",
-              contextWindow: 400_000,
-              maxOutputTokens: 128_000,
-            }));
+          : p.driver === "grok_bot"
+            ? [
+                { id: "grok-bot-auto", name: "Grok Bot Auto", contextWindow: 256_000, maxOutputTokens: 65_536 },
+                { id: "grok-bot-chat", name: "Grok Bot Chat", contextWindow: 256_000, maxOutputTokens: 65_536 },
+              ]
+            : [...new Set([p.default_model, p.fast_model, p.title_model].filter((id): id is string => !!id))].map((id) => ({
+                id,
+                name: "",
+                contextWindow: 400_000,
+                maxOutputTokens: 128_000,
+              }));
       return wait(cards, 260);
     },
 

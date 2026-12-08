@@ -2368,7 +2368,7 @@ mod tests {
             reg.models_for_provider(&ProviderId::grok_bot(), &[], &fallback);
         assert_eq!(default_model.as_str(), "grok-bot-auto");
         let curated_ids: Vec<&str> = curated.iter().map(|m| m.model_id.as_str()).collect();
-        assert_eq!(curated_ids, ["grok-bot-auto"]);
+        assert_eq!(curated_ids, ["grok-bot-auto", "grok-bot-chat"]);
 
         reg.set_discovered_models(
             &ProviderId::grok_bot(),

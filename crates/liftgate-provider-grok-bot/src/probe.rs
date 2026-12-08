@@ -275,10 +275,10 @@ fn fallback_model_entry(id: &str, curated: &[ProviderModelEntry]) -> ProviderMod
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ModelPreferenceAccess {
     /// Upstream locks model selection (`enabled == false`, `PermissionDenied`, or `Unimplemented`);
-    /// advertise only the synthetic server-routed `grok-bot-auto` entry.
+    /// advertise only the curated synthetic entries (`grok-bot-auto` and `grok-bot-chat`).
     Locked,
     /// Upstream exposes selectable models (`enabled == true` or non-lock error); prepend
-    /// `grok-bot-auto` ahead of the discovered selectable entries.
+    /// `grok-bot-auto` and `grok-bot-chat` ahead of the discovered selectable entries.
     Selectable,
 }
 
@@ -336,9 +336,9 @@ async fn probe_model_preference_access<T: HttpBinaryTransport + HttpSseTransport
 ///
 /// When `GrokBotService` locks model selection (`GetGrokBotAgentPreference.enabled == false`,
 /// `PermissionDenied`, or `Unimplemented`), returns only the synthetic `grok-bot-auto`
-/// (`"Grok Bot Auto"`) entry instead of exposing unrelated Cursor IDE models. When selection
-/// is enabled (`enabled == true`), always includes `grok-bot-auto` first followed by discovered
-/// selectable models.
+/// (`"Grok Bot Auto"`) and `grok-bot-chat` (`"Grok Bot Chat"`) entries instead of exposing
+/// unrelated Cursor IDE models. When selection is enabled (`enabled == true`), always includes
+/// `grok-bot-auto` and `grok-bot-chat` first followed by discovered selectable models.
 pub async fn discover_models<T: HttpBinaryTransport + HttpSseTransport + Clone>(
     client: &GrokBotRpcClient<T>,
     config: &GrokBotInstanceConfig,

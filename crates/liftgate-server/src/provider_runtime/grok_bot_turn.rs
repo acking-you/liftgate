@@ -207,6 +207,10 @@ pub(super) async fn execute_grok_bot_turn(
     let live_catalog = registry.catalog_for(&resolved.profile.id);
     let (resolved_model, resolved_effort) =
         resolve_non_agy_model_and_effort(&resolved.profile, live_catalog, &req);
+    let native_chat = liftgate_types::provider::is_grok_bot_native_chat_mode(
+        &resolved.profile,
+        resolved_model.as_str(),
+    );
 
     let (instance_cfg, _) = match registry.grok_bot_instance_config(
         &resolved.profile,
@@ -250,9 +254,18 @@ pub(super) async fn execute_grok_bot_turn(
     let raw_system_bytes = measure_system_slot_bytes(&req.messages);
     let raw_tool_count = req.client_tools.len();
     let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
-    let detected_harness = req
-        .detected_harness
-        .or_else(|| detect_harness_by_tools(&req.client_tools));
+    let effective_client_tools: Vec<CanonicalToolSpec> = if native_chat {
+        Vec::new()
+    } else {
+        req.client_tools.clone()
+    };
+    let effective_raw_tool_bytes = if native_chat { 0 } else { raw_tool_bytes };
+    let detected_harness = if native_chat {
+        None
+    } else {
+        req.detected_harness
+            .or_else(|| detect_harness_by_tools(&effective_client_tools))
+    };
 
     let proto_hint = match protocol {
         TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
@@ -263,21 +276,23 @@ pub(super) async fn execute_grok_bot_turn(
         .capabilities
         .effective_spill_limit(&resolved.optimization)
         .filter(|_| {
-            !req.client_tools.is_empty()
+            !native_chat
+                && !effective_client_tools.is_empty()
                 && req.auxiliary_task.is_none()
                 && !req.force_native_web_fetch
                 && !req.force_native_web_search
         });
 
     let mut noop_spill = NoopSpillSink;
-    let virtualized_catalog: Option<McpSessionCatalog> = if !req.client_tools.is_empty()
+    let virtualized_catalog: Option<McpSessionCatalog> = if !native_chat
+        && !effective_client_tools.is_empty()
         && (resolved.optimization.tool_virtualization
             || resolved.optimization.code_mode_enhancements
             || spill_limit.is_some())
     {
         Some(partition_tools_with_config(
             proto_hint,
-            &req.client_tools,
+            &effective_client_tools,
             VirtualizerPlanConfig {
                 session: McpSessionOptions {
                     enable_context_spill_reader: spill_limit.is_some(),
@@ -295,10 +310,10 @@ pub(super) async fn execute_grok_bot_turn(
 
     let forwarded_tool_count = virtualized_catalog
         .as_ref()
-        .map_or(req.client_tools.len(), |c| c.wire_tools.len());
+        .map_or(effective_client_tools.len(), |c| c.wire_tools.len());
     let forwarded_tool_bytes = virtualized_catalog
         .as_ref()
-        .map_or(raw_tool_bytes, |c| c.wire_tool_bytes);
+        .map_or(effective_raw_tool_bytes, |c| c.wire_tool_bytes);
     let harness_id = virtualized_catalog
         .as_ref()
         .map(|c| c.profile_id)
@@ -309,7 +324,11 @@ pub(super) async fn execute_grok_bot_turn(
         .and_then(|c| c.orchestrator_contract().map(|o| o.mode_id()));
     task_guard.set_tool_context(harness_id, orch_mode, 1);
 
-    let rendered_cow = req.render_messages_for_outbound(0, None);
+    let rendered_cow = if native_chat {
+        std::borrow::Cow::Borrowed(req.messages.as_slice())
+    } else {
+        req.render_messages_for_outbound(0, None)
+    };
     let forwarded_system_bytes = measure_system_slot_bytes(&rendered_cow);
     let (mut sys_blocks, mut conv_msgs) = split_system_and_conversation_messages(
         &rendered_cow,
@@ -343,7 +362,7 @@ pub(super) async fn execute_grok_bot_turn(
 
     let is_passthrough = matches!(opt_mode, OptimizationMode::Passthrough);
     let mut bridge_rules: Option<String> = None;
-    if !is_passthrough && req.auxiliary_task.is_none() {
+    if !native_chat && !is_passthrough && req.auxiliary_task.is_none() {
         let contract = virtualized_catalog
             .as_ref()
             .and_then(McpSessionCatalog::orchestrator_contract);
@@ -365,7 +384,8 @@ pub(super) async fn execute_grok_bot_turn(
         }
     }
 
-    if !is_passthrough
+    if !native_chat
+        && !is_passthrough
         && req.gateway_web_search_injected
         && resolved.capabilities.supports_native_web_search
         && (req.enable_native_web_search || req.enable_native_web_fetch)
@@ -376,7 +396,7 @@ pub(super) async fn execute_grok_bot_turn(
     if task_guard.captures_context() {
         let forwarded = match virtualized_catalog.as_ref() {
             Some(cat) => forwarded_tools_from_description(&cat.routing_table.describe(cat)),
-            None => direct_forwarded_tools(&req.client_tools),
+            None => direct_forwarded_tools(&effective_client_tools),
         };
         task_guard.record_forwarded_context(
             forwarded,
@@ -389,7 +409,7 @@ pub(super) async fn execute_grok_bot_turn(
     let joined_system_instructions = (!sys_blocks.is_empty()).then(|| sys_blocks.join("\n\n"));
     let local_tool_handler = build_spill_tool_handler(
         virtualized_catalog.clone(),
-        req.client_tools.clone(),
+        effective_client_tools.clone(),
         Arc::clone(&tool_outputs),
     );
     let timeout_secs = cfg.limits.turn_timeout_secs().get();
@@ -411,9 +431,10 @@ pub(super) async fn execute_grok_bot_turn(
         explicit_prompt_text: None,
         explicit_images: Vec::new(),
         explicit_tool_results: Vec::new(),
-        client_tools: req.client_tools.clone(),
+        client_tools: effective_client_tools.clone(),
         virtualized_catalog,
         local_tool_handler,
+        native_chat,
         ephemeral: req.auxiliary_task.is_some(),
         timeout: Some(Duration::from_secs(timeout_secs)),
     };
@@ -615,7 +636,7 @@ pub(super) async fn execute_grok_bot_turn(
                 StoredResponseContinuation {
                     messages: accumulated,
                     developer_slots: req.developer_slots.clone(),
-                    client_tools: req.client_tools.clone(),
+                    client_tools: effective_client_tools.clone(),
                     detected_harness,
                 },
             );

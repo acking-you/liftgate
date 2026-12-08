@@ -247,6 +247,12 @@ pub struct GrokBotTurnRequest {
     pub client_tools: Vec<CanonicalToolSpec>,
     pub virtualized_catalog: Option<McpSessionCatalog>,
     pub local_tool_handler: Option<GrokBotToolHandler>,
+    /// When `true`, runs in 100% Native Pure-Chat Mode: zero client tool injection, zero
+    /// `<api_gateway_bridge_rules>`, empty bot description, no `SetGrokBotAgentPlugins` /
+    /// `AddGrokBotAgentSkill`, `developer_mode: None`, `mcp_config_json: None`, `machine_id: None`,
+    /// and `IncrementalToolParser` disabled so output streams verbatim with Grok Bot's own
+    /// cloud-native tools intact.
+    pub native_chat: bool,
     pub ephemeral: bool,
     pub timeout: Option<Duration>,
 }
@@ -268,6 +274,7 @@ impl Default for GrokBotTurnRequest {
             client_tools: Vec::new(),
             virtualized_catalog: None,
             local_tool_handler: None,
+            native_chat: false,
             ephemeral: false,
             timeout: None,
         }
@@ -288,6 +295,7 @@ impl std::fmt::Debug for GrokBotTurnRequest {
                 &self.virtualized_catalog.is_some(),
             )
             .field("has_local_tool_handler", &self.local_tool_handler.is_some())
+            .field("native_chat", &self.native_chat)
             .field("ephemeral", &self.ephemeral)
             .finish()
     }
@@ -1149,10 +1157,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             });
         }
 
-        let system_fp = hash_system_instructions(turn.system_instructions.as_deref(), true);
-        let listed_tools = Arc::new(build_listed_desktop_mcp_tools(&turn));
+        let native_chat =
+            turn.native_chat || liftgate_types::model::is_grok_bot_chat_model(&turn.model);
+        let system_fp =
+            compute_grok_bot_system_fingerprint(turn.system_instructions.as_deref(), native_chat);
+        let listed_tools = if native_chat {
+            Arc::new(Vec::new())
+        } else {
+            Arc::new(build_listed_desktop_mcp_tools(&turn))
+        };
         let tools_fp = hash_listed_tools(&listed_tools);
-        let has_tools = !listed_tools.is_empty();
+        let has_tools = !native_chat && !listed_tools.is_empty();
 
         let checkout = if turn.ephemeral {
             WarmCheckout::ColdStart
@@ -1244,7 +1259,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 let (aid, auto, native_mcp) = if turn.ephemeral {
                     // Always allocate an isolated ephemeral hidden bot so auxiliary turns (e.g.
                     // session titles) never pollute a user-pinned bot or any warm session.
-                    self.allocate_dedicated_agent(&sid, false, true).await?
+                    self.allocate_dedicated_agent(&sid, false, true, native_chat)
+                        .await?
                 } else if let Some(pinned) = self.config.pinned_agent_id.clone() {
                     if self.config.pinned_hide_from_sidebar
                         && !self.pinned_hidden_applied.swap(true, Ordering::AcqRel)
@@ -1255,7 +1271,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 } else {
                     // Default 1-to-1 binding: every cold session (and every post-`/compact`
                     // rewrite) mints its own dedicated hidden Temporal bot.
-                    self.allocate_dedicated_agent(&sid, has_tools, false)
+                    self.allocate_dedicated_agent(&sid, has_tools, false, native_chat)
                         .await?
                 };
                 self.maybe_apply_model_preference(&aid, Some(turn.model.as_str()))
@@ -1291,10 +1307,18 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         // 1-to-1 session `agent_id`s to stream concurrently over the shared watch connection.
         let agent_permit = self.acquire_agent_permit(&agent_id).await?;
 
-        let evaluator = Arc::new(TurnToolEvaluator {
-            client_tools: turn.client_tools.clone(),
-            virtualized_catalog: turn.virtualized_catalog.clone(),
-            local_tool_handler: turn.local_tool_handler.clone(),
+        let evaluator = Arc::new(if native_chat {
+            TurnToolEvaluator {
+                client_tools: Vec::new(),
+                virtualized_catalog: None,
+                local_tool_handler: None,
+            }
+        } else {
+            TurnToolEvaluator {
+                client_tools: turn.client_tools.clone(),
+                virtualized_catalog: turn.virtualized_catalog.clone(),
+                local_tool_handler: turn.local_tool_handler.clone(),
+            }
         });
 
         let (mux_tx, mux_rx) =
@@ -1325,6 +1349,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 &xml_nonce,
                 &listed_tools,
                 native_mcp_attached,
+                native_chat,
                 &turn,
                 prev_tools_fp,
                 tools_fp,
@@ -1371,6 +1396,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         session_id_for_task,
                         is_auto_created,
                         native_mcp_attached,
+                        native_chat,
                         xml_nonce,
                         has_tools,
                         evaluator,
@@ -1502,6 +1528,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         session_id: &str,
         has_tools: bool,
         ephemeral: bool,
+        native_chat: bool,
     ) -> Result<(String, bool, bool), GrokBotRuntimeError> {
         let caps = self.ensure_runtime_caps().await?;
 
@@ -1512,6 +1539,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     GrokBotAgentHarnessKind::Temporal,
                     caps.team_id,
                     ephemeral,
+                    native_chat,
                 )
                 .await
             {
@@ -1522,13 +1550,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         ConnectErrorCode::Unimplemented | ConnectErrorCode::FailedPrecondition
                     ) =>
                 {
-                    self.fallback_box_or_default_agent(caps.team_id, ephemeral)
+                    self.fallback_box_or_default_agent(caps.team_id, ephemeral, native_chat)
                         .await?
                 }
                 Err(other) => return Err(other),
             }
         } else {
-            self.fallback_box_or_default_agent(caps.team_id, ephemeral)
+            self.fallback_box_or_default_agent(caps.team_id, ephemeral, native_chat)
                 .await?
         };
 
@@ -1539,8 +1567,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         // On newly created non-ephemeral coding session bots, attempt per-agent skill override
         // and native desktop MCP inline plugin attachment (cached as unsupported if upstream
         // rejects on personal owner bots so future sessions pay zero extra RPC latency).
+        // Native Pure-Chat Mode skips both so Grok Bot runs 100% natively without overrides.
         let mut native_mcp_attached = false;
-        if is_auto_created && !ephemeral {
+        if is_auto_created && !ephemeral && !native_chat {
             self.maybe_install_session_skill(&agent_id).await;
             if has_tools {
                 native_mcp_attached = self
@@ -1687,6 +1716,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         harness: GrokBotAgentHarnessKind,
         _team_id: Option<i32>,
         ephemeral: bool,
+        native_chat: bool,
     ) -> Result<String, GrokBotRuntimeError> {
         let candidate_id = Uuid::new_v4().to_string();
         let name = if ephemeral {
@@ -1694,9 +1724,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         } else {
             LIFTGATE_SESSION_AGENT_NAME
         };
+        let description = if native_chat {
+            String::new()
+        } else {
+            LIFTGATE_SESSION_AGENT_DESCRIPTION.to_owned()
+        };
         let req = CreateGrokBotAgentRequest {
             name: name.to_owned(),
-            description: LIFTGATE_SESSION_AGENT_DESCRIPTION.to_owned(),
+            description,
             avatar_shape: "blob".to_owned(),
             avatar_color: "gray".to_owned(),
             agent_id: candidate_id.clone(),
@@ -1726,6 +1761,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         &self,
         team_id: Option<i32>,
         ephemeral: bool,
+        native_chat: bool,
     ) -> Result<(String, bool, bool), GrokBotRuntimeError> {
         match self
             .try_create_dedicated_agent(
@@ -1733,6 +1769,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 GrokBotAgentHarnessKind::Box,
                 team_id,
                 ephemeral,
+                native_chat,
             )
             .await
         {
@@ -2755,12 +2792,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         xml_nonce: &str,
         listed_tools: &[DesktopMcpToolInfo],
         native_mcp_attached: bool,
+        native_chat: bool,
         turn: &GrokBotTurnRequest,
         prev_tools_fp: Option<u64>,
         tools_fp: u64,
         plan: TurnDispatchPlan,
     ) -> Result<Option<String>, GrokBotRuntimeError> {
-        let has_tools = !listed_tools.is_empty();
+        let has_tools = !native_chat && !listed_tools.is_empty();
         let tools_updated = prev_tools_fp.is_some_and(|prev| prev != tools_fp && has_tools);
 
         match plan {
@@ -2778,7 +2816,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     text = "[image attachment]".to_owned();
                 }
                 let mid = self
-                    .upload_and_send_user_message(agent_id, session_id, text, &images, has_tools)
+                    .upload_and_send_user_message(
+                        agent_id,
+                        session_id,
+                        text,
+                        &images,
+                        has_tools,
+                        native_chat,
+                    )
                     .await?;
                 Ok(Some(mid))
             }
@@ -2800,7 +2845,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     text = "[image attachment]".to_owned();
                 }
                 let mid = self
-                    .upload_and_send_user_message(agent_id, session_id, text, &images, has_tools)
+                    .upload_and_send_user_message(
+                        agent_id,
+                        session_id,
+                        text,
+                        &images,
+                        has_tools,
+                        native_chat,
+                    )
                     .await?;
                 Ok(Some(mid))
             }
@@ -2826,6 +2878,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                                 extra_text,
                                 &trailing_images,
                                 has_tools,
+                                native_chat,
                             )
                             .await?;
                         return Ok(Some(mid));
@@ -2850,6 +2903,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         fallback_text,
                         &fallback_images,
                         has_tools,
+                        native_chat,
                     )
                     .await?;
                 Ok(Some(mid))
@@ -2962,6 +3016,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         text: String,
         images: &[GrokBotImageAttachment],
         has_tools: bool,
+        native_chat: bool,
     ) -> Result<String, GrokBotRuntimeError> {
         let mut attachment_paths = Vec::with_capacity(images.len());
         let mut attachment_names = Vec::with_capacity(images.len());
@@ -2979,13 +3034,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             .resolve(&self.config.auth_request())
             .await?;
         let now_ms = i64::try_from(self.client.now_ms()).unwrap_or(i64::MAX);
-        let mcp_config_json = has_tools.then(|| build_session_mcp_config_json(session_id));
+        let mcp_config_json =
+            (!native_chat && has_tools).then(|| build_session_mcp_config_json(session_id));
         let message_id = Uuid::new_v4().to_string();
 
         // On `api2.cursor.sh`, owner conversations always use wire `session_id = ""`
         // (non-empty session IDs are reserved for `dm:` / `group:` multiplayer sessions).
-        // Liftgate's internal `session_id` stays in `mcp_config_json` for reverse-MCP routing,
-        // and `machine_id` targets Liftgate's own isolated `computer_machine_id`.
+        // In coding-harness mode, Liftgate's internal `session_id` stays in `mcp_config_json` for
+        // reverse-MCP routing and `machine_id` targets Liftgate's isolated `computer_machine_id`.
+        // In Native Pure-Chat Mode (`native_chat == true`), omit `developer_mode`,
+        // `mcp_config_json`, and `machine_id` so Grok Bot runs 100% natively with its own cloud
+        // tools open.
         let send_req = SendGrokBotUserMessageRequest {
             agent_id: agent_id.to_owned(),
             message_id: message_id.clone(),
@@ -2996,10 +3055,10 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             source: GrokBotClientSurface::Desktop,
             mcp_config_json,
             session_id: String::new(),
-            machine_id: Some(self.computer_machine_id.clone()),
+            machine_id: (!native_chat).then(|| self.computer_machine_id.clone()),
             initiator: GrokBotUserMessageInitiator::User,
             send_source: GrokBotSendSource::Chat,
-            developer_mode: Some(true),
+            developer_mode: (!native_chat).then_some(true),
             ..SendGrokBotUserMessageRequest::default()
         };
 
@@ -3332,6 +3391,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         session_id: String,
         is_auto_created: bool,
         native_mcp_attached: bool,
+        native_chat: bool,
         xml_nonce: String,
         has_tools: bool,
         evaluator: Arc<TurnToolEvaluator>,
@@ -3358,7 +3418,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let mut seen_hosted_web: HashMap<String, bool> = HashMap::new();
         let mut highest_seq = baseline_seq;
 
-        let mut xml_parser = IncrementalToolParser::new(&xml_nonce, has_tools);
+        let mut xml_parser =
+            (!native_chat && has_tools).then(|| IncrementalToolParser::new(&xml_nonce, true));
         let mut parsed_items: Vec<ParsedStreamItem> = Vec::new();
         let mut pending_xml_local_results: Vec<(String, String, bool)> = Vec::new();
         let mut local_tool_rounds: u8 = 0;
@@ -3466,18 +3527,26 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                                 &preview.text,
                                 preview.withdrawn,
                             ) {
-                                parsed_items.clear();
-                                xml_parser.feed(&delta, &mut parsed_items);
-                                if !dispatch_xml_parsed_items(
-                                    &evaluator,
-                                    &mut parsed_items,
-                                    &mut assistant_text,
-                                    &mut emitted_tool_calls,
-                                    &mut pending_xml_local_results,
-                                    &events_tx,
-                                )
-                                .await
-                                {
+                                let forwarded_ok = if let Some(ref mut parser) = xml_parser {
+                                    parsed_items.clear();
+                                    parser.feed(&delta, &mut parsed_items);
+                                    dispatch_xml_parsed_items(
+                                        &evaluator,
+                                        &mut parsed_items,
+                                        &mut assistant_text,
+                                        &mut emitted_tool_calls,
+                                        &mut pending_xml_local_results,
+                                        &events_tx,
+                                    )
+                                    .await
+                                } else {
+                                    assistant_text.push_str(&delta);
+                                    events_tx
+                                        .send(Ok(GrokBotStreamEvent::TextDelta(delta)))
+                                        .await
+                                        .is_ok()
+                                };
+                                if !forwarded_ok {
                                     self.best_effort_interrupt_run(
                                         &agent_id,
                                         &session_id,
@@ -3522,18 +3591,29 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                                             full_text,
                                         );
                                         if let Some(rem) = delta {
-                                            parsed_items.clear();
-                                            xml_parser.feed(&rem, &mut parsed_items);
-                                            if !dispatch_xml_parsed_items(
-                                                &evaluator,
-                                                &mut parsed_items,
-                                                &mut assistant_text,
-                                                &mut emitted_tool_calls,
-                                                &mut pending_xml_local_results,
-                                                &events_tx,
-                                            )
-                                            .await
-                                            {
+                                            let forwarded_ok =
+                                                if let Some(ref mut parser) = xml_parser {
+                                                    parsed_items.clear();
+                                                    parser.feed(&rem, &mut parsed_items);
+                                                    dispatch_xml_parsed_items(
+                                                        &evaluator,
+                                                        &mut parsed_items,
+                                                        &mut assistant_text,
+                                                        &mut emitted_tool_calls,
+                                                        &mut pending_xml_local_results,
+                                                        &events_tx,
+                                                    )
+                                                    .await
+                                                } else {
+                                                    assistant_text.push_str(&rem);
+                                                    events_tx
+                                                        .send(Ok(GrokBotStreamEvent::TextDelta(
+                                                            rem,
+                                                        )))
+                                                        .await
+                                                        .is_ok()
+                                                };
+                                            if !forwarded_ok {
                                                 self.best_effort_interrupt_run(
                                                     &agent_id,
                                                     &session_id,
@@ -3740,24 +3820,27 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             }
 
             if should_finalize_idle {
-                parsed_items.clear();
-                xml_parser.finish(&mut parsed_items);
-                if !dispatch_xml_parsed_items(
-                    &evaluator,
-                    &mut parsed_items,
-                    &mut assistant_text,
-                    &mut emitted_tool_calls,
-                    &mut pending_xml_local_results,
-                    &events_tx,
-                )
-                .await
-                {
-                    self.best_effort_interrupt_run(&agent_id, &session_id, "user_interrupt")
-                        .await;
-                    return;
+                if let Some(ref mut parser) = xml_parser {
+                    parsed_items.clear();
+                    parser.finish(&mut parsed_items);
+                    if !dispatch_xml_parsed_items(
+                        &evaluator,
+                        &mut parsed_items,
+                        &mut assistant_text,
+                        &mut emitted_tool_calls,
+                        &mut pending_xml_local_results,
+                        &events_tx,
+                    )
+                    .await
+                    {
+                        self.best_effort_interrupt_run(&agent_id, &session_id, "user_interrupt")
+                            .await;
+                        return;
+                    }
                 }
 
-                if !pending_xml_local_results.is_empty()
+                if !native_chat
+                    && !pending_xml_local_results.is_empty()
                     && emitted_tool_calls.is_empty()
                     && suspended_calls.is_empty()
                     && local_tool_rounds < MAX_XML_LOCAL_TOOL_ROUNDS
@@ -3773,13 +3856,15 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                             reply_text,
                             &[],
                             has_tools,
+                            native_chat,
                         )
                         .await
                     {
                         Ok(new_mid) => {
                             sent_message_id = Some(new_mid);
                             preview_trackers.clear();
-                            xml_parser = IncrementalToolParser::new(&xml_nonce, has_tools);
+                            xml_parser = (!native_chat && has_tools)
+                                .then(|| IncrementalToolParser::new(&xml_nonce, true));
                             explicit_running_seen = false;
                             saw_turn_activity = false;
                             saw_final_assistant_row = false;
@@ -4948,14 +5033,32 @@ fn encode_lower_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Returns `true` when `model` requests Grok Bot's native server-routed default model, so
+/// Mixes `native_chat` into the system fingerprint so a `grok-bot-auto` coding bot and a
+/// `grok-bot-chat` native bot never share the same `WarmGrokBotSession` / `agent_id`.
+fn compute_grok_bot_system_fingerprint(sys: Option<&str>, native_chat: bool) -> u64 {
+    let base = hash_system_instructions(sys, true);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    base.hash(&mut hasher);
+    native_chat.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Returns `true` when `model` requests Grok Bot's native server-routed default model
+/// (`grok-bot-auto`, `grok-bot`, `grok-bot-chat`, `grok-bot-native`, `auto`, `default`), so
 /// `SetGrokBotAgentPreference` should be skipped instead of issuing a needless unary RPC.
 fn is_auto_routed_model(model: &str) -> bool {
     let trimmed = model.trim();
     if trimmed.is_empty() {
         return true;
     }
-    let base = liftgate_types::model::strip_known_effort_suffix(trimmed);
+    if liftgate_types::model::is_grok_bot_chat_model(trimmed) {
+        return true;
+    }
+    let head = match trimmed.rsplit_once('@') {
+        Some((base, suffix)) if !base.is_empty() && !suffix.is_empty() => base,
+        _ => trimmed,
+    };
+    let base = liftgate_types::model::strip_known_effort_suffix(head);
     base.eq_ignore_ascii_case(DEFAULT_GROK_BOT_MODEL_ID)
         || base.eq_ignore_ascii_case("grok-bot")
         || base.eq_ignore_ascii_case("auto")
@@ -4974,6 +5077,13 @@ mod tests {
             "grok-bot-auto",
             "GROK-BOT-AUTO",
             "grok-bot-auto-high",
+            "grok-bot-auto@grok-bot-2",
+            "grok-bot-chat",
+            "GROK-BOT-CHAT",
+            "grok-bot-chat-high",
+            "grok-bot-chat@grok-bot-2",
+            "grok-bot-native",
+            "grok-bot-native-low",
             "grok-bot",
             "Grok-Bot",
             "grok-bot-low",
@@ -4993,5 +5103,21 @@ mod tests {
                 "`{concrete}` should remain eligible for SetGrokBotAgentPreference"
             );
         }
+    }
+
+    #[test]
+    fn system_fingerprint_isolates_native_chat_from_coding_harness_sessions() {
+        assert_ne!(
+            compute_grok_bot_system_fingerprint(None, false),
+            compute_grok_bot_system_fingerprint(None, true)
+        );
+        assert_ne!(
+            compute_grok_bot_system_fingerprint(Some("Translate to Chinese."), false),
+            compute_grok_bot_system_fingerprint(Some("Translate to Chinese."), true)
+        );
+        assert_eq!(
+            compute_grok_bot_system_fingerprint(Some("Translate to Chinese."), true),
+            compute_grok_bot_system_fingerprint(Some("Translate to Chinese."), true)
+        );
     }
 }

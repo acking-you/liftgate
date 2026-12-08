@@ -15,11 +15,12 @@ use liftgate_grok_bot_proto::{
     DesktopMcpOp, DesktopMcpResult, DesktopMcpServerConfig, DesktopMcpStdioServerConfig,
     ProtoMessage, encode_connect_envelope, encode_connect_proto_frame,
     messages::{
-        AvailableModel, AvailableModelsRequest, AvailableModelsResponse,
-        BeginGrokBotAttachmentUploadRequest, BeginGrokBotAttachmentUploadResponse,
-        CompleteGrokBotAttachmentUploadRequest, CompleteGrokBotAttachmentUploadResponse,
-        CreateGrokBotAgentRequest, CreateGrokBotAgentResponse, CurrentPeriodPlanUsage,
-        DeleteGrokBotAgentRequest, DeleteGrokBotAgentResponse, GetCurrentPeriodUsageResponse,
+        AddGrokBotAgentSkillRequest, AddGrokBotAgentSkillResponse, AvailableModel,
+        AvailableModelsRequest, AvailableModelsResponse, BeginGrokBotAttachmentUploadRequest,
+        BeginGrokBotAttachmentUploadResponse, CompleteGrokBotAttachmentUploadRequest,
+        CompleteGrokBotAttachmentUploadResponse, CreateGrokBotAgentRequest,
+        CreateGrokBotAgentResponse, CurrentPeriodPlanUsage, DeleteGrokBotAgentRequest,
+        DeleteGrokBotAgentResponse, GetCurrentPeriodUsageResponse,
         GetGrokBotAgentPreferenceResponse, GetGrokBotRuntimeCapabilitiesResponse,
         GetSandAccessStatusResponse, GetSandUsageStatusResponse, GrokBotAgent,
         GrokBotAgentHarnessKind, GrokBotAgentLiveActivity, GrokBotAgentLiveState,
@@ -38,7 +39,7 @@ use liftgate_grok_bot_proto::{
         ListGrokBotTranscriptEntriesResponse, ModelDegradationStatus,
         PollGrokBotUserComputerRequestsRequest, PollGrokBotUserComputerRequestsResponse,
         PresignSandBoxStoreReadsRequest, PresignSandBoxStoreReadsResponse, ProtoTimestamp,
-        RPC_AVAILABLE_MODELS, RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD,
+        RPC_ADD_GROK_BOT_AGENT_SKILL, RPC_AVAILABLE_MODELS, RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD,
         RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD, RPC_CREATE_GROK_BOT_TEMPORAL_AGENT,
         RPC_DELETE_GROK_BOT_AGENT, RPC_GET_CURRENT_PERIOD_USAGE, RPC_GET_GROK_BOT_AGENT_PREFERENCE,
         RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES, RPC_GET_SAND_ACCESS_STATUS,
@@ -217,10 +218,12 @@ struct MockServerState {
     oauth_refresh_count: AtomicUsize,
     runtime_caps_count: AtomicUsize,
     create_temporal_count: AtomicUsize,
+    created_agents: Mutex<Vec<CreateGrokBotAgentRequest>>,
     deleted_agent_ids: Mutex<Vec<String>>,
     delete_notify: Notify,
     allow_agent_plugins: AtomicBool,
     set_plugins_requests: Mutex<Vec<SetGrokBotAgentPluginsRequest>>,
+    add_skill_requests: Mutex<Vec<AddGrokBotAgentSkillRequest>>,
     hide_state_requests: Mutex<Vec<SetGrokBotAgentClientStateRequest>>,
     preference_requests: Mutex<Vec<SetGrokBotAgentPreferenceRequest>>,
     sent_messages: Mutex<Vec<SendGrokBotUserMessageRequest>>,
@@ -261,10 +264,12 @@ impl MockServerState {
             oauth_refresh_count: AtomicUsize::new(0),
             runtime_caps_count: AtomicUsize::new(0),
             create_temporal_count: AtomicUsize::new(0),
+            created_agents: Mutex::new(Vec::new()),
             deleted_agent_ids: Mutex::new(Vec::new()),
             delete_notify: Notify::new(),
             allow_agent_plugins: AtomicBool::new(false),
             set_plugins_requests: Mutex::new(Vec::new()),
+            add_skill_requests: Mutex::new(Vec::new()),
             hide_state_requests: Mutex::new(Vec::new()),
             preference_requests: Mutex::new(Vec::new()),
             sent_messages: Mutex::new(Vec::new()),
@@ -599,6 +604,11 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
             assert_eq!(create_req.harness, GrokBotAgentHarnessKind::Temporal);
             assert_eq!(create_req.kickstart_requested, Some(false));
             assert_eq!(create_req.introduction_suppressed, Some(true));
+            state
+                .created_agents
+                .lock()
+                .unwrap()
+                .push(create_req.clone());
             let n = state.create_temporal_count.fetch_add(1, Ordering::SeqCst) + 1;
             let assigned_id = if !create_req.agent_id.trim().is_empty() {
                 create_req.agent_id
@@ -625,6 +635,13 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
             state.deleted_agent_ids.lock().unwrap().push(del_req.id);
             state.delete_notify.notify_waiters();
             let resp = DeleteGrokBotAgentResponse;
+            write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
+        }
+        RPC_ADD_GROK_BOT_AGENT_SKILL => {
+            let skill_req = AddGrokBotAgentSkillRequest::decode(&req.body)
+                .expect("decode AddGrokBotAgentSkillRequest");
+            state.add_skill_requests.lock().unwrap().push(skill_req);
+            let resp = AddGrokBotAgentSkillResponse;
             write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
         }
         RPC_SET_GROK_BOT_AGENT_PLUGINS => {
@@ -975,12 +992,15 @@ async fn probe_discover_models_plan_quota_and_401_oauth_refresh_retry() {
     assert_eq!(state.oauth_refresh_count.load(Ordering::SeqCst), 1);
     assert_eq!(probe.instance_id, "grok-bot");
     assert_eq!(probe.team_id, Some(77));
-    assert_eq!(probe.models.len(), 3);
+    assert_eq!(probe.models.len(), 4);
     assert_eq!(probe.models[0].id, "grok-bot-auto");
     assert_eq!(probe.models[0].display_name, "Grok Bot Auto");
     assert_eq!(probe.models[0].context_window_tokens, 256_000);
-    assert_eq!(probe.models[1].id, "grok-4.5");
-    assert_eq!(probe.models[2].id, "grok-4.6");
+    assert_eq!(probe.models[1].id, "grok-bot-chat");
+    assert_eq!(probe.models[1].display_name, "Grok Bot Chat");
+    assert_eq!(probe.models[1].context_window_tokens, 256_000);
+    assert_eq!(probe.models[2].id, "grok-4.5");
+    assert_eq!(probe.models[3].id, "grok-4.6");
 
     // Verify `read_plan_quota` maps `GetSandUsageStatus` + `GetCurrentPeriodUsage`.
     let quota = pool.read_plan_quota(&cfg).await.expect("read_plan_quota");
@@ -2092,14 +2112,17 @@ async fn probe_converges_models_when_agent_preference_locked_and_keeps_quota_not
     let pool = GrokBotInstancePool::new();
 
     // 1. When `GetGrokBotAgentPreference.enabled == false`, discover_models converges to
-    //    `[grok-bot-auto]` ("Grok Bot Auto").
+    //    `[grok-bot-auto, grok-bot-chat]`.
     let probe = pool.probe_instance(&cfg).await.expect("locked probe");
-    assert_eq!(probe.models.len(), 1);
+    assert_eq!(probe.models.len(), 2);
     assert_eq!(probe.models[0].id, "grok-bot-auto");
     assert_eq!(probe.models[0].display_name, "Grok Bot Auto");
     assert_eq!(probe.models[0].context_window_tokens, 256_000);
+    assert_eq!(probe.models[1].id, "grok-bot-chat");
+    assert_eq!(probe.models[1].display_name, "Grok Bot Chat");
+    assert_eq!(probe.models[1].context_window_tokens, 256_000);
 
-    // 2. Even when `main_default` names a backend id while locked, advertise `[grok-bot-auto]`.
+    // 2. Even when `main_default` names a backend id while locked, advertise `[grok-bot-auto, grok-bot-chat]`.
     *state.agent_preference_response.lock().unwrap() = Some(GetGrokBotAgentPreferenceResponse {
         enabled: false,
         main_default: Some(GrokBotAgentPreference {
@@ -2113,16 +2136,20 @@ async fn probe_converges_models_when_agent_preference_locked_and_keeps_quota_not
         .probe_instance(&cfg)
         .await
         .expect("locked main_default");
-    assert_eq!(probe_default.models.len(), 1);
+    assert_eq!(probe_default.models.len(), 2);
     assert_eq!(probe_default.models[0].id, "grok-bot-auto");
     assert_eq!(probe_default.models[0].display_name, "Grok Bot Auto");
+    assert_eq!(probe_default.models[1].id, "grok-bot-chat");
+    assert_eq!(probe_default.models[1].display_name, "Grok Bot Chat");
 
-    // 2b. When `GetGrokBotAgentPreference` returns `PermissionDenied`, converge to `[grok-bot-auto]`.
+    // 2b. When `GetGrokBotAgentPreference` returns `PermissionDenied`, converge to `[grok-bot-auto, grok-bot-chat]`.
     *state.agent_preference_response.lock().unwrap() = None;
     let probe_denied = pool.probe_instance(&cfg).await.expect("permission denied");
-    assert_eq!(probe_denied.models.len(), 1);
+    assert_eq!(probe_denied.models.len(), 2);
     assert_eq!(probe_denied.models[0].id, "grok-bot-auto");
     assert_eq!(probe_denied.models[0].display_name, "Grok Bot Auto");
+    assert_eq!(probe_denied.models[1].id, "grok-bot-chat");
+    assert_eq!(probe_denied.models[1].display_name, "Grok Bot Chat");
 
     // 3. Quota meter must NOT attach Cursor monthly `GetCurrentPeriodUsage.display_message`
     //    when `GetSandUsageStatus.usage_percent` supplied `remaining`.
@@ -3223,6 +3250,266 @@ async fn native_mcp_plugin_attachment_omits_xml_tool_catalog_when_supported() {
             "when native SetGrokBotAgentPlugins succeeds, XML tool catalog clutter must be omitted: {}",
             sent[0].text
         );
+    }
+
+    pool.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_chat_mode_skips_tools_skills_plugins_preserves_literal_xml_and_isolates_sessions() {
+    let state = MockServerState::new("tok_native_chat", "tok_native_chat_r");
+    state.allow_agent_plugins.store(true, Ordering::SeqCst);
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+
+    let state_for_send = Arc::clone(&state);
+    *state.on_send.lock().unwrap() = Some(Arc::new(move |_st, req| {
+        let tx = state_for_send
+            .transcript_tx
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap();
+        let agent_id = req.agent_id;
+        let mid = req.message_id;
+        let reply_text = if req.developer_mode.is_none() {
+            "译文保留字面标签：<agy_tool_call>test</agy_tool_call>".to_owned()
+        } else {
+            "Coding reply".to_owned()
+        };
+        tokio::spawn(async move {
+            let push = |payload: GrokBotTranscriptWatchPayload| {
+                let frame = GrokBotTranscriptWatchFrame {
+                    frame: Some(payload),
+                };
+                let _ = tx.send(encode_connect_proto_frame(&frame).unwrap());
+            };
+            push(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id: agent_id.clone(),
+                        session_id: String::new(),
+                        is_running: true,
+                        activity: Some(GrokBotAgentLiveActivity {
+                            kind: "x_search".to_owned(),
+                            tool: "x_search".to_owned(),
+                            target: "latest release".to_owned(),
+                            detail: String::new(),
+                            call_id: "xsearch-1".to_owned(),
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+            let row_json = json!({
+                "kind": "send-message",
+                "id": "m-native-1",
+                "streaming": false,
+                "message": { "type": "text", "content": reply_text },
+            })
+            .to_string();
+            push(GrokBotTranscriptWatchPayload::Rows(
+                GrokBotTranscriptWatchRows {
+                    agent_id: agent_id.clone(),
+                    generation: 1,
+                    entries: vec![GrokBotTranscriptEntry {
+                        seq: 1,
+                        updated_seq: 1,
+                        body: Some(Bytes::from(row_json)),
+                        entry_id: Some("m-native-1".to_owned()),
+                        ..GrokBotTranscriptEntry::default()
+                    }],
+                    deletes: Vec::new(),
+                    replay: false,
+                    session_id: String::new(),
+                },
+            ));
+            push(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id,
+                        session_id: String::new(),
+                        is_running: false,
+                        last_turn_settlement: Some(GrokBotTurnSettlement {
+                            turn_id: "t-native-1".to_owned(),
+                            outcome: "success".to_owned(),
+                            settled_at_ms: 200,
+                            client_nonce: mid,
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+        });
+        SendGrokBotUserMessageResponse {
+            dispatched: true,
+            mode: GrokBotTemporalHarnessMode::Live,
+            delivery: GrokBotUserMessageDelivery::AcceptedTemporal,
+            ..SendGrokBotUserMessageResponse::default()
+        }
+    }));
+
+    let pool = GrokBotInstancePool::new();
+    let cfg = build_vault_config(&base_url, "tok_native_chat");
+
+    // 1. Native chat turn with dummy client tools and no system prompt.
+    let mut native_stream = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-chat".to_owned(),
+                native_chat: true,
+                conversation_key: Some("conv-shared-key".to_owned()),
+                messages: vec![CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::Text(
+                        "Translate: <agy_tool_call>test</agy_tool_call>".to_owned(),
+                    )],
+                }],
+                client_tools: vec![CanonicalToolSpec {
+                    name: "dummy_client_tool".to_owned(),
+                    description: Some("Must be dropped".to_owned()),
+                    kind: CanonicalToolKind::Function {
+                        parameters_json: r#"{"type":"object","properties":{}}"#.to_owned(),
+                    },
+                }],
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("native chat turn");
+    let native_agent_id = native_stream.agent_id.clone();
+    let native_events = collect_turn_events(&mut native_stream)
+        .await
+        .expect("native chat events");
+
+    let native_text: String = native_events
+        .iter()
+        .filter_map(|e| match e {
+            GrokBotStreamEvent::TextDelta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        native_text,
+        "译文保留字面标签：<agy_tool_call>test</agy_tool_call>"
+    );
+    assert!(
+        !native_events
+            .iter()
+            .any(|e| matches!(e, GrokBotStreamEvent::ToolCall { .. })),
+        "native chat must never emit client tool calls"
+    );
+    assert!(
+        native_events.iter().any(|e| matches!(
+            e,
+            GrokBotStreamEvent::HostedWeb(HostedWebActivity::Search {
+                query: Some(q),
+                ..
+            }) if q == "latest release"
+        )),
+        "native chat must continue surfacing Grok Bot's own cloud-native web/X search activity"
+    );
+
+    // Verify wire payloads for native chat bot creation and send.
+    {
+        let created = state.created_agents.lock().unwrap();
+        assert_eq!(created.len(), 1);
+        assert!(
+            created[0].description.is_empty(),
+            "native chat bot description must be empty, got: {:?}",
+            created[0].description
+        );
+        assert_eq!(created[0].kickstart_requested, Some(false));
+        assert_eq!(created[0].introduction_suppressed, Some(true));
+
+        let hides = state.hide_state_requests.lock().unwrap();
+        assert_eq!(hides.len(), 1);
+        assert_eq!(hides[0].hidden_from_sidebar, Some(true));
+        assert_eq!(hides[0].notifications_enabled, Some(false));
+
+        assert!(
+            state.preference_requests.lock().unwrap().is_empty(),
+            "grok-bot-chat must skip SetGrokBotAgentPreference"
+        );
+        assert!(
+            state.set_plugins_requests.lock().unwrap().is_empty(),
+            "native chat must skip SetGrokBotAgentPlugins"
+        );
+        assert!(
+            state.add_skill_requests.lock().unwrap().is_empty(),
+            "native chat must skip AddGrokBotAgentSkill"
+        );
+
+        let sent = state.sent_messages.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].developer_mode, None);
+        assert_eq!(sent[0].mcp_config_json, None);
+        assert_eq!(sent[0].machine_id, None);
+        assert!(sent[0].rendered_card_kinds.is_empty());
+        assert_eq!(
+            sent[0].text, "Translate: <agy_tool_call>test</agy_tool_call>",
+            "prompt with no caller system instructions must be verbatim with zero XML wrappers"
+        );
+    }
+
+    // 2. A coding-harness turn (`grok-bot-auto`, `native_chat: false`) with identical history &
+    //    `conversation_key` must NOT reuse the native chat warm session / `agent_id`.
+    let mut coding_stream = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-bot-auto".to_owned(),
+                native_chat: false,
+                conversation_key: Some("conv-shared-key".to_owned()),
+                messages: vec![
+                    CanonicalMessage {
+                        role: CanonicalRole::User,
+                        parts: vec![CanonicalPart::Text(
+                            "Translate: <agy_tool_call>test</agy_tool_call>".to_owned(),
+                        )],
+                    },
+                    CanonicalMessage {
+                        role: CanonicalRole::Assistant,
+                        parts: vec![CanonicalPart::Text(native_text)],
+                    },
+                    CanonicalMessage {
+                        role: CanonicalRole::User,
+                        parts: vec![CanonicalPart::Text("Next turn".to_owned())],
+                    },
+                ],
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("coding turn");
+    assert!(
+        !coding_stream.reused_warm_session,
+        "grok-bot-auto must never reuse a grok-bot-chat warm session"
+    );
+    assert_ne!(
+        coding_stream.agent_id, native_agent_id,
+        "grok-bot-auto must allocate a distinct agent_id from grok-bot-chat"
+    );
+    let _ = collect_turn_events(&mut coding_stream)
+        .await
+        .expect("coding events");
+
+    {
+        let created = state.created_agents.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        assert!(
+            !created[1].description.is_empty(),
+            "coding bot keeps its harness description"
+        );
+        assert_eq!(state.add_skill_requests.lock().unwrap().len(), 1);
+        let sent = state.sent_messages.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].developer_mode, Some(true));
+        assert!(sent[1].machine_id.is_some());
     }
 
     pool.shutdown_all().await;

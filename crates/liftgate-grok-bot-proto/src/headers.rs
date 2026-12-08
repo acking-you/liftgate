@@ -14,11 +14,13 @@ pub const DEFAULT_GROK_BOT_ENDPOINT: &str = "https://api2.cursor.sh";
 pub const DEFAULT_CURSOR_WEBSITE_URL: &str = "https://cursor.com";
 /// Default `Grok Bot.app` desktop client version advertised in `x-cursor-client-version` and `user-agent`.
 pub const DEFAULT_GROK_BOT_CLIENT_VERSION: &str = "1.9.0";
-/// Default synthetic auto-routed Grok Bot model identifier.
+/// Default synthetic auto-routed Grok Bot model identifier (coding-harness mode).
 ///
 /// `GrokBotService` automatically selects the cloud backend model on standard accounts, so Liftgate
 /// advertises `grok-bot-auto` rather than a colliding concrete `grok-4.x` ID.
 pub const DEFAULT_GROK_BOT_MODEL_ID: &str = "grok-bot-auto";
+/// Synthetic native pure-chat Grok Bot model identifier (zero client tools / bridge rules).
+pub const GROK_BOT_CHAT_MODEL_ID: &str = "grok-bot-chat";
 
 /// Constant client header values matching `Grok Bot.app` (`getSandBackendClientHeaders`).
 pub const GROK_BOT_CLIENT_TYPE: &str = "sand";

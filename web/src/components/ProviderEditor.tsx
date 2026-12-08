@@ -54,6 +54,7 @@ interface Draft {
   opt: OptChoice;
   nativeSearch: boolean | undefined;
   freeform: boolean | undefined;
+  nativeChat: boolean;
   enabled: boolean;
 }
 
@@ -97,7 +98,7 @@ function optChoice(policy: OptimizationPolicy | null | undefined): OptChoice {
   return policy.prompt_distillation ? "optimized" : "passthrough";
 }
 
-function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
+export function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
   const auth = profile.auth;
   const boolExtra = (key: string): boolean | undefined =>
     typeof profile[key] === "boolean" ? (profile[key] as boolean) : undefined;
@@ -121,11 +122,12 @@ function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
     opt: optChoice(profile.optimization),
     nativeSearch: boolExtra("supports_native_web_search"),
     freeform: boolExtra("supports_custom_freeform_tools"),
+    nativeChat: boolExtra("native_chat") === true || boolExtra("chat_only") === true,
     enabled: profile.enabled,
   };
 }
 
-function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
+export function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
   const isCli = CLI_DRIVERS.has(d.driver);
   const out: ProviderProfile = {
     ...base,
@@ -154,6 +156,12 @@ function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
   delete out.gateway_web_search; // Retire the legacy local-search opt-in when saving.
   if (d.freeform === undefined) delete out.supports_custom_freeform_tools;
   else out.supports_custom_freeform_tools = d.freeform;
+  if (d.driver === "grok_bot" && d.nativeChat) {
+    out.native_chat = true;
+  } else {
+    delete out.native_chat;
+    delete out.chat_only;
+  }
   return out;
 }
 
@@ -551,6 +559,13 @@ export function ProviderEditor({
           </div>
 
           <SwitchRow title={t.enabled} checked={draft.enabled} onChange={(enabled) => patch({ enabled })} />
+          {draft.driver === "grok_bot" && (
+            <SwitchRow
+              title={t.nativeChat}
+              checked={draft.nativeChat}
+              onChange={(nativeChat) => patch({ nativeChat })}
+            />
+          )}
           </>
           )}
 

@@ -28,9 +28,9 @@ pub use desktop_mcp::{
 };
 pub use headers::{
     DEFAULT_CURSOR_WEBSITE_URL, DEFAULT_GROK_BOT_CLIENT_VERSION, DEFAULT_GROK_BOT_ENDPOINT,
-    DEFAULT_GROK_BOT_MODEL_ID, GROK_BOT_BOX_NAMESPACE, GROK_BOT_CLIENT_APP, GROK_BOT_CLIENT_SOURCE,
-    GROK_BOT_CLIENT_TYPE, GrokBotClientOs, GrokBotHeaderOptions, GrokBotRpcWireKind,
-    build_grok_bot_headers, build_grok_bot_rpc_url, build_grok_bot_user_agent,
+    DEFAULT_GROK_BOT_MODEL_ID, GROK_BOT_BOX_NAMESPACE, GROK_BOT_CHAT_MODEL_ID, GROK_BOT_CLIENT_APP,
+    GROK_BOT_CLIENT_SOURCE, GROK_BOT_CLIENT_TYPE, GrokBotClientOs, GrokBotHeaderOptions,
+    GrokBotRpcWireKind, build_grok_bot_headers, build_grok_bot_rpc_url, build_grok_bot_user_agent,
     create_cursor_checksum,
 };
 pub use transcript::{

@@ -7,6 +7,7 @@ use liftgate_grok_bot_proto::{
     CONTENT_TYPE_CONNECT_STREAM_PROTO, CONTENT_TYPE_CONNECT_UNARY_PROTO, DesktopMcpOp,
     DesktopMcpResult, ProtoMessage, encode_connect_proto_frame,
     messages::{
+        AddGrokBotAgentSkillRequest, AddGrokBotAgentSkillResponse,
         AvailableModel as ProtoAvailableModel, AvailableModelsResponse, CreateGrokBotAgentRequest,
         CreateGrokBotAgentResponse, DeleteGrokBotAgentRequest, DeleteGrokBotAgentResponse,
         GetCurrentPeriodUsageResponse, GetGrokBotAgentPreferenceResponse,
@@ -21,22 +22,23 @@ use liftgate_grok_bot_proto::{
         GrokBotUserComputerRequestFrame, GrokBotUserComputerRequestPayload,
         GrokBotUserComputerResponsePayload, GrokBotUserMessageDelivery,
         IssueGrokBotUserComputerCredentialResponse, ListGrokBotAgentsResponse,
-        PollGrokBotUserComputerRequestsResponse, ProtoTimestamp, RPC_AVAILABLE_MODELS,
-        RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_DELETE_GROK_BOT_AGENT,
+        PollGrokBotUserComputerRequestsResponse, ProtoTimestamp, RPC_ADD_GROK_BOT_AGENT_SKILL,
+        RPC_AVAILABLE_MODELS, RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_DELETE_GROK_BOT_AGENT,
         RPC_GET_CURRENT_PERIOD_USAGE, RPC_GET_GROK_BOT_AGENT_PREFERENCE,
         RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES, RPC_GET_SAND_ACCESS_STATUS,
         RPC_GET_SAND_USAGE_STATUS, RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL,
         RPC_LIST_GROK_BOT_AGENTS, RPC_POLL_GROK_BOT_USER_COMPUTER_REQUESTS,
         RPC_SEND_GROK_BOT_USER_MESSAGE, RPC_SET_GROK_BOT_AGENT_CLIENT_STATE,
-        RPC_SET_GROK_BOT_AGENT_PREFERENCE, RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
-        RPC_WATCH_GROK_BOT_TRANSCRIPTS, RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS,
-        RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE, SandAccessBlockReason, SandAccessState,
-        SendGrokBotUserMessageRequest, SendGrokBotUserMessageResponse,
-        SetGrokBotAgentClientStateResponse, SetGrokBotAgentPreferenceResponse,
-        SubmitGrokBotUserComputerResponsesRequest, SubmitGrokBotUserComputerResponsesResponse,
-        WatchGrokBotUserComputerConnected, WatchGrokBotUserComputerEventPayload,
-        WatchGrokBotUserComputerNotify, WatchGrokBotUserComputerRequestsEvent,
-        WithdrawGrokBotUserComputerPresenceResponse,
+        RPC_SET_GROK_BOT_AGENT_PLUGINS, RPC_SET_GROK_BOT_AGENT_PREFERENCE,
+        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES, RPC_WATCH_GROK_BOT_TRANSCRIPTS,
+        RPC_WATCH_GROK_BOT_USER_COMPUTER_REQUESTS, RPC_WITHDRAW_GROK_BOT_USER_COMPUTER_PRESENCE,
+        SandAccessBlockReason, SandAccessState, SendGrokBotUserMessageRequest,
+        SendGrokBotUserMessageResponse, SetGrokBotAgentClientStateResponse,
+        SetGrokBotAgentPluginsRequest, SetGrokBotAgentPluginsResponse,
+        SetGrokBotAgentPreferenceResponse, SubmitGrokBotUserComputerResponsesRequest,
+        SubmitGrokBotUserComputerResponsesResponse, WatchGrokBotUserComputerConnected,
+        WatchGrokBotUserComputerEventPayload, WatchGrokBotUserComputerNotify,
+        WatchGrokBotUserComputerRequestsEvent, WithdrawGrokBotUserComputerPresenceResponse,
     },
 };
 use liftgate_types::acp::AcpPromptBlock;
@@ -92,6 +94,9 @@ struct MockConnectState {
     transcript_tx: broadcast::Sender<Bytes>,
     computer_tx: broadcast::Sender<Bytes>,
     queued_computer_reqs: Mutex<VecDeque<GrokBotUserComputerQueuedRequest>>,
+    created_agents: Mutex<Vec<CreateGrokBotAgentRequest>>,
+    set_plugins_count: AtomicUsize,
+    add_skill_count: AtomicUsize,
     sent_messages: Mutex<Vec<SendGrokBotUserMessageRequest>>,
     deleted_agents: Mutex<Vec<String>>,
     submitted_mcp_results: Mutex<Vec<(String, DesktopMcpResult)>>,
@@ -108,6 +113,9 @@ impl MockConnectState {
             transcript_tx,
             computer_tx,
             queued_computer_reqs: Mutex::new(VecDeque::new()),
+            created_agents: Mutex::new(Vec::new()),
+            set_plugins_count: AtomicUsize::new(0),
+            add_skill_count: AtomicUsize::new(0),
             sent_messages: Mutex::new(Vec::new()),
             deleted_agents: Mutex::new(Vec::new()),
             submitted_mcp_results: Mutex::new(Vec::new()),
@@ -252,8 +260,9 @@ async fn spawn_mock_grok_bot_server(state: Arc<MockConnectState>) -> String {
         )
         .route(
             RPC_CREATE_GROK_BOT_TEMPORAL_AGENT,
-            post(|body: Bytes| async move {
+            post(|AxumState(st): AxumState<Arc<MockConnectState>>, body: Bytes| async move {
                 let req = CreateGrokBotAgentRequest::decode(&body).unwrap();
+                st.created_agents.lock().unwrap().push(req.clone());
                 proto_response(&CreateGrokBotAgentResponse {
                     agent: Some(GrokBotAgent {
                         id: req.agent_id.clone(),
@@ -263,6 +272,22 @@ async fn spawn_mock_grok_bot_server(state: Arc<MockConnectState>) -> String {
                     }),
                     harness: GrokBotAgentHarnessKind::Temporal,
                 })
+            }),
+        )
+        .route(
+            RPC_SET_GROK_BOT_AGENT_PLUGINS,
+            post(|AxumState(st): AxumState<Arc<MockConnectState>>, body: Bytes| async move {
+                let _ = SetGrokBotAgentPluginsRequest::decode(&body).unwrap();
+                st.set_plugins_count.fetch_add(1, Ordering::SeqCst);
+                proto_response(&SetGrokBotAgentPluginsResponse)
+            }),
+        )
+        .route(
+            RPC_ADD_GROK_BOT_AGENT_SKILL,
+            post(|AxumState(st): AxumState<Arc<MockConnectState>>, body: Bytes| async move {
+                let _ = AddGrokBotAgentSkillRequest::decode(&body).unwrap();
+                st.add_skill_count.fetch_add(1, Ordering::SeqCst);
+                proto_response(&AddGrokBotAgentSkillResponse)
             }),
         )
         .route(
@@ -965,7 +990,7 @@ async fn grok_bot_probe_discovers_models_marks_verified_and_reads_quota_with_est
     assert_eq!(probe["ok"], true);
     assert_eq!(probe["provider_id"], "grok-bot");
     assert_eq!(probe["driver"], "grok_bot");
-    assert_eq!(probe["models_discovered"], 3);
+    assert_eq!(probe["models_discovered"], 4);
 
     let (status, detail) = api(
         &router,
@@ -993,6 +1018,10 @@ async fn grok_bot_probe_discovers_models_marks_verified_and_reads_quota_with_est
         model_ids.first().copied(),
         Some("grok-bot-auto"),
         "grok-bot-auto must be the first advertised model: {models}"
+    );
+    assert!(
+        model_ids.contains(&"grok-bot-chat"),
+        "grok-bot-chat must appear in /p/grok-bot/v1/models: {models}"
     );
     assert!(
         model_ids.contains(&"grok-4.6"),
@@ -1734,4 +1763,200 @@ async fn grok_bot_extra_agent_id_pins_bot_and_keeps_ephemeral_titles_on_separate
         "ephemeral title bot must be deleted after completion: {deleted:?}"
     );
     assert!(!deleted.iter().any(|id| id == "pinned-user-bot-7"));
+}
+
+#[tokio::test]
+async fn grok_bot_native_chat_mode_routes_cleanly_strips_tools_and_preserves_literal_xml() {
+    let literal_reply = "已翻译：保留字面标签 <agy_tool_call>test</agy_tool_call> 原样输出。";
+    let mock = MockConnectState::new(MockSendMode::StreamReply {
+        preview_chunks: vec![literal_reply.to_owned()],
+    });
+    let endpoint = spawn_mock_grok_bot_server(Arc::clone(&mock)).await;
+    let reg = configure_grok_bot_registry(&endpoint);
+    let (router, telemetry) = build_test_router(reg, None);
+
+    // 1. Default `/v1/models` advertises BOTH `grok-bot-auto` and `grok-bot-chat`, and
+    //    `GET /v1/models/grok-bot-native` resolves the alias cleanly with 256k limits.
+    let (status, models) = api(&router, "GET", "/v1/models", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    let ids: Vec<&str> = models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(
+        ids.contains(&"grok-bot-auto") && ids.contains(&"grok-bot-chat"),
+        "default /v1/models must include both grok-bot-auto and grok-bot-chat: {models}"
+    );
+    let (status, card) = api(&router, "GET", "/v1/models/grok-bot-native", None, None).await;
+    assert_eq!(status, StatusCode::OK, "{card}");
+    assert_eq!(card["context_window"], 256_000, "{card}");
+
+    // 2. `POST /v1/responses` WITHOUT `/p/grok-bot` using `model: "grok-bot-chat"` and a dummy
+    //    client tool in `tools`: routes straight to `grok-bot`, drops client tools, omits
+    //    `<api_gateway_bridge_rules>` and `<developer_instructions>`, and preserves literal
+    //    `<agy_tool_call>test</agy_tool_call>` untouched!
+    let resp_chat = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-chat",
+                        "stream": false,
+                        "input": "Translate to Chinese: keep <agy_tool_call>test</agy_tool_call>",
+                        "tools": [{
+                            "type": "function",
+                            "name": "dummy_tool",
+                            "description": "must be ignored in native chat mode",
+                            "parameters": { "type": "object", "properties": {} }
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_chat.status(), StatusCode::OK);
+    let chat_json: Value =
+        serde_json::from_slice(&to_bytes(resp_chat.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let chat_text = chat_json["output"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(chat_text, literal_reply);
+
+    // 3. `POST /v1/messages` WITHOUT `/p/grok-bot` using alias `model: "grok-bot-native"` with
+    //    caller's own `system` prompt: keeps ONLY the caller's system prompt (zero bridge rules).
+    let resp_alias = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/messages")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-native",
+                        "max_tokens": 256,
+                        "system": "You are a literal translator.",
+                        "messages": [{ "role": "user", "content": "Hello" }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_alias.status(), StatusCode::OK);
+
+    // Inspect recorded Connect RPC traffic for both native-chat turns.
+    {
+        let created = mock.created_agents.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        for c in created.iter() {
+            assert!(
+                c.description.is_empty(),
+                "native chat bot must have empty description, got {:?}",
+                c.description
+            );
+        }
+        assert_eq!(mock.set_plugins_count.load(Ordering::SeqCst), 0);
+        assert_eq!(mock.add_skill_count.load(Ordering::SeqCst), 0);
+
+        let sent = mock.sent_messages.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        for s in sent.iter() {
+            assert_eq!(s.developer_mode, None);
+            assert_eq!(s.mcp_config_json, None);
+            assert_eq!(s.machine_id, None);
+            assert!(
+                !s.text.contains("<api_gateway_bridge_rules>"),
+                "native chat must never inject bridge rules: {}",
+                s.text
+            );
+            assert!(
+                !s.text.contains("<client_tools>"),
+                "native chat must never inject client_tools XML: {}",
+                s.text
+            );
+        }
+        assert!(
+            !sent[0].text.contains("<developer_instructions>"),
+            "no caller system prompt must yield zero <developer_instructions>: {}",
+            sent[0].text
+        );
+        assert_eq!(
+            sent[0].text,
+            "Translate to Chinese: keep <agy_tool_call>test</agy_tool_call>"
+        );
+        assert!(
+            sent[1].text.contains("You are a literal translator."),
+            "caller system prompt must be preserved verbatim: {}",
+            sent[1].text
+        );
+    }
+
+    let (_, _, _, recent_tasks) = telemetry.snapshot_tasks();
+    assert!(recent_tasks.len() >= 2);
+    for task in recent_tasks.iter().take(2) {
+        assert_eq!(task.provider_id, "grok-bot");
+        assert_eq!(task.resolved_model, "grok-bot-chat");
+    }
+
+    // 4. Instance-level `extra.native_chat = true` also enforces Native Pure-Chat Mode even when
+    //    calling `model: "grok-bot-auto"`.
+    let mock2 = MockConnectState::new(MockSendMode::StreamReply {
+        preview_chunks: vec!["Pure chat ok".to_owned()],
+    });
+    let endpoint2 = spawn_mock_grok_bot_server(Arc::clone(&mock2)).await;
+    let mut cfg2 = ProviderRegistryConfig::default();
+    let mut gb2 =
+        ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+    gb2.endpoint = Some(endpoint2);
+    gb2.auth = ApiKeySource::Stored;
+    gb2.extra.insert("native_chat".to_owned(), json!(true));
+    cfg2.upsert(gb2.clone());
+    let reg2 = ProviderRuntimeRegistry::in_memory(cfg2, None);
+    reg2.upsert_provider(gb2, Some(synthetic_grok_bot_vault_bundle()))
+        .unwrap();
+    let (router2, _telemetry2) = build_test_router(reg2, None);
+
+    let resp_extra = router2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/grok-bot/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "grok-bot-auto",
+                        "stream": false,
+                        "input": "Just chat",
+                        "tools": [{
+                            "type": "function",
+                            "name": "ignored_tool",
+                            "parameters": { "type": "object", "properties": {} }
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_extra.status(), StatusCode::OK);
+    let sent2 = mock2.sent_messages.lock().unwrap();
+    assert_eq!(sent2.len(), 1);
+    assert_eq!(sent2[0].developer_mode, None);
+    assert_eq!(sent2[0].mcp_config_json, None);
+    assert_eq!(sent2[0].machine_id, None);
+    assert_eq!(sent2[0].text, "Just chat");
+    assert_eq!(mock2.set_plugins_count.load(Ordering::SeqCst), 0);
+    assert_eq!(mock2.add_skill_count.load(Ordering::SeqCst), 0);
 }

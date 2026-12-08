@@ -89,12 +89,24 @@ the account of both; a copied key is independent from then on. `lg provider add
 so Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
 `https://api2.cursor.sh`. Because Grok Bot automatically routes its cloud agent
 model on standard accounts (`GetGrokBotAgentPreference.enabled == false`),
-Liftgate exposes the dedicated model ID `grok-bot-auto` (**Grok Bot Auto**,
-256K context window; `"grok-bot"` is also accepted as a caller model alias so
-both `-m grok-bot-auto` and `-m grok-bot` route straight to `grok-bot` in the
-default pool without colliding with `grok-acp`'s `grok-4.5`/`4.6`/`4.7`). When
-an account enables model selection (`enabled == true`), `grok-bot-auto` stays
-first followed by live `AiService/AvailableModels` entries. By default, the
+Liftgate exposes two dedicated model IDs: `grok-bot-auto` (**Grok Bot Auto**,
+coding-harness mode with client tool bridging and `<api_gateway_bridge_rules>`,
+256K context window; `"grok-bot"` is accepted as a caller alias) and
+`grok-bot-chat` (**Grok Bot Chat**, 100% Native Pure-Chat Mode for translation
+and direct API calls; `"grok-bot-native"` is accepted as a caller alias, or set
+`extra.native_chat: true` / `extra.chat_only: true` on an instance — also
+toggleable in the dashboard provider editor). Both route straight to `grok-bot`
+in the default pool without `-P grok-bot` and without colliding with
+`grok-acp`'s `grok-4.5`/`4.6`/`4.7`. In Native Pure-Chat Mode (`grok-bot-chat`
+or `extra.native_chat: true`), Liftgate drops caller client tools, omits
+`<api_gateway_bridge_rules>`, coding-harness bot descriptions, `AddGrokBotAgentSkill`,
+`SetGrokBotAgentPlugins`, `developer_mode`, `mcp_config_json`, and `machine_id`,
+and disables `IncrementalToolParser` so verbatim text (including literal
+`<agy_tool_call>` strings) streams untouched while Grok Bot's own cloud-native
+tools (web search, X search, cloud reasoning) stay 100% open; its warm sessions
+are isolated from `grok-bot-auto` bots. When an account enables model selection
+(`enabled == true`), `grok-bot-auto` and `grok-bot-chat` stay first followed by
+live `AiService/AvailableModels` entries. By default, the
 built-in `grok-bot` instance picks up `Grok Bot.app`'s own sign-in from
 `sand-secrets.json` (macOS
 `~/Library/Application Support/Grok Bot/sand-secrets.json`, Linux

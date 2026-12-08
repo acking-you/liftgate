@@ -35,11 +35,36 @@ const _: () = {
     );
 };
 
-/// Canonical synthetic auto-routed model identifier for `ProviderDriverKind::GrokBot`.
+/// Canonical synthetic auto-routed model identifier for `ProviderDriverKind::GrokBot`
+/// (coding-harness mode with client tool bridging and `<api_gateway_bridge_rules>`).
 pub const GROK_BOT_AUTO_MODEL_ID: &str = "grok-bot-auto";
 
+/// Canonical synthetic native pure-chat model identifier for `ProviderDriverKind::GrokBot`
+/// (zero client tool injection, zero bridge rules, Grok Bot's own cloud-native tools intact).
+pub const GROK_BOT_CHAT_MODEL_ID: &str = "grok-bot-chat";
+
+/// Returns `true` when `model` names Grok Bot's native pure-chat mode (`"grok-bot-chat"` or its
+/// `"grok-bot-native"` alias, ignoring case and any `@<instance>`, context-window tag, or effort
+/// suffix).
+#[must_use]
+pub fn is_grok_bot_chat_model(model: &str) -> bool {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let head = match trimmed.rsplit_once('@') {
+        Some((base, suffix)) if !base.is_empty() && !suffix.is_empty() => base,
+        _ => trimmed,
+    };
+    let without_window = strip_context_window_tag(head);
+    let base = strip_known_effort_suffix(without_window);
+    base.eq_ignore_ascii_case(GROK_BOT_CHAT_MODEL_ID)
+        || base.eq_ignore_ascii_case("grok-bot-native")
+}
+
 /// Normalizes caller-supplied Grok Bot model aliases (`"grok-bot"` → `"grok-bot-auto"`,
-/// preserving any `@<instance>` qualifier or trailing effort suffix).
+/// `"grok-bot-native"` → `"grok-bot-chat"`, preserving any `@<instance>` qualifier or trailing
+/// effort suffix).
 ///
 /// Returns `Cow::Borrowed` untouched for every other model ID.
 #[must_use]
@@ -53,24 +78,28 @@ pub fn normalize_grok_bot_model_alias(raw: &str) -> std::borrow::Cow<'_, str> {
         _ => (trimmed, None),
     };
     let (base, effort) = split_known_effort_suffix(head);
-    if base.eq_ignore_ascii_case("grok-bot") {
-        let mut out = String::with_capacity(
-            GROK_BOT_AUTO_MODEL_ID.len()
-                + effort.map_or(0, |e| 1 + e.as_suffix().len())
-                + qualifier.map_or(0, |q| 1 + q.len()),
-        );
-        out.push_str(GROK_BOT_AUTO_MODEL_ID);
-        if let Some(e) = effort {
-            out.push('-');
-            out.push_str(e.as_suffix());
-        }
-        if let Some(q) = qualifier {
-            out.push('@');
-            out.push_str(q);
-        }
-        return std::borrow::Cow::Owned(out);
+    let canonical = if base.eq_ignore_ascii_case("grok-bot") {
+        GROK_BOT_AUTO_MODEL_ID
+    } else if base.eq_ignore_ascii_case("grok-bot-native") {
+        GROK_BOT_CHAT_MODEL_ID
+    } else {
+        return std::borrow::Cow::Borrowed(raw);
+    };
+    let mut out = String::with_capacity(
+        canonical.len()
+            + effort.map_or(0, |e| 1 + e.as_suffix().len())
+            + qualifier.map_or(0, |q| 1 + q.len()),
+    );
+    out.push_str(canonical);
+    if let Some(e) = effort {
+        out.push('-');
+        out.push_str(e.as_suffix());
     }
-    std::borrow::Cow::Borrowed(raw)
+    if let Some(q) = qualifier {
+        out.push('@');
+        out.push_str(q);
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Advertised context window and client compaction threshold for the ACP transport.
@@ -920,15 +949,73 @@ mod tests {
             normalize_grok_bot_model_alias("grok-bot-auto"),
             "grok-bot-auto"
         );
+        assert_eq!(
+            normalize_grok_bot_model_alias("grok-bot-native"),
+            "grok-bot-chat"
+        );
+        assert_eq!(
+            normalize_grok_bot_model_alias("GROK-BOT-NATIVE"),
+            "grok-bot-chat"
+        );
+        assert_eq!(
+            normalize_grok_bot_model_alias("grok-bot-native@grok-bot-2"),
+            "grok-bot-chat@grok-bot-2"
+        );
+        assert_eq!(
+            normalize_grok_bot_model_alias("grok-bot-native-high"),
+            "grok-bot-chat-high"
+        );
+        assert_eq!(
+            normalize_grok_bot_model_alias("grok-bot-native-low@grok-bot-2"),
+            "grok-bot-chat-low@grok-bot-2"
+        );
+        assert_eq!(
+            normalize_grok_bot_model_alias("grok-bot-chat"),
+            "grok-bot-chat"
+        );
         assert_eq!(normalize_grok_bot_model_alias("grok-4.5"), "grok-4.5");
 
+        for chat_model in [
+            "grok-bot-chat",
+            "GROK-BOT-CHAT",
+            "grok-bot-chat-high",
+            "grok-bot-chat@grok-bot-2",
+            "grok-bot-chat-low@grok-bot-2",
+            "grok-bot-native",
+            "GROK-BOT-NATIVE-xhigh",
+            "grok-bot-native@grok-bot",
+        ] {
+            assert!(
+                is_grok_bot_chat_model(chat_model),
+                "`{chat_model}` must be recognized as native chat model"
+            );
+        }
+        for non_chat in [
+            "",
+            "grok-bot",
+            "grok-bot-auto",
+            "grok-4.5",
+            "claude-opus-5-5",
+        ] {
+            assert!(
+                !is_grok_bot_chat_model(non_chat),
+                "`{non_chat}` must not be recognized as native chat model"
+            );
+        }
+
         assert_eq!(context_limits("grok-bot-auto"), (256_000, 217_600));
+        assert_eq!(context_limits("grok-bot-chat"), (256_000, 217_600));
+        assert_eq!(context_limits("grok-bot-native"), (256_000, 217_600));
         assert_eq!(context_limits("grok-bot"), (256_000, 217_600));
 
         let mut catalog = sample_catalog();
         catalog.push(AvailableModel {
             model_id: "grok-bot-auto".to_owned(),
             name: "Grok Bot Auto".to_owned(),
+        });
+        catalog.push(AvailableModel {
+            model_id: "grok-bot-chat".to_owned(),
+            name: "Grok Bot Chat".to_owned(),
         });
         let default = ModelId::fallback_primary();
         assert_eq!(
@@ -938,6 +1025,14 @@ mod tests {
         assert_eq!(
             resolve_model_id(Some("grok-bot"), None, &catalog, &default).as_str(),
             "grok-bot-auto"
+        );
+        assert_eq!(
+            resolve_model_id(Some("grok-bot-chat"), None, &catalog, &default).as_str(),
+            "grok-bot-chat"
+        );
+        assert_eq!(
+            resolve_model_id(Some("grok-bot-native"), None, &catalog, &default).as_str(),
+            "grok-bot-chat"
         );
         assert_eq!(
             select_fastest_gemini_model(&catalog, &default).as_str(),

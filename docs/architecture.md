@@ -66,7 +66,11 @@ Two provider families then diverge:
   keeps one multiplexed `WatchGrokBotTranscripts` +
   `WatchGrokBotUserComputerRequests` Connect RPC worker per active instance on
   `api2.cursor.sh` behind a hidden Bridge Agent, advertising the dedicated
-  cloud auto-routed model `grok-bot-auto` (with `"grok-bot"` as a caller alias)
+  cloud auto-routed models `grok-bot-auto` (coding-harness mode, alias `"grok-bot"`)
+  and `grok-bot-chat` (100% Native Pure-Chat Mode, alias `"grok-bot-native"` or
+  instance `extra.native_chat: true`: zero client tool injection, zero bridge
+  rules/skills/plugins, `IncrementalToolParser` disabled, Grok Bot's own
+  cloud-native web/X search tools intact, isolated warm sessions),
   and routing client tool calls back over `desktop_mcp_op` in memory (with
   `shell`, `messages_op` and `url_file_transfer` disabled so host execution
   stays in the caller harness, falling back automatically to streaming XML
@@ -203,7 +207,7 @@ working directory.
 | `crates/liftgate-http-transport` | bounded HTTP/SSE and binary Connect (`HttpBinaryTransport`) transport shared by the native HTTP and Grok Bot providers |
 | `crates/liftgate-grok-bot-proto` | pure-data Connect Protocol v1 5-byte envelope codec, zero-`unsafe` Protobuf v3 wire encoder/decoder, `Grok Bot.app` client headers and `x-cursor-checksum`, and messages/transcript/`desktop_mcp_op` types for `GrokBotService`, `AiService` and `DashboardService`: no async runtime, HTTP or I/O |
 | `crates/liftgate-grok-bot-auth` | `Grok Bot.app` `sand-secrets.json` discovery, zero-popup `has_desktop_sign_in_configured`, cross-platform Chromium `safeStorage` (`OSCrypt`) decryption, official Cursor browser PKCE sign-in (`/loginDeepControl` + `/auth/poll`), `StoredGrokBotCredentials` vault format, and single-flight `/oauth/token` refresh (`GrokBotAuthCache`) |
-| `crates/liftgate-provider-grok-bot` | revisioned per-instance `GrokBotInstancePool` over Connect RPC on `api2.cursor.sh`: hidden Bridge Agent bootstrap (`grok-bot-auto` default), multiplexed `WatchGrokBotTranscripts` streaming and `WatchGrokBotUserComputerRequests` (`desktop_mcp_op`, plus streaming XML `<agy_tool_call>` fallback) reverse-MCP tool bridge, warm `(agent_id, session_id)` continuations, `GetSandAccessStatus` / `AiService/AvailableModels` probes, and `DashboardService/GetSandUsageStatus` plan quota |
+| `crates/liftgate-provider-grok-bot` | revisioned per-instance `GrokBotInstancePool` over Connect RPC on `api2.cursor.sh`: hidden Bridge Agent bootstrap (`grok-bot-auto` coding mode + `grok-bot-chat` / `extra.native_chat` Native Pure-Chat Mode), multiplexed `WatchGrokBotTranscripts` streaming and `WatchGrokBotUserComputerRequests` (`desktop_mcp_op`, plus streaming XML `<agy_tool_call>` fallback) reverse-MCP tool bridge, warm `(agent_id, session_id)` continuations, `GetSandAccessStatus` / `AiService/AvailableModels` probes, and `DashboardService/GetSandUsageStatus` plan quota |
 | `crates/liftgate-tool-parser` | streaming `<agy_tool_call>` parser and V4A `apply_patch` validator, unified-diff converter and repairer |
 | `crates/liftgate-types` | protocol, wire, provider and config types (`ProviderCapabilities`, `OptimizationPolicy`, route specs): no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (`mcp_lg_*`) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
