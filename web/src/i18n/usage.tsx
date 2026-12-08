@@ -180,6 +180,7 @@ const zh = {
       runsOut: (span: string) => `照此约 ${span}后用完`,
       spent: (usd: string) => `本窗口已花 ${usd}`,
       lowConfidence: "样本少",
+      unpriced: (n: number) => `未计入 ${n} 次未定价调用`,
       basis: (pct: string, windows: number, intervals: number) =>
         `依据 ${windows} 个窗口、${intervals} 段采样，共 ${pct} 的额度变化`,
     },
@@ -368,6 +369,7 @@ const en: UsageMessages = {
       runsOut: (span) => `runs out in ≈ ${span} at this pace`,
       spent: (usd) => `${usd} spent this window`,
       lowConfidence: "few samples",
+      unpriced: (n) => `${n} unpriced call(s) left out`,
       basis: (pct, windows, intervals) => `From ${pct} of quota used over ${windows} window(s), ${intervals} sampled spans`,
     },
   },

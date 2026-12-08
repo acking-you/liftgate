@@ -2,6 +2,7 @@ import * as React from "react";
 import { useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 
 export function CopyButton({
   value,
@@ -45,5 +46,27 @@ export function CopyButton({
       {copied ? <Check className="text-ok" /> : <Copy />}
       {label && <span>{copied ? m.common.copied : label}</span>}
     </button>
+  );
+}
+
+/** Values to copy, one per row: a label, the value and a copy button. */
+export function CopyRows({
+  rows,
+  labelClassName = "w-[4.5rem]",
+}: {
+  rows: ReadonlyArray<readonly [label: string, value: string]>;
+  /** Width of the label column, shared by every row. */
+  labelClassName?: string;
+}): React.JSX.Element {
+  return (
+    <div className="divide-y divide-line rounded-lg border border-line">
+      {rows.map(([label, value]) => (
+        <div key={label} className="flex items-center gap-3 py-1 pr-1 pl-3">
+          <span className={cn("shrink-0 truncate text-[12px] text-fg-3", labelClassName)}>{label}</span>
+          <code className="lg-num min-w-0 flex-1 truncate text-[12px] text-fg">{value}</code>
+          <CopyButton value={value} title={value} />
+        </div>
+      ))}
+    </div>
   );
 }

@@ -38,8 +38,8 @@ export function InstanceUsage({ providerId, all }: { providerId: string; all: Pr
     [t.periods.all, all],
   ];
   const models = (ranges.data?.d7?.models ?? []).slice(0, 6);
-  // A period without calls costs nothing; one still loading shows no figure yet.
-  const settled = ranges.status !== "loading";
+  // A period without calls costs nothing; one not read (yet) shows no figure.
+  const settled = ranges.status === "ready";
   return (
     <div className="@container flex flex-col gap-3">
       <dl className="m-0 grid grid-cols-2 gap-2 @min-[480px]:grid-cols-4">
@@ -48,7 +48,7 @@ export function InstanceUsage({ providerId, all }: { providerId: string; all: Pr
             <dt className="truncate text-[11.5px] text-fg-3">{label}</dt>
             <dd className="m-0">
               <div className="lg-num text-[15px] font-semibold text-fg">
-                {usage || settled ? formatUsd(usage?.cost_usd ?? 0) : "…"}
+                {usage || settled ? formatUsd(usage?.cost_usd ?? 0) : ranges.status === "loading" ? "…" : "—"}
               </div>
               <div className="lg-num truncate text-[11px] text-fg-4">{usage || settled ? t.calls(formatNumber(usage?.calls ?? 0)) : " "}</div>
             </dd>

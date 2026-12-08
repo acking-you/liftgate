@@ -531,6 +531,7 @@ function MeterUsd({
     const hours = exhausted ? null : runsOutBeforeReset(estimate, now);
     if (hours !== null) runsOut = u.runsOut(formatSpan(hours * 3_600_000, t));
     if (estimate.confidence === "low") parts.push(u.lowConfidence);
+    if (estimate.unpriced_calls > 0) parts.push(u.unpriced(estimate.unpriced_calls));
   } else if (estimate.observed_fraction > 0) {
     parts.push(u.collecting(formatPct(estimate.observed_fraction)));
   } else if (estimate.window_spend_usd) {
@@ -825,14 +826,16 @@ export function useQuota(provider?: ProviderTelemetrySummary, watching = true): 
   }
   useRefreshAfterResets(resets, refreshQuietly);
 
-  // Estimates follow every new quota answer and every priced call; reading them never starts a CLI.
+  // Estimates follow every new quota answer and every priced call, and the last hour's pace
+  // moves on while an instance idles; reading them never starts a CLI.
   const providerId = provider?.id;
   const estimatesKey = useMemo(() => ({ client, providerId }), [client, providerId]);
   const answeredAt = shown.map(({ row }) => row?.quota?.fetched_at_unix_ms ?? 0).join(",");
+  const paceTick = Math.floor(useMinuteClock() / (5 * MINUTE));
   const estimates = useRevisionResource(
     watching ? () => client.quotaEstimates(providerId ? { provider: providerId } : {}) : null,
     estimatesKey,
-    `${answeredAt}:${snapshot?.usage?.revision ?? 0}`,
+    `${answeredAt}:${snapshot?.usage?.revision ?? 0}:${paceTick}`,
   );
 
   return {

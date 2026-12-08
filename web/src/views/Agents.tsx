@@ -2,7 +2,7 @@ import * as React from "react";
 import { useId, useMemo, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { ProseBlock } from "@/components/CodeBlock";
-import { CopyButton } from "@/components/CopyButton";
+import { CopyButton, CopyRows } from "@/components/CopyButton";
 import {
   Button,
   Card,
@@ -19,6 +19,7 @@ import {
 import { useGateway } from "@/hooks/gateway";
 import { useResource } from "@/hooks/useResource";
 import { CONNECT_TABS, type ConnectTab, connectSnippets, filterOperations, operationTags } from "@/lib/agents";
+import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
 import type { AgentGuide, GuideOperation } from "@/types/guide";
 import type { ViewProps } from "@/views/types";
@@ -33,16 +34,6 @@ const KIND_TONE: Record<string, "neutral" | "accent" | "warn" | "ok"> = {
   draft: "accent",
   commit: "warn",
   immediate: "warn",
-};
-
-/** Where each snippet goes; `null`: a terminal. */
-const SNIPPET_FILE: Record<ConnectTab, string | null> = {
-  launcher: null,
-  codex: "~/.codex/config.toml",
-  claude: null,
-  opencode: "opencode.json",
-  json: "mcpServers",
-  rest: null,
 };
 
 /** A value with a copy button, for the endpoint list. */
@@ -63,13 +54,9 @@ function DocLink({ href, children }: { href: string; children: React.ReactNode }
   );
 }
 
-function ConnectCard({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.JSX.Element {
+function ConnectCard({ base, keyed, t }: { base: string; keyed: boolean; t: AgentsText }): React.JSX.Element {
   const [tab, setTab] = useState<ConnectTab>("launcher");
-  const snippets = useMemo(
-    () => connectSnippets(guide.base_url, guide.mcp.endpoint, guide.auth.required),
-    [guide.base_url, guide.mcp.endpoint, guide.auth.required],
-  );
-  const file = SNIPPET_FILE[tab];
+  const snippets = useMemo(() => connectSnippets(base, keyed), [base, keyed]);
   return (
     <Card title={t.connect.title} sub={t.connect.sub}>
       <div className="flex flex-col gap-3">
@@ -80,13 +67,32 @@ function ConnectCard({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.
           tabs={CONNECT_TABS.map((value) => ({ value, label: t.connect.tab[value] }))}
         />
         <p className="lg-hint m-0">{t.connect.hint[tab]}</p>
-        <ProseBlock text={snippets[tab]} title={file ? <code>{file}</code> : t.connect.terminal} maxHeight={null} />
+        {tab === "launcher" ? (
+          <CopyRows
+            labelClassName="w-36"
+            rows={snippets.launcher.map(({ title, text }) => [harnessMeta(title).label, text] as const)}
+          />
+        ) : (
+          snippets[tab].map(({ title, text }) => (
+            <ProseBlock key={title} text={text} title={title ? <code>{title}</code> : t.connect.terminal} maxHeight={null} />
+          ))
+        )}
       </div>
     </Card>
   );
 }
 
-function EndpointsCard({ guide, t, onOpenRouting }: { guide: AgentGuide; t: AgentsText; onOpenRouting: () => void }): React.JSX.Element {
+function EndpointsCard({
+  guide,
+  base,
+  t,
+  onOpenRouting,
+}: {
+  guide: AgentGuide;
+  base: string;
+  t: AgentsText;
+  onOpenRouting: () => void;
+}): React.JSX.Element {
   const { client } = useGateway();
   const routing = client.routing;
   const settings = useResource(routing ? () => routing.settings() : null, client);
@@ -97,15 +103,15 @@ function EndpointsCard({ guide, t, onOpenRouting }: { guide: AgentGuide; t: Agen
       <KV
         mono={false}
         items={[
-          [e.rest, <Copyable key="rest" value={guide.base_url} />],
-          [e.mcpHttp, <Copyable key="http" value={guide.mcp.endpoint} />],
+          [e.rest, <Copyable key="rest" value={base} />],
+          [e.mcpHttp, <Copyable key="http" value={`${base}/mcp`} />],
           [e.mcpStdio, <Copyable key="stdio" value={guide.mcp.stdio} />],
           [
             e.docs,
             <span key="docs" className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
-              <DocLink href={`${guide.base_url}/api/guide`}>/api/guide</DocLink>
-              <DocLink href={guide.openapi}>OpenAPI</DocLink>
-              <DocLink href={`${guide.base_url}/llms.txt`}>llms.txt</DocLink>
+              <DocLink href={`${base}/api/guide`}>/api/guide</DocLink>
+              <DocLink href={`${base}/api/openapi.json`}>OpenAPI</DocLink>
+              <DocLink href={`${base}/llms.txt`}>llms.txt</DocLink>
             </span>,
           ],
           [e.auth, guide.auth.required ? <code key="auth">{e.keyed}</code> : e.keyless],
@@ -138,7 +144,7 @@ function OperationsCard({ operations, t }: { operations: readonly GuideOperation
     <Card
       flush
       title={t.operations.title}
-      sub={t.operations.sub(operations.length)}
+      sub={t.operations.sub(operations.length, operations.filter((op) => op.mcp_tool).length)}
       actions={
         <>
           <Select
@@ -176,9 +182,11 @@ function OperationsCard({ operations, t }: { operations: readonly GuideOperation
                       <code className="text-[12px] [overflow-wrap:anywhere]">{op.path}</code>
                       <CopyButton value={`${op.method} ${op.path}`} />
                     </span>
+                    {/* Narrow screens drop the summary column: it goes under the path. */}
+                    <span className="block text-[12px] text-fg-3 min-[761px]:hidden">{op.summary}</span>
                   </td>
                   <td className="hide-sm">
-                    <code className="text-[11.5px] text-fg-3">{op.mcp_tool}</code>
+                    <code className="text-[11.5px] text-fg-3">{op.mcp_tool ?? "—"}</code>
                   </td>
                   <td>
                     <span title={op.needs_commit ? t.operations.needsCommit : undefined}>
@@ -277,7 +285,11 @@ function GuidePage({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.JS
   );
 }
 
-/** How an agent connects to Liftgate, every operation it can call, and the guide it reads. */
+/**
+ * How an agent connects to Liftgate, every operation it can call, and the guide it reads. URLs
+ * use the origin the dashboard reaches the gateway at, which is right behind a proxy too (the
+ * guide's own `base_url` is what the gateway saw in `Host`).
+ */
 export function AgentsView({ arg, navigate }: ViewProps): React.JSX.Element {
   const { client } = useGateway();
   const { m } = useI18n();
@@ -290,6 +302,7 @@ export function AgentsView({ arg, navigate }: ViewProps): React.JSX.Element {
   const g = guide.data;
   if (!g) return <Loading />;
 
+  const base = client.origin;
   const page: Page = PAGES.find((id) => id === arg) ?? "connect";
   return (
     <>
@@ -308,11 +321,11 @@ export function AgentsView({ arg, navigate }: ViewProps): React.JSX.Element {
         {page === "connect" && (
           <>
             <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-              <ConnectCard guide={g} t={t} />
-              <EndpointsCard guide={g} t={t} onOpenRouting={() => navigate("routing")} />
+              <ConnectCard base={base} keyed={g.auth.required} t={t} />
+              <EndpointsCard guide={g} base={base} t={t} onOpenRouting={() => navigate("routing")} />
             </div>
             <Card title={t.prompt.title} sub={t.prompt.sub}>
-              <ProseBlock text={t.prompt.text(g.base_url, g.auth.required)} maxHeight={null} />
+              <ProseBlock text={t.prompt.text(base, g.auth.required)} maxHeight={null} />
             </Card>
           </>
         )}

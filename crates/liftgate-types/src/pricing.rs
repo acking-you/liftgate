@@ -611,6 +611,15 @@ pub struct ProviderUsage {
     pub models: Vec<ModelUsage>,
 }
 
+/// What an instance's usage cost over a span of time, at the price book's prices.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spend {
+    /// Cost of the priced usage.
+    pub cost_usd: f64,
+    /// Calls on models without a price, which `cost_usd` leaves out.
+    pub unpriced_calls: u64,
+}
+
 /// Usage totals carried on the snapshot as `usage` (everything recorded) and served for a time
 /// range by `GET /api/telemetry/usage?from=&to=`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]

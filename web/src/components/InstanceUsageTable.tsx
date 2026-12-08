@@ -7,11 +7,19 @@ import { useI18n } from "@/lib/i18n";
 import { cacheShare, totalTokens } from "@/lib/stats";
 import type { ModelUsage, ProviderUsage } from "@/types/telemetry";
 
-function ModelRows({ models, instanceCost }: { models: readonly ModelUsage[]; instanceCost: number }): React.JSX.Element {
+function ModelRows({
+  models,
+  instanceCost,
+  label,
+}: {
+  models: readonly ModelUsage[];
+  instanceCost: number;
+  label: string;
+}): React.JSX.Element {
   const { m } = useI18n();
   const t = m.usage;
   return (
-    <table className="lg-table m-0 w-full">
+    <table className="lg-table m-0 w-full" aria-label={label}>
       <thead>
         <tr>
           <th>{t.col.model}</th>
@@ -126,8 +134,8 @@ export function InstanceUsageTable({
                 </tr>
                 {expanded && (
                   <tr>
-                    <td colSpan={10} className="bg-surface-2/40 !py-2" aria-label={t.instanceModels(p.provider_id)}>
-                      <ModelRows models={models} instanceCost={p.cost_usd} />
+                    <td colSpan={10} className="bg-surface-2/40 !py-2">
+                      <ModelRows models={models} instanceCost={p.cost_usd} label={t.instanceModels(p.provider_id)} />
                     </td>
                   </tr>
                 )}

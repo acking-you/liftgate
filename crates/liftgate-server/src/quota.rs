@@ -14,7 +14,7 @@ use liftgate_provider_registry::launch_revision;
 use liftgate_types::{
     config::ProxyUrl,
     provider::{ApiKeySource, ProviderId, ProviderProfileConfig},
-    quota::{ProviderQuota, QuotaReport},
+    quota::{ProviderQuota, QuotaReport, QuotaSnapshot},
 };
 use tokio::time::Instant;
 
@@ -25,34 +25,30 @@ use crate::{
     telemetry::TelemetryHub,
 };
 
-/// Keeps every current answer of `report` as a sample for the USD window estimates
-/// ([`TelemetryHub::quota_estimates`]); an answer seen before adds nothing.
-pub fn record_quota_samples(
-    telemetry: &TelemetryHub,
-    registry: &ProviderRuntimeRegistry,
-    report: &QuotaReport,
-) {
-    for quota in &report.providers {
-        // A last good answer kept through a passing failure was recorded when it was read.
-        if let (Some(snapshot), None) = (&quota.snapshot, &quota.error) {
-            record_quota_sample(
-                telemetry,
-                registry,
-                &quota.provider_id,
+/// The current answers of `report` as (instance, answer, when it was read). A last good answer
+/// kept through a passing failure is left out: it was recorded when it was read.
+pub fn current_answers(report: &QuotaReport) -> impl Iterator<Item = (&str, &QuotaSnapshot, u64)> {
+    report
+        .providers
+        .iter()
+        .filter(|quota| quota.error.is_none())
+        .filter_map(|quota| {
+            let snapshot = quota.snapshot.as_ref()?;
+            Some((
+                quota.provider_id.as_str(),
                 snapshot,
                 quota.fetched_at_unix_ms,
-            );
-        }
-    }
+            ))
+        })
 }
 
-/// Keeps one answer of `provider_id` as a sample, forgetting instances no longer configured.
-pub fn record_quota_sample(
+/// Keeps `answers` as samples for the USD window estimates
+/// ([`TelemetryHub::quota_estimates`]), forgetting instances no longer configured; an answer
+/// seen before adds nothing.
+pub fn record_quota_samples<'a>(
     telemetry: &TelemetryHub,
     registry: &ProviderRuntimeRegistry,
-    provider_id: &str,
-    snapshot: &liftgate_types::quota::QuotaSnapshot,
-    fetched_at_unix_ms: u64,
+    answers: impl IntoIterator<Item = (&'a str, &'a QuotaSnapshot, u64)>,
 ) {
     // Read before the telemetry lock is taken, so the two locks are never held together.
     let configured: std::collections::BTreeSet<String> = registry
@@ -61,9 +57,7 @@ pub fn record_quota_sample(
         .iter()
         .map(|p| p.id.as_str().to_owned())
         .collect();
-    telemetry.record_quota_sample(provider_id, snapshot, fetched_at_unix_ms, |id| {
-        configured.contains(id)
-    });
+    telemetry.record_quota_samples(answers, |id| configured.contains(id));
 }
 
 /// What a quota read needs from the running gateway besides the registry.

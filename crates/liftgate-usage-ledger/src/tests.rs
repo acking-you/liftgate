@@ -1,3 +1,5 @@
+use std::fs;
+
 use super::*;
 
 const DEC_1_2026: u64 = 1_796_112_000_000;
@@ -670,23 +672,31 @@ fn providers_list_their_own_models_and_spend_prorates_edge_buckets() {
         .map(|p| p.cost_usd(&usage))
         .unwrap_or_default();
     assert!(opus > 0.0);
+    let later = bucket_start + 4 * HISTORY_BUCKET_MS;
+    let claude = |m: &str| m.starts_with("claude");
     let whole = ledger.spend_between(
         &prices,
         "kiro",
-        bucket_start,
-        bucket_start + HISTORY_BUCKET_MS,
-        |m| m.starts_with("claude"),
+        (bucket_start, bucket_start + HISTORY_BUCKET_MS),
+        later,
+        claude,
     );
     assert!((whole.cost_usd - opus).abs() < 1e-9);
     // A third of the bucket counts a third of its cost; other instances never count.
-    let third = ledger.spend_between(
-        &prices,
-        "kiro",
+    let last_third = (
         bucket_start + 2 * HISTORY_BUCKET_MS / 3,
         bucket_start + 2 * HISTORY_BUCKET_MS,
-        |m| m.starts_with("claude"),
     );
+    let third = ledger.spend_between(&prices, "kiro", last_third, later, claude);
     assert!((third.cost_usd - opus / 3.0).abs() < 1e-9);
-    let none = ledger.spend_between(&prices, "openai", 0, u64::MAX, |_| true);
+    let none = ledger.spend_between(&prices, "openai", (0, u64::MAX), later, |_| true);
     assert_eq!(none, Spend::default());
+    // The bucket still filling holds usage up to now only: a span reaching now counts all of
+    // it, and one over its first half counts half.
+    let now = bucket_start + HISTORY_BUCKET_MS / 3;
+    let so_far = ledger.spend_between(&prices, "kiro", (bucket_start, now), now, claude);
+    assert!((so_far.cost_usd - opus).abs() < 1e-9);
+    let half = (bucket_start, bucket_start + HISTORY_BUCKET_MS / 6);
+    let half = ledger.spend_between(&prices, "kiro", half, now, claude);
+    assert!((half.cost_usd - opus / 2.0).abs() < 1e-9);
 }

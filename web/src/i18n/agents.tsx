@@ -58,7 +58,7 @@ const zh = {
   workflows: { title: "常见任务", sub: "每个任务的调用顺序；{id} 换成上一步返回的 id。", topic: "主题" },
   operations: {
     title: "全部操作",
-    sub: (n: number) => `${n} 个操作，每个也是一个 MCP 工具。`,
+    sub: (n: number, tools: number) => `${n} 个操作，其中 ${tools} 个也是 MCP 工具。`,
     search: "搜索路径、工具名或说明",
     tag: "分类",
     allTags: "全部分类",
@@ -133,7 +133,7 @@ const en: AgentsMessages = {
   workflows: { title: "Common tasks", sub: "The calls behind each task, in order; {id} is the id the previous step returned.", topic: "Topic" },
   operations: {
     title: "Every operation",
-    sub: (n) => `${n} operations, each also an MCP tool.`,
+    sub: (n, tools) => `${n} operations; ${tools} are also MCP tools.`,
     search: "Search paths, tool names or summaries",
     tag: "Area",
     allTags: "All areas",

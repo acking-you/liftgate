@@ -518,29 +518,29 @@ impl<T: Send + 'static> SnapshotWriter<T> {
 }
 
 pub(super) fn write_usage_snapshot(next: PreparedLedger, _: bool) -> bool {
-    match next.to_bytes() {
-        Ok(bytes) => match write_bytes_atomic_private(&next.path, &bytes) {
-            Ok(()) => true,
-            Err(err) => {
-                tracing::warn!(path = %next.path.display(), error = ?err, "failed to persist usage ledger");
-                false
-            }
-        },
+    write_serialized(&next.path, next.to_bytes(), "usage ledger")
+}
+
+/// Writes a ledger snapshot serialized outside the hub lock; whether `what` reached `path`.
+fn write_serialized(path: &Path, bytes: serde_json::Result<Vec<u8>>, what: &str) -> bool {
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
         Err(err) => {
-            tracing::warn!(error = ?err, "failed to serialize usage ledger");
+            tracing::warn!(error = ?err, "failed to serialize {what}");
+            return false;
+        }
+    };
+    match write_bytes_atomic_private(path, &bytes) {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::warn!(path = %path.display(), error = ?err, "failed to persist {what}");
             false
         }
     }
 }
 
 pub(super) fn write_quota_samples_snapshot(next: PreparedQuotaLedger, _: bool) -> bool {
-    match write_bytes_atomic_private(&next.path, next.bytes()) {
-        Ok(()) => true,
-        Err(err) => {
-            tracing::warn!(path = %next.path.display(), error = ?err, "failed to persist quota samples");
-            false
-        }
-    }
+    write_serialized(&next.path, next.to_bytes(), "quota samples")
 }
 
 pub(super) fn write_tool_failure_snapshot(

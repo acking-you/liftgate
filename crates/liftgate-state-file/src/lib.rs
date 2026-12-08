@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -27,6 +27,8 @@ pub enum StateFileError {
         #[source]
         source: serde_json::Error,
     },
+    #[error("`{}` is larger than {max_bytes} bytes", path.display())]
+    TooLarge { path: PathBuf, max_bytes: u64 },
     #[error("failed to create directory `{}`", path.display())]
     CreateDir {
         path: PathBuf,
@@ -72,6 +74,40 @@ pub fn read_json_strict<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, S
             });
         }
     };
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|source| StateFileError::Corrupt {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
+/// A file the gateway wrote and may have let grow: like [`read_json_strict`], reading at most
+/// `max_bytes` of it and refusing a larger one, so a damaged file cannot take the memory of the
+/// process that restores it.
+pub fn read_json_bounded<T: DeserializeOwned>(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Option<T>, StateFileError> {
+    let read = |source| StateFileError::Read {
+        path: path.to_path_buf(),
+        source,
+    };
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(read(err)),
+    };
+    let mut raw = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(read)?;
+    if u64::try_from(raw.len()).map_or(true, |len| len > max_bytes) {
+        return Err(StateFileError::TooLarge {
+            path: path.to_path_buf(),
+            max_bytes,
+        });
+    }
     serde_json::from_slice(&raw)
         .map(Some)
         .map_err(|source| StateFileError::Corrupt {
@@ -185,7 +221,19 @@ mod tests {
             Err(StateFileError::Corrupt { .. })
         ));
         assert_eq!(read_json_lenient::<u32>(&path), None);
+        assert!(matches!(
+            read_json_bounded::<u32>(&path, 64),
+            Err(StateFileError::Corrupt { .. })
+        ));
+        write_json_private(&path, &1234_u32).unwrap();
+        // "1234\n": five bytes.
+        assert_eq!(read_json_bounded::<u32>(&path, 5).unwrap(), Some(1234));
+        assert!(matches!(
+            read_json_bounded::<u32>(&path, 4),
+            Err(StateFileError::TooLarge { max_bytes: 4, .. })
+        ));
         remove_if_exists(&path).unwrap();
+        assert!(matches!(read_json_bounded::<u32>(&path, 64), Ok(None)));
         remove_if_exists(&path).unwrap();
         let leftovers = fs::read_dir(dir.join("nested")).unwrap().count();
         assert_eq!(leftovers, 0, "no temp file stays behind");

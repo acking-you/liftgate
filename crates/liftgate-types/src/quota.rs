@@ -244,7 +244,7 @@ pub struct QuotaMeterEstimate {
     pub window_mins: Option<u32>,
     /// Share left at the latest sample.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remaining: Option<f64>,
+    pub remaining: Option<RemainingFraction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at_unix_ms: Option<u64>,
     /// When the latest sample was read from the provider.

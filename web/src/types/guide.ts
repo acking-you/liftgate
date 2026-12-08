@@ -11,7 +11,8 @@ export interface GuideOperation {
   /** `read` changes nothing; `draft` edits a changeset; `commit` and `immediate` change the gateway. */
   kind: OperationKind;
   summary: string;
-  mcp_tool: string;
+  /** Absent for the operations only a person or the HTTP API may run. */
+  mcp_tool?: string;
   /** The operation only stages a change that a commit applies. */
   needs_commit?: boolean;
 }

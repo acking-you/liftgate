@@ -542,13 +542,9 @@ pub(super) async fn handle_get_quota<B: AcpBackend>(
     {
         return response;
     }
-    // `?provider=` names no provider: rejected, never read as "every provider".
-    let only = match raw_query_param(&uri, "provider") {
-        None => None,
-        Some(raw) => match liftgate_types::provider::ProviderId::try_new(raw) {
-            Ok(id) => Some(id),
-            Err(_) => return invalid_provider_id_response(),
-        },
+    let only = match provider_filter(&uri) {
+        Ok(only) => only,
+        Err(response) => return response,
     };
     let force =
         query_param(&uri, "refresh").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
@@ -562,8 +558,27 @@ pub(super) async fn handle_get_quota<B: AcpBackend>(
     let ctx = crate::quota::QuotaContext::for_gateway(&state);
     let registry = state.telemetry.provider_registry();
     let report = crate::quota::read_quota_report(Arc::clone(&registry), ctx, only, mode).await;
-    crate::quota::record_quota_samples(&state.telemetry, &registry, &report);
+    crate::quota::record_quota_samples(
+        &state.telemetry,
+        &registry,
+        crate::quota::current_answers(&report),
+    );
     Json(report).into_response()
+}
+
+/// The instance `?provider=` asks for, `None` without the parameter. A value that names no
+/// provider is refused, never read as "every provider".
+#[expect(
+    clippy::result_large_err,
+    reason = "the error is the refusal the handler returns as it is"
+)]
+fn provider_filter(uri: &Uri) -> Result<Option<liftgate_types::provider::ProviderId>, Response> {
+    raw_query_param(uri, "provider")
+        .map(|raw| {
+            liftgate_types::provider::ProviderId::try_new(raw)
+                .map_err(|_| invalid_provider_id_response())
+        })
+        .transpose()
 }
 
 /// Longest lookback `GET /api/telemetry/quota/estimates` accepts, in hours: what samples keep.
@@ -581,12 +596,9 @@ pub(super) async fn handle_get_quota_estimates<B: AcpBackend>(
     {
         return response;
     }
-    let only = match raw_query_param(&uri, "provider") {
-        None => None,
-        Some(raw) => match liftgate_types::provider::ProviderId::try_new(raw) {
-            Ok(id) => Some(id),
-            Err(_) => return invalid_provider_id_response(),
-        },
+    let only = match provider_filter(&uri) {
+        Ok(only) => only,
+        Err(response) => return response,
     };
     let lookback_hours = match query_param(&uri, "lookback_hours") {
         None => liftgate_quota_ledger::DEFAULT_LOOKBACK_MS / 3_600_000,

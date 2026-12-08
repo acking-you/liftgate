@@ -834,11 +834,7 @@ lg cc -P anthropic@passthrough
 
 # SDKs: the graph a harness is bound to applies automatically
 export OPENAI_BASE_URL="${client.origin}/v1"
-export ANTHROPIC_BASE_URL="${client.origin}"
-
-# Agents: the guide, then MCP
-curl ${client.origin}/api/guide
-lg cx --mcp`}
+export ANTHROPIC_BASE_URL="${client.origin}"`}
                   language="sh"
                   maxHeight={null}
                 />

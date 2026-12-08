@@ -569,7 +569,7 @@ impl TelemetryHub {
     #[must_use]
     pub fn usage_summary(&self) -> UsageSummary {
         let guard = self.lock_inner();
-        guard.usage.report(&guard.pricing, None).summary
+        guard.usage.summary(&guard.pricing)
     }
 
     /// Per-model usage and cost: everything recorded, or the usage within `[from, to)`.
@@ -586,23 +586,23 @@ impl TelemetryHub {
         guard.usage.series(&guard.pricing, bounds)
     }
 
-    /// Records the plan-quota answer `snapshot` that `provider_id` gave at `fetched_at_ms`, and
-    /// forgets the samples of every instance `alive` rejects (removed from `providers.json`).
-    pub fn record_quota_sample(
+    /// Records plan-quota answers (instance, answer, when it was read) as samples, and forgets
+    /// the samples of every instance `alive` rejects (removed from `providers.json`).
+    pub fn record_quota_samples<'a>(
         &self,
-        provider_id: &str,
-        snapshot: &liftgate_types::quota::QuotaSnapshot,
-        fetched_at_ms: u64,
+        answers: impl IntoIterator<Item = (&'a str, &'a liftgate_types::quota::QuotaSnapshot, u64)>,
         alive: impl Fn(&str) -> bool,
     ) {
         let prepared = {
             let mut guard = self.lock_inner();
-            let forgot = guard.quota_samples.retain_instances(&alive);
-            let recorded = alive(provider_id)
-                && guard
-                    .quota_samples
-                    .record(provider_id, snapshot, fetched_at_ms);
-            if forgot || recorded {
+            let mut changed = guard.quota_samples.retain_instances(&alive);
+            for (provider_id, snapshot, fetched_at_ms) in answers {
+                changed |= alive(provider_id)
+                    && guard
+                        .quota_samples
+                        .record(provider_id, snapshot, fetched_at_ms);
+            }
+            if changed {
                 guard.quota_samples.prepare_persist()
             } else {
                 None
@@ -633,11 +633,7 @@ impl TelemetryHub {
             .iter()
             .filter_map(|id| {
                 quota_samples.estimate(id, now_ms, lookback_ms, |from, to, models| {
-                    let spend = usage.spend_between(pricing, id, from, to, |m| models.takes(m));
-                    liftgate_quota_ledger::Spend {
-                        usd: spend.cost_usd,
-                        unpriced_calls: spend.unpriced_calls,
-                    }
+                    usage.spend_between(pricing, id, (from, to), now_ms, |m| models.takes(m))
                 })
             })
             .collect();

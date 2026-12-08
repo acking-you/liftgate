@@ -14,15 +14,14 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use liftgate_types::quota::{InstanceQuotaEstimate, MeterStatus, QuotaSnapshot};
+pub use liftgate_types::pricing::Spend;
+use liftgate_types::quota::{InstanceQuotaEstimate, MeterStatus, QuotaGroup, QuotaSnapshot};
 use serde::{Deserialize, Serialize};
 
 mod estimate;
-pub use estimate::{GroupModels, Spend, confidence_of};
+pub use estimate::{GroupModels, confidence_of};
 
 /// Most meters kept across all instances; the one sampled least recently goes first.
 pub const MAX_METERS: usize = 64;
@@ -42,6 +41,8 @@ const MAX_GROUP_METERS: usize = 8;
 const MAX_TEXT_BYTES: usize = 512;
 /// Largest samples file read back; a bigger one is ignored as corrupt.
 const MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
+/// A stored sample dated further than this past the present was read by a wrong clock.
+const CLOCK_SLACK_MS: u64 = 60 * 60 * 1000;
 const SCHEMA_VERSION: u32 = 1;
 
 const _: () = assert!(
@@ -53,12 +54,15 @@ const _: () = assert!(
     "the default lookback must not reach past what is kept"
 );
 
-/// Whether a meter applied when it was sampled.
+/// Whether a meter counted usage when it was sampled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SampleState {
     Active,
+    /// Used up: it cannot fall further, whatever is spent.
     Exhausted,
-    Paused,
+    /// Not counting: paused by the provider, or usage went elsewhere (plan usage blocked, or
+    /// another meter of its group used up, so the account ran on credits).
+    Held,
 }
 
 impl SampleState {
@@ -66,7 +70,7 @@ impl SampleState {
         match self {
             Self::Active => 0,
             Self::Exhausted => 1,
-            Self::Paused => 2,
+            Self::Held => 2,
         }
     }
 
@@ -74,8 +78,20 @@ impl SampleState {
         match code {
             0 => Some(Self::Active),
             1 => Some(Self::Exhausted),
-            2 => Some(Self::Paused),
+            2 => Some(Self::Held),
             _ => None,
+        }
+    }
+
+    /// Whether usage between a sample in this state and the next one in state `end` moved the
+    /// meter.
+    const fn counts_into(self, end: Self) -> bool {
+        match self {
+            Self::Active => match end {
+                Self::Active | Self::Exhausted => true,
+                Self::Held => false,
+            },
+            Self::Exhausted | Self::Held => false,
         }
     }
 }
@@ -97,14 +113,19 @@ impl Sample {
     }
 
     /// Whether `next` reads the same window: its share left did not come back, and it was read
-    /// before this sample said the window resets.
-    const fn continues_into(self, next: Self) -> bool {
-        next.remaining_ppm
-            <= self
+    /// before this sample said the window resets. Without a reset time, a gap as long as the
+    /// window (`window_ms`) may hide a reset.
+    fn continues_into(self, next: Self, window_ms: Option<u64>) -> bool {
+        let refilled = next.remaining_ppm
+            > self
                 .remaining_ppm
-                .saturating_add(estimate::REFILL_TOLERANCE_PPM)
-            && (self.resets_at == 0
-                || next.at < self.resets_at.saturating_add(estimate::RESET_TOLERANCE_MS))
+                .saturating_add(estimate::REFILL_TOLERANCE_PPM);
+        let past_reset = if self.resets_at > 0 {
+            next.at >= self.resets_at.saturating_add(estimate::RESET_TOLERANCE_MS)
+        } else {
+            window_ms.is_some_and(|window| next.at.saturating_sub(self.at) >= window)
+        };
+        !refilled && !past_reset
     }
 }
 
@@ -116,7 +137,7 @@ fn to_ppm(remaining: f64) -> u32 {
 
 /// A sample on disk: `[at, remaining_ppm, resets_at, state]`, compact; a malformed one is
 /// dropped on load.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(from = "Vec<u64>", into = "[u64; 4]")]
 struct WireSample(Option<Sample>);
 
@@ -179,7 +200,7 @@ impl Track {
             if sample.at - last.at < MIN_SAMPLE_SPACING_MS
                 && last.state == sample.state
                 && last.resets_at == sample.resets_at
-                && last.continues_into(sample)
+                && last.continues_into(sample, self.window_ms())
             {
                 return false;
             }
@@ -193,6 +214,11 @@ impl Track {
 
     fn last_at(&self) -> u64 {
         self.samples.back().map_or(0, |s| s.at)
+    }
+
+    fn window_ms(&self) -> Option<u64> {
+        self.window_mins
+            .map(|mins| u64::from(mins).saturating_mul(60_000))
     }
 }
 
@@ -209,7 +235,7 @@ struct GroupLayout {
     meters: Vec<String>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct PersistedTrack {
     instance: String,
     group: String,
@@ -223,7 +249,7 @@ struct PersistedTrack {
 }
 
 /// On-disk form of [`QuotaLedger`] (`quota-samples.json`).
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct PersistedLedger {
     #[serde(default)]
     version: u32,
@@ -233,20 +259,23 @@ struct PersistedLedger {
     tracks: Vec<PersistedTrack>,
 }
 
-/// A samples snapshot taken under the caller's lock and written outside it.
+/// A samples snapshot taken under the caller's lock and serialized by the writer outside it.
 #[derive(Debug)]
 pub struct PreparedQuotaLedger {
     pub path: PathBuf,
     /// Orders concurrent writers: only a newer snapshot may replace the file.
     pub seq: u64,
-    bytes: Vec<u8>,
+    payload: PersistedLedger,
 }
 
 impl PreparedQuotaLedger {
-    /// The compact JSON to write.
-    #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
+    /// Compact JSON of the snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns the serializer error, which only a broken writer can produce.
+    pub fn to_bytes(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&self.payload)
     }
 }
 
@@ -269,38 +298,16 @@ fn bounded(text: &str) -> String {
 }
 
 fn read_persisted(path: &Path) -> Option<PersistedLedger> {
-    let file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(err) => {
-            tracing::warn!(path = %path.display(), error = ?err, "failed to open quota samples");
-            return None;
-        }
-    };
-    let mut raw = Vec::new();
-    if let Err(err) = file
-        .take(MAX_FILE_BYTES.saturating_add(1))
-        .read_to_end(&mut raw)
-    {
-        tracing::warn!(path = %path.display(), error = ?err, "failed to read quota samples");
-        return None;
-    }
-    if u64::try_from(raw.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
-        tracing::warn!(path = %path.display(), "quota samples file too large, ignoring it");
-        return None;
-    }
-    match serde_json::from_slice(&raw) {
-        Ok(persisted) => Some(persisted),
-        Err(err) => {
-            tracing::warn!(path = %path.display(), error = ?err, "quota samples file is corrupt, starting over");
-            None
-        }
-    }
+    liftgate_state_file::read_json_bounded(path, MAX_FILE_BYTES).unwrap_or_else(|err| {
+        tracing::warn!(error = ?err, "quota samples unreadable; starting over");
+        None
+    })
 }
 
 impl QuotaLedger {
     /// Restores the samples persisted at `path` (kept in memory only without one), dropping
-    /// those older than [`RETENTION_MS`] before `now_ms`.
+    /// those older than [`RETENTION_MS`] before `now_ms` and those dated after it (a sample
+    /// from a clock that ran ahead would keep every later one out).
     #[must_use]
     pub fn load(path: Option<PathBuf>, now_ms: u64) -> Self {
         let mut ledger = Self {
@@ -322,7 +329,13 @@ impl QuotaLedger {
                 group: bounded(&track.group),
                 meter: bounded(&track.meter),
             };
-            let mut samples: Vec<Sample> = track.samples.into_iter().filter_map(|s| s.0).collect();
+            let latest = now_ms.saturating_add(CLOCK_SLACK_MS);
+            let mut samples: Vec<Sample> = track
+                .samples
+                .into_iter()
+                .filter_map(|s| s.0)
+                .filter(|s| s.at <= latest)
+                .collect();
             samples.sort_by_key(|s| s.at);
             samples.dedup_by_key(|s| s.at);
             let skip = samples.len().saturating_sub(MAX_SAMPLES_PER_METER);
@@ -347,37 +360,30 @@ impl QuotaLedger {
         if instance.is_empty() {
             return false;
         }
-        let layout: Vec<GroupLayout> = snapshot
+        let groups: Vec<&QuotaGroup> = snapshot
             .groups
             .iter()
             .filter(|g| !g.meters.is_empty())
             .take(MAX_GROUPS)
-            .map(|g| GroupLayout {
-                id: bounded(&g.id),
-                label: bounded(&g.label),
-                models: g.models.as_deref().map(bounded),
-                meters: g
-                    .meters
-                    .iter()
-                    .take(MAX_GROUP_METERS)
-                    .map(|m| bounded(&m.id))
-                    .collect(),
-            })
             .collect();
         let mut changed = false;
-        if self.layouts.get(&instance) != Some(&layout) {
-            self.layouts.insert(instance.clone(), layout);
-            changed = true;
-        }
-        for group in snapshot.groups.iter().take(MAX_GROUPS) {
+        for group in &groups {
+            // While plan usage is blocked or one meter of the group is used up, the account
+            // runs on credits: the other meters stand still whatever is spent.
+            let held = snapshot.blocked
+                || group
+                    .meters
+                    .iter()
+                    .any(|m| m.status == MeterStatus::Exhausted);
             for meter in group.meters.iter().take(MAX_GROUP_METERS) {
                 let Some(remaining) = meter.remaining else {
                     continue;
                 };
                 let state = match meter.status {
+                    MeterStatus::Active if held => SampleState::Held,
                     MeterStatus::Active => SampleState::Active,
                     MeterStatus::Exhausted => SampleState::Exhausted,
-                    MeterStatus::Paused => SampleState::Paused,
+                    MeterStatus::Paused => SampleState::Held,
                     MeterStatus::Unknown => continue,
                 };
                 let sample = Sample {
@@ -401,6 +407,27 @@ impl QuotaLedger {
                 changed |= track.push(sample);
             }
         }
+        // An instance without a sample keeps no layout: nothing could be estimated for it.
+        if self.tracks.keys().any(|key| key.instance == instance) {
+            let layout: Vec<GroupLayout> = groups
+                .iter()
+                .map(|g| GroupLayout {
+                    id: bounded(&g.id),
+                    label: bounded(&g.label),
+                    models: g.models.as_deref().map(bounded),
+                    meters: g
+                        .meters
+                        .iter()
+                        .take(MAX_GROUP_METERS)
+                        .map(|m| bounded(&m.id))
+                        .collect(),
+                })
+                .collect();
+            if self.layouts.get(&instance) != Some(&layout) {
+                self.layouts.insert(instance, layout);
+                changed = true;
+            }
+        }
         self.prune(fetched_at_ms);
         self.evict_beyond_cap();
         changed
@@ -416,7 +443,8 @@ impl QuotaLedger {
 
     /// The estimates of `instance`'s meters, in the order its provider last listed them;
     /// `None` when it was never sampled. `spend(from, to, models)` is what the instance's usage
-    /// of the models `models` takes cost within `[from, to)`.
+    /// of the models `models` takes cost within `[from, to)`. A group that does not say which
+    /// models draw from it, beside other groups, gets none ([`GroupModels`]).
     #[must_use]
     pub fn estimate(
         &self,
@@ -428,7 +456,9 @@ impl QuotaLedger {
         let layout = self.layouts.get(instance)?;
         let mut meters = Vec::new();
         for group in layout {
-            let models = GroupModels::new(layout, &group.id);
+            let Some(models) = GroupModels::new(layout, &group.id) else {
+                continue;
+            };
             for meter in &group.meters {
                 let key = MeterKey {
                     instance: instance.to_owned(),
@@ -455,38 +485,29 @@ impl QuotaLedger {
         })
     }
 
-    /// Snapshot for an atomic rewrite of the samples file; `None` when kept in memory only or
-    /// when it cannot be serialized.
+    /// Snapshot for an atomic rewrite of the samples file; `None` when kept in memory only.
     pub fn prepare_persist(&mut self) -> Option<PreparedQuotaLedger> {
         let path = self.path.clone()?;
-        let persisted = PersistedLedger {
-            version: SCHEMA_VERSION,
-            layouts: self.layouts.clone(),
-            tracks: self
-                .tracks
-                .iter()
-                .map(|(key, track)| PersistedTrack {
-                    instance: key.instance.clone(),
-                    group: key.group.clone(),
-                    meter: key.meter.clone(),
-                    label: track.label.clone(),
-                    window_mins: track.window_mins,
-                    samples: track.samples.iter().map(|s| WireSample(Some(*s))).collect(),
-                })
-                .collect(),
-        };
-        let bytes = match serde_json::to_vec(&persisted) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                tracing::warn!(error = ?err, "failed to serialize quota samples");
-                return None;
-            }
-        };
         self.persist_seq = self.persist_seq.saturating_add(1);
         Some(PreparedQuotaLedger {
             path,
             seq: self.persist_seq,
-            bytes,
+            payload: PersistedLedger {
+                version: SCHEMA_VERSION,
+                layouts: self.layouts.clone(),
+                tracks: self
+                    .tracks
+                    .iter()
+                    .map(|(key, track)| PersistedTrack {
+                        instance: key.instance.clone(),
+                        group: key.group.clone(),
+                        meter: key.meter.clone(),
+                        label: track.label.clone(),
+                        window_mins: track.window_mins,
+                        samples: track.samples.iter().map(|s| WireSample(Some(*s))).collect(),
+                    })
+                    .collect(),
+            },
         })
     }
 

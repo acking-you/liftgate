@@ -1020,7 +1020,7 @@ fn quota_samples_and_priced_usage_estimate_each_window_in_usd() {
     };
     let hub = TelemetryHub::new();
     let id = "codex-app-server".to_owned();
-    hub.record_quota_sample(&id, &answer(1.0), t0, |_| true);
+    hub.record_quota_samples([(id.as_str(), &answer(1.0), t0)], |_| true);
     let usage = UsageTokens {
         input: 2_000_000,
         output: 1_000_000,
@@ -1038,7 +1038,7 @@ fn quota_samples_and_priced_usage_estimate_each_window_in_usd() {
     };
     assert!(cost > 0.0);
     // The quarter hour used a tenth of the window: a window is worth ten times its cost.
-    hub.record_quota_sample(&id, &answer(0.9), t0 + bucket, |_| true);
+    hub.record_quota_samples([(id.as_str(), &answer(0.9), t0 + bucket)], |_| true);
     let report = hub.quota_estimates(std::slice::from_ref(&id), t0 + bucket, 7 * 24 * 60 * MINUTE);
     let Some(meter) = report.instances.first().and_then(|i| i.meters.first()) else {
         panic!("the instance was sampled");
@@ -1049,7 +1049,7 @@ fn quota_samples_and_priced_usage_estimate_each_window_in_usd() {
     assert!((meter.remaining_usd.unwrap_or_default() - cost * 9.0).abs() < 1e-6);
 
     // Once the instance is gone from providers.json, its samples go too.
-    hub.record_quota_sample("grok-acp", &answer(1.0), t0 + bucket, |other| {
+    hub.record_quota_samples([("grok-acp", &answer(1.0), t0 + bucket)], |other| {
         other == "grok-acp"
     });
     let report = hub.quota_estimates(std::slice::from_ref(&id), t0 + bucket, 7 * 24 * 60 * MINUTE);

@@ -1241,6 +1241,7 @@ version = "0.3.22"
 name = "liftgate-quota-ledger"
 version = "0.3.22"
 dependencies = [
+ "liftgate-state-file",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -1494,6 +1495,7 @@ dependencies = [
 name = "liftgate-usage-ledger"
 version = "0.3.22"
 dependencies = [
+ "liftgate-state-file",
  "liftgate-types",
  "serde",
  "serde_json",

@@ -1,3 +1,5 @@
+use std::fs;
+
 use liftgate_types::quota::{
     EstimateConfidence, MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot, RemainingFraction,
 };
@@ -50,9 +52,24 @@ fn five_hour(remaining: f64, resets_at: u64) -> QuotaSnapshot {
 /// $1 per minute of usage, spread evenly.
 fn per_minute(from: u64, to: u64, _: &GroupModels) -> Spend {
     Spend {
-        usd: (to.saturating_sub(from) / MIN) as f64,
+        cost_usd: (to.saturating_sub(from) / MIN) as f64,
         unpriced_calls: 0,
     }
+}
+
+/// The estimate of `instance`'s first meter at `now`, at $1 per minute.
+fn first_meter(
+    ledger: &QuotaLedger,
+    instance: &str,
+    now: u64,
+) -> liftgate_types::quota::QuotaMeterEstimate {
+    let Some(estimate) = ledger
+        .estimate(instance, now, DEFAULT_LOOKBACK_MS, per_minute)
+        .and_then(|e| e.meters.into_iter().next())
+    else {
+        panic!("the meter was sampled");
+    };
+    estimate
 }
 
 #[test]
@@ -78,13 +95,7 @@ fn the_window_is_what_was_spent_divided_by_the_share_used() {
     for (minutes, remaining) in [(0, 1.0), (20, 0.94), (40, 0.87), (60, 0.8)] {
         ledger.record("codex", &five_hour(remaining, reset), T0 + minutes * MIN);
     }
-    let now = T0 + 60 * MIN;
-    let estimate = ledger
-        .estimate("codex", now, DEFAULT_LOOKBACK_MS, per_minute)
-        .and_then(|e| e.meters.into_iter().next());
-    let Some(estimate) = estimate else {
-        panic!("the meter was sampled");
-    };
+    let estimate = first_meter(&ledger, "codex", T0 + 60 * MIN);
     assert_eq!(estimate.intervals, 3);
     assert_eq!(estimate.windows, 1);
     assert!((estimate.observed_fraction - 0.2).abs() < 1e-9);
@@ -98,6 +109,78 @@ fn the_window_is_what_was_spent_divided_by_the_share_used() {
     assert_eq!(estimate.window_start_unix_ms, Some(T0));
     assert!((estimate.window_spend_usd.unwrap_or_default() - 60.0).abs() < 1e-9);
     assert!((estimate.last_hour_usd - 60.0).abs() < 1e-9);
+    // Once that window has reset, nothing says when the current one began.
+    let later = first_meter(&ledger, "codex", reset + MIN);
+    assert_eq!(later.window_start_unix_ms, None);
+    assert_eq!(later.window_spend_usd, None);
+}
+
+#[test]
+fn rounding_up_and_down_between_samples_adds_no_share() {
+    let mut ledger = QuotaLedger::default();
+    let reset = T0 + 5 * HOUR;
+    // The meter wobbles by 0.4 % around a fall from 1.0 to 0.8.
+    for (minutes, remaining) in [(0, 1.0), (15, 0.9), (30, 0.904), (45, 0.9), (60, 0.8)] {
+        ledger.record("codex", &five_hour(remaining, reset), T0 + minutes * MIN);
+    }
+    let estimate = first_meter(&ledger, "codex", T0 + 60 * MIN);
+    assert_eq!(estimate.intervals, 4);
+    assert!((estimate.observed_fraction - 0.2).abs() < 1e-9);
+    assert!((estimate.window_usd.unwrap_or_default() - 300.0).abs() < 1e-6);
+}
+
+#[test]
+fn a_meter_that_stands_still_while_usage_goes_elsewhere_does_not_count() {
+    let reset = T0 + 5 * HOUR;
+    let week = T0 + 100 * HOUR;
+    let answer = |five: f64, weekly: f64, blocked: bool| QuotaSnapshot {
+        blocked,
+        ..snapshot(vec![(
+            "codex",
+            None,
+            vec![
+                meter("primary", 300, five, reset),
+                meter("secondary", 10_080, weekly, week),
+            ],
+        )])
+    };
+    // The week is used up after half an hour: the next hour runs on credits, and the 5-hour
+    // meter stands still at 0.9 while $60 more is spent.
+    let mut ledger = QuotaLedger::default();
+    ledger.record("codex", &answer(1.0, 0.1, false), T0);
+    ledger.record("codex", &answer(0.9, 0.0, false), T0 + 30 * MIN);
+    ledger.record("codex", &answer(0.9, 0.0, false), T0 + 90 * MIN);
+    let estimate = first_meter(&ledger, "codex", T0 + 90 * MIN);
+    assert_eq!(estimate.intervals, 0);
+    assert_eq!(estimate.window_usd, None);
+
+    // The same while the provider says plan usage is blocked.
+    let mut ledger = QuotaLedger::default();
+    ledger.record("codex", &answer(1.0, 1.0, false), T0);
+    ledger.record("codex", &answer(0.9, 0.98, false), T0 + 30 * MIN);
+    ledger.record("codex", &answer(0.9, 0.98, true), T0 + 60 * MIN);
+    ledger.record("codex", &answer(0.9, 0.98, true), T0 + 120 * MIN);
+    let estimate = first_meter(&ledger, "codex", T0 + 120 * MIN);
+    assert_eq!(estimate.intervals, 1);
+    assert!((estimate.observed_usd - 30.0).abs() < 1e-9);
+    assert!((estimate.window_usd.unwrap_or_default() - 300.0).abs() < 1e-6);
+}
+
+#[test]
+fn without_a_reset_time_a_gap_as_long_as_the_window_is_not_one_window() {
+    let no_reset = |remaining: f64| {
+        let mut meter = meter("primary", 300, remaining, 0);
+        meter.resets_at_unix_ms = None;
+        snapshot(vec![("codex", None, vec![meter])])
+    };
+    let mut ledger = QuotaLedger::default();
+    ledger.record("codex", &no_reset(1.0), T0);
+    ledger.record("codex", &no_reset(0.9), T0 + 30 * MIN);
+    // Six hours later the share is lower still, but a reset may lie in between.
+    ledger.record("codex", &no_reset(0.5), T0 + 6 * HOUR + 30 * MIN);
+    let estimate = first_meter(&ledger, "codex", T0 + 7 * HOUR);
+    assert_eq!(estimate.intervals, 1);
+    assert!((estimate.observed_fraction - 0.1).abs() < 1e-9);
 }
 
 #[test]
@@ -112,12 +195,7 @@ fn resets_exhausted_starts_and_short_observations_do_not_count() {
     // After the reset the share comes back: the span across it is not a window's usage.
     ledger.record("codex", &five_hour(1.0, second), first + MIN);
     ledger.record("codex", &five_hour(0.9, second), first + 31 * MIN);
-    let Some(estimate) = ledger
-        .estimate("codex", first + 31 * MIN, DEFAULT_LOOKBACK_MS, per_minute)
-        .and_then(|e| e.meters.into_iter().next())
-    else {
-        panic!("the meter was sampled");
-    };
+    let estimate = first_meter(&ledger, "codex", first + 31 * MIN);
     // Two spans of 30 minutes each used 0.1: $60 over 0.2.
     assert_eq!(estimate.intervals, 2);
     assert_eq!(estimate.windows, 2);
@@ -128,12 +206,7 @@ fn resets_exhausted_starts_and_short_observations_do_not_count() {
     let mut ledger = QuotaLedger::default();
     ledger.record("codex", &five_hour(1.0, first), T0);
     ledger.record("codex", &five_hour(0.99, first), T0 + 10 * MIN);
-    let Some(estimate) = ledger
-        .estimate("codex", T0 + 10 * MIN, DEFAULT_LOOKBACK_MS, per_minute)
-        .and_then(|e| e.meters.into_iter().next())
-    else {
-        panic!("the meter was sampled");
-    };
+    let estimate = first_meter(&ledger, "codex", T0 + 10 * MIN);
     assert_eq!(estimate.confidence, EstimateConfidence::None);
     assert_eq!(estimate.window_usd, None);
     assert!((estimate.observed_usd - 10.0).abs() < 1e-9);
@@ -166,7 +239,7 @@ fn several_groups_split_usage_by_model_family() {
         ("o4-mini", 7.0),
     ];
     let spend = |from: u64, to: u64, models: &GroupModels| Spend {
-        usd: if to > from && from <= T0 {
+        cost_usd: if to > from && from <= T0 {
             usage
                 .iter()
                 .filter(|(model, _)| models.takes(model))
@@ -190,6 +263,40 @@ fn several_groups_split_usage_by_model_family() {
     assert!((windows[0].1.unwrap_or_default() - 20.0).abs() < 1e-6);
     assert_eq!(windows[1].0, "3p-5h");
     assert!((windows[1].1.unwrap_or_default() - 50.0).abs() < 1e-6);
+
+    // Codex's limits by id do not say which models draw from them: with several, the share of
+    // the instance's usage each one took is unknown, so none gets an estimate.
+    let limits = |main: f64, spark: f64| {
+        snapshot(vec![
+            ("codex", None, vec![meter("primary", 300, main, reset)]),
+            (
+                "GPT-5.3-Codex-Spark",
+                None,
+                vec![meter("primary", 300, spark, reset)],
+            ),
+        ])
+    };
+    let mut ledger = QuotaLedger::default();
+    ledger.record("codex", &limits(1.0, 1.0), T0);
+    ledger.record("codex", &limits(0.5, 0.9), T0 + HOUR);
+    let estimates = ledger.estimate("codex", T0 + HOUR, DEFAULT_LOOKBACK_MS, per_minute);
+    assert!(estimates.is_some_and(|e| e.meters.is_empty()));
+}
+
+#[test]
+fn an_answer_without_a_share_left_keeps_nothing() {
+    let mut unread = meter("primary", 300, 1.0, T0 + 5 * HOUR);
+    unread.remaining = None;
+    let answer = snapshot(vec![("grok", None, vec![unread])]);
+    let mut ledger = QuotaLedger::default();
+    // Nothing to sample: no layout either, so the next identical answer changes nothing too.
+    assert!(!ledger.record("grok", &answer, T0));
+    assert!(!ledger.record("grok", &answer, T0 + 10 * MIN));
+    assert!(
+        ledger
+            .estimate("grok", T0 + 10 * MIN, DEFAULT_LOOKBACK_MS, per_minute)
+            .is_none()
+    );
 }
 
 #[test]
@@ -209,17 +316,19 @@ fn samples_survive_a_restart_and_removed_instances_are_forgotten() {
     let Some(prepared) = ledger.prepare_persist() else {
         panic!("a ledger with a path persists");
     };
-    assert!(fs::write(&prepared.path, prepared.bytes()).is_ok());
+    let Ok(bytes) = prepared.to_bytes() else {
+        panic!("samples serialize");
+    };
+    assert!(fs::write(&prepared.path, bytes).is_ok());
 
     let mut restored = QuotaLedger::load(Some(path.clone()), T0 + HOUR);
-    let estimate = restored
-        .estimate("codex", T0 + HOUR, DEFAULT_LOOKBACK_MS, per_minute)
-        .and_then(|e| e.meters.into_iter().next());
-    assert!(
-        estimate
-            .and_then(|e| e.window_usd)
-            .is_some_and(|w| (w - 300.0).abs() < 1e-6)
-    );
+    let estimate = first_meter(&restored, "codex", T0 + HOUR);
+    assert!((estimate.window_usd.unwrap_or_default() - 300.0).abs() < 1e-6);
+    // Read back by a clock two hours behind, the later sample is from the future: dropped, so
+    // it cannot keep new samples out.
+    let mut behind = QuotaLedger::load(Some(path.clone()), T0 - HOUR);
+    assert_eq!(first_meter(&behind, "codex", T0).intervals, 0);
+    assert!(behind.record("codex", &five_hour(0.9, reset), T0 + 10 * MIN));
     assert!(restored.retain_instances(|id| id == "codex"));
     assert!(
         restored

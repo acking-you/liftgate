@@ -15,6 +15,8 @@ export function demoGuide(): AgentGuide {
     summary: string,
     needs_commit = false,
   ) => ({ id, method, path, tag, kind, summary, mcp_tool: `liftgate_${id}`, ...(needs_commit ? { needs_commit } : {}) });
+  // Only a person may run it: no MCP tool.
+  const { mcp_tool: _, ...settingsSet } = op("routing_settings_set", "PUT", "/api/routing/settings", "routing", "immediate", "Change how routing changes are made (a person only)");
   return {
     name: "Liftgate",
     version: "demo",
@@ -40,6 +42,7 @@ export function demoGuide(): AgentGuide {
     operations: [
       op("guide", "GET", "/api/guide", "guide", "read", "The guide: conventions, topics, every operation and common workflows"),
       op("routing_overview", "GET", "/api/routing", "routing", "read", "Revision, default graph, graphs, bindings, cooldowns, open changesets"),
+      settingsSet,
       op("route_catalog", "GET", "/api/routes/{route_id}/catalog", "routing", "read", "The models a graph serves and each instance's share"),
       op("changeset_open", "POST", "/api/changesets", "changesets", "draft", "Open a changeset (a draft)", true),
       op("changeset_edit", "POST", "/api/changesets/{changeset_id}/ops", "changesets", "draft", "Apply edit operations to a draft", true),
