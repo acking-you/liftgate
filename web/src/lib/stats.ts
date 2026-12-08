@@ -3,7 +3,24 @@ import type {
   ElasticIoTelemetry,
   GatewayMetricsSummary,
   SessionPoolTelemetry,
+  UsageTokens,
 } from "@/types/telemetry";
+
+/** Every token a usage row counts: input (cached or not), cache writes and output. */
+export function totalTokens(tokens: UsageTokens): number {
+  return promptTokens(tokens) + tokens.output;
+}
+
+/** The prompt side of a usage row: uncached input, cache hits and cache writes. */
+export function promptTokens(tokens: UsageTokens): number {
+  return tokens.input + tokens.cached_input + tokens.cache_write;
+}
+
+/** Share of the prompt read from the cache, or `null` without prompt tokens. */
+export function cacheShare(tokens: UsageTokens): number | null {
+  const prompt = promptTokens(tokens);
+  return prompt > 0 ? tokens.cached_input / prompt : null;
+}
 
 export interface CacheStats {
   promptTokens: number;

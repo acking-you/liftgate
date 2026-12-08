@@ -1,9 +1,21 @@
 import * as React from "react";
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import { ExternalLink } from "lucide-react";
 import { ProseBlock } from "@/components/CodeBlock";
 import { CopyButton } from "@/components/CopyButton";
-import { Button, Card, EmptyState, KV, Loading, Note, Pill, SearchInput, Select, Tabs } from "@/components/ui";
+import {
+  Button,
+  Card,
+  EmptyState,
+  KV,
+  Loading,
+  Note,
+  Pill,
+  SearchInput,
+  Select,
+  tabPanelProps,
+  Tabs,
+} from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { useResource } from "@/hooks/useResource";
 import { CONNECT_TABS, type ConnectTab, connectSnippets, filterOperations, operationTags } from "@/lib/agents";
@@ -13,6 +25,9 @@ import type { ViewProps } from "@/views/types";
 
 type AgentsText = ReturnType<typeof useI18n>["m"]["agents"];
 
+const PAGES = ["connect", "operations", "guide"] as const;
+type Page = (typeof PAGES)[number];
+
 const KIND_TONE: Record<string, "neutral" | "accent" | "warn" | "ok"> = {
   read: "neutral",
   draft: "accent",
@@ -20,19 +35,31 @@ const KIND_TONE: Record<string, "neutral" | "accent" | "warn" | "ok"> = {
   immediate: "warn",
 };
 
-/** A value with a copy button, for the facts list. */
-function Copyable({ value, href }: { value: string; href?: string }): React.JSX.Element {
+/** Where each snippet goes; `null`: a terminal. */
+const SNIPPET_FILE: Record<ConnectTab, string | null> = {
+  launcher: null,
+  codex: "~/.codex/config.toml",
+  claude: null,
+  opencode: "opencode.json",
+  json: "mcpServers",
+  rest: null,
+};
+
+/** A value with a copy button, for the endpoint list. */
+function Copyable({ value }: { value: string }): React.JSX.Element {
   return (
     <span className="inline-flex min-w-0 items-center gap-1">
-      {href ? (
-        <a className="truncate text-accent hover:underline" href={href} target="_blank" rel="noreferrer">
-          {value}
-        </a>
-      ) : (
-        <code className="truncate">{value}</code>
-      )}
+      <code className="truncate">{value}</code>
       <CopyButton value={value} />
     </span>
+  );
+}
+
+function DocLink({ href, children }: { href: string; children: React.ReactNode }): React.JSX.Element {
+  return (
+    <a className="inline-flex items-center gap-1 text-accent hover:underline" href={href} target="_blank" rel="noreferrer">
+      {children} <ExternalLink className="size-3" aria-hidden="true" />
+    </a>
   );
 }
 
@@ -42,14 +69,7 @@ function ConnectCard({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.
     () => connectSnippets(guide.base_url, guide.mcp.endpoint, guide.auth.required),
     [guide.base_url, guide.mcp.endpoint, guide.auth.required],
   );
-  const hint: Record<ConnectTab, string> = {
-    launcher: t.connect.launcherHint,
-    codex: t.connect.codexHint,
-    claude: t.connect.claudeHint,
-    opencode: t.connect.opencodeHint,
-    json: t.connect.jsonHint,
-    rest: t.connect.restHint,
-  };
+  const file = SNIPPET_FILE[tab];
   return (
     <Card title={t.connect.title} sub={t.connect.sub}>
       <div className="flex flex-col gap-3">
@@ -57,11 +77,53 @@ function ConnectCard({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.
           ariaLabel={t.connect.aria}
           value={tab}
           onChange={setTab}
-          tabs={CONNECT_TABS.map((value) => ({ value, label: t.connect[value] }))}
+          tabs={CONNECT_TABS.map((value) => ({ value, label: t.connect.tab[value] }))}
         />
-        <p className="lg-hint m-0">{hint[tab]}</p>
-        <ProseBlock text={snippets[tab]} title={t.connect[tab]} maxHeight={null} />
+        <p className="lg-hint m-0">{t.connect.hint[tab]}</p>
+        <ProseBlock text={snippets[tab]} title={file ? <code>{file}</code> : t.connect.terminal} maxHeight={null} />
       </div>
+    </Card>
+  );
+}
+
+function EndpointsCard({ guide, t, onOpenRouting }: { guide: AgentGuide; t: AgentsText; onOpenRouting: () => void }): React.JSX.Element {
+  const { client } = useGateway();
+  const routing = client.routing;
+  const settings = useResource(routing ? () => routing.settings() : null, client);
+  const commits = settings.data?.agent_commits;
+  const e = t.endpoints;
+  return (
+    <Card title={e.title}>
+      <KV
+        mono={false}
+        items={[
+          [e.rest, <Copyable key="rest" value={guide.base_url} />],
+          [e.mcpHttp, <Copyable key="http" value={guide.mcp.endpoint} />],
+          [e.mcpStdio, <Copyable key="stdio" value={guide.mcp.stdio} />],
+          [
+            e.docs,
+            <span key="docs" className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+              <DocLink href={`${guide.base_url}/api/guide`}>/api/guide</DocLink>
+              <DocLink href={guide.openapi}>OpenAPI</DocLink>
+              <DocLink href={`${guide.base_url}/llms.txt`}>llms.txt</DocLink>
+            </span>,
+          ],
+          [e.auth, guide.auth.required ? <code key="auth">{e.keyed}</code> : e.keyless],
+          [
+            e.commits,
+            <span key="commits" className="inline-flex flex-wrap items-center gap-2" title={e.commitsHint}>
+              {commits && (
+                <Pill tone={commits === "direct" ? "neutral" : "accent"}>
+                  {commits === "direct" ? e.commitsDirect : e.commitsReview}
+                </Pill>
+              )}
+              <Button size="sm" variant="ghost" onClick={onOpenRouting}>
+                {e.openRouting}
+              </Button>
+            </span>,
+          ],
+        ]}
+      />
     </Card>
   );
 }
@@ -142,7 +204,7 @@ function TopicsCard({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.J
   return (
     <Card title={t.topics.title} sub={t.topics.sub}>
       <div className="grid gap-4 md:grid-cols-[200px_minmax(0,1fr)]">
-        <ul className="m-0 flex list-none flex-col gap-1 p-0">
+        <ul className="m-0 flex list-none flex-row flex-wrap gap-1 p-0 md:flex-col md:flex-nowrap">
           {guide.topics.map((entry) => (
             <li key={entry.id}>
               <button
@@ -175,72 +237,14 @@ function TopicsCard({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.J
   );
 }
 
-/** How an agent connects to Liftgate, the rules it follows, and every operation it can call. */
-export function AgentsView({ navigate }: ViewProps): React.JSX.Element {
-  const { client } = useGateway();
-  const { m } = useI18n();
-  const t = m.agents;
-  const routing = client.routing;
-  const guide = useResource(() => client.guide(), client);
-  const settings = useResource(routing ? () => routing.settings() : null, client);
-
-  if (guide.status === "unsupported") return <EmptyState title={t.unavailable} />;
-  if (guide.status === "error" && !guide.data) return <Note tone="err">{guide.error}</Note>;
-  const g = guide.data;
-  if (!g) return <Loading />;
-
-  const commits = settings.data?.agent_commits;
-  const prompt = t.prompt.text(g.base_url, g.auth.required);
+/** What the guide tells every agent: its rules, common tasks as calls, and the topics. */
+function GuidePage({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.JSX.Element {
   return (
     <>
-      <Card title={t.title} sub={t.sub}>
-        <KV
-          mono={false}
-          items={[
-            [t.facts.rest, <Copyable key="rest" value={g.base_url} />],
-            [t.facts.mcpHttp, <Copyable key="http" value={g.mcp.endpoint} />],
-            [t.facts.mcpStdio, <Copyable key="stdio" value={g.mcp.stdio} />],
-            [
-              t.facts.docs,
-              <span key="docs" className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
-                <Copyable value={`${g.base_url}/api/guide`} href={`${g.base_url}/api/guide`} />
-                <a className="inline-flex items-center gap-1 text-accent hover:underline" href={g.openapi} target="_blank" rel="noreferrer">
-                  OpenAPI <ExternalLink className="size-3" />
-                </a>
-                <a className="inline-flex items-center gap-1 text-accent hover:underline" href={`${g.base_url}/llms.txt`} target="_blank" rel="noreferrer">
-                  llms.txt <ExternalLink className="size-3" />
-                </a>
-              </span>,
-            ],
-            [t.facts.auth, g.auth.required ? t.keyed : g.auth.note],
-            [
-              t.facts.commits,
-              <span key="commits" className="inline-flex flex-wrap items-center gap-2">
-                {commits && (
-                  <Pill tone={commits === "direct" ? "neutral" : "accent"}>
-                    {commits === "direct" ? t.commitsDirect : t.commitsReview}
-                  </Pill>
-                )}
-                <span className="text-[12px] text-fg-3">{t.commitsHint}</span>
-                <Button size="sm" variant="ghost" onClick={() => navigate("routing")}>
-                  {t.openRouting}
-                </Button>
-              </span>,
-            ],
-          ]}
-        />
-      </Card>
-
-      <ConnectCard guide={g} t={t} />
-
-      <Card title={t.prompt.title} sub={t.prompt.sub}>
-        <ProseBlock text={prompt} title={t.prompt.title} maxHeight={null} />
-      </Card>
-
       <div className="grid gap-4 xl:grid-cols-2">
         <Card title={t.conventions.title} sub={t.conventions.sub}>
           <dl className="m-0 flex flex-col gap-3">
-            {Object.entries(g.conventions).map(([name, text]) => (
+            {Object.entries(guide.conventions).map(([name, text]) => (
               <div key={name} className="min-w-0">
                 <dt>
                   <code className="text-[11.5px] text-fg-3">{name}</code>
@@ -252,7 +256,7 @@ export function AgentsView({ navigate }: ViewProps): React.JSX.Element {
         </Card>
         <Card title={t.workflows.title} sub={t.workflows.sub}>
           <ul className="m-0 flex list-none flex-col gap-4 p-0">
-            {g.workflows.map((flow) => (
+            {guide.workflows.map((flow) => (
               <li key={flow.id} className="min-w-0">
                 <div className="mb-1.5 flex flex-wrap items-center gap-2">
                   <span className="text-[13px] font-medium text-fg">{flow.summary}</span>
@@ -268,9 +272,53 @@ export function AgentsView({ navigate }: ViewProps): React.JSX.Element {
           </ul>
         </Card>
       </div>
+      <TopicsCard guide={guide} t={t} />
+    </>
+  );
+}
 
-      <OperationsCard operations={g.operations} t={t} />
-      <TopicsCard guide={g} t={t} />
+/** How an agent connects to Liftgate, every operation it can call, and the guide it reads. */
+export function AgentsView({ arg, navigate }: ViewProps): React.JSX.Element {
+  const { client } = useGateway();
+  const { m } = useI18n();
+  const t = m.agents;
+  const tabsId = useId();
+  const guide = useResource(() => client.guide(), client);
+
+  if (guide.status === "unsupported") return <EmptyState title={t.unavailable} />;
+  if (guide.status === "error" && !guide.data) return <Note tone="err">{guide.error}</Note>;
+  const g = guide.data;
+  if (!g) return <Loading />;
+
+  const page: Page = PAGES.find((id) => id === arg) ?? "connect";
+  return (
+    <>
+      <Tabs<Page>
+        ariaLabel={t.tabs.aria}
+        idPrefix={tabsId}
+        value={page}
+        onChange={(next) => navigate("agents", next === "connect" ? null : next)}
+        tabs={[
+          { value: "connect", label: t.tabs.connect },
+          { value: "operations", label: t.tabs.operations, count: g.operations.length },
+          { value: "guide", label: t.tabs.guide },
+        ]}
+      />
+      <div className="lg-page" {...tabPanelProps(tabsId, page)}>
+        {page === "connect" && (
+          <>
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+              <ConnectCard guide={g} t={t} />
+              <EndpointsCard guide={g} t={t} onOpenRouting={() => navigate("routing")} />
+            </div>
+            <Card title={t.prompt.title} sub={t.prompt.sub}>
+              <ProseBlock text={t.prompt.text(g.base_url, g.auth.required)} maxHeight={null} />
+            </Card>
+          </>
+        )}
+        {page === "operations" && <OperationsCard operations={g.operations} t={t} />}
+        {page === "guide" && <GuidePage guide={g} t={t} />}
+      </div>
     </>
   );
 }

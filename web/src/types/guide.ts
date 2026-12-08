@@ -35,7 +35,8 @@ export interface AgentGuide {
   name: string;
   version: string;
   base_url: string;
-  auth: { required: boolean; note: string };
+  /** `header` on a keyed gateway, `note` on a keyless one. */
+  auth: { required: boolean; header?: string; note?: string };
   /** Rules every agent should follow, by name (`draft_then_commit`, `author`, …). */
   conventions: Record<string, string>;
   topics: GuideTopic[];

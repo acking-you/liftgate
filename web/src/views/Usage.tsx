@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { type DayBar, DayBars, SegmentedBar } from "@/components/charts";
 import { QuotaPanel, QuotaStatus, useQuota } from "@/components/QuotaPanel";
-import { QuotaUsdCard } from "@/components/QuotaUsd";
 import { InstanceUsageTable } from "@/components/InstanceUsageTable";
 import { Modal } from "@/components/ui/dialog";
 import {
@@ -63,6 +62,7 @@ import {
   formatUsd,
 } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { cacheShare, totalTokens } from "@/lib/stats";
 import type {
   ModelPrice,
   ModelPricingEntry,
@@ -93,14 +93,6 @@ function FetchError({ error, onRetry }: { error: string | null; onRetry: () => v
 
 const PRICE_FIELDS = ["input", "cached_input", "cache_write", "output"] as const;
 type PriceField = (typeof PRICE_FIELDS)[number];
-
-function totalTokens(tokens: UsageTokens): number {
-  return tokens.input + tokens.cached_input + tokens.cache_write + tokens.output;
-}
-
-function promptTokens(tokens: UsageTokens): number {
-  return tokens.input + tokens.cached_input + tokens.cache_write;
-}
 
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -517,11 +509,6 @@ function useLastPresent<T>(value: T | null): T | null {
 
 type Metric = "cost" | "tokens" | "calls" | "cache";
 
-function cacheShareOf(tokens: UsageTokens): number | null {
-  const prompt = promptTokens(tokens);
-  return prompt > 0 ? tokens.cached_input / prompt : null;
-}
-
 function metricValue(metric: Metric, day: UsageInterval): number {
   switch (metric) {
     case "cost":
@@ -531,7 +518,7 @@ function metricValue(metric: Metric, day: UsageInterval): number {
     case "calls":
       return day.calls;
     case "cache":
-      return cacheShareOf(day.tokens) ?? 0;
+      return cacheShare(day.tokens) ?? 0;
   }
 }
 
@@ -614,7 +601,7 @@ function DailyUsage({
         ? total.calls
         : metric === "tokens"
           ? totalTokens(total.tokens)
-          : (cacheShareOf(total.tokens) ?? 0);
+          : (cacheShare(total.tokens) ?? 0);
   const max = metric === "cache" ? 1 : niceCeil(Math.max(0, ...known.map((day) => metricValue(metric, day))));
   const span = t.period.span(formatDayMonth(first, locale), formatDayMonth(last, locale));
   const canGoBack = first > startOfDay(from);
@@ -654,7 +641,7 @@ function DailyUsage({
         {head}
         <div className="lg-num mt-1 text-[15px] font-semibold text-fg">{formatUsd(day.cost_usd)}</div>
         <div className="lg-num mt-0.5 text-fg-3">
-          {t.daily.tokens(formatCompact(totalTokens(day.tokens)), formatPct(cacheShareOf(day.tokens), 0))}
+          {t.daily.tokens(formatCompact(totalTokens(day.tokens)), formatPct(cacheShare(day.tokens), 0))}
         </div>
         <div className="lg-num mt-0.5 text-fg-3">
           {t.daily.calls(formatNumber(day.calls))}
@@ -833,8 +820,7 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
         ? t.period.span(formatDayMonth(range?.from ?? today, locale), formatDayMonth(today, locale))
         : null;
 
-  const prompt = totals ? promptTokens(totals.tokens) : 0;
-  const cacheShare = totals && prompt > 0 ? totals.tokens.cached_input / prompt : null;
+  const cacheHit = totals ? cacheShare(totals.tokens) : null;
   const saved = totals?.cache_savings_usd ?? null;
   const auxiliary = report?.models.reduce((acc, row) => acc + row.auxiliary_calls, 0) ?? 0;
 
@@ -915,10 +901,10 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
             />
             <Stat
               label={t.cacheShare}
-              value={formatPct(cacheShare, 1)}
+              value={formatPct(cacheHit, 1)}
               foot={<span>{saved !== null && saved > 0 ? t.saved(formatUsd(saved)) : "—"}</span>}
             >
-              <Meter ratio={cacheShare ?? 0} label={t.cacheShare} />
+              <Meter ratio={cacheHit ?? 0} label={t.cacheShare} />
             </Stat>
           </StatGrid>
         </div>
@@ -1105,7 +1091,6 @@ export function UsageView({ arg, navigate }: ViewProps): React.JSX.Element {
           {...tabPanelProps(tabsId, "quota")}
         >
           <QuotaPanel quota={quota} />
-          <QuotaUsdCard estimates={quota.estimates} />
         </div>
       )}
     </>

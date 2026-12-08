@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { connectSnippets, filterOperations, operationTags } from "../src/lib/agents";
-import { cacheShare, estimateRows, findEstimate, hoursAtPace, runsOutBeforeReset } from "../src/lib/quotaUsd";
+import { findEstimate, groupPace, resetSinceSample, runsOutBeforeReset } from "../src/lib/quotaUsd";
+import { cacheShare, totalTokens } from "../src/lib/stats";
 import type { GuideOperation } from "../src/types/guide";
 import type { QuotaEstimateReport, QuotaMeterEstimate } from "../src/types/telemetry";
 
@@ -69,20 +70,26 @@ test("quota estimates are found per meter and project when the window runs out",
   };
   expect(findEstimate(report, "codex-app-server", "codex", "primary")?.window_usd).toBe(100);
   expect(findEstimate(report, "codex-app-server", "codex", "secondary")).toBeUndefined();
-  expect(estimateRows(report).map((r) => r.providerId)).toEqual(["codex-app-server"]);
+  expect(groupPace(report, "codex-app-server", "codex")).toBe(10);
+  expect(groupPace(report, "codex-app-server", "other")).toBe(0);
 
-  // $50 left at $10 an hour: 5 hours, before the reset 10 hours away.
+  // $50 left at $10 an hour: gone in 5 hours, before the reset 10 hours away.
   const now = 0;
-  expect(hoursAtPace(estimate({}), now)).toBe(5);
-  expect(runsOutBeforeReset(estimate({}), now)).toBe(true);
-  expect(runsOutBeforeReset(estimate({ last_hour_usd: 4 }), now)).toBe(false);
-  // Nothing spent, no estimate yet, or a window that already reset: no projection.
-  expect(hoursAtPace(estimate({ last_hour_usd: 0 }), now)).toBeNull();
-  expect(hoursAtPace(estimate({ remaining_usd: null }), now)).toBeNull();
-  expect(hoursAtPace(estimate({}), 11 * 3_600_000)).toBeNull();
+  expect(runsOutBeforeReset(estimate({}), now)).toBe(5);
+  // Enough left to last, nothing spent, no estimate yet, or no known reset: no warning.
+  expect(runsOutBeforeReset(estimate({ last_hour_usd: 4 }), now)).toBeNull();
+  expect(runsOutBeforeReset(estimate({ last_hour_usd: 0 }), now)).toBeNull();
+  expect(runsOutBeforeReset(estimate({ remaining_usd: null }), now)).toBeNull();
+  expect(runsOutBeforeReset(estimate({ resets_at_unix_ms: null }), now)).toBeNull();
+  // A window that already reset: the sample describes the one before.
+  expect(resetSinceSample(estimate({}), now)).toBe(false);
+  expect(resetSinceSample(estimate({}), 11 * 3_600_000)).toBe(true);
+  expect(runsOutBeforeReset(estimate({}), 11 * 3_600_000)).toBeNull();
 });
 
 test("cache share counts writes as prompt tokens", () => {
-  expect(cacheShare({ input: 10, cached_input: 80, cache_write: 10, output: 5, thought: 0 })).toBe(0.8);
-  expect(cacheShare({ input: 0, cached_input: 0, cache_write: 0, output: 5, thought: 0 })).toBeNull();
+  const tokens = { input: 10, cached_input: 80, cache_write: 10, output: 5, thought: 0 };
+  expect(cacheShare(tokens)).toBe(0.8);
+  expect(totalTokens(tokens)).toBe(105);
+  expect(cacheShare({ ...tokens, input: 0, cached_input: 0, cache_write: 0 })).toBeNull();
 });

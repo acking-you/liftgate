@@ -4,12 +4,8 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import { Meter, ProviderBadge } from "@/components/ui";
 import { formatCompact, formatNumber, formatPct, formatUsd } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { cacheShare } from "@/lib/quotaUsd";
-import type { ModelUsage, ProviderUsage, UsageTokens } from "@/types/telemetry";
-
-function totalTokens(tokens: UsageTokens): number {
-  return tokens.input + tokens.cached_input + tokens.cache_write + tokens.output;
-}
+import { cacheShare, totalTokens } from "@/lib/stats";
+import type { ModelUsage, ProviderUsage } from "@/types/telemetry";
 
 function ModelRows({ models, instanceCost }: { models: readonly ModelUsage[]; instanceCost: number }): React.JSX.Element {
   const { m } = useI18n();
@@ -73,7 +69,7 @@ export function InstanceUsageTable({
       <table className="lg-table">
         <thead>
           <tr>
-            <th>{t.quota.usd.col.instance}</th>
+            <th>{t.col.instance}</th>
             <th className="num">{t.col.calls}</th>
             <th className="num hide-sm">{t.col.input}</th>
             <th className="num hide-sm">{t.col.cached}</th>
@@ -93,7 +89,7 @@ export function InstanceUsageTable({
             const hit = cacheShare(p.tokens);
             return (
               <React.Fragment key={p.provider_id}>
-                <tr>
+                <tr className={models.length > 0 ? "cursor-pointer" : undefined} onClick={models.length > 0 ? () => toggle(p.provider_id) : undefined}>
                   <td>
                     <span className="inline-flex min-w-0 items-center gap-1">
                       {models.length > 0 ? (
@@ -103,7 +99,10 @@ export function InstanceUsageTable({
                           aria-expanded={expanded}
                           aria-label={expanded ? t.collapse(p.provider_id) : t.expand(p.provider_id)}
                           title={expanded ? t.collapse(p.provider_id) : t.expand(p.provider_id)}
-                          onClick={() => toggle(p.provider_id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggle(p.provider_id);
+                          }}
                         >
                           {expanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
                         </button>

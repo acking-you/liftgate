@@ -9,7 +9,7 @@ import { formatDateTime, formatPct, formatUsd } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { isStatefulProvider } from "@/lib/provider";
 import { nextQuotaRead, takeDueQuotaReads, type PendingQuotaTurns } from "@/lib/quota-turns";
-import { findEstimate, hoursAtPace, resetSinceSample } from "@/lib/quotaUsd";
+import { findEstimate, groupPace, resetSinceSample, runsOutBeforeReset } from "@/lib/quotaUsd";
 import { cn } from "@/lib/utils";
 import type {
   ProviderQuota,
@@ -457,7 +457,7 @@ function useMinuteClock(): number {
   return now;
 }
 
-export function windowLabel(meter: Pick<QuotaMeter, "id" | "label" | "window_mins">, t: QuotaText): string {
+function windowLabel(meter: QuotaMeter, t: QuotaText): string {
   const mins = meter.window_mins ?? 0;
   if (mins === 300) return t.window.h5;
   if (mins === 1440) return t.window.daily;
@@ -474,7 +474,7 @@ export function windowLabel(meter: Pick<QuotaMeter, "id" | "label" | "window_min
 }
 
 /** The two largest units: "3d 4h", "2h 5m", "12m". */
-export function formatSpan(ms: number, t: QuotaText): string {
+function formatSpan(ms: number, t: QuotaText): string {
   const total = Math.max(1, Math.round(ms / MINUTE));
   const d = Math.floor(total / 1440);
   const h = Math.floor((total % 1440) / 60);
@@ -505,33 +505,46 @@ function meterTone(meter: QuotaMeter): MeterTone {
   return "ok";
 }
 
-/** The USD reading under a meter: what is left and what a window is worth, or why not yet. */
-function MeterUsd({ estimate, now, t }: { estimate: QuotaMeterEstimate; now: number; t: QuotaText }): React.JSX.Element | null {
+/**
+ * The USD reading under a meter: what is left of what a window is worth, with a warning when
+ * the last hour's pace would use the window up before it resets.
+ */
+function MeterUsd({
+  estimate,
+  exhausted,
+  now,
+  t,
+}: {
+  estimate: QuotaMeterEstimate;
+  exhausted: boolean;
+  now: number;
+  t: QuotaText;
+}): React.JSX.Element | null {
   const u = t.usd;
-  const basis = u.basis(formatPct(estimate.observed_fraction), estimate.windows, estimate.intervals);
-  const confidence = u.confidence[estimate.confidence as keyof typeof u.confidence] ?? u.confidence.unknown;
-  let text: string;
-  if (resetSinceSample(estimate, now)) {
-    text = u.reset;
-  } else if (estimate.window_usd != null) {
-    const parts = [u.left(formatUsd(estimate.remaining_usd ?? 0), formatUsd(estimate.window_usd))];
-    const hours = hoursAtPace(estimate, now);
-    if (estimate.last_hour_usd > 0) parts.push(u.pace(formatUsd(estimate.last_hour_usd)));
-    if (hours !== null) parts.push(u.runsOut(formatSpan(hours * 3_600_000, t)));
-    text = parts.join(" · ");
+  // The window reset since the sample: its figures describe the window before.
+  if (resetSinceSample(estimate, now)) return null;
+  const parts: string[] = [];
+  let runsOut: string | null = null;
+  if (estimate.window_usd != null) {
+    const window = formatUsd(estimate.window_usd);
+    parts.push(exhausted ? u.window(window) : u.left(formatUsd(estimate.remaining_usd ?? 0), window));
+    const hours = exhausted ? null : runsOutBeforeReset(estimate, now);
+    if (hours !== null) runsOut = u.runsOut(formatSpan(hours * 3_600_000, t));
+    if (estimate.confidence === "low") parts.push(u.lowConfidence);
   } else if (estimate.observed_fraction > 0) {
-    text = u.collecting(formatPct(estimate.observed_fraction));
+    parts.push(u.collecting(formatPct(estimate.observed_fraction)));
   } else if (estimate.window_spend_usd) {
-    text = u.spent(formatUsd(estimate.window_spend_usd));
+    parts.push(u.spent(formatUsd(estimate.window_spend_usd)));
   } else {
     return null;
   }
   return (
     <span
-      className="col-[1/-1] truncate text-[11.5px] text-fg-3 @min-[520px]:col-[2/-1]"
-      title={`${basis} · ${t.usd.col.confidence}: ${confidence}\n${u.caveat}`}
+      className="col-[1/-1] text-[11.5px] text-fg-3 @min-[520px]:col-[2/-1]"
+      title={u.basis(formatPct(estimate.observed_fraction), estimate.windows, estimate.intervals)}
     >
-      {text}
+      {parts.join(" · ")}
+      {runsOut && <span className="text-warn"> · {runsOut}</span>}
     </span>
   );
 }
@@ -600,7 +613,7 @@ function MeterLine({
         {value}
       </span>
       <span className={cn(AT_RESET, "truncate text-[11.5px]", exhausted ? "text-fg-3" : "text-fg-4")}>{reset}</span>
-      {estimate && !paused && <MeterUsd estimate={estimate} now={now} t={t} />}
+      {estimate && !paused && <MeterUsd estimate={estimate} exhausted={exhausted} now={now} t={t} />}
     </div>
   );
 }
@@ -627,24 +640,34 @@ function ProviderRow({
   id,
   row,
   estimates,
+  solo,
   now,
   t,
 }: {
   id: string;
   row: Row | undefined;
   estimates: QuotaEstimateReport | null;
+  /** The only row, inside its instance's own panel: the instance needs no naming. */
+  solo: boolean;
   now: number;
   t: QuotaText;
 }): React.JSX.Element {
   const quota = row?.quota ?? null;
   const snap = quota?.snapshot;
   const credits = snap?.credits;
+  const groups = snap?.groups.filter((g) => g.meters.length > 0) ?? [];
+  // What the last hour cost at API prices: per group when the account has several, else one fact.
+  const pace = (groupId: string): string | null => {
+    const usd = groupPace(estimates, id, groupId);
+    return usd > 0 ? t.usd.pace(formatUsd(usd)) : null;
+  };
+  const [onlyGroup] = groups.length === 1 ? groups : [];
   const facts = [
     snap?.plan ? capitalize(snap.plan) : null,
     credits?.unlimited ? t.unlimited : credits?.balance ? t.credits(formatBalance(credits.balance)) : null,
     credits?.reset_credits ? t.resetCredits(credits.reset_credits) : null,
+    onlyGroup ? pace(onlyGroup.id) : null,
   ].filter((fact): fact is string => !!fact);
-  const groups = snap?.groups.filter((g) => g.meters.length > 0) ?? [];
   // A block the meters already explain (a used-up window) needs no second mark.
   const blocked = !!snap?.blocked;
   // A failed re-read keeps the account's last good answer on screen, marked as not current:
@@ -683,8 +706,9 @@ function ProviderRow({
     body = groups.map((group, index) => (
       <div key={group.id} className={cn(STACK, index > 0 && "mt-2 @min-[520px]:mt-1")}>
         {groups.length > 1 && (
-          <div className={cn(LINE_H, "flex min-w-0 items-center")} title={group.models ?? undefined}>
-            <span className="truncate text-[11.5px] font-medium text-fg-3">{group.label}</span>
+          <div className={cn(LINE_H, "flex min-w-0 items-center gap-1.5 text-[11.5px]")} title={group.models ?? undefined}>
+            <span className="truncate font-medium text-fg-3">{group.label}</span>
+            {pace(group.id) && <span className="shrink-0 text-fg-4">· {pace(group.id)}</span>}
           </div>
         )}
         {group.meters.map((meter) => (
@@ -700,13 +724,17 @@ function ProviderRow({
     ));
   }
 
+  const marks = facts.length > 0 || blocked || !!stale;
   return (
-    <div className={PROVIDER_ROW}>
+    <div className={solo ? "flex flex-col gap-1" : PROVIDER_ROW}>
+      {(!solo || marks) && (
       <div className={PROVIDER_HEAD} title={snap?.note ?? undefined}>
-        <div className={cn(LINE_H, "flex min-w-0 items-center overflow-hidden")}>
-          <ProviderBadge id={id} />
-        </div>
-        {(facts.length > 0 || blocked || !!stale) && (
+        {!solo && (
+          <div className={cn(LINE_H, "flex min-w-0 items-center overflow-hidden")}>
+            <ProviderBadge id={id} />
+          </div>
+        )}
+        {marks && (
           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] leading-4 text-fg-3">
             {blocked && (
               <span className="shrink-0" title={t.blockedHint}>
@@ -728,6 +756,7 @@ function ProviderRow({
           </div>
         )}
       </div>
+      )}
       <div className="min-w-0">{body}</div>
     </div>
   );
@@ -854,18 +883,24 @@ export function QuotaStatus({ quota }: { quota: QuotaState }): React.JSX.Element
   );
 }
 
-/** The quota page: a row per provider, its meters in columns aligned across providers. */
-export function QuotaPanel({ quota }: { quota: QuotaState }): React.JSX.Element {
+/**
+ * The quota page: a row per provider, its meters in columns aligned across providers. `solo`:
+ * one instance's quota inside its own panel.
+ */
+export function QuotaPanel({ quota, solo = false }: { quota: QuotaState; solo?: boolean }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.usage.quota;
   const now = useMinuteClock();
+  // The Usage view explains the USD figures once; an instance's panel only shows them.
+  const priced = !solo && (quota.estimates?.instances.some((i) => i.meters.some((meter) => meter.window_usd != null)) ?? false);
   return (
     <Card bodyClassName="@container">
       <div className={cn("divide-y divide-line transition-opacity", quota.forcing && "opacity-60")}>
         {quota.shown.map(({ id, row }) => (
-          <ProviderRow key={id} id={id} row={row} estimates={quota.estimates} now={now} t={t} />
+          <ProviderRow key={id} id={id} row={row} estimates={quota.estimates} solo={solo} now={now} t={t} />
         ))}
       </div>
+      {priced && <p className="lg-hint m-0 mt-3 border-t border-line pt-3">{t.usd.note}</p>}
     </Card>
   );
 }
@@ -877,6 +912,6 @@ export function InstanceQuota({ provider }: { provider: ProviderTelemetrySummary
   if (!quota.available) return <p className="lg-hint">{m.providers.noQuota}</p>;
   return <section aria-label={m.providers.quotaAction}>
     <QuotaStatus quota={quota} />
-    <QuotaPanel quota={quota} />
+    <QuotaPanel quota={quota} solo />
   </section>;
 }

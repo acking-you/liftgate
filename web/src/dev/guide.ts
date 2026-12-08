@@ -105,6 +105,7 @@ export function demoQuotaEstimates(quota: QuotaReport, now: number): QuotaEstima
             const remaining = m.remaining ?? 0;
             const observed = Math.min(0.9, 0.12 + (1 - remaining) * 0.8);
             const start = m.resets_at_unix_ms != null && m.window_mins ? m.resets_at_unix_ms - m.window_mins * 60_000 : null;
+            const used = window * (1 - remaining);
             return {
               group_id: g.id,
               group_label: g.label,
@@ -116,7 +117,7 @@ export function demoQuotaEstimates(quota: QuotaReport, now: number): QuotaEstima
               sampled_at_unix_ms: p.fetched_at_unix_ms,
               window_usd: window,
               remaining_usd: window * remaining,
-              used_usd: window * (1 - remaining),
+              used_usd: used,
               observed_fraction: observed,
               observed_usd: window * observed,
               intervals: Math.round(observed * 120),
@@ -124,8 +125,9 @@ export function demoQuotaEstimates(quota: QuotaReport, now: number): QuotaEstima
               confidence: observed >= 0.3 ? "high" : observed >= 0.1 ? "medium" : "low",
               unpriced_calls: 0,
               window_start_unix_ms: start,
-              window_spend_usd: start != null && start < now ? window * (1 - remaining) * 0.94 : null,
-              last_hour_usd: window / 40,
+              window_spend_usd: start != null && start < now ? used * 0.94 : null,
+              // One pace per instance, whatever the window, and never more than the window spent.
+              last_hour_usd: Math.min(used, demoWindowUsd(p.provider_id, 300) / 40),
             };
           }),
       );

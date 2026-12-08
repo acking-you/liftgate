@@ -1,4 +1,4 @@
-import type { QuotaEstimateReport, QuotaMeterEstimate, UsageTokens } from "@/types/telemetry";
+import type { QuotaEstimateReport, QuotaMeterEstimate } from "@/types/telemetry";
 
 /** The estimate of one meter of one instance, when the gateway has one. */
 export function findEstimate(
@@ -12,11 +12,10 @@ export function findEstimate(
     ?.meters.find((m) => m.group_id === groupId && m.meter_id === meterId);
 }
 
-/** Every meter estimate, instance by instance, as rows for one table. */
-export function estimateRows(
-  report: QuotaEstimateReport | null | undefined,
-): Array<{ providerId: string; estimate: QuotaMeterEstimate }> {
-  return (report?.instances ?? []).flatMap((i) => i.meters.map((estimate) => ({ providerId: i.provider_id, estimate })));
+/** What a quota group's usage cost over the last hour at API prices; 0 when unknown. */
+export function groupPace(report: QuotaEstimateReport | null | undefined, providerId: string, groupId: string): number {
+  const meters = report?.instances.find((i) => i.provider_id === providerId)?.meters ?? [];
+  return meters.find((m) => m.group_id === groupId)?.last_hour_usd ?? 0;
 }
 
 /** The window has reset since the estimate's latest sample, so its share left is out of date. */
@@ -25,23 +24,13 @@ export function resetSinceSample(estimate: QuotaMeterEstimate, now: number): boo
 }
 
 /**
- * Hours until what is left of the window runs out at the last hour's pace; `null` when nothing
- * was spent in that hour or no estimate exists yet.
+ * Hours until what is left of the window runs out at the last hour's pace, when that comes
+ * before the window resets; `null` otherwise (nothing spent in that hour, no estimate yet, no
+ * known reset, or enough left to last).
  */
-export function hoursAtPace(estimate: QuotaMeterEstimate, now: number): number | null {
-  if (estimate.remaining_usd == null || estimate.last_hour_usd <= 0 || resetSinceSample(estimate, now)) return null;
-  return estimate.remaining_usd / estimate.last_hour_usd;
-}
-
-/** Whether the window would run out before it resets at the last hour's pace. */
-export function runsOutBeforeReset(estimate: QuotaMeterEstimate, now: number): boolean {
-  const hours = hoursAtPace(estimate, now);
+export function runsOutBeforeReset(estimate: QuotaMeterEstimate, now: number): number | null {
   const reset = estimate.resets_at_unix_ms;
-  return hours !== null && reset != null && now + hours * 3_600_000 < reset;
-}
-
-/** Share of the prompt read from the cache, or `null` without prompt tokens. */
-export function cacheShare(tokens: UsageTokens): number | null {
-  const prompt = tokens.input + tokens.cached_input + tokens.cache_write;
-  return prompt > 0 ? tokens.cached_input / prompt : null;
+  if (estimate.remaining_usd == null || estimate.last_hour_usd <= 0 || reset == null || reset <= now) return null;
+  const hours = estimate.remaining_usd / estimate.last_hour_usd;
+  return now + hours * 3_600_000 < reset ? hours : null;
 }

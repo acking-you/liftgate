@@ -22,7 +22,6 @@ import { Button, Dot, Pill, Switch } from "@/components/ui";
 import { Sheet } from "@/components/ui/dialog";
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
-import { formatNumber, formatUsd } from "@/lib/format";
 import { useRunningProbes } from "@/lib/probes";
 import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
@@ -202,7 +201,6 @@ export function InstancePanel({
     [t.credentials, <CredentialLabel source={p.auth_source} />],
   ];
   if (p.data_dir) facts.push([t.profileDir, p.data_dir, p.data_dir]);
-  if (usage && usage.calls > 0) facts.push([t.usageLabel, t.usageLine(formatNumber(usage.calls), formatUsd(usage.cost_usd))]);
 
   return (
     <section className="lg-card" aria-labelledby="lg-instance-title">
@@ -300,6 +298,9 @@ export function InstancePanel({
               ]}
             />
           </Section>
+          <Section title={t.sheet.usage}>
+            <InstanceUsage providerId={p.id} all={usage} />
+          </Section>
         </div>
 
         <div className="flex min-w-0 flex-col gap-5">
@@ -354,9 +355,6 @@ export function InstancePanel({
               <InstanceQuota provider={p} />
             </Section>
           )}
-          <Section title={t.sheet.usage}>
-            <InstanceUsage providerId={p.id} />
-          </Section>
         </div>
       </div>
       <Sheet

@@ -3,7 +3,6 @@ import type * as React from "react";
 const zh = {
   launchLabel: "启动",
   sdkLabel: "SDK 地址",
-  usageLabel: "用量",
   login: "登录",
   loginHelp: "也可在运行网关的机器上执行此命令。", quotaAction: "查看实例额度",
   noQuota: "此实例当前没有可显示的套餐额度。",
@@ -103,7 +102,6 @@ const zh = {
     kept: (id: string, path: string) => `已删除 ${id}；登录数据保留在 ${path}。`,
     failed: (id: string, path: string) => `已删除 ${id}，但没能删除它的登录数据 ${path}，可以手动删除。`,
   },
-  usageLine: (calls: string, cost: string) => `${calls} 次调用 · ${cost}`,
   page: {
     add: "添加 Provider",
     live: (n: number) => `回答中 · ${n}`,
@@ -177,12 +175,11 @@ const zh = {
     clientCount: (label: string, n: number) => `${label} · ${n} 次`,
     quota: "套餐额度",
     usage: "用量与费用",
-    usageSub: "按 API 价折算的美元，订阅账户也一样折算，便于对照套餐额度。",
     periods: { h5: "近 5 小时", today: "今天", d7: "近 7 天", all: "全部" },
-    usageDetail: (calls: string, tokens: string) => `${calls} 次 · ${tokens} tokens`,
-    hit: (pct: string) => `缓存命中 ${pct}`,
+    calls: (n: string) => `${n} 次调用`,
     topModels: "近 7 天的模型",
     noUsage: "这个实例还没有已完成的调用。",
+    usageNote: "费用按 API 价折算。",
     openUsage: "在「用量与费用」中查看",
   },
   catalog: {
@@ -341,7 +338,6 @@ export type ProvidersMessages = typeof zh;
 const en: ProvidersMessages = {
   launchLabel: "Launch",
   sdkLabel: "SDK URL",
-  usageLabel: "Usage",
   login: "Sign in",
   loginHelp: "You can also run this command on the gateway host.", quotaAction: "View instance quota",
   noQuota: "No plan quota is available for this instance.",
@@ -441,7 +437,6 @@ const en: ProvidersMessages = {
     kept: (id, path) => `Deleted ${id}; its sign-in stays in ${path}.`,
     failed: (id, path) => `Deleted ${id}, but its sign-in in ${path} could not be deleted; delete it by hand.`,
   },
-  usageLine: (calls, cost) => `${calls} calls · ${cost}`,
   page: {
     add: "Add provider",
     live: (n) => `Answering · ${n}`,
@@ -515,12 +510,11 @@ const en: ProvidersMessages = {
     clientCount: (label, n) => `${label} · ${n}`,
     quota: "Plan quota",
     usage: "Usage & cost",
-    usageSub: "USD at API prices, subscription accounts included, to set against their plan quota.",
     periods: { h5: "Last 5 hours", today: "Today", d7: "Last 7 days", all: "All time" },
-    usageDetail: (calls, tokens) => `${calls} calls · ${tokens} tokens`,
-    hit: (pct) => `${pct} cache hits`,
-    topModels: "Models in the last 7 days",
+    calls: (n) => `${n} calls`,
+    topModels: "Models, last 7 days",
     noUsage: "No completed calls on this instance yet.",
+    usageNote: "Cost at API prices.",
     openUsage: "Open in Usage & cost",
   },
   catalog: {
