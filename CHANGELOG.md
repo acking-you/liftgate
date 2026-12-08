@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Isolated Antigravity (`agy`) instance sign-ins on Windows. Each isolated instance runs `agy` with its state directory as `USERPROFILE` and `HOME`, clears `HOMEDRIVE`/`HOMEPATH`, and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so `agy` stores the sign-in under that home instead of the account-wide Windows Credential Manager.
+
 ## [0.3.23] - 2026-12-08
 
 ### Added

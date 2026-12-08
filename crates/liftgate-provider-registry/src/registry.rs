@@ -1787,7 +1787,7 @@ mod tests {
         assert_eq!(shares("agy"), ["agy-fork"]);
         assert_eq!(shares("agy-2"), ["agy-twin"]);
         // The fork of the built-in signs in from here; the one pinned to agy-2's directory does
-        // too where a home keeps agy's sign-in apart (not on Windows).
+        // too where a home keeps agy's sign-in apart.
         let native = |id: &str| {
             snapshot
                 .providers
