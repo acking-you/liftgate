@@ -1,9 +1,12 @@
 import type * as React from "react";
-import { useEffect, useMemo, useState } from "react";
-import { Plus, Trash2, X } from "lucide-react";
-import { Note, Select } from "@/components/ui";
+import { useMemo, useState } from "react";
+import { ChevronRight, Plus, Trash2, X } from "lucide-react";
+import { Button, Note, Select } from "@/components/ui";
+import { Modal } from "@/components/ui/dialog";
+import { useRevisionResource } from "@/hooks/useResource";
 import { useI18n } from "@/lib/i18n";
 import {
+  graphInstances,
   groupFromModel,
   groupShares,
   modelsByInstance,
@@ -12,7 +15,7 @@ import {
   sharedModels,
   validGroupName,
 } from "@/lib/routing";
-import type { GraphCatalog, InstanceView, ModelGroup, Op, RouteGraph } from "@/types/routing";
+import type { GroupMember, InstanceView, ModelGroup, Op, RouteGraph } from "@/types/routing";
 import type { Draft } from "./draft";
 
 /** The group being edited: its name now, the name it was saved under (`null`: new), its members. */
@@ -39,186 +42,171 @@ export function ModelGroups({
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.modelGroups;
-  const [catalog, setCatalog] = useState<GraphCatalog | null>(null);
+  const catalog = useRevisionResource(() => api.catalog(graph.id), `catalog:${graph.id}`, graph.revision ?? 0).data;
   const [editing, setEditing] = useState<Editing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const groups = graph.model_groups ?? {};
   const names = Object.keys(groups).sort();
 
-  useEffect(() => {
-    let cancelled = false;
-    api.catalog(graph.id).then(
-      (c) => !cancelled && setCatalog(c),
-      () => !cancelled && setCatalog(null),
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [api, graph.id, graph.revision]);
-
   const models = useMemo(() => (catalog ? modelsByInstance(catalog) : {}), [catalog]);
   const shared = useMemo(() => (catalog ? sharedModels(catalog).filter((id) => !(id in groups)) : []), [catalog, groups]);
-  const label = (id: string): string => instances.find((i) => i.id === id)?.display_name || id;
-  const instanceOptions = instances.map((i) => ({ value: i.id, label: i.display_name ? `${i.display_name} (${i.id})` : i.id }));
+  // The graph's own instances first: a member outside the graph takes no requests.
+  const instanceOptions = useMemo(
+    () => [...new Set([...graphInstances(graph, instances), ...instances].map((i) => i.id))].map((id) => ({ value: id, label: id })),
+    [graph, instances],
+  );
+  /** A member on the first instance `members` does not use yet. */
+  const nextMember = (members: readonly GroupMember[]): GroupMember => ({
+    instance: instanceOptions.find((o) => !members.some((member) => member.instance === o.value))?.value ?? "",
+    weight: 1,
+  });
 
-  const startFrom = (model: string): void => {
-    if (!catalog || !model) return;
+  const open = (next: Editing): void => {
     setError(null);
-    setEditing({ name: model, original: null, group: groupFromModel(catalog, model) });
+    setEditing(next);
   };
+  const close = (): void => setEditing(null);
+  const setMembers = (patch: (members: GroupMember[]) => GroupMember[]): void =>
+    setEditing((e) => (e ? { ...e, group: { ...e.group, members: patch(e.group.members) } } : e));
+  const setMember = (index: number, patch: Partial<GroupMember>): void =>
+    setMembers((members) => members.map((member, i) => (i === index ? { ...member, ...patch } : member)));
 
   const save = async (): Promise<void> => {
     if (!editing) return;
     const name = editing.name.trim();
-    if (!validGroupName(name)) {
-      setError(t.badName);
-      return;
-    }
     const group = normalizeGroup(name, editing.group);
-    if (group.members.length === 0) {
-      setError(t.noMembers);
-      return;
-    }
+    const problem = !validGroupName(name) ? t.badName : group.members.length === 0 ? t.noMembers : null;
+    setError(problem);
+    if (problem) return;
     const ops: Op[] = [];
     if (editing.original !== null && editing.original !== name) {
       ops.push({ op: "remove_model_group", route: graph.id, name: editing.original });
     }
     ops.push({ op: "set_model_group", route: graph.id, name, group });
-    if (await draft.edit(ops)) setEditing(null);
+    if (await draft.edit(ops)) close();
+  };
+  const remove = async (name: string): Promise<void> => {
+    if (await draft.edit([{ op: "remove_model_group", route: graph.id, name }])) close();
   };
 
-  const update = (patch: (group: ModelGroup) => ModelGroup): void =>
-    setEditing((e) => (e ? { ...e, group: patch(e.group) } : e));
-
+  const shares = editing ? groupShares(editing.group) : [];
   return (
     <div className="flex flex-col gap-2 border-t border-line pt-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
           <h3 className="lg-section-title m-0">{t.title}</h3>
-          <p className="m-0 mt-1 max-w-[72ch] text-[12px] text-fg-3">{t.hint}</p>
+          <p className="lg-hint m-0">{t.hint}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {shared.length > 0 && (
-            <Select
-              value=""
-              onChange={startFrom}
-              ariaLabel={t.fromShared}
-              options={[{ value: "", label: t.fromShared }, ...shared.map((id) => ({ value: id, label: id }))]}
-            />
-          )}
-          <button
-            type="button"
-            className="lg-btn"
-            data-size="sm"
-            onClick={() => (setError(null), setEditing({ name: "", original: null, group: { members: [{ instance: instances[0]?.id ?? "", weight: 1 }] } }))}
-          >
-            <Plus aria-hidden="true" /> {t.add}
-          </button>
-        </div>
+        <Button
+          size="sm"
+          onClick={() => open({ name: "", original: null, group: { members: [nextMember([])] } })}
+        >
+          <Plus aria-hidden="true" /> {t.add}
+        </Button>
       </div>
-      {names.length === 0 && !editing && <p className="m-0 text-[12.5px] text-fg-3">{t.empty}</p>}
       {names.length > 0 && (
-        <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        <ul className="m-0 list-none divide-y divide-line rounded-lg border border-line p-0">
           {names.map((name) => {
             const group = groups[name] ?? { members: [] };
-            const shares = groupShares(group);
+            const groupShare = groupShares(group);
             return (
-              <li key={name} className="flex flex-wrap items-center gap-2 text-[12.5px]">
-                <span className="lg-num font-medium text-fg">{name}</span>
-                {group.label && <span className="text-fg-2">{group.label}</span>}
-                <span className="min-w-0 flex-1 truncate text-fg-3">
-                  {group.members
-                    .map((member, i) => `${label(member.instance)}${member.model ? ` (${member.model})` : ""} ${shares[i] ?? 0}%`)
-                    .join(" · ")}
-                </span>
+              <li key={name}>
                 <button
                   type="button"
-                  className="lg-btn"
-                  data-size="sm"
-                  onClick={() => (setError(null), setEditing({ name, original: name, group: structuredClone(group) }))}
+                  className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 px-3 py-2 text-left text-[12.5px] hover:bg-hover"
+                  onClick={() => open({ name, original: name, group: structuredClone(group) })}
                 >
-                  {t.edit}
-                </button>
-                <button
-                  type="button"
-                  className="lg-btn"
-                  data-size="sm"
-                  data-variant="ghost"
-                  data-icon="true"
-                  title={t.remove}
-                  onClick={() => void draft.edit([{ op: "remove_model_group", route: graph.id, name }])}
-                >
-                  <Trash2 aria-hidden="true" />
+                  <span className="lg-num font-medium text-fg [overflow-wrap:anywhere]">{name}</span>
+                  {group.label && <span className="text-fg-2">{group.label}</span>}
+                  <span className="lg-num min-w-0 flex-1 basis-40 text-fg-3 [overflow-wrap:anywhere]">
+                    {group.members
+                      .map((member, i) => `${member.instance}${member.model ? ` (${member.model})` : ""} ${groupShare[i] ?? 0}%`)
+                      .join(" · ")}
+                  </span>
+                  <ChevronRight className="size-4 shrink-0 text-fg-4" aria-hidden="true" />
                 </button>
               </li>
             );
           })}
         </ul>
       )}
-      {editing && (
-        <div className="flex flex-col gap-2 rounded-xl border border-line bg-surface px-3 py-3">
-          <div className="grid gap-2 sm:grid-cols-2">
-            <label className="flex flex-col gap-1">
-              <span className="lg-label">{t.name}</span>
-              <input
-                className="lg-input lg-num"
-                value={editing.name}
-                placeholder="claude-opus-5-5"
-                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+      <Modal
+        open={editing !== null}
+        onOpenChange={(next) => !next && close()}
+        title={editing?.original ? <span className="lg-num">{editing.original}</span> : t.newTitle}
+        description={t.about}
+        className="max-w-[680px]"
+      >
+        {editing && (
+          <form
+            className="flex flex-col gap-3"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
+            {editing.original === null && shared.length > 0 && (
+              <Select
+                value=""
+                onChange={(model) => catalog && model && open({ name: model, original: null, group: groupFromModel(catalog, model) })}
+                ariaLabel={t.fromShared}
+                options={[{ value: "", label: t.fromShared }, ...shared.map((id) => ({ value: id, label: id }))]}
               />
-              <span className="lg-hint">{t.nameHint}</span>
-            </label>
-            <label className="flex flex-col gap-1">
-              <span className="lg-label">{t.label}</span>
-              <input
-                className="lg-input"
-                value={editing.group.label ?? ""}
-                onChange={(e) => update((g) => ({ ...g, label: e.target.value }))}
-              />
-              <span className="lg-hint">{t.labelHint}</span>
-            </label>
-          </div>
-          <div className="lg-table-wrap">
-            <table className="lg-table">
-              <thead>
-                <tr>
-                  <th>{t.instance}</th>
-                  <th>{t.model}</th>
-                  <th>{t.weight}</th>
-                  <th>{t.share}</th>
-                  <th aria-label={t.remove} />
-                </tr>
-              </thead>
-              <tbody>
-                {editing.group.members.map((member, i) => {
-                  const shares = groupShares(editing.group);
-                  const list = `lg-group-models-${i}`;
-                  return (
+            )}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="flex min-w-0 flex-col">
+                <span className="lg-label">{t.name}</span>
+                <input
+                  className="lg-input lg-num"
+                  value={editing.name}
+                  placeholder="claude-opus-5-5"
+                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                />
+                <span className="lg-hint mt-1.5">{t.nameHint}</span>
+              </label>
+              <label className="flex min-w-0 flex-col">
+                <span className="lg-label">{t.label}</span>
+                <input
+                  className="lg-input"
+                  value={editing.group.label ?? ""}
+                  placeholder={t.optional}
+                  onChange={(e) => setEditing({ ...editing, group: { ...editing.group, label: e.target.value } })}
+                />
+              </label>
+            </div>
+            <div className="lg-table-wrap">
+              <table className="lg-table">
+                <thead>
+                  <tr>
+                    <th>{t.instance}</th>
+                    <th>{t.model}</th>
+                    <th>{t.weight}</th>
+                    <th className="num">{t.share}</th>
+                    <th aria-label={t.removeMember} />
+                  </tr>
+                </thead>
+                <tbody>
+                  {editing.group.members.map((member, i) => (
                     <tr key={i}>
                       <td>
                         <Select
                           value={member.instance}
-                          onChange={(v) =>
-                            update((g) => ({ ...g, members: g.members.map((x, j) => (j === i ? { ...x, instance: v } : x)) }))
-                          }
+                          onChange={(instance) => setMember(i, { instance })}
                           ariaLabel={t.instance}
                           options={instanceOptions}
+                          className="w-full min-w-36"
                         />
                       </td>
                       <td>
                         <input
-                          className="lg-input lg-num w-full min-w-40"
-                          list={list}
+                          className="lg-input lg-num w-full min-w-36"
+                          aria-label={t.model}
+                          list={`lg-group-models-${i}`}
                           value={member.model ?? ""}
                           placeholder={editing.name || t.modelPlaceholder}
-                          onChange={(e) =>
-                            update((g) => ({
-                              ...g,
-                              members: g.members.map((x, j) => (j === i ? { ...x, model: e.target.value } : x)),
-                            }))
-                          }
+                          onChange={(e) => setMember(i, { model: e.target.value })}
                         />
-                        <datalist id={list}>
+                        <datalist id={`lg-group-models-${i}`}>
                           {(models[member.instance] ?? []).map((id) => (
                             <option key={id} value={id} />
                           ))}
@@ -227,63 +215,60 @@ export function ModelGroups({
                       <td>
                         <input
                           className="lg-input lg-num w-20"
+                          aria-label={t.weight}
                           type="number"
                           min={0}
                           value={member.weight ?? 1}
-                          onChange={(e) =>
-                            update((g) => ({
-                              ...g,
-                              members: g.members.map((x, j) => (j === i ? { ...x, weight: Math.max(0, Number(e.target.value) || 0) } : x)),
-                            }))
-                          }
+                          onChange={(e) => setMember(i, { weight: Math.max(0, Number(e.target.value) || 0) })}
                         />
                       </td>
-                      <td className="lg-num text-fg-3">{shares[i] ?? 0}%</td>
+                      <td className="num lg-num text-fg-3">{shares[i] ?? 0}%</td>
                       <td>
-                        <button
-                          type="button"
-                          className="lg-btn"
-                          data-size="sm"
-                          data-variant="ghost"
-                          data-icon="true"
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          icon
+                          aria-label={t.removeMember}
                           title={t.removeMember}
-                          onClick={() => update((g) => ({ ...g, members: g.members.filter((_, j) => j !== i) }))}
+                          onClick={() => setMembers((members) => members.filter((_, j) => j !== i))}
                         >
                           <X aria-hidden="true" />
-                        </button>
+                        </Button>
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          {error && <Note tone="err">{error}</Note>}
-          {draft.error && <Note tone="err">{draft.error}</Note>}
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className="lg-btn"
-              data-size="sm"
-              onClick={() =>
-                update((g) => ({
-                  ...g,
-                  members: [...g.members, { instance: instances.find((x) => !g.members.some((y) => y.instance === x.id))?.id ?? "", weight: 1 }],
-                }))
-              }
-            >
-              <Plus aria-hidden="true" /> {t.addMember}
-            </button>
-            <span className="flex-1" />
-            <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" onClick={() => setEditing(null)}>
-              {m.common.cancel}
-            </button>
-            <button type="button" className="lg-btn" data-size="sm" data-variant="primary" disabled={draft.busy} onClick={() => void save()}>
-              {t.save}
-            </button>
-          </div>
-        </div>
-      )}
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div>
+              <Button size="sm" variant="ghost" onClick={() => setMembers((members) => [...members, nextMember(members)])}>
+                <Plus aria-hidden="true" /> {t.addMember}
+              </Button>
+            </div>
+            {(error ?? draft.error) && <Note tone="err">{error ?? draft.error}</Note>}
+            <div className="flex flex-wrap items-center gap-2">
+              {editing.original !== null && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="hover:text-err"
+                  disabled={draft.busy}
+                  onClick={() => editing.original !== null && void remove(editing.original)}
+                >
+                  <Trash2 aria-hidden="true" /> {t.remove}
+                </Button>
+              )}
+              <span className="flex-1" />
+              <Button size="sm" variant="ghost" onClick={close}>
+                {m.common.cancel}
+              </Button>
+              <Button type="submit" size="sm" variant="primary" disabled={draft.busy}>
+                {t.save}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }
