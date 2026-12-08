@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { connectSnippets, filterOperations, operationTags } from "../src/lib/agents";
-import { findEstimate, groupPace, resetSinceSample, runsOutBeforeReset } from "../src/lib/quotaUsd";
+import { findEstimate, groupPace, pricingIncomplete, resetSinceSample, runsOutBeforeReset } from "../src/lib/quotaUsd";
 import { cacheShare, totalTokens } from "../src/lib/stats";
 import type { GuideOperation } from "../src/types/guide";
 import type { QuotaEstimateReport, QuotaMeterEstimate } from "../src/types/telemetry";
@@ -104,6 +104,14 @@ test("quota estimates are found per meter and project when the window runs out",
   expect(resetSinceSample(estimate({}), now)).toBe(false);
   expect(resetSinceSample(estimate({}), 11 * 3_600_000)).toBe(true);
   expect(runsOutBeforeReset(estimate({}), 11 * 3_600_000)).toBeNull();
+});
+
+test("calls on models without a price make the pricing incomplete", () => {
+  expect(pricingIncomplete(estimate({}))).toBe(false);
+  // The gateway says so, and withholds the window.
+  expect(pricingIncomplete(estimate({ confidence: "unpriced", unpriced_calls: 1, window_usd: null, remaining_usd: null }))).toBe(true);
+  // A figure that came with unpriced calls all the same is not shown either.
+  expect(pricingIncomplete(estimate({ unpriced_calls: 1 }))).toBe(true);
 });
 
 test("cache share counts writes as prompt tokens", () => {

@@ -1253,8 +1253,11 @@ export interface QuotaReport {
 
 /* ---------- Plan quota in USD (`GET /api/telemetry/quota/estimates`) ---------- */
 
-/** How much of a window an estimate saw: none (< 3 %), low (< 10 %), medium (< 30 %), high. */
-export type EstimateConfidence = "none" | "low" | "medium" | "high" | "unknown" | (string & {});
+/**
+ * How much of a window an estimate saw: none (< 3 %), low (< 10 %), medium (< 30 %), high.
+ * `unpriced`: pricing is incomplete (calls on models without a price), so there is no estimate.
+ */
+export type EstimateConfidence = "none" | "unpriced" | "low" | "medium" | "high" | "unknown" | (string & {});
 
 /**
  * What one quota window is worth in USD: between two samples of the same window, the share used
@@ -1270,7 +1273,7 @@ export interface QuotaMeterEstimate {
   remaining?: number | null;
   resets_at_unix_ms?: number | null;
   sampled_at_unix_ms: number;
-  /** A full window in USD; absent until enough of one was observed. */
+  /** A full window in USD; absent until enough of one was observed, and while pricing is incomplete. */
   window_usd?: number | null;
   remaining_usd?: number | null;
   used_usd?: number | null;

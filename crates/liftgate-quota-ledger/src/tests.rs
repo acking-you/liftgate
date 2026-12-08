@@ -116,6 +116,47 @@ fn the_window_is_what_was_spent_divided_by_the_share_used() {
 }
 
 #[test]
+fn usage_on_unpriced_models_withholds_the_estimate() {
+    let mut ledger = QuotaLedger::default();
+    let reset = T0 + 5 * HOUR;
+    // The window fell from 80 % to 45 % while $7 of priced usage went through.
+    ledger.record("codex", &five_hour(0.8, reset), T0);
+    ledger.record("codex", &five_hour(0.45, reset), T0 + HOUR);
+    let estimate = |unpriced_calls: u64| {
+        let spend = |_: u64, _: u64, _: &GroupModels| Spend {
+            cost_usd: 7.0,
+            unpriced_calls,
+        };
+        let Some(meter) = ledger
+            .estimate("codex", T0 + HOUR, DEFAULT_LOOKBACK_MS, spend)
+            .and_then(|e| e.meters.into_iter().next())
+        else {
+            panic!("the meter was sampled");
+        };
+        meter
+    };
+
+    // Every call priced: $7 for 35 % of a window makes a window worth $20.
+    let priced = estimate(0);
+    assert_eq!(priced.confidence, EstimateConfidence::High);
+    assert_eq!(priced.unpriced_calls, 0);
+    assert!((priced.window_usd.unwrap_or_default() - 20.0).abs() < 1e-6);
+    assert!((priced.remaining_usd.unwrap_or_default() - 9.0).abs() < 1e-6);
+
+    // One call on a model without a price: the meter fell for it too, but its cost is not in
+    // the $7, so $20 would be too small. Pricing is incomplete, and there is no estimate.
+    let partly = estimate(1);
+    assert_eq!(partly.confidence, EstimateConfidence::Unpriced);
+    assert_eq!(partly.unpriced_calls, 1);
+    assert_eq!(partly.window_usd, None);
+    assert_eq!(partly.remaining_usd, None);
+    assert_eq!(partly.used_usd, None);
+    // What was observed is still reported.
+    assert!((partly.observed_fraction - 0.35).abs() < 1e-9);
+    assert!((partly.observed_usd - 7.0).abs() < 1e-9);
+}
+
+#[test]
 fn rounding_up_and_down_between_samples_adds_no_share() {
     let mut ledger = QuotaLedger::default();
     let reset = T0 + 5 * HOUR;

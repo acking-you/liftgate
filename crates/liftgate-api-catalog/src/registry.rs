@@ -978,7 +978,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Instances,
             Read,
             "What each plan-quota window is worth in USD",
-            "The USD size of each window, from the gateway's quota samples and the usage it priced between them. `window_usd` is absent until 3 % of a window was observed. Holds only while all of the account's usage goes through the gateway. Never starts a CLI.",
+            "The USD size of each window, from the gateway's quota samples and the usage it priced between them. `window_usd` is absent until 3 % of a window was observed, and while calls on unpriced models hide part of the cost (`confidence: unpriced`). Holds only while all of the account's usage goes through the gateway. Never starts a CLI.",
         ),
         &[
             query("provider", ParamType::String, "Only this instance."),

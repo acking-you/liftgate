@@ -109,6 +109,8 @@ export function demoQuotaEstimates(quota: QuotaReport, now: number): QuotaEstima
             const observed = Math.min(0.9, 0.12 + (1 - remaining) * 0.8);
             const start = m.resets_at_unix_ms != null && m.window_mins ? m.resets_at_unix_ms - m.window_mins * 60_000 : null;
             const used = window * (1 - remaining);
+            // Grok's demo usage includes the catalog's unpriced model: no estimate for it.
+            const unpriced = p.provider_id === "grok-acp" ? 3 : 0;
             return {
               group_id: g.id,
               group_label: g.label,
@@ -118,15 +120,15 @@ export function demoQuotaEstimates(quota: QuotaReport, now: number): QuotaEstima
               remaining,
               resets_at_unix_ms: m.resets_at_unix_ms ?? null,
               sampled_at_unix_ms: p.fetched_at_unix_ms,
-              window_usd: window,
-              remaining_usd: window * remaining,
-              used_usd: used,
+              window_usd: unpriced ? null : window,
+              remaining_usd: unpriced ? null : window * remaining,
+              used_usd: unpriced ? null : used,
               observed_fraction: observed,
               observed_usd: window * observed,
               intervals: Math.round(observed * 120),
               windows: m.window_mins && m.window_mins <= 300 ? 6 : 1,
-              confidence: observed >= 0.3 ? "high" : observed >= 0.1 ? "medium" : "low",
-              unpriced_calls: 0,
+              confidence: unpriced ? "unpriced" : observed >= 0.3 ? "high" : observed >= 0.1 ? "medium" : "low",
+              unpriced_calls: unpriced,
               window_start_unix_ms: start,
               window_spend_usd: start != null && start < now ? used * 0.94 : null,
               // One pace per instance, whatever the window, and never more than the window spent.

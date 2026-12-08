@@ -1048,6 +1048,24 @@ fn quota_samples_and_priced_usage_estimate_each_window_in_usd() {
     assert!((meter.window_usd.unwrap_or_default() - cost * 10.0).abs() < 1e-6);
     assert!((meter.remaining_usd.unwrap_or_default() - cost * 9.0).abs() < 1e-6);
 
+    // A call on a model the price book does not know, in the same span: the window fell for
+    // it too, but nothing says what it cost. No estimate until the model has a price.
+    hub.lock_inner().usage.record_with_provider(
+        &id,
+        "mystery-model-1",
+        false,
+        usage,
+        t0 + 2 * MINUTE,
+    );
+    let report = hub.quota_estimates(std::slice::from_ref(&id), t0 + bucket, 7 * 24 * 60 * MINUTE);
+    let Some(meter) = report.instances.first().and_then(|i| i.meters.first()) else {
+        panic!("the instance was sampled");
+    };
+    assert_eq!(meter.confidence, EstimateConfidence::Unpriced);
+    assert_eq!(meter.unpriced_calls, 1);
+    assert_eq!(meter.window_usd, None);
+    assert!((meter.observed_usd - cost).abs() < 1e-9);
+
     // Once the instance is gone from providers.json, its samples go too.
     hub.record_quota_samples([("grok-acp", &answer(1.0), t0 + bucket)], |other| {
         other == "grok-acp"

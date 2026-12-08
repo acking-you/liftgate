@@ -69,10 +69,16 @@ fn family(model_id: &str) -> Option<String> {
     words(model_id.rsplit('/').next().unwrap_or(model_id)).next()
 }
 
-/// How much an estimate can be trusted, from the share of a window it observed.
+/// Whether the share of a window observed (`observed_fraction`) and what the usage over the
+/// same spans cost (`observed`) make an estimate, and how far it can be trusted.
+///
+/// Calls on unpriced models make none: the meter fell for them too, but their cost is not in
+/// `observed`, so the window would read too small however much of it was seen.
 #[must_use]
-pub fn confidence_of(observed_fraction: f64, observed_usd: f64) -> EstimateConfidence {
-    if observed_usd <= 0.0 || observed_fraction < MIN_OBSERVED_FRACTION {
+pub fn confidence_of(observed_fraction: f64, observed: Spend) -> EstimateConfidence {
+    if observed.unpriced_calls > 0 {
+        EstimateConfidence::Unpriced
+    } else if observed.cost_usd <= 0.0 || observed_fraction < MIN_OBSERVED_FRACTION {
         EstimateConfidence::None
     } else if observed_fraction < 0.10 {
         EstimateConfidence::Low
@@ -150,8 +156,15 @@ pub(crate) fn meter(
         observed.cost_usd += span.cost_usd;
         observed.unpriced_calls = observed.unpriced_calls.saturating_add(span.unpriced_calls);
     }
-    let confidence = confidence_of(fraction, observed.cost_usd);
-    let window_usd = (confidence != EstimateConfidence::None).then(|| observed.cost_usd / fraction);
+    let confidence = confidence_of(fraction, observed);
+    let window_usd = match confidence {
+        EstimateConfidence::None | EstimateConfidence::Unpriced | EstimateConfidence::Unknown => {
+            None
+        }
+        EstimateConfidence::Low | EstimateConfidence::Medium | EstimateConfidence::High => {
+            Some(observed.cost_usd / fraction)
+        }
+    };
     let remaining = latest.remaining();
     let resets_at = (latest.resets_at > 0).then_some(latest.resets_at);
     // Once the sampled window has reset, nothing here says when the current one began.

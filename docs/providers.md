@@ -299,7 +299,10 @@ quota answers it reads as samples and sets how far a window fell between two of 
 against what the instance's usage cost meanwhile at API prices, which gives what a
 full window is worth (`GET /api/telemetry/quota/estimates`). The figure appears once
 3 % of a window has been observed, and it holds only while all of the account's usage
-goes through Liftgate: usage elsewhere lowers the share left without adding cost.
+goes through Liftgate: usage elsewhere lowers the share left without adding cost. For
+the same reason there is no figure while some of that usage ran on a model without a
+price: the meter says **Pricing incomplete** until the model is priced under
+**Usage**, which prices the recorded calls again.
 
 ### Background reads and the Scheduler
 

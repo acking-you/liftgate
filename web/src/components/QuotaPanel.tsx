@@ -9,7 +9,7 @@ import { formatDateTime, formatPct, formatUsd } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { isStatefulProvider } from "@/lib/provider";
 import { nextQuotaRead, takeDueQuotaReads, type PendingQuotaTurns } from "@/lib/quota-turns";
-import { findEstimate, groupPace, resetSinceSample, runsOutBeforeReset } from "@/lib/quotaUsd";
+import { findEstimate, groupPace, pricingIncomplete, resetSinceSample, runsOutBeforeReset } from "@/lib/quotaUsd";
 import { cn } from "@/lib/utils";
 import type {
   ProviderQuota,
@@ -507,7 +507,8 @@ function meterTone(meter: QuotaMeter): MeterTone {
 
 /**
  * The USD reading under a meter: what is left of what a window is worth, with a warning when
- * the last hour's pace would use the window up before it resets.
+ * the last hour's pace would use the window up before it resets. No figure while pricing is
+ * incomplete: it would be too small.
  */
 function MeterUsd({
   estimate,
@@ -523,6 +524,13 @@ function MeterUsd({
   const u = t.usd;
   // The window reset since the sample: its figures describe the window before.
   if (resetSinceSample(estimate, now)) return null;
+  if (pricingIncomplete(estimate)) {
+    return (
+      <span className="col-[1/-1] text-[11.5px] text-warn @min-[520px]:col-[2/-1]" title={u.unpricedNote}>
+        {u.unpriced(estimate.unpriced_calls)}
+      </span>
+    );
+  }
   const parts: string[] = [];
   let runsOut: string | null = null;
   if (estimate.window_usd != null) {
@@ -531,7 +539,6 @@ function MeterUsd({
     const hours = exhausted ? null : runsOutBeforeReset(estimate, now);
     if (hours !== null) runsOut = u.runsOut(formatSpan(hours * 3_600_000, t));
     if (estimate.confidence === "low") parts.push(u.lowConfidence);
-    if (estimate.unpriced_calls > 0) parts.push(u.unpriced(estimate.unpriced_calls));
   } else if (estimate.observed_fraction > 0) {
     parts.push(u.collecting(formatPct(estimate.observed_fraction)));
   } else if (estimate.window_spend_usd) {
@@ -895,7 +902,9 @@ export function QuotaPanel({ quota, solo = false }: { quota: QuotaState; solo?: 
   const t = m.usage.quota;
   const now = useMinuteClock();
   // The Usage view explains the USD figures once; an instance's panel only shows them.
-  const priced = !solo && (quota.estimates?.instances.some((i) => i.meters.some((meter) => meter.window_usd != null)) ?? false);
+  const estimated = solo ? [] : (quota.estimates?.instances.flatMap((i) => i.meters) ?? []);
+  const incomplete = estimated.some(pricingIncomplete);
+  const priced = estimated.some((meter) => meter.window_usd != null && !pricingIncomplete(meter));
   return (
     <Card bodyClassName="@container">
       <div className={cn("divide-y divide-line transition-opacity", quota.forcing && "opacity-60")}>
@@ -903,7 +912,19 @@ export function QuotaPanel({ quota, solo = false }: { quota: QuotaState; solo?: 
           <ProviderRow key={id} id={id} row={row} estimates={quota.estimates} solo={solo} now={now} t={t} />
         ))}
       </div>
-      {priced && <p className="lg-hint m-0 mt-3 border-t border-line pt-3">{t.usd.note}</p>}
+      {(priced || incomplete) && (
+        <div className="lg-hint mt-3 flex flex-col gap-1 border-t border-line pt-3">
+          {priced && <p className="m-0">{t.usd.note}</p>}
+          {incomplete && (
+            <p className="m-0">
+              {t.usd.unpricedNote}{" "}
+              <a className="text-accent hover:underline" href="#/usage">
+                {t.usd.setPrices}
+              </a>
+            </p>
+          )}
+        </div>
+      )}
     </Card>
   );
 }

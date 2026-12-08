@@ -18,6 +18,14 @@ export function groupPace(report: QuotaEstimateReport | null | undefined, provid
   return meters.find((m) => m.group_id === groupId)?.last_hour_usd ?? 0;
 }
 
+/**
+ * Pricing is incomplete: some of the usage behind the meter's fall ran on models without a
+ * price, so its cost is unknown and a window would read too small. No USD figure is shown.
+ */
+export function pricingIncomplete(estimate: QuotaMeterEstimate): boolean {
+  return estimate.confidence === "unpriced" || estimate.unpriced_calls > 0;
+}
+
 /** The window has reset since the estimate's latest sample, so its share left is out of date. */
 export function resetSinceSample(estimate: QuotaMeterEstimate, now: number): boolean {
   return estimate.resets_at_unix_ms != null && estimate.resets_at_unix_ms <= now;

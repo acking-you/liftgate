@@ -211,13 +211,17 @@ pub struct QuotaReport {
     pub providers: Vec<ProviderQuota>,
 }
 
-/// How much of a quota window an estimate rests on.
+/// Whether a quota window can be estimated, and how much of one the estimate rests on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EstimateConfidence {
     /// Too little of a window was used while the gateway sampled it: no estimate yet.
     #[default]
     None,
+    /// Pricing is incomplete: some of the usage behind the share used ran on models without a
+    /// price (`unpriced_calls`). The share fell all the same while that cost is unknown, so a
+    /// window would read too small: no estimate until those models have a price.
+    Unpriced,
     /// Under a tenth of a window observed.
     Low,
     /// A tenth to three tenths.
@@ -250,7 +254,8 @@ pub struct QuotaMeterEstimate {
     /// When the latest sample was read from the provider.
     #[serde(default)]
     pub sampled_at_unix_ms: u64,
-    /// Estimated USD of a full window; absent until enough of a window was observed.
+    /// Estimated USD of a full window; absent until enough of a window was observed, and
+    /// while pricing is incomplete (`confidence` says which).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_usd: Option<f64>,
     /// `window_usd` times the share left.
@@ -273,7 +278,8 @@ pub struct QuotaMeterEstimate {
     pub windows: u32,
     #[serde(default)]
     pub confidence: EstimateConfidence,
-    /// Calls on unpriced models in those intervals, left out of `observed_usd`.
+    /// Calls on unpriced models in those intervals, left out of `observed_usd`. Any of them
+    /// withholds the estimate.
     #[serde(default)]
     pub unpriced_calls: u64,
     /// When the current window began (`resets_at` minus its length), when both are known.
