@@ -3,7 +3,8 @@
 Liftgate started as a way to put Google Antigravity behind standard APIs. Since
 0.3.0 the same gateway can route any harness to **any provider**: Antigravity,
 the OpenAI, Anthropic and Gemini platform APIs, local CLI agents (`codex
-app-server`, `grok`), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
+app-server`, `grok`), Grok Bot (`grok-bot`, over Cursor's `GrokBotService`
+Connect RPC), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
 (vLLM, LM Studio, a company proxy). The harness keeps speaking OpenAI Responses
 or Anthropic Messages to Liftgate; Liftgate translates, optimizes, and forwards.
 
@@ -22,7 +23,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -82,6 +83,31 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `gemini` | HTTP API | Gemini `streamGenerateContent` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` or `lg provider login gemini` |
 | `codex-app-server` | local CLI session | `codex app-server` (stdio JSON-RPC) | the Codex CLI's own login, or a stored OpenAI key |
 | `grok-acp` | local CLI session | `grok agent stdio` (ACP) | the `grok` CLI's own login, or a stored / exported `XAI_API_KEY` |
+| `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | local `Grok Bot.app` login (`sand-secrets.json`), or browser PKCE via `lg provider login grok-bot` |
+
+**Grok Bot (`grok-bot`).** Grok Bot has no public REST API or local CLI server,
+so Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
+`https://api2.cursor.sh` (`grok-4.5` by default, `grok-4.6`, plus live
+`AiService/AvailableModels` discovery). By default, the built-in `grok-bot`
+instance picks up `Grok Bot.app`'s own sign-in from `sand-secrets.json` (macOS
+`~/Library/Application Support/Grok Bot/sand-secrets.json`, Linux
+`$XDG_CONFIG_HOME/Grok Bot/sand-secrets.json`, Windows
+`%APPDATA%\Grok Bot\sand-secrets.json`, or `SAND_USER_DATA_DIR`). Readiness uses
+a fast file-only check so `lg start` and `lg provider list` never trigger an OS
+keychain dialog; `safeStorage` decryption runs on demand when a turn or quota
+read needs the token and caches the derived key in memory. To sign in without
+`Grok Bot.app` installed — or to run multiple isolated Cursor accounts side by
+side (`grok-bot-2`, `grok-bot-3`, …) — run `lg provider login grok-bot` or
+`lg provider login grok-bot-2 --driver grok_bot` (or **Sign in** in the
+dashboard), which completes Cursor's official browser PKCE flow
+(`/loginDeepControl` + `/auth/poll`), stores the credential bundle in
+`0600` `~/.liftgate/credentials.json`, and refreshes tokens automatically via
+`/oauth/token`. Every active `grok-bot` instance multiplexes
+`WatchGrokBotTranscripts` and `WatchGrokBotUserComputerRequests` behind a
+dedicated Bridge Agent hidden from the `Grok Bot.app` sidebar and notifications,
+bridging client harness tools and 0-RTT virtualized `tool_search` / spill reads
+in memory over `desktop_mcp_op` while keeping `shell`, `messages_op` and
+`url_file_transfer` disabled so host commands run only in your harness.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard
@@ -203,6 +229,7 @@ lg oc  --provider gemini         # OpenCode
 lg omp -P my-vllm --opt passthrough
 lg pi  -P codex-app-server       # Pi
 lg dsh -P grok-acp               # DeepSeek Harness
+lg cx  -P grok-bot               # Codex CLI on Grok Bot (Cursor RPC)
 ```
 
 `-P` is uppercase on purpose: lowercase `-p` always belongs to the harness
@@ -284,13 +311,15 @@ running, every change is hot-reloaded. Against a remote gateway (`lg remote
 while profiles and keys must be edited on the gateway host.
 
 **Plan quota.** For subscription providers (`agy`, `codex-app-server`,
-`grok-acp`), the dashboard's **Usage** view shows, on its **Plan quota** tab, the plan
+`grok-acp`, `grok-bot`), the dashboard's **Usage** view shows, on its **Plan quota** tab, the plan
 allowance that is left in each window (5-hour, weekly, billing period), when it resets, and any
 credits. The gateway reads it through each CLI's own official interface and
-login: `agy usage --json` (no model turn; signed out it fails instead of opening a sign-in, and an
+login — `agy usage --json` (no model turn; signed out it fails instead of opening a sign-in, and an
 isolated instance reads it in its own home),
 `codex app-server` `account/rateLimits/read`, and `grok usage --json` (Grok Build 2,
-read with the instance's own `GROK_HOME`). On-demand answers are cached for a minute. API-key logins have no plan
+read with the instance's own `GROK_HOME`) — and, for `grok-bot`, through
+`DashboardService/GetSandUsageStatus` on `api2.cursor.sh` (for both desktop
+`sand-secrets.json` and `Stored` PKCE accounts). On-demand answers are cached for a minute. API-key logins on CLI providers have no plan
 quota and are not shown. The data is also available from
 `GET /api/telemetry/quota` (see the [API reference](api.md)).
 
@@ -369,11 +398,11 @@ header). Changes never affect sessions already running.
 
 ## How providers differ under the hood
 
-| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
+| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `grok-bot`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
-| Process | one supervised child per session (process group / Job Object), in an isolated empty directory | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
-| Reuse | warm session pool; only the new turn is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy`/`grok`: loopback MCP (`mcp_lg_*`); `codex`: dynamic tools | native API tools, unprefixed |
+| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: multiplexed Connect RPC streams on `api2.cursor.sh` behind a hidden Bridge Agent | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
+| Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
+| Tools | `agy`/`grok`: loopback MCP (`mcp_lg_*`); `codex`: dynamic tools; `grok-bot`: in-memory `desktop_mcp_op` reverse tunnel (`shell` disabled) | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |

@@ -1243,6 +1243,7 @@ name = "liftgate-provider-registry"
 version = "0.3.23"
 dependencies = [
  "dunce",
+ "liftgate-grok-bot-auth",
  "liftgate-provider-instances",
  "liftgate-types",
  "serde",

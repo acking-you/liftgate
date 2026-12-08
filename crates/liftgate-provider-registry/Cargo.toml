@@ -12,6 +12,7 @@ default = []
 
 [dependencies]
 dunce = { workspace = true }
+liftgate-grok-bot-auth = { workspace = true }
 liftgate-provider-instances = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }

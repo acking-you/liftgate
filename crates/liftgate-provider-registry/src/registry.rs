@@ -178,7 +178,10 @@ impl RegistryInner {
                 .keys
                 .get(p.id.as_str())
                 .map(|key| SignIn::Key(PROCESS_HASH_KEY.hash_one(key))),
-            ApiKeySource::None if p.driver.uses_isolated_state_dir() => {
+            ApiKeySource::None
+                if p.driver.uses_isolated_state_dir()
+                    || p.driver == ProviderDriverKind::GrokBot =>
+            {
                 if p.driver == ProviderDriverKind::AgyAcp
                     && liftgate_provider_instances::has_agy_state_dir_arg(p)
                 {
@@ -233,7 +236,18 @@ impl RegistryInner {
 
     fn auth_configured(&self, profile: &ProviderProfileConfig) -> bool {
         match &profile.auth {
-            ApiKeySource::None => true,
+            ApiKeySource::None => match profile.driver {
+                ProviderDriverKind::GrokBot => {
+                    let override_dir = self.resolved_data_dir(profile);
+                    liftgate_grok_bot_auth::has_desktop_sign_in_configured(override_dir.as_deref())
+                }
+                ProviderDriverKind::AgyAcp
+                | ProviderDriverKind::CodexAppServer
+                | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::OpenAiResponses
+                | ProviderDriverKind::AnthropicMessages
+                | ProviderDriverKind::GoogleGemini => true,
+            },
             ApiKeySource::Env { .. } | ApiKeySource::Stored => {
                 resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys).is_some()
             }
@@ -386,7 +400,7 @@ pub struct ProviderRegistry {
     inner: RwLock<RegistryInner>,
     /// Orders snapshot persistence and reload across writers without blocking read-only routing.
     file_mutation: Mutex<()>,
-    /// Model lists discovered live from HTTP providers' model endpoints (not persisted).
+    /// Model lists discovered live from providers' model endpoints (not persisted).
     discovered: RwLock<HashMap<ProviderId, Vec<ProviderModelEntry>>>,
     continuations: Mutex<ResponseContinuationStore>,
     conversations: Mutex<ConversationTracker>,
@@ -1010,7 +1024,7 @@ impl ProviderRegistry {
             .is_some_and(|k| !k.trim().is_empty())
     }
 
-    /// Records the model list an HTTP provider currently serves (replacing any previous list).
+    /// Records the model list a provider currently serves (replacing any previous list).
     pub fn set_discovered_models(&self, id: &ProviderId, models: Vec<ProviderModelEntry>) {
         let mut guard = self
             .discovered
@@ -1091,7 +1105,8 @@ impl ProviderRegistry {
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini
             | ProviderDriverKind::CodexAppServer
-            | ProviderDriverKind::GrokAcp => (profile.default_model.clone(), catalog()),
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::GrokBot => (profile.default_model.clone(), catalog()),
         }
     }
 
@@ -2074,6 +2089,328 @@ mod tests {
             Some(RemovedStateDir::Custom(link.clone()))
         );
         assert!(target.join("token").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn write_mock_sand_secrets(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        let scope = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let accounts = serde_json::json!({
+            "active": scope,
+            "accounts": {
+                scope: {
+                    "cursor-access-token": format!("scoped:v1:{scope}:YWJjZGVmZ2hpamtsbW5vcA=="),
+                    "cursor-account-profile": "{\"email\":\"dev@example.com\"}"
+                }
+            }
+        });
+        let doc = serde_json::json!({
+            "version": 1,
+            "cursor-accounts": accounts.to_string(),
+        });
+        std::fs::write(
+            dir.join(liftgate_grok_bot_auth::SAND_SECRETS_FILE_NAME),
+            serde_json::to_vec(&doc).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn grok_bot_readiness_tracks_desktop_sand_secrets_and_stored_pkce_vault() {
+        let root = std::env::temp_dir().join(format!("lg-grok-bot-ready-{}", uuid::Uuid::new_v4()));
+        let sand_dir = root.join("mock-sand");
+        std::fs::create_dir_all(&sand_dir).unwrap();
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+
+        // Point built-in `grok-bot` (`ApiKeySource::None`) at an empty relative desktop dir first.
+        let mut gb = reg.profile(&ProviderId::grok_bot()).unwrap();
+        assert_eq!(gb.auth, ApiKeySource::None);
+        gb.data_dir = Some(PathBuf::from("./mock-sand"));
+        reg.upsert_provider(gb.clone(), None).unwrap();
+        assert_eq!(
+            reg.profile(&ProviderId::grok_bot())
+                .and_then(|p| p.data_dir),
+            Some(sand_dir.clone())
+        );
+        assert_eq!(
+            reg.readiness(&ProviderId::grok_bot()),
+            Some(ProviderReadiness::MissingCredentials)
+        );
+
+        // Plaintext slot in `sand-secrets.json` is rejected without touching OS keyrings.
+        std::fs::write(
+            sand_dir.join(liftgate_grok_bot_auth::SAND_SECRETS_FILE_NAME),
+            br#"{"version":1,"cursor-access-token":"plaintext:v1:forbidden"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            reg.readiness(&ProviderId::grok_bot()),
+            Some(ProviderReadiness::MissingCredentials)
+        );
+
+        // Valid `version: 1` scoped ciphertext marks desktop `grok-bot` ready.
+        write_mock_sand_secrets(&sand_dir);
+        assert_eq!(
+            reg.readiness(&ProviderId::grok_bot()),
+            Some(ProviderReadiness::Ready)
+        );
+        let snap = reg.snapshot();
+        let gb_summary = snap
+            .providers
+            .iter()
+            .find(|p| p.id == ProviderId::GROK_BOT)
+            .unwrap();
+        assert!(gb_summary.auth_configured);
+        assert_eq!(gb_summary.status, ProviderReadiness::Ready);
+        assert_eq!(gb_summary.auth_source, "cli/none");
+
+        reg.set_provider_enabled(&ProviderId::grok_bot(), false)
+            .unwrap();
+        assert_eq!(
+            reg.readiness(&ProviderId::grok_bot()),
+            Some(ProviderReadiness::Disabled)
+        );
+        reg.set_provider_enabled(&ProviderId::grok_bot(), true)
+            .unwrap();
+
+        // Isolated `grok-bot-2` uses `ApiKeySource::Stored` and stays MissingCredentials until
+        // a PKCE bundle (or raw Bearer token) is stored in `credentials.json`.
+        let gb2 = reg
+            .add_driver_instance(ProviderDriverKind::GrokBot, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(gb2.as_str(), "grok-bot-2");
+        assert_eq!(
+            reg.readiness(&gb2),
+            Some(ProviderReadiness::MissingCredentials)
+        );
+        let pkce_bundle = liftgate_grok_bot_auth::StoredGrokBotCredentials {
+            v: liftgate_grok_bot_auth::STORED_GROK_BOT_CREDENTIALS_VERSION,
+            access_token: "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhdXRoMHx1c2VyMiJ9.sig2".to_owned(),
+            refresh_token: Some("rt_secret_2".to_owned()),
+            team_id: Some(42),
+            machine_id: "11111111-2222-4333-8444-555555555555".to_owned(),
+            email: Some("two@example.com".to_owned()),
+        }
+        .to_vault_json()
+        .unwrap();
+        let gb2_profile = reg.profile(&gb2).unwrap();
+        reg.upsert_provider(gb2_profile, Some(pkce_bundle.clone()))
+            .unwrap();
+        assert!(reg.has_stored_key(&gb2));
+        assert_eq!(reg.readiness(&gb2), Some(ProviderReadiness::Ready));
+
+        let snapshot_json = serde_json::to_string(&reg.snapshot()).unwrap();
+        assert!(!snapshot_json.contains("rt_secret_2") && !snapshot_json.contains("sig2"));
+
+        let reloaded =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+        let (_, stored_secret, _) = reloaded.probe_target(&gb2).unwrap();
+        assert_eq!(stored_secret.as_deref(), Some(pkce_bundle.as_str()));
+        let resolved = reloaded
+            .resolve_instance(&gb2, ProviderRouteSource::Path, None, None)
+            .unwrap();
+        assert_eq!(resolved.api_key.as_deref(), Some(pkce_bundle.as_str()));
+
+        assert!(reloaded.remove_provider(&gb2).unwrap());
+        assert!(!reloaded.has_stored_key(&gb2));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grok_bot_forks_share_sign_in_while_new_instances_stay_isolated() {
+        let root = std::env::temp_dir().join(format!("lg-grok-bot-fork-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+
+        // Forking built-in `grok-bot` (`ApiKeySource::None`) shares the desktop sign-in slot.
+        let gb_fork = reg
+            .fork_provider(&ProviderId::grok_bot(), None, Some("Grok Bot Fast"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(gb_fork.as_str(), "grok-bot-fork");
+        let gb_fork_profile = reg.profile(&gb_fork).unwrap();
+        assert_eq!(gb_fork_profile.auth, ApiKeySource::None);
+        assert!(gb_fork_profile.cli_default_state);
+        assert_eq!(gb_fork_profile.display_name, "Grok Bot Fast");
+
+        // Adding new instances creates isolated `Stored` profiles that share nothing with desktop
+        // `grok-bot` or with each other.
+        let gb2 = reg
+            .add_driver_instance(ProviderDriverKind::GrokBot, None)
+            .unwrap()
+            .unwrap();
+        let gb3 = reg
+            .add_driver_instance(ProviderDriverKind::GrokBot, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(gb2.as_str(), "grok-bot-2");
+        assert_eq!(gb3.as_str(), "grok-bot-3");
+
+        let shares_of = |snap: &ProviderSnapshot, id: &str| {
+            snap.providers
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.shares_sign_in_with.clone())
+                .unwrap_or_default()
+        };
+
+        let before_login = reg.snapshot();
+        assert_eq!(shares_of(&before_login, "grok-bot"), ["grok-bot-fork"]);
+        assert_eq!(shares_of(&before_login, "grok-bot-fork"), ["grok-bot"]);
+        assert!(shares_of(&before_login, "grok-bot-2").is_empty());
+        assert!(shares_of(&before_login, "grok-bot-3").is_empty());
+
+        // Once `grok-bot-2` stores a PKCE bundle, its fork shares that stored credential while
+        // `grok-bot-3` with its own PKCE bundle stays independent.
+        reg.upsert_provider(
+            reg.profile(&gb2).unwrap(),
+            Some(
+                r#"{"v":1,"access_token":"tok_acct_2","machine_id":"22222222-2222-4222-8222-222222222222"}"#
+                    .to_owned(),
+            ),
+        )
+        .unwrap();
+        reg.upsert_provider(
+            reg.profile(&gb3).unwrap(),
+            Some(
+                r#"{"v":1,"access_token":"tok_acct_3","machine_id":"33333333-3333-4333-8333-333333333333"}"#
+                    .to_owned(),
+            ),
+        )
+        .unwrap();
+        let gb2_fork = reg.fork_provider(&gb2, None, None).unwrap().unwrap();
+        assert_eq!(gb2_fork.as_str(), "grok-bot-2-fork");
+        assert!(reg.has_stored_key(&gb2_fork));
+
+        // A desktop profile pointing at a separate custom `data_dir` does not share with default desktop.
+        let custom_desktop_id = ProviderId::try_new("grok-bot-alt-desktop").unwrap();
+        let mut custom_desktop =
+            ProviderProfileConfig::builtin(custom_desktop_id.clone(), ProviderDriverKind::GrokBot);
+        custom_desktop.data_dir = Some(root.join("alt-sand"));
+        reg.upsert_provider(custom_desktop, None).unwrap();
+
+        let after_login = reg.snapshot();
+        assert_eq!(shares_of(&after_login, "grok-bot"), ["grok-bot-fork"]);
+        assert_eq!(shares_of(&after_login, "grok-bot-2"), ["grok-bot-2-fork"]);
+        assert_eq!(shares_of(&after_login, "grok-bot-2-fork"), ["grok-bot-2"]);
+        assert!(shares_of(&after_login, "grok-bot-3").is_empty());
+        assert!(shares_of(&after_login, custom_desktop_id.as_str()).is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grok_bot_automatic_pool_admission_and_live_model_catalog_merge() {
+        let root = std::env::temp_dir().join(format!("lg-grok-bot-pool-{}", uuid::Uuid::new_v4()));
+        let sand_dir = root.join("sand-default");
+        write_mock_sand_secrets(&sand_dir);
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+
+        let mut gb = reg.profile(&ProviderId::grok_bot()).unwrap();
+        gb.data_dir = Some(sand_dir.clone());
+        reg.upsert_provider(gb, None).unwrap();
+        assert_eq!(
+            reg.readiness(&ProviderId::grok_bot()),
+            Some(ProviderReadiness::Ready)
+        );
+        // Built-in `grok-bot` with desktop `sand-secrets.json` present still stays out of automatic
+        // pools until verified by sign-in or `lg provider test`.
+        assert!(!reg.automatic_instances().contains(&ProviderId::grok_bot()));
+
+        assert!(reg.mark_verified(&ProviderId::grok_bot(), 1_000).unwrap());
+        assert!(reg.automatic_instances().contains(&ProviderId::grok_bot()));
+
+        // Losing desktop credentials removes it from automatic pools even when `verified_ms` is set.
+        std::fs::remove_file(sand_dir.join(liftgate_grok_bot_auth::SAND_SECRETS_FILE_NAME))
+            .unwrap();
+        assert!(!reg.automatic_instances().contains(&ProviderId::grok_bot()));
+
+        // Switching built-in `grok-bot` to a `Stored` PKCE credential admits it once the vault holds a secret.
+        let mut gb_stored = reg.profile(&ProviderId::grok_bot()).unwrap();
+        gb_stored.auth = ApiKeySource::Stored;
+        gb_stored.data_dir = None;
+        gb_stored.verified_ms = None;
+        reg.upsert_provider(gb_stored.clone(), None).unwrap();
+        assert!(!reg.automatic_instances().contains(&ProviderId::grok_bot()));
+        reg.upsert_provider(
+            gb_stored,
+            Some(
+                r#"{"v":1,"access_token":"tok_builtin","machine_id":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"}"#
+                    .to_owned(),
+            ),
+        )
+        .unwrap();
+        assert!(reg.automatic_instances().contains(&ProviderId::grok_bot()));
+
+        // User-added `grok-bot-2` enters automatic pools as soon as its `Stored` PKCE credential is saved.
+        let gb2 = reg
+            .add_driver_instance(ProviderDriverKind::GrokBot, None)
+            .unwrap()
+            .unwrap();
+        assert!(!reg.automatic_instances().contains(&gb2));
+        reg.upsert_provider(
+            reg.profile(&gb2).unwrap(),
+            Some(
+                r#"{"v":1,"access_token":"tok_second","machine_id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}"#
+                    .to_owned(),
+            ),
+        )
+        .unwrap();
+        assert!(reg.automatic_instances().contains(&gb2));
+
+        // Curated catalog fallback and live discovered catalog merging (`AiService/AvailableModels`).
+        let fallback = ModelId::fallback_primary();
+        let (default_model, curated) =
+            reg.models_for_provider(&ProviderId::grok_bot(), &[], &fallback);
+        assert_eq!(default_model.as_str(), "grok-4.5");
+        let curated_ids: Vec<&str> = curated.iter().map(|m| m.model_id.as_str()).collect();
+        assert_eq!(curated_ids, ["grok-4.5", "grok-4.6"]);
+
+        reg.set_discovered_models(
+            &ProviderId::grok_bot(),
+            vec![
+                ProviderModelEntry {
+                    id: "grok-4.7-sand".to_owned(),
+                    display_name: "Grok 4.7 Sand".to_owned(),
+                    context_window_tokens: 256_000,
+                    auto_compact_token_limit: 217_600,
+                    max_output_tokens: 65_536,
+                    supports_reasoning: true,
+                    supports_vision: true,
+                    harness_context_window_tokens: None,
+                    harness_auto_compact_token_limit: None,
+                },
+                ProviderModelEntry {
+                    id: "grok-4.5".to_owned(),
+                    display_name: "raw-grok-4.5".to_owned(),
+                    context_window_tokens: 128_000,
+                    auto_compact_token_limit: 100_000,
+                    max_output_tokens: 32_768,
+                    supports_reasoning: true,
+                    supports_vision: true,
+                    harness_context_window_tokens: None,
+                    harness_auto_compact_token_limit: None,
+                },
+            ],
+        );
+        let (live_default, live_models) =
+            reg.models_for_provider(&ProviderId::grok_bot(), &[], &fallback);
+        assert_eq!(live_default.as_str(), "grok-4.5");
+        assert_eq!(
+            live_models
+                .iter()
+                .map(|m| (m.model_id.as_str(), m.name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("grok-4.5", "Grok 4.5 (Grok Bot)"),
+                ("grok-4.7-sand", "Grok 4.7 Sand"),
+            ]
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
