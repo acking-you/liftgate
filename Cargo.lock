@@ -898,7 +898,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "liftgate"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "libc",
  "liftgate-tui",
@@ -909,21 +909,21 @@ dependencies = [
 
 [[package]]
 name = "liftgate-acp-banners"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "tracing",
 ]
 
 [[package]]
 name = "liftgate-agy-home"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "liftgate-agy-instances"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-provider-instances",
  "liftgate-provider-registry",
@@ -934,14 +934,14 @@ dependencies = [
 
 [[package]]
 name = "liftgate-api-catalog"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "liftgate-auto-update"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-harness",
  "liftgate-types",
@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-auto-update-tui"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "crossterm",
  "liftgate-auto-update",
@@ -967,7 +967,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-cli-args"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "clap",
  "clap_complete",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-cli-ui"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "comfy-table",
  "crossterm",
@@ -991,11 +991,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-codemode-js"
-version = "0.3.22"
+version = "0.3.23"
 
 [[package]]
 name = "liftgate-codex-home"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "dunce",
  "junction",
@@ -1009,11 +1009,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-config-defaults"
-version = "0.3.22"
+version = "0.3.23"
 
 [[package]]
 name = "liftgate-context-capture"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -1025,7 +1025,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-core"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "dunce",
  "flate2",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-desktop-catalog"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "base64",
  "liftgate-types",
@@ -1067,18 +1067,18 @@ dependencies = [
 
 [[package]]
 name = "liftgate-display-format"
-version = "0.3.22"
+version = "0.3.23"
 
 [[package]]
 name = "liftgate-executable-path"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "dunce",
 ]
 
 [[package]]
 name = "liftgate-grounding-redirect"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-http-transport",
  "liftgate-types",
@@ -1090,7 +1090,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-harness"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-codex-home",
  "liftgate-executable-path",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-http-transport"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "bytes",
  "liftgate-process-group",
@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-launcher-history"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "serde",
  "serde_json",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-login-sessions"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-provider-registry",
  "liftgate-types",
@@ -1140,7 +1140,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-mcp-gateway"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-api-catalog",
  "serde_json",
@@ -1148,14 +1148,14 @@ dependencies = [
 
 [[package]]
 name = "liftgate-media-retention"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-types",
 ]
 
 [[package]]
 name = "liftgate-process-group"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "libc",
  "thiserror",
@@ -1165,14 +1165,14 @@ dependencies = [
 
 [[package]]
 name = "liftgate-prompt-compact"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-ts-sdk-compact",
 ]
 
 [[package]]
 name = "liftgate-provider-http"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "bytes",
  "liftgate-http-transport",
@@ -1184,7 +1184,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-instances"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-agy-home",
  "liftgate-types",
@@ -1192,7 +1192,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-quota"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-agy-home",
  "liftgate-provider-stateful",
@@ -1207,7 +1207,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-registry"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "dunce",
  "liftgate-provider-instances",
@@ -1220,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-stateful"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "bytes",
  "liftgate-process-group",
@@ -1235,11 +1235,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-proxy-env"
-version = "0.3.22"
+version = "0.3.23"
 
 [[package]]
 name = "liftgate-quota-ledger"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-state-file",
  "liftgate-types",
@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-route-graph"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-route-orchestrator"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-route-graph",
  "liftgate-types",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-routing"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-route-graph",
  "liftgate-route-orchestrator",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-routing-cli"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "comfy-table",
  "liftgate-api-catalog",
@@ -1305,7 +1305,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-routing-store"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-route-graph",
  "liftgate-state-file",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-scheduler"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "indexmap",
  "liftgate-timing-wheel",
@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-server"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "axum",
  "bytes",
@@ -1374,11 +1374,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-session-aliases"
-version = "0.3.22"
+version = "0.3.23"
 
 [[package]]
 name = "liftgate-session-registry"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-route-graph",
  "liftgate-state-file",
@@ -1390,7 +1390,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-state-file"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "serde",
  "serde_json",
@@ -1400,7 +1400,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-task-runner"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-scheduler",
  "tokio",
@@ -1408,11 +1408,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-timing-wheel"
-version = "0.3.22"
+version = "0.3.23"
 
 [[package]]
 name = "liftgate-tool-failures"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -1423,7 +1423,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-tool-parser"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-codemode-js",
  "liftgate-v4a",
@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-tool-virtualizer"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -1442,18 +1442,18 @@ dependencies = [
 
 [[package]]
 name = "liftgate-transfer-progress"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "liftgate-ts-sdk-compact"
-version = "0.3.22"
+version = "0.3.23"
 
 [[package]]
 name = "liftgate-tui"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "clap",
  "comfy-table",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-types"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-codemode-js",
  "liftgate-config-defaults",
@@ -1493,7 +1493,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-usage-ledger"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "liftgate-state-file",
  "liftgate-types",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-v4a"
-version = "0.3.22"
+version = "0.3.23"
 dependencies = [
  "serde_json",
  "thiserror",

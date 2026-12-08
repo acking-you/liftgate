@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.23] - 2026-12-08
+
 ### Added
 
 - Model groups. A route graph can offer several instances' models under one name (`model_groups`). The graph routes the group like any model, with each member's weight standing in for its node's weight, and a session stays on its member. A group can take over a real model's name (`claude-opus-5-5` on `anthropic` 1 : `kiro` 3) or join models the instances name differently; `<group>@<instance>` picks one member. Edit groups under **Model groups** on a graph in the Routing dashboard, or with the `set_model_group` / `remove_model_group` edits (REST and MCP); like every routing change they wait for a commit.
