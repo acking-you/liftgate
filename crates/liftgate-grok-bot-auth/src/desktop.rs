@@ -61,7 +61,8 @@ const MAX_LOCAL_STATE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_KEYRING_STDOUT_BYTES: usize = 4 * 1024;
 
 /// Default timeout for a supervised OS keyring lookup (`/usr/bin/security` or `secret-tool`).
-pub const DEFAULT_SAFE_STORAGE_TIMEOUT: Duration = Duration::from_secs(15);
+/// Generous enough on macOS for a human to approve the one-time Keychain prompt (`Always Allow`).
+pub const DEFAULT_SAFE_STORAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Internal `Grok Bot.app` marker prefix for local-exec file keys that must never appear in
 /// Cursor auth token slots.
@@ -984,19 +985,60 @@ async fn load_macos_safestorage_key(
     timeout_limit: Duration,
 ) -> Result<DesktopSafeStorageKey, GrokBotAuthError> {
     const SECURITY_BIN: &str = "/usr/bin/security";
-    let raw = run_supervised_keyring_command(
-        SECURITY_BIN,
-        &[
-            "find-generic-password",
-            "-w",
-            "-s",
-            "Grok Bot Safe Storage",
-            "-a",
-            "Grok Bot",
-        ],
-        timeout_limit,
-    )
-    .await?;
+    // Exit status 44 from `/usr/bin/security find-generic-password` is `errSecItemNotFound`.
+    // Electron `safeStorage` on macOS stores its master secret under service
+    // `"<AppName> Safe Storage"` and account `"<AppName> Key"`.
+    const ERR_SEC_ITEM_NOT_FOUND_EXIT: i32 = 44;
+    const CANDIDATES: &[(&str, Option<&str>)] = &[
+        ("Grok Bot Safe Storage", Some("Grok Bot Key")),
+        ("Grok Bot Safe Storage", Some("Grok Bot")),
+        ("Grok Bot Safe Storage", None),
+        ("Sand Safe Storage", Some("Sand Key")),
+    ];
+
+    let deadline = tokio::time::Instant::now() + timeout_limit;
+    let mut last_not_found: Option<GrokBotAuthError> = None;
+    let mut found_raw: Option<Vec<u8>> = None;
+
+    for &(service, account) in CANDIDATES {
+        let Some(remaining) = deadline.checked_duration_since(tokio::time::Instant::now()) else {
+            return Err(GrokBotAuthError::SafeStorageTimeout {
+                program: SECURITY_BIN,
+                elapsed_ms: u64::try_from(timeout_limit.as_millis()).unwrap_or(u64::MAX),
+            });
+        };
+        let args: &[&str] = match account {
+            Some(acct) => &["find-generic-password", "-w", "-s", service, "-a", acct],
+            None => &["find-generic-password", "-w", "-s", service],
+        };
+        match run_supervised_keyring_command(SECURITY_BIN, args, remaining).await {
+            Ok(raw) => {
+                found_raw = Some(raw);
+                break;
+            }
+            Err(
+                err @ GrokBotAuthError::SafeStorageExit {
+                    code: Some(ERR_SEC_ITEM_NOT_FOUND_EXIT),
+                    ..
+                },
+            ) => {
+                last_not_found = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    let raw = match found_raw {
+        Some(raw) => raw,
+        None => {
+            return Err(
+                last_not_found.unwrap_or(GrokBotAuthError::SafeStorageUnavailable {
+                    backend: "macos-keychain",
+                    reason: "Grok Bot Safe Storage keychain item not found",
+                }),
+            );
+        }
+    };
     let secret = trim_trailing_line_endings(&raw);
     if secret.is_empty() {
         return Err(GrokBotAuthError::SafeStorageUnavailable {

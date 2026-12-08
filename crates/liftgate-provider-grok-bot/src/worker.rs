@@ -38,9 +38,8 @@ use liftgate_grok_bot_proto::{
         DEFAULT_TRANSCRIPT_INLINE_BODY_MAX_BYTES, EnsureGrokBotDefaultMainAgentOutcome,
         EnsureGrokBotDefaultMainAgentRequest, EnsureGrokBotDefaultMainAgentResponse,
         GetGrokBotRuntimeCapabilitiesRequest, GetGrokBotRuntimeCapabilitiesResponse,
-        GrokBotAgentCreateCaller, GrokBotAgentCreateIntent, GrokBotAgentHarnessKind,
-        GrokBotAgentLiveActivity, GrokBotAgentLiveState, GrokBotAgentPreference,
-        GrokBotAgentPreferenceLayer, GrokBotAgentVisibility, GrokBotAttachmentUploadMode,
+        GrokBotAgentHarnessKind, GrokBotAgentLiveActivity, GrokBotAgentLiveState,
+        GrokBotAgentPreference, GrokBotAgentPreferenceLayer, GrokBotAttachmentUploadMode,
         GrokBotAttachmentUploadPartChecksum, GrokBotAttachmentUploadRefusal, GrokBotClientSurface,
         GrokBotSendSource, GrokBotTranscriptCursor, GrokBotTranscriptEntry,
         GrokBotTranscriptWatchFrame, GrokBotTranscriptWatchPayload,
@@ -84,6 +83,7 @@ use liftgate_provider_stateful::{
     adapters::{DynamicToolDisposition, HostedWebActivity},
     pool::{hash_conversation_prefix, hash_system_instructions},
 };
+use liftgate_tool_parser::{IncrementalToolParser, ParsedStreamItem};
 use liftgate_tool_virtualizer::{
     LocalReplyKind, McpSessionCatalog, VirtualizedCallDecision, normalize_mcp_object_schema,
 };
@@ -126,6 +126,9 @@ const ATTACHMENT_CHUNK_SIZE_BYTES: usize = 2 * 1024 * 1024;
 /// Origin tag stamped on Liftgate's dedicated hidden Bridge Agent.
 const LIFTGATE_BRIDGE_AGENT_ORIGIN: &str = "liftgate-bridge";
 const LIFTGATE_BRIDGE_AGENT_NAME: &str = "Liftgate Bridge";
+/// Maximum in-band 0-RTT local tool rounds (`tool_search` / spill reads) per HTTP turn when
+/// running over the streaming XML `<agy_tool_call>` fallback.
+const MAX_XML_LOCAL_TOOL_ROUNDS: u8 = 8;
 const USER_COMPUTER_POLL_BATCH_LIMIT: u32 = 32;
 const SEEN_QUEUE_ID_RING_CAP: usize = 512;
 const MAX_CANCELLED_REQUEST_IDS: usize = 512;
@@ -300,6 +303,7 @@ impl std::fmt::Debug for GrokBotTurnStream {
 struct BridgeAgentState {
     agent_id: String,
     last_applied_model: Option<String>,
+    preference_unsupported: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -707,6 +711,12 @@ impl BoundedCursorTable {
         self.push_order(key);
     }
 
+    fn current_seq(&self, agent_id: &str, session_id: &str) -> u64 {
+        self.map
+            .get(&(agent_id.to_owned(), session_id.to_owned()))
+            .map_or(0, |&(_, seq)| seq)
+    }
+
     fn push_order(&mut self, key: (String, String)) {
         while self.order.len() >= self.cap {
             if let Some(evicted) = self.order.pop_front() {
@@ -747,6 +757,7 @@ pub struct GrokBotInstanceWorker<
     transcript_ready_rx: watch::Receiver<MuxReadiness>,
     computer_ready_tx: watch::Sender<MuxReadiness>,
     computer_ready_rx: watch::Receiver<MuxReadiness>,
+    computer_machine_id: String,
     computer_channel: Arc<Mutex<Option<UserComputerChannel>>>,
     cancelled_requests: Arc<Mutex<BoundedRequestSet>>,
     cursors: Arc<Mutex<BoundedCursorTable>>,
@@ -803,6 +814,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             transcript_ready_rx,
             computer_ready_tx,
             computer_ready_rx,
+            computer_machine_id: Uuid::new_v4().to_string(),
             computer_channel: Arc::new(Mutex::new(None)),
             cancelled_requests: Arc::new(Mutex::new(BoundedRequestSet::new(
                 MAX_CANCELLED_REQUEST_IDS,
@@ -970,14 +982,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         TurnDispatchPlan::WarmDelta { delta_start },
                     )
                 }
-                WarmCheckout::ColdStart => (
-                    Uuid::new_v4().to_string(),
-                    false,
-                    0,
-                    0,
-                    None,
-                    TurnDispatchPlan::ColdFull,
-                ),
+                WarmCheckout::ColdStart => {
+                    let current_owner_seq = lock_mutex(&self.cursors).current_seq(&agent_id, "");
+                    (
+                        Uuid::new_v4().to_string(),
+                        false,
+                        0,
+                        current_owner_seq,
+                        None,
+                        TurnDispatchPlan::ColdFull,
+                    )
+                }
             };
 
         let evaluator = Arc::new(TurnToolEvaluator {
@@ -993,7 +1008,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             order,
             agent_id: agent_id.clone(),
             listed_tools: Arc::clone(&listed_tools),
-            evaluator,
+            evaluator: Arc::clone(&evaluator),
             mux_tx,
         });
 
@@ -1003,18 +1018,22 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             session_id: session_id.clone(),
         };
 
+        let xml_nonce = xml_tool_nonce_for_session(&session_id);
+
         // Execute the outbound message dispatch or suspended `desktop_mcp_result` resumption
         // BEFORE returning `GrokBotTurnStream` so pre-first-byte refusals / errors fail immediately.
-        self.dispatch_turn_outbound(
-            &agent_id,
-            &session_id,
-            &turn,
-            !listed_tools.is_empty(),
-            prev_tools_fp,
-            tools_fp,
-            dispatch_plan,
-        )
-        .await?;
+        let sent_message_id = self
+            .dispatch_turn_outbound(
+                &agent_id,
+                &session_id,
+                &xml_nonce,
+                &listed_tools,
+                &turn,
+                prev_tools_fp,
+                tools_fp,
+                dispatch_plan,
+            )
+            .await?;
 
         let (events_tx, events_rx) = mpsc::channel::<Result<GrokBotStreamEvent, GrokBotRuntimeError>>(
             self.options.event_channel_capacity.max(64),
@@ -1027,6 +1046,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let worker_this = Arc::clone(self);
         let agent_id_for_task = agent_id.clone();
         let session_id_for_task = session_id.clone();
+        let has_tools = !listed_tools.is_empty();
 
         {
             let mut join_set = lock_mutex(&self.tasks);
@@ -1037,6 +1057,10 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         route_guard,
                         agent_id_for_task,
                         session_id_for_task,
+                        xml_nonce,
+                        has_tools,
+                        evaluator,
+                        sent_message_id,
                         turn,
                         system_fp,
                         tools_fp,
@@ -1073,7 +1097,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             }
         };
 
-        if let Some(model) = requested_model.map(str::trim).filter(|m| !m.is_empty())
+        if !state.preference_unsupported
+            && let Some(model) = requested_model.map(str::trim).filter(|m| !m.is_empty())
             && state.last_applied_model.as_deref() != Some(model)
         {
             let pref_req = SetGrokBotAgentPreferenceRequest {
@@ -1098,13 +1123,18 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     state.last_applied_model = Some(model.to_owned());
                 }
                 Err(GrokBotRuntimeError::ConnectRpc { error, .. })
-                    if error.code == ConnectErrorCode::Unimplemented =>
+                    if matches!(
+                        error.code,
+                        ConnectErrorCode::Unimplemented | ConnectErrorCode::PermissionDenied
+                    ) =>
                 {
                     tracing::debug!(
                         instance_id = %self.config.instance_id,
                         model,
-                        "SetGrokBotAgentPreference is unimplemented upstream; continuing with server default"
+                        code = ?error.code,
+                        "SetGrokBotAgentPreference unavailable upstream; continuing with server default"
                     );
+                    state.preference_unsupported = true;
                     state.last_applied_model = Some(model.to_owned());
                 }
                 Err(err) => {
@@ -1224,6 +1254,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         Ok(BridgeAgentState {
             agent_id,
             last_applied_model: None,
+            preference_unsupported: false,
         })
     }
 
@@ -1231,20 +1262,18 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         &self,
         rpc_path: &'static str,
         harness: GrokBotAgentHarnessKind,
-        team_id: Option<i32>,
+        _team_id: Option<i32>,
     ) -> Result<String, GrokBotRuntimeError> {
         let candidate_id = Uuid::new_v4().to_string();
         let req = CreateGrokBotAgentRequest {
             name: LIFTGATE_BRIDGE_AGENT_NAME.to_owned(),
+            description: "Liftgate coding bridge".to_owned(),
+            avatar_shape: "blob".to_owned(),
+            avatar_color: "gray".to_owned(),
             agent_id: candidate_id.clone(),
             harness,
             kickstart_requested: Some(false),
             introduction_suppressed: Some(true),
-            origin: Some(LIFTGATE_BRIDGE_AGENT_ORIGIN.to_owned()),
-            create_intent: GrokBotAgentCreateIntent::Fresh,
-            create_caller: GrokBotAgentCreateCaller::ProductCreate,
-            visibility: Some(GrokBotAgentVisibility::Owner),
-            team_id,
             ..CreateGrokBotAgentRequest::default()
         };
         let resp: CreateGrokBotAgentResponse =
@@ -1484,24 +1513,54 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         generation: listed.generation,
                         entries,
                         deletes: Vec::new(),
-                        replay: true,
+                        replay: false,
                         session_id: old.session_id,
                     };
                     self.dispatch_watch_rows(synthetic, Some(route)).await;
                 }
             }
             GrokBotTranscriptWatchPayload::ReplyPreview(preview) => {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    agent_id = %preview.agent_id,
+                    session_id = %preview.session_id,
+                    entry_id = %preview.entry_id,
+                    seq = preview.seq,
+                    text_len = preview.text.len(),
+                    withdrawn = preview.withdrawn,
+                    "transcript watch reply_preview"
+                );
                 if let Some(route) = self.lookup_turn_route(&preview.session_id, &preview.agent_id)
                 {
                     self.try_deliver_preview(&route, preview);
                 }
             }
             GrokBotTranscriptWatchPayload::Rows(rows) => {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    agent_id = %rows.agent_id,
+                    session_id = %rows.session_id,
+                    generation = rows.generation,
+                    entry_count = rows.entries.len(),
+                    replay = rows.replay,
+                    "transcript watch rows"
+                );
                 let route = self.lookup_turn_route(&rows.session_id, &rows.agent_id);
                 self.dispatch_watch_rows(rows, route).await;
             }
             GrokBotTranscriptWatchPayload::AgentState(state) => {
                 for live in state.live {
+                    tracing::debug!(
+                        instance_id = %self.config.instance_id,
+                        agent_id = %live.agent_id,
+                        session_id = %live.session_id,
+                        is_running = live.is_running,
+                        is_composing = live.is_composing_message,
+                        is_retrying = live.is_retrying,
+                        settlement_nonce = ?live.last_turn_settlement.as_ref().map(|s| &s.client_nonce),
+                        settlement_outcome = ?live.last_turn_settlement.as_ref().map(|s| &s.outcome),
+                        "transcript watch agent_state"
+                    );
                     if let Some(route) = self.lookup_turn_route(&live.session_id, &live.agent_id) {
                         let _ = self
                             .deliver_to_route(&route, InboundMuxEvent::LiveState(live))
@@ -1579,6 +1638,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 rows.generation,
                 max_seq,
             );
+        }
+
+        // Historical replay rows emitted when attaching to an existing agent must advance cursors
+        // but must never leak old assistant turns into a brand-new active turn.
+        if rows.replay {
+            return;
         }
 
         let Some(route) = route else {
@@ -1761,6 +1826,11 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             let mut stream = match opened {
                 Ok((s, _)) => {
                     attempt = 0;
+                    tracing::debug!(
+                        instance_id = %self.config.instance_id,
+                        machine_id = %channel.machine_id,
+                        "WatchGrokBotUserComputerRequests stream opened"
+                    );
                     let _ = self.computer_ready_tx.send(MuxReadiness::Connected);
                     s
                 }
@@ -1791,6 +1861,11 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 };
                 match next {
                     Ok(Some(ev)) => {
+                        tracing::debug!(
+                            instance_id = %self.config.instance_id,
+                            event = ?ev.event,
+                            "user-computer watch event"
+                        );
                         let should_poll = match ev.event {
                             Some(WatchGrokBotUserComputerEventPayload::Connected(_)) => {
                                 let _ = self.computer_ready_tx.send(MuxReadiness::Connected);
@@ -1851,13 +1926,11 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         &self,
         presence_token: &str,
     ) -> Result<UserComputerChannel, GrokBotRuntimeError> {
-        let auth_session = self
-            .client
-            .auth_cache()
-            .resolve(&self.config.auth_request())
-            .await?;
+        // Use a worker-scoped `computer_machine_id` rather than `sand-secrets.json`'s
+        // desktop `machine_id` so Liftgate's reverse-MCP channel never collides with a
+        // concurrently running `Grok Bot.app` on the same host.
         let req = IssueGrokBotUserComputerCredentialRequest {
-            machine_id: auth_session.machine_id.clone(),
+            machine_id: self.computer_machine_id.clone(),
             credential: String::new(),
         };
         let resp: IssueGrokBotUserComputerCredentialResponse = self
@@ -1874,7 +1947,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             });
         }
         Ok(UserComputerChannel {
-            machine_id: auth_session.machine_id,
+            machine_id: self.computer_machine_id.clone(),
             credential: resp.credential,
             presence_token: presence_token.to_owned(),
         })
@@ -1928,6 +2001,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             };
 
             let fetched_count = resp.requests.len();
+            if fetched_count > 0 {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    fetched_count,
+                    "PollGrokBotUserComputerRequests received frames"
+                );
+            }
             let mut immediate_responses: Vec<GrokBotUserComputerResponseFrame> = Vec::new();
 
             for queued in resp.requests {
@@ -2021,7 +2101,20 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         mcp_op: &GrokBotUserComputerDesktopMcpOp,
     ) -> Result<Option<GrokBotUserComputerResponseFrame>, GrokBotRuntimeError> {
         let decoded = match mcp_op.decode_op() {
-            Ok(op) => op,
+            Ok(op) => {
+                tracing::debug!(
+                    instance_id = %self.config.instance_id,
+                    request_id,
+                    op_kind = ?match &op {
+                        DesktopMcpOp::LoadAndList { .. } => "load_and_list",
+                        DesktopMcpOp::CallTool { .. } => "call_tool",
+                        DesktopMcpOp::ReadResource { .. } => "read_resource",
+                        DesktopMcpOp::Unknown { .. } => "unknown",
+                    },
+                    "received desktop_mcp_op"
+                );
+                op
+            }
             Err(err) => {
                 return Ok(Some(GrokBotUserComputerResponseFrame::desktop_mcp(
                     request_id,
@@ -2220,41 +2313,56 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "outbound turn dispatcher coordinates cold start, warm delta, and expired-MCP fallback"
+        reason = "outbound turn dispatcher coordinates cold start, warm delta, XML tool schema injection, and expired-MCP fallback"
     )]
     async fn dispatch_turn_outbound(
         &self,
         agent_id: &str,
         session_id: &str,
+        xml_nonce: &str,
+        listed_tools: &[DesktopMcpToolInfo],
         turn: &GrokBotTurnRequest,
-        has_tools: bool,
         prev_tools_fp: Option<u64>,
         tools_fp: u64,
         plan: TurnDispatchPlan,
-    ) -> Result<(), GrokBotRuntimeError> {
+    ) -> Result<Option<String>, GrokBotRuntimeError> {
+        let has_tools = !listed_tools.is_empty();
         let tools_updated = prev_tools_fp.is_some_and(|prev| prev != tools_fp && has_tools);
 
         match plan {
             TurnDispatchPlan::ColdFull => {
                 let (mut text, images) = render_cold_prompt_and_images(turn);
+                if has_tools {
+                    let catalog = render_xml_client_tools_block(listed_tools, xml_nonce);
+                    if text.trim().is_empty() {
+                        text = catalog;
+                    } else {
+                        text = format!("{catalog}\n\n{text}");
+                    }
+                }
                 if text.trim().is_empty() && !images.is_empty() {
                     text = "[image attachment]".to_owned();
                 }
-                self.upload_and_send_user_message(agent_id, session_id, text, &images, has_tools)
-                    .await
+                let mid = self
+                    .upload_and_send_user_message(agent_id, session_id, text, &images, has_tools)
+                    .await?;
+                Ok(Some(mid))
             }
             TurnDispatchPlan::WarmDelta { delta_start } => {
                 let (mut text, images) = render_warm_delta_prompt_and_images(turn, delta_start);
                 if tools_updated {
+                    let catalog = render_xml_client_tools_block(listed_tools, xml_nonce);
                     text = format!(
-                        "<client_tools_update>\nThe available `lg` MCP tools changed for this turn.\n</client_tools_update>\n\n{text}"
+                        "<client_tools_update>\nThe available client tools changed for this turn.\n{catalog}\n</client_tools_update>\n\n{text}"
                     );
                 }
                 if text.trim().is_empty() && !images.is_empty() {
                     text = "[image attachment]".to_owned();
                 }
-                self.upload_and_send_user_message(agent_id, session_id, text, &images, has_tools)
-                    .await
+                let mid = self
+                    .upload_and_send_user_message(agent_id, session_id, text, &images, has_tools)
+                    .await?;
+                Ok(Some(mid))
             }
             TurnDispatchPlan::ResumeSuspended {
                 prev_session,
@@ -2271,16 +2379,18 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         .filter(|t| !t.trim().is_empty())
                         .or_else(|| (!trailing_images.is_empty()).then(|| "[image]".to_owned()))
                     {
-                        self.upload_and_send_user_message(
-                            agent_id,
-                            session_id,
-                            extra_text,
-                            &trailing_images,
-                            has_tools,
-                        )
-                        .await?;
+                        let mid = self
+                            .upload_and_send_user_message(
+                                agent_id,
+                                session_id,
+                                extra_text,
+                                &trailing_images,
+                                has_tools,
+                            )
+                            .await?;
+                        return Ok(Some(mid));
                     }
-                    return Ok(());
+                    return Ok(None);
                 }
 
                 // Fallback when a suspended `desktop_mcp_op` expired during a long human tool
@@ -2293,14 +2403,16 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     &trailing_images,
                     tools_updated,
                 );
-                self.upload_and_send_user_message(
-                    agent_id,
-                    session_id,
-                    fallback_text,
-                    &fallback_images,
-                    has_tools,
-                )
-                .await
+                let mid = self
+                    .upload_and_send_user_message(
+                        agent_id,
+                        session_id,
+                        fallback_text,
+                        &fallback_images,
+                        has_tools,
+                    )
+                    .await?;
+                Ok(Some(mid))
             }
         }
     }
@@ -2410,7 +2522,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         text: String,
         images: &[GrokBotImageAttachment],
         has_tools: bool,
-    ) -> Result<(), GrokBotRuntimeError> {
+    ) -> Result<String, GrokBotRuntimeError> {
         let mut attachment_paths = Vec::with_capacity(images.len());
         let mut attachment_names = Vec::with_capacity(images.len());
         for (idx, img) in images.iter().enumerate() {
@@ -2421,25 +2533,30 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             attachment_names.push(name);
         }
 
-        let auth_session = self
+        let _auth_session = self
             .client
             .auth_cache()
             .resolve(&self.config.auth_request())
             .await?;
         let now_ms = i64::try_from(self.client.now_ms()).unwrap_or(i64::MAX);
         let mcp_config_json = has_tools.then(|| build_session_mcp_config_json(session_id));
+        let message_id = Uuid::new_v4().to_string();
 
+        // On `api2.cursor.sh`, owner conversations always use wire `session_id = ""`
+        // (non-empty session IDs are reserved for `dm:` / `group:` multiplayer sessions).
+        // Liftgate's internal `session_id` stays in `mcp_config_json` for reverse-MCP routing,
+        // and `machine_id` targets Liftgate's own isolated `computer_machine_id`.
         let send_req = SendGrokBotUserMessageRequest {
             agent_id: agent_id.to_owned(),
-            message_id: Uuid::new_v4().to_string(),
+            message_id: message_id.clone(),
             text,
             sent_at_ms: now_ms,
             attachment_paths,
             attachment_names,
             source: GrokBotClientSurface::Desktop,
             mcp_config_json,
-            session_id: session_id.to_owned(),
-            machine_id: Some(auth_session.machine_id),
+            session_id: String::new(),
+            machine_id: Some(self.computer_machine_id.clone()),
             initiator: GrokBotUserMessageInitiator::User,
             send_source: GrokBotSendSource::Chat,
             developer_mode: Some(true),
@@ -2458,6 +2575,16 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 },
             )
             .await?;
+
+        tracing::debug!(
+            instance_id = %self.config.instance_id,
+            agent_id,
+            %message_id,
+            dispatched = resp.dispatched,
+            delivery = ?resp.delivery,
+            has_tools,
+            "SendGrokBotUserMessage accepted"
+        );
 
         if resp.delivery == GrokBotUserMessageDelivery::Refused {
             let (failure_code, message) = match resp.refusal {
@@ -2484,7 +2611,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             });
         }
 
-        Ok(())
+        Ok(message_id)
     }
 
     async fn upload_single_attachment(
@@ -2514,7 +2641,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
         let begin_req = BeginGrokBotAttachmentUploadRequest {
             agent_id: agent_id.to_owned(),
-            session_id: Some(session_id.to_owned()),
+            session_id: None,
             file_name: file_name.clone(),
             size_bytes,
             supports_store_attachment_refs: true,
@@ -2754,13 +2881,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "per-turn event driver owns turn lifecycle state without shared mutex contention"
+        reason = "per-turn event driver owns turn lifecycle state and streaming XML tool parser without shared mutex contention"
     )]
     async fn drive_turn_events(
         &self,
         _route_guard: ActiveTurnRouteGuard,
         agent_id: String,
         session_id: String,
+        xml_nonce: String,
+        has_tools: bool,
+        evaluator: Arc<TurnToolEvaluator>,
+        mut sent_message_id: Option<String>,
         turn: GrokBotTurnRequest,
         system_fp: u64,
         tools_fp: u64,
@@ -2780,6 +2911,11 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let mut suspended_calls: Vec<SuspendedDesktopMcpCall> = Vec::new();
         let mut seen_hosted_web: HashMap<String, bool> = HashMap::new();
         let mut highest_seq = baseline_seq;
+
+        let mut xml_parser = IncrementalToolParser::new(&xml_nonce, has_tools);
+        let mut parsed_items: Vec<ParsedStreamItem> = Vec::new();
+        let mut pending_xml_local_results: Vec<(String, String, bool)> = Vec::new();
+        let mut local_tool_rounds: u8 = 0;
 
         let mut explicit_running_seen = false;
         let mut saw_turn_activity = false;
@@ -2801,6 +2937,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     None => std::future::pending().await,
                 }
             };
+
+            let mut should_finalize_idle = false;
 
             tokio::select! {
                 biased;
@@ -2852,24 +2990,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 }
 
                 () = settle_grace_fut, if settle_grace_deadline.is_some() => {
-                    self.commit_warm_session(
-                        &agent_id,
-                        &session_id,
-                        &turn,
-                        system_fp,
-                        tools_fp,
-                        prev_turn_count,
-                        highest_seq,
-                        &assistant_text,
-                        &emitted_tool_calls,
-                        Vec::new(),
-                    );
-                    let _ = events_tx
-                        .send(Ok(GrokBotStreamEvent::Completed {
-                            stop_reason: "end_turn".to_owned(),
-                        }))
-                        .await;
-                    return;
+                    should_finalize_idle = true;
                 }
 
                 maybe_ev = mux_rx.recv() => {
@@ -2895,13 +3016,24 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                                 &preview.text,
                                 preview.withdrawn,
                             ) {
-                                assistant_text.push_str(&delta);
-                                if events_tx
-                                    .send(Ok(GrokBotStreamEvent::TextDelta(delta)))
-                                    .await
-                                    .is_err()
+                                parsed_items.clear();
+                                xml_parser.feed(&delta, &mut parsed_items);
+                                if !dispatch_xml_parsed_items(
+                                    &evaluator,
+                                    &mut parsed_items,
+                                    &mut assistant_text,
+                                    &mut emitted_tool_calls,
+                                    &mut pending_xml_local_results,
+                                    &events_tx,
+                                )
+                                .await
                                 {
-                                    self.best_effort_interrupt_run(&agent_id, &session_id, "user_interrupt").await;
+                                    self.best_effort_interrupt_run(
+                                        &agent_id,
+                                        &session_id,
+                                        "user_interrupt",
+                                    )
+                                    .await;
                                     return;
                                 }
                             }
@@ -2940,11 +3072,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                                             full_text,
                                         );
                                         if let Some(rem) = delta {
-                                            assistant_text.push_str(&rem);
-                                            if events_tx
-                                                .send(Ok(GrokBotStreamEvent::TextDelta(rem)))
-                                                .await
-                                                .is_err()
+                                            parsed_items.clear();
+                                            xml_parser.feed(&rem, &mut parsed_items);
+                                            if !dispatch_xml_parsed_items(
+                                                &evaluator,
+                                                &mut parsed_items,
+                                                &mut assistant_text,
+                                                &mut emitted_tool_calls,
+                                                &mut pending_xml_local_results,
+                                                &events_tx,
+                                            )
+                                            .await
                                             {
                                                 self.best_effort_interrupt_run(
                                                     &agent_id,
@@ -2961,24 +3099,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                                         saw_final_assistant_row = true;
                                         if suspended_calls.is_empty() {
                                             if agent_settled_idle {
-                                                self.commit_warm_session(
-                                                    &agent_id,
-                                                    &session_id,
-                                                    &turn,
-                                                    system_fp,
-                                                    tools_fp,
-                                                    prev_turn_count,
-                                                    highest_seq,
-                                                    &assistant_text,
-                                                    &emitted_tool_calls,
-                                                    Vec::new(),
-                                                );
-                                                let _ = events_tx
-                                                    .send(Ok(GrokBotStreamEvent::Completed {
-                                                        stop_reason: "end_turn".to_owned(),
-                                                    }))
-                                                    .await;
-                                                return;
+                                                should_finalize_idle = true;
                                             } else if !explicit_running_seen {
                                                 // Fallback for minimal mocks that stream `rows(streaming=false)`
                                                 // without emitting `agent_state` frames.
@@ -3037,42 +3158,44 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
                             let busy =
                                 live.is_running || live.is_composing_message || live.is_retrying;
+                            let has_emitted_output = !assistant_text.is_empty()
+                                || !emitted_tool_calls.is_empty()
+                                || !pending_xml_local_results.is_empty();
+                            let settlement_matches_turn =
+                                live.last_turn_settlement.as_ref().is_some_and(|s| {
+                                    match sent_message_id.as_deref() {
+                                        Some(mid) if !s.client_nonce.is_empty() => {
+                                            s.client_nonce == mid
+                                        }
+                                        _ => {
+                                            explicit_running_seen
+                                                || saw_turn_activity
+                                                || saw_final_assistant_row
+                                        }
+                                    }
+                                });
                             if busy {
                                 explicit_running_seen = true;
                                 saw_turn_activity = true;
+                                saw_final_assistant_row = false;
                                 agent_settled_idle = false;
                                 settle_grace_deadline = None;
-                            } else if explicit_running_seen
-                                || saw_turn_activity
+                            } else if settlement_matches_turn
                                 || saw_final_assistant_row
-                                || live.last_turn_settlement.is_some()
+                                || (explicit_running_seen && has_emitted_output)
                             {
                                 agent_settled_idle = true;
                                 if suspended_calls.is_empty() {
                                     if saw_final_assistant_row {
-                                        self.commit_warm_session(
-                                            &agent_id,
-                                            &session_id,
-                                            &turn,
-                                            system_fp,
-                                            tools_fp,
-                                            prev_turn_count,
-                                            highest_seq,
-                                            &assistant_text,
-                                            &emitted_tool_calls,
-                                            Vec::new(),
-                                        );
-                                        let _ = events_tx
-                                            .send(Ok(GrokBotStreamEvent::Completed {
-                                                stop_reason: "end_turn".to_owned(),
-                                            }))
-                                            .await;
-                                        return;
-                                    }
-                                    if settle_grace_deadline.is_none() {
-                                        settle_grace_deadline = Some(
-                                            tokio::time::Instant::now() + Duration::from_millis(25),
-                                        );
+                                        should_finalize_idle = true;
+                                    } else if settle_grace_deadline.is_none() {
+                                        let grace = if !has_emitted_output {
+                                            Duration::from_millis(1500)
+                                        } else {
+                                            Duration::from_millis(250)
+                                        };
+                                        settle_grace_deadline =
+                                            Some(tokio::time::Instant::now() + grace);
                                     }
                                 }
                             }
@@ -3165,14 +3288,94 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     }
                 }
             }
+
+            if should_finalize_idle {
+                parsed_items.clear();
+                xml_parser.finish(&mut parsed_items);
+                if !dispatch_xml_parsed_items(
+                    &evaluator,
+                    &mut parsed_items,
+                    &mut assistant_text,
+                    &mut emitted_tool_calls,
+                    &mut pending_xml_local_results,
+                    &events_tx,
+                )
+                .await
+                {
+                    self.best_effort_interrupt_run(&agent_id, &session_id, "user_interrupt")
+                        .await;
+                    return;
+                }
+
+                if !pending_xml_local_results.is_empty()
+                    && emitted_tool_calls.is_empty()
+                    && suspended_calls.is_empty()
+                    && local_tool_rounds < MAX_XML_LOCAL_TOOL_ROUNDS
+                {
+                    local_tool_rounds = local_tool_rounds.saturating_add(1);
+                    let reply_text = format_xml_local_tool_results(std::mem::take(
+                        &mut pending_xml_local_results,
+                    ));
+                    match self
+                        .upload_and_send_user_message(
+                            &agent_id,
+                            &session_id,
+                            reply_text,
+                            &[],
+                            has_tools,
+                        )
+                        .await
+                    {
+                        Ok(new_mid) => {
+                            sent_message_id = Some(new_mid);
+                            preview_trackers.clear();
+                            xml_parser = IncrementalToolParser::new(&xml_nonce, has_tools);
+                            explicit_running_seen = false;
+                            saw_turn_activity = false;
+                            saw_final_assistant_row = false;
+                            agent_settled_idle = false;
+                            settle_grace_deadline = None;
+                            continue;
+                        }
+                        Err(err) => {
+                            let _ = events_tx.send(Err(err)).await;
+                            return;
+                        }
+                    }
+                }
+
+                let stop_reason = if emitted_tool_calls.is_empty() {
+                    "end_turn"
+                } else {
+                    "tool_use"
+                };
+                self.commit_warm_session(
+                    &agent_id,
+                    &session_id,
+                    &turn,
+                    system_fp,
+                    tools_fp,
+                    prev_turn_count,
+                    highest_seq,
+                    &assistant_text,
+                    &emitted_tool_calls,
+                    Vec::new(),
+                );
+                let _ = events_tx
+                    .send(Ok(GrokBotStreamEvent::Completed {
+                        stop_reason: stop_reason.to_owned(),
+                    }))
+                    .await;
+                return;
+            }
         }
     }
 
-    async fn best_effort_interrupt_run(&self, agent_id: &str, session_id: &str, reason: &str) {
+    async fn best_effort_interrupt_run(&self, agent_id: &str, _session_id: &str, reason: &str) {
         let req = InterruptGrokBotAgentRunRequest {
             agent_id: agent_id.to_owned(),
             reason: reason.to_owned(),
-            session_id: Some(session_id.to_owned()),
+            session_id: None,
         };
         let _ = self
             .client
@@ -3393,12 +3596,184 @@ fn compute_jittered_backoff(
     Duration::from_millis(base_ms.saturating_sub(spread / 2).saturating_add(jitter)).min(max)
 }
 
+fn xml_tool_nonce_for_session(session_id: &str) -> String {
+    let mut out = String::with_capacity(8);
+    for ch in session_id.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            if out.len() == 8 {
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        "lg000001".to_owned()
+    } else {
+        out
+    }
+}
+
+fn render_xml_client_tools_block(listed_tools: &[DesktopMcpToolInfo], xml_nonce: &str) -> String {
+    let open_tag = format!("<agy_tool_call_{xml_nonce}>");
+    let close_tag = format!("</agy_tool_call_{xml_nonce}>");
+    let mut out = String::with_capacity(1024);
+    out.push_str("<client_tools>\n");
+    out.push_str(&format!(
+        "Client tools for this coding session: if the `{DEFAULT_VIRTUAL_MCP_SERVER_ID}` desktop MCP connector is attached, call them via `{DEFAULT_VIRTUAL_MCP_SERVER_ID}`. Otherwise, invoke any client tool by emitting one or more XML blocks in the exact format:\n{open_tag}\n{{\"name\":\"<tool_name>\",\"arguments\":{{...}}}}\n{close_tag}\nand stop immediately after the closing tag so the host can return `<tool_result>`.\n\nTools:\n"
+    ));
+    const MAX_XML_CATALOG_BYTES: usize = 64 * 1024;
+    for tool in listed_tools {
+        let mut line = format!("- {}", tool.name);
+        if let Some(desc) = tool
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            line.push_str(": ");
+            line.push_str(desc);
+        }
+        if let Some(schema) = tool
+            .input_schema_json
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            line.push_str(" | parameters: ");
+            line.push_str(schema);
+        }
+        line.push('\n');
+        if out.len().saturating_add(line.len()) > MAX_XML_CATALOG_BYTES {
+            break;
+        }
+        out.push_str(&line);
+    }
+    out.push_str("</client_tools>");
+    out
+}
+
+async fn dispatch_xml_parsed_items(
+    evaluator: &TurnToolEvaluator,
+    items: &mut Vec<ParsedStreamItem>,
+    assistant_text: &mut String,
+    emitted_tool_calls: &mut Vec<CanonicalPart>,
+    pending_xml_local_results: &mut Vec<(String, String, bool)>,
+    events_tx: &mpsc::Sender<Result<GrokBotStreamEvent, GrokBotRuntimeError>>,
+) -> bool {
+    for item in items.drain(..) {
+        match item {
+            ParsedStreamItem::TextDelta(text) => {
+                assistant_text.push_str(&text);
+                if events_tx
+                    .send(Ok(GrokBotStreamEvent::TextDelta(text)))
+                    .await
+                    .is_err()
+                {
+                    return false;
+                }
+            }
+            ParsedStreamItem::ToolCall(parsed_call) => {
+                let args_map = if parsed_call.is_raw_input {
+                    let mut m = serde_json::Map::new();
+                    m.insert("input".to_owned(), Value::String(parsed_call.arguments));
+                    m
+                } else {
+                    serde_json::from_str::<Value>(&parsed_call.arguments)
+                        .ok()
+                        .and_then(|v| v.as_object().cloned())
+                        .unwrap_or_default()
+                };
+                let req_id = Uuid::new_v4().simple().to_string();
+                match evaluator.evaluate(&req_id, &parsed_call.name, &args_map, None) {
+                    EvaluatedToolCall::ImmediateLocal { result, kind } => {
+                        if events_tx
+                            .send(Ok(GrokBotStreamEvent::ZeroRttLocalTool { kind }))
+                            .await
+                            .is_err()
+                        {
+                            return false;
+                        }
+                        let (text, is_error) = extract_local_mcp_result_text(&result);
+                        pending_xml_local_results.push((format!("call_{req_id}"), text, is_error));
+                    }
+                    EvaluatedToolCall::SuspendToClient {
+                        call_id,
+                        client_name,
+                        arguments_json,
+                        is_custom,
+                        patch_repaired,
+                    } => {
+                        emitted_tool_calls.push(CanonicalPart::ToolCall {
+                            call_id: call_id.clone(),
+                            name: client_name.clone(),
+                            arguments: arguments_json.clone(),
+                            is_custom,
+                        });
+                        if events_tx
+                            .send(Ok(GrokBotStreamEvent::ToolCall {
+                                id: call_id,
+                                name: client_name,
+                                arguments_json,
+                                is_custom,
+                                patch_repaired,
+                            }))
+                            .await
+                            .is_err()
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+            ParsedStreamItem::ToolCallStart { .. }
+            | ParsedStreamItem::ToolCallDelta(_)
+            | ParsedStreamItem::ToolCallAborted { .. } => {}
+        }
+    }
+    true
+}
+
+fn extract_local_mcp_result_text(result: &DesktopMcpResult) -> (String, bool) {
+    match result {
+        DesktopMcpResult::ToolSuccess {
+            content, is_error, ..
+        } => {
+            let mut text = String::new();
+            for block in content {
+                if let DesktopMcpContentBlock::Text { text: t } = block {
+                    if !text.is_empty() {
+                        text.push('\n');
+                    }
+                    text.push_str(t);
+                }
+            }
+            (text, is_error.unwrap_or(false))
+        }
+        DesktopMcpResult::ToolError { error }
+        | DesktopMcpResult::ResourceError { error }
+        | DesktopMcpResult::Error { error } => (error.clone(), true),
+        DesktopMcpResult::ResourceSuccess { text, .. } => (text.clone().unwrap_or_default(), false),
+        DesktopMcpResult::Listed { .. } => (String::new(), false),
+    }
+}
+
+fn format_xml_local_tool_results(results: Vec<(String, String, bool)>) -> String {
+    let mut out = String::new();
+    for (call_id, output, is_error) in results {
+        out.push_str(&format!(
+            "<user>\n<tool_result call_id=\"{call_id}\" is_error=\"{is_error}\">\n{output}\n</tool_result>\n</user>\n"
+        ));
+    }
+    out
+}
+
 fn build_session_mcp_config_json(session_id: &str) -> String {
     json!({
         "mcpServers": {
             DEFAULT_VIRTUAL_MCP_SERVER_ID: {
                 "command": "liftgate",
                 "args": ["--session", session_id],
+                "executionTarget": "desktop",
             }
         }
     })
@@ -3708,7 +4083,8 @@ fn matches_idle_warm_session(entry: &WarmGrokBotSession, turn: &GrokBotTurnReque
         .explicit_prompt_text
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty())
-        || !turn.explicit_images.is_empty();
+        || !turn.explicit_images.is_empty()
+        || !turn.explicit_tool_results.is_empty();
     if !has_prompt {
         return false;
     }
@@ -3762,6 +4138,16 @@ fn render_warm_delta_prompt_and_images(
 ) -> (String, Vec<GrokBotImageAttachment>) {
     let slice = turn.messages.get(delta_start..).unwrap_or(&[]);
     let (mut body, mut images) = render_message_slice(slice);
+    for res in &turn.explicit_tool_results {
+        if !body.is_empty() && !body.ends_with('\n') {
+            body.push('\n');
+        }
+        body.push_str(&format!(
+            "<user>\n<tool_result call_id=\"{}\" is_error=\"{}\">\n{}\n</tool_result>\n</user>\n",
+            res.call_id, res.is_error, res.output
+        ));
+        images.extend(res.images.iter().cloned());
+    }
     if let Some(exp) = turn
         .explicit_prompt_text
         .as_deref()

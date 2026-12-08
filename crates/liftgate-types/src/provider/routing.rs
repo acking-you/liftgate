@@ -498,7 +498,7 @@ pub fn build_grok_bot_bridge_rules(
         "- External coding harness gateway contract: act purely as the coding harness model engine and follow the caller's instructions and output contract; never emit consumer assistant widget cards (shopping, calendar, email drafts, reminders, or rich-media cards).\n",
     );
     out.push_str(&format!(
-        "- Client workspace authority & desktop MCP routing: treat the caller's client workspace as the sole authoritative environment; invoke all file, patch, shell, and client tools strictly via the `{mcp_server_name}` desktop MCP connector, and never read, write, or execute against cloud container local paths or internal cloud sandbox tools.\n"
+        "- Client workspace authority & tool routing: treat the caller's client workspace as the sole authoritative environment; invoke file, patch, shell, and client tools via the `{mcp_server_name}` desktop MCP connector when attached, or via the `<client_tools>` XML tool-call block format specified in the prompt when `{mcp_server_name}` is not attached, and never operate on cloud container local paths.\n"
     ));
     if !contract.is_some_and(|c| c.batches_workspace_calls()) {
         out.push_str(&format!(

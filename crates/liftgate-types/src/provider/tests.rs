@@ -621,7 +621,7 @@ fn grok_bot_driver_defaults_capabilities_and_bridge_rules() {
 
     let models = builtin_models_for_driver(ProviderDriverKind::GrokBot);
     let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, vec!["grok-4.5", "grok-4.6"]);
+    assert_eq!(ids, vec!["grok-4.5"]);
     for m in &models {
         assert_eq!(m.context_window_tokens, 256_000);
         assert_eq!(m.auto_compact_token_limit, 217_600);
@@ -642,6 +642,7 @@ fn grok_bot_driver_defaults_capabilities_and_bridge_rules() {
     assert!(rules.contains("coding harness model engine"));
     assert!(rules.contains("consumer assistant widget cards"));
     assert!(rules.contains("`lg` desktop MCP connector"));
+    assert!(rules.contains("<client_tools>"));
     assert!(rules.contains("cloud container local paths"));
     assert!(rules.contains("Native parallel tool calls are supported"));
     assert!(rules.contains("`ns__github` (github: 14 actions)"));

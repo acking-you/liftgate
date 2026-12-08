@@ -18,6 +18,7 @@ liftgate-grok-bot-proto = { workspace = true }
 liftgate-http-transport = { workspace = true }
 liftgate-provider-stateful = { workspace = true }
 liftgate-route-graph = { workspace = true }
+liftgate-tool-parser = { workspace = true }
 liftgate-tool-virtualizer = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }

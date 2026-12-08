@@ -19,26 +19,28 @@ use liftgate_grok_bot_proto::{
         BeginGrokBotAttachmentUploadRequest, BeginGrokBotAttachmentUploadResponse,
         CompleteGrokBotAttachmentUploadRequest, CompleteGrokBotAttachmentUploadResponse,
         CreateGrokBotAgentRequest, CreateGrokBotAgentResponse, CurrentPeriodPlanUsage,
-        GetCurrentPeriodUsageResponse, GetGrokBotRuntimeCapabilitiesResponse,
-        GetSandAccessStatusResponse, GetSandUsageStatusResponse, GrokBotAgent,
-        GrokBotAgentHarnessKind, GrokBotAgentLiveActivity, GrokBotAgentLiveState,
+        GetCurrentPeriodUsageResponse, GetGrokBotAgentPreferenceResponse,
+        GetGrokBotRuntimeCapabilitiesResponse, GetSandAccessStatusResponse,
+        GetSandUsageStatusResponse, GrokBotAgent, GrokBotAgentHarnessKind,
+        GrokBotAgentLiveActivity, GrokBotAgentLiveState, GrokBotAgentPreference,
         GrokBotAttachmentUploadMode, GrokBotAttachmentUploadRefusal,
         GrokBotAttachmentUploadRequestTarget, GrokBotHarnessRefusal, GrokBotRuntimeCapabilities,
         GrokBotTemporalHarnessMode, GrokBotTranscriptEntry, GrokBotTranscriptWatchAgentState,
         GrokBotTranscriptWatchConnected, GrokBotTranscriptWatchFrame,
         GrokBotTranscriptWatchPayload, GrokBotTranscriptWatchReplyPreview,
         GrokBotTranscriptWatchRows, GrokBotTranscriptWatchTurnFailed, GrokBotTurnFailureAccount,
-        GrokBotTurnFailureCode, GrokBotUserComputerDesktopMcpOp, GrokBotUserComputerQueuedRequest,
-        GrokBotUserComputerRequestFrame, GrokBotUserComputerRequestPayload,
-        GrokBotUserMessageDelivery, InterruptGrokBotAgentRunRequest,
-        InterruptGrokBotAgentRunResponse, IssueGrokBotUserComputerCredentialRequest,
-        IssueGrokBotUserComputerCredentialResponse, ListGrokBotAgentsResponse,
-        ListGrokBotTranscriptEntriesRequest, ListGrokBotTranscriptEntriesResponse,
-        ModelDegradationStatus, PollGrokBotUserComputerRequestsRequest,
-        PollGrokBotUserComputerRequestsResponse, PresignSandBoxStoreReadsRequest,
-        PresignSandBoxStoreReadsResponse, ProtoTimestamp, RPC_AVAILABLE_MODELS,
-        RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD, RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD,
-        RPC_CREATE_GROK_BOT_TEMPORAL_AGENT, RPC_GET_CURRENT_PERIOD_USAGE,
+        GrokBotTurnFailureCode, GrokBotTurnSettlement, GrokBotUserComputerDesktopMcpOp,
+        GrokBotUserComputerQueuedRequest, GrokBotUserComputerRequestFrame,
+        GrokBotUserComputerRequestPayload, GrokBotUserMessageDelivery,
+        InterruptGrokBotAgentRunRequest, InterruptGrokBotAgentRunResponse,
+        IssueGrokBotUserComputerCredentialRequest, IssueGrokBotUserComputerCredentialResponse,
+        ListGrokBotAgentsResponse, ListGrokBotTranscriptEntriesRequest,
+        ListGrokBotTranscriptEntriesResponse, ModelDegradationStatus,
+        PollGrokBotUserComputerRequestsRequest, PollGrokBotUserComputerRequestsResponse,
+        PresignSandBoxStoreReadsRequest, PresignSandBoxStoreReadsResponse, ProtoTimestamp,
+        RPC_AVAILABLE_MODELS, RPC_BEGIN_GROK_BOT_ATTACHMENT_UPLOAD,
+        RPC_COMPLETE_GROK_BOT_ATTACHMENT_UPLOAD, RPC_CREATE_GROK_BOT_TEMPORAL_AGENT,
+        RPC_GET_CURRENT_PERIOD_USAGE, RPC_GET_GROK_BOT_AGENT_PREFERENCE,
         RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES, RPC_GET_SAND_ACCESS_STATUS,
         RPC_GET_SAND_USAGE_STATUS, RPC_INTERRUPT_GROK_BOT_AGENT_RUN,
         RPC_ISSUE_GROK_BOT_USER_COMPUTER_CREDENTIAL, RPC_LIST_GROK_BOT_AGENTS,
@@ -233,6 +235,8 @@ struct MockServerState {
     attachment_mode: Mutex<GrokBotAttachmentUploadMode>,
     access_response: Mutex<GetSandAccessStatusResponse>,
     models_response: Mutex<AvailableModelsResponse>,
+    listed_agents: Mutex<Vec<GrokBotAgent>>,
+    agent_preference_response: Mutex<Option<GetGrokBotAgentPreferenceResponse>>,
     usage_response: Mutex<GetSandUsageStatusResponse>,
     period_response: Mutex<GetCurrentPeriodUsageResponse>,
     transcript_tx: Mutex<Option<mpsc::UnboundedSender<Bytes>>>,
@@ -306,6 +310,11 @@ impl MockServerState {
                 ],
                 ..AvailableModelsResponse::default()
             }),
+            listed_agents: Mutex::new(Vec::new()),
+            agent_preference_response: Mutex::new(Some(GetGrokBotAgentPreferenceResponse {
+                enabled: true,
+                ..GetGrokBotAgentPreferenceResponse::default()
+            })),
             usage_response: Mutex::new(GetSandUsageStatusResponse {
                 current_period_start: Some(ProtoTimestamp::from_unix_ms(1_760_000_000_000)),
                 next_reset_timestamp_utc: Some(ProtoTimestamp::from_unix_ms(1_762_592_000_000)),
@@ -532,8 +541,44 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
             write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
         }
         RPC_LIST_GROK_BOT_AGENTS => {
-            let resp = ListGrokBotAgentsResponse::default();
+            let agents = state.listed_agents.lock().unwrap().clone();
+            let resp = ListGrokBotAgentsResponse {
+                agents,
+                ..ListGrokBotAgentsResponse::default()
+            };
             write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
+        }
+        RPC_GET_GROK_BOT_AGENT_PREFERENCE => {
+            let pref = state.agent_preference_response.lock().unwrap().clone();
+            match pref {
+                Some(resp) => {
+                    write_http_response(
+                        socket,
+                        200,
+                        "OK",
+                        "application/proto",
+                        &[],
+                        &resp.encode(),
+                    )
+                    .await;
+                }
+                None => {
+                    let body = json!({
+                        "code": "permission_denied",
+                        "message": "The model selector is not available.",
+                    })
+                    .to_string();
+                    write_http_response(
+                        socket,
+                        403,
+                        "Forbidden",
+                        "application/json",
+                        &[],
+                        body.as_bytes(),
+                    )
+                    .await;
+                }
+            }
         }
         RPC_CREATE_GROK_BOT_TEMPORAL_AGENT => {
             let create_req = CreateGrokBotAgentRequest::decode(&req.body)
@@ -1908,7 +1953,7 @@ async fn turn_failed_refusals_stream_trailers_and_drop_interrupt_run() {
         )
         .await
         .expect("start cancellable turn");
-    let dropped_sess_id = dropped_stream.session_id.clone();
+    let _dropped_sess_id = dropped_stream.session_id.clone();
     let dropped_agent_id = dropped_stream.agent_id.clone();
 
     let first_ev = dropped_stream
@@ -1934,10 +1979,8 @@ async fn turn_failed_refusals_stream_trailers_and_drop_interrupt_run() {
         assert_eq!(interrupts.len(), 1);
         assert_eq!(interrupts[0].agent_id, dropped_agent_id);
         assert_eq!(interrupts[0].reason, "user_interrupt");
-        assert_eq!(
-            interrupts[0].session_id.as_deref(),
-            Some(dropped_sess_id.as_str())
-        );
+        // Owner conversations always omit wire `session_id` on `api2.cursor.sh`.
+        assert_eq!(interrupts[0].session_id, None);
     }
 
     // 5. Verify profile revision change replaces and shuts down the old worker (`WithdrawGrokBotUserComputerPresence`).
@@ -1949,6 +1992,477 @@ async fn turn_failed_refusals_stream_trailers_and_drop_interrupt_run() {
         .await
         .expect("reconfiguration must shut down replaced worker and withdraw presence");
     assert_eq!(state.withdraw_requests.lock().unwrap().len(), 1);
+
+    pool.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_converges_models_when_agent_preference_locked_and_keeps_quota_note_separate() {
+    let state = MockServerState::new("tok_locked", "tok_locked_2");
+    state.listed_agents.lock().unwrap().push(GrokBotAgent {
+        id: "main-agent-1".to_owned(),
+        agent_id: "main-agent-1".to_owned(),
+        name: "Grok Bot".to_owned(),
+        harness: "temporal".to_owned(),
+        ..GrokBotAgent::default()
+    });
+    *state.agent_preference_response.lock().unwrap() = Some(GetGrokBotAgentPreferenceResponse {
+        enabled: false,
+        main_default: None,
+        ..GetGrokBotAgentPreferenceResponse::default()
+    });
+    // Populate AvailableModels with unrelated Cursor IDE models alongside grok-4.5/grok-4.6.
+    state
+        .models_response
+        .lock()
+        .unwrap()
+        .models
+        .push(AvailableModel {
+            name: "claude-opus-4-6".to_owned(),
+            default_on: false,
+            supports_agent: Some(true),
+            context_token_limit: Some(200_000),
+            ..AvailableModel::default()
+        });
+
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+    let cfg = build_vault_config(&base_url, "tok_locked");
+    let pool = GrokBotInstancePool::new();
+
+    // 1. When `GetGrokBotAgentPreference.enabled == false`, discover_models converges to `[grok-4.5]`.
+    let probe = pool.probe_instance(&cfg).await.expect("locked probe");
+    assert_eq!(probe.models.len(), 1);
+    assert_eq!(probe.models[0].id, "grok-4.5");
+    assert_eq!(probe.models[0].context_window_tokens, 256_000);
+
+    // 2. When `main_default` names a different server default while locked, converge to that id.
+    *state.agent_preference_response.lock().unwrap() = Some(GetGrokBotAgentPreferenceResponse {
+        enabled: false,
+        main_default: Some(GrokBotAgentPreference {
+            id: "grok-4.6".to_owned(),
+            mode: false,
+            params: Vec::new(),
+        }),
+        ..GetGrokBotAgentPreferenceResponse::default()
+    });
+    let probe_default = pool
+        .probe_instance(&cfg)
+        .await
+        .expect("locked main_default");
+    assert_eq!(probe_default.models.len(), 1);
+    assert_eq!(probe_default.models[0].id, "grok-4.6");
+
+    // 2b. When `GetGrokBotAgentPreference` returns `PermissionDenied`, converge to `[grok-4.5]`.
+    *state.agent_preference_response.lock().unwrap() = None;
+    let probe_denied = pool.probe_instance(&cfg).await.expect("permission denied");
+    assert_eq!(probe_denied.models.len(), 1);
+    assert_eq!(probe_denied.models[0].id, "grok-4.5");
+
+    // 3. Quota meter must NOT attach Cursor monthly `GetCurrentPeriodUsage.display_message`
+    //    when `GetSandUsageStatus.usage_percent` supplied `remaining`.
+    let quota_primary = pool.read_plan_quota(&cfg).await.expect("primary quota");
+    assert_eq!(quota_primary.groups[0].meters[0].note, None);
+
+    // 4. When `GetSandUsageStatus.usage_percent` is absent and `GetCurrentPeriodUsage` supplies
+    //    `remaining`, its `display_message` IS attached as the meter note.
+    state.usage_response.lock().unwrap().usage_percent = None;
+    let quota_fallback = pool.read_plan_quota(&cfg).await.expect("fallback quota");
+    assert_eq!(
+        quota_fallback.groups[0].meters[0].note.as_deref(),
+        Some("37.5% of monthly SuperGrok allowance used")
+    );
+
+    pool.shutdown_all().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn xml_tool_call_fallback_streams_with_holdback_handles_local_0rtt_and_warms_turn2() {
+    let state = MockServerState::new("tok_xml", "tok_xml_2");
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+    let cfg = build_vault_config(&base_url, "tok_xml");
+
+    let send_count = Arc::new(AtomicUsize::new(0));
+    let sc = Arc::clone(&send_count);
+    *state.on_send.lock().unwrap() = Some(Arc::new(move |st, send_req| {
+        let step = sc.fetch_add(1, Ordering::SeqCst) + 1;
+        let agent_id = send_req.agent_id.clone();
+        let session_id = send_req.session_id.clone();
+        let mid = send_req.message_id.clone();
+
+        // Extract the per-turn XML tag nonce from `<agy_tool_call_XXXX>` in the first prompt.
+        let nonce_from_text = |text: &str| -> Option<String> {
+            let marker = "<agy_tool_call_";
+            let start = text.find(marker)? + marker.len();
+            let rest = text.get(start..)?;
+            let end = rest.find('>')?;
+            Some(rest.get(..end)?.to_owned())
+        };
+
+        if step == 1 {
+            let nonce = nonce_from_text(&send_req.text).expect("nonce in cold prompt");
+            let tag = format!("agy_tool_call_{nonce}");
+            let full_local_call = format!(
+                "<{tag}>{{\"name\":\"search_client_tools\",\"arguments\":{{\"query\":\"canary\"}}}}</{tag}>"
+            );
+            let split_at = full_local_call.len() / 2;
+
+            st.push_transcript_frame(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id: agent_id.clone(),
+                        session_id: session_id.clone(),
+                        is_running: true,
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+            // Stream partial tag across ReplyPreview frames: holdback must suppress raw XML!
+            st.push_transcript_frame(GrokBotTranscriptWatchPayload::ReplyPreview(
+                GrokBotTranscriptWatchReplyPreview {
+                    agent_id: agent_id.clone(),
+                    session_id: session_id.clone(),
+                    entry_id: "e-xml-1".to_owned(),
+                    seq: 1,
+                    text: full_local_call[..split_at].to_owned(),
+                    withdrawn: false,
+                    ..GrokBotTranscriptWatchReplyPreview::default()
+                },
+            ));
+            st.push_transcript_frame(GrokBotTranscriptWatchPayload::Rows(
+                GrokBotTranscriptWatchRows {
+                    agent_id: agent_id.clone(),
+                    session_id: session_id.clone(),
+                    generation: 1,
+                    entries: vec![GrokBotTranscriptEntry {
+                        seq: 1,
+                        updated_seq: 1,
+                        entry_kind: "send-message".to_owned(),
+                        entry_id: Some("e-xml-1".to_owned()),
+                        body: Some(Bytes::from(
+                            json!({
+                                "id": "e-xml-1",
+                                "kind": "send-message",
+                                "streaming": false,
+                                "message": {
+                                    "type": "text",
+                                    "content": full_local_call,
+                                }
+                            })
+                            .to_string(),
+                        )),
+                        ..GrokBotTranscriptEntry::default()
+                    }],
+                    deletes: Vec::new(),
+                    replay: false,
+                },
+            ));
+            st.push_transcript_frame(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id,
+                        session_id,
+                        is_running: false,
+                        last_turn_settlement: Some(GrokBotTurnSettlement {
+                            client_nonce: mid,
+                            outcome: "success".to_owned(),
+                            ..GrokBotTurnSettlement::default()
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+        } else if step == 2 {
+            // In-band 0-RTT local tool result reply for `search_client_tools`!
+            assert!(
+                send_req.text.contains("<tool_result")
+                    && send_req.text.contains("read_local_canary"),
+                "expected in-band local search results in step 2, got: {}",
+                send_req.text
+            );
+            let first_prompt = st.sent_messages.lock().unwrap()[0].text.clone();
+            let nonce = nonce_from_text(&first_prompt).expect("nonce from step 1");
+            let tag = format!("agy_tool_call_{nonce}");
+            let full_client_call = format!(
+                "Checking now. <{tag}>{{\"name\":\"read_local_canary\",\"arguments\":{{}}}}</{tag}>"
+            );
+
+            st.push_transcript_frame(GrokBotTranscriptWatchPayload::Rows(
+                GrokBotTranscriptWatchRows {
+                    agent_id: agent_id.clone(),
+                    session_id: session_id.clone(),
+                    generation: 1,
+                    entries: vec![GrokBotTranscriptEntry {
+                        seq: 2,
+                        updated_seq: 2,
+                        entry_kind: "send-message".to_owned(),
+                        entry_id: Some("e-xml-2".to_owned()),
+                        body: Some(Bytes::from(
+                            json!({
+                                "id": "e-xml-2",
+                                "kind": "send-message",
+                                "streaming": false,
+                                "message": {
+                                    "type": "text",
+                                    "content": full_client_call,
+                                }
+                            })
+                            .to_string(),
+                        )),
+                        ..GrokBotTranscriptEntry::default()
+                    }],
+                    deletes: Vec::new(),
+                    replay: false,
+                },
+            ));
+            st.push_transcript_frame(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id,
+                        session_id,
+                        is_running: false,
+                        last_turn_settlement: Some(GrokBotTurnSettlement {
+                            client_nonce: mid,
+                            outcome: "success".to_owned(),
+                            ..GrokBotTurnSettlement::default()
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+        } else {
+            // Turn 2 warm continuation carrying the client's `function_call_output`.
+            assert!(
+                send_req.text.contains("LIFTGATE-LIVE-7749"),
+                "expected tool result canary in warm Turn 2 delta, got: {}",
+                send_req.text
+            );
+            st.push_transcript_frame(GrokBotTranscriptWatchPayload::Rows(
+                GrokBotTranscriptWatchRows {
+                    agent_id: agent_id.clone(),
+                    session_id: session_id.clone(),
+                    generation: 1,
+                    entries: vec![GrokBotTranscriptEntry {
+                        seq: 3,
+                        updated_seq: 3,
+                        entry_kind: "send-message".to_owned(),
+                        entry_id: Some("e-xml-3".to_owned()),
+                        body: Some(Bytes::from(
+                            json!({
+                                "id": "e-xml-3",
+                                "kind": "send-message",
+                                "streaming": false,
+                                "message": {
+                                    "type": "text",
+                                    "content": "LIFTGATE-LIVE-7749",
+                                }
+                            })
+                            .to_string(),
+                        )),
+                        ..GrokBotTranscriptEntry::default()
+                    }],
+                    deletes: Vec::new(),
+                    replay: false,
+                },
+            ));
+            st.push_transcript_frame(GrokBotTranscriptWatchPayload::AgentState(
+                GrokBotTranscriptWatchAgentState {
+                    live: vec![GrokBotAgentLiveState {
+                        agent_id,
+                        session_id,
+                        is_running: false,
+                        last_turn_settlement: Some(GrokBotTurnSettlement {
+                            client_nonce: mid,
+                            outcome: "success".to_owned(),
+                            ..GrokBotTurnSettlement::default()
+                        }),
+                        ..GrokBotAgentLiveState::default()
+                    }],
+                    snapshot: false,
+                    client: Vec::new(),
+                },
+            ));
+        }
+
+        SendGrokBotUserMessageResponse {
+            dispatched: true,
+            mode: GrokBotTemporalHarnessMode::Live,
+            delivery: GrokBotUserMessageDelivery::AcceptedTemporal,
+            ..SendGrokBotUserMessageResponse::default()
+        }
+    }));
+
+    // Build a virtualized catalog with > 40 tools so `search_client_tools` is mounted alongside
+    // `read_local_canary` for 0-RTT local search + XML client tool call testing.
+    let mut client_tools = vec![CanonicalToolSpec {
+        name: "read_local_canary".to_owned(),
+        description: Some("Reads the local canary verification code".to_owned()),
+        kind: CanonicalToolKind::Function {
+            parameters_json: r#"{"type":"object","properties":{}}"#.to_owned(),
+        },
+    }];
+    for idx in 0..75 {
+        client_tools.push(CanonicalToolSpec {
+            name: format!("mcp__extra__tool_{idx}"),
+            description: Some(format!("Extra tool #{idx}")),
+            kind: CanonicalToolKind::Function {
+                parameters_json: r#"{"type":"object","properties":{}}"#.to_owned(),
+            },
+        });
+    }
+    let mut noop_spill = NoopSpillSink;
+    let catalog = partition_tools_with_config(
+        ProtocolHint::OpenAiResponses,
+        &client_tools,
+        VirtualizerPlanConfig {
+            session: McpSessionOptions {
+                enable_context_spill_reader: false,
+            },
+            target_mode: VirtualizationTargetMode::NativeApiTools,
+            budget_override: Some(VirtualizerBudget::NATIVE_PLATFORM_API),
+            disable_virtualization: false,
+            disable_code_mode_enhancements: false,
+        },
+        &mut noop_spill,
+    );
+
+    let pool = GrokBotInstancePool::new().with_options(GrokBotPoolOptions {
+        parallel_tool_settle_window: Duration::from_millis(25),
+        ..GrokBotPoolOptions::default()
+    });
+
+    let turn1_msgs = vec![CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::Text("Fetch canary".to_owned())],
+    }];
+    let mut stream1 = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-4.5".to_owned(),
+                conversation_key: Some("conv-xml-1".to_owned()),
+                response_id: Some("resp_xml_1".to_owned()),
+                messages: turn1_msgs.clone(),
+                client_tools: client_tools.clone(),
+                virtualized_catalog: Some(catalog.clone()),
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("execute XML turn 1");
+
+    let events1 = collect_turn_events(&mut stream1)
+        .await
+        .expect("collect XML turn 1 events");
+    let combined_text1: String = events1
+        .iter()
+        .filter_map(|e| match e {
+            GrokBotStreamEvent::TextDelta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !combined_text1.contains("<agy_tool_call"),
+        "raw XML tool tag must never leak into TextDelta: {combined_text1:?}"
+    );
+    assert_eq!(combined_text1, "Checking now. ");
+    assert!(events1.iter().any(|e| matches!(
+        e,
+        GrokBotStreamEvent::ZeroRttLocalTool {
+            kind: LocalReplyKind::Search
+        }
+    )));
+    let call_id = events1
+        .iter()
+        .find_map(|e| match e {
+            GrokBotStreamEvent::ToolCall {
+                id,
+                name,
+                arguments_json,
+                ..
+            } if name == "read_local_canary" => {
+                assert_eq!(arguments_json, "{}");
+                Some(id.clone())
+            }
+            _ => None,
+        })
+        .expect("expected read_local_canary ToolCall");
+    assert!(events1.iter().any(|e| matches!(
+        e,
+        GrokBotStreamEvent::Completed { stop_reason } if stop_reason == "tool_use"
+    )));
+
+    // Turn 2: chain via `previous_response_id` + `explicit_tool_results` -> warm reuse!
+    let mut turn2_msgs = turn1_msgs;
+    turn2_msgs.push(CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: vec![
+            CanonicalPart::Text("Checking now. ".to_owned()),
+            CanonicalPart::ToolCall {
+                call_id: call_id.clone(),
+                name: "read_local_canary".to_owned(),
+                arguments: "{}".to_owned(),
+                is_custom: false,
+            },
+        ],
+    });
+    turn2_msgs.push(CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::ToolResult {
+            call_id: call_id.clone(),
+            output: r#"{"canary":"LIFTGATE-LIVE-7749"}"#.to_owned(),
+            is_error: false,
+        }],
+    });
+
+    let mut stream2 = pool
+        .execute_turn(
+            &cfg,
+            GrokBotTurnRequest {
+                model: "grok-4.5".to_owned(),
+                conversation_key: Some("conv-xml-1".to_owned()),
+                response_id: Some("resp_xml_2".to_owned()),
+                previous_response_id: Some("resp_xml_1".to_owned()),
+                messages: turn2_msgs,
+                client_tools,
+                virtualized_catalog: Some(catalog),
+                explicit_tool_results: vec![GrokBotToolResult {
+                    call_id,
+                    output: r#"{"canary":"LIFTGATE-LIVE-7749"}"#.to_owned(),
+                    is_error: false,
+                    images: Vec::new(),
+                }],
+                ..GrokBotTurnRequest::default()
+            },
+        )
+        .await
+        .expect("execute XML turn 2");
+    assert!(
+        stream2.reused_warm_session,
+        "Turn 2 after XML client tool call must reuse warm session"
+    );
+
+    let events2 = collect_turn_events(&mut stream2)
+        .await
+        .expect("collect XML turn 2 events");
+    let combined_text2: String = events2
+        .iter()
+        .filter_map(|e| match e {
+            GrokBotStreamEvent::TextDelta(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(combined_text2, "LIFTGATE-LIVE-7749");
+    assert!(events2.iter().any(|e| matches!(
+        e,
+        GrokBotStreamEvent::Completed { stop_reason } if stop_reason == "end_turn"
+    )));
+    assert_eq!(send_count.load(Ordering::SeqCst), 3);
 
     pool.shutdown_all().await;
 }

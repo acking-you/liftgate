@@ -1219,6 +1219,7 @@ dependencies = [
  "liftgate-http-transport",
  "liftgate-provider-stateful",
  "liftgate-route-graph",
+ "liftgate-tool-parser",
  "liftgate-tool-virtualizer",
  "liftgate-types",
  "serde",

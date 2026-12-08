@@ -89,31 +89,45 @@ pub fn build_plan_quota_snapshot(
         _ => None,
     };
 
-    let remaining = usage
+    let (remaining, used_period_fallback) = match usage
         .usage_percent
         .and_then(RemainingFraction::from_used_percent)
-        .or_else(|| {
-            let pu = period?.plan_usage.as_ref()?;
-            pu.total_percent_used
-                .and_then(RemainingFraction::from_used_percent)
-                .or_else(|| {
-                    if pu.limit > 0 {
-                        RemainingFraction::saturating(f64::from(pu.remaining) / f64::from(pu.limit))
-                    } else {
-                        None
-                    }
-                })
-        });
+    {
+        Some(rem) => (Some(rem), false),
+        None => {
+            let fallback = period.and_then(|p| p.plan_usage.as_ref()).and_then(|pu| {
+                pu.total_percent_used
+                    .and_then(RemainingFraction::from_used_percent)
+                    .or_else(|| {
+                        if pu.limit > 0 {
+                            RemainingFraction::saturating(
+                                f64::from(pu.remaining) / f64::from(pu.limit),
+                            )
+                        } else {
+                            None
+                        }
+                    })
+            });
+            (fallback, fallback.is_some())
+        }
+    };
 
     let primary_exhausted = remaining == Some(RemainingFraction::EMPTY)
         || (usage.has_non_zero_included_limit
             && !usage.has_available_usage
             && usage.usage_percent.is_some_and(|pct| pct >= 100.0));
 
-    let primary_note = period
-        .map(|p| p.display_message.trim())
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned);
+    // Only attach Cursor's `GetCurrentPeriodUsage.display_message` when `GetCurrentPeriodUsage`
+    // actually supplied `remaining`; when `GetSandUsageStatus.usage_percent` supplied Grok Bot's
+    // own weekly meter, avoid mixing Cursor's separate monthly billing text into the meter note.
+    let primary_note = if used_period_fallback {
+        period
+            .map(|p| p.display_message.trim())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    } else {
+        None
+    };
 
     let mut meters = vec![QuotaMeter {
         id: "period".to_owned(),
