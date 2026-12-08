@@ -87,6 +87,11 @@ impl StatePaths {
         self.root.join("cache-telemetry.json")
     }
 
+    #[must_use]
+    pub fn resumable_sessions_file(&self) -> PathBuf {
+        self.root.join("resumable-sessions.json")
+    }
+
     /// Custom per-model prices set from the dashboard.
     #[must_use]
     pub fn model_pricing_file(&self) -> PathBuf {

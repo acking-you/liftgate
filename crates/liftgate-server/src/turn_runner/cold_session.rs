@@ -12,6 +12,7 @@ pub(super) struct ColdSessionPlan<'a> {
     nonce: Arc<str>,
     handle: Option<Arc<McpSessionHandle>>,
     system_append: String,
+    resumable_config: ResumableSessionConfig,
     tools_spill: Option<String>,
     blocks: Vec<AcpPromptBlock>,
 }
@@ -102,6 +103,16 @@ impl<'a> ColdSessionPlan<'a> {
             &mut observed_spill,
         )?;
         observed_spill.finish();
+        let resumable_config = ResumableSessionConfig {
+            mcp_enabled: mcp_session_handle.is_some(),
+            passthrough: matches!(
+                optimization.mode(),
+                liftgate_types::provider::OptimizationMode::Passthrough
+            ),
+            tool_virtualization: optimization.tool_virtualization,
+            code_mode_enhancements: optimization.code_mode_enhancements,
+            enable_context_spill_reader: spill_store.is_some(),
+        };
         Ok(Self {
             req,
             messages,
@@ -111,6 +122,7 @@ impl<'a> ColdSessionPlan<'a> {
             nonce,
             handle: mcp_session_handle,
             system_append,
+            resumable_config,
             tools_spill: initial_tools_spill,
             blocks,
         })
@@ -165,6 +177,10 @@ impl<'a> ColdSessionPlan<'a> {
                 Arc::clone(backend),
             )
             .with_agy_backends(agy_backends)
+            .with_resumable_context(
+                Arc::from(self.system_append.as_str()),
+                self.resumable_config,
+            )
             .with_mcp_handle(self.handle);
             configure_new_session(
                 backend.as_ref(),

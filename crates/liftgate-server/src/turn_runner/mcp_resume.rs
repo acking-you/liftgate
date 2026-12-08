@@ -87,6 +87,8 @@ pub(super) async fn unwind_suspended_to_idle_entry<B: AcpBackend>(
                 session_id: sid,
                 provider_id: entry.provider_id,
                 tool_nonce: entry.tool_nonce,
+                system_append: entry.system_append,
+                resumable_config: entry.resumable_config,
                 model_id: entry.model_id,
                 mcp_handle: Some(mcp_handle),
                 post_turn_hash: entry.post_turn_hash,

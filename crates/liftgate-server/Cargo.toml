@@ -24,6 +24,7 @@ liftgate-agy-instances = { workspace = true }
 liftgate-desktop-catalog.workspace = true
 liftgate-grounding-redirect.workspace = true
 liftgate-context-capture = { workspace = true }
+liftgate-resumable-sessions = { workspace = true }
 liftgate-media-retention = { workspace = true }
 liftgate-provider-http = { workspace = true }
 liftgate-provider-quota = { workspace = true }

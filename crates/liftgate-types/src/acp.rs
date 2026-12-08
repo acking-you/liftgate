@@ -136,6 +136,17 @@ pub struct SessionNewParams<'a> {
     pub meta: Option<SessionNewMeta<'a>>,
 }
 
+/// `session/resume` request parameters.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionResumeParams<'a> {
+    pub session_id: &'a str,
+    pub cwd: &'a str,
+    pub mcp_servers: &'a [McpServerConfig],
+    #[serde(rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<SessionNewMeta<'a>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpHttpHeader {

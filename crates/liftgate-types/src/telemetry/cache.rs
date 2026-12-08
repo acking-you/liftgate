@@ -99,6 +99,8 @@ pub enum LowCacheRoutingStrategy {
     PrefixHash,
     /// Matched warm pre-compaction session via pure dialogue SHA-256 hash.
     CompactionDialogueHash,
+    /// Resumed a persisted ACP session from disk via `session/resume` after idle reap or restart.
+    PersistedSessionResume,
     /// Created a new ACP session for a first-turn conversation.
     #[default]
     ColdNewSession,

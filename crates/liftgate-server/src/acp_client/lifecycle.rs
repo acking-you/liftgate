@@ -293,6 +293,28 @@ impl LiveAcpClient {
         }
     }
 
+    async fn resume_session_resilient(
+        &self,
+        session_id: &SessionId,
+        system_append: &str,
+        mcp_servers: &[McpServerConfig],
+    ) -> Result<SessionNewResult, AcpError> {
+        let current = self.active_gen();
+        match current
+            .resume_session_once(session_id, system_append, mcp_servers, &self.models_tx)
+            .await
+        {
+            Ok(res) => Ok(res),
+            Err(err) if should_respawn_on_session_new_error(&err) => {
+                let fresh = self.respawn_if_still_on(current.id).await?;
+                fresh
+                    .resume_session_once(session_id, system_append, mcp_servers, &self.models_tx)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     async fn close_session_inner(&self, session_id: &SessionId) -> Result<(), AcpError> {
         let active = self.active_gen();
         let _: serde::de::IgnoredAny = active
@@ -354,6 +376,16 @@ impl AcpBackend for Arc<LiveAcpClient> {
         mcp_servers: &[McpServerConfig],
     ) -> Result<SessionNewResult, AcpError> {
         self.create_session_resilient(system_append, mcp_servers)
+            .await
+    }
+
+    async fn resume_session_with_mcp(
+        &self,
+        session_id: &SessionId,
+        system_append: &str,
+        mcp_servers: &[McpServerConfig],
+    ) -> Result<SessionNewResult, AcpError> {
+        self.resume_session_resilient(session_id, system_append, mcp_servers)
             .await
     }
 

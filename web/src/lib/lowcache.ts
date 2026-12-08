@@ -40,6 +40,7 @@ export function routingLabel(strategy: LowCacheRoutingStrategy | undefined): str
     case "prefix_hash":
     case "mcp_suspended_continuation":
     case "compaction_dialogue_hash":
+    case "persisted_session_resume":
     case "cold_new_session":
     case "cold_mid_conversation_rebuild":
       return labels[strategy];

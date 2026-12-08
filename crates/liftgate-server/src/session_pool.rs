@@ -38,6 +38,8 @@ pub struct IdleSessionEntry {
     pub session_id: SessionId,
     pub provider_id: String,
     pub tool_nonce: Arc<str>,
+    pub system_append: Arc<str>,
+    pub resumable_config: ResumableSessionConfig,
     pub model_id: ModelId,
     pub mcp_handle: Option<Arc<McpSessionHandle>>,
     pub post_turn_hash: ConversationHash,
@@ -82,6 +84,7 @@ impl IdleSessionEntry {
             .saturating_add(self.session_id.as_str().len())
             .saturating_add(self.provider_id.len())
             .saturating_add(self.tool_nonce.len())
+            .saturating_add(self.system_append.len())
             .saturating_add(self.model_id.as_str().len())
             .saturating_add(self.last_response_id.as_deref().map_or(0, str::len))
             .saturating_add(tool_bytes)
@@ -140,6 +143,8 @@ pub struct SuspendedMcpEntry {
     pub session_id: SessionId,
     pub provider_id: String,
     pub tool_nonce: Arc<str>,
+    pub system_append: Arc<str>,
+    pub resumable_config: ResumableSessionConfig,
     pub model_id: ModelId,
     pub mcp_handle: Arc<McpSessionHandle>,
     pub pending_calls: Vec<PendingMcpCallInfo>,
@@ -198,6 +203,7 @@ impl SuspendedMcpEntry {
             .saturating_add(self.session_id.as_str().len())
             .saturating_add(self.provider_id.len())
             .saturating_add(self.tool_nonce.len())
+            .saturating_add(self.system_append.len())
             .saturating_add(self.model_id.as_str().len())
             .saturating_add(self.last_response_id.as_deref().map_or(0, str::len))
             .saturating_add(tool_bytes)
@@ -271,6 +277,8 @@ pub struct SessionPool {
     lifecycle_seq: watch::Sender<u64>,
     inner: Mutex<PoolInner>,
     codex_rollovers: RolloverLedger,
+    resumable_enabled: bool,
+    resumable_flusher: Arc<ResumableFlusher>,
 }
 
 struct PoolInner {
@@ -287,9 +295,23 @@ struct PoolInner {
     total_sessions_reused: u64,
     total_sessions_closed_or_evicted: u64,
     last_activity_unix_ms: u64,
+    resumable_ledger: ResumableSessionLedger,
+    resumable_persist_seq: u64,
 }
 
 impl PoolInner {
+    fn stage_resumable_snapshot(
+        &mut self,
+        flusher: &ResumableFlusher,
+        snapshot: Option<PreparedResumableSnapshot>,
+    ) -> bool {
+        let Some(snapshot) = snapshot else {
+            return false;
+        };
+        self.resumable_persist_seq = self.resumable_persist_seq.saturating_add(1);
+        flusher.enqueue(self.resumable_persist_seq, snapshot)
+    }
+
     fn purge_closed_suspended(&mut self) {
         let mut kept = VecDeque::with_capacity(self.suspended_sessions.len());
         while let Some(entry) = self.suspended_sessions.pop_front() {
@@ -333,6 +355,15 @@ impl PoolInner {
 }
 
 mod pool;
+
+mod resumable;
+pub use liftgate_resumable_sessions::{
+    MAX_FILE_BYTES as MAX_RESUMABLE_FILE_BYTES, MAX_RECORD_BYTES as MAX_RESUMABLE_RECORD_BYTES,
+    MAX_RESUMABLE_SESSIONS, MAX_RETAINED_BYTES as MAX_RESUMABLE_RETAINED_BYTES,
+    ResumableSessionConfig, ResumableSessionRecord,
+};
+use liftgate_resumable_sessions::{PreparedResumableSnapshot, ResumableSessionLedger};
+use resumable::ResumableFlusher;
 
 mod leases;
 pub use leases::*;

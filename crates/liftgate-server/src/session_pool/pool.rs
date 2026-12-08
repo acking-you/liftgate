@@ -3,6 +3,18 @@ use super::*;
 impl SessionPool {
     #[must_use]
     pub fn new(limits: GatewayLimits) -> Self {
+        Self::build(limits, ResumableSessionLedger::disabled())
+    }
+
+    /// Creates a [`SessionPool`] backed by an on-disk LRU index of cleanly completed ACP
+    /// sessions so conversations can resume via `session/resume` after idle reap or restart.
+    #[must_use]
+    pub fn with_resumable_store_path(limits: GatewayLimits, path: std::path::PathBuf) -> Self {
+        Self::build(limits, resumable::open_resumable_ledger(&path))
+    }
+
+    #[must_use]
+    fn build(limits: GatewayLimits, resumable_ledger: ResumableSessionLedger) -> Self {
         let max_body = limits.max_body_bytes().get();
         let max_idle_retained_bytes = max_body
             .saturating_mul(6)
@@ -13,6 +25,7 @@ impl SessionPool {
             .min(MAX_STORED_RESPONSES_CAP_BYTES)
             .max(max_body);
         let (lifecycle_seq, _) = watch::channel(0u64);
+        let resumable_enabled = resumable_ledger.is_enabled();
 
         Self {
             limits,
@@ -33,9 +46,186 @@ impl SessionPool {
                 total_sessions_reused: 0,
                 total_sessions_closed_or_evicted: 0,
                 last_activity_unix_ms: unix_timestamp_ms(),
+                resumable_ledger,
+                resumable_persist_seq: 0,
             }),
             codex_rollovers: RolloverLedger::default(),
+            resumable_enabled,
+            resumable_flusher: Arc::new(ResumableFlusher::new()),
         }
+    }
+
+    /// Returns `true` when on-disk `session/resume` persistence is enabled on this pool.
+    #[must_use]
+    pub const fn has_resumable_store(&self) -> bool {
+        self.resumable_enabled
+    }
+
+    /// Waits for any queued background writes to `resumable-sessions.json` to reach disk.
+    pub async fn flush_resumable_sessions(&self) {
+        self.resumable_flusher.flush().await;
+    }
+
+    /// Atomically pops a persisted session snapshot matching `hash` for `provider_id`
+    /// (skipping any session still live in RAM) so the caller can invoke `session/resume`.
+    #[must_use]
+    pub fn take_resumable_by_hash(
+        &self,
+        provider_id: &str,
+        hash: &ConversationHash,
+    ) -> Option<ResumableSessionRecord> {
+        self.take_resumable_by_hash_if(provider_id, hash, |_| true)
+    }
+
+    /// Atomically pops a persisted session snapshot matching `hash` for `provider_id` when
+    /// `can_take` approves it (skipping sessions still live in RAM without removing incompatible entries).
+    #[must_use]
+    pub fn take_resumable_by_hash_if<F>(
+        &self,
+        provider_id: &str,
+        hash: &ConversationHash,
+        mut can_take: F,
+    ) -> Option<ResumableSessionRecord>
+    where
+        F: FnMut(&ResumableSessionRecord) -> bool,
+    {
+        self.take_resumable_with(|ledger, is_live| {
+            ledger.take_by_hash(provider_id, hash, |rec| {
+                !is_live(&rec.session_id) && can_take(rec)
+            })
+        })
+    }
+
+    /// Atomically pops a persisted session snapshot matching secondary merged-text `hash` for `provider_id`.
+    #[must_use]
+    pub fn take_resumable_by_alt_hash(
+        &self,
+        provider_id: &str,
+        hash: &ConversationHash,
+    ) -> Option<ResumableSessionRecord> {
+        self.take_resumable_by_alt_hash_if(provider_id, hash, |_| true)
+    }
+
+    /// Atomically pops a persisted session snapshot matching secondary `alt_post_turn_hash` when `can_take` approves it.
+    #[must_use]
+    pub fn take_resumable_by_alt_hash_if<F>(
+        &self,
+        provider_id: &str,
+        hash: &ConversationHash,
+        mut can_take: F,
+    ) -> Option<ResumableSessionRecord>
+    where
+        F: FnMut(&ResumableSessionRecord) -> bool,
+    {
+        self.take_resumable_with(|ledger, is_live| {
+            ledger.take_by_alt_hash(provider_id, hash, |rec| {
+                !is_live(&rec.session_id) && can_take(rec)
+            })
+        })
+    }
+
+    /// Atomically pops a persisted pre-compaction session snapshot matching pure dialogue `hash` for `provider_id`.
+    #[must_use]
+    pub fn take_resumable_by_dialogue_hash(
+        &self,
+        provider_id: &str,
+        hash: &ConversationHash,
+    ) -> Option<ResumableSessionRecord> {
+        self.take_resumable_by_dialogue_hash_if(provider_id, hash, |_| true)
+    }
+
+    /// Atomically pops a persisted pre-compaction session snapshot matching pure dialogue `hash` when `can_take` approves it.
+    #[must_use]
+    pub fn take_resumable_by_dialogue_hash_if<F>(
+        &self,
+        provider_id: &str,
+        hash: &ConversationHash,
+        mut can_take: F,
+    ) -> Option<ResumableSessionRecord>
+    where
+        F: FnMut(&ResumableSessionRecord) -> bool,
+    {
+        self.take_resumable_with(|ledger, is_live| {
+            ledger.take_by_dialogue_hash(provider_id, hash, |rec| {
+                !is_live(&rec.session_id) && can_take(rec)
+            })
+        })
+    }
+
+    fn take_resumable_with<T>(&self, take_fn: T) -> Option<ResumableSessionRecord>
+    where
+        T: FnOnce(
+            &mut ResumableSessionLedger,
+            &dyn Fn(&SessionId) -> bool,
+        ) -> Option<(ResumableSessionRecord, PreparedResumableSnapshot)>,
+    {
+        if !self.resumable_enabled {
+            return None;
+        }
+        let (record, should_spawn) = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let PoolInner {
+                active_leases,
+                idle_sessions,
+                suspended_sessions,
+                resumable_ledger,
+                ..
+            } = &mut *guard;
+            let is_live = |sid: &SessionId| {
+                active_leases.contains_key(sid.as_str())
+                    || idle_sessions
+                        .iter()
+                        .any(|e| e.session_id.as_str() == sid.as_str())
+                    || suspended_sessions
+                        .iter()
+                        .any(|e| e.session_id.as_str() == sid.as_str())
+            };
+            let (rec, snap) = take_fn(resumable_ledger, &is_live)?;
+            let should_spawn = guard.stage_resumable_snapshot(&self.resumable_flusher, Some(snap));
+            (rec, should_spawn)
+        };
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
+        }
+        Some(record)
+    }
+
+    /// Purges persisted `session/resume` snapshots owned by `provider_id` (e.g. when a provider instance is removed).
+    pub fn forget_provider_resumable_sessions(&self, provider_id: &str) {
+        self.retain_resumable_providers(|pid| pid != provider_id);
+    }
+
+    /// Retains persisted `session/resume` snapshots only for provider IDs satisfying `keep`.
+    pub fn retain_resumable_providers<F>(&self, keep: F)
+    where
+        F: FnMut(&str) -> bool,
+    {
+        if !self.resumable_enabled {
+            return;
+        }
+        let should_spawn = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let snap = guard.resumable_ledger.retain_providers(keep);
+            guard.stage_resumable_snapshot(&self.resumable_flusher, snap)
+        };
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
+        }
+    }
+
+    /// Records that a persisted session snapshot was successfully rehydrated via `session/resume`.
+    pub(crate) fn record_persisted_session_resumed(&self) {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.total_sessions_reused += 1;
     }
 
     /// Requests that recently got a context-overflow rollover (see `codex_rollover`).
@@ -464,35 +654,46 @@ impl SessionPool {
     }
 
     fn take_idle_or_suspended_session(&self, session_id: &str) -> Option<(String, SessionId)> {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
+        let (taken, should_spawn) = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let found = if let Some(pos) = guard
+                .idle_sessions
+                .iter()
+                .position(|e| e.session_id.as_str() == session_id)
+            {
+                guard.total_sessions_closed_or_evicted += 1;
+                let entry = guard.idle_sessions.remove(pos)?;
+                guard.retained_idle_bytes = guard
+                    .retained_idle_bytes
+                    .saturating_sub(entry.retained_bytes);
+                Some((entry.provider_id, entry.session_id))
+            } else if let Some(pos) = guard
+                .suspended_sessions
+                .iter()
+                .position(|e| e.session_id.as_str() == session_id)
+            {
+                guard.total_sessions_closed_or_evicted += 1;
+                let entry = guard.suspended_sessions.remove(pos)?;
+                guard.retained_idle_bytes = guard
+                    .retained_idle_bytes
+                    .saturating_sub(entry.retained_bytes);
+                Some((entry.provider_id, entry.session_id))
+            } else {
+                None
+            };
+            let snap = found
+                .as_ref()
+                .and_then(|(_, sid)| guard.resumable_ledger.forget_session(sid.as_str()));
+            let should_spawn = guard.stage_resumable_snapshot(&self.resumable_flusher, snap);
+            (found, should_spawn)
         };
-        if let Some(pos) = guard
-            .idle_sessions
-            .iter()
-            .position(|e| e.session_id.as_str() == session_id)
-        {
-            guard.total_sessions_closed_or_evicted += 1;
-            let entry = guard.idle_sessions.remove(pos)?;
-            guard.retained_idle_bytes = guard
-                .retained_idle_bytes
-                .saturating_sub(entry.retained_bytes);
-            Some((entry.provider_id, entry.session_id))
-        } else if let Some(pos) = guard
-            .suspended_sessions
-            .iter()
-            .position(|e| e.session_id.as_str() == session_id)
-        {
-            guard.total_sessions_closed_or_evicted += 1;
-            let entry = guard.suspended_sessions.remove(pos)?;
-            guard.retained_idle_bytes = guard
-                .retained_idle_bytes
-                .saturating_sub(entry.retained_bytes);
-            Some((entry.provider_id, entry.session_id))
-        } else {
-            None
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
         }
+        taken
     }
 
     /// Manually closes and evicts an idle or suspended session from the pool (used by operator dashboard).
@@ -737,15 +938,28 @@ impl SessionPool {
     }
 
     pub(super) fn register_lease(&self, sid: &SessionId, meta: ActiveLeaseMeta, is_new: bool) {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
+        let should_spawn = {
+            let mut guard = match self.inner.lock() {
+                Ok(g) => g,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if is_new {
+                guard.total_sessions_created += 1;
+            }
+            guard.last_activity_unix_ms = meta.last_active_unix_ms;
+            guard.active_leases.insert(sid.as_str().to_owned(), meta);
+            if is_new {
+                false
+            } else {
+                // While an existing session has a turn in flight (or parked on MCP), drop its
+                // prior persisted snapshot so a mid-turn crash never resumes a half-written turn.
+                let snap = guard.resumable_ledger.forget_session(sid.as_str());
+                guard.stage_resumable_snapshot(&self.resumable_flusher, snap)
+            }
         };
-        if is_new {
-            guard.total_sessions_created += 1;
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
         }
-        guard.last_activity_unix_ms = meta.last_active_unix_ms;
-        guard.active_leases.insert(sid.as_str().to_owned(), meta);
     }
 
     pub(super) fn update_lease_model(&self, sid: &SessionId, model_id: &ModelId) {
@@ -836,7 +1050,7 @@ impl SessionPool {
     }
 
     pub(super) fn unregister_aborted_lease(&self, sid: &SessionId) {
-        {
+        let should_spawn = {
             let mut guard = match self.inner.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
@@ -844,6 +1058,11 @@ impl SessionPool {
             let _ = guard.active_leases.remove(sid.as_str());
             guard.total_sessions_closed_or_evicted += 1;
             guard.last_activity_unix_ms = unix_timestamp_ms();
+            let snap = guard.resumable_ledger.forget_session(sid.as_str());
+            guard.stage_resumable_snapshot(&self.resumable_flusher, snap)
+        };
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
         }
         self.bump_lifecycle_seq();
     }
@@ -899,8 +1118,12 @@ impl SessionPool {
         }
         entry.retained_bytes = entry_bytes;
 
+        let resumable_record = self
+            .resumable_enabled
+            .then(|| resumable::record_from_idle_entry(&entry));
+
         if entry_bytes > self.max_idle_retained_bytes {
-            {
+            let should_spawn = {
                 let mut guard = match self.inner.lock() {
                     Ok(g) => g,
                     Err(poisoned) => poisoned.into_inner(),
@@ -908,6 +1131,11 @@ impl SessionPool {
                 guard.last_activity_unix_ms = entry.last_active_unix_ms;
                 let _ = guard.active_leases.remove(entry.session_id.as_str());
                 guard.total_sessions_closed_or_evicted += 1;
+                let snap = resumable_record.and_then(|rec| guard.resumable_ledger.upsert(rec));
+                guard.stage_resumable_snapshot(&self.resumable_flusher, snap)
+            };
+            if should_spawn {
+                self.resumable_flusher.spawn_drain();
             }
             backend.abort_session_nonblocking(&entry.session_id);
             self.bump_lifecycle_seq();
@@ -915,7 +1143,8 @@ impl SessionPool {
         }
 
         let incoming_provider_id = entry.provider_id.clone();
-        let evicted = {
+
+        let (evicted, should_spawn) = {
             let mut guard = match self.inner.lock() {
                 Ok(g) => g,
                 Err(poisoned) => poisoned.into_inner(),
@@ -923,6 +1152,8 @@ impl SessionPool {
             guard.purge_closed_suspended();
             guard.last_activity_unix_ms = entry.last_active_unix_ms;
             let _ = guard.active_leases.remove(entry.session_id.as_str());
+            let snap = resumable_record.and_then(|rec| guard.resumable_ledger.upsert(rec));
+            let should_spawn = guard.stage_resumable_snapshot(&self.resumable_flusher, snap);
             let mut evicted = Vec::new();
             while guard.cached_slot_count() >= self.limits.max_idle_sessions().get()
                 || (guard.cached_slot_count() > 0
@@ -941,8 +1172,11 @@ impl SessionPool {
                 .retained_idle_bytes
                 .saturating_add(entry.retained_bytes);
             guard.idle_sessions.push_back(entry);
-            evicted
+            (evicted, should_spawn)
         };
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
+        }
 
         self.bump_lifecycle_seq();
         Self::abort_evicted_sessions(&incoming_provider_id, backend, agy_backends, evicted);
