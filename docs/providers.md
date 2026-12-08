@@ -46,7 +46,7 @@ provider and optimization mode in its header.
 2. On a same-origin loopback dashboard a terminal opens on the gateway host and runs `lg provider login agy-2 --driver agy_acp`, which starts the official `agy acp --login`; complete Google's sign-in there. The dialog follows each step. The instance is created only once that sign-in succeeds and `agy usage` answers for it: close the terminal or choose **Cancel sign-in** and nothing is created. On a remote or headless gateway, run the displayed command on the gateway host. Profiles with a custom command, arguments, proxy or state path also use the CLI. Codex and Grok instances sign in the same way, with `codex login` in their own `CODEX_HOME` or `grok login` in their own `GROK_HOME`, and only count as signed in once `codex login status` or `grok whoami` says so (Grok Build 2 or later).
 3. Every sign-in, from the dashboard or `lg provider login`, ends with a test, and an instance that fails it is disabled at once (the default provider stays on and the failure is reported). **Test** runs the same check any time: an agy instance must start a session; Codex and Grok instances must be signed in according to `codex login status` and `grok whoami`; an API instance's endpoint must answer with its key. The CLI owns the login: the gateway never inspects tokens. An agy instance starts its session in its own home, so its test fails until it is signed in there.
 4. Route a client with `lg cx -P agy-2`, or select **Make default** for new unpinned requests. Open the instance directly at `#/providers/agy-2`. While it answers requests, dots move along its wire and its row shows **Answering** with a count.
-5. **Read quota** queries just this instance: `agy usage --json`, run in the instance's own home, reads its own account, never the default one.
+5. The instance's panel shows its plan quota and what it cost: `agy usage --json`, run in the instance's own home, reads its own account, never the default one.
 
 **How agy instances stay apart.** agy keeps its Google sign-in in the system keychain, which `--gemini-dir` does not move. Every `agy` process of an instance (`acp`, `acp --login`, `usage`) therefore runs with the instance's directory as `HOME`, where agy keeps that instance's data (`.gemini`) and its sign-in. On macOS the directory holds a keychain of its own, `Library/Keychains/liftgate-agy.keychain-db`, as that home's only and default keychain. It has no password: the directory's owner-only permissions protect it, as they protect agy's own token file. On Linux an instance runs without the D-Bus session bus, so agy keeps the sign-in in its file under that `HOME`. Your own `agy`, the built-in `agy` instance and forks of it keep your `HOME`, data and sign-in. Before a sign-in the run makes sure a new, empty home starts signed out, and it checks again afterwards, so an agy version that kept one sign-in for every home would be refused instead of replacing yours. Where no home keeps a sign-in apart (Windows, whose Credential Manager belongs to the whole account, or a profile whose arguments set `--gemini-dir`), an instance cannot sign in on its own: fork `agy` to add one on your own sign-in. Instances added before this change used your own sign-in; sign each one in again.
 
@@ -293,6 +293,13 @@ isolated instance reads it in its own home),
 read with the instance's own `GROK_HOME`). On-demand answers are cached for a minute. API-key logins have no plan
 quota and are not shown. The data is also available from
 `GET /api/telemetry/quota` (see the [API reference](api.md)).
+
+Under each meter the dashboard also says what is left in USD. The gateway keeps the
+quota answers it reads as samples and sets how far a window fell between two of them
+against what the instance's usage cost meanwhile at API prices, which gives what a
+full window is worth (`GET /api/telemetry/quota/estimates`). The figure appears once
+3 % of a window has been observed, and it holds only while all of the account's usage
+goes through Liftgate: usage elsewhere lowers the share left without adding cost.
 
 ### Background reads and the Scheduler
 

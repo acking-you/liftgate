@@ -672,7 +672,9 @@ stderr. A usage view prices every request
 from its model's API price (defaults follow each provider's published standard
 price and can be overridden per model) and totals tokens and cost per model, for
 today, yesterday, the last 7 or 30 days, any single day, or everything recorded,
-with a daily chart in the browser's own time zone, and compares providers. In
+with a daily chart in the browser's own time zone, and compares instances and the
+models each served. An Agents page shows how to connect an agent over MCP or REST and
+every operation it can call. In
 `lg top`, `p` cycles the default among ready providers and `O` toggles
 `optimized` / `passthrough`. The
 dashboard follows the system language (Chinese or English) and can be switched
