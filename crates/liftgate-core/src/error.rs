@@ -430,6 +430,11 @@ pub enum CliError {
     )]
     LoginChecksInterrupted { id: String },
 
+    #[error(
+        "The sign-in and test result for `{id}` were saved locally; the final gateway reload was not confirmed"
+    )]
+    LoginReloadInterrupted { id: String },
+
     #[error("Grok Bot authentication failed for `{id}`")]
     GrokBotAuth {
         id: String,

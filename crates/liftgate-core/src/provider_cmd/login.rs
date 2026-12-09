@@ -20,6 +20,7 @@ struct Session {
     opened: Option<(LoginSessionId, LoginStatus)>,
     /// Set once the instance exists: from then on a cancel no longer stops the sign-in.
     committed: std::sync::atomic::AtomicBool,
+    probe_settled: std::sync::atomic::AtomicBool,
 }
 
 impl Session {
@@ -32,6 +33,7 @@ impl Session {
             root,
             opened,
             committed: std::sync::atomic::AtomicBool::new(false),
+            probe_settled: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -48,7 +50,9 @@ impl Session {
     fn record_error(&self, err: &CliError) {
         let state = match err {
             CliError::LoginCancelled { .. } => LoginState::Cancelled,
-            CliError::LoginChecksInterrupted { .. } => LoginState::Ready,
+            CliError::LoginChecksInterrupted { .. } => LoginState::SavedUnverified,
+            // The final verdict was recorded before awaiting reload.
+            CliError::LoginReloadInterrupted { .. } => return,
             _ => LoginState::Failed,
         };
         self.record(state, Some(err.to_string()));
@@ -256,7 +260,9 @@ impl LoginRun<'_> {
         // are synchronous; cancellation drops waits without rolling back saves.
         tokio::select! {
             biased;
-            () = interrupt => Err(if self.session.committed.load(std::sync::atomic::Ordering::Relaxed) {
+            () = interrupt => Err(if self.session.probe_settled.load(std::sync::atomic::Ordering::Relaxed) {
+                CliError::LoginReloadInterrupted { id }
+            } else if self.session.committed.load(std::sync::atomic::Ordering::Relaxed) {
                 CliError::LoginChecksInterrupted { id }
             } else {
                 CliError::LoginCancelled { id }
@@ -398,11 +404,19 @@ impl LoginRun<'_> {
             self.session.record(LoginState::Testing, None);
             let row = probe_one(self.link, Some(self.reg), self.state_paths, &id).await;
             let (state, message) = self.settle(&id, &row)?;
-            sync = self.link.sync_local_change().await;
             if state == LoginState::Failed {
                 note.clone_from(&message);
             }
-            self.session.record(state, message);
+            if mode == LoginMode::GrokBotPkce {
+                self.session.record(state, message);
+                self.session
+                    .probe_settled
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                sync = self.link.sync_local_change().await;
+            } else {
+                sync = self.link.sync_local_change().await;
+                self.session.record(state, message);
+            }
             Some(row)
         };
         Ok(ProviderLoginReport {
@@ -1067,6 +1081,7 @@ exit 7
     enum MockGrokBotBehavior {
         DeliverAfterOne404 { probe_ok: bool },
         HoldPostLoginProbe { started: Arc<tokio::sync::Notify> },
+        HoldSecondGatewayReload { started: Arc<tokio::sync::Notify> },
         AlwaysPending404,
     }
 
@@ -1085,6 +1100,7 @@ exit 7
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let polls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let reloads = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let handle = tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
@@ -1092,6 +1108,7 @@ exit 7
                 };
                 let jwt = jwt.clone();
                 let polls = Arc::clone(&polls);
+                let reloads = Arc::clone(&reloads);
                 let behavior = behavior.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
@@ -1140,14 +1157,31 @@ exit 7
                     });
 
                     let (status, content_type, body): (&str, &str, Vec<u8>) = if path
-                        == "/auth/poll"
+                        == "/api/admin/providers/reload"
                     {
+                        if let MockGrokBotBehavior::HoldSecondGatewayReload { started } = &behavior
+                            && reloads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
+                        {
+                            started.notify_one();
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(2),
+                                socket.read(&mut chunk),
+                            )
+                            .await;
+                            return;
+                        }
+                        ("200 OK", "application/json", b"{}".to_vec())
+                    } else if path == "/api/telemetry/providers/test" {
+                        ("502 Bad Gateway", "application/json",
+                            br#"{"kind":"synthetic_probe","error":"synthetic verification failed"}"#.to_vec())
+                    } else if path == "/auth/poll" {
                         match behavior {
                             MockGrokBotBehavior::AlwaysPending404 => {
                                 ("404 Not Found", "application/json", b"{}".to_vec())
                             }
                             MockGrokBotBehavior::DeliverAfterOne404 { .. }
-                            | MockGrokBotBehavior::HoldPostLoginProbe { .. } => {
+                            | MockGrokBotBehavior::HoldPostLoginProbe { .. }
+                            | MockGrokBotBehavior::HoldSecondGatewayReload { .. } => {
                                 let n = polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 if n == 0 {
                                     ("404 Not Found", "application/json", b"{}".to_vec())
@@ -1253,12 +1287,27 @@ exit 7
 
     #[tokio::test]
     async fn grok_bot_pkce_interrupt_during_probe_keeps_the_saved_login() {
+        assert_post_login_interrupt(false).await;
+    }
+
+    #[tokio::test]
+    async fn grok_bot_pkce_interrupt_during_final_reload_preserves_disabled_verdict() {
+        assert_post_login_interrupt(true).await;
+    }
+
+    async fn assert_post_login_interrupt(after_verdict: bool) {
         let paths = state("grok-bot-pkce-post-login-cancel");
         let started = Arc::new(tokio::sync::Notify::new());
         let (endpoint, server) = spawn_mock_grok_bot_server(
             make_test_jwt("synthetic@example.com"),
-            MockGrokBotBehavior::HoldPostLoginProbe {
-                started: Arc::clone(&started),
+            if after_verdict {
+                MockGrokBotBehavior::HoldSecondGatewayReload {
+                    started: Arc::clone(&started),
+                }
+            } else {
+                MockGrokBotBehavior::HoldPostLoginProbe {
+                    started: Arc::clone(&started),
+                }
             },
         )
         .await;
@@ -1266,6 +1315,12 @@ exit 7
         let id = ProviderId::try_new("grok-bot-2").unwrap();
         let mut profile =
             liftgate_provider_instances::new_instance(id.clone(), ProviderDriverKind::GrokBot);
+        let link = if after_verdict {
+            let addr = endpoint.strip_prefix("http://").unwrap().parse().unwrap();
+            GatewayLink::Local(crate::client::GatewayClient::new(addr, None))
+        } else {
+            GatewayLink::Offline
+        };
         profile.endpoint = Some(endpoint);
         let mut login_args = args("grok-bot-2", Some("grok_bot"));
         login_args.no_test = false;
@@ -1275,7 +1330,7 @@ exit 7
         let session = Session::open(&paths, Some(session_id.as_str()));
         let run = LoginRun {
             state_paths: &paths,
-            link: &GatewayLink::Offline,
+            link: &link,
             reg: &registry,
             args: &login_args,
             session: &session,
@@ -1292,19 +1347,26 @@ exit 7
         .await
         .expect("must not wait for the unfinished probe");
         let err = result.expect_err("post-login validation was interrupted");
-        assert!(matches!(err, CliError::LoginChecksInterrupted { .. }));
         session.record_error(&err);
         let status = login::load(paths.root(), &session_id).unwrap();
-        assert_eq!(status.state, LoginState::Ready);
         let message = status.message.unwrap();
-        assert!(message.contains("saved locally"));
-        assert!(message.contains("not confirmed"));
+        if after_verdict {
+            assert!(matches!(err, CliError::LoginReloadInterrupted { .. }));
+            assert_eq!(status.state, LoginState::Disabled);
+            assert!(message.contains("synthetic verification failed"));
+            assert!(err.to_string().contains("final gateway reload"));
+        } else {
+            assert!(matches!(err, CliError::LoginChecksInterrupted { .. }));
+            assert_eq!(status.state, LoginState::SavedUnverified);
+            assert!(message.contains("saved locally"));
+            assert!(message.contains("not confirmed"));
+        }
         let reloaded = load_local_registry(&paths).unwrap();
         let saved = reloaded
             .profile(&id)
             .expect("completed login is still persisted");
         assert_eq!(saved.auth, ApiKeySource::Stored);
-        assert!(saved.enabled);
+        assert_eq!(saved.enabled, !after_verdict);
         assert!(saved.verified_ms.is_none());
         assert!(reloaded.has_stored_key(&id));
         server.abort();
