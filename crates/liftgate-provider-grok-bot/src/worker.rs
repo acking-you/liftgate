@@ -698,6 +698,7 @@ struct ActiveTurnRoute {
     listed_tools: Arc<Vec<DesktopMcpToolInfo>>,
     evaluator: Arc<TurnToolEvaluator>,
     mux_tx: mpsc::Sender<InboundMuxEvent>,
+    delivery_failed: CancellationToken,
 }
 
 struct ActiveTurnRouteGuard {
@@ -1342,7 +1343,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let (mux_tx, mux_rx) =
             mpsc::channel::<InboundMuxEvent>(self.options.event_channel_capacity.max(64));
         let order = self.next_turn_order.fetch_add(1, Ordering::Relaxed);
+        let delivery_failed = CancellationToken::new();
         let route = Arc::new(ActiveTurnRoute {
+            delivery_failed: delivery_failed.clone(),
             order,
             agent_id: agent_id.clone(),
             listed_tools: Arc::clone(&listed_tools),
@@ -1414,6 +1417,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         delta_start_index,
                         baseline_seq,
                         mux_rx,
+                        delivery_failed,
                         events_tx,
                         stream_cancel_child,
                     )
@@ -2083,10 +2087,11 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     Ok(Ok(())) => true,
                     Ok(Err(_closed)) => false,
                     Err(_elapsed) => {
+                        route.delivery_failed.cancel();
                         tracing::warn!(
                             instance_id = %self.config.instance_id,
                             agent_id = %route.agent_id,
-                            "dropping mux event for slow turn consumer to keep shared fan-out non-blocking"
+                            "terminating slow turn after reliable event delivery timed out"
                         );
                         false
                     }
@@ -2242,6 +2247,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let mut seen_queue_ids: VecDeque<String> = VecDeque::with_capacity(SEEN_QUEUE_ID_RING_CAP);
         let mut seen_queue_set: HashSet<String> = HashSet::with_capacity(SEEN_QUEUE_ID_RING_CAP);
         let mut pending_acks: Vec<String> = Vec::new();
+        let mut outbox = Vec::new();
 
         while !self.cancel.is_cancelled() {
             let issued = tokio::select! {
@@ -2347,7 +2353,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                             }
                             Some(WatchGrokBotUserComputerEventPayload::Notify(_)) => true,
                             Some(WatchGrokBotUserComputerEventPayload::Heartbeat(hb)) => {
-                                hb.pending_request_count > 0 || !pending_acks.is_empty()
+                                hb.pending_request_count > 0
+                                    || !pending_acks.is_empty()
+                                    || !outbox.is_empty()
                             }
                             None => false,
                         };
@@ -2355,6 +2363,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                             && let Err(err) = self
                                 .poll_and_dispatch_user_computer(
                                     &channel,
+                                    &mut outbox,
                                     &mut pending_acks,
                                     &mut seen_queue_ids,
                                     &mut seen_queue_set,
@@ -2447,11 +2456,30 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
     async fn poll_and_dispatch_user_computer(
         &self,
         channel: &UserComputerChannel,
+        outbox: &mut Vec<GrokBotUserComputerResponseFrame>,
         pending_acks: &mut Vec<String>,
         seen_ring: &mut VecDeque<String>,
         seen_set: &mut HashSet<String>,
     ) -> Result<(), GrokBotRuntimeError> {
         loop {
+            // Flush completed responses before acknowledging or executing another batch.
+            if !outbox.is_empty() {
+                let submit_req = SubmitGrokBotUserComputerResponsesRequest {
+                    machine_id: channel.machine_id.clone(),
+                    credential: channel.credential.clone(),
+                    frames: outbox.clone(),
+                };
+                let _: SubmitGrokBotUserComputerResponsesResponse = self
+                    .client
+                    .call_unary(
+                        &self.config,
+                        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
+                        &submit_req,
+                    )
+                    .await?;
+                outbox.clear();
+            }
+
             let acks = std::mem::take(pending_acks);
             let req = PollGrokBotUserComputerRequestsRequest {
                 machine_id: channel.machine_id.clone(),
@@ -2482,7 +2510,6 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     "PollGrokBotUserComputerRequests received frames"
                 );
             }
-            let mut immediate_responses: Vec<GrokBotUserComputerResponseFrame> = Vec::new();
 
             for queued in resp.requests {
                 if !queued.id.is_empty() {
@@ -2512,7 +2539,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         if let Some(reply_frame) =
                             self.handle_desktop_mcp_op(&request_id, &mcp_op).await?
                         {
-                            immediate_responses.push(reply_frame);
+                            outbox.push(reply_frame);
                         }
                     }
                     Some(GrokBotUserComputerRequestPayload::Cancel(_)) => {
@@ -2533,7 +2560,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     _ => {
                         // Security invariant: shell, messages_op, file upload/download, and
                         // URL file transfer are strictly disabled (`desktop_mcp_only()`).
-                        immediate_responses.push(GrokBotUserComputerResponseFrame::desktop_mcp(
+                        outbox.push(GrokBotUserComputerResponseFrame::desktop_mcp(
                             request_id,
                             &DesktopMcpResult::Error {
                                 error: "non-MCP user-computer operations are disabled by Liftgate"
@@ -2544,25 +2571,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 }
             }
 
-            if !immediate_responses.is_empty() {
-                let submit_req = SubmitGrokBotUserComputerResponsesRequest {
-                    machine_id: channel.machine_id.clone(),
-                    credential: channel.credential.clone(),
-                    frames: immediate_responses,
-                };
-                let _: SubmitGrokBotUserComputerResponsesResponse = self
-                    .client
-                    .call_unary(
-                        &self.config,
-                        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
-                        &submit_req,
-                    )
-                    .await?;
-            }
-
             // Mirror `Grok Bot.app` `pollOnce()`: if we collected new `pending_acks` or filled the
             // batch limit, loop once more to flush `ack_ids` and drain any remaining queued ops.
-            if (fetched_count as u32) < USER_COMPUTER_POLL_BATCH_LIMIT && pending_acks.is_empty() {
+            if (fetched_count as u32) < USER_COMPUTER_POLL_BATCH_LIMIT
+                && pending_acks.is_empty()
+                && outbox.is_empty()
+            {
                 break;
             }
         }
@@ -3406,6 +3420,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         delta_start_index: usize,
         baseline_seq: u64,
         mut mux_rx: mpsc::Receiver<InboundMuxEvent>,
+        delivery_failed: CancellationToken,
         events_tx: mpsc::Sender<Result<GrokBotStreamEvent, GrokBotRuntimeError>>,
         stream_cancel: CancellationToken,
     ) {
@@ -3461,6 +3476,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     return;
                 }
 
+                () = delivery_failed.cancelled() => {
+                    self.best_effort_interrupt_run(&agent_id, &session_id, "delivery_timeout").await;
+                    let _ = events_tx.send(Err(GrokBotRuntimeError::Timeout {
+                        stage: "reliable event delivery",
+                        elapsed_ms: u64::try_from(FANOUT_SEND_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                    })).await;
+                    return;
+                }
                 () = stream_cancel.cancelled() => {
                     self.best_effort_interrupt_run(&agent_id, &session_id, "user_interrupt").await;
                     return;
@@ -5106,6 +5129,7 @@ mod tests {
             lock_mutex(&active_turns).insert(
                 session_id.clone(),
                 Arc::new(ActiveTurnRoute {
+                    delivery_failed: CancellationToken::new(),
                     order,
                     agent_id: "agent".to_owned(),
                     listed_tools: Arc::new(Vec::new()),
