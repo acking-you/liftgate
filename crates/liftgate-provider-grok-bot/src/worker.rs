@@ -703,12 +703,19 @@ struct ActiveTurnRoute {
 struct ActiveTurnRouteGuard {
     active_turns: Arc<Mutex<HashMap<String, Arc<ActiveTurnRoute>>>>,
     session_id: String,
+    order: u64,
 }
 
 impl Drop for ActiveTurnRouteGuard {
     fn drop(&mut self) {
         let mut guard = lock_mutex(&self.active_turns);
-        let _ = guard.remove(&self.session_id);
+        // A warm turn can replace this session route before the preceding task drops.
+        if guard
+            .get(&self.session_id)
+            .is_some_and(|route| route.order == self.order)
+        {
+            guard.remove(&self.session_id);
+        }
     }
 }
 
@@ -1336,6 +1343,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let route_guard = ActiveTurnRouteGuard {
             active_turns: Arc::clone(&self.active_turns),
             session_id: session_id.clone(),
+            order,
         };
 
         let xml_nonce = xml_tool_nonce_for_session(&session_id);
@@ -5068,6 +5076,41 @@ fn is_auto_routed_model(model: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_old_route_guard_preserves_the_replacement() {
+        let active_turns = Arc::new(Mutex::new(HashMap::new()));
+        let session_id = "warm-session".to_owned();
+        let make_guard = |order| {
+            let (mux_tx, _) = mpsc::channel(1);
+            lock_mutex(&active_turns).insert(
+                session_id.clone(),
+                Arc::new(ActiveTurnRoute {
+                    order,
+                    agent_id: "agent".to_owned(),
+                    listed_tools: Arc::new(Vec::new()),
+                    evaluator: Arc::new(TurnToolEvaluator {
+                        client_tools: Vec::new(),
+                        virtualized_catalog: None,
+                        local_tool_handler: None,
+                    }),
+                    mux_tx,
+                }),
+            );
+            ActiveTurnRouteGuard {
+                active_turns: Arc::clone(&active_turns),
+                session_id: session_id.clone(),
+                order,
+            }
+        };
+
+        let old = make_guard(1);
+        let current = make_guard(2);
+        drop(old);
+        assert_eq!(lock_mutex(&active_turns)[&session_id].order, 2);
+        drop(current);
+        assert!(!lock_mutex(&active_turns).contains_key(&session_id));
+    }
 
     #[test]
     fn auto_routed_model_detection_skips_aliases_and_preserves_concrete_models() {
