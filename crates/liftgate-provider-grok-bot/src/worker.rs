@@ -1224,8 +1224,6 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 let prev_len = session.conversation_len;
                 let seq = session.last_transcript_seq;
                 let tfp = session.tools_fingerprint;
-                self.maybe_apply_model_preference(&aid, Some(turn.model.as_str()))
-                    .await;
                 (
                     aid,
                     sid,
@@ -1257,8 +1255,6 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 let prev_len = session.conversation_len;
                 let seq = session.last_transcript_seq;
                 let tfp = session.tools_fingerprint;
-                self.maybe_apply_model_preference(&aid, Some(turn.model.as_str()))
-                    .await;
                 (
                     aid,
                     sid,
@@ -1293,8 +1289,6 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     self.allocate_dedicated_agent(&sid, has_tools, false, native_chat)
                         .await?
                 };
-                self.maybe_apply_model_preference(&aid, Some(turn.model.as_str()))
-                    .await;
                 let current_owner_seq = lock_mutex(&self.cursors).current_seq(&aid, "");
                 (
                     aid,
@@ -1325,6 +1319,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         // Serialize turns targeting the same `agent_id` (cancel-safe) while allowing different
         // 1-to-1 session `agent_id`s to stream concurrently over the shared watch connection.
         let agent_permit = self.acquire_agent_permit(&agent_id).await?;
+        self.maybe_apply_model_preference(&agent_id, Some(turn.model.as_str()))
+            .await;
 
         let evaluator = Arc::new(if native_chat {
             TurnToolEvaluator {
@@ -2074,6 +2070,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
     }
 
     async fn deliver_to_route(&self, route: &ActiveTurnRoute, event: InboundMuxEvent) -> bool {
+        if route.delivery_failed.is_cancelled() {
+            return false;
+        }
         match route.mux_tx.try_send(event) {
             Ok(()) => true,
             Err(mpsc::error::TrySendError::Closed(_)) => false,
@@ -2467,17 +2466,20 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 let submit_req = SubmitGrokBotUserComputerResponsesRequest {
                     machine_id: channel.machine_id.clone(),
                     credential: channel.credential.clone(),
-                    frames: outbox.clone(),
+                    frames: std::mem::take(outbox),
                 };
-                let _: SubmitGrokBotUserComputerResponsesResponse = self
+                if let Err(err) = self
                     .client
-                    .call_unary(
+                    .call_unary::<_, SubmitGrokBotUserComputerResponsesResponse>(
                         &self.config,
                         RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
                         &submit_req,
                     )
-                    .await?;
-                outbox.clear();
+                    .await
+                {
+                    *outbox = submit_req.frames;
+                    return Err(err);
+                }
             }
 
             let acks = std::mem::take(pending_acks);
