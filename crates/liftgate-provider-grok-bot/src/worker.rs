@@ -472,21 +472,35 @@ impl WarmSessionLru {
                 trailing_text,
                 trailing_images,
             }
-        } else if turn.anthropic_tool_ids
-            && self.entries.iter().any(|entry| {
-                entry.is_suspended()
-                    && (turn
-                        .previous_response_id
-                        .as_ref()
-                        .is_some_and(|id| entry.last_response_id.as_ref() == Some(id))
-                        || turn
-                            .conversation_key
-                            .as_ref()
-                            .is_some_and(|id| entry.conversation_key.as_ref() == Some(id))
-                        || (entry.system_fingerprint == system_fp
-                            && match_warm_session(entry, turn, None).is_some()))
-            })
-        {
+        } else if self.entries.iter().any(|entry| {
+            if !entry.is_suspended() {
+                return false;
+            }
+            let known_key = turn
+                .previous_response_id
+                .as_ref()
+                .is_some_and(|id| entry.last_response_id.as_ref() == Some(id))
+                || turn
+                    .conversation_key
+                    .as_ref()
+                    .is_some_and(|id| entry.conversation_key.as_ref() == Some(id));
+            let matching_prefix = (entry.system_fingerprint == system_fp)
+                .then(|| match_warm_session(entry, turn, None))
+                .flatten();
+            if turn.anthropic_tool_ids {
+                return known_key || matching_prefix.is_some();
+            }
+            // For OpenAI, block only a positively identified, same-protocol tool
+            // continuation. A text-only request or a rewritten full history is not
+            // evidence of an attempted native resume.
+            if !known_key || entry.anthropic_tool_ids {
+                return false;
+            }
+            !turn.explicit_tool_results.is_empty()
+                || matching_prefix.is_some_and(|start| {
+                    !collect_supplied_tool_results(turn, Some(start)).is_empty()
+                })
+        }) {
             // A known suspended conversation cannot silently lose its native tool
             // round via a cold replay when the returned IDs are unresolved.
             WarmCheckout::UnresolvedSuspended

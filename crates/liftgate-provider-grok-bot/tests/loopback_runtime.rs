@@ -1848,16 +1848,16 @@ async fn assert_mcp_parallel_roundtrip(anthropic: bool) {
             raw.to_owned()
         }
     };
-    if anthropic {
+    {
         let result = pool
             .execute_turn(
                 &cfg,
                 GrokBotTurnRequest {
-                    anthropic_tool_ids: true,
+                    anthropic_tool_ids: anthropic,
                     conversation_key: Some("conv-mcp-1".into()),
                     previous_response_id: Some("resp_mcp_1".into()),
                     explicit_tool_results: vec![GrokBotToolResult {
-                        call_id: "toolu_X".into(),
+                        call_id: if anthropic { "toolu_X" } else { " X " }.into(),
                         output: "ambiguous output".into(),
                         is_error: false,
                         images: Vec::new(),
