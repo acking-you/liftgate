@@ -832,14 +832,14 @@ impl BoundedCursorTable {
     }
 }
 
-struct EphemeralAgentRetireGuard<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> {
+struct OwnedAgentRetireGuard<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> {
     client: Arc<GrokBotRpcClient<T>>,
     config: GrokBotInstanceConfig,
     agent_id: Option<String>,
 }
 
 impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> Drop
-    for EphemeralAgentRetireGuard<T>
+    for OwnedAgentRetireGuard<T>
 {
     fn drop(&mut self) {
         if let Some(agent_id) = self.agent_id.take()
@@ -1088,6 +1088,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         join_set.abort_all();
         while join_set.join_next().await.is_some() {}
 
+        let cached = lock_mutex(&self.warm_sessions).clear();
+        let mut retirements = tokio::task::JoinSet::new();
+        for session in cached.into_iter().filter(|session| session.is_auto_created) {
+            let client = Arc::clone(&self.client);
+            let config = self.config.clone();
+            retirements.spawn(async move {
+                best_effort_delete_agent(&client, &config, &session.agent_id).await;
+            });
+        }
+        while retirements.join_next().await.is_some() {}
+
         if let Some(ch) = channel {
             let withdraw_req = WithdrawGrokBotUserComputerPresenceRequest {
                 machine_id: ch.machine_id,
@@ -1302,10 +1313,10 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
         // Guard any newly minted auto-created agent so early failures before spawning
         // `drive_turn_events` never leak an orphan bot.
-        let mut cold_cleanup_guard = EphemeralAgentRetireGuard {
+        let cleanup_guard = OwnedAgentRetireGuard {
             client: Arc::clone(&self.client),
             config: self.config.clone(),
-            agent_id: (is_auto_created && !reused_warm).then(|| agent_id.clone()),
+            agent_id: is_auto_created.then(|| agent_id.clone()),
         };
 
         self.ensure_multiplexers_ready().await?;
@@ -1365,20 +1376,6 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             )
             .await?;
 
-        // Outbound dispatch succeeded: transfer cleanup ownership for ephemeral turns into
-        // `drive_turn_events`, and disarm cleanup for persistent 1-to-1 session bots.
-        let ephemeral_retire_guard = if turn.ephemeral && is_auto_created {
-            let aid = cold_cleanup_guard.agent_id.take();
-            Some(EphemeralAgentRetireGuard {
-                client: Arc::clone(&self.client),
-                config: self.config.clone(),
-                agent_id: aid,
-            })
-        } else {
-            let _ = cold_cleanup_guard.agent_id.take();
-            None
-        };
-
         let (events_tx, events_rx) = mpsc::channel::<Result<GrokBotStreamEvent, GrokBotRuntimeError>>(
             self.options.event_channel_capacity.max(64),
         );
@@ -1399,7 +1396,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     .drive_turn_events(
                         route_guard,
                         agent_permit,
-                        ephemeral_retire_guard,
+                        cleanup_guard,
                         agent_id_for_task,
                         session_id_for_task,
                         is_auto_created,
@@ -3391,7 +3388,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         &self,
         _route_guard: ActiveTurnRouteGuard,
         _agent_permit: OwnedSemaphorePermit,
-        _ephemeral_retire_guard: Option<EphemeralAgentRetireGuard<T>>,
+        mut cleanup_guard: OwnedAgentRetireGuard<T>,
         agent_id: String,
         session_id: String,
         is_auto_created: bool,
@@ -3482,6 +3479,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
                 () = coalesce_fut, if coalesce_deadline.is_some() => {
                     self.commit_warm_session(
+                        &mut cleanup_guard,
                         &agent_id,
                         &session_id,
                         is_auto_created,
@@ -3890,6 +3888,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     "tool_use"
                 };
                 self.commit_warm_session(
+                    &mut cleanup_guard,
                     &agent_id,
                     &session_id,
                     is_auto_created,
@@ -3941,6 +3940,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
     )]
     fn commit_warm_session(
         &self,
+        cleanup_guard: &mut OwnedAgentRetireGuard<T>,
         agent_id: &str,
         session_id: &str,
         is_auto_created: bool,
@@ -4009,6 +4009,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             last_active: Instant::now(),
         };
         let evicted = lock_mutex(&self.warm_sessions).checkin(warm);
+        cleanup_guard.agent_id.take(); // cache now owns retirement
         self.retire_evicted_sessions(evicted);
     }
 }
