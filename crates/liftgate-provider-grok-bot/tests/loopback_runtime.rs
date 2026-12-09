@@ -2883,14 +2883,87 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
     assert_eq!(text_a2, "WARM:Followup A2");
     assert_eq!(state.create_temporal_count.load(Ordering::SeqCst), 2);
 
+    // Hold the warm send while a keyed reset invalidates its checked-out lease.
+    let entered = Arc::new(Notify::new());
+    let entered_on_send = Arc::clone(&entered);
+    let (release, held) = std::sync::mpsc::sync_channel(1);
+    let held = Mutex::new(held);
+    let expected_agent = stream_a2.agent_id.clone();
+    let handler = state
+        .on_send
+        .lock()
+        .unwrap()
+        .replace(Arc::new(move |_, req| {
+            assert_eq!(req.agent_id, expected_agent);
+            entered_on_send.notify_one();
+            held.lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(3))
+                .expect("test releases mock send");
+            SendGrokBotUserMessageResponse {
+                dispatched: false,
+                delivery: GrokBotUserMessageDelivery::Refused,
+                ..Default::default()
+            }
+        }));
+    let after_reset = GrokBotTurnRequest {
+        previous_response_id: Some("resp_a2".into()),
+        explicit_prompt_text: Some("Followup after reset".into()),
+        system_instructions: Some("Sys".into()),
+        ..Default::default()
+    };
+    let (refused, ()) = tokio::join!(pool.execute_turn(&cfg, after_reset.clone()), async {
+        tokio::time::timeout(Duration::from_secs(3), entered.notified())
+            .await
+            .unwrap();
+        pool.start_fresh_conversation(&cfg, Some("resp_a2"))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+    });
+    assert!(matches!(
+        refused,
+        Err(GrokBotRuntimeError::MessageRefused { .. })
+    ));
+    assert_eq!(
+        pool.resolve_worker(&cfg).warm_session_count(),
+        1,
+        "unrelated B survived; reset A did not return"
+    );
+    *state.on_send.lock().unwrap() = handler;
+    let mut fresh = pool.execute_turn(&cfg, after_reset).await.unwrap();
+    assert!(!fresh.reused_warm_session);
+    assert_ne!(fresh.agent_id, stream_a2.agent_id);
+    collect_turn_events(&mut fresh).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let notified = state.delete_notify.notified();
+            if state
+                .deleted_agent_ids
+                .lock()
+                .unwrap()
+                .contains(&stream_a2.agent_id)
+            {
+                break;
+            }
+            notified.await;
+        }
+    })
+    .await
+    .unwrap();
     pool.shutdown_all().await;
     let mut deleted = state.deleted_agent_ids.lock().unwrap().clone();
-    let mut owned = vec![stream_a.agent_id.clone(), stream_b.agent_id.clone()];
+    let mut owned = vec![
+        stream_a.agent_id.clone(),
+        stream_b.agent_id.clone(),
+        fresh.agent_id.clone(),
+    ];
     deleted.sort();
     owned.sort();
     assert_eq!(
         deleted, owned,
-        "shutdown waits for retirement of both cached bots"
+        "the invalidated bot and both cached bots retire"
     );
 }
 

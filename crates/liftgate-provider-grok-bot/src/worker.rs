@@ -19,7 +19,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::{
-    Arc, Mutex, MutexGuard, PoisonError,
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
@@ -386,8 +386,14 @@ impl WarmGrokBotSession {
     }
 }
 
+struct WarmResetFence {
+    keys: [Option<String>; 3],
+    invalidated: AtomicBool,
+}
+
 struct WarmSessionLru {
     entries: VecDeque<WarmGrokBotSession>,
+    checked_out: Vec<Weak<WarmResetFence>>,
     max_entries: usize,
     idle_ttl: Duration,
 }
@@ -396,6 +402,7 @@ impl WarmSessionLru {
     fn new(max_entries: usize, idle_ttl: Duration) -> Self {
         Self {
             entries: VecDeque::new(),
+            checked_out: Vec::new(),
             max_entries: max_entries.max(1),
             idle_ttl,
         }
@@ -492,7 +499,35 @@ impl WarmSessionLru {
         evicted
     }
 
+    fn track_checkout(&mut self, session: &WarmGrokBotSession) -> Arc<WarmResetFence> {
+        self.checked_out.retain(|fence| fence.strong_count() > 0);
+        let fence = Arc::new(WarmResetFence {
+            keys: [
+                Some(session.session_id.clone()),
+                session.conversation_key.clone(),
+                session.last_response_id.clone(),
+            ],
+            invalidated: AtomicBool::new(false),
+        });
+        self.checked_out.push(Arc::downgrade(&fence));
+        fence
+    }
+
+    fn invalidate_checkouts(&mut self, key: Option<&str>) {
+        self.checked_out.retain(|weak| {
+            let Some(fence) = weak.upgrade() else {
+                return false;
+            };
+            if key.is_none_or(|key| fence.keys.iter().flatten().any(|alias| alias == key)) {
+                fence.invalidated.store(true, Ordering::Relaxed);
+                return false;
+            }
+            true
+        });
+    }
+
     fn remove_by_key_or_session(&mut self, key: &str) -> Option<WarmGrokBotSession> {
+        self.invalidate_checkouts(Some(key));
         let idx = self.entries.iter().rposition(|entry| {
             entry.session_id == key
                 || entry.conversation_key.as_deref() == Some(key)
@@ -502,6 +537,7 @@ impl WarmSessionLru {
     }
 
     fn clear(&mut self) -> Vec<WarmGrokBotSession> {
+        self.invalidate_checkouts(None);
         self.entries.drain(..).collect()
     }
 
@@ -849,6 +885,15 @@ struct OwnedAgentRetireGuard<T: HttpBinaryTransport + HttpSseTransport + Clone +
     client: Arc<GrokBotRpcClient<T>>,
     config: GrokBotInstanceConfig,
     agent_id: Option<String>,
+    reset_fence: Option<Arc<WarmResetFence>>,
+}
+
+impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> OwnedAgentRetireGuard<T> {
+    fn reset_invalidated(&self) -> bool {
+        self.reset_fence
+            .as_ref()
+            .is_some_and(|f| f.invalidated.load(Ordering::Relaxed))
+    }
 }
 
 impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> Drop
@@ -880,7 +925,23 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> Drop for Prepa
         if let Some(session) = self.session.take() {
             let evicted = {
                 let mut warm = lock_mutex(&self.worker.warm_sessions);
-                if self.worker.cancel.is_cancelled() {
+                if self.worker.cancel.is_cancelled()
+                    || self
+                        .cleanup
+                        .as_ref()
+                        .is_some_and(|cleanup| cleanup.reset_invalidated())
+                    || warm.entries.iter().any(|entry| {
+                        entry.session_id == session.session_id
+                            || session
+                                .conversation_key
+                                .as_ref()
+                                .is_some_and(|key| entry.conversation_key.as_ref() == Some(key))
+                            || session
+                                .last_response_id
+                                .as_ref()
+                                .is_some_and(|key| entry.last_response_id.as_ref() == Some(key))
+                    })
+                {
                     return;
                 }
                 warm.checkin(session)
@@ -1226,12 +1287,23 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let tools_fp = hash_listed_tools(&listed_tools);
         let has_tools = !native_chat && !listed_tools.is_empty();
 
-        let checkout = if turn.ephemeral {
-            WarmCheckout::ColdStart
+        let (checkout, reset_fence) = if turn.ephemeral {
+            (WarmCheckout::ColdStart, None)
         } else {
-            let (co, evicted) = lock_mutex(&self.warm_sessions).checkout(&turn, system_fp);
+            let (checkout, evicted, fence) = {
+                let mut warm = lock_mutex(&self.warm_sessions);
+                let (checkout, evicted) = warm.checkout(&turn, system_fp);
+                let fence = match &checkout {
+                    WarmCheckout::WarmIdle { session, .. }
+                    | WarmCheckout::ResumedSuspended { session, .. } => {
+                        Some(warm.track_checkout(session))
+                    }
+                    WarmCheckout::ColdStart => None,
+                };
+                (checkout, evicted, fence)
+            };
             self.retire_evicted_sessions(evicted);
-            co
+            (checkout, fence)
         };
 
         let requested_auto = is_auto_routed_model(turn.model.as_str().trim());
@@ -1355,6 +1427,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 client: Arc::clone(&self.client),
                 config: self.config.clone(),
                 agent_id: is_auto_created.then(|| agent_id.clone()),
+                reset_fence,
             }),
         };
 
@@ -4197,7 +4270,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             suspended_calls,
             last_active: Instant::now(),
         };
-        let evicted = lock_mutex(&self.warm_sessions).checkin(warm);
+        let evicted = {
+            let mut cache = lock_mutex(&self.warm_sessions);
+            if self.cancel.is_cancelled() || cleanup_guard.reset_invalidated() {
+                return;
+            }
+            cache.checkin(warm)
+        };
         cleanup_guard.agent_id.take(); // cache now owns retirement
         self.retire_evicted_sessions(evicted);
     }
