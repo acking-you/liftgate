@@ -111,7 +111,10 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
 
 /// Planned plan-quota probe for an enabled provider: either a local stateful CLI or a
 /// Grok Bot Connect RPC instance.
+const ENV_QUOTA_KEY: &str = "grok-bot:env:unsupported";
+
 pub(crate) enum PlannedQuotaProbe {
+    UnsupportedEnv,
     Cli {
         driver: QuotaDriver,
         probe: QuotaProbe,
@@ -126,6 +129,7 @@ pub(crate) enum PlannedQuotaProbe {
 impl PlannedQuotaProbe {
     pub(crate) fn is_automatic(&self, profile: &ProviderProfileConfig, ctx: &QuotaContext) -> bool {
         match self {
+            Self::UnsupportedEnv => false,
             Self::Cli { probe, .. } => automatic(profile, probe, ctx),
             Self::GrokBot { automatic, .. } => *automatic,
         }
@@ -138,6 +142,7 @@ impl PlannedQuotaProbe {
     ) -> Option<PendingQuota> {
         let cache = registry.quota_cache();
         match self {
+            Self::UnsupportedEnv => cache.cached_for(provider_id, &ENV_QUOTA_KEY),
             Self::Cli { driver, probe } => cache.cached(provider_id, driver, probe),
             Self::GrokBot { cache_key, .. } => cache.cached_for(provider_id, cache_key),
         }
@@ -152,6 +157,15 @@ impl PlannedQuotaProbe {
     ) -> PendingQuota {
         let cache = registry.quota_cache();
         match self {
+            Self::UnsupportedEnv => {
+                cache.begin_external(provider_id, &ENV_QUOTA_KEY, force, deadline, || async {
+                    Err(QuotaFailure {
+                        kind: QuotaFailureKind::Unsupported,
+                        message: "Environment API keys do not expose Grok Bot subscription quota"
+                            .to_owned(),
+                    })
+                })
+            }
             Self::Cli { driver, probe } => cache.begin(provider_id, driver, probe, force, deadline),
             Self::GrokBot {
                 config, cache_key, ..
@@ -229,6 +243,9 @@ pub(crate) fn plan_quota_probe(
         return None;
     }
     if profile.driver == ProviderDriverKind::GrokBot {
+        if matches!(profile.auth, ApiKeySource::Env { .. }) {
+            return Some(PlannedQuotaProbe::UnsupportedEnv);
+        }
         let dir = registry.resolved_data_dir(profile);
         let api_key = registry
             .probe_target(&profile.id)
@@ -558,6 +575,29 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    #[tokio::test]
+    async fn grok_env_key_quota_is_unsupported_without_resolving_any_credential() {
+        let registry = Arc::new(ProviderRuntimeRegistry::default());
+        let mut profile = profile("grok-bot-env", ProviderDriverKind::GrokBot);
+        profile.enabled = true;
+        profile.auth = ApiKeySource::Env {
+            var: "LIFTGATE_FAKE_MISSING_ENV_KEY".into(),
+        };
+        for (explicit, force) in [(false, false), (true, true)] {
+            let plan = plan_quota_probe(&registry, &ctx(), &profile, None, explicit).unwrap();
+            assert!(!plan.is_automatic(&profile, &ctx()));
+            let deadline = Instant::now() + std::time::Duration::from_secs(2);
+            let report = plan
+                .begin(&registry, profile.id.as_str(), force, deadline)
+                .wait()
+                .await;
+            assert_eq!(
+                report.outcome.unwrap_err().failure.kind,
+                QuotaFailureKind::Unsupported
+            );
+        }
     }
 
     #[test]
