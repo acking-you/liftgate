@@ -1084,7 +1084,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-grok-bot-auth"
-version = "0.3.23"
+version = "0.3.24"
 dependencies = [
  "base64",
  "bytes",
@@ -1105,7 +1105,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-grok-bot-proto"
-version = "0.3.23"
+version = "0.3.24"
 dependencies = [
  "base64",
  "bytes",
@@ -1211,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-grok-bot"
-version = "0.3.23"
+version = "0.3.24"
 dependencies = [
  "base64",
  "bytes",
