@@ -867,6 +867,32 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> Drop
     }
 }
 
+/// Until the first possible upstream mutation, a failed or dropped preparation
+/// must return its checked-out session to the cache, not retire the bot.
+struct PreparingTurn<'a, T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> {
+    worker: &'a GrokBotInstanceWorker<T>,
+    session: Option<WarmGrokBotSession>,
+    cleanup: Option<OwnedAgentRetireGuard<T>>,
+}
+
+impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> Drop for PreparingTurn<'_, T> {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            let evicted = {
+                let mut warm = lock_mutex(&self.worker.warm_sessions);
+                if self.worker.cancel.is_cancelled() {
+                    return;
+                }
+                warm.checkin(session)
+            };
+            if let Some(cleanup) = &mut self.cleanup {
+                cleanup.agent_id = None;
+            }
+            self.worker.retire_evicted_sessions(evicted);
+        }
+    }
+}
+
 async fn best_effort_delete_agent<T: HttpBinaryTransport + HttpSseTransport + Clone>(
     client: &GrokBotRpcClient<T>,
     config: &GrokBotInstanceConfig,
@@ -1209,7 +1235,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         };
 
         let requested_auto = is_auto_routed_model(turn.model.as_str().trim());
-        let mut warm_idle_on_refusal = None;
+        let mut checked_out_session = None;
         let (
             agent_id,
             session_id,
@@ -1238,6 +1264,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 let prev_len = session.conversation_len;
                 let seq = session.last_transcript_seq;
                 let tfp = session.tools_fingerprint;
+                checked_out_session = Some(session.clone());
                 (
                     aid,
                     sid,
@@ -1269,9 +1296,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 let prev_len = session.conversation_len;
                 let seq = session.last_transcript_seq;
                 let tfp = session.tools_fingerprint;
-                if requested_auto {
-                    warm_idle_on_refusal = Some(session);
-                }
+                checked_out_session = Some(session);
                 (
                     aid,
                     sid,
@@ -1323,31 +1348,30 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             }
         };
 
-        // Guard any newly minted auto-created agent so early failures before spawning
-        // `drive_turn_events` never leak an orphan bot.
-        let mut cleanup_guard = OwnedAgentRetireGuard {
-            client: Arc::clone(&self.client),
-            config: self.config.clone(),
-            agent_id: is_auto_created.then(|| agent_id.clone()),
+        let mut preparing = PreparingTurn {
+            worker: self,
+            session: checked_out_session,
+            cleanup: Some(OwnedAgentRetireGuard {
+                client: Arc::clone(&self.client),
+                config: self.config.clone(),
+                agent_id: is_auto_created.then(|| agent_id.clone()),
+            }),
         };
 
         self.ensure_multiplexers_ready().await?;
 
-        // Serialize turns targeting the same `agent_id` (cancel-safe) while allowing different
-        // 1-to-1 session `agent_id`s to stream concurrently over the shared watch connection.
+        // Serialize turns targeting the same agent before mutating its state.
         let agent_permit = self.acquire_agent_permit(&agent_id).await?;
         if requested_auto && lock_mutex(&self.applied_models).contains_key(&agent_id) {
-            let session = match dispatch_plan {
-                TurnDispatchPlan::ResumeSuspended { prev_session, .. } => Some(*prev_session),
-                TurnDispatchPlan::WarmDelta { .. } => warm_idle_on_refusal,
-                TurnDispatchPlan::ColdFull => None,
-            };
-            if let Some(session) = session {
-                let evicted = lock_mutex(&self.warm_sessions).checkin(session);
-                cleanup_guard.agent_id = None;
-                self.retire_evicted_sessions(evicted);
-            }
             return Err(GrokBotRuntimeError::AutoModelOverride);
+        }
+        let preference_unchanged = requested_auto
+            || self.preference_unsupported.load(Ordering::Acquire)
+            || lock_mutex(&self.applied_models)
+                .get(&agent_id)
+                .is_some_and(|model| model == turn.model.trim());
+        if !preference_unchanged {
+            preparing.session = None;
         }
         self.maybe_apply_model_preference(&agent_id, Some(turn.model.as_str()))
             .await;
@@ -1390,7 +1414,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
         // Execute the outbound message dispatch or suspended `desktop_mcp_result` resumption
         // BEFORE returning `GrokBotTurnStream` so pre-first-byte refusals / errors fail immediately.
-        let sent_message_id = self
+        let mut restore_on_refusal = false;
+        let checked_out = preparing.session.take();
+        let dispatch = self
             .dispatch_turn_outbound(
                 &agent_id,
                 &session_id,
@@ -1402,8 +1428,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 prev_tools_fp,
                 tools_fp,
                 dispatch_plan,
+                &mut restore_on_refusal,
             )
-            .await?;
+            .await;
+        if restore_on_refusal {
+            preparing.session = checked_out;
+        }
+        let sent_message_id = dispatch?;
+        let cleanup_guard = preparing
+            .cleanup
+            .take()
+            .expect("preparing turn owns cleanup");
 
         let (events_tx, events_rx) = mpsc::channel::<Result<GrokBotStreamEvent, GrokBotRuntimeError>>(
             self.options.event_channel_capacity.max(64),
@@ -2916,6 +2951,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         prev_tools_fp: Option<u64>,
         tools_fp: u64,
         plan: TurnDispatchPlan,
+        restore_on_refusal: &mut bool,
     ) -> Result<Option<String>, GrokBotRuntimeError> {
         let has_tools = !native_chat && !listed_tools.is_empty();
         let tools_updated = prev_tools_fp.is_some_and(|prev| prev != tools_fp && has_tools);
@@ -2963,7 +2999,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 if text.trim().is_empty() && !images.is_empty() {
                     text = "[image attachment]".to_owned();
                 }
-                let mid = self
+                let sent = self
                     .upload_and_send_user_message(
                         agent_id,
                         session_id,
@@ -2972,8 +3008,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         has_tools,
                         native_chat,
                     )
-                    .await?;
-                Ok(Some(mid))
+                    .await;
+                // Refused is an explicit not-accepted delivery status; a transport
+                // error or an attachment upload gives no such restore guarantee.
+                *restore_on_refusal = images.is_empty()
+                    && matches!(sent, Err(GrokBotRuntimeError::MessageRefused { .. }));
+                sent.map(Some)
             }
             TurnDispatchPlan::ResumeSuspended {
                 prev_session,

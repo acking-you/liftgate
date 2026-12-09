@@ -2820,34 +2820,55 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
     );
     assert_eq!(state.create_temporal_count.load(Ordering::SeqCst), 2);
 
-    // Warm Turn 2 for Session A must reuse `stream_a.agent_id` with zero new agent creations!
-    let mut stream_a2 = pool
-        .execute_turn(
-            &cfg,
-            GrokBotTurnRequest {
-                model: "grok-bot-auto".to_owned(),
-                previous_response_id: Some("resp_a1".to_owned()),
-                response_id: Some("resp_a2".to_owned()),
-                system_instructions: Some("Sys".to_owned()),
-                messages: vec![
-                    CanonicalMessage {
-                        role: CanonicalRole::User,
-                        parts: vec![CanonicalPart::Text("Hello SESSION_A".to_owned())],
-                    },
-                    CanonicalMessage {
-                        role: CanonicalRole::Assistant,
-                        parts: vec![CanonicalPart::Text("REPLY_FOR_A".to_owned())],
-                    },
-                    CanonicalMessage {
-                        role: CanonicalRole::User,
-                        parts: vec![CanonicalPart::Text("Followup A2".to_owned())],
-                    },
-                ],
-                ..GrokBotTurnRequest::default()
+    // A definite pre-acceptance refusal must not discard the checked-out warm session.
+    let next = GrokBotTurnRequest {
+        model: "grok-bot-auto".to_owned(),
+        previous_response_id: Some("resp_a1".to_owned()),
+        response_id: Some("resp_a2".to_owned()),
+        system_instructions: Some("Sys".to_owned()),
+        messages: vec![
+            CanonicalMessage {
+                role: CanonicalRole::User,
+                parts: vec![CanonicalPart::Text("Hello SESSION_A".to_owned())],
             },
-        )
+            CanonicalMessage {
+                role: CanonicalRole::Assistant,
+                parts: vec![CanonicalPart::Text("REPLY_FOR_A".to_owned())],
+            },
+            CanonicalMessage {
+                role: CanonicalRole::User,
+                parts: vec![CanonicalPart::Text("Followup A2".to_owned())],
+            },
+        ],
+        ..GrokBotTurnRequest::default()
+    };
+    let handler =
+        state
+            .on_send
+            .lock()
+            .unwrap()
+            .replace(Arc::new(|_, _| SendGrokBotUserMessageResponse {
+                dispatched: false,
+                delivery: GrokBotUserMessageDelivery::Refused,
+                refusal: Some(GrokBotHarnessRefusal {
+                    failure_code: "FREE_TIER_BUSY".into(),
+                    message: "synthetic rate limit".into(),
+                }),
+                ..Default::default()
+            }));
+    let refused = pool
+        .execute_turn(&cfg, next.clone())
         .await
-        .expect("session A turn 2");
+        .expect_err("synthetic refusal");
+    assert_eq!(refused.error_class(), ErrorClass::RateLimited);
+    assert_eq!(pool.resolve_worker(&cfg).warm_session_count(), 2);
+    assert!(state.deleted_agent_ids.lock().unwrap().is_empty());
+    *state.on_send.lock().unwrap() = handler;
+
+    let mut stream_a2 = pool
+        .execute_turn(&cfg, next)
+        .await
+        .expect("retry reuses original bot");
     assert!(stream_a2.reused_warm_session);
     assert_eq!(stream_a2.agent_id, stream_a.agent_id);
     assert_eq!(stream_a2.delta_start_index, 2);
