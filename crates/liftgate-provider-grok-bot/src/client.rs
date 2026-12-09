@@ -268,6 +268,10 @@ impl GrokBotInstanceConfig {
         } else {
             b"\0pin_hide:0"
         });
+        hasher.update(b"\0timezone:");
+        if let Some(timezone) = self.timezone.as_deref() {
+            hasher.update(timezone.trim().as_bytes());
+        }
         let digest = hasher.finalize();
         encode_hex(digest.as_slice())
     }

@@ -127,11 +127,12 @@ pub fn build_plan_quota_snapshot(
         let rem_cents = limit_cents.saturating_sub(spent_cents);
         let add_remaining =
             RemainingFraction::saturating((rem_cents as f64) / (limit_cents as f64));
-        let add_resets = unix_ms(add_limit.resets_at).or(resets_at_unix_ms);
+        // The add-on has its own optional reset time and no start time on the wire.
+        let add_resets = unix_ms(add_limit.resets_at);
         meters.push(QuotaMeter {
             id: "on_demand".to_owned(),
             label: Some("On-demand spend limit".to_owned()),
-            window_mins,
+            window_mins: None,
             remaining: add_remaining,
             resets_at_unix_ms: add_resets,
             status: if add_remaining == Some(RemainingFraction::EMPTY) {

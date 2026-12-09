@@ -231,6 +231,7 @@ struct MockServerState {
     hide_state_requests: Mutex<Vec<SetGrokBotAgentClientStateRequest>>,
     preference_requests: Mutex<Vec<SetGrokBotAgentPreferenceRequest>>,
     sent_messages: Mutex<Vec<SendGrokBotUserMessageRequest>>,
+    sent_timezones: Mutex<Vec<Option<String>>>,
     interrupt_requests: Mutex<Vec<InterruptGrokBotAgentRunRequest>>,
     interrupt_notify: Notify,
     withdraw_requests: Mutex<Vec<WithdrawGrokBotUserComputerPresenceRequest>>,
@@ -283,6 +284,7 @@ impl MockServerState {
             hide_state_requests: Mutex::new(Vec::new()),
             preference_requests: Mutex::new(Vec::new()),
             sent_messages: Mutex::new(Vec::new()),
+            sent_timezones: Mutex::new(Vec::new()),
             interrupt_requests: Mutex::new(Vec::new()),
             interrupt_notify: Notify::new(),
             withdraw_requests: Mutex::new(Vec::new()),
@@ -857,6 +859,11 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
             write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
         }
         RPC_SEND_GROK_BOT_USER_MESSAGE => {
+            state
+                .sent_timezones
+                .lock()
+                .unwrap()
+                .push(req.headers.get("x-cursor-timezone").cloned());
             let send_req = SendGrokBotUserMessageRequest::decode(&req.body)
                 .expect("decode SendGrokBotUserMessageRequest");
             state.sent_messages.lock().unwrap().push(send_req.clone());
@@ -1028,6 +1035,80 @@ async fn collect_turn_events(
         }
     }
     Ok(out)
+}
+
+#[tokio::test]
+async fn timezone_only_edit_replaces_worker_and_updates_the_next_send_header() {
+    let state = MockServerState::new("test-tz", "unused-refresh");
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+    let pool = GrokBotInstancePool::new();
+    let mut cfg = build_vault_config(&base_url, "test-tz");
+    cfg.timezone = Some("America/Los_Angeles".to_owned());
+    let original = pool.resolve_worker(&cfg);
+    let turn = || GrokBotTurnRequest {
+        explicit_prompt_text: Some("timezone header test".to_owned()),
+        ..GrokBotTurnRequest::default()
+    };
+    let _first = pool.execute_turn(&cfg, turn()).await.unwrap();
+    cfg.timezone = Some("Asia/Shanghai".to_owned());
+    let updated = pool.resolve_worker(&cfg);
+    assert!(!Arc::ptr_eq(&original, &updated));
+    let _second = pool.execute_turn(&cfg, turn()).await.unwrap();
+    cfg.timezone = Some(" Asia/Shanghai ".to_owned());
+    assert!(Arc::ptr_eq(&updated, &pool.resolve_worker(&cfg)));
+    assert_eq!(
+        *state.sent_timezones.lock().unwrap(),
+        [
+            Some("America/Los_Angeles".to_owned()),
+            Some("Asia/Shanghai".to_owned())
+        ]
+    );
+    pool.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn add_on_quota_does_not_inherit_the_weekly_plan_timing() {
+    use liftgate_grok_bot_proto::messages::{
+        ProtoTimestamp, SandAdditionalUsageLimit, SandAdditionalUsageLimitState,
+    };
+
+    let state = MockServerState::new("test-quota", "unused-refresh");
+    let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+    let pool = GrokBotInstancePool::new();
+    let cfg = build_vault_config(&base_url, "test-quota");
+    let start = 1_760_000_000_000;
+    let end = start + 7 * 24 * 60 * 60 * 1_000;
+    let add_on_reset = 1_762_592_000_i64;
+    {
+        let mut period = state.period_response.lock().unwrap();
+        period.billing_cycle_start = start;
+        period.billing_cycle_end = end;
+    }
+    {
+        let mut usage = state.usage_response.lock().unwrap();
+        usage.current_period_start = Some(ProtoTimestamp::from_unix_ms(start));
+        usage.next_reset_timestamp_utc = Some(ProtoTimestamp::from_unix_ms(end));
+    }
+    for reset in [Some(add_on_reset), None] {
+        state.usage_response.lock().unwrap().additional_usage_limit =
+            Some(SandAdditionalUsageLimit {
+                state: SandAdditionalUsageLimitState::Limited,
+                limit_cents: Some(2000),
+                spent_cents: Some(1200),
+                resets_at: reset.map(|seconds| ProtoTimestamp { seconds, nanos: 0 }),
+            });
+        let quota = pool.read_plan_quota(&cfg).await.unwrap();
+        let meters = &quota.groups[0].meters;
+        let plan = meters.iter().find(|m| m.id == "period").unwrap();
+        assert_eq!(plan.window_mins, Some(10_080));
+        assert_eq!(plan.resets_at_unix_ms, Some(u64::try_from(end).unwrap()));
+        let add_on = meters.iter().find(|m| m.id == "on_demand").unwrap();
+        assert_eq!(add_on.window_mins, None);
+        assert_eq!(
+            add_on.resets_at_unix_ms,
+            reset.map(|seconds| u64::try_from(seconds * 1000).unwrap())
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
