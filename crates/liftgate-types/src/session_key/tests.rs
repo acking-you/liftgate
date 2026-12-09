@@ -413,6 +413,150 @@ fn compaction_summarization_turn_matches_warm_dialogue_hash_for_codex_and_claude
     assert_eq!(cc_plan.compaction_lookup, Some((dialogue_hash, 2)));
 }
 
+#[test]
+fn cold_archive_preserves_compaction_summary_after_dev_instructions_and_reclaims_slack() {
+    let dev_msg = CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::Text(
+            "<developer_instructions>\nWorkspace contract.\n</developer_instructions>".to_owned(),
+        )],
+    };
+    let summary_tail_marker = "UNIQUE_COMPACTION_TAIL_MARKER_9911";
+    let mut summary = String::from(
+        "This session is being continued from a previous conversation that ran out of context. The summary below covers earlier work:\n",
+    );
+    while summary.len() < 23_000 {
+        summary.push_str("- Decision record: keep clickhouse schema aligned with dbt models.\n");
+    }
+    summary.push_str(summary_tail_marker);
+    let summary_msg = CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::Text(summary)],
+    };
+
+    let mut messages = vec![dev_msg, summary_msg];
+    // Add enough older filler turns so total raw bytes > MAX_ACP_PROMPT_TEXT_BYTES (176 KB),
+    // forcing bounded archival compaction.
+    for i in 0..40 {
+        messages.push(CanonicalMessage {
+            role: CanonicalRole::Assistant,
+            parts: vec![CanonicalPart::ToolCall {
+                call_id: format!("call_{i}"),
+                name: "Bash".to_owned(),
+                arguments: format!(r#"{{"command":"echo step {i}"}}"#),
+                is_custom: false,
+            }],
+        });
+        messages.push(CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::ToolResult {
+                call_id: format!("call_{i}"),
+                output: format!("line-{i} {}", "x".repeat(4_500)),
+                is_error: false,
+            }],
+        });
+    }
+    // Add a recent tail tool output (12 KB) that exceeds the initial 6 KB tail cap,
+    // verifying slack redistribution keeps it lossless instead of leaving tens of KB unused.
+    let tail_marker = "RECENT_TAIL_MIDDLE_CANARY_7744";
+    let recent_output = format!(
+        "{}\n{tail_marker}\n{}",
+        "a".repeat(5_500),
+        "b".repeat(5_500)
+    );
+    messages.push(CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: vec![CanonicalPart::ToolCall {
+            call_id: "call_recent".to_owned(),
+            name: "Bash".to_owned(),
+            arguments: r#"{"command":"git status"}"#.to_owned(),
+            is_custom: false,
+        }],
+    });
+    messages.push(CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::ToolResult {
+            call_id: "call_recent".to_owned(),
+            output: recent_output,
+            is_error: false,
+        }],
+    });
+    messages.push(CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: vec![CanonicalPart::Text("Checked status.".to_owned())],
+    });
+    messages.push(CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::Text("What is next?".to_owned())],
+    });
+
+    let blocks = build_acp_prompt_plan(&messages, "nonce1", true, None).expect("prompt plan");
+    let joined: String = blocks
+        .iter()
+        .filter_map(|b| match b {
+            AcpPromptBlock::Text { text } => Some(text.as_str()),
+            AcpPromptBlock::Image { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(joined.len() <= MAX_ACP_PROMPT_TEXT_BYTES);
+    assert!(
+        joined.contains(summary_tail_marker),
+        "23 KB compaction summary at idx=1 must not be truncated"
+    );
+    assert!(
+        !joined.contains("omitted") || joined.contains(tail_marker),
+        "unused archival slack should preserve the recent 11 KB tail tool output losslessly"
+    );
+    assert!(
+        joined.contains(tail_marker),
+        "recent tail output middle marker should be preserved by slack redistribution"
+    );
+
+    // Verify a mid-conversation OpenAI Codex compaction summary (after an earlier conversational
+    // user turn) receives the same 36 KB protection.
+    let codex_tail_marker = "UNIQUE_CODEX_COMPACTION_TAIL_MARKER_8822";
+    let mut codex_summary = format!("{CODEX_COMPACTION_SUMMARY_PREFIX}\n");
+    while codex_summary.len() < 23_000 {
+        codex_summary.push_str("- Preserved Codex checkpoint note: migration verified.\n");
+    }
+    codex_summary.push_str(codex_tail_marker);
+
+    let mut codex_messages = vec![
+        CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text(
+                "<developer_instructions>\nCodex contract.\n</developer_instructions>".to_owned(),
+            )],
+        },
+        CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text("Initial task prompt.".to_owned())],
+        },
+        CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text(codex_summary)],
+        },
+    ];
+    codex_messages.extend_from_slice(&messages[2..]);
+
+    let codex_blocks =
+        build_acp_prompt_plan(&codex_messages, "nonce2", true, None).expect("codex prompt plan");
+    let codex_joined: String = codex_blocks
+        .iter()
+        .filter_map(|b| match b {
+            AcpPromptBlock::Text { text } => Some(text.as_str()),
+            AcpPromptBlock::Image { .. } => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(codex_joined.len() <= MAX_ACP_PROMPT_TEXT_BYTES);
+    assert!(
+        codex_joined.contains(codex_tail_marker),
+        "23 KB Codex compaction summary after initial user turn must not be truncated"
+    );
+}
 mod bounded_prompts;
 
 #[test]

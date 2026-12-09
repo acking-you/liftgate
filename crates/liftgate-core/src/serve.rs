@@ -309,7 +309,10 @@ async fn serve(
         None => None,
     };
 
-    let pool = Arc::new(SessionPool::new(limits));
+    let pool = Arc::new(SessionPool::with_resumable_store_path(
+        limits,
+        state_paths.resumable_sessions_file(),
+    ));
     let telemetry = Arc::new(TelemetryHub::with_telemetry_config(TelemetryConfig {
         cache: CacheTelemetryConfig {
             persist_path: Some(state_paths.cache_telemetry_file()),
@@ -642,6 +645,7 @@ async fn serve(
     }
     provider_registry.grok_bot_pool().shutdown_all().await;
     pool.clear_for_shutdown();
+    pool.flush_resumable_sessions().await;
     drop(app_state);
 
     serve_res

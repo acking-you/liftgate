@@ -17,8 +17,8 @@ use liftgate_types::{
         JsonRpcResponseOut, McpServerConfig, PermissionOutcome, PromptTurnResult,
         RequestPermissionParams, RequestPermissionResult, SessionCancelParams, SessionCloseParams,
         SessionNewMeta, SessionNewParams, SessionNewResult, SessionPromptParams,
-        SessionSetModeParams, SessionSetModelParams, SessionUpdateNotification,
-        SessionUpdatePayload, SystemPromptAppendMeta,
+        SessionResumeParams, SessionSetModeParams, SessionSetModelParams,
+        SessionUpdateNotification, SessionUpdatePayload, SystemPromptAppendMeta,
     },
     config::{AcpModeId, GatewayLimits, ModelId, ProxyUrl, SessionId},
     telemetry::{AcpProcessTelemetry, StderrLogEntry},
@@ -87,6 +87,24 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
     ) -> impl Future<Output = Result<SessionNewResult, AcpError>> + Send {
         let _ = mcp_servers;
         self.create_session(system_append)
+    }
+
+    /// Resumes an existing persisted ACP session via `session/resume`, rebinding fresh loopback
+    /// MCP servers and reapplying `systemPrompt.append`.
+    fn resume_session_with_mcp(
+        &self,
+        session_id: &SessionId,
+        system_append: &str,
+        mcp_servers: &[McpServerConfig],
+    ) -> impl Future<Output = Result<SessionNewResult, AcpError>> + Send {
+        let _ = (session_id, system_append, mcp_servers);
+        async {
+            Err(AcpError::Rpc {
+                method: "session/resume",
+                code: -32601,
+                message: "ACP backend does not support session/resume".to_owned(),
+            })
+        }
     }
 
     fn set_session_model(
@@ -215,6 +233,26 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
                 Some(f) => f.await,
                 None => Err(AcpError::AgentNotInstalled {
                     method: "session/new",
+                    message: AGY_NOT_INSTALLED,
+                }),
+            }
+        }
+    }
+
+    fn resume_session_with_mcp(
+        &self,
+        session_id: &SessionId,
+        system_append: &str,
+        mcp_servers: &[McpServerConfig],
+    ) -> impl Future<Output = Result<SessionNewResult, AcpError>> + Send {
+        let fut = self
+            .as_ref()
+            .map(|b| b.resume_session_with_mcp(session_id, system_append, mcp_servers));
+        async move {
+            match fut {
+                Some(f) => f.await,
+                None => Err(AcpError::AgentNotInstalled {
+                    method: "session/resume",
                     message: AGY_NOT_INSTALLED,
                 }),
             }

@@ -181,11 +181,14 @@ struct MockAcpBackend {
     next_session_num: AtomicUsize,
     aborted_count: AtomicUsize,
     fail_model_on_session: Option<&'static str>,
+    resume_enabled: std::sync::atomic::AtomicBool,
+    fail_resume: std::sync::atomic::AtomicBool,
     soft_cancel_enabled: std::sync::atomic::AtomicBool,
     soft_cancel_notify_slot: Mutex<Option<Arc<tokio::sync::Notify>>>,
     session_cancel_notifiers: Mutex<std::collections::HashMap<String, Arc<tokio::sync::Notify>>>,
     session_nonces: Mutex<Vec<(String, String)>>,
     session_mcp_servers: Mutex<Vec<(String, Vec<McpServerConfig>)>>,
+    recorded_resumes: Mutex<Vec<(String, String, Vec<McpServerConfig>)>>,
     recorded_system_appends: Mutex<Vec<String>>,
     recorded_models: Mutex<Vec<String>>,
     recorded_prompts: Mutex<Vec<RecordedPrompt>>,
@@ -198,11 +201,14 @@ impl MockAcpBackend {
             next_session_num: AtomicUsize::new(1),
             aborted_count: AtomicUsize::new(0),
             fail_model_on_session: None,
+            resume_enabled: std::sync::atomic::AtomicBool::new(false),
+            fail_resume: std::sync::atomic::AtomicBool::new(false),
             soft_cancel_enabled: std::sync::atomic::AtomicBool::new(false),
             soft_cancel_notify_slot: Mutex::new(None),
             session_cancel_notifiers: Mutex::new(std::collections::HashMap::new()),
             session_nonces: Mutex::new(Vec::new()),
             session_mcp_servers: Mutex::new(Vec::new()),
+            recorded_resumes: Mutex::new(Vec::new()),
             recorded_system_appends: Mutex::new(Vec::new()),
             recorded_models: Mutex::new(Vec::new()),
             recorded_prompts: Mutex::new(Vec::new()),
@@ -212,6 +218,15 @@ impl MockAcpBackend {
 
     fn enable_soft_cancel(&self) {
         self.soft_cancel_enabled.store(true, Ordering::SeqCst);
+    }
+
+    fn enable_session_resume(&self) {
+        self.resume_enabled.store(true, Ordering::SeqCst);
+    }
+
+    fn fail_session_resume(&self) {
+        self.resume_enabled.store(true, Ordering::SeqCst);
+        self.fail_resume.store(true, Ordering::SeqCst);
     }
 
     fn enable_soft_cancel_with_notify(&self, notify: Arc<tokio::sync::Notify>) {
@@ -268,6 +283,55 @@ impl AcpBackend for MockAcpBackend {
 
         Ok(SessionNewResult {
             session_id: SessionId::try_new(sid_str).unwrap(),
+            models: ModelsCatalog {
+                available_models: mock_available_models(),
+                current_model_id: Some("gemini-4-carbon-medium".to_owned()),
+            },
+            modes: ModesCatalog::default(),
+        })
+    }
+
+    async fn resume_session_with_mcp(
+        &self,
+        session_id: &SessionId,
+        system_append: &str,
+        mcp_servers: &[McpServerConfig],
+    ) -> Result<SessionNewResult, AcpError> {
+        if !self.resume_enabled.load(Ordering::SeqCst) {
+            return Err(AcpError::Rpc {
+                method: "session/resume",
+                code: -32601,
+                message: "session/resume disabled in mock".to_owned(),
+            });
+        }
+        self.recorded_resumes.lock().unwrap().push((
+            session_id.as_str().to_owned(),
+            system_append.to_owned(),
+            mcp_servers.to_vec(),
+        ));
+        if self.fail_resume.load(Ordering::SeqCst) {
+            return Err(AcpError::Rpc {
+                method: "session/resume",
+                code: -32001,
+                message: "persisted session expired".to_owned(),
+            });
+        }
+        let nonce = Self::extract_nonce(system_append);
+        self.session_nonces
+            .lock()
+            .unwrap()
+            .push((session_id.as_str().to_owned(), nonce));
+        self.session_mcp_servers
+            .lock()
+            .unwrap()
+            .push((session_id.as_str().to_owned(), mcp_servers.to_vec()));
+        self.session_cancel_notifiers.lock().unwrap().insert(
+            session_id.as_str().to_owned(),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+
+        Ok(SessionNewResult {
+            session_id: session_id.clone(),
             models: ModelsCatalog {
                 available_models: mock_available_models(),
                 current_model_id: Some("gemini-4-carbon-medium".to_owned()),
@@ -1023,3 +1087,5 @@ mod continuations;
 mod web_events;
 
 mod desktop_streaming;
+
+mod session_resume;

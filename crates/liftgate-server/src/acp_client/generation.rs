@@ -271,6 +271,46 @@ impl LiveAcpGeneration {
         Ok(res)
     }
 
+    pub(super) async fn resume_session_once(
+        &self,
+        session_id: &SessionId,
+        system_append: &str,
+        mcp_servers: &[McpServerConfig],
+        models_tx: &watch::Sender<Arc<[AvailableModel]>>,
+    ) -> Result<SessionNewResult, AcpError> {
+        let meta = if system_append.trim().is_empty() {
+            None
+        } else {
+            Some(SessionNewMeta {
+                antigravity: AntigravityNewMeta {
+                    system_prompt: SystemPromptAppendMeta {
+                        append: system_append,
+                    },
+                },
+            })
+        };
+        let res: SessionNewResult = self
+            .inner
+            .call_rpc(
+                "session/resume",
+                SessionResumeParams {
+                    session_id: session_id.as_str(),
+                    cwd: &self.inner.session_cwd,
+                    mcp_servers,
+                    meta,
+                },
+            )
+            .await?;
+
+        if !res.models.available_models.is_empty() {
+            let new_slice: Arc<[AvailableModel]> =
+                Arc::from(res.models.available_models.clone().into_boxed_slice());
+            let _ = models_tx.send(new_slice);
+        }
+
+        Ok(res)
+    }
+
     pub(super) async fn shutdown(&self) {
         self.cancel.cancel();
         let mut join_set = match self.tasks.lock() {

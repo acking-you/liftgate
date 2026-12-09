@@ -337,6 +337,10 @@ impl LoginRun<'_> {
                 .upsert_provider(profile.clone(), secret_to_store)
                 .map_err(registry_error)?;
         }
+        let _ = liftgate_resumable_sessions::forget_provider_in_file(
+            &self.state_paths.resumable_sessions_file(),
+            id.as_str(),
+        );
         self.session.commit();
         let mut sync = self.link.sync_local_change().await;
         let mut note = None;

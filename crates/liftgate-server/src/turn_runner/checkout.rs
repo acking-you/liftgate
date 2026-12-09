@@ -768,6 +768,30 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     route_meta,
                 ));
             }
+
+            if pool.has_resumable_store()
+                && let Some(resumed) = try_resume_persisted_session(
+                    &provider_id,
+                    &backend,
+                    agy_backends.clone(),
+                    &pool,
+                    telemetry,
+                    cfg,
+                    protocol,
+                    &mut req,
+                    &routing,
+                    &resolved_model,
+                    &optimization,
+                    mcp_enabled,
+                    &task_guard,
+                    &mut spill_store,
+                    deadline,
+                    timeout_secs,
+                )
+                .await?
+            {
+                return Ok(resumed);
+            }
         }
 
         let bridge = cfg
@@ -921,4 +945,300 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         _cancel_guard: cancel_guard,
         _worker: worker,
     })
+}
+
+type CheckoutSetupTuple<B> = (
+    SessionLeaseGuard<B>,
+    bool,
+    bool,
+    Vec<AcpPromptBlock>,
+    Vec<CanonicalMessage>,
+    TurnRoutingMetadata,
+);
+
+/// Attempts to transparently rehydrate a persisted ACP session from disk via `session/resume`
+/// when the in-memory `SessionPool` missed (e.g. after a 45-minute idle reap, `agy` update,
+/// or gateway/host restart). Returns `Ok(None)` on any mismatch or RPC error so the caller
+/// cleanly falls back to `ColdSessionPlan`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "rehydrates a persisted ACP session using the same checkout inputs as warm continuation"
+)]
+async fn try_resume_persisted_session<B: AcpBackend>(
+    provider_id: &str,
+    backend: &Arc<B>,
+    agy_backends: Option<Arc<crate::agy_instances::AgyBackendPool<B>>>,
+    pool: &Arc<SessionPool>,
+    telemetry: &Arc<TelemetryHub>,
+    cfg: &GatewayRuntimeConfig,
+    protocol: TaskProtocol,
+    req: &mut NormalizedTurnRequest,
+    routing: &liftgate_types::session_key::SessionRoutingPlan,
+    resolved_model: &ModelId,
+    optimization: &liftgate_types::provider::OptimizationPolicy,
+    mcp_enabled: bool,
+    task_guard: &ActiveTaskGuard,
+    spill_store: &mut Option<SpillStore>,
+    deadline: Instant,
+    timeout_secs: u64,
+) -> Result<Option<CheckoutSetupTuple<B>>, GatewayError> {
+    let want_mcp = mcp_enabled && cfg.mcp_server.is_some();
+    let passthrough = matches!(
+        optimization.mode(),
+        liftgate_types::provider::OptimizationMode::Passthrough
+    );
+    let msg_count = req.messages.len();
+    let compat_turn = |rec: &ResumableSessionRecord| {
+        rec.config.is_compatible_with(
+            want_mcp,
+            passthrough,
+            optimization.tool_virtualization,
+            optimization.code_mode_enhancements,
+        )
+    };
+    // Compaction turns send no tools and retire immediately afterward; they only require the
+    // loopback MCP server to be available when the original session bound one.
+    let compat_compaction = |rec: &ResumableSessionRecord| !rec.config.mcp_enabled || want_mcp;
+
+    let matched: Option<(ResumableSessionRecord, ConversationHash, usize, bool)> = routing
+        .prefix_lookup
+        .filter(|&(_, delta_start)| delta_start <= msg_count)
+        .and_then(|(hash, delta_start)| {
+            pool.take_resumable_by_hash_if(provider_id, &hash, compat_turn)
+                .map(|rec| (rec, hash, delta_start, false))
+        })
+        .or_else(|| {
+            routing
+                .cancelled_turn_lookup
+                .filter(|&(_, delta_start)| delta_start <= msg_count)
+                .and_then(|(hash, delta_start)| {
+                    pool.take_resumable_by_hash_if(provider_id, &hash, compat_turn)
+                        .map(|rec| (rec, hash, delta_start, false))
+                })
+        })
+        .or_else(|| {
+            routing
+                .prefix_lookup
+                .filter(|&(_, delta_start)| delta_start <= msg_count)
+                .and_then(|(hash, delta_start)| {
+                    pool.take_resumable_by_alt_hash_if(provider_id, &hash, compat_turn)
+                        .map(|rec| (rec, hash, delta_start, false))
+                })
+        })
+        .or_else(|| {
+            routing
+                .compaction_lookup
+                .filter(|&(_, delta_start)| delta_start <= msg_count)
+                .and_then(|(hash, delta_start)| {
+                    pool.take_resumable_by_dialogue_hash_if(provider_id, &hash, compat_compaction)
+                        .map(|rec| (rec, hash, delta_start, true))
+                })
+        });
+
+    let Some((record, matched_hash, delta_start, is_compaction_resume)) = matched else {
+        return Ok(None);
+    };
+
+    let proto_hint = match protocol {
+        TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
+        TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
+    };
+    let mcp_handle = if record.config.mcp_enabled {
+        let Some(mcp_srv) = cfg.mcp_server.as_deref() else {
+            return Ok(None);
+        };
+        let mut noop_spill: Option<SpillStore> = None;
+        let catalog = liftgate_tool_virtualizer::partition_tools_with_config(
+            proto_hint,
+            &record.declared_tools,
+            liftgate_tool_virtualizer::VirtualizerPlanConfig {
+                session: crate::mcp_bridge::McpSessionOptions {
+                    enable_context_spill_reader: record.config.enable_context_spill_reader
+                        && spill_store.is_some(),
+                },
+                target_mode: liftgate_tool_virtualizer::VirtualizationTargetMode::AcpLoopbackMcp,
+                budget_override: None,
+                disable_virtualization: !record.config.tool_virtualization,
+                disable_code_mode_enhancements: !record.config.code_mode_enhancements,
+            },
+            &mut noop_spill,
+        );
+        let handle = mcp_srv.register_session(catalog);
+        handle.record_bridge_rules(&record.system_append);
+        Some(handle)
+    } else {
+        None
+    };
+
+    let mcp_configs = mcp_handle
+        .as_ref()
+        .map_or(&[][..], |h| std::slice::from_ref(h.server_config()));
+    let resume_res = timeout_at(
+        deadline,
+        backend.resume_session_with_mcp(&record.session_id, &record.system_append, mcp_configs),
+    )
+    .await;
+
+    let resumed = match resume_res {
+        Ok(Ok(res)) => res,
+        Ok(Err(err)) => {
+            tracing::warn!(
+                session_id = %record.session_id,
+                error = %err,
+                "persisted ACP session/resume failed; falling back to cold rebuild"
+            );
+            return Ok(None);
+        }
+        Err(_) => {
+            return Err(AcpError::TurnTimeout {
+                seconds: timeout_secs,
+            }
+            .into());
+        }
+    };
+
+    if let Some(ref handle) = mcp_handle {
+        telemetry.record_mcp_session_registered(handle.catalog().is_passthrough);
+    }
+
+    let guard = SessionLeaseGuard::from_resumed(
+        &record,
+        resolved_model.clone(),
+        req.client_tools.clone(),
+        mcp_handle,
+        req.messages.len(),
+        Arc::clone(pool),
+        Arc::clone(backend),
+    )
+    .with_agy_backends(agy_backends);
+    guard.refresh_mcp_summary(req.client_tools.len());
+
+    let cfg_res = timeout_at(
+        deadline,
+        configure_new_session(
+            backend.as_ref(),
+            guard.session_id(),
+            resolved_model,
+            &cfg.acp_mode,
+            resumed.modes.current_mode_id.as_deref(),
+        ),
+    )
+    .await;
+    match cfg_res {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) => {
+            tracing::warn!(
+                session_id = %record.session_id,
+                error = %err,
+                "failed to configure resumed ACP session; falling back to cold rebuild"
+            );
+            drop(guard);
+            return Ok(None);
+        }
+        Err(_) => {
+            drop(guard);
+            return Err(AcpError::TurnTimeout {
+                seconds: timeout_secs,
+            }
+            .into());
+        }
+    }
+
+    let Some(delta_slice) = req.messages.get(delta_start..) else {
+        drop(guard);
+        return Ok(None);
+    };
+
+    let tools_delta = sync_and_build_warm_tools_delta(
+        guard.mcp_handle(),
+        &record.declared_tools,
+        &req.client_tools,
+        &record.tool_nonce,
+        spill_store,
+    );
+
+    let (prompt_blocks, directive_xml, distill_harness) = if is_compaction_resume {
+        let directive = build_compaction_directive_xml_with_spill(
+            req.system_instructions.as_deref(),
+            tools_delta.as_deref(),
+            spill_store,
+        );
+        let retained_delta = crate::provider_runtime::retain_outbound_media(
+            std::borrow::Cow::Borrowed(delta_slice),
+            optimization,
+        );
+        let mut observed_spill =
+            ObservedSpillSink::new(spill_store, task_guard, &[], &req.messages);
+        let blocks = build_acp_prompt_plan_with_options(
+            &retained_delta,
+            &record.tool_nonce,
+            false,
+            directive.as_deref(),
+            optimization.strip_billing_noise,
+            &mut observed_spill,
+        )?;
+        observed_spill.finish();
+        (blocks, directive, None)
+    } else {
+        let outbound_harness =
+            detect_harness_by_tools(&record.declared_tools).or(req.detected_harness);
+        let outbound_delta = crate::provider_runtime::retain_outbound_media(
+            req.render_messages_for_outbound(delta_start, outbound_harness),
+            optimization,
+        );
+        let mut observed_spill =
+            ObservedSpillSink::new(spill_store, task_guard, &[], &req.messages);
+        let blocks = build_acp_prompt_plan_with_options(
+            &outbound_delta,
+            &record.tool_nonce,
+            false,
+            tools_delta.as_deref(),
+            optimization.strip_billing_noise,
+            &mut observed_spill,
+        )?;
+        observed_spill.finish();
+        (
+            blocks,
+            tools_delta,
+            req.distillation_harness_with(outbound_harness),
+        )
+    };
+
+    let session_idle_ms = guard.idle_before_checkout_ms();
+    let session_turn_index = guard.turn_count();
+    let model_switched = record.model_id != *resolved_model;
+    let previous_model = model_switched.then(|| record.model_id.as_str().to_owned());
+
+    tracing::info!(
+        session_id = %guard.session_id(),
+        delta_start_index = delta_start,
+        previous_context_tokens = record.last_context_used,
+        session_idle_ms = ?session_idle_ms,
+        is_compaction = is_compaction_resume,
+        "resumed persisted ACP session via `session/resume`"
+    );
+
+    let route_meta = TurnRoutingMetadata {
+        routing_strategy: LowCacheRoutingStrategy::PersistedSessionResume,
+        delta_start_index: delta_start,
+        session_turn_index,
+        session_idle_ms,
+        previous_session_context_tokens: record.last_context_used,
+        model_switched,
+        previous_model,
+        prefix_hash_hex: Some(format_conversation_hash_hex(&matched_hash)),
+        base_state_hash_hex: format_conversation_hash_hex(&routing.base_state_hash_before_reply),
+        acp_system_append: Some(record.system_append.to_string()),
+        tools_delta_xml: directive_xml,
+        distill_harness,
+    };
+
+    Ok(Some((
+        guard,
+        true,
+        is_compaction_resume,
+        prompt_blocks,
+        std::mem::take(&mut req.messages),
+        route_meta,
+    )))
 }

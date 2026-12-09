@@ -1,8 +1,15 @@
 use super::*;
+use crate::session_key::CODEX_COMPACTION_SUMMARY_PREFIX;
+
+/// Opening sentence of the user message that carries a Claude Code `/compact` summary.
+const CLAUDE_COMPACTION_SUMMARY_PREFIX: &str =
+    "This session is being continued from a previous conversation";
 
 struct CompactedHistoryEntry {
     priority: u8,
     pub(super) keep: bool,
+    is_compaction_summary: bool,
+    reclaimed_full: bool,
     limits: PartRenderLimits,
     pub(super) text: String,
     /// The spill excerpts staged while this entry was rendered with the real sink.
@@ -97,6 +104,7 @@ pub(super) fn build_compacted_history_body<S: TruncationSpillSink>(
         .iter()
         .map(is_conversational_user_message)
         .collect();
+    let first_conv_user_idx = conversational_user_flags.iter().position(|&flag| flag);
     let last_user_idx = conversational_user_flags
         .iter()
         .rposition(|&flag| flag)
@@ -108,6 +116,7 @@ pub(super) fn build_compacted_history_body<S: TruncationSpillSink>(
     let mut entries = Vec::with_capacity(history_slice.len());
     for (idx, msg) in history_slice.iter().enumerate() {
         let is_conv_user = conversational_user_flags.get(idx).copied().unwrap_or(false);
+        let is_compaction_summary = is_compaction_summary_message(msg);
         let next_is_conv_user = conversational_user_flags
             .get(idx + 1)
             .copied()
@@ -123,7 +132,17 @@ pub(super) fn build_compacted_history_body<S: TruncationSpillSink>(
                 .any(|p| matches!(p, CanonicalPart::ToolCall { .. }))
                 || next_is_conv_user);
 
-        let (priority, limits) = if idx == 0 {
+        let (priority, limits) = if is_compaction_summary {
+            (
+                3,
+                PartRenderLimits {
+                    max_text_bytes: 36_000,
+                    max_tool_call_bytes: 600,
+                    max_tool_result_bytes: 1_200,
+                    emit_images: false,
+                },
+            )
+        } else if idx == 0 || first_conv_user_idx == Some(idx) {
             (
                 3,
                 PartRenderLimits {
@@ -209,6 +228,8 @@ pub(super) fn build_compacted_history_body<S: TruncationSpillSink>(
         entries.push(CompactedHistoryEntry {
             priority,
             keep: true,
+            is_compaction_summary,
+            reclaimed_full: false,
             limits,
             text: entry_text,
             observations: 0..0,
@@ -240,11 +261,51 @@ pub(super) fn build_compacted_history_body<S: TruncationSpillSink>(
         }
     }
 
+    // Reclaim any remaining archival budget slack for kept recent turns (newest first) before
+    // spilling so we do not leave tens of KB unused while truncating recent tail messages.
+    if current_bytes < target_bytes {
+        let full_archival_limits = PartRenderLimits {
+            max_text_bytes: usize::MAX,
+            max_tool_call_bytes: usize::MAX,
+            max_tool_result_bytes: usize::MAX,
+            emit_images: false,
+        };
+        for (idx, entry) in entries.iter_mut().enumerate().rev() {
+            if current_bytes >= target_bytes {
+                break;
+            }
+            if !entry.keep {
+                continue;
+            }
+            let Some(msg) = history_slice.get(idx) else {
+                continue;
+            };
+            let expanded = render_single_archival_entry(
+                msg,
+                tool_nonce,
+                full_archival_limits,
+                strip_billing,
+                &mut NoopSpillSink,
+            );
+            let old_len = entry.text.len();
+            if expanded.len() <= old_len {
+                continue;
+            }
+            let extra = expanded.len().saturating_sub(old_len);
+            if current_bytes.saturating_add(extra) <= target_bytes {
+                entry.limits = full_archival_limits;
+                entry.text = expanded;
+                entry.reclaimed_full = true;
+                current_bytes = current_bytes.saturating_add(extra);
+            }
+        }
+    }
+
     // Phase 2: Re-render kept entries with `spill` active so every truncated kept item saves
     // its full lossless content to disk and embeds the local file path.
     let checkpoint = spill.observation_checkpoint();
     for (idx, entry) in entries.iter_mut().enumerate() {
-        if !entry.keep {
+        if !entry.keep || entry.reclaimed_full {
             continue;
         }
         if let Some(msg) = history_slice.get(idx) {
@@ -267,7 +328,11 @@ pub(super) fn build_compacted_history_body<S: TruncationSpillSink>(
             if current_bytes <= target_bytes {
                 break;
             }
-            if !entry.keep || idx == 0 || idx == last_user_idx {
+            let is_protected_head = idx == 0
+                || first_conv_user_idx == Some(idx)
+                || idx == last_user_idx
+                || entry.is_compaction_summary;
+            if !entry.keep || is_protected_head {
                 continue;
             }
             if entry.text.len() > 2_400 {
@@ -372,6 +437,18 @@ fn append_omitted_archival_run_notice<S: TruncationSpillSink>(
             "[... omitted {omitted_run} earlier archival turns to fit context window ...]\n"
         ));
     }
+}
+
+fn is_compaction_summary_message(msg: &CanonicalMessage) -> bool {
+    msg.role == CanonicalRole::User
+        && msg.parts.iter().any(|p| {
+            matches!(
+                p,
+                CanonicalPart::Text(t)
+                    if t.contains(CLAUDE_COMPACTION_SUMMARY_PREFIX)
+                        || t.contains(CODEX_COMPACTION_SUMMARY_PREFIX)
+            )
+        })
 }
 
 pub(crate) fn is_conversational_user_message(msg: &CanonicalMessage) -> bool {

@@ -360,6 +360,7 @@ export type LowCacheRoutingStrategy =
   | "prefix_hash"
   | "mcp_suspended_continuation"
   | "compaction_dialogue_hash"
+  | "persisted_session_resume"
   | "cold_new_session"
   | "cold_mid_conversation_rebuild"
   | "unknown";

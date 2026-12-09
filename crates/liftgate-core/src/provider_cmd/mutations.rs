@@ -549,6 +549,10 @@ pub(super) async fn remove_provider(
             dir.display()
         )),
     });
+    let _ = liftgate_resumable_sessions::forget_provider_in_file(
+        &state_paths.resumable_sessions_file(),
+        id.as_str(),
+    );
     let sync = link.sync_local_change().await;
     Ok(ProviderMutationReport {
         headline: if is_builtin {

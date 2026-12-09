@@ -196,6 +196,8 @@ impl<B: AcpBackend> SuspendedCheckoutGuard<B> {
             session_id: entry.session_id,
             provider_id: entry.provider_id,
             tool_nonce: entry.tool_nonce,
+            system_append: entry.system_append,
+            resumable_config: entry.resumable_config,
             model_id: entry.model_id,
             mcp_handle: Some(entry.mcp_handle),
             declared_tools: entry.declared_tools.clone(),
@@ -247,6 +249,8 @@ pub(crate) struct RawSessionLease {
     pub(super) session_id: SessionId,
     pub(super) provider_id: String,
     pub(super) tool_nonce: Arc<str>,
+    pub(super) system_append: Arc<str>,
+    pub(super) resumable_config: ResumableSessionConfig,
     pub(super) model_id: ModelId,
     pub(super) mcp_handle: Option<Arc<McpSessionHandle>>,
     pub(super) declared_tools: Vec<CanonicalToolSpec>,
@@ -277,6 +281,8 @@ pub struct SessionLeaseGuard<B: AcpBackend> {
     pub(super) session_id: SessionId,
     pub(super) provider_id: String,
     pub(super) tool_nonce: Arc<str>,
+    pub(super) system_append: Arc<str>,
+    pub(super) resumable_config: ResumableSessionConfig,
     pub(super) model_id: ModelId,
     pub(super) mcp_handle: Option<Arc<McpSessionHandle>>,
     pub(super) declared_tools: Vec<CanonicalToolSpec>,
@@ -332,6 +338,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             session_id,
             provider_id,
             tool_nonce,
+            system_append: Arc::from(""),
+            resumable_config: ResumableSessionConfig::default(),
             model_id,
             mcp_handle: None,
             declared_tools,
@@ -357,6 +365,76 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
     #[must_use]
     pub(crate) fn agy_backends_clone(&self) -> Option<Arc<AgyBackendPool<B>>> {
         self.agy_backends.clone()
+    }
+
+    #[must_use]
+    pub fn with_resumable_context(
+        mut self,
+        system_append: Arc<str>,
+        resumable_config: ResumableSessionConfig,
+    ) -> Self {
+        self.system_append = system_append;
+        self.resumable_config = resumable_config;
+        self
+    }
+
+    /// Creates an active lease from a persisted on-disk snapshot after `session/resume` succeeds.
+    #[must_use]
+    pub fn from_resumed(
+        record: &ResumableSessionRecord,
+        model_id: ModelId,
+        declared_tools: Vec<CanonicalToolSpec>,
+        mcp_handle: Option<Arc<McpSessionHandle>>,
+        new_message_count: usize,
+        pool: Arc<SessionPool>,
+        backend: Arc<B>,
+    ) -> Self {
+        pool.record_persisted_session_resumed();
+        let now_ms = unix_timestamp_ms();
+        let idle_ms = now_ms.saturating_sub(record.last_active_unix_ms);
+        let next_turn = record.turn_count.saturating_add(1);
+        let mcp_summary = mcp_handle
+            .as_ref()
+            .map(|h| h.telemetry_summary(declared_tools.len()));
+        pool.register_lease(
+            &record.session_id,
+            ActiveLeaseMeta {
+                provider_id: record.provider_id.clone(),
+                model_id: model_id.clone(),
+                in_flight_hashes: Vec::new(),
+                turn_count: next_turn,
+                message_count: new_message_count,
+                last_context_used: record.last_context_used,
+                total_prompt_tokens: record.total_prompt_tokens,
+                total_cached_read_tokens: record.total_cached_read_tokens,
+                created_at_unix_ms: record.created_at_unix_ms,
+                last_active_unix_ms: now_ms,
+                last_response_id: None,
+                mcp_summary,
+                mcp_handle: mcp_handle.clone(),
+            },
+            false,
+        );
+        Self {
+            session_id: record.session_id.clone(),
+            provider_id: record.provider_id.clone(),
+            tool_nonce: Arc::clone(&record.tool_nonce),
+            system_append: Arc::clone(&record.system_append),
+            resumable_config: record.config,
+            model_id,
+            mcp_handle,
+            declared_tools,
+            last_context_used: record.last_context_used,
+            total_prompt_tokens: record.total_prompt_tokens,
+            total_cached_read_tokens: record.total_cached_read_tokens,
+            turn_count: next_turn,
+            idle_before_checkout_ms: Some(idle_ms),
+            created_at_unix_ms: record.created_at_unix_ms,
+            pool,
+            backend,
+            agy_backends: None,
+            armed: true,
+        }
     }
 
     #[must_use]
@@ -406,6 +484,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             session_id: cached.session_id.clone(),
             provider_id: cached.provider_id.clone(),
             tool_nonce: Arc::clone(&cached.tool_nonce),
+            system_append: Arc::clone(&cached.system_append),
+            resumable_config: cached.resumable_config,
             model_id: cached.model_id.clone(),
             mcp_handle: cached.mcp_handle.clone(),
             declared_tools: cached.declared_tools.clone(),
@@ -429,6 +509,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             session_id: self.session_id.clone(),
             provider_id: self.provider_id.clone(),
             tool_nonce: Arc::clone(&self.tool_nonce),
+            system_append: Arc::clone(&self.system_append),
+            resumable_config: self.resumable_config,
             model_id: self.model_id.clone(),
             mcp_handle: self.mcp_handle.take(),
             declared_tools: std::mem::take(&mut self.declared_tools),
@@ -450,6 +532,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             session_id: raw.session_id.clone(),
             provider_id: raw.provider_id.clone(),
             tool_nonce: Arc::clone(&raw.tool_nonce),
+            system_append: Arc::clone(&raw.system_append),
+            resumable_config: raw.resumable_config,
             model_id: raw.model_id.clone(),
             mcp_handle: raw.mcp_handle.take(),
             declared_tools: std::mem::take(&mut raw.declared_tools),
@@ -558,6 +642,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             session_id: self.session_id.clone(),
             provider_id: self.provider_id.clone(),
             tool_nonce: Arc::clone(&self.tool_nonce),
+            system_append: Arc::clone(&self.system_append),
+            resumable_config: self.resumable_config,
             model_id: self.model_id.clone(),
             mcp_handle: suspended.mcp_handle,
             pending_calls: suspended.pending_calls,
@@ -597,6 +683,8 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
             session_id: self.session_id.clone(),
             provider_id: self.provider_id.clone(),
             tool_nonce: Arc::clone(&self.tool_nonce),
+            system_append: Arc::clone(&self.system_append),
+            resumable_config: self.resumable_config,
             model_id: self.model_id.clone(),
             mcp_handle: self.mcp_handle.take(),
             post_turn_hash: committed.post_turn_hash,

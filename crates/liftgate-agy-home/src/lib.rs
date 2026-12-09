@@ -6,7 +6,8 @@
 //! back to a file under `~/.gemini/antigravity-cli`. `--gemini-dir` moves neither, so instances
 //! told apart only by it share the user's own sign-in, and signing one of them in replaces it.
 //! An isolated instance therefore runs every `agy` process (`acp`, `acp --login`, `usage`) with
-//! its state directory as `HOME`, where `agy` keeps its data (`.gemini`) and its sign-in:
+//! its state directory as `HOME` (and `USERPROFILE` on Windows), where `agy` keeps its data
+//! (`.gemini`) and its sign-in:
 //!
 //! - **macOS** finds keychains through `HOME`, so the home gets a keychain of its own,
 //!   [`KEYCHAIN`], as its only and default keychain. `agy` then never reaches the user's
@@ -17,8 +18,9 @@
 //!   keyring, not even the user's own through the bus D-Bus libraries look for at
 //!   `$XDG_RUNTIME_DIR/bus` when no address is set, and keeps the sign-in in its file under
 //!   `HOME`.
-//! - **Windows** keeps one Credential Manager per account whatever `HOME` says, so an instance
-//!   cannot sign in on its own there: [`ISOLATES_SIGN_IN`] is false.
+//! - **Windows**: sets `USERPROFILE` alongside `HOME`, removes `HOMEDRIVE` and `HOMEPATH`, and
+//!   sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so `agy` skips Windows Credential Manager and
+//!   keeps the sign-in in its file under the instance's home.
 //!
 //! Nothing here reads, copies or inspects a credential: `agy` saves its own sign-in in the home
 //! it is given. The user's own `agy` keeps its `HOME`, its data and its sign-in.
@@ -30,7 +32,11 @@ use std::path::{Path, PathBuf};
 mod keychain;
 
 /// Whether running `agy` in a home of its own also gives it a sign-in of its own here.
-pub const ISOLATES_SIGN_IN: bool = cfg!(any(target_os = "macos", target_os = "linux"));
+pub const ISOLATES_SIGN_IN: bool = cfg!(any(
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "windows"
+));
 
 /// The home's own keychain (macOS), relative to the home.
 pub const KEYCHAIN: &str = "Library/Keychains/liftgate-agy.keychain-db";
@@ -38,9 +44,13 @@ pub const KEYCHAIN: &str = "Library/Keychains/liftgate-agy.keychain-db";
 /// The session bus would hand an isolated `agy` the user's keyring. Unset, its address is
 /// looked up again (`$XDG_RUNTIME_DIR/bus`, X11), so it is set to one that connects nowhere.
 #[cfg(target_os = "linux")]
-const NO_SESSION_BUS: &[(&str, &str)] = &[("DBUS_SESSION_BUS_ADDRESS", "disabled:")];
-#[cfg(not(target_os = "linux"))]
-const NO_SESSION_BUS: &[(&str, &str)] = &[];
+const ISOLATION_ENV: &[(&str, &str)] = &[("DBUS_SESSION_BUS_ADDRESS", "disabled:")];
+/// Windows Credential Manager belongs to the whole account, so `agy` is told to store its sign-in
+/// token as a file under the instance's home instead.
+#[cfg(target_os = "windows")]
+const ISOLATION_ENV: &[(&str, &str)] = &[("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")];
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+const ISOLATION_ENV: &[(&str, &str)] = &[];
 /// Variables an isolated `agy` must not inherit: the user's XDG base directories would share
 /// their settings and caches with it, and a fixed CoreFoundation home would point it back at the
 /// user's preferences.
@@ -52,9 +62,20 @@ const INHERITED: &[&str] = &[
     "XDG_CACHE_HOME",
     "CFFIXED_USER_HOME",
 ];
+/// Variables an isolated `agy` must not inherit: the user's XDG base directories and legacy
+/// Windows home variables would point it back at the user's home.
+#[cfg(target_os = "windows")]
+const INHERITED: &[&str] = &[
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+];
 /// Variables an isolated `agy` must not inherit: the user's XDG base directories would share
 /// their settings and caches with it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 const INHERITED: &[&str] = &[
     "XDG_CONFIG_HOME",
     "XDG_DATA_HOME",
@@ -108,14 +129,17 @@ impl AgyHome {
         &self.dir
     }
 
-    /// Gives `cmd`, an `agy` process of the instance, the home's environment: `HOME`, none of
-    /// the user's own directories, and on Linux no session bus.
+    /// Gives `cmd`, an `agy` process of the instance, the home's environment: `HOME` (and
+    /// `USERPROFILE` on Windows), none of the user's own home or XDG variables, no session bus on
+    /// Linux, and file token storage on Windows.
     pub fn apply_env(&self, cmd: &mut std::process::Command) {
         for key in INHERITED {
             cmd.env_remove(key);
         }
         cmd.env("HOME", &self.dir);
-        for (key, value) in NO_SESSION_BUS {
+        #[cfg(target_os = "windows")]
+        cmd.env("USERPROFILE", &self.dir);
+        for (key, value) in ISOLATION_ENV {
             cmd.env(key, value);
         }
     }
@@ -183,6 +207,20 @@ mod tests {
             value("DBUS_SESSION_BUS_ADDRESS"),
             Some(Some(std::ffi::OsStr::new("disabled:")))
         );
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                value("USERPROFILE"),
+                Some(Some(std::ffi::OsStr::new("/state/providers/agy-2")))
+            );
+            assert_eq!(
+                value("AGY_CLI_FORCE_FILE_TOKEN_STORAGE"),
+                Some(Some(std::ffi::OsStr::new("1")))
+            );
+            for key in ["HOMEDRIVE", "HOMEPATH"] {
+                assert_eq!(value(key), Some(None), "{key} is removed");
+            }
+        }
     }
 
     #[test]
