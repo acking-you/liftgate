@@ -1785,6 +1785,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             Err(GrokBotRuntimeError::Auth { source }) => {
                 return Err(GrokBotRuntimeError::Auth { source });
             }
+            Err(err) if ephemeral => return Err(err),
             Err(err) => {
                 tracing::debug!(
                     instance_id = %self.config.instance_id,
@@ -2782,11 +2783,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
     }
 
     fn lookup_mcp_turn_route(&self, session_hint: Option<&str>) -> Option<Arc<ActiveTurnRoute>> {
-        let guard = lock_mutex(&self.active_turns);
-        if let Some(sid) = session_hint {
-            return guard.get(sid).cloned();
-        }
-        guard.values().max_by_key(|r| r.order).cloned()
+        select_mcp_route(&lock_mutex(&self.active_turns), session_hint).cloned()
     }
 
     #[expect(
@@ -5073,9 +5070,31 @@ fn is_auto_routed_model(model: &str) -> bool {
         || base.eq_ignore_ascii_case("default")
 }
 
+/// Without a hint, the requester can only be identified if precisely one route exists.
+fn select_mcp_route<'a, T>(routes: &'a HashMap<String, T>, hint: Option<&str>) -> Option<&'a T> {
+    match hint {
+        Some(id) => routes.get(id),
+        None if routes.len() == 1 => routes.values().next(),
+        None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unhinted_mcp_requests_require_a_unique_route() {
+        let mut routes = HashMap::new();
+        assert_eq!(select_mcp_route(&routes, None), None);
+        routes.insert("first".into(), 1);
+        assert_eq!(select_mcp_route(&routes, None), Some(&1));
+        assert_eq!(select_mcp_route(&routes, Some("missing")), None);
+        routes.insert("second".into(), 2);
+        assert_eq!(select_mcp_route(&routes, None), None);
+        assert_eq!(select_mcp_route(&routes, Some("first")), Some(&1));
+        assert_eq!(select_mcp_route(&routes, Some("second")), Some(&2));
+    }
 
     #[test]
     fn dropping_old_route_guard_preserves_the_replacement() {
