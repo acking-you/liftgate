@@ -214,18 +214,56 @@ struct LoginRun<'a> {
 impl LoginRun<'_> {
     async fn run(
         &self,
-        mut profile: ProviderProfileConfig,
+        profile: ProviderProfileConfig,
         secret: SecretInput,
     ) -> Result<ProviderLoginReport, CliError> {
-        let id = profile.id.clone();
+        self.run_with_interrupt(profile, secret, async {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        })
+        .await
+    }
+
+    async fn run_with_interrupt(
+        &self,
+        profile: ProviderProfileConfig,
+        secret: SecretInput,
+        interrupt: impl std::future::Future<Output = ()> + Send,
+    ) -> Result<ProviderLoginReport, CliError> {
         // Cancelled before its terminal ran it: nothing has started yet.
         if self.session.cancelled() {
-            return Err(CliError::LoginCancelled { id: id.to_string() });
+            return Err(CliError::LoginCancelled {
+                id: profile.id.to_string(),
+            });
         }
         if self.new_instance && !self.reg.can_create(&profile).map_err(registry_error)? {
-            return Err(CliError::ProviderExists { id: id.to_string() });
+            return Err(CliError::ProviderExists {
+                id: profile.id.to_string(),
+            });
         }
         let mode = self.login_mode(&profile, &secret)?;
+        if mode != LoginMode::GrokBotPkce {
+            return self.run_inner(profile, secret, mode).await;
+        }
+        let id = profile.id.to_string();
+        // Install the listener only for browser login, but keep it alive across
+        // PKCE, persistence, reload, and optional verification. Registry writes
+        // are synchronous; cancellation drops waits without rolling back saves.
+        tokio::select! {
+            biased;
+            () = interrupt => Err(CliError::LoginCancelled { id }),
+            result = self.run_inner(profile, secret, mode) => result,
+        }
+    }
+
+    async fn run_inner(
+        &self,
+        mut profile: ProviderProfileConfig,
+        secret: SecretInput,
+        mode: LoginMode,
+    ) -> Result<ProviderLoginReport, CliError> {
+        let id = profile.id.clone();
         let dir = self.reg.resolved_data_dir(&profile);
         if mode == LoginMode::Cli
             && let Some(dir) = &dir
@@ -414,7 +452,7 @@ impl LoginRun<'_> {
     }
 
     /// Runs official Cursor browser OAuth PKCE sign-in (`/loginDeepControl` + `GET /auth/poll`),
-    /// aborting cleanly on Ctrl-C or dashboard session cancellation (`<id>.cancelled`).
+    /// The outer run observes Ctrl-C; dashboard sign-in can also cancel via `<id>.cancelled`.
     async fn grok_bot_pkce_sign_in(
         &self,
         profile: &ProviderProfileConfig,
@@ -450,14 +488,6 @@ impl LoginRun<'_> {
         }
 
         let mut watchers = tokio::task::JoinSet::new();
-        {
-            let ctrl_c_cancel = cancel.clone();
-            watchers.spawn(async move {
-                if tokio::signal::ctrl_c().await.is_ok() {
-                    ctrl_c_cancel.cancel();
-                }
-            });
-        }
         if let Some((root, session_id)) = self.session.cancel_watch_target() {
             let session_cancel = cancel.clone();
             let poll_interval = self.cancel_poll_interval;
@@ -1025,9 +1055,10 @@ exit 7
         }
     }
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone)]
     enum MockGrokBotBehavior {
         DeliverAfterOne404 { probe_ok: bool },
+        HoldPostLoginProbe { started: Arc<tokio::sync::Notify> },
         AlwaysPending404,
     }
 
@@ -1053,6 +1084,7 @@ exit 7
                 };
                 let jwt = jwt.clone();
                 let polls = Arc::clone(&polls);
+                let behavior = behavior.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0u8; 4096];
@@ -1106,7 +1138,8 @@ exit 7
                             MockGrokBotBehavior::AlwaysPending404 => {
                                 ("404 Not Found", "application/json", b"{}".to_vec())
                             }
-                            MockGrokBotBehavior::DeliverAfterOne404 { .. } => {
+                            MockGrokBotBehavior::DeliverAfterOne404 { .. }
+                            | MockGrokBotBehavior::HoldPostLoginProbe { .. } => {
                                 let n = polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 if n == 0 {
                                     ("404 Not Found", "application/json", b"{}".to_vec())
@@ -1126,6 +1159,16 @@ exit 7
                             }
                         }
                     } else if path == RPC_GET_SAND_ACCESS_STATUS {
+                        if let MockGrokBotBehavior::HoldPostLoginProbe { started } = &behavior {
+                            assert!(auth_ok, "post-login probe uses the saved synthetic login");
+                            started.notify_one();
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(2),
+                                socket.read(&mut chunk),
+                            )
+                            .await;
+                            return;
+                        }
                         let probe_ok = matches!(
                             behavior,
                             MockGrokBotBehavior::DeliverAfterOne404 { probe_ok: true }
@@ -1198,6 +1241,55 @@ exit 7
             }
         });
         (format!("http://{addr}"), handle)
+    }
+
+    #[tokio::test]
+    async fn grok_bot_pkce_interrupt_during_probe_keeps_the_saved_login() {
+        let paths = state("grok-bot-pkce-post-login-cancel");
+        let started = Arc::new(tokio::sync::Notify::new());
+        let (endpoint, server) = spawn_mock_grok_bot_server(
+            make_test_jwt("synthetic@example.com"),
+            MockGrokBotBehavior::HoldPostLoginProbe {
+                started: Arc::clone(&started),
+            },
+        )
+        .await;
+        let registry = load_local_registry(&paths).unwrap();
+        let id = ProviderId::try_new("grok-bot-2").unwrap();
+        let mut profile =
+            liftgate_provider_instances::new_instance(id.clone(), ProviderDriverKind::GrokBot);
+        profile.endpoint = Some(endpoint);
+        let mut login_args = args("grok-bot-2", Some("grok_bot"));
+        login_args.no_test = false;
+        let session = Session::open(&paths, None);
+        let run = LoginRun {
+            state_paths: &paths,
+            link: &GatewayLink::Offline,
+            reg: &registry,
+            args: &login_args,
+            session: &session,
+            new_instance: true,
+            on_browser_login: None,
+            open_browser: false,
+            pkce_poll_options: fast_pkce_opts(),
+            cancel_poll_interval: Duration::from_millis(20),
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(1),
+            run.run_with_interrupt(profile, SecretInput::Stdin, started.notified()),
+        )
+        .await
+        .expect("must not wait for the unfinished probe");
+        assert!(matches!(result, Err(CliError::LoginCancelled { .. })));
+        let reloaded = load_local_registry(&paths).unwrap();
+        let saved = reloaded
+            .profile(&id)
+            .expect("completed login is still persisted");
+        assert_eq!(saved.auth, ApiKeySource::Stored);
+        assert!(saved.enabled);
+        assert!(saved.verified_ms.is_none());
+        assert!(reloaded.has_stored_key(&id));
+        server.abort();
     }
 
     #[tokio::test]
