@@ -5555,6 +5555,58 @@ mod tests {
         drop(receivers);
     }
 
+    #[test]
+    fn full_transcript_ingress_fails_only_its_route_and_preserves_other_order() {
+        let pool = crate::GrokBotInstancePool::new();
+        let worker = pool.resolve_worker(&GrokBotInstanceConfig::vault(
+            liftgate_types::provider::ProviderId::grok_bot(),
+            "http://127.0.0.1:1",
+            "unused",
+        ));
+        let route = |order| {
+            let (transcript_tx, transcript_rx) = mpsc::channel(2);
+            let (mux_tx, _) = mpsc::channel(1);
+            (
+                ActiveTurnRoute {
+                    order,
+                    agent_id: format!("synthetic-{order}"),
+                    listed_tools: Arc::new(Vec::new()),
+                    evaluator: Arc::new(TurnToolEvaluator {
+                        client_tools: Vec::new(),
+                        virtualized_catalog: None,
+                        local_tool_handler: None,
+                    }),
+                    mcp_delivery_failure: Mutex::new(None),
+                    delivery_failed: CancellationToken::new(),
+                    mux_tx,
+                    transcript_tx,
+                    transcript_failure: Mutex::new(None),
+                },
+                transcript_rx,
+            )
+        };
+        let (slow, _slow_rx) = route(1);
+        let (healthy, mut healthy_rx) = route(2);
+        let row = |generation| {
+            TranscriptRouteEvent::Rows(GrokBotTranscriptWatchRows {
+                generation,
+                ..Default::default()
+            })
+        };
+        worker.enqueue_transcript(&slow, row(1), true);
+        worker.enqueue_transcript(&healthy, row(7), true);
+        worker.enqueue_transcript(&slow, row(2), true);
+        worker.enqueue_transcript(&slow, row(3), true);
+        worker.enqueue_transcript(&healthy, row(8), true);
+        assert!(slow.delivery_failed.is_cancelled());
+        assert!(!healthy.delivery_failed.is_cancelled());
+        for expected in [7, 8] {
+            assert!(
+                matches!(healthy_rx.try_recv(), Ok(TranscriptRouteEvent::Rows(rows)) if rows.generation == expected)
+            );
+        }
+    }
+
     #[tokio::test]
     async fn full_route_loses_previews_but_signals_failure_on_reliable_event_loss() {
         let pool = crate::GrokBotInstancePool::new();
