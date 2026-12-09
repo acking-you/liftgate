@@ -147,7 +147,7 @@ const SEEN_QUEUE_ID_RING_CAP: usize = 512;
 const MAX_CANCELLED_REQUEST_IDS: usize = 512;
 const MAX_TRACKED_CURSORS: usize = 256;
 /// Maximum time a shared per-instance multiplexer will wait when a single turn's bounded
-/// event queue is full before dropping the event so other concurrent sessions never stall.
+/// event queue is full before failing that turn without starving other sessions.
 const FANOUT_SEND_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Tuning parameters for [`crate::pool::GrokBotInstancePool`] and its per-instance workers.
@@ -5106,6 +5106,37 @@ fn select_mcp_route<'a, T>(routes: &'a HashMap<String, T>, hint: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn full_route_loses_previews_but_signals_failure_on_reliable_event_loss() {
+        let pool = crate::GrokBotInstancePool::new();
+        let worker = pool.resolve_worker(&GrokBotInstanceConfig::vault(
+            liftgate_types::provider::ProviderId::grok_bot(),
+            "http://127.0.0.1:1",
+            "unused",
+        ));
+        let (mux_tx, _receiver) = mpsc::channel(1);
+        let route = ActiveTurnRoute {
+            order: 0,
+            agent_id: "test".into(),
+            listed_tools: Arc::new(Vec::new()),
+            evaluator: Arc::new(TurnToolEvaluator {
+                client_tools: Vec::new(),
+                virtualized_catalog: None,
+                local_tool_handler: None,
+            }),
+            delivery_failed: CancellationToken::new(),
+            mux_tx,
+        };
+        let event = || InboundMuxEvent::RequestCancelled {
+            request_id: "synthetic".into(),
+        };
+        assert!(worker.deliver_to_route(&route, event()).await);
+        worker.try_deliver_preview(&route, GrokBotTranscriptWatchReplyPreview::default());
+        assert!(!route.delivery_failed.is_cancelled());
+        assert!(!worker.deliver_to_route(&route, event()).await);
+        assert!(route.delivery_failed.is_cancelled());
+    }
 
     #[test]
     fn unhinted_mcp_requests_require_a_unique_route() {
