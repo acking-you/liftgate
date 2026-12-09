@@ -2764,6 +2764,21 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
                     session_id: String::new(),
                 },
             ));
+            if omit_body {
+                // These cumulative previews are expendable and must not fill the
+                // queue while the omitted row is held in the real recovery RPC.
+                for seq in 2..40 {
+                    push(GrokBotTranscriptWatchPayload::ReplyPreview(
+                        GrokBotTranscriptWatchReplyPreview {
+                            agent_id: agent_id.clone(),
+                            entry_id: "synthetic-withdrawn-preview".into(),
+                            seq,
+                            withdrawn: true,
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
             push(GrokBotTranscriptWatchPayload::AgentState(
                 GrokBotTranscriptWatchAgentState {
                     live: vec![GrokBotAgentLiveState {

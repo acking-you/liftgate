@@ -2200,6 +2200,11 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         if route.delivery_failed.is_cancelled() {
             return;
         }
+        // Cumulative previews are expendable; do not let them consume the
+        // capacity reserved for final rows, recovery, and settlement.
+        if !reliable && route.transcript_tx.capacity() <= route.transcript_tx.max_capacity() / 2 {
+            return;
+        }
         if matches!(
             route.transcript_tx.try_send(event),
             Err(mpsc::error::TrySendError::Full(_))
