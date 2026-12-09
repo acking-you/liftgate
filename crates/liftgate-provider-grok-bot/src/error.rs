@@ -160,6 +160,9 @@ pub enum GrokBotRuntimeError {
     )]
     AutoModelOverride,
 
+    #[error("Tool results do not uniquely match this conversation's pending Grok Bot calls")]
+    UnresolvedSuspendedToolResults,
+
     /// The runtime pool or background multiplexer stopped before the operation completed.
     #[error("Grok Bot runtime worker stopped")]
     Stopped,
@@ -200,6 +203,7 @@ impl GrokBotRuntimeError {
             | Self::Timeout { .. }
             | Self::Invalidated { .. }
             | Self::McpResponseDelivery { .. }
+            | Self::UnresolvedSuspendedToolResults
             | Self::AutoModelOverride
             | Self::Stopped => false,
         }
@@ -211,7 +215,9 @@ impl GrokBotRuntimeError {
     pub fn error_class(&self) -> ErrorClass {
         match self {
             Self::Auth { source } => classify_auth_error(source),
-            Self::MissingEndpoint { .. } | Self::AutoModelOverride => ErrorClass::InvalidRequest,
+            Self::MissingEndpoint { .. }
+            | Self::UnresolvedSuspendedToolResults
+            | Self::AutoModelOverride => ErrorClass::InvalidRequest,
             Self::Transport { source, .. } => classify_platform_api_error(source),
             Self::ConnectRpc { error, .. } => classify_connect_wire_error(error),
             Self::Codec { .. }
@@ -295,6 +301,7 @@ impl GrokBotRuntimeError {
             | Self::Timeout { .. }
             | Self::Invalidated { .. }
             | Self::McpResponseDelivery { .. }
+            | Self::UnresolvedSuspendedToolResults
             | Self::AutoModelOverride
             | Self::Stopped => None,
         }
@@ -342,6 +349,7 @@ impl GrokBotRuntimeError {
             | Self::AttachmentTransfer { .. }
             | Self::Invalidated { .. }
             | Self::McpResponseDelivery { .. }
+            | Self::UnresolvedSuspendedToolResults
             | Self::AutoModelOverride
             | Self::Stopped => QuotaFailure {
                 kind: QuotaFailureKind::Upstream,

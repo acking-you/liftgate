@@ -245,6 +245,8 @@ pub struct GrokBotTurnRequest {
     pub explicit_prompt_text: Option<String>,
     pub explicit_images: Vec<GrokBotImageAttachment>,
     pub explicit_tool_results: Vec<GrokBotToolResult>,
+    /// Preserve Anthropic Grok Bot wire IDs in canonical history and match them to native calls.
+    pub anthropic_tool_ids: bool,
     pub client_tools: Vec<CanonicalToolSpec>,
     pub virtualized_catalog: Option<McpSessionCatalog>,
     pub local_tool_handler: Option<GrokBotToolHandler>,
@@ -272,6 +274,7 @@ impl Default for GrokBotTurnRequest {
             explicit_prompt_text: None,
             explicit_images: Vec::new(),
             explicit_tool_results: Vec::new(),
+            anthropic_tool_ids: false,
             client_tools: Vec::new(),
             virtualized_catalog: None,
             local_tool_handler: None,
@@ -370,6 +373,7 @@ struct WarmGrokBotSession {
     is_auto_created: bool,
     native_mcp_attached: bool,
     system_fingerprint: u64,
+    anthropic_tool_ids: bool,
     tools_fingerprint: u64,
     conversation_len: usize,
     conversation_hash: u64,
@@ -442,7 +446,10 @@ impl WarmSessionLru {
         let take_match = |entries: &mut VecDeque<WarmGrokBotSession>, suspended: bool| {
             let (idx, delta_start) =
                 entries.iter().enumerate().rev().find_map(|(idx, entry)| {
-                    if entry.is_suspended() != suspended || entry.system_fingerprint != system_fp {
+                    if entry.is_suspended() != suspended
+                        || entry.system_fingerprint != system_fp
+                        || entry.anthropic_tool_ids != turn.anthropic_tool_ids
+                    {
                         return None;
                     }
                     let results = suspended.then(|| {
@@ -465,6 +472,24 @@ impl WarmSessionLru {
                 trailing_text,
                 trailing_images,
             }
+        } else if turn.anthropic_tool_ids
+            && self.entries.iter().any(|entry| {
+                entry.is_suspended()
+                    && (turn
+                        .previous_response_id
+                        .as_ref()
+                        .is_some_and(|id| entry.last_response_id.as_ref() == Some(id))
+                        || turn
+                            .conversation_key
+                            .as_ref()
+                            .is_some_and(|id| entry.conversation_key.as_ref() == Some(id))
+                        || (entry.system_fingerprint == system_fp
+                            && match_warm_session(entry, turn, None).is_some()))
+            })
+        {
+            // A known suspended conversation cannot silently lose its native tool
+            // round via a cold replay when the returned IDs are unresolved.
+            WarmCheckout::UnresolvedSuspended
         } else if let Some((session, delta_start)) = take_match(&mut self.entries, false) {
             WarmCheckout::WarmIdle {
                 session,
@@ -560,6 +585,7 @@ enum WarmCheckout {
         delta_start: usize,
     },
     ColdStart,
+    UnresolvedSuspended,
 }
 
 #[derive(Debug)]
@@ -1307,7 +1333,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     | WarmCheckout::ResumedSuspended { session, .. } => {
                         Some(warm.track_checkout(session))
                     }
-                    WarmCheckout::ColdStart => None,
+                    WarmCheckout::ColdStart | WarmCheckout::UnresolvedSuspended => None,
                 };
                 (checkout, evicted, fence)
             };
@@ -1391,6 +1417,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     delta_start,
                     TurnDispatchPlan::WarmDelta { delta_start },
                 )
+            }
+            WarmCheckout::UnresolvedSuspended => {
+                return Err(GrokBotRuntimeError::UnresolvedSuspendedToolResults);
             }
             WarmCheckout::ColdStart => {
                 let sid = Uuid::new_v4().to_string();
@@ -3203,7 +3232,11 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 trailing_images,
             } => {
                 let resumed_ok = self
-                    .try_submit_resumed_mcp_results(&prev_session.suspended_calls, &tool_results)
+                    .try_submit_resumed_mcp_results(
+                        &prev_session.suspended_calls,
+                        &tool_results,
+                        turn.anthropic_tool_ids,
+                    )
                     .await?;
 
                 if resumed_ok {
@@ -3235,6 +3268,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     trailing_text.as_deref(),
                     &trailing_images,
                     tools_updated,
+                    turn.anthropic_tool_ids,
                 );
                 let mid = self
                     .upload_and_send_user_message(
@@ -3255,6 +3289,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         &self,
         suspended_calls: &[SuspendedDesktopMcpCall],
         tool_results: &[GrokBotToolResult],
+        anthropic_tool_ids: bool,
     ) -> Result<bool, GrokBotRuntimeError> {
         if suspended_calls.is_empty() {
             return Ok(false);
@@ -3277,10 +3312,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
         let mut frames = Vec::with_capacity(suspended_calls.len());
         for suspended in suspended_calls {
-            let stem = normalize_tool_call_stem(&suspended.call_id);
-            let matched = tool_results
-                .iter()
-                .find(|r| normalize_tool_call_stem(&r.call_id) == stem);
+            let matched = match_pending_tool_result(
+                suspended_calls,
+                suspended,
+                tool_results,
+                anthropic_tool_ids,
+            );
 
             let mcp_result = match matched {
                 Some(res) => {
@@ -4345,7 +4382,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         if !assistant_text.trim().is_empty() {
             final_parts.push(CanonicalPart::Text(assistant_text.to_owned()));
         }
-        final_parts.extend_from_slice(emitted_tool_calls);
+        final_parts.extend(emitted_tool_calls.iter().cloned().map(|mut part| {
+            if turn.anthropic_tool_ids
+                && let CanonicalPart::ToolCall { call_id, .. } = &mut part
+            {
+                *call_id = anthropic_grok_bot_tool_id(call_id);
+            }
+            part
+        }));
         if !committed.is_empty() && !final_parts.is_empty() {
             committed.push(CanonicalMessage {
                 role: CanonicalRole::Assistant,
@@ -4375,6 +4419,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             is_auto_created,
             native_mcp_attached,
             system_fingerprint: system_fp,
+            anthropic_tool_ids: turn.anthropic_tool_ids,
             tools_fingerprint: tools_fp,
             conversation_len: conv_len,
             conversation_hash: conv_hash,
@@ -4828,6 +4873,57 @@ fn hash_listed_tools(tools: &[DesktopMcpToolInfo]) -> u64 {
     hasher.finish()
 }
 
+const ANTHROPIC_GROK_BOT_TOOL_PREFIX: &str = "toolu_lg_gb_v1_";
+
+/// A versioned, injective wire ID, including when the original already uses our prefix.
+#[must_use]
+pub fn anthropic_grok_bot_tool_id(original: &str) -> String {
+    let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(original);
+    format!("{ANTHROPIC_GROK_BOT_TOOL_PREFIX}{encoded}")
+}
+
+fn match_pending_tool_result<'a>(
+    calls: &[SuspendedDesktopMcpCall],
+    pending: &SuspendedDesktopMcpCall,
+    outputs: &'a [GrokBotToolResult],
+    anthropic_tool_ids: bool,
+) -> Option<&'a GrokBotToolResult> {
+    let id = if anthropic_tool_ids {
+        std::borrow::Cow::Owned(anthropic_grok_bot_tool_id(&pending.call_id))
+    } else {
+        std::borrow::Cow::Borrowed(pending.call_id.as_str())
+    };
+
+    // Equality with this pending call's own canonical encoding validates the
+    // entire ID; reserved malformed or noncanonical strings never fall back.
+    let mut exact = outputs.iter().filter(|output| output.call_id == id);
+    if let Some(result) = exact.next() {
+        return (exact.next().is_none()
+            && calls
+                .iter()
+                .filter(|call| call.call_id == pending.call_id)
+                .count()
+                == 1)
+            .then_some(result);
+    }
+
+    let stem = normalize_tool_call_stem(&pending.call_id);
+    if calls
+        .iter()
+        .filter(|call| normalize_tool_call_stem(&call.call_id) == stem)
+        .count()
+        != 1
+    {
+        return None;
+    }
+    let mut aliases = outputs.iter().filter(|result| {
+        (!anthropic_tool_ids || !result.call_id.starts_with(ANTHROPIC_GROK_BOT_TOOL_PREFIX))
+            && normalize_tool_call_stem(&result.call_id) == stem
+    });
+    let only = aliases.next()?;
+    aliases.next().is_none().then_some(only)
+}
+
 fn normalize_tool_call_stem(call_id: &str) -> &str {
     let trimmed = call_id.trim();
     let without_pipe = match trimmed.split_once('|') {
@@ -4861,10 +4957,9 @@ fn collect_supplied_tool_results(
                     output,
                     is_error,
                 } => {
-                    let stem = normalize_tool_call_stem(call_id);
-                    if !out
+                    if !out[..base_len]
                         .iter()
-                        .any(|existing| normalize_tool_call_stem(&existing.call_id) == stem)
+                        .any(|existing| existing.call_id == *call_id)
                     {
                         out.push(GrokBotToolResult {
                             call_id: call_id.clone(),
@@ -4952,10 +5047,13 @@ fn match_warm_session(
 ) -> Option<usize> {
     let covers_suspended_calls = |results: &[GrokBotToolResult]| {
         entry.suspended_calls.iter().all(|call| {
-            let expected = normalize_tool_call_stem(&call.call_id);
-            results
-                .iter()
-                .any(|result| normalize_tool_call_stem(&result.call_id) == expected)
+            match_pending_tool_result(
+                &entry.suspended_calls,
+                call,
+                results,
+                turn.anthropic_tool_ids,
+            )
+            .is_some()
         })
     };
     if suspended_results
@@ -5163,6 +5261,7 @@ fn format_expired_mcp_fallback_message(
     trailing_text: Option<&str>,
     trailing_images: &[GrokBotImageAttachment],
     tools_updated: bool,
+    anthropic_tool_ids: bool,
 ) -> (String, Vec<GrokBotImageAttachment>) {
     let mut out = String::new();
     if tools_updated {
@@ -5172,10 +5271,8 @@ fn format_expired_mcp_fallback_message(
     }
     let mut images = Vec::new();
     for suspended in suspended_calls {
-        let stem = normalize_tool_call_stem(&suspended.call_id);
-        if let Some(res) = tool_results
-            .iter()
-            .find(|r| normalize_tool_call_stem(&r.call_id) == stem)
+        if let Some(res) =
+            match_pending_tool_result(suspended_calls, suspended, tool_results, anthropic_tool_ids)
         {
             out.push_str(&format!(
                 "<tool_result call_id=\"{}\" name=\"{}\" is_error=\"{}\">\n{}\n</tool_result>\n",
@@ -5772,6 +5869,83 @@ mod tests {
     }
 
     #[test]
+    fn grok_bot_legacy_tool_aliases_require_a_unique_pending_call_and_result() {
+        let pending = |id: &str| SuspendedDesktopMcpCall {
+            request_id: format!("synthetic-{id}"),
+            call_id: id.into(),
+            client_name: "test".into(),
+            suspended_at: Instant::now(),
+        };
+        let output = |id: &str| GrokBotToolResult {
+            call_id: id.into(),
+            output: "test".into(),
+            is_error: false,
+            images: Vec::new(),
+        };
+        let calls = [pending("call_X")];
+        assert!(match_pending_tool_result(&calls, &calls[0], &[output("toolu_X")], true).is_some());
+        assert!(
+            match_pending_tool_result(&calls, &calls[0], &[output("toolu_X"), output("X")], true)
+                .is_none()
+        );
+        let calls = [pending("call_X"), pending("toolu_X")];
+        assert!(match_pending_tool_result(&calls, &calls[0], &[output("toolu_X")], true).is_none());
+        assert!(match_pending_tool_result(&calls, &calls[1], &[output("toolu_X")], true).is_none());
+        let malformed = format!("{ANTHROPIC_GROK_BOT_TOOL_PREFIX}!");
+        let calls = [pending(&malformed)];
+        assert!(
+            match_pending_tool_result(&calls, &calls[0], &[output(&malformed)], true).is_none()
+        );
+    }
+
+    #[test]
+    fn grok_bot_anthropic_tool_encoding_preserves_opaque_ids_and_cold_xml_history() {
+        let unicode = "测试_工具";
+        let reserved = anthropic_grok_bot_tool_id(unicode);
+        for original in ["X", "call_X", "toolu_X", unicode, reserved.as_str()] {
+            let wire = anthropic_grok_bot_tool_id(original);
+            assert!(wire.starts_with("toolu_"));
+            assert!(
+                wire.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            );
+            let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(wire.strip_prefix(ANTHROPIC_GROK_BOT_TOOL_PREFIX).unwrap())
+                .unwrap();
+            assert_eq!(decoded, original.as_bytes());
+            if original == reserved {
+                assert_ne!(wire, reserved);
+            }
+        }
+        let turn = GrokBotTurnRequest {
+            anthropic_tool_ids: true,
+            messages: vec![
+                CanonicalMessage {
+                    role: CanonicalRole::Assistant,
+                    parts: vec![CanonicalPart::ToolCall {
+                        call_id: reserved.clone(),
+                        name: "synthetic".into(),
+                        arguments: "{}".into(),
+                        is_custom: false,
+                    }],
+                },
+                CanonicalMessage {
+                    role: CanonicalRole::User,
+                    parts: vec![CanonicalPart::ToolResult {
+                        call_id: reserved.clone(),
+                        output: "result".into(),
+                        is_error: false,
+                    }],
+                },
+            ],
+            ..Default::default()
+        };
+        let (cold, _) = render_cold_prompt_and_images(&turn);
+        assert!(cold.contains(&format!("<tool_call id=\"{reserved}\"")));
+        assert!(cold.contains(&format!("<tool_result call_id=\"{reserved}\"")));
+    }
+
+    #[test]
     fn warm_history_cannot_fall_back_to_response_id_after_prefix_changes() {
         let original = CanonicalMessage {
             role: CanonicalRole::User,
@@ -5783,6 +5957,7 @@ mod tests {
             is_auto_created: false,
             native_mcp_attached: false,
             system_fingerprint: 0,
+            anthropic_tool_ids: false,
             tools_fingerprint: 0,
             conversation_len: 1,
             conversation_hash: hash_conversation_prefix(std::slice::from_ref(&original)),

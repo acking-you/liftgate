@@ -110,9 +110,6 @@ pub struct ProviderRuntimeRegistry {
     stateful_pool: StatefulSessionPool,
     grok_bot_auth: Arc<GrokBotAuthCache>,
     grok_bot_pool: GrokBotInstancePool,
-    /// Bounded reverse map (`toolu_*` wire ID -> original Grok Bot `call_id`) so Anthropic
-    /// `/v1/messages` tool-result continuations match suspended `desktop_mcp_op` calls verbatim.
-    grok_bot_call_ids: Mutex<std::collections::VecDeque<(String, String)>>,
     quota_cache: liftgate_provider_quota::QuotaCache,
     grounding_redirects: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
     /// Monotonic per-provider canonical Claude Desktop slot bindings so bare `/claude-desktop/*`
@@ -312,7 +309,6 @@ impl ProviderRuntimeRegistry {
             stateful_pool: StatefulSessionPool::default(),
             grok_bot_auth,
             grok_bot_pool,
-            grok_bot_call_ids: Mutex::new(std::collections::VecDeque::new()),
             quota_cache: liftgate_provider_quota::QuotaCache::default(),
             grounding_redirects: Arc::new(
                 liftgate_grounding_redirect::GroundingRedirectResolver::new(),
@@ -413,34 +409,6 @@ impl ProviderRuntimeRegistry {
     #[must_use]
     pub const fn grok_bot_pool(&self) -> &GrokBotInstancePool {
         &self.grok_bot_pool
-    }
-
-    pub(crate) fn remember_grok_bot_call_id(&self, wire_id: String, original_id: String) {
-        const MAX_REMEMBERED_CALL_IDS: usize = 512;
-        if wire_id == original_id {
-            return;
-        }
-        let mut guard = self
-            .grok_bot_call_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.retain(|(w, _)| w != &wire_id);
-        while guard.len() >= MAX_REMEMBERED_CALL_IDS {
-            let _ = guard.pop_front();
-        }
-        guard.push_back((wire_id, original_id));
-    }
-
-    pub(crate) fn resolve_grok_bot_call_id(&self, wire_id: &str) -> Option<String> {
-        let guard = self
-            .grok_bot_call_ids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard
-            .iter()
-            .rev()
-            .find(|(w, _)| w == wire_id)
-            .map(|(_, orig)| orig.clone())
     }
 
     /// Resolves a `GrokBot` [`ProviderProfileConfig`] (together with its resolved secret and

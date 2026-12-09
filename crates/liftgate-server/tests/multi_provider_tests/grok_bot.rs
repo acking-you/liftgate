@@ -800,6 +800,11 @@ async fn grok_bot_responses_and_messages_stream_deltas_and_resume_client_tools()
         .unwrap()
         .to_owned();
 
+    assert!(
+        call_id.starts_with("call_gb_"),
+        "OpenAI keeps the upstream call ID"
+    );
+
     // Turn 2: supply `function_call_output` -> resumes suspended `desktop_mcp_op` and streams diffed `reply_preview` deltas!
     let resp2 = router
         .clone()
@@ -904,6 +909,7 @@ async fn grok_bot_responses_and_messages_stream_deltas_and_resume_client_tools()
         .find(|v| v["type"] == "content_block_start" && v["content_block"]["type"] == "tool_use")
         .and_then(|v| v["content_block"]["id"].as_str().map(str::to_owned))
         .expect("Anthropic tool_use id");
+    assert!(tool_use_id.starts_with("toolu_lg_gb_v1_"));
 
     let anth2 = router
         .clone()
@@ -1558,7 +1564,7 @@ async fn grok_bot_anthropic_three_turn_tool_and_followup_keeps_same_agent_and_se
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(toolu_id.starts_with("toolu_"), "got {toolu_id}");
+    assert!(toolu_id.starts_with("toolu_lg_gb_v1_"), "got {toolu_id}");
 
     // Turn 2: Anthropic client echoes `tool_use` + `tool_result` (`toolu_*`).
     let resp2 = router

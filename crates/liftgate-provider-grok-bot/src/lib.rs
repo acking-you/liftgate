@@ -32,5 +32,5 @@ pub use worker::{
     DEFAULT_MUX_READY_TIMEOUT, DEFAULT_TURN_STEP_TIMEOUT, DEFAULT_WARM_SESSION_IDLE_TTL,
     GrokBotImageAttachment, GrokBotInstanceWorker, GrokBotPoolOptions, GrokBotStreamEvent,
     GrokBotToolHandler, GrokBotToolResult, GrokBotTurnRequest, GrokBotTurnStream,
-    PARALLEL_TOOL_CALL_SETTLE_WINDOW,
+    PARALLEL_TOOL_CALL_SETTLE_WINDOW, anthropic_grok_bot_tool_id,
 };

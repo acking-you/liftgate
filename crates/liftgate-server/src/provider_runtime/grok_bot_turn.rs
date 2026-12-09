@@ -84,26 +84,6 @@ pub(super) fn map_grok_bot_error_to_gateway(
     }
 }
 
-fn restore_anthropic_grok_bot_call_ids(
-    registry: &ProviderRuntimeRegistry,
-    messages: &mut [CanonicalMessage],
-) {
-    for msg in messages {
-        for part in &mut msg.parts {
-            let call_id = match part {
-                CanonicalPart::ToolCall { call_id, .. }
-                | CanonicalPart::ToolResult { call_id, .. } => call_id,
-                _ => continue,
-            };
-            if let Some(original) = registry.resolve_grok_bot_call_id(call_id) {
-                *call_id = original;
-            } else if let Some(rest) = call_id.strip_prefix("toolu_") {
-                *call_id = format!("call_{rest}");
-            }
-        }
-    }
-}
-
 fn direct_forwarded_tools(client_tools: &[CanonicalToolSpec]) -> Vec<CapturedForwardedTool> {
     client_tools
         .iter()
@@ -334,9 +314,6 @@ pub(super) async fn execute_grok_bot_turn(
         &rendered_cow,
         resolved.optimization.strip_billing_noise,
     );
-    if matches!(protocol, TaskProtocol::AnthropicMessages) {
-        restore_anthropic_grok_bot_call_ids(&registry, &mut conv_msgs);
-    }
     let harness_sys_block_count = sys_blocks.len();
 
     let tool_outputs: Arc<HashMap<String, String>> = Arc::new(
@@ -431,6 +408,7 @@ pub(super) async fn execute_grok_bot_turn(
         explicit_prompt_text: None,
         explicit_images: Vec::new(),
         explicit_tool_results: Vec::new(),
+        anthropic_tool_ids: matches!(protocol, TaskProtocol::AnthropicMessages),
         client_tools: effective_client_tools.clone(),
         virtualized_catalog,
         local_tool_handler,
@@ -531,20 +509,15 @@ pub(super) async fn execute_grok_bot_turn(
                         arguments: arguments_json.clone(),
                         is_custom,
                     });
-                    if matches!(protocol, TaskProtocol::AnthropicMessages) {
-                        let toolu_id = if id.starts_with("toolu_") {
-                            id.clone()
-                        } else {
-                            format!("toolu_{}", id.strip_prefix("call_").unwrap_or(&id))
-                        };
-                        telemetry_for_worker
-                            .provider_registry()
-                            .remember_grok_bot_call_id(toolu_id, id.clone());
-                    }
+                    let wire_id = if matches!(protocol, TaskProtocol::AnthropicMessages) {
+                        liftgate_provider_grok_bot::anthropic_grok_bot_tool_id(&id)
+                    } else {
+                        id
+                    };
                     stop_reason = "tool_use".to_owned();
                     if events_tx
                         .send(TurnEvent::ClientToolCall {
-                            call_id: id,
+                            call_id: wire_id,
                             name,
                             arguments: arguments_json,
                             is_custom,

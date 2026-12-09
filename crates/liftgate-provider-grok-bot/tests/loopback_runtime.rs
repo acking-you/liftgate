@@ -1522,6 +1522,15 @@ async fn cold_and_warm_streaming_with_reply_preview_diffing_blobs_omitted_rows_a
 
 #[tokio::test]
 async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_continuation() {
+    assert_mcp_parallel_roundtrip(false).await;
+}
+
+#[tokio::test]
+async fn anthropic_grok_bot_colliding_native_ids_resume_exactly_in_full_history() {
+    assert_mcp_parallel_roundtrip(true).await;
+}
+
+async fn assert_mcp_parallel_roundtrip(anthropic: bool) {
     let state = MockServerState::new("tok_mcp", "tok_mcp_2");
     state.fail_submit_once.store(true, Ordering::SeqCst);
     let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
@@ -1650,7 +1659,7 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
                         server: server_stub.clone(),
                         tool_name: "read_file".to_owned(),
                         args: read_args,
-                        tool_call_id: Some("call_read_1".to_owned()),
+                        tool_call_id: Some("X".to_owned()),
                     },
                 );
 
@@ -1663,8 +1672,19 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
                         server_identifier: "lg".to_owned(),
                         server: server_stub.clone(),
                         tool_name: "bash".to_owned(),
+                        args: bash_args.clone(),
+                        tool_call_id: Some("call_X".to_owned()),
+                    },
+                );
+                st.enqueue_desktop_mcp_op(
+                    "q-call-3",
+                    "req-call-3",
+                    &DesktopMcpOp::CallTool {
+                        server_identifier: "lg".to_owned(),
+                        server: server_stub.clone(),
+                        tool_name: "bash".to_owned(),
                         args: bash_args,
-                        tool_call_id: Some("call_bash_2".to_owned()),
+                        tool_call_id: Some("toolu_X".to_owned()),
                     },
                 );
             }
@@ -1748,6 +1768,7 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
                 conversation_key: Some("conv-mcp-1".to_owned()),
                 response_id: Some("resp_mcp_1".to_owned()),
                 messages: turn1_msgs.clone(),
+                anthropic_tool_ids: anthropic,
                 client_tools: client_tools.clone(),
                 virtualized_catalog: Some(catalog.clone()),
                 ..GrokBotTurnRequest::default()
@@ -1790,7 +1811,7 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
         .collect();
     assert_eq!(
         tool_calls,
-        vec![("call_read_1", "read_file"), ("call_bash_2", "bash")]
+        vec![("X", "read_file"), ("call_X", "bash"), ("toolu_X", "bash")]
     );
     assert_eq!(
         events1.last(),
@@ -1820,6 +1841,84 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
         }
     }
 
+    let wire = |raw: &str| {
+        if anthropic {
+            liftgate_provider_grok_bot::anthropic_grok_bot_tool_id(raw)
+        } else {
+            raw.to_owned()
+        }
+    };
+    if anthropic {
+        let result = pool
+            .execute_turn(
+                &cfg,
+                GrokBotTurnRequest {
+                    anthropic_tool_ids: true,
+                    conversation_key: Some("conv-mcp-1".into()),
+                    previous_response_id: Some("resp_mcp_1".into()),
+                    explicit_tool_results: vec![GrokBotToolResult {
+                        call_id: "toolu_X".into(),
+                        output: "ambiguous output".into(),
+                        is_error: false,
+                        images: Vec::new(),
+                    }],
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(GrokBotRuntimeError::UnresolvedSuspendedToolResults)
+        ));
+        assert_eq!(
+            state.sent_messages.lock().unwrap().len(),
+            1,
+            "no cold replay"
+        );
+        assert_eq!(
+            state.submitted_responses.lock().unwrap().len(),
+            2,
+            "no native submit"
+        );
+        assert_eq!(
+            pool.resolve_worker(&cfg).warm_session_count(),
+            1,
+            "original lease stays available"
+        );
+    }
+    let mut history = turn1_msgs;
+    history.push(CanonicalMessage {
+        role: CanonicalRole::Assistant,
+        parts: events1
+            .iter()
+            .filter_map(|event| match event {
+                GrokBotStreamEvent::ToolCall {
+                    id,
+                    name,
+                    arguments_json,
+                    is_custom,
+                    ..
+                } => Some(CanonicalPart::ToolCall {
+                    call_id: wire(id),
+                    name: name.clone(),
+                    arguments: arguments_json.clone(),
+                    is_custom: *is_custom,
+                }),
+                _ => None,
+            })
+            .collect(),
+    });
+    history.push(CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: ["toolu_X", "call_X", "X"]
+            .into_iter()
+            .map(|id| CanonicalPart::ToolResult {
+                call_id: wire(id),
+                output: format!("canonical-{id}"),
+                is_error: false,
+            })
+            .collect(),
+    });
     // Turn 2: supply resumed tool outputs (including an image block!) and verify continuation
     // wakes via `SubmitGrokBotUserComputerResponses` WITHOUT a second `SendGrokBotUserMessage`!
     let mut stream2 = pool
@@ -1830,22 +1929,30 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
                 conversation_key: Some("conv-mcp-1".to_owned()),
                 previous_response_id: Some("resp_mcp_1".to_owned()),
                 response_id: Some("resp_mcp_2".to_owned()),
+                anthropic_tool_ids: anthropic,
+                messages: history,
                 explicit_tool_results: vec![
                     GrokBotToolResult {
-                        call_id: "call_read_1".to_owned(),
-                        output: "[workspace]\nresolver = \"3\"".to_owned(),
+                        call_id: wire("toolu_X"),
+                        output: "third distinct".into(),
                         is_error: false,
                         images: Vec::new(),
                     },
                     GrokBotToolResult {
-                        call_id: "call_bash_2".to_owned(),
-                        output: "test result: ok".to_owned(),
+                        call_id: wire("call_X"),
+                        output: "test result: ok".into(),
                         is_error: false,
                         images: vec![GrokBotImageAttachment {
                             file_name: None,
-                            media_type: "image/png".to_owned(),
-                            data_base64: "AAECAw==".to_owned(),
+                            media_type: "image/png".into(),
+                            data_base64: "AAECAw==".into(),
                         }],
+                    },
+                    GrokBotToolResult {
+                        call_id: wire("X"),
+                        output: "first distinct".into(),
+                        is_error: false,
+                        images: Vec::new(),
                     },
                 ],
                 client_tools: client_tools.clone(),
@@ -1878,7 +1985,20 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
     {
         let submitted = state.submitted_responses.lock().unwrap();
         let turn2_submit = submitted.last().expect("Turn 2 submit");
-        assert_eq!(turn2_submit.frames.len(), 2);
+        assert_eq!(turn2_submit.frames.len(), 3);
+        for (frame, (expected_id, expected_text)) in turn2_submit.frames.iter().zip([
+            ("req-call-1", "first distinct"),
+            ("req-call-2", "test result: ok"),
+            ("req-call-3", "third distinct"),
+        ]) {
+            assert_eq!(frame.request_id, expected_id);
+            let liftgate_grok_bot_proto::messages::GrokBotUserComputerResponsePayload::DesktopMcpResult(payload) = frame.frame.as_ref().unwrap() else { panic!("expected desktop MCP result") };
+            let parsed: DesktopMcpResult = serde_json::from_str(&payload.result_json).unwrap();
+            assert!(
+                matches!(parsed, DesktopMcpResult::ToolSuccess { content, .. }
+                if matches!(content.first(), Some(DesktopMcpContentBlock::Text { text }) if text == expected_text))
+            );
+        }
         let res2_json = match turn2_submit.frames[1].frame.as_ref().unwrap() {
             liftgate_grok_bot_proto::messages::GrokBotUserComputerResponsePayload::DesktopMcpResult(r) => &r.result_json,
             other => panic!("expected DesktopMcpResult, got {other:?}"),
