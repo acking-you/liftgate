@@ -20,7 +20,7 @@ struct Session {
     opened: Option<(LoginSessionId, LoginStatus)>,
     /// Set once the instance exists: from then on a cancel no longer stops the sign-in.
     committed: std::sync::atomic::AtomicBool,
-    probe_settled: std::sync::atomic::AtomicBool,
+    probe_verdict: std::sync::Mutex<Option<(LoginState, Option<String>)>>,
 }
 
 impl Session {
@@ -33,7 +33,7 @@ impl Session {
             root,
             opened,
             committed: std::sync::atomic::AtomicBool::new(false),
-            probe_settled: std::sync::atomic::AtomicBool::new(false),
+            probe_verdict: std::sync::Mutex::new(None),
         }
     }
 
@@ -51,11 +51,30 @@ impl Session {
         let state = match err {
             CliError::LoginCancelled { .. } => LoginState::Cancelled,
             CliError::LoginChecksInterrupted { .. } => LoginState::SavedUnverified,
-            // The final verdict was recorded before awaiting reload.
-            CliError::LoginReloadInterrupted { .. } => return,
+            CliError::LoginReloadInterrupted { .. } => {
+                if let Some((verdict, reason)) = self.probe_verdict().take() {
+                    let state = if verdict == LoginState::Ready {
+                        LoginState::VerifiedReloadUnconfirmed
+                    } else {
+                        verdict
+                    };
+                    let message = match reason {
+                        Some(reason) => format!("{reason}; {err}"),
+                        None => err.to_string(),
+                    };
+                    self.record(state, Some(message));
+                }
+                return;
+            }
             _ => LoginState::Failed,
         };
         self.record(state, Some(err.to_string()));
+    }
+
+    fn probe_verdict(&self) -> std::sync::MutexGuard<'_, Option<(LoginState, Option<String>)>> {
+        self.probe_verdict
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether the dashboard has cancelled the sign-in while it can still stop.
@@ -260,7 +279,7 @@ impl LoginRun<'_> {
         // are synchronous; cancellation drops waits without rolling back saves.
         tokio::select! {
             biased;
-            () = interrupt => Err(if self.session.probe_settled.load(std::sync::atomic::Ordering::Relaxed) {
+            () = interrupt => Err(if self.session.probe_verdict().is_some() {
                 CliError::LoginReloadInterrupted { id }
             } else if self.session.committed.load(std::sync::atomic::Ordering::Relaxed) {
                 CliError::LoginChecksInterrupted { id }
@@ -408,15 +427,10 @@ impl LoginRun<'_> {
                 note.clone_from(&message);
             }
             if mode == LoginMode::GrokBotPkce {
-                self.session.record(state, message);
-                self.session
-                    .probe_settled
-                    .store(true, std::sync::atomic::Ordering::Relaxed);
-                sync = self.link.sync_local_change().await;
-            } else {
-                sync = self.link.sync_local_change().await;
-                self.session.record(state, message);
+                *self.session.probe_verdict() = Some((state, message.clone()));
             }
+            sync = self.link.sync_local_change().await;
+            self.session.record(state, message);
             Some(row)
         };
         Ok(ProviderLoginReport {
@@ -1079,9 +1093,16 @@ exit 7
 
     #[derive(Clone)]
     enum MockGrokBotBehavior {
-        DeliverAfterOne404 { probe_ok: bool },
-        HoldPostLoginProbe { started: Arc<tokio::sync::Notify> },
-        HoldSecondGatewayReload { started: Arc<tokio::sync::Notify> },
+        DeliverAfterOne404 {
+            probe_ok: bool,
+        },
+        HoldPostLoginProbe {
+            started: Arc<tokio::sync::Notify>,
+        },
+        HoldSecondGatewayReload {
+            started: Arc<tokio::sync::Notify>,
+            probe_ok: bool,
+        },
         AlwaysPending404,
     }
 
@@ -1159,7 +1180,8 @@ exit 7
                     let (status, content_type, body): (&str, &str, Vec<u8>) = if path
                         == "/api/admin/providers/reload"
                     {
-                        if let MockGrokBotBehavior::HoldSecondGatewayReload { started } = &behavior
+                        if let MockGrokBotBehavior::HoldSecondGatewayReload { started, .. } =
+                            &behavior
                             && reloads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
                         {
                             started.notify_one();
@@ -1172,8 +1194,16 @@ exit 7
                         }
                         ("200 OK", "application/json", b"{}".to_vec())
                     } else if path == "/api/telemetry/providers/test" {
-                        ("502 Bad Gateway", "application/json",
-                            br#"{"kind":"synthetic_probe","error":"synthetic verification failed"}"#.to_vec())
+                        if matches!(
+                            behavior,
+                            MockGrokBotBehavior::HoldSecondGatewayReload { probe_ok: true, .. }
+                        ) {
+                            ("200 OK", "application/json",
+                                br#"{"ok":true,"provider_id":"grok-bot-2","driver":"grok_bot","latency_ms":0}"#.to_vec())
+                        } else {
+                            ("502 Bad Gateway", "application/json",
+                                br#"{"kind":"synthetic_probe","error":"synthetic verification failed"}"#.to_vec())
+                        }
                     } else if path == "/auth/poll" {
                         match behavior {
                             MockGrokBotBehavior::AlwaysPending404 => {
@@ -1287,22 +1317,28 @@ exit 7
 
     #[tokio::test]
     async fn grok_bot_pkce_interrupt_during_probe_keeps_the_saved_login() {
-        assert_post_login_interrupt(false).await;
+        assert_post_login_interrupt(None).await;
     }
 
     #[tokio::test]
     async fn grok_bot_pkce_interrupt_during_final_reload_preserves_disabled_verdict() {
-        assert_post_login_interrupt(true).await;
+        assert_post_login_interrupt(Some(false)).await;
     }
 
-    async fn assert_post_login_interrupt(after_verdict: bool) {
+    #[tokio::test]
+    async fn grok_bot_pkce_interrupt_during_final_reload_preserves_successful_verdict() {
+        assert_post_login_interrupt(Some(true)).await;
+    }
+
+    async fn assert_post_login_interrupt(verdict: Option<bool>) {
         let paths = state("grok-bot-pkce-post-login-cancel");
         let started = Arc::new(tokio::sync::Notify::new());
         let (endpoint, server) = spawn_mock_grok_bot_server(
             make_test_jwt("synthetic@example.com"),
-            if after_verdict {
+            if let Some(probe_ok) = verdict {
                 MockGrokBotBehavior::HoldSecondGatewayReload {
                     started: Arc::clone(&started),
+                    probe_ok,
                 }
             } else {
                 MockGrokBotBehavior::HoldPostLoginProbe {
@@ -1315,7 +1351,7 @@ exit 7
         let id = ProviderId::try_new("grok-bot-2").unwrap();
         let mut profile =
             liftgate_provider_instances::new_instance(id.clone(), ProviderDriverKind::GrokBot);
-        let link = if after_verdict {
+        let link = if verdict.is_some() {
             let addr = endpoint.strip_prefix("http://").unwrap().parse().unwrap();
             GatewayLink::Local(crate::client::GatewayClient::new(addr, None))
         } else {
@@ -1340,9 +1376,17 @@ exit 7
             pkce_poll_options: fast_pkce_opts(),
             cancel_poll_interval: Duration::from_millis(20),
         };
+        let interrupt = async {
+            started.notified().await;
+            assert_eq!(
+                login::load(paths.root(), &session_id).unwrap().state,
+                LoginState::Testing,
+                "the dashboard must not get a terminal status during reload or probe",
+            );
+        };
         let result = tokio::time::timeout(
             Duration::from_secs(1),
-            run.run_with_interrupt(profile, SecretInput::Stdin, started.notified()),
+            run.run_with_interrupt(profile, SecretInput::Stdin, interrupt),
         )
         .await
         .expect("must not wait for the unfinished probe");
@@ -1350,10 +1394,16 @@ exit 7
         session.record_error(&err);
         let status = login::load(paths.root(), &session_id).unwrap();
         let message = status.message.unwrap();
-        if after_verdict {
+        if let Some(probe_ok) = verdict {
             assert!(matches!(err, CliError::LoginReloadInterrupted { .. }));
-            assert_eq!(status.state, LoginState::Disabled);
-            assert!(message.contains("synthetic verification failed"));
+            if probe_ok {
+                assert_eq!(status.state, LoginState::VerifiedReloadUnconfirmed);
+                assert!(status.state.is_final());
+            } else {
+                assert_eq!(status.state, LoginState::Disabled);
+                assert!(message.contains("synthetic verification failed"));
+            }
+            assert!(message.contains("final gateway reload"));
             assert!(err.to_string().contains("final gateway reload"));
         } else {
             assert!(matches!(err, CliError::LoginChecksInterrupted { .. }));
@@ -1366,7 +1416,7 @@ exit 7
             .profile(&id)
             .expect("completed login is still persisted");
         assert_eq!(saved.auth, ApiKeySource::Stored);
-        assert_eq!(saved.enabled, !after_verdict);
+        assert_eq!(saved.enabled, verdict != Some(false));
         assert!(saved.verified_ms.is_none());
         assert!(reloaded.has_stored_key(&id));
         server.abort();
