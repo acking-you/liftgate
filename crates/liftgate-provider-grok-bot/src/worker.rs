@@ -2507,9 +2507,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 // A nonzero short acknowledgement does not identify the accepted
                 // frames. Retrying any of them could replay an already-delivered reply.
                 Ok(Ok(resp)) => {
-                    break (resp.accepted_count == 0, McpDeliveryFailure::Unconfirmed);
+                    break (
+                        can_retry && resp.accepted_count == 0,
+                        McpDeliveryFailure::Unconfirmed,
+                    );
                 }
-                Ok(Err(err)) if definite_response_rejection(&err) => {
+                Ok(Err(err)) if can_retry && definite_response_rejection(&err) => {
                     break (true, McpDeliveryFailure::Rejected);
                 }
                 Ok(Err(_)) if can_retry => can_retry = false,
@@ -5177,6 +5180,15 @@ mod tests {
 
     #[tokio::test]
     async fn short_nonzero_mcp_ack_does_not_replay_either_response() {
+        verify_ambiguous_mcp_batch(false).await;
+    }
+
+    #[tokio::test]
+    async fn zero_ack_after_ambiguous_submit_does_not_split_the_batch() {
+        verify_ambiguous_mcp_batch(true).await;
+    }
+
+    async fn verify_ambiguous_mcp_batch(fail_first: bool) {
         use liftgate_http_transport::{
             HttpByteStream, HttpBytesResponse, HttpHeadResponse, HttpJsonResponse, HttpRequestSpec,
             HttpSseStream, error::PlatformApiError,
@@ -5184,7 +5196,7 @@ mod tests {
         use std::sync::atomic::AtomicUsize;
 
         #[derive(Clone, Default)]
-        struct Mock(Arc<AtomicUsize>);
+        struct Mock(Arc<AtomicUsize>, bool);
 
         impl HttpBinaryTransport for Mock {
             async fn send_bytes(
@@ -5195,21 +5207,33 @@ mod tests {
                     req.url
                         .ends_with(RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES)
                 );
-                assert_eq!(
-                    self.0.fetch_add(1, Ordering::Relaxed),
-                    0,
-                    "must not replay either frame"
+                let attempt = self.0.fetch_add(1, Ordering::Relaxed);
+                assert!(
+                    attempt <= usize::from(self.1),
+                    "must not split or send extra batches"
                 );
                 let batch =
                     SubmitGrokBotUserComputerResponsesRequest::decode(&req.body.unwrap()).unwrap();
                 assert_eq!(batch.frames.len(), 2);
+                if self.1 && attempt == 0 {
+                    return Ok(HttpBytesResponse {
+                        status: 503,
+                        retry_after_ms: None,
+                        content_type: Some("application/json".into()),
+                        body: Bytes::from_static(
+                            br#"{"code":"unavailable","message":"synthetic ambiguity"}"#,
+                        ),
+                    });
+                }
                 Ok(HttpBytesResponse {
                     status: 200,
                     retry_after_ms: None,
                     content_type: Some("application/proto".into()),
-                    body: SubmitGrokBotUserComputerResponsesResponse { accepted_count: 1 }
-                        .encode()
-                        .into(),
+                    body: SubmitGrokBotUserComputerResponsesResponse {
+                        accepted_count: u32::from(!self.1),
+                    }
+                    .encode()
+                    .into(),
                 })
             }
             async fn open_byte_stream(
@@ -5241,7 +5265,7 @@ mod tests {
             }
         }
 
-        let transport = Mock::default();
+        let transport = Mock(Arc::default(), fail_first);
         let pool = crate::GrokBotInstancePool::with_transport(transport.clone());
         let worker = pool.resolve_worker(&GrokBotInstanceConfig::vault(
             liftgate_types::provider::ProviderId::grok_bot(),
@@ -5290,7 +5314,10 @@ mod tests {
             })
             .collect();
         worker.flush_computer_responses(&channel, responses).await;
-        assert_eq!(transport.0.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            transport.0.load(Ordering::Relaxed),
+            1 + usize::from(fail_first)
+        );
         for owner in &owners {
             assert!(owner.delivery_failed.is_cancelled());
             assert!(matches!(
