@@ -473,7 +473,7 @@ impl WarmSessionLru {
                 trailing_images,
             }
         } else if self.entries.iter().any(|entry| {
-            if !entry.is_suspended() {
+            if !entry.is_suspended() || entry.anthropic_tool_ids != turn.anthropic_tool_ids {
                 return false;
             }
             let known_key = turn
@@ -487,13 +487,12 @@ impl WarmSessionLru {
             let matching_prefix = (entry.system_fingerprint == system_fp)
                 .then(|| match_warm_session(entry, turn, None))
                 .flatten();
-            if turn.anthropic_tool_ids {
-                return known_key || matching_prefix.is_some();
-            }
-            // For OpenAI, block only a positively identified, same-protocol tool
-            // continuation. A text-only request or a rewritten full history is not
-            // evidence of an attempted native resume.
-            if !known_key || entry.anthropic_tool_ids {
+            // Only block a positively identified tool continuation, not a text turn
+            // or manually rewritten history. Anthropic can identify its slot by
+            // an intact complete prefix without transport-level chaining metadata.
+            if !known_key
+                && !(turn.anthropic_tool_ids && matching_prefix.is_some_and(|start| start > 0))
+            {
                 return false;
             }
             !turn.explicit_tool_results.is_empty()
@@ -5960,7 +5959,13 @@ mod tests {
     }
 
     #[test]
-    fn suspended_openai_slot_does_not_block_text_or_manual_history_rewrite() {
+    fn suspended_slot_does_not_block_text_rewritten_history_or_cross_protocol_turns() {
+        for anthropic in [false, true] {
+            assert_valid_cold_starts(anthropic);
+        }
+    }
+
+    fn assert_valid_cold_starts(anthropic: bool) {
         let current = CanonicalMessage {
             role: CanonicalRole::User,
             parts: vec![CanonicalPart::Text("original".into())],
@@ -5972,7 +5977,7 @@ mod tests {
             is_auto_created: false,
             native_mcp_attached: true,
             system_fingerprint: 0,
-            anthropic_tool_ids: false,
+            anthropic_tool_ids: anthropic,
             tools_fingerprint: 0,
             conversation_len: 1,
             conversation_hash: hash_conversation_prefix(&[current]),
@@ -5992,6 +5997,7 @@ mod tests {
             previous_response_id: Some("response".into()),
             conversation_key: Some("conversation".into()),
             explicit_prompt_text: Some("new text only".into()),
+            anthropic_tool_ids: anthropic,
             ..Default::default()
         };
         assert!(matches!(warm.checkout(&turn, 0).0, WarmCheckout::ColdStart));
@@ -6009,6 +6015,15 @@ mod tests {
                 }],
             },
         ];
+        assert!(matches!(warm.checkout(&turn, 0).0, WarmCheckout::ColdStart));
+        assert_eq!(warm.len(), 1);
+        turn.anthropic_tool_ids = !anthropic;
+        turn.explicit_tool_results.push(GrokBotToolResult {
+            call_id: " past_result ".into(),
+            output: "different protocol".into(),
+            is_error: false,
+            images: Vec::new(),
+        });
         assert!(matches!(warm.checkout(&turn, 0).0, WarmCheckout::ColdStart));
         assert_eq!(warm.len(), 1);
     }

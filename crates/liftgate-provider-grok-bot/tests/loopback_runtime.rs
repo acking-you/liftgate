@@ -1919,6 +1919,38 @@ async fn assert_mcp_parallel_roundtrip(anthropic: bool) {
             })
             .collect(),
     });
+    if anthropic {
+        let mut ambiguous_history = history.clone();
+        ambiguous_history.last_mut().unwrap().parts = vec![CanonicalPart::ToolResult {
+            call_id: "toolu_X".into(),
+            output: "ambiguous result without transport metadata".into(),
+            is_error: false,
+        }];
+        let result = pool
+            .execute_turn(
+                &cfg,
+                GrokBotTurnRequest {
+                    anthropic_tool_ids: true,
+                    messages: ambiguous_history,
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(GrokBotRuntimeError::UnresolvedSuspendedToolResults)
+        ));
+        assert_eq!(
+            state.sent_messages.lock().unwrap().len(),
+            1,
+            "unchanged prefix is enough to block cold replay"
+        );
+        assert_eq!(
+            state.submitted_responses.lock().unwrap().len(),
+            2,
+            "ambiguous result cannot reach native calls"
+        );
+    }
     // Turn 2: supply resumed tool outputs (including an image block!) and verify continuation
     // wakes via `SubmitGrokBotUserComputerResponses` WITHOUT a second `SendGrokBotUserMessage`!
     let mut stream2 = pool
