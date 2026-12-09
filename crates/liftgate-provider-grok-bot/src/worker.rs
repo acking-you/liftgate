@@ -49,10 +49,10 @@ use liftgate_grok_bot_proto::{
         GrokBotAgentPreference, GrokBotAgentPreferenceLayer, GrokBotAttachmentUploadMode,
         GrokBotAttachmentUploadPartChecksum, GrokBotAttachmentUploadRefusal, GrokBotClientSurface,
         GrokBotSendSource, GrokBotTranscriptCursor, GrokBotTranscriptEntry,
-        GrokBotTranscriptWatchFrame, GrokBotTranscriptWatchPayload,
-        GrokBotTranscriptWatchReplyPreview, GrokBotTranscriptWatchRows,
-        GrokBotTranscriptWatchTurnFailed, GrokBotUserComputerCapabilities,
-        GrokBotUserComputerDesktopMcpOp, GrokBotUserComputerHello,
+        GrokBotTranscriptWatchCursorTooOld, GrokBotTranscriptWatchFrame,
+        GrokBotTranscriptWatchPayload, GrokBotTranscriptWatchReplyPreview,
+        GrokBotTranscriptWatchRows, GrokBotTranscriptWatchTurnFailed,
+        GrokBotUserComputerCapabilities, GrokBotUserComputerDesktopMcpOp, GrokBotUserComputerHello,
         GrokBotUserComputerRequestPayload, GrokBotUserComputerResponseFrame,
         GrokBotUserMessageDelivery, GrokBotUserMessageInitiator, InterruptGrokBotAgentRunRequest,
         InterruptGrokBotAgentRunResponse, IssueGrokBotUserComputerCredentialRequest,
@@ -148,6 +148,7 @@ const MAX_CANCELLED_REQUEST_IDS: usize = 512;
 const MAX_TRACKED_CURSORS: usize = 256;
 /// Maximum time a shared per-instance multiplexer will wait when a single turn's bounded
 /// event queue is full before failing that turn without starving other sessions.
+const TRANSCRIPT_ROUTE_QUEUE_CAPACITY: usize = 8;
 const FANOUT_SEND_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Tuning parameters for [`crate::pool::GrokBotInstancePool`] and its per-instance workers.
@@ -739,6 +740,12 @@ impl McpDeliveryFailure {
     }
 }
 
+enum TranscriptRouteEvent {
+    Rows(GrokBotTranscriptWatchRows),
+    Recover(GrokBotTranscriptWatchCursorTooOld),
+    Event(Box<InboundMuxEvent>),
+}
+
 struct ActiveTurnRoute {
     mcp_delivery_failure: Mutex<Option<McpDeliveryFailure>>,
     order: u64,
@@ -746,6 +753,8 @@ struct ActiveTurnRoute {
     listed_tools: Arc<Vec<DesktopMcpToolInfo>>,
     evaluator: Arc<TurnToolEvaluator>,
     mux_tx: mpsc::Sender<InboundMuxEvent>,
+    transcript_tx: mpsc::Sender<TranscriptRouteEvent>,
+    transcript_failure: Mutex<Option<&'static str>>,
     delivery_failed: CancellationToken,
 }
 
@@ -1465,6 +1474,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
         let (mux_tx, mux_rx) =
             mpsc::channel::<InboundMuxEvent>(self.options.event_channel_capacity.max(64));
+        let (transcript_tx, transcript_rx) = mpsc::channel(TRANSCRIPT_ROUTE_QUEUE_CAPACITY);
         let order = self.next_turn_order.fetch_add(1, Ordering::Relaxed);
         let route = Arc::new(ActiveTurnRoute {
             mcp_delivery_failure: Mutex::new(None),
@@ -1474,7 +1484,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             listed_tools: Arc::clone(&listed_tools),
             evaluator: Arc::clone(&evaluator),
             mux_tx,
+            transcript_tx,
+            transcript_failure: Mutex::new(None),
         });
+
+        let transcript_task = {
+            let worker = Arc::clone(self);
+            let route = Arc::clone(&route);
+            tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
+                worker.run_route_transcript(route, transcript_rx).await;
+            }))
+        };
 
         lock_mutex(&self.active_turns).insert(session_id.clone(), Arc::clone(&route));
         let route_guard = ActiveTurnRouteGuard {
@@ -1529,6 +1549,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             let mut join_set = lock_mutex(&self.tasks);
             while join_set.try_join_next().is_some() {}
             join_set.spawn(async move {
+                let _transcript_task = transcript_task;
                 worker_this
                     .drive_turn_events(
                         route_guard,
@@ -2037,7 +2058,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     match next {
                         Ok(Some(frame)) => {
                             if let Some(payload) = frame.frame {
-                                self.handle_transcript_watch_payload(payload).await;
+                                self.handle_transcript_watch_payload(payload);
                             }
                         }
                         Ok(None) => break,
@@ -2068,7 +2089,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         }
     }
 
-    async fn handle_transcript_watch_payload(&self, payload: GrokBotTranscriptWatchPayload) {
+    fn handle_transcript_watch_payload(&self, payload: GrokBotTranscriptWatchPayload) {
         match payload {
             GrokBotTranscriptWatchPayload::Connected(_) => {
                 let _ = self.transcript_ready_tx.send(MuxReadiness::Connected);
@@ -2093,33 +2114,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     old.generation,
                     0,
                 );
-                if let Some(route) = self.lookup_turn_route(&old.session_id, &old.agent_id)
-                    && let Ok(listed) = self
-                        .client
-                        .call_unary::<_, ListGrokBotTranscriptEntriesResponse>(
-                            &self.config,
-                            RPC_LIST_GROK_BOT_TRANSCRIPT_ENTRIES,
-                            &ListGrokBotTranscriptEntriesRequest {
-                                agent_id: old.agent_id.clone(),
-                                generation: Some(old.generation),
-                                limit: 32,
-                                session_id: old.session_id.clone(),
-                                ..ListGrokBotTranscriptEntriesRequest::default()
-                            },
-                        )
-                        .await
-                {
-                    let mut entries = listed.entries;
-                    entries.sort_by_key(|e| e.seq);
-                    let synthetic = GrokBotTranscriptWatchRows {
-                        agent_id: old.agent_id,
-                        generation: listed.generation,
-                        entries,
-                        deletes: Vec::new(),
-                        replay: false,
-                        session_id: old.session_id,
-                    };
-                    self.dispatch_watch_rows(synthetic, Some(route)).await;
+                if let Some(route) = self.lookup_turn_route(&old.session_id, &old.agent_id) {
+                    self.enqueue_transcript(&route, TranscriptRouteEvent::Recover(old), true);
                 }
             }
             GrokBotTranscriptWatchPayload::ReplyPreview(preview) => {
@@ -2135,7 +2131,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 );
                 if let Some(route) = self.lookup_turn_route(&preview.session_id, &preview.agent_id)
                 {
-                    self.try_deliver_preview(&route, preview);
+                    self.enqueue_transcript(
+                        &route,
+                        TranscriptRouteEvent::Event(Box::new(InboundMuxEvent::ReplyPreview(
+                            preview,
+                        ))),
+                        false,
+                    );
                 }
             }
             GrokBotTranscriptWatchPayload::Rows(rows) => {
@@ -2148,8 +2150,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     replay = rows.replay,
                     "transcript watch rows"
                 );
-                let route = self.lookup_turn_route(&rows.session_id, &rows.agent_id);
-                self.dispatch_watch_rows(rows, route).await;
+                self.advance_transcript_rows(&rows);
+                if !rows.replay
+                    && let Some(route) = self.lookup_turn_route(&rows.session_id, &rows.agent_id)
+                {
+                    self.enqueue_transcript(&route, TranscriptRouteEvent::Rows(rows), true);
+                }
             }
             GrokBotTranscriptWatchPayload::AgentState(state) => {
                 for live in state.live {
@@ -2165,18 +2171,116 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         "transcript watch agent_state"
                     );
                     if let Some(route) = self.lookup_turn_route(&live.session_id, &live.agent_id) {
-                        let _ = self
-                            .deliver_to_route(&route, InboundMuxEvent::LiveState(live))
-                            .await;
+                        self.enqueue_transcript(
+                            &route,
+                            TranscriptRouteEvent::Event(Box::new(InboundMuxEvent::LiveState(live))),
+                            true,
+                        );
                     }
                 }
             }
             GrokBotTranscriptWatchPayload::TurnFailed(failed) => {
                 if let Some(route) = self.lookup_turn_route(&failed.session_id, &failed.agent_id) {
-                    let _ = self
-                        .deliver_to_route(&route, InboundMuxEvent::TurnFailed(failed))
-                        .await;
+                    self.enqueue_transcript(
+                        &route,
+                        TranscriptRouteEvent::Event(Box::new(InboundMuxEvent::TurnFailed(failed))),
+                        true,
+                    );
                 }
+            }
+        }
+    }
+
+    fn enqueue_transcript(
+        &self,
+        route: &ActiveTurnRoute,
+        event: TranscriptRouteEvent,
+        reliable: bool,
+    ) {
+        if route.delivery_failed.is_cancelled() {
+            return;
+        }
+        if matches!(
+            route.transcript_tx.try_send(event),
+            Err(mpsc::error::TrySendError::Full(_))
+        ) && reliable
+        {
+            signal_transcript_failure(route, "transcript ingress capacity");
+            tracing::warn!(instance_id = %self.config.instance_id, agent_id = %route.agent_id,
+                "transcript ingress full; terminating only the slow turn");
+        }
+    }
+
+    async fn run_route_transcript(
+        &self,
+        route: Arc<ActiveTurnRoute>,
+        mut rx: mpsc::Receiver<TranscriptRouteEvent>,
+    ) {
+        loop {
+            let process = async {
+                let Some(event) = rx.recv().await else {
+                    return false;
+                };
+                match event {
+                    TranscriptRouteEvent::Rows(rows) => {
+                        self.dispatch_watch_rows(rows, &route).await
+                    }
+                    TranscriptRouteEvent::Recover(old) => {
+                        let result = self
+                            .client
+                            .call_unary::<_, ListGrokBotTranscriptEntriesResponse>(
+                                &self.config,
+                                RPC_LIST_GROK_BOT_TRANSCRIPT_ENTRIES,
+                                &ListGrokBotTranscriptEntriesRequest {
+                                    agent_id: old.agent_id.clone(),
+                                    generation: Some(old.generation),
+                                    limit: 32,
+                                    session_id: old.session_id.clone(),
+                                    ..ListGrokBotTranscriptEntriesRequest::default()
+                                },
+                            )
+                            .await;
+                        let Ok(mut listed) = result else {
+                            signal_transcript_failure(&route, "transcript cursor recovery");
+                            return false;
+                        };
+                        listed.entries.sort_by_key(|e| e.seq);
+                        let rows = GrokBotTranscriptWatchRows {
+                            agent_id: old.agent_id,
+                            generation: listed.generation,
+                            entries: listed.entries,
+                            deletes: Vec::new(),
+                            replay: false,
+                            session_id: old.session_id,
+                        };
+                        {
+                            let active = lock_mutex(&self.active_turns);
+                            if !active.values().any(|current| Arc::ptr_eq(current, &route)) {
+                                return false;
+                            }
+                            self.advance_transcript_rows(&rows);
+                        }
+                        self.dispatch_watch_rows(rows, &route).await;
+                    }
+                    TranscriptRouteEvent::Event(event) => match *event {
+                        InboundMuxEvent::ReplyPreview(preview) => {
+                            self.try_deliver_preview(&route, preview)
+                        }
+                        event => {
+                            self.deliver_to_route(&route, event).await;
+                        }
+                    },
+                }
+                true
+            };
+            let active = tokio::select! {
+                biased;
+                () = self.cancel.cancelled() => false,
+                () = route.delivery_failed.cancelled() => false,
+                active = process => active,
+            };
+            if !active {
+                break;
             }
         }
     }
@@ -2228,11 +2332,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         }
     }
 
-    async fn dispatch_watch_rows(
-        &self,
-        rows: GrokBotTranscriptWatchRows,
-        route: Option<Arc<ActiveTurnRoute>>,
-    ) {
+    fn advance_transcript_rows(&self, rows: &GrokBotTranscriptWatchRows) {
         let max_seq = rows
             .entries
             .iter()
@@ -2246,17 +2346,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 max_seq,
             );
         }
+    }
 
-        // Historical replay rows emitted when attaching to an existing agent must advance cursors
-        // but must never leak old assistant turns into a brand-new active turn.
-        if rows.replay {
-            return;
-        }
-
-        let Some(route) = route else {
-            return;
-        };
-
+    async fn dispatch_watch_rows(&self, rows: GrokBotTranscriptWatchRows, route: &ActiveTurnRoute) {
         for entry in rows.entries {
             let Some(body_bytes) = self
                 .resolve_transcript_entry_bytes(
@@ -2267,7 +2359,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 )
                 .await
             else {
-                continue;
+                signal_transcript_failure(route, "transcript row body recovery");
+                return;
             };
 
             let Ok(parsed) = parse_transcript_entry_body(&body_bytes) else {
@@ -2276,12 +2369,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     seq = entry.seq,
                     "skipping malformed transcript row JSON"
                 );
-                continue;
+                signal_transcript_failure(route, "transcript row decode");
+                return;
             };
 
             let _ = self
                 .deliver_to_route(
-                    &route,
+                    route,
                     InboundMuxEvent::TranscriptEntry {
                         seq: entry.seq,
                         updated_seq: entry.updated_seq.max(entry.seq),
@@ -3702,13 +3796,20 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
                 () = route.delivery_failed.cancelled() => {
                     self.best_effort_interrupt_run(&agent_id, &session_id, "delivery_timeout").await;
-                    let error = lock_mutex(&route.mcp_delivery_failure).map_or_else(
-                        || GrokBotRuntimeError::Timeout {
-                            stage: "reliable event delivery",
-                            elapsed_ms: u64::try_from(FANOUT_SEND_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
-                        },
-                        McpDeliveryFailure::into_error,
-                    );
+                    let error = if let Some(stage) = *lock_mutex(&route.transcript_failure) {
+                        GrokBotRuntimeError::MultiplexerFailed {
+                            stage,
+                            source: Arc::new(GrokBotRuntimeError::Stopped),
+                        }
+                    } else {
+                        lock_mutex(&route.mcp_delivery_failure).map_or_else(
+                            || GrokBotRuntimeError::Timeout {
+                                stage: "reliable event delivery",
+                                elapsed_ms: u64::try_from(FANOUT_SEND_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                            },
+                            McpDeliveryFailure::into_error,
+                        )
+                    };
                     let _ = events_tx.send(Err(error)).await;
                     return;
                 }
@@ -5265,6 +5366,11 @@ fn is_auto_routed_model(model: &str) -> bool {
 }
 
 /// Without a hint, the requester can only be identified if precisely one route exists.
+fn signal_transcript_failure(route: &ActiveTurnRoute, stage: &'static str) {
+    lock_mutex(&route.transcript_failure).get_or_insert(stage);
+    route.delivery_failed.cancel();
+}
+
 fn signal_mcp_delivery_failure(route: &ActiveTurnRoute, failure: McpDeliveryFailure) {
     lock_mutex(&route.mcp_delivery_failure).get_or_insert(failure);
     route.delivery_failed.cancel();
@@ -5408,6 +5514,8 @@ mod tests {
                         mcp_delivery_failure: Mutex::new(None),
                         delivery_failed: CancellationToken::new(),
                         mux_tx,
+                        transcript_tx: mpsc::channel(1).0,
+                        transcript_failure: Mutex::new(None),
                     }),
                     receiver,
                 )
@@ -5468,6 +5576,8 @@ mod tests {
             mcp_delivery_failure: Mutex::new(None),
             delivery_failed: CancellationToken::new(),
             mux_tx,
+            transcript_tx: mpsc::channel(1).0,
+            transcript_failure: Mutex::new(None),
         };
         let event = || InboundMuxEvent::RequestCancelled {
             request_id: "synthetic".into(),
@@ -5519,6 +5629,8 @@ mod tests {
                     mcp_delivery_failure: Mutex::new(None),
                     delivery_failed: CancellationToken::new(),
                     mux_tx,
+                    transcript_tx: mpsc::channel(1).0,
+                    transcript_failure: Mutex::new(None),
                 },
                 rx,
             )
@@ -5615,6 +5727,8 @@ mod tests {
                         local_tool_handler: None,
                     }),
                     mux_tx,
+                    transcript_tx: mpsc::channel(1).0,
+                    transcript_failure: Mutex::new(None),
                 }),
             );
             ActiveTurnRouteGuard {

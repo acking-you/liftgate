@@ -243,6 +243,8 @@ struct MockServerState {
     submit_notify: Notify,
     blobs: Mutex<HashMap<String, Bytes>>,
     omitted_entries: Mutex<HashMap<u64, GrokBotTranscriptEntry>>,
+    hold_omitted_list: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
+    omitted_list_started: Notify,
     uploaded_put_bodies: Mutex<HashMap<String, Vec<u8>>>,
     uploaded_put_had_auth_header: AtomicBool,
     blob_get_had_auth_header: AtomicBool,
@@ -293,6 +295,8 @@ impl MockServerState {
             submit_notify: Notify::new(),
             blobs: Mutex::new(HashMap::new()),
             omitted_entries: Mutex::new(HashMap::new()),
+            hold_omitted_list: Mutex::new(None),
+            omitted_list_started: Notify::new(),
             uploaded_put_bodies: Mutex::new(HashMap::new()),
             uploaded_put_had_auth_header: AtomicBool::new(false),
             blob_get_had_auth_header: AtomicBool::new(false),
@@ -889,6 +893,14 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
         RPC_LIST_GROK_BOT_TRANSCRIPT_ENTRIES => {
             let list_req = ListGrokBotTranscriptEntriesRequest::decode(&req.body)
                 .expect("decode ListGrokBotTranscriptEntriesRequest");
+            let held = state.hold_omitted_list.lock().unwrap().take();
+            if let Some(held) = held {
+                state.omitted_list_started.notify_one();
+                tokio::time::timeout(Duration::from_secs(5), held)
+                    .await
+                    .expect("test releases held recovery")
+                    .unwrap();
+            }
             let target_seq = list_req.before_seq.unwrap_or(1).saturating_sub(1);
             let entries = state
                 .omitted_entries
@@ -2649,6 +2661,8 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
     let state = MockServerState::new("tok_conc", "tok_conc_2");
     let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
 
+    let (release_a, held_a) = tokio::sync::oneshot::channel();
+    *state.hold_omitted_list.lock().unwrap() = Some(held_a);
     let seq_counter = Arc::new(AtomicUsize::new(1));
     let seq_clone = Arc::clone(&seq_counter);
     *state.on_send.lock().unwrap() = Some(Arc::new(move |st, req| {
@@ -2664,6 +2678,26 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
         let row_seq = seq_clone.fetch_add(1, Ordering::SeqCst) as u64;
         let entry_id = format!("entry-{row_seq}");
         let tx = st.transcript_tx.lock().unwrap().clone().unwrap();
+        let omit_body = row_seq == 1;
+        if omit_body {
+            st.omitted_entries.lock().unwrap().insert(
+                row_seq,
+                GrokBotTranscriptEntry {
+                    seq: row_seq,
+                    updated_seq: row_seq,
+                    entry_kind: "send-message".into(),
+                    entry_id: Some(entry_id.clone()),
+                    body: Some(Bytes::from(
+                        json!({
+                            "id": entry_id, "kind": "send-message", "streaming": false,
+                            "message": { "type": "text", "content": reply }
+                        })
+                        .to_string(),
+                    )),
+                    ..Default::default()
+                },
+            );
+        }
         let mid = req.message_id;
         tokio::spawn(async move {
             let push = |payload: GrokBotTranscriptWatchPayload| {
@@ -2687,18 +2721,20 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
                 },
             ));
             tokio::time::sleep(Duration::from_millis(15)).await;
-            push(GrokBotTranscriptWatchPayload::ReplyPreview(
-                GrokBotTranscriptWatchReplyPreview {
-                    agent_id: agent_id.clone(),
-                    session_id: String::new(),
-                    entry_id: entry_id.clone(),
-                    seq: 1,
-                    text: reply.clone(),
-                    withdrawn: false,
-                    timestamp_ms: 100,
-                    expires_at_ms: 200,
-                },
-            ));
+            if !omit_body {
+                push(GrokBotTranscriptWatchPayload::ReplyPreview(
+                    GrokBotTranscriptWatchReplyPreview {
+                        agent_id: agent_id.clone(),
+                        session_id: String::new(),
+                        entry_id: entry_id.clone(),
+                        seq: 1,
+                        text: reply.clone(),
+                        withdrawn: false,
+                        timestamp_ms: 100,
+                        expires_at_ms: 200,
+                    },
+                ));
+            }
             push(GrokBotTranscriptWatchPayload::Rows(
                 GrokBotTranscriptWatchRows {
                     agent_id: agent_id.clone(),
@@ -2706,19 +2742,21 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
                     entries: vec![GrokBotTranscriptEntry {
                         seq: row_seq,
                         entry_kind: "send-message".to_owned(),
-                        body: Some(Bytes::from(
-                            json!({
-                                "id": entry_id,
-                                "kind": "send-message",
-                                "streaming": false,
-                                "message": { "type": "text", "content": reply }
-                            })
-                            .to_string(),
-                        )),
+                        body: (!omit_body).then(|| {
+                            Bytes::from(
+                                json!({
+                                    "id": entry_id,
+                                    "kind": "send-message",
+                                    "streaming": false,
+                                    "message": { "type": "text", "content": reply }
+                                })
+                                .to_string(),
+                            )
+                        }),
                         blob_hash: None,
                         updated_seq: row_seq,
                         entry_id: Some(entry_id),
-                        body_omitted: false,
+                        body_omitted: omit_body,
                         task_numbers: Vec::new(),
                     }],
                     deletes: Vec::new(),
@@ -2777,12 +2815,14 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
         ..GrokBotTurnRequest::default()
     };
 
-    let (res_a, res_b) = tokio::join!(
-        pool.execute_turn(&cfg, req_a),
-        pool.execute_turn(&cfg, req_b),
-    );
-    let mut stream_a = res_a.expect("session A");
-    let mut stream_b = res_b.expect("session B");
+    let mut stream_a = pool.execute_turn(&cfg, req_a).await.expect("session A");
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        state.omitted_list_started.notified(),
+    )
+    .await
+    .expect("A is blocked in the real watcher body recovery");
+    let mut stream_b = pool.execute_turn(&cfg, req_b).await.expect("session B");
 
     assert_ne!(
         stream_a.agent_id, stream_b.agent_id,
@@ -2791,9 +2831,16 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
     assert!(!stream_a.reused_warm_session);
     assert!(!stream_b.reused_warm_session);
 
-    let (ev_a, ev_b) = tokio::join!(
-        collect_turn_events(&mut stream_a),
-        collect_turn_events(&mut stream_b),
+    let ev_b = tokio::time::timeout(Duration::from_secs(2), collect_turn_events(&mut stream_b))
+        .await
+        .expect("B must complete before A is released");
+    release_a.send(()).unwrap();
+    let ev_a = collect_turn_events(&mut stream_a).await;
+    assert_eq!(
+        ev_a.as_ref().unwrap().last(),
+        Some(&GrokBotStreamEvent::Completed {
+            stop_reason: "end_turn".into()
+        })
     );
     let text_a: String = ev_a
         .expect("ev_a")
