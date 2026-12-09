@@ -221,6 +221,7 @@ struct MockServerState {
     disable_temporal: AtomicBool,
     default_requests: AtomicUsize,
     fail_submit_once: AtomicBool,
+    permanent_submit_rejections: AtomicUsize,
     created_agents: Mutex<Vec<CreateGrokBotAgentRequest>>,
     deleted_agent_ids: Mutex<Vec<String>>,
     delete_notify: Notify,
@@ -270,6 +271,7 @@ impl MockServerState {
             disable_temporal: AtomicBool::new(false),
             default_requests: AtomicUsize::new(0),
             fail_submit_once: AtomicBool::new(false),
+            permanent_submit_rejections: AtomicUsize::new(0),
             created_agents: Mutex::new(Vec::new()),
             deleted_agent_ids: Mutex::new(Vec::new()),
             delete_notify: Notify::new(),
@@ -801,6 +803,18 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
         RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES => {
             let submit_req = SubmitGrokBotUserComputerResponsesRequest::decode(&req.body)
                 .expect("decode SubmitGrokBotUserComputerResponsesRequest");
+            if submit_req
+                .frames
+                .iter()
+                .any(|frame| frame.request_id == "req-stale")
+            {
+                state
+                    .permanent_submit_rejections
+                    .fetch_add(1, Ordering::SeqCst);
+                write_http_response(socket, 400, "Bad Request", "application/json", &[],
+                    br#"{"code":"invalid_argument","message":"request no longer accepts responses"}"#).await;
+                return;
+            }
             if submit_req
                 .frames
                 .iter()
@@ -1413,7 +1427,7 @@ async fn cold_and_warm_streaming_with_reply_preview_diffing_blobs_omitted_rows_a
     assert_eq!(state.withdraw_requests.lock().unwrap().len(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_continuation() {
     let state = MockServerState::new("tok_mcp", "tok_mcp_2");
     state.fail_submit_once.store(true, Ordering::SeqCst);
@@ -1480,6 +1494,14 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
         let mut servers_map = BTreeMap::new();
         servers_map.insert("lg".to_owned(), lg_cfg);
 
+        st.enqueue_desktop_mcp_op(
+            "q-stale",
+            "req-stale",
+            &DesktopMcpOp::Unknown {
+                kind: "synthetic".into(),
+                extra: Default::default(),
+            },
+        );
         // 1. Enqueue `load_and_list`
         st.enqueue_desktop_mcp_op(
             "q-list-1",
@@ -1648,6 +1670,11 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
         kind: LocalReplyKind::Search,
     }));
 
+    assert_eq!(
+        state.permanent_submit_rejections.load(Ordering::SeqCst),
+        2,
+        "the batch and the stale request alone should be rejected; later replies must get through"
+    );
     assert!(!state.fail_submit_once.load(Ordering::SeqCst));
     assert_eq!(
         events1

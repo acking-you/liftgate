@@ -2425,6 +2425,76 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         Ok(minted)
     }
 
+    /// Only retry the already-computed payload. Permanent or exhausted failures must
+    /// not block acknowledgements or the next unrelated batch.
+    async fn flush_computer_responses(
+        &self,
+        channel: &UserComputerChannel,
+        frames: Vec<GrokBotUserComputerResponseFrame>,
+    ) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let mut req = SubmitGrokBotUserComputerResponsesRequest {
+            machine_id: channel.machine_id.clone(),
+            credential: channel.credential.clone(),
+            frames,
+        };
+        let mut can_retry = true;
+        let mut isolate = false;
+        loop {
+            let result = tokio::time::timeout_at(
+                deadline,
+                self.client
+                    .call_unary::<_, SubmitGrokBotUserComputerResponsesResponse>(
+                        &self.config,
+                        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
+                        &req,
+                    ),
+            )
+            .await;
+            match result {
+                Ok(Ok(resp)) if (resp.accepted_count as usize) >= req.frames.len() => return,
+                // Without per-frame receipts we don't know which response failed.
+                Ok(Ok(_)) => {
+                    isolate = true;
+                    break;
+                }
+                Ok(Err(err)) if definite_response_rejection(&err) => {
+                    isolate = true;
+                    break;
+                }
+                Ok(Err(_)) if can_retry => can_retry = false,
+                _ => break,
+            }
+        }
+
+        let mut failures = req.frames.len();
+        if isolate && failures > 1 {
+            // Try each request independently, bounded by the same batch deadline.
+            let frames = std::mem::take(&mut req.frames);
+            for frame in frames {
+                if tokio::time::Instant::now() >= deadline {
+                    break;
+                }
+                req.frames = vec![frame];
+                let result = tokio::time::timeout_at(
+                    deadline,
+                    self.client
+                        .call_unary::<_, SubmitGrokBotUserComputerResponsesResponse>(
+                            &self.config,
+                            RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
+                            &req,
+                        ),
+                )
+                .await;
+                if matches!(result, Ok(Ok(resp)) if resp.accepted_count > 0) {
+                    failures -= 1;
+                }
+            }
+        }
+        tracing::warn!(instance_id = %self.config.instance_id, failures,
+            "MCP response delivery failed; advancing request queue without replaying tools");
+    }
+
     async fn poll_and_dispatch_user_computer(
         &self,
         channel: &UserComputerChannel,
@@ -2434,25 +2504,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         seen_set: &mut HashSet<String>,
     ) -> Result<(), GrokBotRuntimeError> {
         loop {
-            // Flush completed responses before acknowledging or executing another batch.
             if !outbox.is_empty() {
-                let submit_req = SubmitGrokBotUserComputerResponsesRequest {
-                    machine_id: channel.machine_id.clone(),
-                    credential: channel.credential.clone(),
-                    frames: std::mem::take(outbox),
-                };
-                if let Err(err) = self
-                    .client
-                    .call_unary::<_, SubmitGrokBotUserComputerResponsesResponse>(
-                        &self.config,
-                        RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES,
-                        &submit_req,
-                    )
-                    .await
-                {
-                    *outbox = submit_req.frames;
-                    return Err(err);
-                }
+                self.flush_computer_responses(channel, std::mem::take(outbox))
+                    .await;
             }
 
             let acks = std::mem::take(pending_acks);
@@ -2521,15 +2575,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         lock_mutex(&self.cancelled_requests).insert(request_id.clone());
                         let routes: Vec<Arc<ActiveTurnRoute>> =
                             lock_mutex(&self.active_turns).values().cloned().collect();
-                        for r in routes {
-                            let _ = self
-                                .deliver_to_route(
-                                    &r,
-                                    InboundMuxEvent::RequestCancelled {
-                                        request_id: request_id.clone(),
-                                    },
-                                )
-                                .await;
+                        for route in routes {
+                            try_notify_request_cancelled(&route, &request_id);
                         }
                     }
                     _ => {
@@ -4995,6 +5042,21 @@ fn is_auto_routed_model(model: &str) -> bool {
 }
 
 /// Without a hint, the requester can only be identified if precisely one route exists.
+fn definite_response_rejection(err: &GrokBotRuntimeError) -> bool {
+    matches!(err, GrokBotRuntimeError::ConnectRpc { error, .. }
+        if matches!(error.code, ConnectErrorCode::InvalidArgument | ConnectErrorCode::NotFound
+            | ConnectErrorCode::PermissionDenied | ConnectErrorCode::FailedPrecondition
+            | ConnectErrorCode::Unimplemented | ConnectErrorCode::OutOfRange))
+}
+
+/// Broadcasts are advisory: only the matching request acts on this hint. The
+/// cancellation ledger is checked again on resumption even if the queue is full.
+fn try_notify_request_cancelled(route: &ActiveTurnRoute, id: &str) {
+    let _ = route.mux_tx.try_send(InboundMuxEvent::RequestCancelled {
+        request_id: id.to_owned(),
+    });
+}
+
 fn select_mcp_route<'a, T>(routes: &'a HashMap<String, T>, hint: Option<&str>) -> Option<&'a T> {
     match hint {
         Some(id) => routes.get(id),
@@ -5036,6 +5098,46 @@ mod tests {
         assert!(!route.delivery_failed.is_cancelled());
         assert!(!worker.deliver_to_route(&route, event()).await);
         assert!(route.delivery_failed.is_cancelled());
+    }
+
+    #[test]
+    fn request_cancellation_does_not_fail_other_full_turns() {
+        let route = || {
+            let (mux_tx, rx) = mpsc::channel(1);
+            (
+                ActiveTurnRoute {
+                    order: 0,
+                    agent_id: "test".into(),
+                    listed_tools: Arc::new(Vec::new()),
+                    evaluator: Arc::new(TurnToolEvaluator {
+                        client_tools: Vec::new(),
+                        virtualized_catalog: None,
+                        local_tool_handler: None,
+                    }),
+                    delivery_failed: CancellationToken::new(),
+                    mux_tx,
+                },
+                rx,
+            )
+        };
+        let (owner, mut owner_rx) = route();
+        let (other, mut other_rx) = route();
+        other
+            .mux_tx
+            .try_send(InboundMuxEvent::ReplyPreview(
+                GrokBotTranscriptWatchReplyPreview::default(),
+            ))
+            .unwrap();
+        try_notify_request_cancelled(&owner, "owner-request");
+        try_notify_request_cancelled(&other, "owner-request");
+        assert!(
+            matches!(owner_rx.try_recv(), Ok(InboundMuxEvent::RequestCancelled { request_id }) if request_id == "owner-request")
+        );
+        assert!(matches!(
+            other_rx.try_recv(),
+            Ok(InboundMuxEvent::ReplyPreview(_))
+        ));
+        assert!(!other.delivery_failed.is_cancelled());
     }
 
     #[test]
