@@ -154,6 +154,12 @@ pub enum GrokBotRuntimeError {
         source: Arc<GrokBotRuntimeError>,
     },
 
+    /// The current bot has a concrete preference this process previously set.
+    #[error(
+        "Grok Bot cannot switch this bot back to Auto without a supported preference reset; keep using its concrete model, or start a new unpinned conversation"
+    )]
+    AutoModelOverride,
+
     /// The runtime pool or background multiplexer stopped before the operation completed.
     #[error("Grok Bot runtime worker stopped")]
     Stopped,
@@ -194,6 +200,7 @@ impl GrokBotRuntimeError {
             | Self::Timeout { .. }
             | Self::Invalidated { .. }
             | Self::McpResponseDelivery { .. }
+            | Self::AutoModelOverride
             | Self::Stopped => false,
         }
     }
@@ -204,7 +211,7 @@ impl GrokBotRuntimeError {
     pub fn error_class(&self) -> ErrorClass {
         match self {
             Self::Auth { source } => classify_auth_error(source),
-            Self::MissingEndpoint { .. } => ErrorClass::InvalidRequest,
+            Self::MissingEndpoint { .. } | Self::AutoModelOverride => ErrorClass::InvalidRequest,
             Self::Transport { source, .. } => classify_platform_api_error(source),
             Self::ConnectRpc { error, .. } => classify_connect_wire_error(error),
             Self::Codec { .. }
@@ -288,6 +295,7 @@ impl GrokBotRuntimeError {
             | Self::Timeout { .. }
             | Self::Invalidated { .. }
             | Self::McpResponseDelivery { .. }
+            | Self::AutoModelOverride
             | Self::Stopped => None,
         }
     }
@@ -334,6 +342,7 @@ impl GrokBotRuntimeError {
             | Self::AttachmentTransfer { .. }
             | Self::Invalidated { .. }
             | Self::McpResponseDelivery { .. }
+            | Self::AutoModelOverride
             | Self::Stopped => QuotaFailure {
                 kind: QuotaFailureKind::Upstream,
                 message: "Grok Bot quota service returned an upstream error".to_owned(),

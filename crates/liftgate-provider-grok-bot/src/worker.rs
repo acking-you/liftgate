@@ -1208,6 +1208,8 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             co
         };
 
+        let requested_auto = is_auto_routed_model(turn.model.as_str().trim());
+        let mut warm_idle_on_refusal = None;
         let (
             agent_id,
             session_id,
@@ -1267,6 +1269,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 let prev_len = session.conversation_len;
                 let seq = session.last_transcript_seq;
                 let tfp = session.tools_fingerprint;
+                if requested_auto {
+                    warm_idle_on_refusal = Some(session);
+                }
                 (
                     aid,
                     sid,
@@ -1320,7 +1325,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
         // Guard any newly minted auto-created agent so early failures before spawning
         // `drive_turn_events` never leak an orphan bot.
-        let cleanup_guard = OwnedAgentRetireGuard {
+        let mut cleanup_guard = OwnedAgentRetireGuard {
             client: Arc::clone(&self.client),
             config: self.config.clone(),
             agent_id: is_auto_created.then(|| agent_id.clone()),
@@ -1331,6 +1336,19 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         // Serialize turns targeting the same `agent_id` (cancel-safe) while allowing different
         // 1-to-1 session `agent_id`s to stream concurrently over the shared watch connection.
         let agent_permit = self.acquire_agent_permit(&agent_id).await?;
+        if requested_auto && lock_mutex(&self.applied_models).contains_key(&agent_id) {
+            let session = match dispatch_plan {
+                TurnDispatchPlan::ResumeSuspended { prev_session, .. } => Some(*prev_session),
+                TurnDispatchPlan::WarmDelta { .. } => warm_idle_on_refusal,
+                TurnDispatchPlan::ColdFull => None,
+            };
+            if let Some(session) = session {
+                let evicted = lock_mutex(&self.warm_sessions).checkin(session);
+                cleanup_guard.agent_id = None;
+                self.retire_evicted_sessions(evicted);
+            }
+            return Err(GrokBotRuntimeError::AutoModelOverride);
+        }
         self.maybe_apply_model_preference(&agent_id, Some(turn.model.as_str()))
             .await;
 

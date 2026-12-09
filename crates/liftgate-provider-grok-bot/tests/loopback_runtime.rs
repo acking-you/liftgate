@@ -3251,6 +3251,42 @@ async fn pinned_agent_id_stays_visible_never_deleted_and_isolates_ephemeral_titl
         .await
         .expect("ephemeral bot must be retired via DeleteGrokBotAgent");
 
+    let resume = |model: &str, previous: &str, next: &str| GrokBotTurnRequest {
+        model: model.to_owned(),
+        previous_response_id: Some(previous.to_owned()),
+        response_id: Some(next.to_owned()),
+        explicit_prompt_text: Some("Continue pinned".to_owned()),
+        ..GrokBotTurnRequest::default()
+    };
+    let mut concrete = pool
+        .execute_turn(&cfg, resume("grok-4.7", "resp_pin_1", "resp_pin_2"))
+        .await
+        .expect("set concrete model");
+    assert!(concrete.reused_warm_session);
+    collect_turn_events(&mut concrete)
+        .await
+        .expect("concrete turn");
+    assert_eq!(state.preference_requests.lock().unwrap().len(), 1);
+    let sent_before = state.sent_messages.lock().unwrap().len();
+
+    let refused = pool
+        .execute_turn(&cfg, resume("grok-bot-auto", "resp_pin_2", "refused"))
+        .await
+        .expect_err("confirmed override cannot be cleared by this worker");
+    assert!(matches!(refused, GrokBotRuntimeError::AutoModelOverride));
+    assert_eq!(state.preference_requests.lock().unwrap().len(), 1);
+    assert_eq!(state.sent_messages.lock().unwrap().len(), sent_before);
+
+    let mut retried = pool
+        .execute_turn(&cfg, resume("grok-4.7", "resp_pin_2", "resp_pin_3"))
+        .await
+        .expect("original warm turn stays available");
+    assert!(retried.reused_warm_session);
+    assert_eq!(retried.session_id, concrete.session_id);
+    collect_turn_events(&mut retried)
+        .await
+        .expect("resume concrete model");
+
     // Clearing warm sessions must NEVER delete `user-pinned-bot-42`!
     let worker = pool.resolve_worker(&cfg);
     assert_eq!(worker.clear_warm_sessions(), 1);
