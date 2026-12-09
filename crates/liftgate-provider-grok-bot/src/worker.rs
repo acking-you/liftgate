@@ -2504,9 +2504,10 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             .await;
             match result {
                 Ok(Ok(resp)) if (resp.accepted_count as usize) >= req.frames.len() => return,
-                // Without per-frame receipts we don't know which response failed.
-                Ok(Ok(_)) => {
-                    break (true, McpDeliveryFailure::Unconfirmed);
+                // A nonzero short acknowledgement does not identify the accepted
+                // frames. Retrying any of them could replay an already-delivered reply.
+                Ok(Ok(resp)) => {
+                    break (resp.accepted_count == 0, McpDeliveryFailure::Unconfirmed);
                 }
                 Ok(Err(err)) if definite_response_rejection(&err) => {
                     break (true, McpDeliveryFailure::Rejected);
@@ -2557,8 +2558,10 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         for owner in owners.into_iter().flatten() {
             signal_mcp_delivery_failure(&owner, failure);
         }
-        tracing::warn!(instance_id = %self.config.instance_id, failures,
-            "MCP response delivery failed; advancing request queue without replaying tools");
+        if failures != 0 {
+            tracing::warn!(instance_id = %self.config.instance_id, unconfirmed_or_failed = failures,
+                "MCP response delivery could not be confirmed for every request; advancing queue without replaying tools");
+        }
     }
 
     async fn poll_and_dispatch_user_computer(
@@ -5171,6 +5174,132 @@ fn select_mcp_route<'a, T>(routes: &'a HashMap<String, T>, hint: Option<&str>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn short_nonzero_mcp_ack_does_not_replay_either_response() {
+        use liftgate_http_transport::{
+            HttpByteStream, HttpBytesResponse, HttpHeadResponse, HttpJsonResponse, HttpRequestSpec,
+            HttpSseStream, error::PlatformApiError,
+        };
+        use std::sync::atomic::AtomicUsize;
+
+        #[derive(Clone, Default)]
+        struct Mock(Arc<AtomicUsize>);
+
+        impl HttpBinaryTransport for Mock {
+            async fn send_bytes(
+                &self,
+                req: HttpRequestSpec,
+            ) -> Result<HttpBytesResponse, PlatformApiError> {
+                assert!(
+                    req.url
+                        .ends_with(RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES)
+                );
+                assert_eq!(
+                    self.0.fetch_add(1, Ordering::Relaxed),
+                    0,
+                    "must not replay either frame"
+                );
+                let batch =
+                    SubmitGrokBotUserComputerResponsesRequest::decode(&req.body.unwrap()).unwrap();
+                assert_eq!(batch.frames.len(), 2);
+                Ok(HttpBytesResponse {
+                    status: 200,
+                    retry_after_ms: None,
+                    content_type: Some("application/proto".into()),
+                    body: SubmitGrokBotUserComputerResponsesResponse { accepted_count: 1 }
+                        .encode()
+                        .into(),
+                })
+            }
+            async fn open_byte_stream(
+                &self,
+                _: HttpRequestSpec,
+            ) -> Result<HttpByteStream, PlatformApiError> {
+                panic!("unexpected streaming request")
+            }
+        }
+
+        impl HttpSseTransport for Mock {
+            async fn open_sse(
+                &self,
+                _: HttpRequestSpec,
+            ) -> Result<HttpSseStream, PlatformApiError> {
+                panic!("unexpected SSE request")
+            }
+            async fn send_buffered(
+                &self,
+                _: HttpRequestSpec,
+            ) -> Result<HttpJsonResponse, PlatformApiError> {
+                panic!("unexpected JSON request")
+            }
+            async fn send_head(
+                &self,
+                _: HttpRequestSpec,
+            ) -> Result<HttpHeadResponse, PlatformApiError> {
+                panic!("unexpected HEAD request")
+            }
+        }
+
+        let transport = Mock::default();
+        let pool = crate::GrokBotInstancePool::with_transport(transport.clone());
+        let worker = pool.resolve_worker(&GrokBotInstanceConfig::vault(
+            liftgate_types::provider::ProviderId::grok_bot(),
+            "http://127.0.0.1:1",
+            r#"{"v":1,"access_token":"synthetic-access","machine_id":"synthetic-machine"}"#,
+        ));
+        let (owners, receivers): (Vec<_>, Vec<_>) = [1, 2]
+            .into_iter()
+            .map(|order| {
+                let (mux_tx, receiver) = mpsc::channel(1);
+                (
+                    Arc::new(ActiveTurnRoute {
+                        order,
+                        agent_id: format!("synthetic-agent-{order}"),
+                        listed_tools: Arc::new(Vec::new()),
+                        evaluator: Arc::new(TurnToolEvaluator {
+                            client_tools: Vec::new(),
+                            virtualized_catalog: None,
+                            local_tool_handler: None,
+                        }),
+                        mcp_delivery_failure: Mutex::new(None),
+                        delivery_failed: CancellationToken::new(),
+                        mux_tx,
+                    }),
+                    receiver,
+                )
+            })
+            .unzip();
+        let channel = UserComputerChannel {
+            machine_id: "synthetic-machine".into(),
+            credential: "synthetic".into(),
+            presence_token: "synthetic".into(),
+        };
+        let responses = owners
+            .iter()
+            .enumerate()
+            .map(|(index, owner)| ComputerResponse {
+                frame: GrokBotUserComputerResponseFrame::desktop_mcp(
+                    format!("synthetic-{index}"),
+                    &DesktopMcpResult::Error {
+                        error: "synthetic result".into(),
+                    },
+                )
+                .unwrap(),
+                owner: Some(Arc::clone(owner)),
+            })
+            .collect();
+        worker.flush_computer_responses(&channel, responses).await;
+        assert_eq!(transport.0.load(Ordering::Relaxed), 1);
+        for owner in &owners {
+            assert!(owner.delivery_failed.is_cancelled());
+            assert!(matches!(
+                *lock_mutex(&owner.mcp_delivery_failure),
+                Some(McpDeliveryFailure::Unconfirmed)
+            ));
+        }
+        drop(receivers);
+    }
 
     #[tokio::test]
     async fn full_route_loses_previews_but_signals_failure_on_reliable_event_loss() {
