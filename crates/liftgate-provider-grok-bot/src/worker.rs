@@ -429,61 +429,43 @@ impl WarmSessionLru {
         let now = Instant::now();
         let evicted = self.prune_expired(now);
 
-        let supplied_results = collect_supplied_tool_results(turn, None);
-
-        // 1. Suspended tool-continuation match (highest priority).
-        let mut suspended_match: Option<(usize, usize)> = None;
-        for (idx, entry) in self.entries.iter().enumerate().rev() {
-            if entry.is_suspended()
-                && entry.system_fingerprint == system_fp
-                && let Some(delta_start) = matches_suspended_session(entry, turn, &supplied_results)
-            {
-                suspended_match = Some((idx, delta_start));
-                break;
-            }
-        }
-        if let Some((idx, delta_start)) = suspended_match
-            && let Some(session) = self.entries.remove(idx)
-        {
-            let results = collect_supplied_tool_results(turn, Some(delta_start));
+        let supplied_results = std::cell::OnceCell::new();
+        // Continue suspended tool calls before idle turns, newest first within either state.
+        let take_match = |entries: &mut VecDeque<WarmGrokBotSession>, suspended: bool| {
+            let (idx, delta_start) =
+                entries.iter().enumerate().rev().find_map(|(idx, entry)| {
+                    if entry.is_suspended() != suspended || entry.system_fingerprint != system_fp {
+                        return None;
+                    }
+                    let results = suspended.then(|| {
+                        supplied_results
+                            .get_or_init(|| collect_supplied_tool_results(turn, None))
+                            .as_slice()
+                    });
+                    Some((idx, match_warm_session(entry, turn, results)?))
+                })?;
+            Some((entries.remove(idx)?, delta_start))
+        };
+        let checkout = if let Some((session, delta_start)) = take_match(&mut self.entries, true) {
+            let tool_results = collect_supplied_tool_results(turn, Some(delta_start));
             let (trailing_text, trailing_images) =
                 extract_trailing_user_notes_and_images(turn, delta_start);
-            return (
-                WarmCheckout::ResumedSuspended {
-                    session,
-                    delta_start,
-                    tool_results: results,
-                    trailing_text,
-                    trailing_images,
-                },
-                evicted,
-            );
-        }
-
-        // 2. Idle warm session match at a turn boundary.
-        let mut idle_match: Option<(usize, usize)> = None;
-        for (idx, entry) in self.entries.iter().enumerate().rev() {
-            if !entry.is_suspended()
-                && entry.system_fingerprint == system_fp
-                && let Some(delta_start) = matches_idle_warm_session(entry, turn)
-            {
-                idle_match = Some((idx, delta_start));
-                break;
+            WarmCheckout::ResumedSuspended {
+                session,
+                delta_start,
+                tool_results,
+                trailing_text,
+                trailing_images,
             }
-        }
-        if let Some((idx, delta_start)) = idle_match
-            && let Some(session) = self.entries.remove(idx)
-        {
-            return (
-                WarmCheckout::WarmIdle {
-                    session,
-                    delta_start,
-                },
-                evicted,
-            );
-        }
-
-        (WarmCheckout::ColdStart, evicted)
+        } else if let Some((session, delta_start)) = take_match(&mut self.entries, false) {
+            WarmCheckout::WarmIdle {
+                session,
+                delta_start,
+            }
+        } else {
+            WarmCheckout::ColdStart
+        };
+        (checkout, evicted)
     }
 
     fn checkin(&mut self, mut session: WarmGrokBotSession) -> Vec<WarmGrokBotSession> {
@@ -1876,50 +1858,41 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             };
 
             let mut stream = match opened {
-                Ok((s, _)) => {
+                Ok((stream, _)) => {
                     attempt = 0;
                     let _ = self.transcript_ready_tx.send(MuxReadiness::Connected);
-                    s
+                    Some(stream)
                 }
                 Err(err) => {
                     let _ = self
                         .transcript_ready_tx
                         .send(MuxReadiness::Failed(Arc::new(err)));
-                    attempt = attempt.saturating_add(1);
-                    let delay = compute_jittered_backoff(
-                        attempt,
-                        self.options.reconnect_initial_backoff,
-                        self.options.reconnect_max_backoff,
-                        self.client.now_ms(),
-                    );
-                    tokio::select! {
-                        biased;
-                        () = self.cancel.cancelled() => return,
-                        () = tokio::time::sleep(delay) => continue,
-                    }
+                    None
                 }
             };
 
-            loop {
-                let next = tokio::select! {
-                    biased;
-                    () = self.cancel.cancelled() => return,
-                    msg = stream.next_message() => msg,
-                };
-                match next {
-                    Ok(Some(frame)) => {
-                        if let Some(payload) = frame.frame {
-                            self.handle_transcript_watch_payload(payload).await;
+            if let Some(stream) = &mut stream {
+                loop {
+                    let next = tokio::select! {
+                        biased;
+                        () = self.cancel.cancelled() => return,
+                        msg = stream.next_message() => msg,
+                    };
+                    match next {
+                        Ok(Some(frame)) => {
+                            if let Some(payload) = frame.frame {
+                                self.handle_transcript_watch_payload(payload).await;
+                            }
                         }
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        tracing::debug!(
-                            instance_id = %self.config.instance_id,
-                            ?err,
-                            "WatchGrokBotTranscripts stream ended; scheduling reconnect"
-                        );
-                        break;
+                        Ok(None) => break,
+                        Err(err) => {
+                            tracing::debug!(
+                                instance_id = %self.config.instance_id,
+                                ?err,
+                                "WatchGrokBotTranscripts stream ended; scheduling reconnect"
+                            );
+                            break;
+                        }
                     }
                 }
             }
@@ -4066,26 +4039,29 @@ impl PreviewTracker {
         }
         self.seen_any = true;
         self.last_seq = seq;
-        if withdrawn || text.is_empty() {
+        if withdrawn {
             return None;
         }
+        self.update_text(text)
+    }
 
+    fn update_text(&mut self, text: &str) -> Option<String> {
+        if text.is_empty() {
+            return None;
+        }
         if let Some(delta) = text.strip_prefix(&self.emitted_text) {
-            if delta.is_empty() {
-                return None;
-            }
-            let out = delta.to_owned();
             self.emitted_text.push_str(delta);
-            return Some(out);
+            return (!delta.is_empty()).then(|| delta.to_owned());
         }
 
-        // If upstream revised earlier whitespace/characters, emit only newly appended suffix
-        // beyond the longest char-aligned prefix or beyond already emitted char length.
-        let emitted_chars = self.emitted_text.chars().count();
-        let new_chars: String = text.chars().skip(emitted_chars).collect();
+        // For a correction, only emit characters beyond the previous displayed length.
+        let suffix: String = text
+            .chars()
+            .skip(self.emitted_text.chars().count())
+            .collect();
         self.emitted_text.clear();
         self.emitted_text.push_str(text);
-        (!new_chars.is_empty()).then_some(new_chars)
+        (!suffix.is_empty()).then_some(suffix)
     }
 }
 
@@ -4107,22 +4083,10 @@ fn flush_row_against_preview(
         trackers.insert(entry_key.to_owned(), moved);
     }
 
-    let tracker = trackers.entry(entry_key.to_owned()).or_default();
-    if let Some(remainder) = full_text.strip_prefix(&tracker.emitted_text) {
-        if remainder.is_empty() {
-            return None;
-        }
-        let out = remainder.to_owned();
-        tracker.emitted_text.clear();
-        tracker.emitted_text.push_str(full_text);
-        return Some(out);
-    }
-
-    let emitted_chars = tracker.emitted_text.chars().count();
-    let suffix: String = full_text.chars().skip(emitted_chars).collect();
-    tracker.emitted_text.clear();
-    tracker.emitted_text.push_str(full_text);
-    (!suffix.is_empty()).then_some(suffix)
+    trackers
+        .entry(entry_key.to_owned())
+        .or_default()
+        .update_text(full_text)
 }
 
 async fn wait_for_mux_ready(
@@ -4596,136 +4560,70 @@ fn extract_trailing_user_notes_and_images(
     (text, images)
 }
 
-fn matches_suspended_session(
+fn match_warm_session(
     entry: &WarmGrokBotSession,
     turn: &GrokBotTurnRequest,
-    all_supplied_results: &[GrokBotToolResult],
+    suspended_results: Option<&[GrokBotToolResult]>,
 ) -> Option<usize> {
-    if entry.suspended_calls.is_empty() || all_supplied_results.is_empty() {
+    let covers_suspended_calls = |results: &[GrokBotToolResult]| {
+        entry.suspended_calls.iter().all(|call| {
+            let expected = normalize_tool_call_stem(&call.call_id);
+            results
+                .iter()
+                .any(|result| normalize_tool_call_stem(&result.call_id) == expected)
+        })
+    };
+    if suspended_results
+        .is_some_and(|results| entry.suspended_calls.is_empty() || results.is_empty())
+    {
         return None;
     }
 
-    if !turn.messages.is_empty() {
-        if entry.conversation_len > 0 && turn.messages.len() > entry.conversation_len {
-            let delta_results = collect_supplied_tool_results(turn, Some(entry.conversation_len));
-            let covers_all = entry.suspended_calls.iter().all(|c| {
-                let expected = normalize_tool_call_stem(&c.call_id);
-                delta_results
-                    .iter()
-                    .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
-            });
-            if !covers_all {
-                return None;
-            }
-            // Always verify strict prefix integrity when full history is present so `/compact`
-            // or rewritten earlier turns never falsely resume a stale warm session.
-            let prefix = turn.messages.get(..entry.conversation_len)?;
-            if entry.conversation_hash != 0
-                && hash_conversation_prefix(prefix) == entry.conversation_hash
-            {
-                return Some(entry.conversation_len);
-            }
+    if entry.conversation_len > 0 && turn.messages.len() > entry.conversation_len {
+        if suspended_results.is_some()
+            && !covers_suspended_calls(&collect_supplied_tool_results(
+                turn,
+                Some(entry.conversation_len),
+            ))
+        {
             return None;
         }
+        // Always check full-history prefixes, even when previous_response_id is supplied.
+        let prefix = turn.messages.get(..entry.conversation_len)?;
+        return (entry.conversation_hash != 0
+            && hash_conversation_prefix(prefix) == entry.conversation_hash)
+            .then_some(entry.conversation_len);
+    }
 
-        // Direct delta-only `previous_response_id` continuation (caller sent only the new
-        // tool-result user message(s), with no historical assistant turn).
-        if let Some(prev_id) = turn.previous_response_id.as_deref()
-            && entry.last_response_id.as_deref() == Some(prev_id)
+    let previous_response_matches = turn
+        .previous_response_id
+        .as_ref()
+        .is_some_and(|id| entry.last_response_id.as_ref() == Some(id));
+    if !turn.messages.is_empty() {
+        // A delta-only call has no assistant history; a shorter rewritten history must cold start.
+        return (previous_response_matches
             && !turn
                 .messages
                 .iter()
-                .any(|m| m.role == CanonicalRole::Assistant)
-        {
-            let covers_all = entry.suspended_calls.iter().all(|c| {
-                let expected = normalize_tool_call_stem(&c.call_id);
-                all_supplied_results
-                    .iter()
-                    .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
-            });
-            if covers_all {
-                return Some(0);
-            }
-        }
-        return None;
+                .any(|message| message.role == CanonicalRole::Assistant)
+            && suspended_results.is_none_or(covers_suspended_calls))
+        .then_some(0);
     }
 
-    // Direct explicit-fields mode (`turn.messages` empty).
-    let covers_all = entry.suspended_calls.iter().all(|c| {
-        let expected = normalize_tool_call_stem(&c.call_id);
-        all_supplied_results
-            .iter()
-            .any(|r| normalize_tool_call_stem(&r.call_id) == expected)
-    });
-    if !covers_all {
-        return None;
-    }
-    if let Some(prev_id) = turn.previous_response_id.as_deref()
-        && entry.last_response_id.as_deref() == Some(prev_id)
-    {
-        return Some(0);
-    }
-    if let Some(key) = turn.conversation_key.as_deref()
-        && entry.conversation_key.as_deref() == Some(key)
-    {
-        return Some(0);
-    }
-    None
-}
-
-fn matches_idle_warm_session(
-    entry: &WarmGrokBotSession,
-    turn: &GrokBotTurnRequest,
-) -> Option<usize> {
-    if !turn.messages.is_empty() {
-        if entry.conversation_len > 0 && turn.messages.len() > entry.conversation_len {
-            // Always verify strict prefix hash integrity (even when `previous_response_id` is
-            // supplied) so `/compact` or edited history cleanly cold-starts a fresh 1-to-1 bot.
-            let prefix = turn.messages.get(..entry.conversation_len)?;
-            if entry.conversation_hash != 0
-                && hash_conversation_prefix(prefix) == entry.conversation_hash
-            {
-                return Some(entry.conversation_len);
-            }
-            return None;
-        }
-
-        // Delta-only continuation from a direct caller passing `previous_response_id` without
-        // prepending prior turns (never matches if an assistant turn is present in `messages`,
-        // which indicates a shorter rewritten/compacted full history).
-        if let Some(prev_id) = turn.previous_response_id.as_deref()
-            && entry.last_response_id.as_deref() == Some(prev_id)
-            && !turn
-                .messages
-                .iter()
-                .any(|m| m.role == CanonicalRole::Assistant)
-        {
-            return Some(0);
-        }
-        return None;
-    }
-
-    // Direct explicit-prompt mode (`turn.messages` empty): match by `previous_response_id` or `conversation_key`.
-    let has_prompt = turn
-        .explicit_prompt_text
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        || !turn.explicit_images.is_empty()
-        || !turn.explicit_tool_results.is_empty();
-    if !has_prompt {
-        return None;
-    }
-    if let Some(prev_id) = turn.previous_response_id.as_deref()
-        && entry.last_response_id.as_deref() == Some(prev_id)
-    {
-        return Some(0);
-    }
-    if let Some(key) = turn.conversation_key.as_deref()
-        && entry.conversation_key.as_deref() == Some(key)
-    {
-        return Some(0);
-    }
-    None
+    let has_input = if let Some(results) = suspended_results {
+        covers_suspended_calls(results)
+    } else {
+        turn.explicit_prompt_text
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+            || !turn.explicit_images.is_empty()
+            || !turn.explicit_tool_results.is_empty()
+    };
+    let conversation_matches = turn
+        .conversation_key
+        .as_ref()
+        .is_some_and(|key| entry.conversation_key.as_ref() == Some(key));
+    (has_input && (previous_response_matches || conversation_matches)).then_some(0)
 }
 
 fn render_cold_prompt_and_images(
@@ -5151,6 +5049,45 @@ mod tests {
         assert_eq!(select_mcp_route(&routes, None), None);
         assert_eq!(select_mcp_route(&routes, Some("first")), Some(&1));
         assert_eq!(select_mcp_route(&routes, Some("second")), Some(&2));
+    }
+
+    #[test]
+    fn warm_history_cannot_fall_back_to_response_id_after_prefix_changes() {
+        let original = CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text("original".to_owned())],
+        };
+        let session = WarmGrokBotSession {
+            agent_id: String::new(),
+            session_id: String::new(),
+            is_auto_created: false,
+            native_mcp_attached: false,
+            system_fingerprint: 0,
+            tools_fingerprint: 0,
+            conversation_len: 1,
+            conversation_hash: hash_conversation_prefix(std::slice::from_ref(&original)),
+            conversation_key: Some("chat".to_owned()),
+            last_response_id: Some("previous".to_owned()),
+            turn_count: 1,
+            last_transcript_seq: 0,
+            suspended_calls: Vec::new(),
+            last_active: Instant::now(),
+        };
+        let next = CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text("next".to_owned())],
+        };
+        let mut turn = GrokBotTurnRequest {
+            previous_response_id: Some("previous".to_owned()),
+            messages: vec![original, next.clone()],
+            ..GrokBotTurnRequest::default()
+        };
+
+        assert_eq!(match_warm_session(&session, &turn, None), Some(1));
+        turn.messages = vec![next.clone(), next.clone()];
+        assert_eq!(match_warm_session(&session, &turn, None), None);
+        turn.messages = vec![next];
+        assert_eq!(match_warm_session(&session, &turn, None), Some(0));
     }
 
     #[test]
