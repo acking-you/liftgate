@@ -218,6 +218,9 @@ struct MockServerState {
     oauth_refresh_count: AtomicUsize,
     runtime_caps_count: AtomicUsize,
     create_temporal_count: AtomicUsize,
+    disable_temporal: AtomicBool,
+    default_requests: AtomicUsize,
+    fail_submit_once: AtomicBool,
     created_agents: Mutex<Vec<CreateGrokBotAgentRequest>>,
     deleted_agent_ids: Mutex<Vec<String>>,
     delete_notify: Notify,
@@ -264,6 +267,9 @@ impl MockServerState {
             oauth_refresh_count: AtomicUsize::new(0),
             runtime_caps_count: AtomicUsize::new(0),
             create_temporal_count: AtomicUsize::new(0),
+            disable_temporal: AtomicBool::new(false),
+            default_requests: AtomicUsize::new(0),
+            fail_submit_once: AtomicBool::new(false),
             created_agents: Mutex::new(Vec::new()),
             deleted_agent_ids: Mutex::new(Vec::new()),
             delete_notify: Notify::new(),
@@ -551,7 +557,7 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
             let resp = GetGrokBotRuntimeCapabilitiesResponse {
                 capabilities: Some(GrokBotRuntimeCapabilities {
                     durable_identity_enabled: true,
-                    temporal_creation_enabled: true,
+                    temporal_creation_enabled: !state.disable_temporal.load(Ordering::SeqCst),
                     agent_messaging_enabled: true,
                     ..GrokBotRuntimeCapabilities::default()
                 }),
@@ -795,6 +801,23 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
         RPC_SUBMIT_GROK_BOT_USER_COMPUTER_RESPONSES => {
             let submit_req = SubmitGrokBotUserComputerResponsesRequest::decode(&req.body)
                 .expect("decode SubmitGrokBotUserComputerResponsesRequest");
+            if submit_req
+                .frames
+                .iter()
+                .any(|f| f.request_id == "req-search-1")
+                && state.fail_submit_once.swap(false, Ordering::SeqCst)
+            {
+                write_http_response(
+                    socket,
+                    503,
+                    "Unavailable",
+                    "application/json",
+                    &[],
+                    br#"{"code":"unavailable","message":"retry response submission"}"#,
+                )
+                .await;
+                return;
+            }
             let custom_handler = state.on_submit.lock().unwrap().clone();
             let resp = if let Some(cb) = custom_handler {
                 cb(&state, submit_req.clone())
@@ -932,6 +955,9 @@ async fn handle_mock_connection(socket: &mut TcpStream, state: Arc<MockServerSta
             write_http_response(socket, 200, "OK", "application/proto", &[], &resp.encode()).await;
         }
         other => {
+            if other == liftgate_grok_bot_proto::messages::RPC_ENSURE_GROK_BOT_DEFAULT_MAIN_AGENT {
+                state.default_requests.fetch_add(1, Ordering::SeqCst);
+            }
             let body = json!({
                 "code": "unimplemented",
                 "message": format!("unimplemented RPC {other}"),
@@ -1390,6 +1416,7 @@ async fn cold_and_warm_streaming_with_reply_preview_diffing_blobs_omitted_rows_a
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_continuation() {
     let state = MockServerState::new("tok_mcp", "tok_mcp_2");
+    state.fail_submit_once.store(true, Ordering::SeqCst);
     let base_url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
 
     // Build a virtualized catalog with > 40 tools so `search_client_tools` is mounted on `lg`
@@ -1621,6 +1648,19 @@ async fn desktop_mcp_load_and_list_zero_rtt_search_parallel_suspend_and_turn2_co
         kind: LocalReplyKind::Search,
     }));
 
+    assert!(!state.fail_submit_once.load(Ordering::SeqCst));
+    assert_eq!(
+        events1
+            .iter()
+            .filter(|e| matches!(
+                e,
+                GrokBotStreamEvent::ZeroRttLocalTool {
+                    kind: LocalReplyKind::Search
+                }
+            ))
+            .count(),
+        1
+    );
     let tool_calls: Vec<(&str, &str)> = events1
         .iter()
         .filter_map(|e| match e {
@@ -2064,6 +2104,23 @@ async fn turn_failed_refusals_stream_trailers_and_drop_interrupt_run() {
         // Owner conversations always omit wire `session_id` on `api2.cursor.sh`.
         assert_eq!(interrupts[0].session_id, None);
     }
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let deleted = state.delete_notify.notified();
+            if state
+                .deleted_agent_ids
+                .lock()
+                .unwrap()
+                .contains(&dropped_agent_id)
+            {
+                break;
+            }
+            deleted.await;
+        }
+    })
+    .await
+    .expect("newly allocated bot retired after dispatch and cancellation");
 
     // 5. Verify profile revision change replaces and shuts down the old worker (`WithdrawGrokBotUserComputerPresence`).
     let withdraw_notified = state.withdraw_notify.notified();
@@ -2779,6 +2836,14 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
     assert_eq!(state.create_temporal_count.load(Ordering::SeqCst), 2);
 
     pool.shutdown_all().await;
+    let mut deleted = state.deleted_agent_ids.lock().unwrap().clone();
+    let mut owned = vec![stream_a.agent_id.clone(), stream_b.agent_id.clone()];
+    deleted.sort();
+    owned.sort();
+    assert_eq!(
+        deleted, owned,
+        "shutdown waits for retirement of both cached bots"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2997,6 +3062,34 @@ async fn compact_allocates_fresh_bot_and_media_retention_preserves_warm_prefix_h
         assert!(sent[2].text.contains("Continue after compact"));
     }
 
+    pool.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn failed_auxiliary_allocation_never_ensures_the_main_bot() {
+    let state = MockServerState::new("test", "test2");
+    state.disable_temporal.store(true, Ordering::SeqCst);
+    let url = spawn_mock_grok_bot_server(Arc::clone(&state)).await;
+    let cfg = build_vault_config(&url, "test");
+    let pool = GrokBotInstancePool::new();
+    for ephemeral in [true, false] {
+        let result = pool
+            .execute_turn(
+                &cfg,
+                GrokBotTurnRequest {
+                    ephemeral,
+                    explicit_prompt_text: Some("hello".into()),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(result.is_err());
+        assert_eq!(
+            state.default_requests.load(Ordering::SeqCst),
+            usize::from(!ephemeral)
+        );
+    }
+    assert!(state.sent_messages.lock().unwrap().is_empty());
     pool.shutdown_all().await;
 }
 
