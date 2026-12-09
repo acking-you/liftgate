@@ -5960,6 +5960,60 @@ mod tests {
     }
 
     #[test]
+    fn suspended_openai_slot_does_not_block_text_or_manual_history_rewrite() {
+        let current = CanonicalMessage {
+            role: CanonicalRole::User,
+            parts: vec![CanonicalPart::Text("original".into())],
+        };
+        let mut warm = WarmSessionLru::new(4, Duration::from_secs(10));
+        let _ = warm.checkin(WarmGrokBotSession {
+            agent_id: "agent".into(),
+            session_id: "session".into(),
+            is_auto_created: false,
+            native_mcp_attached: true,
+            system_fingerprint: 0,
+            anthropic_tool_ids: false,
+            tools_fingerprint: 0,
+            conversation_len: 1,
+            conversation_hash: hash_conversation_prefix(&[current]),
+            conversation_key: Some("conversation".into()),
+            last_response_id: Some("response".into()),
+            turn_count: 1,
+            last_transcript_seq: 0,
+            suspended_calls: vec![SuspendedDesktopMcpCall {
+                request_id: "request".into(),
+                call_id: "call_X".into(),
+                client_name: "synthetic".into(),
+                suspended_at: Instant::now(),
+            }],
+            last_active: Instant::now(),
+        });
+        let mut turn = GrokBotTurnRequest {
+            previous_response_id: Some("response".into()),
+            conversation_key: Some("conversation".into()),
+            explicit_prompt_text: Some("new text only".into()),
+            ..Default::default()
+        };
+        assert!(matches!(warm.checkout(&turn, 0).0, WarmCheckout::ColdStart));
+        turn.messages = vec![
+            CanonicalMessage {
+                role: CanonicalRole::Assistant,
+                parts: vec![CanonicalPart::Text("rewritten history".into())],
+            },
+            CanonicalMessage {
+                role: CanonicalRole::User,
+                parts: vec![CanonicalPart::ToolResult {
+                    call_id: "past_result".into(),
+                    output: "past output".into(),
+                    is_error: false,
+                }],
+            },
+        ];
+        assert!(matches!(warm.checkout(&turn, 0).0, WarmCheckout::ColdStart));
+        assert_eq!(warm.len(), 1);
+    }
+
+    #[test]
     fn warm_history_cannot_fall_back_to_response_id_after_prefix_changes() {
         let original = CanonicalMessage {
             role: CanonicalRole::User,
