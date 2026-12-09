@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::wire::{ProtoDecodeError, ProtoMessage, ProtoReader, ProtoWriter, WireType};
 
-use super::common::{impl_proto_inherent, proto_enum};
+use super::common::{EmptyProtoMessage, impl_proto_inherent, proto_enum};
 
 /// Connect RPC path for `AiService/AvailableModels`.
 pub const RPC_AVAILABLE_MODELS: &str = "/aiserver.v1.AiService/AvailableModels";
@@ -64,18 +64,7 @@ proto_enum! {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CloudAgentPersonalScope;
 
-impl ProtoMessage for CloudAgentPersonalScope {
-    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
-
-    fn merge_field(
-        &mut self,
-        field_number: u32,
-        wire_type: WireType,
-        reader: &mut ProtoReader<'_>,
-    ) -> Result<(), ProtoDecodeError> {
-        reader.skip_field(field_number, wire_type)
-    }
-}
+impl EmptyProtoMessage for CloudAgentPersonalScope {}
 
 /// `oneof scope` inside `CloudAgentRequestScope`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -219,12 +208,7 @@ impl ProtoMessage for AvailableModelsRequest {
             15 => {
                 self.use_parameterized_automations_models = Some(reader.read_bool(15, wire_type)?);
             }
-            16 => {
-                let sub = self
-                    .expected_scope
-                    .get_or_insert_with(CloudAgentRequestScope::default);
-                reader.merge_message(16, wire_type, sub)?;
-            }
+            16 => reader.merge_optional_message(16, wire_type, &mut self.expected_scope)?,
             17 => {
                 let sub = self
                     .client_llm_gateway_credential
@@ -412,10 +396,7 @@ impl ProtoMessage for AvailableModel {
             39 => self.tagline = Some(reader.read_string(39, wire_type)?),
             40 => self.visible_in_routed_model_view = Some(reader.read_bool(40, wire_type)?),
             41 => self.vendor_name = Some(reader.read_string(41, wire_type)?),
-            42 => {
-                let sub = self.vendor.get_or_insert_with(ModelVendor::default);
-                reader.merge_message(42, wire_type, sub)?;
-            }
+            42 => reader.merge_optional_message(42, wire_type, &mut self.vendor)?,
             43 => {
                 self.default_disabled_in_admin_allowlist = Some(reader.read_bool(43, wire_type)?);
             }
@@ -576,47 +557,22 @@ impl ProtoMessage for AvailableModelsResponse {
         match field_number {
             1 => self.model_names.push(reader.read_string(1, wire_type)?),
             2 => self.models.push(reader.read_message(2, wire_type)?),
-            4 => {
-                let sub = self
-                    .composer_model_config
-                    .get_or_insert_with(FeatureModelConfig::default);
-                reader.merge_message(4, wire_type, sub)?;
-            }
-            5 => {
-                let sub = self
-                    .cmd_k_model_config
-                    .get_or_insert_with(FeatureModelConfig::default);
-                reader.merge_message(5, wire_type, sub)?;
-            }
-            6 => {
-                let sub = self
-                    .background_composer_model_config
-                    .get_or_insert_with(FeatureModelConfig::default);
-                reader.merge_message(6, wire_type, sub)?;
-            }
-            7 => {
-                let sub = self
-                    .plan_execution_model_config
-                    .get_or_insert_with(FeatureModelConfig::default);
-                reader.merge_message(7, wire_type, sub)?;
-            }
-            8 => {
-                let sub = self
-                    .spec_model_config
-                    .get_or_insert_with(FeatureModelConfig::default);
-                reader.merge_message(8, wire_type, sub)?;
-            }
-            9 => {
-                let sub = self
-                    .deep_search_model_config
-                    .get_or_insert_with(FeatureModelConfig::default);
-                reader.merge_message(9, wire_type, sub)?;
-            }
+            4 => reader.merge_optional_message(4, wire_type, &mut self.composer_model_config)?,
+            5 => reader.merge_optional_message(5, wire_type, &mut self.cmd_k_model_config)?,
+            6 => reader.merge_optional_message(
+                6,
+                wire_type,
+                &mut self.background_composer_model_config,
+            )?,
+            7 => reader.merge_optional_message(
+                7,
+                wire_type,
+                &mut self.plan_execution_model_config,
+            )?,
+            8 => reader.merge_optional_message(8, wire_type, &mut self.spec_model_config)?,
+            9 => reader.merge_optional_message(9, wire_type, &mut self.deep_search_model_config)?,
             10 => {
-                let sub = self
-                    .quick_agent_model_config
-                    .get_or_insert_with(FeatureModelConfig::default);
-                reader.merge_message(10, wire_type, sub)?;
+                reader.merge_optional_message(10, wire_type, &mut self.quick_agent_model_config)?
             }
             11 => self.use_model_parameters = reader.read_bool(11, wire_type)?,
             12 => {
@@ -636,12 +592,11 @@ impl ProtoMessage for AvailableModelsResponse {
                 self.nudge_new_chats_to_auto_optimize_for =
                     Some(reader.read_string(21, wire_type)?);
             }
-            22 => {
-                let sub = self
-                    .cloud_agent_default_model_selection
-                    .get_or_insert_with(CloudAgentModelSelection::default);
-                reader.merge_message(22, wire_type, sub)?;
-            }
+            22 => reader.merge_optional_message(
+                22,
+                wire_type,
+                &mut self.cloud_agent_default_model_selection,
+            )?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
         Ok(())

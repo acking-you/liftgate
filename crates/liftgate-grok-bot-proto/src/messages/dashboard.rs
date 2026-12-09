@@ -4,7 +4,7 @@
 
 use crate::wire::{ProtoDecodeError, ProtoMessage, ProtoReader, ProtoWriter, WireType};
 
-use super::common::{ProtoTimestamp, impl_proto_inherent, proto_enum};
+use super::common::{EmptyProtoMessage, ProtoTimestamp, impl_proto_inherent, proto_enum};
 
 pub const RPC_GET_SAND_USAGE_STATUS: &str = "/aiserver.v1.DashboardService/GetSandUsageStatus";
 pub const RPC_GET_CURRENT_PERIOD_USAGE: &str =
@@ -381,12 +381,7 @@ impl ProtoMessage for GetMeResponse {
             23 => self.admin_session_management_enabled = reader.read_bool(23, wire_type)?,
             24 => self.has_individual_plan = Some(reader.read_bool(24, wire_type)?),
             25 => self.membership_type = Some(reader.read_string(25, wire_type)?),
-            26 => {
-                let sub = self
-                    .unification
-                    .get_or_insert_with(UnificationStatus::default);
-                reader.merge_message(26, wire_type, sub)?;
-            }
+            26 => reader.merge_optional_message(26, wire_type, &mut self.unification)?,
             27 => {
                 let sub = self.context.get_or_insert_with(ViewerContext::default);
                 reader.merge_message(27, wire_type, sub)?;
@@ -696,27 +691,12 @@ impl ProtoMessage for GetCurrentPeriodUsageResponse {
         match field_number {
             1 => self.billing_cycle_start = reader.read_i64(1, wire_type)?,
             2 => self.billing_cycle_end = reader.read_i64(2, wire_type)?,
-            3 => {
-                let sub = self
-                    .plan_usage
-                    .get_or_insert_with(CurrentPeriodPlanUsage::default);
-                reader.merge_message(3, wire_type, sub)?;
-            }
-            4 => {
-                let sub = self
-                    .spend_limit_usage
-                    .get_or_insert_with(CurrentPeriodSpendLimitUsage::default);
-                reader.merge_message(4, wire_type, sub)?;
-            }
+            3 => reader.merge_optional_message(3, wire_type, &mut self.plan_usage)?,
+            4 => reader.merge_optional_message(4, wire_type, &mut self.spend_limit_usage)?,
             5 => self.display_threshold = Some(reader.read_i32(5, wire_type)?),
             6 => self.enabled = reader.read_bool(6, wire_type)?,
             7 => self.display_message = reader.read_string(7, wire_type)?,
-            8 => {
-                let sub = self
-                    .free_best_of_n_promotion
-                    .get_or_insert_with(FreeBestOfNPromotion::default);
-                reader.merge_message(8, wire_type, sub)?;
-            }
+            8 => reader.merge_optional_message(8, wire_type, &mut self.free_best_of_n_promotion)?,
             11 => {
                 self.auto_model_selected_display_message = Some(reader.read_string(11, wire_type)?);
             }
@@ -1010,18 +990,7 @@ impl ProtoMessage for GetGrokBotUsageBreakdownResponse {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GetSandUsageStatusRequest;
 
-impl ProtoMessage for GetSandUsageStatusRequest {
-    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
-
-    fn merge_field(
-        &mut self,
-        field_number: u32,
-        wire_type: WireType,
-        reader: &mut ProtoReader<'_>,
-    ) -> Result<(), ProtoDecodeError> {
-        reader.skip_field(field_number, wire_type)
-    }
-}
+impl EmptyProtoMessage for GetSandUsageStatusRequest {}
 
 /// `aiserver.v1.SandOnDemandSettings` (tags `1..=4`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1140,10 +1109,7 @@ impl ProtoMessage for SandTrialCredits {
         match field_number {
             1 => self.remaining_cents = reader.read_i64(1, wire_type)?,
             2 => self.total_cents = reader.read_i64(2, wire_type)?,
-            3 => {
-                let sub = self.expires_at.get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(3, wire_type, sub)?;
-            }
+            3 => reader.merge_optional_message(3, wire_type, &mut self.expires_at)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
         Ok(())
@@ -1177,10 +1143,7 @@ impl ProtoMessage for SandAdditionalUsageLimit {
             1 => self.state = reader.read_enum(1, wire_type)?,
             2 => self.limit_cents = Some(reader.read_i64(2, wire_type)?),
             3 => self.spent_cents = Some(reader.read_i64(3, wire_type)?),
-            4 => {
-                let sub = self.resets_at.get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(4, wire_type, sub)?;
-            }
+            4 => reader.merge_optional_message(4, wire_type, &mut self.resets_at)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
         Ok(())
@@ -1248,17 +1211,9 @@ impl ProtoMessage for SandPlanStanding {
         match field_number {
             1 => self.holder = reader.read_enum(1, wire_type)?,
             2 => self.payment_failed = reader.read_bool(2, wire_type)?,
-            3 => {
-                let sub = self
-                    .payment_due_by
-                    .get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(3, wire_type, sub)?;
-            }
+            3 => reader.merge_optional_message(3, wire_type, &mut self.payment_due_by)?,
             4 => self.set_to_cancel = reader.read_bool(4, wire_type)?,
-            5 => {
-                let sub = self.ends_at.get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(5, wire_type, sub)?;
-            }
+            5 => reader.merge_optional_message(5, wire_type, &mut self.ends_at)?,
             6 => self.billing_place = reader.read_enum(6, wire_type)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
@@ -1348,37 +1303,17 @@ impl ProtoMessage for GetSandUsageStatusResponse {
         reader: &mut ProtoReader<'_>,
     ) -> Result<(), ProtoDecodeError> {
         match field_number {
-            1 => {
-                let sub = self
-                    .current_period_start
-                    .get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(1, wire_type, sub)?;
-            }
-            2 => {
-                let sub = self
-                    .next_reset_timestamp_utc
-                    .get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(2, wire_type, sub)?;
-            }
+            1 => reader.merge_optional_message(1, wire_type, &mut self.current_period_start)?,
+            2 => reader.merge_optional_message(2, wire_type, &mut self.next_reset_timestamp_utc)?,
             3 => self.usage_percent = Some(reader.read_f64(3, wire_type)?),
             4 => self.included_limit_zero = reader.read_bool(4, wire_type)?,
             5 => self.available_banked_reset_count = reader.read_i64(5, wire_type)?,
             6 => self.uses_pooled_enterprise_allowance = reader.read_bool(6, wire_type)?,
             7 => self.has_available_usage = reader.read_bool(7, wire_type)?,
             8 => self.has_non_zero_included_limit = reader.read_bool(8, wire_type)?,
-            10 => {
-                let sub = self
-                    .sand_trial_expires_at
-                    .get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(10, wire_type, sub)?;
-            }
+            10 => reader.merge_optional_message(10, wire_type, &mut self.sand_trial_expires_at)?,
             11 => self.sand_trial_cancelable = reader.read_bool(11, wire_type)?,
-            13 => {
-                let sub = self
-                    .on_demand_settings
-                    .get_or_insert_with(SandOnDemandSettings::default);
-                reader.merge_message(13, wire_type, sub)?;
-            }
+            13 => reader.merge_optional_message(13, wire_type, &mut self.on_demand_settings)?,
             14 => self.included_usage_super_grok_plan = Some(reader.read_string(14, wire_type)?),
             15 => self.grok_plan_label = Some(reader.read_string(15, wire_type)?),
             16 => self.is_team_seat = reader.read_bool(16, wire_type)?,
@@ -1388,49 +1323,23 @@ impl ProtoMessage for GetSandUsageStatusResponse {
             21 => self.unified_billing_url = Some(reader.read_string(21, wire_type)?),
             24 => self.account_merge_pausing_bots = reader.read_bool(24, wire_type)?,
             25 => self.unify_pending_merge_unread = reader.read_bool(25, wire_type)?,
-            26 => {
-                let sub = self
-                    .next_banked_reset_redeem_at
-                    .get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(26, wire_type, sub)?;
-            }
-            27 => {
-                let sub = self
-                    .upgrade_option
-                    .get_or_insert_with(SandUpgradeOption::default);
-                reader.merge_message(27, wire_type, sub)?;
-            }
+            26 => reader.merge_optional_message(
+                26,
+                wire_type,
+                &mut self.next_banked_reset_redeem_at,
+            )?,
+            27 => reader.merge_optional_message(27, wire_type, &mut self.upgrade_option)?,
             28 => self.prepaid_available_cents = Some(reader.read_i64(28, wire_type)?),
             29 => self.prepaid_balance_unknown = reader.read_bool(29, wire_type)?,
             30 => self.managed_by_team_admin = reader.read_bool(30, wire_type)?,
             31 => self.plan_upgrades.push(reader.read_message(31, wire_type)?),
             32 => self.would_refuse_send = Some(reader.read_bool(32, wire_type)?),
-            33 => {
-                let sub = self
-                    .sand_trial_credits
-                    .get_or_insert_with(SandTrialCredits::default);
-                reader.merge_message(33, wire_type, sub)?;
-            }
+            33 => reader.merge_optional_message(33, wire_type, &mut self.sand_trial_credits)?,
             34 => self.sends_past_limit = Some(reader.read_bool(34, wire_type)?),
-            40 => {
-                let sub = self
-                    .additional_usage_limit
-                    .get_or_insert_with(SandAdditionalUsageLimit::default);
-                reader.merge_message(40, wire_type, sub)?;
-            }
+            40 => reader.merge_optional_message(40, wire_type, &mut self.additional_usage_limit)?,
             41 => self.additional_usage_limit_unknown = reader.read_bool(41, wire_type)?,
-            42 => {
-                let sub = self
-                    .free_tier
-                    .get_or_insert_with(SandFreeTierStatus::default);
-                reader.merge_message(42, wire_type, sub)?;
-            }
-            44 => {
-                let sub = self
-                    .plan_standing
-                    .get_or_insert_with(SandPlanStanding::default);
-                reader.merge_message(44, wire_type, sub)?;
-            }
+            42 => reader.merge_optional_message(42, wire_type, &mut self.free_tier)?,
+            44 => reader.merge_optional_message(44, wire_type, &mut self.plan_standing)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
         Ok(())

@@ -29,6 +29,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn optional_messages_merge_duplicate_subfields_and_empty_messages_validate_unknown_fields() {
+        // Two occurrences of current_period_start merge the seconds and nanos fields.
+        let bytes = [0x0a, 0x02, 0x08, 0x01, 0x0a, 0x02, 0x10, 0x02];
+        let decoded = GetSandUsageStatusResponse::decode(&bytes).expect("timestamp");
+        assert_eq!(
+            decoded.current_period_start,
+            Some(ProtoTimestamp {
+                seconds: 1,
+                nanos: 2
+            })
+        );
+        assert!(GetSandUsageStatusRequest::encode(&GetSandUsageStatusRequest).is_empty());
+        assert_eq!(
+            GetSandUsageStatusRequest::decode(&[0x08, 0x01]),
+            Ok(GetSandUsageStatusRequest)
+        );
+        assert!(GetSandUsageStatusRequest::decode(&[0x08]).is_err());
+    }
+
+    #[test]
     fn grok_bot_agent_creation_and_send_message_roundtrip_exact_field_tags() {
         let caps = GetGrokBotRuntimeCapabilitiesResponse {
             capabilities: Some(GrokBotRuntimeCapabilities {

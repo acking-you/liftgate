@@ -395,19 +395,9 @@ impl ProtoMessage for ListGrokBotTranscriptEntriesResponse {
                 .cloud_agent_peer_ids
                 .push(reader.read_string(3, wire_type)?),
             4 => self.cloud_agent_peer_ids_known = reader.read_bool(4, wire_type)?,
-            5 => {
-                let sub = self
-                    .unread_anchor
-                    .get_or_insert_with(GrokBotTranscriptUnreadAnchor::default);
-                reader.merge_message(5, wire_type, sub)?;
-            }
+            5 => reader.merge_optional_message(5, wire_type, &mut self.unread_anchor)?,
             6 => self.updated_seq_locked = reader.read_bool(6, wire_type)?,
-            7 => {
-                let sub = self
-                    .review_turn
-                    .get_or_insert_with(GrokBotPullRequestReviewTurn::default);
-                reader.merge_message(7, wire_type, sub)?;
-            }
+            7 => reader.merge_optional_message(7, wire_type, &mut self.review_turn)?,
             8 => self.next_before_seq = Some(reader.read_u64(8, wire_type)?),
             9 => self.next_step_cursor = Some(reader.read_string(9, wire_type)?),
             _ => reader.skip_field(field_number, wire_type)?,
@@ -796,18 +786,8 @@ impl ProtoMessage for GrokBotAgentLiveState {
             2 => self.is_running = reader.read_bool(2, wire_type)?,
             3 => self.is_composing_message = reader.read_bool(3, wire_type)?,
             4 => self.is_retrying = reader.read_bool(4, wire_type)?,
-            5 => {
-                let sub = self
-                    .activity
-                    .get_or_insert_with(GrokBotAgentLiveActivity::default);
-                reader.merge_message(5, wire_type, sub)?;
-            }
-            6 => {
-                let sub = self
-                    .awaiting
-                    .get_or_insert_with(GrokBotAgentAwaitingState::default);
-                reader.merge_message(6, wire_type, sub)?;
-            }
+            5 => reader.merge_optional_message(5, wire_type, &mut self.activity)?,
+            6 => reader.merge_optional_message(6, wire_type, &mut self.awaiting)?,
             7 => self.updated_at_ms = reader.read_i64(7, wire_type)?,
             8 => self.stale_after_ms = reader.read_i64(8, wire_type)?,
             9 => self.box_handoff_request_id = Some(reader.read_string(9, wire_type)?),
@@ -819,12 +799,7 @@ impl ProtoMessage for GrokBotAgentLiveState {
             15 => self
                 .working_task_ids
                 .push(reader.read_string(15, wire_type)?),
-            16 => {
-                let sub = self
-                    .last_turn_settlement
-                    .get_or_insert_with(GrokBotTurnSettlement::default);
-                reader.merge_message(16, wire_type, sub)?;
-            }
+            16 => reader.merge_optional_message(16, wire_type, &mut self.last_turn_settlement)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
         Ok(())
@@ -999,10 +974,7 @@ impl ProtoMessage for GrokBotTranscriptWatchTurnFailed {
             4 => self.code = reader.read_enum(4, wire_type)?,
             5 => self.summary = reader.read_string(5, wire_type)?,
             6 => self.failed_at_ms = reader.read_i64(6, wire_type)?,
-            7 => {
-                let sub = self.error_details.get_or_insert_with(ErrorDetails::default);
-                reader.merge_message(7, wire_type, sub)?;
-            }
+            7 => reader.merge_optional_message(7, wire_type, &mut self.error_details)?,
             8 => self.account = reader.read_enum(8, wire_type)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
@@ -1039,10 +1011,7 @@ impl ProtoMessage for GrokBotTranscriptWatchRosterChanged {
             1 => self.kind = reader.read_enum(1, wire_type)?,
             2 => self.agent_id = reader.read_string(2, wire_type)?,
             3 => self.changed_at_ms = reader.read_i64(3, wire_type)?,
-            4 => {
-                let sub = self.agent.get_or_insert_with(GrokBotAgent::default);
-                reader.merge_message(4, wire_type, sub)?;
-            }
+            4 => reader.merge_optional_message(4, wire_type, &mut self.agent)?,
             5 => reader.read_repeated_enum(5, wire_type, &mut self.changed_fields)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
@@ -1128,10 +1097,7 @@ impl ProtoMessage for GrokBotTranscriptWatchBoxState {
         reader: &mut ProtoReader<'_>,
     ) -> Result<(), ProtoDecodeError> {
         match field_number {
-            1 => {
-                let sub = self.state.get_or_insert_with(GrokBotBoxState::default);
-                reader.merge_message(1, wire_type, sub)?;
-            }
+            1 => reader.merge_optional_message(1, wire_type, &mut self.state)?,
             2 => self.snapshot = reader.read_bool(2, wire_type)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }

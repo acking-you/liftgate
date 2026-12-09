@@ -502,92 +502,65 @@ impl ProtoWriter {
         }
     }
 
-    pub fn write_packed_u32(&mut self, field_number: u32, items: &[u32]) {
+    fn write_packed<T: Copy>(
+        &mut self,
+        field_number: u32,
+        items: &[T],
+        capacity_per_item: usize,
+        mut write_item: impl FnMut(&mut Self, T),
+    ) {
         if items.is_empty() {
             return;
         }
-        let mut sub = Self::with_capacity(items.len());
-        for &v in items {
-            sub.put_varint(u64::from(v));
+        let mut sub = Self::with_capacity(items.len().saturating_mul(capacity_per_item));
+        for &item in items {
+            write_item(&mut sub, item);
         }
         self.write_raw_bytes_field(field_number, sub.as_slice());
+    }
+
+    pub fn write_packed_u32(&mut self, field_number: u32, items: &[u32]) {
+        self.write_packed(field_number, items, 1, |sub, v| {
+            sub.put_varint(u64::from(v))
+        });
     }
 
     pub fn write_packed_u64(&mut self, field_number: u32, items: &[u64]) {
-        if items.is_empty() {
-            return;
-        }
-        let mut sub = Self::with_capacity(items.len());
-        for &v in items {
-            sub.put_varint(v);
-        }
-        self.write_raw_bytes_field(field_number, sub.as_slice());
+        self.write_packed(field_number, items, 1, |sub, v| sub.put_varint(v));
     }
 
     pub fn write_packed_i32(&mut self, field_number: u32, items: &[i32]) {
-        if items.is_empty() {
-            return;
-        }
-        let mut sub = Self::with_capacity(items.len());
-        for &v in items {
-            sub.put_varint(i64::from(v) as u64);
-        }
-        self.write_raw_bytes_field(field_number, sub.as_slice());
+        self.write_packed(field_number, items, 1, |sub, v| {
+            sub.put_varint(i64::from(v) as u64)
+        });
     }
 
     pub fn write_packed_i64(&mut self, field_number: u32, items: &[i64]) {
-        if items.is_empty() {
-            return;
-        }
-        let mut sub = Self::with_capacity(items.len());
-        for &v in items {
-            sub.put_varint(v as u64);
-        }
-        self.write_raw_bytes_field(field_number, sub.as_slice());
+        self.write_packed(field_number, items, 1, |sub, v| sub.put_varint(v as u64));
     }
 
     pub fn write_packed_bool(&mut self, field_number: u32, items: &[bool]) {
-        if items.is_empty() {
-            return;
-        }
-        let mut sub = Self::with_capacity(items.len());
-        for &v in items {
-            sub.put_varint(u64::from(v));
-        }
-        self.write_raw_bytes_field(field_number, sub.as_slice());
+        self.write_packed(field_number, items, 1, |sub, v| {
+            sub.put_varint(u64::from(v))
+        });
     }
 
     pub fn write_packed_f32(&mut self, field_number: u32, items: &[f32]) {
-        if items.is_empty() {
-            return;
-        }
-        let mut sub = Self::with_capacity(items.len().saturating_mul(4));
-        for &v in items {
-            sub.put_fixed32(v.to_bits());
-        }
-        self.write_raw_bytes_field(field_number, sub.as_slice());
+        self.write_packed(field_number, items, 4, |sub, v| {
+            sub.put_fixed32(v.to_bits())
+        });
     }
 
     pub fn write_packed_f64(&mut self, field_number: u32, items: &[f64]) {
-        if items.is_empty() {
-            return;
-        }
-        let mut sub = Self::with_capacity(items.len().saturating_mul(8));
-        for &v in items {
-            sub.put_fixed64(v.to_bits());
-        }
-        self.write_raw_bytes_field(field_number, sub.as_slice());
+        self.write_packed(field_number, items, 8, |sub, v| {
+            sub.put_fixed64(v.to_bits())
+        });
     }
 
     pub fn write_packed_enum<E: ProtoEnum>(&mut self, field_number: u32, items: &[E]) {
-        if items.is_empty() {
-            return;
-        }
-        let mut sub = Self::with_capacity(items.len());
-        for &v in items {
-            sub.put_varint(i64::from(v.to_i32()) as u64);
-        }
-        self.write_raw_bytes_field(field_number, sub.as_slice());
+        self.write_packed(field_number, items, 1, |sub, v| {
+            sub.put_varint(i64::from(v.to_i32()) as u64)
+        });
     }
 
     pub fn write_string_map(&mut self, field_number: u32, map: &BTreeMap<String, String>) {
@@ -911,6 +884,15 @@ impl<'a> ProtoReader<'a> {
         Ok(msg)
     }
 
+    pub(crate) fn merge_optional_message<M: ProtoMessage>(
+        &mut self,
+        field_number: u32,
+        actual: WireType,
+        dst: &mut Option<M>,
+    ) -> Result<(), ProtoDecodeError> {
+        self.merge_message(field_number, actual, dst.get_or_insert_with(M::default))
+    }
+
     pub fn merge_message<M: ProtoMessage>(
         &mut self,
         field_number: u32,
@@ -923,29 +905,40 @@ impl<'a> ProtoReader<'a> {
 
     // ---- Repeated scalar readers (accept BOTH packed LengthDelimited and unpacked elements) ----
 
+    fn read_repeated<T>(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        scalar_type: WireType,
+        out: &mut Vec<T>,
+        mut read_item: impl FnMut(&mut Self) -> Result<T, ProtoDecodeError>,
+    ) -> Result<(), ProtoDecodeError> {
+        if wire_type == scalar_type {
+            out.push(read_item(self)?);
+        } else if wire_type == WireType::LengthDelimited {
+            let mut sub = self.read_subreader(field_number, wire_type)?;
+            while !sub.is_empty() {
+                out.push(read_item(&mut sub)?);
+            }
+        } else {
+            return Err(ProtoDecodeError::UnexpectedWireType {
+                field_number,
+                expected: WireType::LengthDelimited,
+                actual: wire_type,
+            });
+        }
+        Ok(())
+    }
+
     pub fn read_repeated_u32(
         &mut self,
         field_number: u32,
         wire_type: WireType,
         out: &mut Vec<u32>,
     ) -> Result<(), ProtoDecodeError> {
-        match wire_type {
-            WireType::Varint => out.push(self.read_varint()? as u32),
-            WireType::LengthDelimited => {
-                let mut sub = self.read_subreader(field_number, wire_type)?;
-                while !sub.is_empty() {
-                    out.push(sub.read_varint()? as u32);
-                }
-            }
-            other => {
-                return Err(ProtoDecodeError::UnexpectedWireType {
-                    field_number,
-                    expected: WireType::LengthDelimited,
-                    actual: other,
-                });
-            }
-        }
-        Ok(())
+        self.read_repeated(field_number, wire_type, WireType::Varint, out, |reader| {
+            Ok(reader.read_varint()? as u32)
+        })
     }
 
     pub fn read_repeated_u64(
@@ -954,23 +947,9 @@ impl<'a> ProtoReader<'a> {
         wire_type: WireType,
         out: &mut Vec<u64>,
     ) -> Result<(), ProtoDecodeError> {
-        match wire_type {
-            WireType::Varint => out.push(self.read_varint()?),
-            WireType::LengthDelimited => {
-                let mut sub = self.read_subreader(field_number, wire_type)?;
-                while !sub.is_empty() {
-                    out.push(sub.read_varint()?);
-                }
-            }
-            other => {
-                return Err(ProtoDecodeError::UnexpectedWireType {
-                    field_number,
-                    expected: WireType::LengthDelimited,
-                    actual: other,
-                });
-            }
-        }
-        Ok(())
+        self.read_repeated(field_number, wire_type, WireType::Varint, out, |reader| {
+            reader.read_varint()
+        })
     }
 
     pub fn read_repeated_i32(
@@ -979,23 +958,9 @@ impl<'a> ProtoReader<'a> {
         wire_type: WireType,
         out: &mut Vec<i32>,
     ) -> Result<(), ProtoDecodeError> {
-        match wire_type {
-            WireType::Varint => out.push(self.read_varint()? as i32),
-            WireType::LengthDelimited => {
-                let mut sub = self.read_subreader(field_number, wire_type)?;
-                while !sub.is_empty() {
-                    out.push(sub.read_varint()? as i32);
-                }
-            }
-            other => {
-                return Err(ProtoDecodeError::UnexpectedWireType {
-                    field_number,
-                    expected: WireType::LengthDelimited,
-                    actual: other,
-                });
-            }
-        }
-        Ok(())
+        self.read_repeated(field_number, wire_type, WireType::Varint, out, |reader| {
+            Ok(reader.read_varint()? as i32)
+        })
     }
 
     pub fn read_repeated_i64(
@@ -1004,23 +969,9 @@ impl<'a> ProtoReader<'a> {
         wire_type: WireType,
         out: &mut Vec<i64>,
     ) -> Result<(), ProtoDecodeError> {
-        match wire_type {
-            WireType::Varint => out.push(self.read_varint()? as i64),
-            WireType::LengthDelimited => {
-                let mut sub = self.read_subreader(field_number, wire_type)?;
-                while !sub.is_empty() {
-                    out.push(sub.read_varint()? as i64);
-                }
-            }
-            other => {
-                return Err(ProtoDecodeError::UnexpectedWireType {
-                    field_number,
-                    expected: WireType::LengthDelimited,
-                    actual: other,
-                });
-            }
-        }
-        Ok(())
+        self.read_repeated(field_number, wire_type, WireType::Varint, out, |reader| {
+            Ok(reader.read_varint()? as i64)
+        })
     }
 
     pub fn read_repeated_bool(
@@ -1029,23 +980,9 @@ impl<'a> ProtoReader<'a> {
         wire_type: WireType,
         out: &mut Vec<bool>,
     ) -> Result<(), ProtoDecodeError> {
-        match wire_type {
-            WireType::Varint => out.push(self.read_varint()? != 0),
-            WireType::LengthDelimited => {
-                let mut sub = self.read_subreader(field_number, wire_type)?;
-                while !sub.is_empty() {
-                    out.push(sub.read_varint()? != 0);
-                }
-            }
-            other => {
-                return Err(ProtoDecodeError::UnexpectedWireType {
-                    field_number,
-                    expected: WireType::LengthDelimited,
-                    actual: other,
-                });
-            }
-        }
-        Ok(())
+        self.read_repeated(field_number, wire_type, WireType::Varint, out, |reader| {
+            Ok(reader.read_varint()? != 0)
+        })
     }
 
     pub fn read_repeated_f32(
@@ -1054,23 +991,9 @@ impl<'a> ProtoReader<'a> {
         wire_type: WireType,
         out: &mut Vec<f32>,
     ) -> Result<(), ProtoDecodeError> {
-        match wire_type {
-            WireType::Bit32 => out.push(self.read_f32(field_number, wire_type)?),
-            WireType::LengthDelimited => {
-                let mut sub = self.read_subreader(field_number, wire_type)?;
-                while !sub.is_empty() {
-                    out.push(sub.read_f32(field_number, WireType::Bit32)?);
-                }
-            }
-            other => {
-                return Err(ProtoDecodeError::UnexpectedWireType {
-                    field_number,
-                    expected: WireType::LengthDelimited,
-                    actual: other,
-                });
-            }
-        }
-        Ok(())
+        self.read_repeated(field_number, wire_type, WireType::Bit32, out, |reader| {
+            reader.read_f32(field_number, WireType::Bit32)
+        })
     }
 
     pub fn read_repeated_f64(
@@ -1079,23 +1002,9 @@ impl<'a> ProtoReader<'a> {
         wire_type: WireType,
         out: &mut Vec<f64>,
     ) -> Result<(), ProtoDecodeError> {
-        match wire_type {
-            WireType::Bit64 => out.push(self.read_f64(field_number, wire_type)?),
-            WireType::LengthDelimited => {
-                let mut sub = self.read_subreader(field_number, wire_type)?;
-                while !sub.is_empty() {
-                    out.push(sub.read_f64(field_number, WireType::Bit64)?);
-                }
-            }
-            other => {
-                return Err(ProtoDecodeError::UnexpectedWireType {
-                    field_number,
-                    expected: WireType::LengthDelimited,
-                    actual: other,
-                });
-            }
-        }
-        Ok(())
+        self.read_repeated(field_number, wire_type, WireType::Bit64, out, |reader| {
+            reader.read_f64(field_number, WireType::Bit64)
+        })
     }
 
     pub fn read_repeated_enum<E: ProtoEnum>(
@@ -1104,23 +1013,9 @@ impl<'a> ProtoReader<'a> {
         wire_type: WireType,
         out: &mut Vec<E>,
     ) -> Result<(), ProtoDecodeError> {
-        match wire_type {
-            WireType::Varint => out.push(E::from_i32(self.read_varint()? as i32)),
-            WireType::LengthDelimited => {
-                let mut sub = self.read_subreader(field_number, wire_type)?;
-                while !sub.is_empty() {
-                    out.push(E::from_i32(sub.read_varint()? as i32));
-                }
-            }
-            other => {
-                return Err(ProtoDecodeError::UnexpectedWireType {
-                    field_number,
-                    expected: WireType::LengthDelimited,
-                    actual: other,
-                });
-            }
-        }
-        Ok(())
+        self.read_repeated(field_number, wire_type, WireType::Varint, out, |reader| {
+            Ok(E::from_i32(reader.read_varint()? as i32))
+        })
     }
 
     pub fn read_string_map_entry(
@@ -1321,6 +1216,48 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[test]
+    fn repeated_scalars_preserve_wire_bytes_and_partial_decode_on_error() {
+        let mut writer = ProtoWriter::new();
+        writer.write_packed_i32(1, &[-1, 0, 1]);
+        writer.write_packed_f32(2, &[1.5, -0.0]);
+        assert_eq!(
+            writer.as_slice(),
+            &[
+                0x0a, 12, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 0, 1, 0x12, 8, 0, 0, 192,
+                63, 0, 0, 0, 128,
+            ]
+        );
+        let mut floats = Vec::new();
+        let mut single = ProtoReader::new(&[0, 0, 192, 63]);
+        single
+            .read_repeated_f32(2, WireType::Bit32, &mut floats)
+            .expect("unpacked float");
+        assert_eq!(
+            floats.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            vec![1.5_f32.to_bits()]
+        );
+        let error = single
+            .read_repeated_f32(2, WireType::Varint, &mut floats)
+            .expect_err("wrong wire type");
+        assert_eq!(
+            error,
+            ProtoDecodeError::UnexpectedWireType {
+                field_number: 2,
+                expected: WireType::LengthDelimited,
+                actual: WireType::Varint,
+            }
+        );
+        let mut broken = ProtoReader::new(&[2, 42, 128]);
+        let mut nums = Vec::new();
+        assert!(
+            broken
+                .read_repeated_u32(1, WireType::LengthDelimited, &mut nums)
+                .is_err()
+        );
+        assert_eq!(nums, vec![42]);
     }
 
     #[test]

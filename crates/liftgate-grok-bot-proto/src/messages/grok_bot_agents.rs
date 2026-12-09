@@ -7,7 +7,7 @@ use bytes::Bytes;
 
 use crate::wire::{ProtoDecodeError, ProtoMessage, ProtoReader, ProtoWriter, WireType};
 
-use super::common::{ProtoTimestamp, impl_proto_inherent, proto_enum};
+use super::common::{EmptyProtoMessage, ProtoTimestamp, impl_proto_inherent, proto_enum};
 
 pub const RPC_GET_GROK_BOT_RUNTIME_CAPABILITIES: &str =
     "/aiserver.v1.GrokBotService/GetGrokBotRuntimeCapabilities";
@@ -288,18 +288,7 @@ proto_enum! {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GetGrokBotRuntimeCapabilitiesRequest;
 
-impl ProtoMessage for GetGrokBotRuntimeCapabilitiesRequest {
-    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
-
-    fn merge_field(
-        &mut self,
-        field_number: u32,
-        wire_type: WireType,
-        reader: &mut ProtoReader<'_>,
-    ) -> Result<(), ProtoDecodeError> {
-        reader.skip_field(field_number, wire_type)
-    }
-}
+impl EmptyProtoMessage for GetGrokBotRuntimeCapabilitiesRequest {}
 
 /// `aiserver.v1.GrokBotRuntimeCapabilities` (tags `1..=7`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -362,12 +351,7 @@ impl ProtoMessage for GetGrokBotRuntimeCapabilitiesResponse {
         reader: &mut ProtoReader<'_>,
     ) -> Result<(), ProtoDecodeError> {
         match field_number {
-            1 => {
-                let sub = self
-                    .capabilities
-                    .get_or_insert_with(GrokBotRuntimeCapabilities::default);
-                reader.merge_message(1, wire_type, sub)?;
-            }
+            1 => reader.merge_optional_message(1, wire_type, &mut self.capabilities)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
         Ok(())
@@ -378,18 +362,7 @@ impl ProtoMessage for GetGrokBotRuntimeCapabilitiesResponse {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EnsureGrokBotDefaultMainAgentRequest;
 
-impl ProtoMessage for EnsureGrokBotDefaultMainAgentRequest {
-    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
-
-    fn merge_field(
-        &mut self,
-        field_number: u32,
-        wire_type: WireType,
-        reader: &mut ProtoReader<'_>,
-    ) -> Result<(), ProtoDecodeError> {
-        reader.skip_field(field_number, wire_type)
-    }
-}
+impl EmptyProtoMessage for EnsureGrokBotDefaultMainAgentRequest {}
 
 /// `aiserver.v1.EnsureGrokBotDefaultMainAgentResponse` (`1: agent_id`, `2: outcome`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -630,12 +603,7 @@ impl ProtoMessage for GrokBotAgent {
                 .member_agent_ids
                 .push(reader.read_string(20, wire_type)?),
             21 => self.owner_display_name = Some(reader.read_string(21, wire_type)?),
-            23 => {
-                let sub = self
-                    .published_at
-                    .get_or_insert_with(ProtoTimestamp::default);
-                reader.merge_message(23, wire_type, sub)?;
-            }
+            23 => reader.merge_optional_message(23, wire_type, &mut self.published_at)?,
             24 => self.team_default_for_viewer = reader.read_bool(24, wire_type)?,
             25 => self.voice_id = Some(reader.read_string(25, wire_type)?),
             26 => self.voice_speed = Some(reader.read_f32(26, wire_type)?),
@@ -681,10 +649,7 @@ impl ProtoMessage for CreateGrokBotAgentResponse {
         reader: &mut ProtoReader<'_>,
     ) -> Result<(), ProtoDecodeError> {
         match field_number {
-            1 => {
-                let sub = self.agent.get_or_insert_with(GrokBotAgent::default);
-                reader.merge_message(1, wire_type, sub)?;
-            }
+            1 => reader.merge_optional_message(1, wire_type, &mut self.agent)?,
             2 => self.harness = reader.read_enum(2, wire_type)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
@@ -892,12 +857,7 @@ impl ProtoMessage for SetGrokBotAgentClientStateResponse {
         reader: &mut ProtoReader<'_>,
     ) -> Result<(), ProtoDecodeError> {
         match field_number {
-            1 => {
-                let sub = self
-                    .state
-                    .get_or_insert_with(GrokBotAgentClientState::default);
-                reader.merge_message(1, wire_type, sub)?;
-            }
+            1 => reader.merge_optional_message(1, wire_type, &mut self.state)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
         Ok(())
@@ -1088,18 +1048,7 @@ impl ProtoMessage for SetGrokBotAgentPreferenceRequest {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SetGrokBotAgentPreferenceResponse;
 
-impl ProtoMessage for SetGrokBotAgentPreferenceResponse {
-    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
-
-    fn merge_field(
-        &mut self,
-        field_number: u32,
-        wire_type: WireType,
-        reader: &mut ProtoReader<'_>,
-    ) -> Result<(), ProtoDecodeError> {
-        reader.skip_field(field_number, wire_type)
-    }
-}
+impl EmptyProtoMessage for SetGrokBotAgentPreferenceResponse {}
 
 // ============================================================================
 // Conversation Reset, Run Interrupt, User Message Dispatch & Status
@@ -1137,18 +1086,7 @@ impl ProtoMessage for StartFreshGrokBotConversationRequest {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StartFreshGrokBotConversationResponse;
 
-impl ProtoMessage for StartFreshGrokBotConversationResponse {
-    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
-
-    fn merge_field(
-        &mut self,
-        field_number: u32,
-        wire_type: WireType,
-        reader: &mut ProtoReader<'_>,
-    ) -> Result<(), ProtoDecodeError> {
-        reader.skip_field(field_number, wire_type)
-    }
-}
+impl EmptyProtoMessage for StartFreshGrokBotConversationResponse {}
 
 /// `aiserver.v1.InterruptGrokBotAgentRunRequest` (`1: agent_id`, `2: reason`, `3: optional session_id`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1381,12 +1319,7 @@ impl ProtoMessage for SendGrokBotUserMessageResponse {
             2 => self.mode = reader.read_enum(2, wire_type)?,
             3 => self.workflow_id = Some(reader.read_string(3, wire_type)?),
             4 => self.delivery = reader.read_enum(4, wire_type)?,
-            5 => {
-                let sub = self
-                    .refusal
-                    .get_or_insert_with(GrokBotHarnessRefusal::default);
-                reader.merge_message(5, wire_type, sub)?;
-            }
+            5 => reader.merge_optional_message(5, wire_type, &mut self.refusal)?,
             6 => self.task_id = Some(reader.read_string(6, wire_type)?),
             _ => reader.skip_field(field_number, wire_type)?,
         }
@@ -1667,12 +1600,7 @@ impl ProtoMessage for BeginGrokBotAttachmentUploadResponse {
             4 => self.limit_bytes = reader.read_i64(4, wire_type)?,
             5 => self.upload_token = reader.read_string(5, wire_type)?,
             6 => self.session_expires_at_ms = reader.read_i64(6, wire_type)?,
-            7 => {
-                let sub = self
-                    .put
-                    .get_or_insert_with(GrokBotAttachmentUploadRequestTarget::default);
-                reader.merge_message(7, wire_type, sub)?;
-            }
+            7 => reader.merge_optional_message(7, wire_type, &mut self.put)?,
             8 => self.part_size_bytes = reader.read_i64(8, wire_type)?,
             9 => self.part_count = reader.read_u32(9, wire_type)?,
             _ => reader.skip_field(field_number, wire_type)?,
@@ -1800,12 +1728,7 @@ impl ProtoMessage for PresignGrokBotAttachmentUploadPartsResponse {
         match field_number {
             1 => self.refusal = reader.read_enum(1, wire_type)?,
             2 => self.parts.push(reader.read_message(2, wire_type)?),
-            3 => {
-                let sub = self
-                    .put
-                    .get_or_insert_with(GrokBotAttachmentUploadRequestTarget::default);
-                reader.merge_message(3, wire_type, sub)?;
-            }
+            3 => reader.merge_optional_message(3, wire_type, &mut self.put)?,
             _ => reader.skip_field(field_number, wire_type)?,
         }
         Ok(())
@@ -1906,18 +1829,7 @@ impl ProtoMessage for AbortGrokBotAttachmentUploadRequest {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AbortGrokBotAttachmentUploadResponse;
 
-impl ProtoMessage for AbortGrokBotAttachmentUploadResponse {
-    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
-
-    fn merge_field(
-        &mut self,
-        field_number: u32,
-        wire_type: WireType,
-        reader: &mut ProtoReader<'_>,
-    ) -> Result<(), ProtoDecodeError> {
-        reader.skip_field(field_number, wire_type)
-    }
-}
+impl EmptyProtoMessage for AbortGrokBotAttachmentUploadResponse {}
 
 /// `aiserver.v1.UploadGrokBotAgentAttachmentChunkRequest` (tags `1..=8`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -2029,18 +1941,7 @@ impl ProtoMessage for DeleteGrokBotAgentRequest {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DeleteGrokBotAgentResponse;
 
-impl ProtoMessage for DeleteGrokBotAgentResponse {
-    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
-
-    fn merge_field(
-        &mut self,
-        field_number: u32,
-        wire_type: WireType,
-        reader: &mut ProtoReader<'_>,
-    ) -> Result<(), ProtoDecodeError> {
-        reader.skip_field(field_number, wire_type)
-    }
-}
+impl EmptyProtoMessage for DeleteGrokBotAgentResponse {}
 
 /// `aiserver.v1.GrokBotAgentInlinePlugin` (tags `1..=4`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

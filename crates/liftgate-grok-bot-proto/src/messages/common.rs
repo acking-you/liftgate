@@ -5,6 +5,22 @@ use std::collections::BTreeMap;
 
 use crate::wire::{ProtoDecodeError, ProtoMessage, ProtoReader, ProtoWriter, WireType};
 
+/// A fieldless message still validates and skips unknown wire fields.
+pub(crate) trait EmptyProtoMessage: Default {}
+
+impl<T: EmptyProtoMessage> ProtoMessage for T {
+    fn encode_fields(&self, _writer: &mut ProtoWriter) {}
+
+    fn merge_field(
+        &mut self,
+        field_number: u32,
+        wire_type: WireType,
+        reader: &mut ProtoReader<'_>,
+    ) -> Result<(), ProtoDecodeError> {
+        reader.skip_field(field_number, wire_type)
+    }
+}
+
 macro_rules! proto_enum {
     (
         $(#[$meta:meta])*
@@ -250,10 +266,7 @@ impl ProtoMessage for ErrorDetails {
     ) -> Result<(), ProtoDecodeError> {
         match field_number {
             1 => self.error = reader.read_enum(1, wire_type)?,
-            2 => {
-                let sub = self.details.get_or_insert_with(CustomErrorDetails::default);
-                reader.merge_message(2, wire_type, sub)?;
-            }
+            2 => reader.merge_optional_message(2, wire_type, &mut self.details)?,
             3 => self.is_expected = Some(reader.read_bool(3, wire_type)?),
             _ => reader.skip_field(field_number, wire_type)?,
         }
