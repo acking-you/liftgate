@@ -674,6 +674,11 @@ impl TurnToolEvaluator {
     }
 }
 
+struct ComputerResponse {
+    frame: GrokBotUserComputerResponseFrame,
+    owner: Option<Arc<ActiveTurnRoute>>,
+}
+
 struct ActiveTurnRoute {
     order: u64,
     agent_id: String,
@@ -2430,9 +2435,13 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
     async fn flush_computer_responses(
         &self,
         channel: &UserComputerChannel,
-        frames: Vec<GrokBotUserComputerResponseFrame>,
+        outbox: Vec<ComputerResponse>,
     ) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let (frames, mut owners): (Vec<_>, Vec<_>) = outbox
+            .into_iter()
+            .map(|reply| (reply.frame, reply.owner))
+            .unzip();
         let mut req = SubmitGrokBotUserComputerResponsesRequest {
             machine_id: channel.machine_id.clone(),
             credential: channel.credential.clone(),
@@ -2471,7 +2480,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         if isolate && failures > 1 {
             // Try each request independently, bounded by the same batch deadline.
             let frames = std::mem::take(&mut req.frames);
-            for frame in frames {
+            for (frame, owner) in frames.into_iter().zip(&mut owners) {
                 if tokio::time::Instant::now() >= deadline {
                     break;
                 }
@@ -2488,8 +2497,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 .await;
                 if matches!(result, Ok(Ok(resp)) if resp.accepted_count > 0) {
                     failures -= 1;
+                    *owner = None;
                 }
             }
+        }
+        for owner in owners.into_iter().flatten() {
+            owner.delivery_failed.cancel();
         }
         tracing::warn!(instance_id = %self.config.instance_id, failures,
             "MCP response delivery failed; advancing request queue without replaying tools");
@@ -2498,7 +2511,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
     async fn poll_and_dispatch_user_computer(
         &self,
         channel: &UserComputerChannel,
-        outbox: &mut Vec<GrokBotUserComputerResponseFrame>,
+        outbox: &mut Vec<ComputerResponse>,
         pending_acks: &mut Vec<String>,
         seen_ring: &mut VecDeque<String>,
         seen_set: &mut HashSet<String>,
@@ -2565,10 +2578,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
                 match frame.frame {
                     Some(GrokBotUserComputerRequestPayload::DesktopMcpOp(mcp_op)) => {
-                        if let Some(reply_frame) =
-                            self.handle_desktop_mcp_op(&request_id, &mcp_op).await?
+                        let mut owner = None;
+                        if let Some(frame) = self
+                            .handle_desktop_mcp_op(&request_id, &mcp_op, &mut owner)
+                            .await?
                         {
-                            outbox.push(reply_frame);
+                            outbox.push(ComputerResponse { frame, owner });
                         }
                     }
                     Some(GrokBotUserComputerRequestPayload::Cancel(_)) => {
@@ -2582,13 +2597,17 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     _ => {
                         // Security invariant: shell, messages_op, file upload/download, and
                         // URL file transfer are strictly disabled (`desktop_mcp_only()`).
-                        outbox.push(GrokBotUserComputerResponseFrame::desktop_mcp(
-                            request_id,
-                            &DesktopMcpResult::Error {
-                                error: "non-MCP user-computer operations are disabled by Liftgate"
-                                    .to_owned(),
-                            },
-                        )?);
+                        outbox.push(ComputerResponse {
+                            owner: None,
+                            frame: GrokBotUserComputerResponseFrame::desktop_mcp(
+                                request_id,
+                                &DesktopMcpResult::Error {
+                                    error:
+                                        "non-MCP user-computer operations are disabled by Liftgate"
+                                            .to_owned(),
+                                },
+                            )?,
+                        });
                     }
                 }
             }
@@ -2609,6 +2628,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         &self,
         request_id: &str,
         mcp_op: &GrokBotUserComputerDesktopMcpOp,
+        response_owner: &mut Option<Arc<ActiveTurnRoute>>,
     ) -> Result<Option<GrokBotUserComputerResponseFrame>, GrokBotRuntimeError> {
         let decoded = match mcp_op.decode_op() {
             Ok(op) => {
@@ -2645,6 +2665,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     .get(DEFAULT_VIRTUAL_MCP_SERVER_ID)
                     .and_then(extract_session_id_from_mcp_server);
                 let route = self.lookup_mcp_turn_route(session_hint);
+                *response_owner = route.clone();
 
                 let requested_ids: Vec<String> = if !server_identifiers.is_empty() {
                     server_identifiers
@@ -2721,6 +2742,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     )?));
                 };
 
+                *response_owner = Some(Arc::clone(&route));
                 match route.evaluator.evaluate(
                     request_id,
                     &tool_name,
@@ -3471,6 +3493,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let mut settle_grace_deadline: Option<tokio::time::Instant> = None;
 
         loop {
+            suspended_calls.retain(|call| {
+                !lock_mutex(&self.cancelled_requests)
+                    .set
+                    .contains(&call.request_id)
+            });
+            if suspended_calls.is_empty() {
+                coalesce_deadline = None;
+            }
             let coalesce_fut = async {
                 match coalesce_deadline {
                     Some(dl) => tokio::time::sleep_until(dl).await,
@@ -3523,6 +3553,14 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 }
 
                 () = coalesce_fut, if coalesce_deadline.is_some() => {
+                    {
+                        let cancelled = lock_mutex(&self.cancelled_requests);
+                        suspended_calls.retain(|call| !cancelled.set.contains(&call.request_id));
+                    }
+                    if suspended_calls.is_empty() {
+                        coalesce_deadline = None;
+                        continue;
+                    }
                     self.commit_warm_session(
                         &mut cleanup_guard,
                         &agent_id,
@@ -3805,6 +3843,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                             is_custom,
                             patch_repaired,
                         } => {
+                            if lock_mutex(&self.cancelled_requests).set.contains(&request_id) {
+                                continue;
+                            }
                             saw_turn_activity = true;
                             settle_grace_deadline = None;
                             suspended_calls.push(SuspendedDesktopMcpCall {
