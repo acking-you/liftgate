@@ -425,6 +425,11 @@ pub enum CliError {
     #[error("the sign-in of `{id}` was cancelled")]
     LoginCancelled { id: String },
 
+    #[error(
+        "Sign-in for `{id}` was saved locally; gateway reload and verification were interrupted and were not confirmed"
+    )]
+    LoginChecksInterrupted { id: String },
+
     #[error("Grok Bot authentication failed for `{id}`")]
     GrokBotAuth {
         id: String,

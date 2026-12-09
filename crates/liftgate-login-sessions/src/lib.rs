@@ -65,7 +65,7 @@ pub enum LoginState {
     SigningIn,
     /// Signed in, and a new instance created; it is being tested. Too late to cancel.
     Testing,
-    /// Signed in, tested and enabled.
+    /// Sign-in saved; absent an explanatory message, the verification passed.
     Ready,
     /// Signed in, but the test failed, so the instance was disabled.
     Disabled,

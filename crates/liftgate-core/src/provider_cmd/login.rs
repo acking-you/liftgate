@@ -45,6 +45,15 @@ impl Session {
         }
     }
 
+    fn record_error(&self, err: &CliError) {
+        let state = match err {
+            CliError::LoginCancelled { .. } => LoginState::Cancelled,
+            CliError::LoginChecksInterrupted { .. } => LoginState::Ready,
+            _ => LoginState::Failed,
+        };
+        self.record(state, Some(err.to_string()));
+    }
+
     /// Whether the dashboard has cancelled the sign-in while it can still stop.
     fn cancelled(&self) -> bool {
         !self.committed.load(std::sync::atomic::Ordering::Relaxed)
@@ -140,12 +149,7 @@ pub(super) async fn login_provider(
     let session = Session::open(state_paths, args.session.as_deref());
     let outcome = sign_in(state_paths, link, &args, secret, &session, on_browser_login).await;
     if let Err(err) = &outcome {
-        let state = if matches!(err, CliError::LoginCancelled { .. }) {
-            LoginState::Cancelled
-        } else {
-            LoginState::Failed
-        };
-        session.record(state, Some(err.to_string()));
+        session.record_error(err);
     }
     outcome
 }
@@ -252,7 +256,11 @@ impl LoginRun<'_> {
         // are synchronous; cancellation drops waits without rolling back saves.
         tokio::select! {
             biased;
-            () = interrupt => Err(CliError::LoginCancelled { id }),
+            () = interrupt => Err(if self.session.committed.load(std::sync::atomic::Ordering::Relaxed) {
+                CliError::LoginChecksInterrupted { id }
+            } else {
+                CliError::LoginCancelled { id }
+            }),
             result = self.run_inner(profile, secret, mode) => result,
         }
     }
@@ -1261,7 +1269,10 @@ exit 7
         profile.endpoint = Some(endpoint);
         let mut login_args = args("grok-bot-2", Some("grok_bot"));
         login_args.no_test = false;
-        let session = Session::open(&paths, None);
+        let session_id = LoginSessionId::new();
+        let opened = LoginStatus::waiting(&id, ProviderDriverKind::GrokBot, true);
+        login::save(paths.root(), &session_id, &opened).unwrap();
+        let session = Session::open(&paths, Some(session_id.as_str()));
         let run = LoginRun {
             state_paths: &paths,
             link: &GatewayLink::Offline,
@@ -1280,7 +1291,14 @@ exit 7
         )
         .await
         .expect("must not wait for the unfinished probe");
-        assert!(matches!(result, Err(CliError::LoginCancelled { .. })));
+        let err = result.expect_err("post-login validation was interrupted");
+        assert!(matches!(err, CliError::LoginChecksInterrupted { .. }));
+        session.record_error(&err);
+        let status = login::load(paths.root(), &session_id).unwrap();
+        assert_eq!(status.state, LoginState::Ready);
+        let message = status.message.unwrap();
+        assert!(message.contains("saved locally"));
+        assert!(message.contains("not confirmed"));
         let reloaded = load_local_registry(&paths).unwrap();
         let saved = reloaded
             .profile(&id)

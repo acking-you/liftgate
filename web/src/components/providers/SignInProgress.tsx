@@ -51,7 +51,7 @@ export function SignInProgress({ status }: { status: LoginStatus | null }): Reac
     waiting: t.waiting,
     signing_in: fresh ? t.signingInNew : t.signingIn,
     testing: t.testing,
-    ready: t.ready(id),
+    ready: why || t.ready(id),
     disabled: t.disabled(id, why),
     failed: fresh ? t.failedNew(why) : t.failed(why),
     cancelled: fresh ? t.cancelledNew : t.cancelled,
