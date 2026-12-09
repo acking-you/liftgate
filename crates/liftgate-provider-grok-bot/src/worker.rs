@@ -2355,6 +2355,11 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
 
     async fn dispatch_watch_rows(&self, rows: GrokBotTranscriptWatchRows, route: &ActiveTurnRoute) {
         for entry in rows.entries {
+            let claims_body = entry.body_omitted
+                || entry
+                    .blob_hash
+                    .as_deref()
+                    .is_some_and(|hash| !hash.trim().is_empty());
             let Some(body_bytes) = self
                 .resolve_transcript_entry_bytes(
                     &rows.agent_id,
@@ -2364,8 +2369,12 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 )
                 .await
             else {
-                signal_transcript_failure(route, "transcript row body recovery");
-                return;
+                // Some transcript entries are metadata-only and never had a body.
+                if claims_body {
+                    signal_transcript_failure(route, "transcript row body recovery");
+                    return;
+                }
+                continue;
             };
 
             let Ok(parsed) = parse_transcript_entry_body(&body_bytes) else {
@@ -5560,6 +5569,35 @@ mod tests {
         drop(receivers);
     }
 
+    fn test_transcript_route(
+        order: u64,
+    ) -> (
+        Arc<ActiveTurnRoute>,
+        mpsc::Receiver<TranscriptRouteEvent>,
+        mpsc::Receiver<InboundMuxEvent>,
+    ) {
+        let (transcript_tx, transcript_rx) = mpsc::channel(2);
+        let (mux_tx, mux_rx) = mpsc::channel(1);
+        (
+            Arc::new(ActiveTurnRoute {
+                order,
+                agent_id: format!("synthetic-{order}"),
+                listed_tools: Arc::new(Vec::new()),
+                evaluator: Arc::new(TurnToolEvaluator {
+                    client_tools: Vec::new(),
+                    virtualized_catalog: None,
+                    local_tool_handler: None,
+                }),
+                mcp_delivery_failure: Mutex::new(None),
+                delivery_failed: CancellationToken::new(),
+                mux_tx,
+                transcript_tx,
+                transcript_failure: Mutex::new(None),
+            }),
+            transcript_rx,
+            mux_rx,
+        )
+    }
     #[test]
     fn full_transcript_ingress_fails_only_its_route_and_preserves_other_order() {
         let pool = crate::GrokBotInstancePool::new();
@@ -5568,30 +5606,8 @@ mod tests {
             "http://127.0.0.1:1",
             "unused",
         ));
-        let route = |order| {
-            let (transcript_tx, transcript_rx) = mpsc::channel(2);
-            let (mux_tx, _) = mpsc::channel(1);
-            (
-                ActiveTurnRoute {
-                    order,
-                    agent_id: format!("synthetic-{order}"),
-                    listed_tools: Arc::new(Vec::new()),
-                    evaluator: Arc::new(TurnToolEvaluator {
-                        client_tools: Vec::new(),
-                        virtualized_catalog: None,
-                        local_tool_handler: None,
-                    }),
-                    mcp_delivery_failure: Mutex::new(None),
-                    delivery_failed: CancellationToken::new(),
-                    mux_tx,
-                    transcript_tx,
-                    transcript_failure: Mutex::new(None),
-                },
-                transcript_rx,
-            )
-        };
-        let (slow, _slow_rx) = route(1);
-        let (healthy, mut healthy_rx) = route(2);
+        let (slow, _slow_rx, _slow_out) = test_transcript_route(1);
+        let (healthy, mut healthy_rx, _healthy_out) = test_transcript_route(2);
         let row = |generation| {
             TranscriptRouteEvent::Rows(GrokBotTranscriptWatchRows {
                 generation,
@@ -5610,6 +5626,36 @@ mod tests {
                 matches!(healthy_rx.try_recv(), Ok(TranscriptRouteEvent::Rows(rows)) if rows.generation == expected)
             );
         }
+    }
+
+    #[tokio::test]
+    async fn full_reliable_output_cannot_block_a_second_route() {
+        let pool = crate::GrokBotInstancePool::new();
+        let worker = pool.resolve_worker(&GrokBotInstanceConfig::vault(
+            liftgate_types::provider::ProviderId::grok_bot(),
+            "http://127.0.0.1:1",
+            "unused",
+        ));
+        let (slow, slow_ingress, _slow_out) = test_transcript_route(1);
+        let (healthy, healthy_ingress, mut healthy_out) = test_transcript_route(2);
+        let live = || InboundMuxEvent::LiveState(GrokBotAgentLiveState::default());
+        slow.mux_tx.try_send(live()).unwrap();
+        worker.enqueue_transcript(&slow, TranscriptRouteEvent::Event(Box::new(live())), true);
+        worker.enqueue_transcript(
+            &healthy,
+            TranscriptRouteEvent::Event(Box::new(live())),
+            true,
+        );
+        let drive_slow = worker.run_route_transcript(Arc::clone(&slow), slow_ingress);
+        let drive_healthy = worker.run_route_transcript(Arc::clone(&healthy), healthy_ingress);
+        tokio::select! {
+            biased;
+            () = drive_slow => panic!("full A should be waiting for output, not blocking B"),
+            () = drive_healthy => panic!("healthy ingress must remain active"),
+            ev = healthy_out.recv() => assert!(matches!(ev, Some(InboundMuxEvent::LiveState(_)))),
+        }
+        assert!(!slow.delivery_failed.is_cancelled());
+        assert!(!healthy.delivery_failed.is_cancelled());
     }
 
     #[tokio::test]

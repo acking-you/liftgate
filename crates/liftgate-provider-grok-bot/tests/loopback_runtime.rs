@@ -2739,26 +2739,34 @@ async fn concurrent_sessions_get_distinct_agents_and_stream_without_cross_talk()
                 GrokBotTranscriptWatchRows {
                     agent_id: agent_id.clone(),
                     generation: 1,
-                    entries: vec![GrokBotTranscriptEntry {
-                        seq: row_seq,
-                        entry_kind: "send-message".to_owned(),
-                        body: (!omit_body).then(|| {
-                            Bytes::from(
-                                json!({
-                                    "id": entry_id,
-                                    "kind": "send-message",
-                                    "streaming": false,
-                                    "message": { "type": "text", "content": reply }
-                                })
-                                .to_string(),
-                            )
-                        }),
-                        blob_hash: None,
-                        updated_seq: row_seq,
-                        entry_id: Some(entry_id),
-                        body_omitted: omit_body,
-                        task_numbers: Vec::new(),
-                    }],
+                    entries: vec![
+                        GrokBotTranscriptEntry {
+                            seq: row_seq.saturating_sub(1),
+                            entry_kind: "metadata".into(),
+                            blob_hash: Some("   ".into()),
+                            ..Default::default()
+                        },
+                        GrokBotTranscriptEntry {
+                            seq: row_seq,
+                            entry_kind: "send-message".to_owned(),
+                            body: (!omit_body).then(|| {
+                                Bytes::from(
+                                    json!({
+                                        "id": entry_id,
+                                        "kind": "send-message",
+                                        "streaming": false,
+                                        "message": { "type": "text", "content": reply }
+                                    })
+                                    .to_string(),
+                                )
+                            }),
+                            blob_hash: None,
+                            updated_seq: row_seq,
+                            entry_id: Some(entry_id),
+                            body_omitted: omit_body,
+                            task_numbers: Vec::new(),
+                        },
+                    ],
                     deletes: Vec::new(),
                     replay: false,
                     session_id: String::new(),
