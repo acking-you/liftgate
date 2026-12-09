@@ -261,7 +261,7 @@ impl InstanceDirectory for GatewayDirectory<'_> {
     }
 
     fn exists(&self, id: &ProviderId) -> bool {
-        self.registry.readiness(id).is_some()
+        self.registry.contains_instance(id)
     }
 
     fn ready(&self, id: &ProviderId) -> bool {

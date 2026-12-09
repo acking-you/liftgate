@@ -231,7 +231,10 @@ impl RegistryInner {
     }
 
     fn readiness(&self, profile: &ProviderProfileConfig) -> ProviderReadiness {
-        ProviderReadiness::derive(profile.enabled, self.auth_configured(profile))
+        if !profile.enabled {
+            return ProviderReadiness::Disabled;
+        }
+        ProviderReadiness::derive(true, self.auth_configured(profile))
     }
 
     fn auth_configured(&self, profile: &ProviderProfileConfig) -> bool {
@@ -691,11 +694,11 @@ impl ProviderRegistry {
             .providers
             .iter()
             .filter(|p| {
-                guard.readiness(p) == ProviderReadiness::Ready
-                    && (&p.id == active
-                        || !p.is_builtin_default()
-                        || matches!(p.auth, ApiKeySource::Stored)
-                        || p.verified_ms.is_some())
+                (&p.id == active
+                    || !p.is_builtin_default()
+                    || matches!(p.auth, ApiKeySource::Stored)
+                    || p.verified_ms.is_some())
+                    && guard.readiness(p) == ProviderReadiness::Ready
             })
             .map(|p| p.id.clone())
             .collect()
@@ -1110,6 +1113,12 @@ impl ProviderRegistry {
         }
     }
 
+    /// Checks registry membership without looking up any sign-in or credentials.
+    #[must_use]
+    pub fn contains_instance(&self, id: &ProviderId) -> bool {
+        self.read_guard().config.get(id).is_some()
+    }
+
     /// Readiness of `id`, or `None` when unknown.
     #[must_use]
     pub fn readiness(&self, id: &ProviderId) -> Option<ProviderReadiness> {
@@ -1168,7 +1177,7 @@ impl ProviderRegistry {
                     tool_wire_mode: caps.tool_wire_mode,
                     enabled: p.enabled,
                     active: p.id == guard.config.active_provider,
-                    status: guard.readiness(p),
+                    status: ProviderReadiness::derive(p.enabled, auth_configured),
                     auth_configured,
                     auth_source: p.auth.summary_label(),
                     endpoint: p.effective_endpoint().map(str::to_owned),
@@ -2300,6 +2309,44 @@ mod tests {
         assert!(shares_of(&after_login, custom_desktop_id.as_str()).is_empty());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn disabled_desktop_instance_is_present_but_dashboard_still_reports_sign_in() {
+        let root =
+            std::env::temp_dir().join(format!("lg-disabled-desktop-{}", uuid::Uuid::new_v4()));
+        let sand_dir = root.join("sand");
+        write_mock_sand_secrets(&sand_dir);
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+        let id = ProviderId::grok_bot();
+        let mut profile = reg.profile(&id).unwrap();
+        profile.data_dir = Some(sand_dir.clone());
+        profile.verified_ms = Some(1);
+        reg.upsert_provider(profile, None).unwrap();
+        reg.set_provider_enabled(&id, false).unwrap();
+        assert!(reg.contains_instance(&id));
+        assert!(!reg.contains_instance(&ProviderId::try_new("synthetic-missing").unwrap()));
+        assert_eq!(reg.readiness(&id), Some(ProviderReadiness::Disabled));
+        assert!(!reg.automatic_instances().contains(&id));
+
+        let summary = |signed_in| {
+            let p = reg
+                .snapshot()
+                .providers
+                .into_iter()
+                .find(|p| p.id == id.as_str())
+                .unwrap();
+            assert_eq!(p.status, ProviderReadiness::Disabled);
+            assert_eq!(p.auth_configured, signed_in);
+        };
+        summary(true);
+        std::fs::remove_file(sand_dir.join(liftgate_grok_bot_auth::SAND_SECRETS_FILE_NAME))
+            .unwrap();
+        summary(false);
+        assert!(reg.contains_instance(&id));
+        assert_eq!(reg.readiness(&id), Some(ProviderReadiness::Disabled));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
