@@ -435,78 +435,17 @@ fn platform_api_to_quota_failure(err: &PlatformApiError) -> QuotaFailure {
 }
 
 fn error_details_code_to_quota_failure(code: ErrorDetailsCode) -> Option<QuotaFailure> {
-    match code {
-        ErrorDetailsCode::BadApiKey
-        | ErrorDetailsCode::NotLoggedIn
-        | ErrorDetailsCode::InvalidAuthId
-        | ErrorDetailsCode::NotHighEnoughPermissions
-        | ErrorDetailsCode::UserNotFound
-        | ErrorDetailsCode::AuthTokenNotFound
-        | ErrorDetailsCode::AuthTokenExpired
-        | ErrorDetailsCode::AgentRequiresLogin
-        | ErrorDetailsCode::Unauthorized
-        | ErrorDetailsCode::BadUserApiKey
-        | ErrorDetailsCode::AccountClosed
-        | ErrorDetailsCode::TenantRestrictionViolation
-        | ErrorDetailsCode::SuspiciousUsageBlocked => Some(quota_failure(
-            QuotaFailureKind::SignedOut,
-            "Grok Bot is not signed in or its Cursor session expired",
-        )),
-        ErrorDetailsCode::FreeTierUpgradeRequired
-        | ErrorDetailsCode::UsagePricingRequired
-        | ErrorDetailsCode::UsagePricingRequiredChangeable
-        | ErrorDetailsCode::ProUserOnly
-        | ErrorDetailsCode::UnsupportedRegion => Some(quota_failure(
-            QuotaFailureKind::Unsupported,
-            "Grok Bot plan quota is not supported for this account",
-        )),
-        ErrorDetailsCode::Timeout | ErrorDetailsCode::ExtensionHostTimeout => Some(quota_failure(
-            QuotaFailureKind::Timeout,
-            "Grok Bot quota query timed out",
-        )),
-        ErrorDetailsCode::FreeUserUsageLimit
-        | ErrorDetailsCode::ProUserUsageLimit
-        | ErrorDetailsCode::RunLimitReached
-        | ErrorDetailsCode::ResourceExhausted
-        | ErrorDetailsCode::FreeUserRateLimitExceeded
-        | ErrorDetailsCode::ProUserRateLimitExceeded
-        | ErrorDetailsCode::OpenAiRateLimitExceeded
-        | ErrorDetailsCode::GenericRateLimitExceeded
-        | ErrorDetailsCode::Gpt4VisionPreviewRateLimit
-        | ErrorDetailsCode::ApiKeyRateLimit
-        | ErrorDetailsCode::Debounced
-        | ErrorDetailsCode::RateLimited
-        | ErrorDetailsCode::RateLimitedChangeable
-        | ErrorDetailsCode::SlowPool
-        | ErrorDetailsCode::BadModelName
-        | ErrorDetailsCode::Deprecated
-        | ErrorDetailsCode::ModelBlocked
-        | ErrorDetailsCode::MaxModeRequired
-        | ErrorDetailsCode::ModelNoLongerSupported
-        | ErrorDetailsCode::MaxTokens
-        | ErrorDetailsCode::ClaudeImageTooLarge
-        | ErrorDetailsCode::ConversationTooLong
-        | ErrorDetailsCode::NetworkError
-        | ErrorDetailsCode::OpenAi
-        | ErrorDetailsCode::ProviderError
-        | ErrorDetailsCode::Internal
-        | ErrorDetailsCode::UserAbortedRequest
-        | ErrorDetailsCode::CustomMessage
-        | ErrorDetailsCode::OutdatedClient
-        | ErrorDetailsCode::FileNotFound
-        | ErrorDetailsCode::BadRequest
-        | ErrorDetailsCode::RepositoryIsNotInitialized
-        | ErrorDetailsCode::NotFound
-        | ErrorDetailsCode::GithubNoUserCredentials
-        | ErrorDetailsCode::GithubUserNoAccess
-        | ErrorDetailsCode::GithubAppNoAccess
-        | ErrorDetailsCode::GithubMultipleOwners
-        | ErrorDetailsCode::Custom
-        | ErrorDetailsCode::HooksBlocked
-        | ErrorDetailsCode::PricingWarning
-        | ErrorDetailsCode::Unspecified
-        | ErrorDetailsCode::Unknown(_) => None,
-    }
+    let kind = classify_error_detail(code).1?;
+    let message = match kind {
+        QuotaFailureKind::SignedOut => "Grok Bot is not signed in or its Cursor session expired",
+        QuotaFailureKind::Unsupported => "Grok Bot plan quota is not supported for this account",
+        QuotaFailureKind::Timeout => "Grok Bot quota query timed out",
+        QuotaFailureKind::NotInstalled
+        | QuotaFailureKind::Upstream
+        | QuotaFailureKind::Malformed
+        | QuotaFailureKind::Unknown => return None,
+    };
+    Some(quota_failure(kind, message))
 }
 
 fn connect_wire_to_quota_failure(err: &ConnectWireError) -> QuotaFailure {
@@ -724,79 +663,82 @@ fn classify_platform_api_error(err: &PlatformApiError) -> ErrorClass {
     }
 }
 
-fn classify_error_details_code(code: ErrorDetailsCode) -> Option<ErrorClass> {
+// A detail code has distinct meanings for routing and the quota UI. Keep its two
+// classifications together so a new code is not accidentally handled by only one.
+fn classify_error_detail(code: ErrorDetailsCode) -> (Option<ErrorClass>, Option<QuotaFailureKind>) {
+    use ErrorDetailsCode::*;
     match code {
-        ErrorDetailsCode::FreeUserUsageLimit
-        | ErrorDetailsCode::ProUserUsageLimit
-        | ErrorDetailsCode::FreeTierUpgradeRequired
-        | ErrorDetailsCode::UsagePricingRequired
-        | ErrorDetailsCode::UsagePricingRequiredChangeable
-        | ErrorDetailsCode::RunLimitReached
-        | ErrorDetailsCode::ResourceExhausted => Some(ErrorClass::QuotaExhausted),
-
-        ErrorDetailsCode::FreeUserRateLimitExceeded
-        | ErrorDetailsCode::ProUserRateLimitExceeded
-        | ErrorDetailsCode::OpenAiRateLimitExceeded
-        | ErrorDetailsCode::GenericRateLimitExceeded
-        | ErrorDetailsCode::Gpt4VisionPreviewRateLimit
-        | ErrorDetailsCode::ApiKeyRateLimit
-        | ErrorDetailsCode::Debounced
-        | ErrorDetailsCode::RateLimited
-        | ErrorDetailsCode::RateLimitedChangeable
-        | ErrorDetailsCode::SlowPool => Some(ErrorClass::RateLimited),
-
-        ErrorDetailsCode::BadApiKey
-        | ErrorDetailsCode::NotLoggedIn
-        | ErrorDetailsCode::InvalidAuthId
-        | ErrorDetailsCode::NotHighEnoughPermissions
-        | ErrorDetailsCode::UserNotFound
-        | ErrorDetailsCode::AuthTokenNotFound
-        | ErrorDetailsCode::AuthTokenExpired
-        | ErrorDetailsCode::AgentRequiresLogin
-        | ErrorDetailsCode::Unauthorized
-        | ErrorDetailsCode::BadUserApiKey
-        | ErrorDetailsCode::AccountClosed
-        | ErrorDetailsCode::TenantRestrictionViolation
-        | ErrorDetailsCode::SuspiciousUsageBlocked => Some(ErrorClass::AuthFailed),
-
-        ErrorDetailsCode::BadModelName
-        | ErrorDetailsCode::ProUserOnly
-        | ErrorDetailsCode::Deprecated
-        | ErrorDetailsCode::ModelBlocked
-        | ErrorDetailsCode::MaxModeRequired
-        | ErrorDetailsCode::ModelNoLongerSupported => Some(ErrorClass::ModelUnavailable),
-
-        ErrorDetailsCode::MaxTokens
-        | ErrorDetailsCode::ClaudeImageTooLarge
-        | ErrorDetailsCode::ConversationTooLong => Some(ErrorClass::ContextOverflow),
-
-        ErrorDetailsCode::Timeout | ErrorDetailsCode::ExtensionHostTimeout => {
-            Some(ErrorClass::Timeout)
+        FreeUserUsageLimit | ProUserUsageLimit | RunLimitReached | ResourceExhausted => {
+            (Some(ErrorClass::QuotaExhausted), None)
         }
-        ErrorDetailsCode::NetworkError => Some(ErrorClass::Connection),
-        ErrorDetailsCode::OpenAi | ErrorDetailsCode::ProviderError | ErrorDetailsCode::Internal => {
-            Some(ErrorClass::UpstreamUnavailable)
+        FreeTierUpgradeRequired | UsagePricingRequired | UsagePricingRequiredChangeable => (
+            Some(ErrorClass::QuotaExhausted),
+            Some(QuotaFailureKind::Unsupported),
+        ),
+        FreeUserRateLimitExceeded
+        | ProUserRateLimitExceeded
+        | OpenAiRateLimitExceeded
+        | GenericRateLimitExceeded
+        | Gpt4VisionPreviewRateLimit
+        | ApiKeyRateLimit
+        | Debounced
+        | RateLimited
+        | RateLimitedChangeable
+        | SlowPool => (Some(ErrorClass::RateLimited), None),
+        BadApiKey
+        | NotLoggedIn
+        | InvalidAuthId
+        | NotHighEnoughPermissions
+        | UserNotFound
+        | AuthTokenNotFound
+        | AuthTokenExpired
+        | AgentRequiresLogin
+        | Unauthorized
+        | BadUserApiKey
+        | AccountClosed
+        | TenantRestrictionViolation
+        | SuspiciousUsageBlocked => (
+            Some(ErrorClass::AuthFailed),
+            Some(QuotaFailureKind::SignedOut),
+        ),
+        BadModelName | Deprecated | ModelBlocked | MaxModeRequired | ModelNoLongerSupported => {
+            (Some(ErrorClass::ModelUnavailable), None)
         }
-
-        ErrorDetailsCode::UserAbortedRequest => Some(ErrorClass::Connection),
-
-        ErrorDetailsCode::CustomMessage
-        | ErrorDetailsCode::OutdatedClient
-        | ErrorDetailsCode::FileNotFound
-        | ErrorDetailsCode::BadRequest
-        | ErrorDetailsCode::RepositoryIsNotInitialized
-        | ErrorDetailsCode::NotFound
-        | ErrorDetailsCode::GithubNoUserCredentials
-        | ErrorDetailsCode::GithubUserNoAccess
-        | ErrorDetailsCode::GithubAppNoAccess
-        | ErrorDetailsCode::GithubMultipleOwners
-        | ErrorDetailsCode::Custom
-        | ErrorDetailsCode::HooksBlocked
-        | ErrorDetailsCode::PricingWarning
-        | ErrorDetailsCode::UnsupportedRegion => Some(ErrorClass::InvalidRequest),
-
-        ErrorDetailsCode::Unspecified | ErrorDetailsCode::Unknown(_) => None,
+        ProUserOnly => (
+            Some(ErrorClass::ModelUnavailable),
+            Some(QuotaFailureKind::Unsupported),
+        ),
+        MaxTokens | ClaudeImageTooLarge | ConversationTooLong => {
+            (Some(ErrorClass::ContextOverflow), None)
+        }
+        Timeout | ExtensionHostTimeout => {
+            (Some(ErrorClass::Timeout), Some(QuotaFailureKind::Timeout))
+        }
+        NetworkError | UserAbortedRequest => (Some(ErrorClass::Connection), None),
+        OpenAi | ProviderError | Internal => (Some(ErrorClass::UpstreamUnavailable), None),
+        CustomMessage
+        | OutdatedClient
+        | FileNotFound
+        | BadRequest
+        | RepositoryIsNotInitialized
+        | NotFound
+        | GithubNoUserCredentials
+        | GithubUserNoAccess
+        | GithubAppNoAccess
+        | GithubMultipleOwners
+        | Custom
+        | HooksBlocked
+        | PricingWarning => (Some(ErrorClass::InvalidRequest), None),
+        UnsupportedRegion => (
+            Some(ErrorClass::InvalidRequest),
+            Some(QuotaFailureKind::Unsupported),
+        ),
+        Unspecified | Unknown(_) => (None, None),
     }
+}
+
+fn classify_error_details_code(code: ErrorDetailsCode) -> Option<ErrorClass> {
+    classify_error_detail(code).0
 }
 
 fn classify_connect_wire_error(err: &ConnectWireError) -> ErrorClass {

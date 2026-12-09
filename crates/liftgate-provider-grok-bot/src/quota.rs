@@ -40,47 +40,23 @@ pub fn build_plan_quota_snapshot(
     usage: &GetSandUsageStatusResponse,
     period: Option<&GetCurrentPeriodUsageResponse>,
 ) -> ProviderQuotaSnapshot {
-    let plan = usage
-        .grok_plan_label
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            usage
-                .included_usage_super_grok_plan
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        })
-        .or_else(|| {
-            let p = usage.cursor_plan_name.trim();
-            (!p.is_empty()).then_some(p)
-        })
-        .map(str::to_owned);
+    let nonempty_trimmed = |text: &str| {
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    };
+    let plan = [
+        usage.grok_plan_label.as_deref(),
+        usage.included_usage_super_grok_plan.as_deref(),
+        Some(usage.cursor_plan_name.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(nonempty_trimmed);
 
-    let start_unix_ms = usage
-        .current_period_start
-        .map(ProtoTimestamp::to_unix_ms)
-        .filter(|&ms| ms > 0)
-        .and_then(|ms| u64::try_from(ms).ok())
-        .or_else(|| {
-            period
-                .map(|p| p.billing_cycle_start)
-                .filter(|&ms| ms > 0)
-                .and_then(|ms| u64::try_from(ms).ok())
-        });
-
-    let resets_at_unix_ms = usage
-        .next_reset_timestamp_utc
-        .map(ProtoTimestamp::to_unix_ms)
-        .filter(|&ms| ms > 0)
-        .and_then(|ms| u64::try_from(ms).ok())
-        .or_else(|| {
-            period
-                .map(|p| p.billing_cycle_end)
-                .filter(|&ms| ms > 0)
-                .and_then(|ms| u64::try_from(ms).ok())
-        });
+    let start_unix_ms = unix_ms(usage.current_period_start)
+        .or_else(|| period.and_then(|p| positive_ms(p.billing_cycle_start)));
+    let resets_at_unix_ms = unix_ms(usage.next_reset_timestamp_utc)
+        .or_else(|| period.and_then(|p| positive_ms(p.billing_cycle_end)));
 
     let window_mins = match (start_unix_ms, resets_at_unix_ms) {
         (Some(start), Some(end)) if end > start => u32::try_from((end - start) / 60_000)
@@ -151,12 +127,7 @@ pub fn build_plan_quota_snapshot(
         let rem_cents = limit_cents.saturating_sub(spent_cents);
         let add_remaining =
             RemainingFraction::saturating((rem_cents as f64) / (limit_cents as f64));
-        let add_resets = add_limit
-            .resets_at
-            .map(ProtoTimestamp::to_unix_ms)
-            .filter(|&ms| ms > 0)
-            .and_then(|ms| u64::try_from(ms).ok())
-            .or(resets_at_unix_ms);
+        let add_resets = unix_ms(add_limit.resets_at).or(resets_at_unix_ms);
         meters.push(QuotaMeter {
             id: "on_demand".to_owned(),
             label: Some("On-demand spend limit".to_owned()),
@@ -217,6 +188,16 @@ pub fn build_plan_quota_snapshot(
         credits,
         blocked,
     }
+}
+
+fn positive_ms(ms: i64) -> Option<u64> {
+    u64::try_from(ms).ok().filter(|&ms| ms != 0)
+}
+
+fn unix_ms(timestamp: Option<ProtoTimestamp>) -> Option<u64> {
+    timestamp
+        .map(ProtoTimestamp::to_unix_ms)
+        .and_then(positive_ms)
 }
 
 /// Reads plan quota for a Grok Bot instance via `DashboardService/GetSandUsageStatus`
