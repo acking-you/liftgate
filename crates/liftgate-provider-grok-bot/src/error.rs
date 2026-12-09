@@ -138,6 +138,10 @@ pub enum GrokBotRuntimeError {
         elapsed_ms: u64,
     },
 
+    /// An immediate MCP reply could not be delivered to its upstream requester.
+    #[error("Grok Bot MCP response {reason}")]
+    McpResponseDelivery { reason: &'static str },
+
     /// The provider instance worker was reconfigured, evicted, or drained while starting or running.
     #[error("Grok Bot instance `{instance_id}` was invalidated while running")]
     Invalidated { instance_id: String },
@@ -189,6 +193,7 @@ impl GrokBotRuntimeError {
             | Self::AttachmentTransfer { .. }
             | Self::Timeout { .. }
             | Self::Invalidated { .. }
+            | Self::McpResponseDelivery { .. }
             | Self::Stopped => false,
         }
     }
@@ -223,9 +228,10 @@ impl GrokBotRuntimeError {
             Self::AgentBootstrapFailed { .. } => ErrorClass::UpstreamUnavailable,
             Self::AttachmentUploadRefused { refusal, .. } => classify_attachment_refusal(*refusal),
             Self::AttachmentInvalidBase64 { .. } => ErrorClass::InvalidRequest,
-            Self::AttachmentTransfer { .. } | Self::Invalidated { .. } | Self::Stopped => {
-                ErrorClass::Connection
-            }
+            Self::AttachmentTransfer { .. }
+            | Self::Invalidated { .. }
+            | Self::McpResponseDelivery { .. }
+            | Self::Stopped => ErrorClass::Connection,
             Self::Timeout { .. } => ErrorClass::Timeout,
             Self::MultiplexerFailed { source, .. } => source.error_class(),
         }
@@ -281,6 +287,7 @@ impl GrokBotRuntimeError {
             | Self::AttachmentTransfer { .. }
             | Self::Timeout { .. }
             | Self::Invalidated { .. }
+            | Self::McpResponseDelivery { .. }
             | Self::Stopped => None,
         }
     }
@@ -326,6 +333,7 @@ impl GrokBotRuntimeError {
             | Self::AttachmentInvalidBase64 { .. }
             | Self::AttachmentTransfer { .. }
             | Self::Invalidated { .. }
+            | Self::McpResponseDelivery { .. }
             | Self::Stopped => QuotaFailure {
                 kind: QuotaFailureKind::Upstream,
                 message: "Grok Bot quota service returned an upstream error".to_owned(),

@@ -679,7 +679,32 @@ struct ComputerResponse {
     owner: Option<Arc<ActiveTurnRoute>>,
 }
 
+#[derive(Clone, Copy)]
+enum McpDeliveryFailure {
+    Rejected,
+    Unconfirmed,
+    Deadline,
+}
+
+impl McpDeliveryFailure {
+    fn into_error(self) -> GrokBotRuntimeError {
+        match self {
+            Self::Rejected => GrokBotRuntimeError::McpResponseDelivery {
+                reason: "was rejected",
+            },
+            Self::Unconfirmed => GrokBotRuntimeError::McpResponseDelivery {
+                reason: "could not be confirmed",
+            },
+            Self::Deadline => GrokBotRuntimeError::Timeout {
+                stage: "MCP response delivery",
+                elapsed_ms: 3000,
+            },
+        }
+    }
+}
+
 struct ActiveTurnRoute {
+    mcp_delivery_failure: Mutex<Option<McpDeliveryFailure>>,
     order: u64,
     agent_id: String,
     listed_tools: Arc<Vec<DesktopMcpToolInfo>>,
@@ -1326,9 +1351,9 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         let (mux_tx, mux_rx) =
             mpsc::channel::<InboundMuxEvent>(self.options.event_channel_capacity.max(64));
         let order = self.next_turn_order.fetch_add(1, Ordering::Relaxed);
-        let delivery_failed = CancellationToken::new();
         let route = Arc::new(ActiveTurnRoute {
-            delivery_failed: delivery_failed.clone(),
+            mcp_delivery_failure: Mutex::new(None),
+            delivery_failed: CancellationToken::new(),
             order,
             agent_id: agent_id.clone(),
             listed_tools: Arc::clone(&listed_tools),
@@ -1336,7 +1361,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             mux_tx,
         });
 
-        lock_mutex(&self.active_turns).insert(session_id.clone(), route);
+        lock_mutex(&self.active_turns).insert(session_id.clone(), Arc::clone(&route));
         let route_guard = ActiveTurnRouteGuard {
             active_turns: Arc::clone(&self.active_turns),
             session_id: session_id.clone(),
@@ -1400,7 +1425,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                         delta_start_index,
                         baseline_seq,
                         mux_rx,
-                        delivery_failed,
+                        route,
                         events_tx,
                         stream_cancel_child,
                     )
@@ -2448,8 +2473,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             frames,
         };
         let mut can_retry = true;
-        let mut isolate = false;
-        loop {
+        let (isolate, failure) = loop {
             let result = tokio::time::timeout_at(
                 deadline,
                 self.client
@@ -2464,17 +2488,16 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 Ok(Ok(resp)) if (resp.accepted_count as usize) >= req.frames.len() => return,
                 // Without per-frame receipts we don't know which response failed.
                 Ok(Ok(_)) => {
-                    isolate = true;
-                    break;
+                    break (true, McpDeliveryFailure::Unconfirmed);
                 }
                 Ok(Err(err)) if definite_response_rejection(&err) => {
-                    isolate = true;
-                    break;
+                    break (true, McpDeliveryFailure::Rejected);
                 }
                 Ok(Err(_)) if can_retry => can_retry = false,
-                _ => break,
+                Ok(Err(_)) => break (false, McpDeliveryFailure::Unconfirmed),
+                Err(_) => break (false, McpDeliveryFailure::Deadline),
             }
-        }
+        };
 
         let mut failures = req.frames.len();
         if isolate && failures > 1 {
@@ -2482,7 +2505,10 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
             let frames = std::mem::take(&mut req.frames);
             for (frame, owner) in frames.into_iter().zip(&mut owners) {
                 if tokio::time::Instant::now() >= deadline {
-                    break;
+                    if let Some(owner) = owner.take() {
+                        signal_mcp_delivery_failure(&owner, McpDeliveryFailure::Deadline);
+                    }
+                    continue;
                 }
                 req.frames = vec![frame];
                 let result = tokio::time::timeout_at(
@@ -2498,11 +2524,20 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                 if matches!(result, Ok(Ok(resp)) if resp.accepted_count > 0) {
                     failures -= 1;
                     *owner = None;
+                } else if let Some(owner) = owner.take() {
+                    let failure = match result {
+                        Ok(Err(err)) if definite_response_rejection(&err) => {
+                            McpDeliveryFailure::Rejected
+                        }
+                        Err(_) => McpDeliveryFailure::Deadline,
+                        _ => McpDeliveryFailure::Unconfirmed,
+                    };
+                    signal_mcp_delivery_failure(&owner, failure);
                 }
             }
         }
         for owner in owners.into_iter().flatten() {
-            owner.delivery_failed.cancel();
+            signal_mcp_delivery_failure(&owner, failure);
         }
         tracing::warn!(instance_id = %self.config.instance_id, failures,
             "MCP response delivery failed; advancing request queue without replaying tools");
@@ -3464,7 +3499,7 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
         delta_start_index: usize,
         baseline_seq: u64,
         mut mux_rx: mpsc::Receiver<InboundMuxEvent>,
-        delivery_failed: CancellationToken,
+        route: Arc<ActiveTurnRoute>,
         events_tx: mpsc::Sender<Result<GrokBotStreamEvent, GrokBotRuntimeError>>,
         stream_cancel: CancellationToken,
     ) {
@@ -3528,12 +3563,16 @@ impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstanc
                     return;
                 }
 
-                () = delivery_failed.cancelled() => {
+                () = route.delivery_failed.cancelled() => {
                     self.best_effort_interrupt_run(&agent_id, &session_id, "delivery_timeout").await;
-                    let _ = events_tx.send(Err(GrokBotRuntimeError::Timeout {
-                        stage: "reliable event delivery",
-                        elapsed_ms: u64::try_from(FANOUT_SEND_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
-                    })).await;
+                    let error = lock_mutex(&route.mcp_delivery_failure).map_or_else(
+                        || GrokBotRuntimeError::Timeout {
+                            stage: "reliable event delivery",
+                            elapsed_ms: u64::try_from(FANOUT_SEND_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
+                        },
+                        McpDeliveryFailure::into_error,
+                    );
+                    let _ = events_tx.send(Err(error)).await;
                     return;
                 }
                 () = stream_cancel.cancelled() => {
@@ -5083,6 +5122,11 @@ fn is_auto_routed_model(model: &str) -> bool {
 }
 
 /// Without a hint, the requester can only be identified if precisely one route exists.
+fn signal_mcp_delivery_failure(route: &ActiveTurnRoute, failure: McpDeliveryFailure) {
+    lock_mutex(&route.mcp_delivery_failure).get_or_insert(failure);
+    route.delivery_failed.cancel();
+}
+
 fn definite_response_rejection(err: &GrokBotRuntimeError) -> bool {
     matches!(err, GrokBotRuntimeError::ConnectRpc { error, .. }
         if matches!(error.code, ConnectErrorCode::InvalidArgument | ConnectErrorCode::NotFound
@@ -5128,6 +5172,7 @@ mod tests {
                 virtualized_catalog: None,
                 local_tool_handler: None,
             }),
+            mcp_delivery_failure: Mutex::new(None),
             delivery_failed: CancellationToken::new(),
             mux_tx,
         };
@@ -5139,6 +5184,29 @@ mod tests {
         assert!(!route.delivery_failed.is_cancelled());
         assert!(!worker.deliver_to_route(&route, event()).await);
         assert!(route.delivery_failed.is_cancelled());
+    }
+
+    #[test]
+    fn mcp_response_errors_distinguish_rejection_ambiguity_and_deadline() {
+        assert!(
+            McpDeliveryFailure::Rejected
+                .into_error()
+                .to_string()
+                .contains("rejected")
+        );
+        assert!(
+            McpDeliveryFailure::Unconfirmed
+                .into_error()
+                .to_string()
+                .contains("could not be confirmed")
+        );
+        assert!(matches!(
+            McpDeliveryFailure::Deadline.into_error(),
+            GrokBotRuntimeError::Timeout {
+                stage: "MCP response delivery",
+                elapsed_ms: 3000,
+            }
+        ));
     }
 
     #[test]
@@ -5155,6 +5223,7 @@ mod tests {
                         virtualized_catalog: None,
                         local_tool_handler: None,
                     }),
+                    mcp_delivery_failure: Mutex::new(None),
                     delivery_failed: CancellationToken::new(),
                     mux_tx,
                 },
@@ -5242,6 +5311,7 @@ mod tests {
             lock_mutex(&active_turns).insert(
                 session_id.clone(),
                 Arc::new(ActiveTurnRoute {
+                    mcp_delivery_failure: Mutex::new(None),
                     delivery_failed: CancellationToken::new(),
                     order,
                     agent_id: "agent".to_owned(),
