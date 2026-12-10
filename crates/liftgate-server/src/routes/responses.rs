@@ -459,6 +459,7 @@ async fn collect_openai_response(
     let mut fetch_items: Vec<(String, String, Option<String>, &'static str)> = Vec::new();
     let mut fetch_index_by_id: HashMap<String, usize> = HashMap::new();
     let mut final_usage = AcpUsage::default();
+    let mut final_stop_reason = String::new();
 
     while let Some(ev) = turn.rx.recv().await {
         match ev {
@@ -574,8 +575,9 @@ async fn collect_openai_response(
                     opts.emit_tool_search_items,
                 ));
             }
-            TurnEvent::Completed { usage, .. } => {
+            TurnEvent::Completed { usage, stop_reason } => {
                 final_usage = usage;
+                final_stop_reason = stop_reason;
                 break;
             }
             TurnEvent::Failed(err) => {
@@ -675,11 +677,27 @@ async fn collect_openai_response(
     }
 
     resp.output.extend(tool_items);
-    resp.status = Cow::Borrowed("completed");
+    finish_response(&mut resp, &final_stop_reason);
     resp.usage = Some(ResponsesUsage::from(final_usage));
     if resp.store {
         pool.store_response(resp.clone());
     }
 
     Json(resp).into_response()
+}
+
+/// Sets the final status of a response and returns its terminal SSE event: `incomplete` with
+/// reason `max_output_tokens` when the turn ended at the cap the caller set, as the Responses API
+/// reports it; `completed` otherwise.
+pub(super) fn finish_response(resp: &mut ResponseObject, stop_reason: &str) -> &'static str {
+    if resp.max_output_tokens.is_some()
+        && stop_reason == crate::provider_runtime::OUTPUT_LIMIT_STOP_REASON
+    {
+        resp.status = Cow::Borrowed("incomplete");
+        resp.incomplete_details = Some(json!({ "reason": "max_output_tokens" }));
+        "response.incomplete"
+    } else {
+        resp.status = Cow::Borrowed("completed");
+        "response.completed"
+    }
 }

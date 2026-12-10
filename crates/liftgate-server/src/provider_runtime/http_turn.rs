@@ -430,7 +430,10 @@ pub(super) async fn execute_stateless_http_turn(
                 model: resolved_model_for_worker.as_str().to_owned(),
                 effort: resolved_effort,
                 thinking_disabled: req.thinking_disabled,
-                max_output_tokens,
+                // The caller's cap covers the whole turn: each call gets what the calls before it
+                // left.
+                max_output_tokens: max_output_tokens
+                    .map(|cap| cap.saturating_sub(total_usage.output_tokens)),
                 system_blocks: sys_blocks.clone(),
                 messages: working_messages.clone(),
                 tools: wire_tools.clone(),
@@ -866,6 +869,14 @@ pub(super) async fn execute_stateless_http_turn(
 
             if forwarded_any_to_client || local_result_parts.is_empty() {
                 final_assistant_parts = client_forwarded_parts;
+                break;
+            }
+
+            // The calls so far spent the caller's output cap: the turn ends at the cap instead of
+            // asking the provider for more.
+            if max_output_tokens.is_some_and(|cap| total_usage.output_tokens >= cap) {
+                final_assistant_parts = client_forwarded_parts;
+                final_stop_reason = OUTPUT_LIMIT_STOP_REASON.to_owned();
                 break;
             }
 

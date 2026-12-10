@@ -263,18 +263,19 @@ impl QuotaCache {
     #[must_use]
     pub fn latest(&self, provider_id: &str) -> Option<LastGood> {
         let now = unix_now_ms();
+        // Projected first, so a model's later reset never keeps an ended account-wide one alive.
         let observed = self
             .observed(provider_id)
-            .filter(|good| {
-                crate::observed::refusal_ends_at(&good.snapshot)
-                    .unwrap_or_else(|| good.fetched_at_unix_ms.saturating_add(OBSERVED_UNTIMED_MS))
-                    > now
-            })
             .and_then(|good| {
                 crate::observed::account_wide(&good.snapshot).map(|snapshot| LastGood {
                     snapshot,
                     fetched_at_unix_ms: good.fetched_at_unix_ms,
                 })
+            })
+            .filter(|good| {
+                crate::observed::refusal_ends_at(&good.snapshot)
+                    .unwrap_or_else(|| good.fetched_at_unix_ms.saturating_add(OBSERVED_UNTIMED_MS))
+                    > now
             });
         let slots = lock(&self.slots);
         slots

@@ -12,6 +12,8 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         let (mut s1, _) = listener.accept().await.unwrap();
         let req1 = read_raw_http_body(&mut s1).await;
         call_num_srv.fetch_add(1, Ordering::SeqCst);
+        // The caller's output cap covers the whole turn: the first call gets all of it.
+        assert_eq!(req1["max_output_tokens"], 45);
         let tool_names: Vec<String> = req1["tools"]
             .as_array()
             .unwrap()
@@ -40,6 +42,8 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         let (mut s2, _) = listener.accept().await.unwrap();
         let req2 = read_raw_http_body(&mut s2).await;
         call_num_srv.fetch_add(1, Ordering::SeqCst);
+        // ...and the call after the local search only what the first one left (45 - 20).
+        assert_eq!(req2["max_output_tokens"], 25);
         let serialized_in = req2["input"].to_string();
         assert!(serialized_in.contains("mcp__slack__action_7"));
         assert!(!serialized_in.contains("mcp_lg_"));
@@ -54,6 +58,26 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         )
         .await
         .unwrap();
+        drop(s2);
+
+        // A second turn whose first call spends its whole cap on a local search: the turn ends
+        // at the cap, with no further call.
+        let (mut s3, _) = listener.accept().await.unwrap();
+        let req3 = read_raw_http_body(&mut s3).await;
+        call_num_srv.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(req3["max_output_tokens"], 20);
+        s3.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse1}").as_bytes(),
+        )
+        .await
+        .unwrap();
+        drop(s3);
+        if let Ok(Ok((mut s4, _))) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await
+        {
+            call_num_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = read_raw_http_body(&mut s4).await;
+        }
     });
 
     let mut reg_cfg = ProviderRegistryConfig::default();
@@ -83,6 +107,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     }
 
     let resp = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -94,6 +119,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
                         "stream": false,
                         "input": "Notify #eng on Slack",
                         "tools": tools,
+                        "max_output_tokens": 45,
                     })
                     .to_string(),
                 ))
@@ -129,6 +155,35 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     assert_eq!(oai_usage.calls, 1);
     assert_eq!(oai_usage.tokens.input, 200);
     assert_eq!(oai_usage.tokens.cached_input, 900);
+    assert_eq!(body["status"], "completed");
+
+    let capped = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/openai/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "gpt-5.4",
+                        "stream": false,
+                        "input": "Notify #eng on Slack",
+                        "tools": tools,
+                        "max_output_tokens": 20,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(capped.status(), StatusCode::OK);
+    let bytes = to_bytes(capped.into_body(), 1024 * 1024).await.unwrap();
+    let capped: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(capped["status"], "incomplete", "{capped}");
+    assert_eq!(capped["incomplete_details"]["reason"], "max_output_tokens");
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(call_num.load(Ordering::SeqCst), 3, "no call past the cap");
 }
 
 #[tokio::test]

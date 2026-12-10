@@ -90,6 +90,9 @@ use crate::{
 pub const HEADER_PROVIDER_ID: &str = "x-liftgate-provider";
 pub const HEADER_OPTIMIZATION_MODE: &str = "x-liftgate-optimization";
 const MAX_LOCAL_CONTINUATION_STEPS: usize = 8;
+/// The stop reason of a turn that ended at its output cap (a provider's `max_tokens`, or the
+/// caller's `max_output_tokens` spent across the calls of one turn).
+pub(crate) const OUTPUT_LIMIT_STOP_REASON: &str = "max_tokens";
 
 pub use liftgate_provider_registry::{
     ProviderRegistry, ProviderRegistryError, ProviderSnapshot, RemovedStateDir,

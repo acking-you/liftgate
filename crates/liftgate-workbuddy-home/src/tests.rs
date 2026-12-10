@@ -247,4 +247,21 @@ fn a_foreign_endpoint_sharing_the_keyless_placeholder_survives_relaunches() {
         find(&file, "never-written"),
         &json!({ "id": "never-written", "vendor": "Custom", "apiKey": "local-agy" })
     );
+    // `--print` writes nothing and hides every key, the other endpoint's included.
+    let fx = Fixture::new();
+    let path = fx.native.join("models.json");
+    let on_disk = json!({ "models": [
+        { "id": "mine", "vendor": "Custom", "url": "http://127.0.0.1:9/v1", "apiKey": "sk-theirs" }
+    ]});
+    fs::write(&path, on_disk.to_string()).unwrap();
+    let preview = preview_models(&fx.native, &sync(URL, &models)).unwrap();
+    assert!(!preview.to_string().contains("sk-theirs"), "{preview}");
+    assert!(!preview.to_string().contains("gateway-key"), "{preview}");
+    assert_eq!(find(&preview, "mine")["apiKey"], REDACTED);
+    sync_models(&fx.native, &sync(URL, &models)).unwrap();
+    let synced = fs::read(&path).unwrap();
+    let left = preview_removal(&fx.native).unwrap().expect("a models.json");
+    assert_eq!(entries(&left).len(), 1, "{left}");
+    assert_eq!(find(&left, "mine")["apiKey"], REDACTED);
+    assert_eq!(fs::read(&path).unwrap(), synced);
 }

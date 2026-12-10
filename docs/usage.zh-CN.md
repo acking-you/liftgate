@@ -478,7 +478,7 @@ providers:
 
 `lg wb`（`liftgate workbuddy`）让 WorkBuddy 桌面端走网关启动，`lg wba`（`lg workbuddy-ai`、`lg wb --build ai`）对应 WorkBuddy AI。每次启动使用一个持久的 Liftgate 配置目录，其 `models.json` 把网关模型写成 OpenAI Responses 条目；会话记录、skills 与 plugins 仍与你自己的 WorkBuddy 目录共享。`lg wb` 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`，Liftgate 也绝不读取 CodeBuddy 凭据。详见[零副作用临时启动](#零副作用临时启动lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb)。若要把 WorkBuddy 订阅作为 Provider 使用，见 [CodeBuddy](providers.zh-CN.md#codebuddyworkbuddy-套餐)。
 
-若想让自行启动的 WorkBuddy 也走网关，请在 WorkBuddy 关闭时执行 `lg config workbuddy`（WorkBuddy AI 用 `lg config workbuddy-ai` 或 `lg config wba`）。它把同样的 OpenAI Responses 条目写进原生目录（依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy` 或 `~/.workbuddy-ai`）的 `models.json`，指向 `/l/workbuddy/config/v1/responses`，并保留你自己的条目和你对 Liftgate 条目的修改。`--print` 只预览不写入，`-m <model>` 指定默认模型，`--uninstall` 移除 Liftgate 写入的条目。该命令需要网关在运行（不支持 `--offline`）且 WorkBuddy 目录已存在；不带目标的 `lg config -g` 不会改动 WorkBuddy。
+若想让自行启动的 WorkBuddy 也走网关，请在 WorkBuddy 关闭时执行 `lg config workbuddy`（WorkBuddy AI 用 `lg config workbuddy-ai` 或 `lg config wba`）。它把同样的 OpenAI Responses 条目写进原生目录（依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy` 或 `~/.workbuddy-ai`）的 `models.json`，指向 `/l/workbuddy/config/v1/responses`，并保留你自己的条目和你对 Liftgate 条目的修改。`--print` 只预览不写入（所有密钥都会隐去；与 `--uninstall` 同用时预览移除后的结果），`-m <model>` 指定默认模型，`--uninstall` 移除 Liftgate 写入的条目。该命令需要网关在运行（不支持 `--offline`）且 WorkBuddy 目录已存在；不带目标的 `lg config -g` 不会改动 WorkBuddy。
 
 WorkBuddy 条目（或任何 Responses 客户端）发送的 `max_output_tokens` 会作为输出上限转发给 HTTP Provider；目录里登记了模型自身上限时取两者中较小的值。
 

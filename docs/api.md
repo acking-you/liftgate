@@ -142,7 +142,10 @@ print(reply.output_text)
   ([why](architecture.md#translate)).
 - `max_output_tokens`: HTTP providers (OpenAI, Anthropic, Gemini and compatible
   endpoints) get it as their output cap, lowered to the model's own output limit
-  when the catalog lists one. CLI providers keep their CLI's own limit.
+  when the catalog lists one. It covers the whole response: a call after a
+  gateway-local tool gets only what the calls before it left, and a response
+  that reaches the cap ends `incomplete` (reason `max_output_tokens`). CLI
+  providers keep their CLI's own limit.
 
 ## Anthropic Messages
 

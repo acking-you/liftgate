@@ -202,5 +202,16 @@ mod tests {
         let routed = cache.latest("codebuddy").expect("account-wide quota");
         assert!(routed.snapshot.blocked);
         assert!(routed.snapshot.groups.iter().all(|g| g.models.is_none()));
+
+        // Once the cycle has ended, the model's later reset does not keep it blocking.
+        let ended = QuotaRefusal {
+            exceeded: Some(QuotaExceeded {
+                cycle_end_unix_ms: Some(now - 1),
+                ..QuotaExceeded::default()
+            }),
+            ..cycle
+        };
+        cache.observe("codebuddy", snapshot_from_refusal(&ended), now);
+        assert!(cache.latest("codebuddy").is_none());
     }
 }

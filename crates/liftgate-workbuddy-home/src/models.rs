@@ -122,15 +122,63 @@ pub fn sync_models(home: &Path, sync: &ModelsSync<'_>) -> Result<SyncOutcome, Wo
     })
 }
 
-/// What [`sync_models`] would leave in `home`'s `models.json`, without writing anything.
+/// What [`sync_models`] would leave in `home`'s `models.json`, without writing anything, with
+/// every credential replaced by [`REDACTED`] so the preview can be printed.
 pub fn preview_models(home: &Path, sync: &ModelsSync<'_>) -> Result<Value, WorkBuddyHomeError> {
     let path = home.join(MODELS_FILE);
     let existing = read_models(&path)?;
     let last: Written = read_json_lenient(&home.join(WRITTEN_FILE)).unwrap_or_default();
-    merge_models(existing.as_ref(), sync, &last)
+    let mut merged = merge_models(existing.as_ref(), sync, &last)
         .map(|(merged, _)| merged)
-        .map_err(|InvalidShape| WorkBuddyHomeError::InvalidModels { path })
+        .map_err(|InvalidShape| WorkBuddyHomeError::InvalidModels { path })?;
+    redact_credentials(&mut merged);
+    Ok(merged)
 }
+
+/// What [`remove_models`] would leave in `home`'s `models.json`, redacted like
+/// [`preview_models`], without writing anything. `None` when there is no `models.json`.
+pub fn preview_removal(home: &Path) -> Result<Option<Value>, WorkBuddyHomeError> {
+    if read_models(&home.join(MODELS_FILE))?.is_none() {
+        return Ok(None);
+    }
+    preview_models(home, &REMOVE_ALL).map(Some)
+}
+
+/// What a printed preview shows in place of a credential.
+pub const REDACTED: &str = "<redacted>";
+
+/// Replaces every string under a key that names a credential (`apiKey`, `api_key`, `token`,
+/// `secret`, `password`, `authorization`, in any case), at any depth.
+fn redact_credentials(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map.iter_mut() {
+                let key: String = key
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                let secret = ["apikey", "token", "secret", "password", "authorization"]
+                    .iter()
+                    .any(|word| key.contains(word));
+                if secret && inner.is_string() {
+                    *inner = Value::String(REDACTED.to_owned());
+                } else {
+                    redact_credentials(inner);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(redact_credentials),
+        _ => {}
+    }
+}
+
+/// A sync that lists no models: it leaves only the entries that are not Liftgate's.
+const REMOVE_ALL: ModelsSync<'static> = ModelsSync {
+    url: "",
+    api_key: "",
+    models: &[],
+};
 
 /// Takes Liftgate's entries out of `home`'s `models.json`, keeping every other entry, and drops
 /// the record of what Liftgate wrote. `true` when the file held some.
@@ -139,14 +187,7 @@ pub fn remove_models(home: &Path) -> Result<bool, WorkBuddyHomeError> {
         remove_if_exists(&home.join(WRITTEN_FILE))?;
         return Ok(false);
     }
-    let outcome = sync_models(
-        home,
-        &ModelsSync {
-            url: "",
-            api_key: "",
-            models: &[],
-        },
-    )?;
+    let outcome = sync_models(home, &REMOVE_ALL)?;
     remove_if_exists(&home.join(WRITTEN_FILE))?;
     Ok(outcome.written)
 }

@@ -34,7 +34,8 @@ use thiserror::Error;
 mod models;
 
 pub use models::{
-    CatalogModel, ModelsSync, SyncOutcome, VENDOR, preview_models, remove_models, sync_models,
+    CatalogModel, ModelsSync, REDACTED, SyncOutcome, VENDOR, preview_models, preview_removal,
+    remove_models, sync_models,
 };
 
 /// The variable WorkBuddy reads its config home from first.

@@ -5,7 +5,8 @@
 //! `liftgate-models.json`, the record of what Liftgate wrote): the same Responses entries `lg wb`
 //! writes, on the fixed launch scope `/l/workbuddy/config`. Other entries and the user's edits
 //! on Liftgate's are kept, and `--uninstall` takes Liftgate's entries out again. WorkBuddy
-//! rewrites the file itself while it runs, so nothing is written while it does.
+//! rewrites the file itself while it runs, so nothing is written while it does. `--print`, with
+//! or without `--uninstall`, writes nothing and shows the result with every credential hidden.
 
 use std::collections::HashMap;
 
@@ -51,6 +52,17 @@ pub(super) async fn config_workbuddy(
         }],
     };
 
+    if args.uninstall && args.print {
+        // `--print` never writes: show what removing Liftgate's entries would leave.
+        let rendered = liftgate_workbuddy_home::preview_removal(&native_home)?
+            .map(|preview| serde_json::to_string_pretty(&preview).unwrap_or_default());
+        let action = if rendered.is_some() {
+            "printed"
+        } else {
+            "not_present"
+        };
+        return Ok(result(action, rendered, None));
+    }
     if args.uninstall {
         refuse_while_running(build)?;
         let removed = liftgate_workbuddy_home::remove_models(&native_home)?;
@@ -107,6 +119,7 @@ pub(super) async fn config_workbuddy(
     };
 
     if args.print {
+        // Redacted: the file may hold other providers' keys besides the gateway's.
         let preview = liftgate_workbuddy_home::preview_models(&native_home, &sync)?;
         let rendered = serde_json::to_string_pretty(&preview).unwrap_or_default();
         return Ok(result("printed", Some(rendered), None));

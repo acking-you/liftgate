@@ -729,15 +729,16 @@ stay shared with your own WorkBuddy home. `lg wb` never writes `~/.workbuddy` or
 `~/.workbuddy-ai`, and Liftgate never reads CodeBuddy credentials. Details are under
 [Zero-side-effect launch](#zero-side-effect-launch-lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb).
 
-To use the gateway from WorkBuddy started on its own, run `lg config workbuddy`
-(`lg config workbuddy-ai` or `lg config wba` for WorkBuddy AI) while WorkBuddy is
-closed. It writes the same OpenAI Responses entries into the native home's
-`models.json` (`WORKBUDDY_CONFIG_DIR`, then `CODEBUDDY_CONFIG_DIR`, then
-`~/.workbuddy` or `~/.workbuddy-ai`), pointed at `/l/workbuddy/config/v1/responses`,
-and keeps your own entries and your edits to Liftgate's. `--print` shows the result
-without writing, `-m <model>` picks the default model, and `--uninstall` takes
-Liftgate's entries out again. It needs a running gateway (no `--offline`) and an
-existing WorkBuddy home, and `lg config -g` without a target leaves WorkBuddy alone.
+To use the gateway from WorkBuddy started on its own, run `lg config workbuddy` (`lg
+config workbuddy-ai` or `lg config wba` for WorkBuddy AI) while WorkBuddy is closed.
+It writes the same OpenAI Responses entries into the native home's `models.json`
+(`WORKBUDDY_CONFIG_DIR`, then `CODEBUDDY_CONFIG_DIR`, then `~/.workbuddy` or
+`~/.workbuddy-ai`), pointed at `/l/workbuddy/config/v1/responses`, and keeps your
+own entries and your edits to Liftgate's. `--print` shows the result without writing
+(with every key hidden, and with `--uninstall` what removal would leave), `-m
+<model>` picks the default model, and `--uninstall` takes Liftgate's entries out
+again. It needs a running gateway (no `--offline`) and an existing WorkBuddy home,
+and `lg config -g` without a target leaves WorkBuddy alone.
 
 The `max_output_tokens` a WorkBuddy entry carries (or any Responses client sends)
 reaches HTTP providers as their output cap, lowered to the model's own limit when
