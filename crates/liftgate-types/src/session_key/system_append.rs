@@ -13,6 +13,12 @@ use super::spill::{
 };
 use super::{DSH_PTC_RUNTIME_GUIDANCE, strip_billing_noise, strip_tag_blocks};
 
+/// Markdown tool list shared by the XML/MCP bridge prompts and the dashboard trace.
+pub const AGY_FORBIDDEN_HOST_TOOLS: &str = "`read_file`, `write_file`, `edit_file`, `run_command`, \
+    `manage_task`, `update_steps`, `ask_question`, `list_resources`, `read_resource`, \
+    `invoke_subagent`, `define_subagent`, `manage_subagents`, `run_workflow`, `swarm`, \
+    `schedule`, `send_message`";
+
 /// Internal tool name used when OpenAI Codex declares built-in `{"type": "local_shell"}`.
 pub const INTERNAL_CODEX_LOCAL_SHELL_TOOL: &str = "__codex_local_shell";
 
@@ -262,10 +268,11 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
     };
     header_rules.push_str(
         "External API gateway protocol contract:\n\
-         - NEVER invoke internal host tools (`read_file`, `write_file`, `edit_file`, `run_command`, \
-         `manage_task`, `update_steps`, `ask_question`, `list_resources`, `read_resource`, \
-         `invoke_subagent`, `define_subagent`, `manage_subagents`, `run_workflow`, `swarm`, \
-         `schedule`, `send_message`), any `mcp_*` tool outside `mcp_lg_*`, or `call_mcp_tool` for \
+         - NEVER invoke internal host tools (",
+    );
+    header_rules.push_str(AGY_FORBIDDEN_HOST_TOOLS);
+    header_rules.push_str(
+        "), any `mcp_*` tool outside `mcp_lg_*`, or `call_mcp_tool` for \
          any `ServerName` other than `\"lg\"`.\n\
          - Ignore internal ACP host folders (`liftgate-*`), `<appDataDir>/brain` artifacts/transcripts, \
          host `<skills>` under `~/.gemini/`, host `<slash_commands>` / `<cli_overrides>` (never \
@@ -461,10 +468,7 @@ pub fn build_session_system_append_with_sink<S: TruncationSpillSink>(
     out.push_str("<api_gateway_bridge_rules>\n");
     out.push_str(&format!(
         "External API gateway protocol contract:\n\
-         - NEVER invoke internal host or plugin MCP tools (`read_file`, `write_file`, `edit_file`, \
-         `run_command`, `manage_task`, `update_steps`, `ask_question`, `list_resources`, \
-         `read_resource`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `run_workflow`, \
-         `swarm`, `schedule`, `send_message`, `call_mcp_tool`, `mcp_*`).\n\
+         - NEVER invoke internal host or plugin MCP tools ({AGY_FORBIDDEN_HOST_TOOLS}, `call_mcp_tool`, `mcp_*`).\n\
          - Ignore ACP host dirs (`liftgate-*`, `~/.gemini/`), `<appDataDir>/brain`, and host `<skills>`/`<slash_commands>`/`<cli_overrides>`; \
          cite files as `path/to/file:line` (never `file://`/`conversation://`/`sidecar://`), and run `<client_tools>` in the caller's workspace (`<developer_instructions>` / `<caller_system_instructions>`).\n\
          - CRITICAL: NEVER emit native tool/function calls for `<client_tools>` (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, \

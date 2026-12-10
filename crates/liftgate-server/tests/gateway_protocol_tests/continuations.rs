@@ -1,34 +1,90 @@
 use super::*;
 
+fn capture_router(
+    mut state: AppState<MockAcpBackend>,
+    dir: &std::path::Path,
+) -> (axum::Router, Arc<TelemetryHub>) {
+    use liftgate_server::{context_capture::ContextCaptureConfig, telemetry::TelemetryConfig};
+
+    std::fs::create_dir_all(dir).unwrap();
+    state.telemetry = Arc::new(TelemetryHub::with_telemetry_config(TelemetryConfig {
+        context_capture: ContextCaptureConfig {
+            enabled: true,
+            dir: Some(dir.to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let telemetry = Arc::clone(&state.telemetry);
+    (build_router(state), telemetry)
+}
+
+async fn capture_detail(app: &axum::Router, telemetry: &TelemetryHub, response: &Value) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), telemetry.context_captures_written())
+        .await
+        .unwrap();
+    let id = response["id"].as_str().unwrap();
+    let (status, detail) = get_json(app, &format!("/api/telemetry/context-captures/{id}")).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    detail
+}
+
+fn exec_command_tool() -> Value {
+    json!({
+        "type": "function",
+        "name": "exec_command",
+        "description": "Run shell command",
+        "parameters": {
+            "type": "object",
+            "properties": { "cmd": { "type": "string" } },
+            "required": ["cmd"]
+        }
+    })
+}
+
+fn long_log_output() -> String {
+    (1..=300)
+        .map(|i| format!("log line {i:03}: {}", "payload ".repeat(6)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn read_large_log(expected_reply: &'static str, answer: &str) -> MockScript {
+    MockScript::McpInteractive {
+        steps: vec![
+            McpMockStep::CallTool {
+                usage_used: 5_000,
+                thoughts: vec![],
+                pre_text_templates: vec![],
+                mcp_name: "exec_command".to_owned(),
+                arguments: json!({ "cmd": "cat large.log" }),
+                expect_reply_substrings: vec![expected_reply],
+            },
+            McpMockStep::FinalReply {
+                usage_used: 6_200,
+                thoughts: vec![],
+                chunks_template: vec![answer.to_owned()],
+                final_usage: AcpUsage {
+                    input_tokens: 1_500,
+                    output_tokens: 80,
+                    cached_read_tokens: 4_500,
+                    cached_write_tokens: 0,
+                    thought_tokens: 20,
+                    total_tokens: 6_100,
+                },
+            },
+        ],
+        cancelled_usage: AcpUsage::default(),
+    }
+}
+
 #[tokio::test]
 async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_records_spill_diff() {
     let backend = Arc::new(MockAcpBackend::new(vec![
-        MockScript::McpInteractive {
-            steps: vec![
-                McpMockStep::CallTool {
-                    usage_used: 5_000,
-                    thoughts: vec![],
-                    pre_text_templates: vec![],
-                    mcp_name: "exec_command".to_owned(),
-                    arguments: json!({ "cmd": "cat large.log" }),
-                    expect_reply_substrings: vec!["Gateway truncated tool_result:exec_command:"],
-                },
-                McpMockStep::FinalReply {
-                    usage_used: 6_200,
-                    thoughts: vec![],
-                    chunks_template: vec!["Summarized spilled log.".to_owned()],
-                    final_usage: AcpUsage {
-                        input_tokens: 1_500,
-                        output_tokens: 80,
-                        cached_read_tokens: 4_500,
-                        cached_write_tokens: 0,
-                        thought_tokens: 20,
-                        total_tokens: 6_100,
-                    },
-                },
-            ],
-            cancelled_usage: AcpUsage::default(),
-        },
+        read_large_log(
+            "Gateway truncated tool_result:exec_command:",
+            "Summarized spilled log.",
+        ),
         MockScript::McpInteractive {
             steps: vec![McpMockStep::FinalReply {
                 usage_used: 7_400,
@@ -54,38 +110,13 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     let spill_dir = root.join("spills");
     let capture_dir = root.join("captures");
     std::fs::create_dir_all(&spill_dir).unwrap();
-    std::fs::create_dir_all(&capture_dir).unwrap();
 
-    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, Some(spill_dir.clone())).await;
-    state.telemetry = Arc::new(TelemetryHub::with_telemetry_config(
-        liftgate_server::telemetry::TelemetryConfig {
-            cache: CacheTelemetryConfig::default(),
-            tool_calls: liftgate_server::tool_calls::ToolCallLimits::default(),
-            context_capture: liftgate_server::context_capture::ContextCaptureConfig {
-                enabled: true,
-                dir: Some(capture_dir.clone()),
-                ..liftgate_server::context_capture::ContextCaptureConfig::default()
-            },
-            pricing_path: None,
-            usage_path: None,
-            ..Default::default()
-        },
-    ));
-    let telemetry = Arc::clone(&state.telemetry);
-    let app = build_router(state);
+    let state = test_state_with_mcp(Arc::clone(&backend), 30, Some(spill_dir)).await;
+    let (app, telemetry) = capture_router(state, &capture_dir);
 
     let codex_tools = json!([
         { "type": "custom", "name": "exec", "description": "Run JavaScript in Code Mode" },
-        {
-            "type": "function",
-            "name": "exec_command",
-            "description": "Run shell command",
-            "parameters": {
-                "type": "object",
-                "properties": { "cmd": { "type": "string" } },
-                "required": ["cmd"]
-            }
-        },
+        exec_command_tool(),
         { "type": "custom", "name": "apply_patch", "description": "Apply V4A patch" }
     ]);
     let codex_base_prompt = format!(
@@ -119,10 +150,7 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
 
     // Continuation omits `tools` so `req.detected_harness` is `None`; outbound distillation must
     // still use the suspended session's Codex harness, and >10 KB output must record spill diff.
-    let big_output = (1..=300)
-        .map(|i| format!("log line {i:03}: {}", "payload ".repeat(6)))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let big_output = long_log_output();
     let (status, r2) = post_json(
         &app,
         "/v1/responses",
@@ -131,11 +159,10 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
             "stream": false,
             "store": true,
             "previous_response_id": r1["id"],
-            "input": [{
-                "type": "function_call_output",
-                "call_id": call_id,
-                "output": big_output,
-            }]
+            "input": [
+                { "type": "function_call_output", "call_id": call_id, "output": big_output },
+                { "type": "message", "role": "developer", "content": "New continuation instructions." }
+            ]
         }),
     )
     .await;
@@ -167,19 +194,7 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
         call_detail["forwarded_output_bytes"]
     );
 
-    tokio::time::timeout(Duration::from_secs(5), telemetry.context_captures_written())
-        .await
-        .unwrap();
-
-    let (status, ctx_detail) = get_json(
-        &app,
-        &format!(
-            "/api/telemetry/context-captures/{}",
-            r2["id"].as_str().unwrap()
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let ctx_detail = capture_detail(&app, &telemetry, &r2).await;
     assert_eq!(ctx_detail["record"]["spill_count"], 1);
     // A warm turn sends no session prompt of its own: the capture keeps the session's in the
     // host-prompt trace instead, and the wire summary counts only what this turn sent.
@@ -209,8 +224,8 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     let wire = &payload["upstream_wire"];
     assert_eq!(wire["driver"], "agy_acp");
     assert_eq!(wire["spill_enabled"], true);
-    // The tool output is the only message this turn sent; it carries no system slot.
-    assert_eq!(wire["raw_system_bytes"], 0, "{wire}");
+    // The fresh developer item is input to the continuation but not part of the MCP reply.
+    assert!(wire["raw_system_bytes"].as_u64().unwrap() > 0, "{wire}");
     let tools_delta_bytes = payload["tools_delta_xml"].as_str().map_or(0, str::len) as u64;
     assert_eq!(
         wire["forwarded_system_bytes"].as_u64().unwrap(),
@@ -276,18 +291,7 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    tokio::time::timeout(Duration::from_secs(5), telemetry.context_captures_written())
-        .await
-        .unwrap();
-    let (status, r3_ctx) = get_json(
-        &app,
-        &format!(
-            "/api/telemetry/context-captures/{}",
-            r3["id"].as_str().unwrap()
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let r3_ctx = capture_detail(&app, &telemetry, &r3).await;
     assert_eq!(r3_ctx["record"]["spill_count"], 1);
     assert_eq!(
         r3_ctx["payload"]["provider_host_prompt"]["session_reused"],
@@ -315,43 +319,12 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
 /// conversation) never runs.
 #[tokio::test]
 async fn warm_agy_turn_with_a_long_tool_result_and_no_capture_keeps_no_trace() {
-    let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
-        steps: vec![
-            McpMockStep::CallTool {
-                usage_used: 5_000,
-                thoughts: vec![],
-                pre_text_templates: vec![],
-                mcp_name: "exec_command".to_owned(),
-                arguments: json!({ "cmd": "cat large.log" }),
-                expect_reply_substrings: vec!["log line 300"],
-            },
-            McpMockStep::FinalReply {
-                usage_used: 6_200,
-                thoughts: vec![],
-                chunks_template: vec!["Read the log.".to_owned()],
-                final_usage: AcpUsage {
-                    input_tokens: 1_500,
-                    output_tokens: 80,
-                    cached_read_tokens: 4_500,
-                    cached_write_tokens: 0,
-                    thought_tokens: 20,
-                    total_tokens: 6_100,
-                },
-            },
-        ],
-        cancelled_usage: AcpUsage::default(),
-    }]));
+    let backend = Arc::new(MockAcpBackend::new(vec![read_large_log(
+        "log line 300",
+        "Read the log.",
+    )]));
     let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
-    let tools = json!([{
-        "type": "function",
-        "name": "exec_command",
-        "description": "Run shell command",
-        "parameters": {
-            "type": "object",
-            "properties": { "cmd": { "type": "string" } },
-            "required": ["cmd"]
-        }
-    }]);
+    let tools = json!([exec_command_tool()]);
     let (status, r1) = post_json(
         &app,
         "/v1/responses",
@@ -374,10 +347,7 @@ async fn warm_agy_turn_with_a_long_tool_result_and_no_capture_keeps_no_trace() {
         .expect("exec_command call")["call_id"]
         .clone();
 
-    let long_output = (1..=300)
-        .map(|i| format!("log line {i:03}: {}", "payload ".repeat(6)))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let long_output = long_log_output();
     let (status, r2) = post_json(
         &app,
         "/v1/responses",
@@ -421,34 +391,9 @@ async fn warm_agy_turn_counts_only_the_system_context_it_sends() {
         "liftgate-sent-system-context-{}",
         uuid::Uuid::new_v4().simple()
     ));
-    std::fs::create_dir_all(&capture_dir).unwrap();
-    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
-    state.telemetry = Arc::new(TelemetryHub::with_telemetry_config(
-        liftgate_server::telemetry::TelemetryConfig {
-            cache: CacheTelemetryConfig::default(),
-            tool_calls: liftgate_server::tool_calls::ToolCallLimits::default(),
-            context_capture: liftgate_server::context_capture::ContextCaptureConfig {
-                enabled: true,
-                dir: Some(capture_dir.clone()),
-                ..liftgate_server::context_capture::ContextCaptureConfig::default()
-            },
-            pricing_path: None,
-            usage_path: None,
-            ..Default::default()
-        },
-    ));
-    let telemetry = Arc::clone(&state.telemetry);
-    let app = build_router(state);
-    let tools = json!([{
-        "type": "function",
-        "name": "exec_command",
-        "description": "Run shell command",
-        "parameters": {
-            "type": "object",
-            "properties": { "cmd": { "type": "string" } },
-            "required": ["cmd"]
-        }
-    }]);
+    let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    let (app, telemetry) = capture_router(state, &capture_dir);
+    let tools = json!([exec_command_tool()]);
     let developer_block =
         "<permissions instructions>sandbox_mode is read-only</permissions instructions>";
 
@@ -490,25 +435,8 @@ async fn warm_agy_turn_counts_only_the_system_context_it_sends() {
         assert!(!prompts[1].text_joined.contains("sandbox_mode is read-only"));
     }
 
-    tokio::time::timeout(Duration::from_secs(5), telemetry.context_captures_written())
-        .await
-        .unwrap();
-    let mut payloads = Vec::new();
-    for response in [&r1, &r2] {
-        let (status, detail) = get_json(
-            &app,
-            &format!(
-                "/api/telemetry/context-captures/{}",
-                response["id"].as_str().unwrap()
-            ),
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK, "{detail}");
-        payloads.push(detail["payload"].clone());
-    }
-    let [cold, warm] = payloads.as_slice() else {
-        panic!("two captures");
-    };
+    let cold = &capture_detail(&app, &telemetry, &r1).await["payload"];
+    let warm = &capture_detail(&app, &telemetry, &r2).await["payload"];
     let tools_delta_bytes =
         |payload: &Value| payload["tools_delta_xml"].as_str().map_or(0, str::len);
     let wire_bytes = |payload: &Value, field: &str| {

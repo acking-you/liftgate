@@ -9,47 +9,9 @@ use liftgate_provider_stateful::adapters::{
 };
 use liftgate_types::{
     provider::ProviderDriverKind,
+    session_key::AGY_FORBIDDEN_HOST_TOOLS,
     telemetry::{HostSystemPromptDisposition, ProviderHostPromptTrace},
 };
-
-/// Sections `agy acp` builds its own system prompt from.
-const AGY_HOST_PROMPT_SECTIONS: [&str; 12] = [
-    "<identity>",
-    "<artifacts>",
-    "<conversation_transcript>",
-    "<guidelines>",
-    "<communication_style>",
-    "<slash_commands>",
-    "<messaging>",
-    "<mcp_servers>",
-    "<subagents>",
-    "<skills>",
-    "<cli_overrides>",
-    "<user_information>",
-];
-
-/// The `agy acp` built-in tools the gateway's bridge rules forbid.
-const AGY_FORBIDDEN_HOST_TOOLS: [&str; 16] = [
-    "read_file",
-    "write_file",
-    "edit_file",
-    "run_command",
-    "manage_task",
-    "update_steps",
-    "ask_question",
-    "list_resources",
-    "read_resource",
-    "invoke_subagent",
-    "define_subagent",
-    "manage_subagents",
-    "run_workflow",
-    "swarm",
-    "schedule",
-    "send_message",
-];
-
-/// `agy acp`'s other built-in tools, which the bridge rules restrict instead.
-const AGY_RESTRICTED_HOST_TOOLS: [&str; 2] = ["call_mcp_tool", "search_web"];
 
 /// The bridge rules an `agy acp` session's `systemPrompt.append` carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,34 +42,18 @@ pub(crate) struct AgyTurn {
 
 /// `agy acp` keeps its own host prompt and tools and appends the session prompt after them.
 pub(crate) fn agy_trace(turn: AgyTurn) -> ProviderHostPromptTrace {
-    let AgyTurn {
-        agent_name,
-        agent_version,
-        loopback_mcp,
-        bridge_rules,
-        resumed,
-        session_reused,
-        native_web_search,
-        has_session_prompt,
-    } = turn;
+    let forbidden = AGY_FORBIDDEN_HOST_TOOLS.replace('`', "");
     let mut host_components = vec![
-        format!(
-            "Host prompt sections: {}",
-            AGY_HOST_PROMPT_SECTIONS.join(", ")
-        ),
-        format!(
-            "Host built-in tools: {}, {}",
-            AGY_FORBIDDEN_HOST_TOOLS.join(", "),
-            AGY_RESTRICTED_HOST_TOOLS.join(", ")
-        ),
+        "Host prompt sections: <identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>".to_owned(),
+        format!("Host built-in tools: {forbidden}, call_mcp_tool, search_web"),
     ];
-    if loopback_mcp {
+    if turn.loopback_mcp {
         host_components.push(
             "Loopback MCP server `lg` in `mcpServers` with its `initialize` instructions: eager `mcp_lg_*` tools, or `call_mcp_tool` with `ServerName: \"lg\"` where `agy` 1.5.28+ lists it under `Lazy:`"
                 .to_owned(),
         );
     }
-    let mcp_rule = match bridge_rules {
+    let mcp_rule = match turn.bridge_rules {
         AgyBridgeRules::Mcp => Some(
             "`call_mcp_tool` for any `ServerName` but `lg` and `mcp_*` tools outside `mcp_lg_*`",
         ),
@@ -117,34 +63,33 @@ pub(crate) fn agy_trace(turn: AgyTurn) -> ProviderHostPromptTrace {
     let mut suppressed_or_neutralized = Vec::new();
     if let Some(mcp_rule) = mcp_rule {
         suppressed_or_neutralized.push(format!(
-            "Bridge rules forbid host tools {} and {mcp_rule}",
-            AGY_FORBIDDEN_HOST_TOOLS.join(", ")
+            "Bridge rules forbid host tools {forbidden} and {mcp_rule}"
         ));
         suppressed_or_neutralized.push(
             "Bridge rules set aside host context: the `liftgate-*` working directory, `<appDataDir>/brain`, `~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>` and `file://` / `conversation://` / `sidecar://` URIs"
                 .to_owned(),
         );
-        if !native_web_search {
+        if !turn.native_web_search {
             suppressed_or_neutralized.push(
                 "Bridge rules forbid host `search_web` (no hosted web search this turn)".to_owned(),
             );
         }
     }
-    let method = if resumed {
+    let method = if turn.resumed {
         "session/resume"
     } else {
         "session/new"
     };
     ProviderHostPromptTrace {
         driver: ProviderDriverKind::AgyAcp,
-        agent_name,
-        agent_version,
-        disposition: if has_session_prompt {
+        agent_name: turn.agent_name,
+        agent_version: turn.agent_version,
+        disposition: if turn.has_session_prompt {
             HostSystemPromptDisposition::RetainedWithAppend
         } else {
             HostSystemPromptDisposition::RetainedUnmodified
         },
-        session_reused,
+        session_reused: turn.session_reused,
         session_wire_field: format!("{method} → _meta.antigravity.systemPrompt.append"),
         host_components,
         suppressed_or_neutralized,
@@ -164,24 +109,15 @@ pub(crate) struct CodexTurn<'a> {
 /// `codex app-server` keeps the model's base instructions, has its own context turned off and
 /// takes the session prompt as developer instructions.
 pub(crate) fn codex_trace(turn: CodexTurn<'_>) -> ProviderHostPromptTrace {
-    let CodexTurn {
-        args,
-        native_web_search,
-        session_reused,
-    } = turn;
-    let context_off: Vec<String> = CODEX_SUPPRESSED_THREAD_CONTEXT
-        .iter()
-        .map(|key| format!("{key}=false"))
-        .collect();
+    let context_off = CODEX_SUPPRESSED_THREAD_CONTEXT.join("=false, ");
     let mut suppressed_or_neutralized = vec![format!(
-        "`thread/start.config` context off: {}",
-        context_off.join(", ")
+        "`thread/start.config` context off: {context_off}=false"
     )];
-    let features_off = codex_disabled_features(args);
+    let features_off = codex_disabled_features(turn.args);
     if !features_off.is_empty() {
         suppressed_or_neutralized.push(format!("Features off: {}", features_off.join(", ")));
     }
-    if !native_web_search {
+    if !turn.native_web_search {
         suppressed_or_neutralized.push(
             "Host web search off (`thread/start.config.web_search = \"disabled\"`)".to_owned(),
         );
@@ -191,7 +127,7 @@ pub(crate) fn codex_trace(turn: CodexTurn<'_>) -> ProviderHostPromptTrace {
         agent_name: None,
         agent_version: None,
         disposition: HostSystemPromptDisposition::BaseRetainedContextSuppressed,
-        session_reused,
+        session_reused: turn.session_reused,
         session_wire_field: "thread/start → developerInstructions".to_owned(),
         host_components: vec![
             "Base instructions of the target model".to_owned(),
@@ -218,22 +154,15 @@ pub(crate) struct GrokTurn {
 /// `grok` has its default host prompt replaced by the session prompt and its tools restricted by
 /// `_meta.agentProfile`.
 pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
-    let GrokTurn {
-        native,
-        loopback_mcp,
-        native_web_search,
-        session_reused,
-        has_session_prompt,
-    } = turn;
-    let overridden = native && has_session_prompt;
+    let overridden = turn.native && turn.has_session_prompt;
     let mut host_components = vec!["ACP MCP dispatch tools: search_tool, use_tool".to_owned()];
-    if loopback_mcp {
+    if turn.loopback_mcp {
         host_components.push(
             "Loopback MCP server `lg` in `session/new.mcpServers` with its `initialize` instructions"
                 .to_owned(),
         );
     }
-    if native_web_search {
+    if turn.native_web_search {
         host_components.push("Built-in web tools: WebSearch, WebFetch".to_owned());
     }
     let mut suppressed_or_neutralized = Vec::new();
@@ -249,22 +178,22 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
     );
     suppressed_or_neutralized.push(format!(
         "`_meta.agentProfile` allows only {}; disallows {}",
-        grok_allowed_tools(native_web_search).join(", "),
-        grok_disallowed_tools(native_web_search).join(", ")
+        grok_allowed_tools(turn.native_web_search).join(", "),
+        grok_disallowed_tools(turn.native_web_search).join(", ")
     ));
     ProviderHostPromptTrace {
         driver: ProviderDriverKind::GrokAcp,
-        agent_name: Some(if native { "grok" } else { "acp" }.to_owned()),
+        agent_name: Some(if turn.native { "grok" } else { "acp" }.to_owned()),
         agent_version: None,
         disposition: if overridden {
             HostSystemPromptDisposition::OverriddenByGateway
         } else {
             HostSystemPromptDisposition::RetainedUnmodified
         },
-        session_reused,
+        session_reused: turn.session_reused,
         session_wire_field: if overridden {
             "initialize + session/new → _meta.systemPromptOverride"
-        } else if has_session_prompt {
+        } else if turn.has_session_prompt {
             "first session/prompt → <developer_instructions> block"
         } else {
             "session/new (default ACP host prompt)"
@@ -326,11 +255,8 @@ mod tests {
             &mut NoopSpillSink,
         );
         for rules in [&mcp_rules, &xml_rules] {
-            for tool in AGY_FORBIDDEN_HOST_TOOLS {
-                assert!(
-                    rules.contains(&format!("`{tool}`")),
-                    "{tool} missing from {rules}"
-                );
+            for tool in AGY_FORBIDDEN_HOST_TOOLS.split(", ") {
+                assert!(rules.contains(tool), "{tool} missing from {rules}");
             }
             for context in [
                 "`liftgate-*`",

@@ -50,48 +50,25 @@ export function AcpRequestView({
       {excerptOnly && (
         <p className="lg-hint m-0">{t.excerptOnly}</p>
       )}
-      {sessionPrompt && (
+      {[
+        { label: t.bridge, field: wireField, code: sessionPrompt, bytes: sessionPromptBytes, warm: hostPrompt?.session_reused },
+        { label: t.mcpInstructions, field: "initialize.result.instructions (# lg)", title: "initialize.result.instructions", code: mcpInstr, plain: true },
+        { label: t.toolsDelta, field: "<client_tools_update>", code: toolsDelta },
+      ].map(({ label, field, title, code, bytes, warm, plain }) => code && (
         <Disclosure
+          key={field}
           head={
             <>
-              <span className="flex-none font-medium text-fg-2">{t.bridge}</span>
-              {hostPrompt?.session_reused && <Pill tone="neutral">{t.bridgeWarm}</Pill>}
-              <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">{wireField}</span>
+              <span className="flex-none font-medium text-fg-2">{label}</span>
+              {warm && <Pill tone="neutral">{t.bridgeWarm}</Pill>}
+              <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">{field}</span>
             </>
           }
-          meta={formatBytes(sessionPromptBytes)}
+          meta={formatBytes(bytes ?? byteLength(code))}
         >
-          <CodeBlock code={sessionPrompt} language="xml" title={wireField} wrap />
+          <CodeBlock code={code} language={plain ? "text" : "xml"} title={title ?? field} wrap />
         </Disclosure>
-      )}
-      {mcpInstr && (
-        <Disclosure
-          head={
-            <>
-              <span className="flex-none font-medium text-fg-2">{t.mcpInstructions}</span>
-              <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">
-                initialize.result.instructions (# lg)
-              </span>
-            </>
-          }
-          meta={formatBytes(byteLength(mcpInstr))}
-        >
-          <CodeBlock code={mcpInstr} language="text" title="initialize.result.instructions" wrap />
-        </Disclosure>
-      )}
-      {toolsDelta && (
-        <Disclosure
-          head={
-            <>
-              <span className="flex-none font-medium text-fg-2">{t.toolsDelta}</span>
-              <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">&lt;client_tools_update&gt;</span>
-            </>
-          }
-          meta={formatBytes(new TextEncoder().encode(toolsDelta).length)}
-        >
-          <CodeBlock code={toolsDelta} language="xml" title="<client_tools_update>" wrap />
-        </Disclosure>
-      )}
+      ))}
       {promptBlocks && promptBlocks.length > 0
         ? promptBlocks.map((block, idx) =>
             // Prompt blocks are an ordered, immutable list.

@@ -32,13 +32,14 @@ pub use spill::{
     scrub_terminal_control_noise, truncate_head_tail_lines, truncate_head_tail_lines_with_spill,
 };
 pub use system_append::{
-    INTERNAL_CODEX_LOCAL_SHELL_TOOL, INTERNAL_CODEX_TOOL_SEARCH_TOOL, MAX_SYSTEM_APPEND_BYTES,
-    McpBridgePromptSpec, WebToolBridgeConfig, build_client_tools_delta_xml,
-    build_client_tools_delta_xml_with_spill, build_compaction_directive_xml,
-    build_compaction_directive_xml_with_spill, build_mcp_virtualized_tools_delta_xml_with_spill,
-    build_session_system_append, build_session_system_append_for_mcp_with_spill_sink,
-    build_session_system_append_with_sink, build_session_system_append_with_spill,
-    build_session_system_append_with_spill_sink, orchestrator_contract_rules,
+    AGY_FORBIDDEN_HOST_TOOLS, INTERNAL_CODEX_LOCAL_SHELL_TOOL, INTERNAL_CODEX_TOOL_SEARCH_TOOL,
+    MAX_SYSTEM_APPEND_BYTES, McpBridgePromptSpec, WebToolBridgeConfig,
+    build_client_tools_delta_xml, build_client_tools_delta_xml_with_spill,
+    build_compaction_directive_xml, build_compaction_directive_xml_with_spill,
+    build_mcp_virtualized_tools_delta_xml_with_spill, build_session_system_append,
+    build_session_system_append_for_mcp_with_spill_sink, build_session_system_append_with_sink,
+    build_session_system_append_with_spill, build_session_system_append_with_spill_sink,
+    orchestrator_contract_rules,
 };
 
 pub type ConversationHash = [u8; 32];

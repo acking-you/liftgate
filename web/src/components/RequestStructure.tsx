@@ -170,7 +170,7 @@ function buildToolRows(client: readonly CapturedToolSpec[], forwarded: readonly 
 }
 
 /** One block lg added on top of the harness prompt. */
-export interface InjectedRow {
+interface InjectedRow {
   key: string;
   source: string;
   tag: string | null;
@@ -390,9 +390,7 @@ export function ProviderHostPromptSection({
       <SectionHead
         title={h.title}
         hint={h.hint}
-        meta={
-          <Pill tone={dispositionTone(trace.disposition)}>{dispositionLabel}</Pill>
-        }
+        meta={<Pill tone={dispositionTone(trace.disposition)}>{dispositionLabel}</Pill>}
       />
       <div className="flex flex-col gap-2 rounded-md border border-line bg-surface px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
@@ -404,31 +402,16 @@ export function ProviderHostPromptSection({
           <code className="lg-num text-[11.5px] text-fg-3">{trace.session_wire_field}</code>
         </div>
         <p className="lg-hint m-0">{h.opaqueNote}</p>
-        {hostComponents.length > 0 && (
-          <Disclosure head={<span className="font-medium text-fg-2">{h.hostSurface(hostComponents.length)}</span>}>
+        {[
+          { title: h.hostSurface(hostComponents.length), items: hostComponents, open: false },
+          { title: h.suppressedSurface(suppressed.length), items: suppressed, open: true },
+        ].map(({ title, items, open }) => items.length > 0 && (
+          <Disclosure key={title} head={<span className="font-medium text-fg-2">{title}</span>} defaultOpen={open}>
             <ul className="m-0 flex flex-col gap-1.5 pl-4 text-[12px] text-fg-2">
-              {hostComponents.map((item, idx) => (
-                <li key={idx} className="leading-relaxed">
-                  {item}
-                </li>
-              ))}
+              {items.map((item) => <li key={item} className="leading-relaxed">{item}</li>)}
             </ul>
           </Disclosure>
-        )}
-        {suppressed.length > 0 && (
-          <Disclosure
-            head={<span className="font-medium text-fg-2">{h.suppressedSurface(suppressed.length)}</span>}
-            defaultOpen
-          >
-            <ul className="m-0 flex flex-col gap-1.5 pl-4 text-[12px] text-fg-2">
-              {suppressed.map((item, idx) => (
-                <li key={idx} className="leading-relaxed">
-                  {item}
-                </li>
-              ))}
-            </ul>
-          </Disclosure>
-        )}
+        ))}
         {trace.effective_system_prompt && (
           <Disclosure
             head={<span className="font-medium text-fg-2">{h.effectivePayload}</span>}

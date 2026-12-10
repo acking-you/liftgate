@@ -328,11 +328,8 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         acp_system_append: None,
         tools_delta_xml: tools_delta.clone(),
         distill_harness,
-        prompt_system_bytes: captured_prompt_system_bytes(
-            &task_guard,
-            &delta_for_reply,
-            tools_delta.as_deref(),
-        ),
+        // MCP replies omit developer slots; only the tools directive is sent.
+        prompt_system_bytes: captured_prompt_system_bytes(&task_guard, &[], tools_delta.as_deref()),
     };
     record_agy_turn_context_trace(
         &task_guard,

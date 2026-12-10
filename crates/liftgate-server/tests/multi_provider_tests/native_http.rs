@@ -846,79 +846,52 @@ async fn gemini_stateless_api_keeps_large_tool_output_inline_by_default_and_spil
         "tool output",
         &large_tool_output,
     );
-    let spill_path_srv = expected_spill_path.clone();
-
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let seen_reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-    let seen_srv = Arc::clone(&seen_reqs);
-
+    // Default: one inline response. Forced spill: request the omitted line and then return it.
+    let replies = [
+        (json!({ "text": "inline verified" }), 900, 5),
+        (
+            json!({ "functionCall": { "name": "read_context_spill", "args": {
+            "path": expected_spill_path, "query": "MIDDLE_NEEDLE_LINE"
+        }}, "thoughtSignature": "sig_spill_1" }),
+            400,
+            12,
+        ),
+        (json!({ "text": "spilled needle recovered" }), 450, 6),
+    ];
     let upstream = tokio::spawn(async move {
-        // 1. Default `gemini` (`Optimized`, `spill_truncation: None`): single upstream turn with
-        // full >24 KiB tool output inline and NO `read_context_spill` tool injected.
-        let (mut s1, _) = listener.accept().await.unwrap();
-        let req1 = read_raw_http_body(&mut s1).await;
-        seen_srv.lock().unwrap().push(req1);
-        let sse1 = concat!(
-            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"inline verified\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":900,\"candidatesTokenCount\":5}}\n\n",
-            "data: [DONE]\n\n"
-        );
-        s1.write_all(
-            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse1}").as_bytes(),
-        )
-        .await
-        .unwrap();
-        drop(s1);
-
-        // 2. Explicit `gemini-spill` (`spill_truncation: Some(true)`): middle is omitted on step 0,
-        // `read_context_spill` is mounted, and Gemini reads the omitted needle in 0-RTT.
-        let (mut s2, _) = listener.accept().await.unwrap();
-        let req2 = read_raw_http_body(&mut s2).await;
-        seen_srv.lock().unwrap().push(req2);
-        let sse2 = format!(
-            "data: {{\"candidates\":[{{\"content\":{{\"role\":\"model\",\"parts\":[{{\"functionCall\":{{\"name\":\"read_context_spill\",\"args\":{{\"path\":\"{spill_path_srv}\",\"query\":\"MIDDLE_NEEDLE_LINE\"}}}},\"thoughtSignature\":\"sig_spill_1\"}}]}},\"finishReason\":\"STOP\"}}],\"usageMetadata\":{{\"promptTokenCount\":400,\"candidatesTokenCount\":12}}}}\n\ndata: [DONE]\n\n"
-        );
-        s2.write_all(
-            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse2}").as_bytes(),
-        )
-        .await
-        .unwrap();
-        drop(s2);
-
-        let (mut s3, _) = listener.accept().await.unwrap();
-        let req3 = read_raw_http_body(&mut s3).await;
-        seen_srv.lock().unwrap().push(req3);
-        let sse3 = concat!(
-            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"spilled needle recovered\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":450,\"candidatesTokenCount\":6}}\n\n",
-            "data: [DONE]\n\n"
-        );
-        s3.write_all(
-            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse3}").as_bytes(),
-        )
-        .await
-        .unwrap();
-        drop(s3);
+        let mut requests = Vec::new();
+        for (part, prompt, output) in replies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            requests.push(read_raw_http_body(&mut socket).await);
+            let chunk = json!({
+                "candidates": [{ "content": { "role": "model", "parts": [part] }, "finishReason": "STOP" }],
+                "usageMetadata": { "promptTokenCount": prompt, "candidatesTokenCount": output },
+            });
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n"
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+        requests
     });
 
     let tmp_dir = std::env::temp_dir().join(format!("lg-gem-spill-{}", uuid::Uuid::new_v4()));
     let mut cfg = ProviderRegistryConfig::default();
-    let mut gem_default =
-        ProviderProfileConfig::builtin(ProviderId::gemini(), ProviderDriverKind::GoogleGemini);
-    gem_default.endpoint = Some(format!("http://{addr}"));
-    gem_default.auth = ApiKeySource::None;
-    cfg.upsert(gem_default);
-
-    let mut gem_forced = ProviderProfileConfig::builtin(
-        ProviderId::try_new("gemini-spill").unwrap(),
-        ProviderDriverKind::GoogleGemini,
-    );
-    gem_forced.endpoint = Some(format!("http://{addr}"));
-    gem_forced.auth = ApiKeySource::None;
-    gem_forced.optimization = Some(OptimizationPolicy {
-        spill_truncation: Some(true),
-        ..OptimizationPolicy::optimized()
-    });
-    cfg.upsert(gem_forced);
+    for (id, spill) in [("gemini", None), ("gemini-spill", Some(true))] {
+        let mut profile = ProviderProfileConfig::builtin(
+            ProviderId::try_new(id).unwrap(),
+            ProviderDriverKind::GoogleGemini,
+        );
+        profile.endpoint = Some(format!("http://{addr}"));
+        profile.auth = ApiKeySource::None;
+        profile.optimization = spill.map(|enabled| OptimizationPolicy {
+            spill_truncation: Some(enabled),
+            ..OptimizationPolicy::optimized()
+        });
+        cfg.upsert(profile);
+    }
 
     let (router, telemetry) = build_test_router(
         ProviderRuntimeRegistry::in_memory(cfg, None),
@@ -954,49 +927,22 @@ async fn gemini_stateless_api_keeps_large_tool_output_inline_by_default_and_spil
         ]
     });
 
-    let r_default = router
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/p/gemini/v1/responses")
-                .header("content-type", "application/json")
-                .body(Body::from(req_body.to_string()))
-                .unwrap(),
+    for (provider, expected) in [
+        ("gemini", "inline verified"),
+        ("gemini-spill", "spilled needle recovered"),
+    ] {
+        let (status, body) = api(
+            &router,
+            "POST",
+            &format!("/p/{provider}/v1/responses"),
+            None,
+            Some(req_body.clone()),
         )
-        .await
-        .unwrap();
-    assert_eq!(r_default.status(), StatusCode::OK);
-    let b_default: Value =
-        serde_json::from_slice(&to_bytes(r_default.into_body(), 256 * 1024).await.unwrap())
-            .unwrap();
-    assert_eq!(
-        b_default["output"][0]["content"][0]["text"],
-        "inline verified"
-    );
-
-    let r_forced = router
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/p/gemini-spill/v1/responses")
-                .header("content-type", "application/json")
-                .body(Body::from(req_body.to_string()))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(r_forced.status(), StatusCode::OK);
-    let b_forced: Value =
-        serde_json::from_slice(&to_bytes(r_forced.into_body(), 256 * 1024).await.unwrap()).unwrap();
-    assert_eq!(
-        b_forced["output"][0]["content"][0]["text"],
-        "spilled needle recovered"
-    );
-
-    upstream.await.unwrap();
-
-    let reqs = seen_reqs.lock().unwrap().clone();
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["output"][0]["content"][0]["text"], expected);
+    }
+    let reqs = upstream.await.unwrap();
     assert_eq!(reqs.len(), 3);
 
     // Request 1 (default `gemini`): full payload preserved inline, no `read_context_spill` tool.
