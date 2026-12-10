@@ -411,9 +411,7 @@ impl ProviderDriverKind {
             | Self::CodexAppServer
             | Self::GrokAcp
             | Self::CodeBuddyAcp
-            | Self::GrokBot => {
-                ProviderFamily::StatefulSession
-            }
+            | Self::GrokBot => ProviderFamily::StatefulSession,
             Self::OpenAiResponses | Self::AnthropicMessages | Self::GoogleGemini => {
                 ProviderFamily::StatelessHttp
             }
