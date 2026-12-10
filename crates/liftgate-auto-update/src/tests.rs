@@ -831,3 +831,94 @@ fn claude_pnpm_and_bun_fallbacks_require_verified_global_ownership() {
         None
     );
 }
+
+#[test]
+fn claude_bun_fallback_uses_configured_global_dir_independent_of_bin_dir() {
+    use crate::harness_runner::{
+        detect_package_manager_fallback_with, parse_bun_global_root_from_pm_ls,
+    };
+    use liftgate_harness::ResolvedCommand;
+
+    let fake_tool = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
+
+    // Custom `install.globalDir` decoupled from default `~/.bun/bin`:
+    // `bun pm ls -g` reports the configured `globalDir`, NOT the parent of `globalBinDir`.
+    let custom_ls_out = "/opt/bun-custom-global node_modules (1 installed)\n└── @anthropic-ai/claude-code@2.1.334\n";
+    let custom_global_root = parse_bun_global_root_from_pm_ls(custom_ls_out)
+        .expect("should parse configured Bun globalDir from `bun pm ls -g`");
+    assert_eq!(
+        custom_global_root,
+        PathBuf::from("/opt/bun-custom-global/node_modules")
+    );
+
+    // Old Claude sitting in default `~/.bun/install/global` must be REJECTED when Bun's
+    // configured `globalDir` points elsewhere.
+    let stale_default_bun_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/home/user/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &stale_default_bun_claude,
+            fake_tool,
+            |manager, _| (manager == "bun").then(|| custom_global_root.clone()),
+        ),
+        None
+    );
+
+    // Claude installed inside the configured custom `globalDir` IS accepted.
+    let custom_bun_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/opt/bun-custom-global/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &custom_bun_claude,
+            fake_tool,
+            |manager, _| (manager == "bun").then(|| custom_global_root.clone()),
+        ),
+        Some((
+            PathBuf::from("/usr/bin/bun"),
+            vec![
+                "install".to_owned(),
+                "-g".to_owned(),
+                "@anthropic-ai/claude-code@latest".to_owned(),
+            ],
+        ))
+    );
+
+    // Custom `globalBinDir` (e.g. `/usr/local/bin`) with default `globalDir` (`~/.bun/install/global`):
+    // `bun pm ls -g` still reports the default `globalDir`, so the valid global install is accepted.
+    let default_ls_out = "/home/user/.bun/install/global node_modules (2 installed)\n└── @anthropic-ai/claude-code@2.1.334\n";
+    let default_global_root = parse_bun_global_root_from_pm_ls(default_ls_out)
+        .expect("should parse default Bun globalDir");
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &stale_default_bun_claude,
+            fake_tool,
+            |manager, _| (manager == "bun").then(|| default_global_root.clone()),
+        ),
+        Some((
+            PathBuf::from("/usr/bin/bun"),
+            vec![
+                "install".to_owned(),
+                "-g".to_owned(),
+                "@anthropic-ai/claude-code@latest".to_owned(),
+            ],
+        ))
+    );
+
+    // Malformed or empty `bun pm ls -g` output returns None (skip fallback).
+    assert_eq!(parse_bun_global_root_from_pm_ls(""), None);
+    assert_eq!(
+        parse_bun_global_root_from_pm_ls("error: No package.json was found"),
+        None
+    );
+}
