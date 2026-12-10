@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolSpec};
 use crate::config::ModelId;
 
-pub(crate) const DSH_PTC_RUNTIME_GUIDANCE: &str = "Each call runs as an isolated async TypeScript function body in a fresh Node process (erasable types only — no `enum`/`namespace`, no cross-call state): invoke SDK bindings via `await tools.<name>(args)` using unprefixed client names (never `mcp_lg_*`), fan out independent read-only calls with `await Promise.all(...)`, handle failures via `try/catch` (`ToolCallError`: `err.toolName`, `err.message`), use `await import(...)` when Node built-ins help, and emit `<= 8 KB` via `return` and/or `console.log(...)`.";
+pub(crate) const DSH_PTC_RUNTIME_GUIDANCE: &str = "Each call runs as an isolated async TypeScript function body in a fresh Node process (erasable types only — no `enum`/`namespace`, no cross-call state): invoke SDK bindings via `await tools.<name>(args)` using unprefixed client names (never `mcp_lg_*`), fan out lock-free read-only calls with `await Promise.all(...)` (chain build-lock commands like `cargo` sequentially with `&&` and pass multi-line/backtick Markdown to `tools.bash` via single-quoted `<<'EOF'` heredocs, never double-quoted `JSON.stringify`), handle failures via `try/catch` (`ToolCallError`: `err.toolName`, `err.message`), use `await import(...)` when Node built-ins help, and emit `<= 8 KB` via `return` / `console.log(...)` using bounded slices (`s.slice(off, off + 7000)`, never unbounded `s.slice(off)`).";
 
 pub use codemode::{
     ClaudeFileTools, McpOrchestratorContract, compact_mcp_tool_description,

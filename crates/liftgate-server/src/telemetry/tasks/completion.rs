@@ -332,7 +332,15 @@ impl ActiveTaskGuard {
         let (
             slot,
             ticket,
-            (provider_id, opt_mode, session_id, resolved_model, prompt_preview, output_preview),
+            (
+                provider_id,
+                opt_mode,
+                session_id,
+                resolved_model,
+                prompt_preview,
+                output_preview,
+                zero_rtt_mcp_ops,
+            ),
             tool_calls,
             tool_errors,
         ) = {
@@ -360,6 +368,7 @@ impl ActiveTaskGuard {
                 task.resolved_model.clone(),
                 task.prompt_preview.clone(),
                 task.output_preview.clone(),
+                task.zero_rtt_mcp_ops,
             );
             // Admit before materializing: when the disk falls behind, skip this turn rather than
             // queue another multi-megabyte payload in memory.
@@ -398,6 +407,7 @@ impl ActiveTaskGuard {
             tool_result_rewrites,
             forwarded_tools,
             injected_system,
+            provider_host_prompt,
             structure_truncated,
             ..
         } = std::mem::take(&mut *capture.lock().unwrap_or_else(|p| p.into_inner()));
@@ -438,13 +448,20 @@ impl ActiveTaskGuard {
             .count();
         record.rewrite_count = Some(rewrites.len());
         record.spill_count = (spill_count > 0).then_some(spill_count);
-        let upstream_wire = match self.upstream_wire.lock() {
+        let mut upstream_wire = match self.upstream_wire.lock() {
             Ok(mut g) => g.take(),
             Err(p) => p.into_inner().take(),
         };
+        if let Some(ref mut wire) = upstream_wire
+            && wire.zero_rtt_continuations == 0
+            && zero_rtt_mcp_ops > 0
+        {
+            wire.zero_rtt_continuations = zero_rtt_mcp_ops;
+        }
         let mut payload = FullContextPayload {
             request,
             upstream_wire,
+            provider_host_prompt,
             assistant_reasoning: (!reasoning.is_empty()).then_some(reasoning),
             assistant_output: (!output.is_empty()).then_some(output),
             assistant_reasoning_truncated: reasoning_truncated,

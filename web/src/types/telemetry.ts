@@ -996,9 +996,35 @@ export interface UpstreamWireSummary {
   zero_rtt_continuations: number;
 }
 
+export type HostSystemPromptDisposition =
+  | "retained_with_append"
+  | "base_retained_context_suppressed"
+  | "overridden_by_gateway"
+  | "retained_unmodified"
+  | "unknown"
+  | (string & {});
+
+export interface ProviderHostPromptTrace {
+  driver: ProviderDriverKind;
+  agent_name?: string | null;
+  agent_version?: string | null;
+  disposition: HostSystemPromptDisposition;
+  host_prompt_text_observable?: boolean;
+  session_reused?: boolean;
+  session_wire_field: string;
+  host_components?: string[];
+  suppressed_or_neutralized?: string[];
+  effective_system_prompt?: string | null;
+  effective_system_bytes: number;
+  outbound_turn_prompt?: string | null;
+  outbound_turn_prompt_bytes?: number;
+}
+
 export interface FullContextPayload extends LowCacheFullRequestPayload {
   /** Stage-3 upstream delivery summary (`Raw Harness -> Gateway Optimization -> Upstream Provider Wire`). */
   upstream_wire?: UpstreamWireSummary | null;
+  /** Stateful CLI provider's own host system-prompt behavior and active session prompt trace. */
+  provider_host_prompt?: ProviderHostPromptTrace | null;
   /** Reasoning the model produced during this turn. */
   assistant_reasoning?: string | null;
   /** Complete text output of this turn. */
@@ -1042,7 +1068,14 @@ export interface CapturedForwardedTool {
 }
 
 export interface CapturedInjectedBlock {
-  kind: "bridge_rules" | "web_tools" | "tool_aliases" | "unknown" | (string & {});
+  kind:
+    | "bridge_rules"
+    | "web_tools"
+    | "tool_aliases"
+    | "mcp_server_instructions"
+    | "compaction_directive"
+    | "unknown"
+    | (string & {});
   text: string;
   bytes: number;
 }

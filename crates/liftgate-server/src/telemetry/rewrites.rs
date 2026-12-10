@@ -70,6 +70,7 @@ pub(super) struct TurnTextCapture {
     pub(super) tool_result_rewrite_bytes: usize,
     pub(super) forwarded_tools: Vec<CapturedForwardedTool>,
     pub(super) injected_system: Vec<CapturedInjectedBlock>,
+    pub(super) provider_host_prompt: Option<ProviderHostPromptTrace>,
     pub(super) structure_truncated: bool,
 }
 
@@ -96,6 +97,12 @@ pub(super) fn classify_injected_block(text: &str) -> InjectedBlockKind {
         InjectedBlockKind::WebTools
     } else if head.starts_with("<caller_tool_aliases>") {
         InjectedBlockKind::ToolAliases
+    } else if head.starts_with("<compaction_directive>") {
+        InjectedBlockKind::CompactionDirective
+    } else if head == crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS
+        || head.starts_with("Caller workspace tools bridged by Liftgate on MCP server")
+    {
+        InjectedBlockKind::McpServerInstructions
     } else {
         InjectedBlockKind::BridgeRules
     }

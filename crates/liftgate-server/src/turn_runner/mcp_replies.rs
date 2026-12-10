@@ -136,24 +136,45 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     if !optimization.code_mode_enhancements {
         return (sanitized, spilled);
     }
-    if client_tool_name == "apply_patch"
-        && sanitized
-            .trim_start()
-            .starts_with("apply_patch verification failed:")
-    {
+    if is_patch_tool && crate::tool_calls::reports_apply_patch_failure(&sanitized) {
         sanitized.push_str(
             "\n[Hint: `apply_patch` is atomic across files (no files in this call were modified). Re-read the mismatched file's exact target line range verbatim first (or call `mcp_lg_read_context_spill` if prior file output was truncated), then re-apply the patch with 1-3 exact unchanged context lines.]",
         );
-    } else if matches!(client_tool_name, "exec" | "execute")
-        && crate::tool_calls::reports_script_failure(&sanitized)
+    } else if is_edit_replacement_tool(client_tool_name) && sanitized.contains("unseen_lines") {
+        sanitized.push_str(
+            "\n[Hint: OMP hashline `edit` rejected unseen or stale `LINE#TAG` anchors — read the exact target line range via `await tool.read({\"i\": \"Read target lines\", \"path\": \"<file>:<start>-<end>\"})` inside `eval` (or top-level `read`) and copy its verbatim `LINE#TAG` anchors.]",
+        );
+    } else if is_edit_replacement_tool(client_tool_name)
+        && reports_edit_target_mismatch_or_ambiguity(&sanitized)
     {
-        if sanitized.contains("SyntaxError:") && sanitized.contains("JSON.parse") {
+        sanitized.push_str(
+            "\n[Hint: Re-read the file's exact target line range first (or call `read_context_spill` if prior output was truncated) and include 2-4 unique surrounding context lines in `old_string` / `oldText`.]",
+        );
+    } else if is_codemode_orchestrator_name(client_tool_name)
+        && (crate::tool_calls::reports_script_failure(&sanitized)
+            || crate::tool_calls::looks_like_exception(&sanitized))
+    {
+        if sanitized.contains("mcp_lg_")
+            && (sanitized.contains("is not a function")
+                || sanitized.contains("not found")
+                || sanitized.contains("Unknown tool")
+                || sanitized.contains("ToolCallError")
+                || sanitized.contains("AttributeError"))
+        {
+            sanitized.push_str(
+                "\n[Hint: Inside Code Mode scripts (`exec`, `execute`, `codemode`, `eval`, `REPL`, `run_code`), call nested tools by their unprefixed client names (e.g. `tools.read(...)` / `tool.read(...)`), never with the `mcp_lg_` wire prefix.]",
+            );
+        } else if sanitized.contains("SyntaxError:") && sanitized.contains("JSON.parse") {
             sanitized.push_str(
                 "\n[Hint: `tools.exec_command(...).output` merges `stdout` + `stderr` (e.g. CLI `hint:` / `warning:` lines) and prepends truncation headers past `max_output_tokens`; redirect `2>/dev/null` and emit a single JSON document (or parse NDJSON line-by-line) before calling `JSON.parse`.]",
             );
         } else if sanitized.contains("apply_patch verification failed:") {
             sanitized.push_str(
                 "\n[Hint: re-read the failed file's exact target line range verbatim first, then invoke top-level `mcp_lg_apply_patch` directly for 1-4 files (which runs 0-RTT V4A preflight without JS string escaping) or wrap 5+ file patches in `await Promise.allSettled(...)` so one hunk mismatch does not abort the script.]",
+            );
+        } else if client_tool_name == "run_code" && sanitized.contains("SyntaxError") {
+            sanitized.push_str(
+                "\n[Hint: `run_code` executes an erasable TypeScript async function body — omit Markdown code fences, avoid non-erasable TypeScript (`enum`, `namespace`), and escape inner `` ` `` / `${...}` inside template literals.]",
             );
         } else if sanitized.contains("SyntaxError:") {
             sanitized.push_str(
@@ -166,11 +187,11 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
         } else if sanitized.contains("ReferenceError:") {
             if references_host_js_global(&sanitized) {
                 sanitized.push_str(
-                    "\n[Hint: Code Mode `exec` runs in a bare V8 isolate without Node/DOM globals (`Buffer`, `require`, `fs`, `process`, `console`); use `text(...)` for output, `btoa(...)`/`atob(...)` or `Uint8Array` for base64/binary data, and `tools.exec_command(...)` for shell/Python/file operations.]",
+                    "\n[Hint: Code Mode sandboxes (`exec` V8 isolate / Pi QuickJS `codemode`) run without Node/DOM globals (`Buffer`, `require`, `fs`, `process`, `console`); use `text(...)` for output, `btoa(...)`/`atob(...)` or `Uint8Array` for base64/binary data, and `tools.exec_command(...)` / `tools.bash(...)` for shell or file operations.]",
                 );
             } else {
                 sanitized.push_str(
-                    "\n[Hint: Unbound identifier in Code Mode `exec` — if a shell/awk/Python `${var}` expansion was placed inside a JS backtick template literal, escape it as `\\${var}` or pass a JSON-quoted command string.]",
+                    "\n[Hint: Unbound identifier in Code Mode script — if a shell/awk/Python `${var}` expansion was placed inside a JS backtick template literal, escape it as `\\${var}` or pass a JSON-quoted command string.]",
                 );
             }
         }
@@ -179,16 +200,54 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
         == Some(ToolCallErrorKind::SandboxRejected)
     {
         sanitized.push_str("\n[Hint: The caller denied this command. Check its permission policy before retrying.]");
-    } else if matches!(
-        client_tool_name,
-        "exec" | "execute" | "exec_command" | "Bash" | "bash"
-    ) && reports_shell_backtick_expansion(&sanitized)
+    } else if is_shell_or_codemode_tool_name(client_tool_name)
+        && reports_shell_backtick_expansion(&sanitized)
     {
         sanitized.push_str(
             "\n[Hint: Double-quoted shell arguments (including `JSON.stringify(...)`) expand Markdown backticks (`` `...` ``) and `$var` as subcommands in `sh`/`zsh`/`bash` and keep literal `\\n`; pass multi-line or backtick-bearing commit/PR/Markdown text via single-quoted heredocs (`git commit -F - <<'EOF'`, `gh pr create --body-file - <<'EOF'`).]",
         );
     }
     (sanitized, spilled)
+}
+
+fn is_codemode_orchestrator_name(name: &str) -> bool {
+    matches!(
+        name,
+        "exec" | "execute" | "codemode" | "eval" | "REPL" | "run_code"
+    )
+}
+
+fn is_shell_or_codemode_tool_name(name: &str) -> bool {
+    is_codemode_orchestrator_name(name)
+        || matches!(
+            name,
+            "exec_command"
+                | "shell"
+                | "shell_command"
+                | "__codex_local_shell"
+                | "Bash"
+                | "bash"
+                | "PowerShell"
+                | "pwsh"
+        )
+}
+
+fn is_edit_replacement_tool(name: &str) -> bool {
+    name.eq_ignore_ascii_case("edit")
+        || name.eq_ignore_ascii_case("multiedit")
+        || name.eq_ignore_ascii_case("str_replace_editor")
+}
+
+fn reports_edit_target_mismatch_or_ambiguity(text: &str) -> bool {
+    [
+        "Could not find the exact text",
+        "oldText not found",
+        "old_string not found",
+        "Found multiple matches for old_string",
+        "matches multiple locations",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 fn reports_shell_backtick_expansion(text: &str) -> bool {
@@ -329,7 +388,7 @@ pub(super) fn build_mcp_tool_replies_with_policy(
         let effective_is_error = is_error
             || (is_patch_tool && crate::tool_calls::reports_apply_patch_failure(&raw_out))
             || crate::tool_calls::reports_command_launch_or_rejection(&raw_out).is_some()
-            || (matches!(pending.client_name.as_str(), "exec" | "execute")
+            || (is_codemode_orchestrator_name(pending.client_name.as_str())
                 && crate::tool_calls::reports_script_failure(&raw_out));
         let (sanitized, did_spill) = sanitize_mcp_tool_result_text_with_policy(
             &raw_out,

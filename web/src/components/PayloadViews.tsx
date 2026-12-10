@@ -3,21 +3,30 @@ import { useMemo, useState } from "react";
 import { CodeBlock, ProseBlock } from "@/components/CodeBlock";
 import { RankedBars } from "@/components/charts";
 import { ImagePreview } from "@/components/RichContent";
-import { Disclosure, SearchInput, Tag } from "@/components/ui";
+import { Disclosure, Pill, SearchInput, Tag } from "@/components/ui";
 import { formatBytes } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { prettyJson } from "@/lib/toolcalls";
-import type { CapturedAcpPromptBlock, CapturedToolSpec } from "@/types/telemetry";
+import type {
+  CapturedAcpPromptBlock,
+  CapturedInjectedBlock,
+  CapturedToolSpec,
+  ProviderHostPromptTrace,
+} from "@/types/telemetry";
 
-/** What the gateway actually handed to `agy acp` for one turn. */
+/** What the gateway actually handed to a stateful ACP / stdio session for one turn. */
 export function AcpRequestView({
   systemAppend,
+  hostPrompt,
+  injectedSystem,
   toolsDelta,
   promptBlocks,
   promptExcerpt,
   excerptOnly = false,
 }: {
   systemAppend?: string | null;
+  hostPrompt?: ProviderHostPromptTrace | null;
+  injectedSystem?: readonly CapturedInjectedBlock[] | null;
   toolsDelta?: string | null;
   /** Full `session/prompt` blocks when the payload was saved. */
   promptBlocks?: CapturedAcpPromptBlock[] | null;
@@ -27,25 +36,48 @@ export function AcpRequestView({
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.context.payload;
-  const hasPrompt = (promptBlocks?.length ?? 0) > 0 || Boolean(promptExcerpt);
+  const sessionPrompt = systemAppend ?? hostPrompt?.effective_system_prompt ?? null;
+  const wireField = hostPrompt?.session_wire_field ?? "_meta.antigravity.systemPrompt.append";
+  const mcpInstr =
+    injectedSystem?.find((b) => b.kind === "mcp_server_instructions")?.text ?? null;
+  const hasPrompt =
+    (promptBlocks?.length ?? 0) > 0 ||
+    Boolean(promptExcerpt) ||
+    Boolean(hostPrompt?.outbound_turn_prompt);
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {excerptOnly && (
         <p className="lg-hint m-0">{t.excerptOnly}</p>
       )}
-      {systemAppend && (
+      {sessionPrompt && (
         <Disclosure
           head={
             <>
               <span className="flex-none font-medium text-fg-2">{t.bridge}</span>
+              {hostPrompt?.session_reused && <Pill tone="neutral">{t.bridgeWarm}</Pill>}
+              <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">{wireField}</span>
+            </>
+          }
+          meta={formatBytes(
+            hostPrompt?.effective_system_bytes || new TextEncoder().encode(sessionPrompt).length,
+          )}
+        >
+          <CodeBlock code={sessionPrompt} language="xml" title={wireField} wrap />
+        </Disclosure>
+      )}
+      {mcpInstr && (
+        <Disclosure
+          head={
+            <>
+              <span className="flex-none font-medium text-fg-2">{t.mcpInstructions}</span>
               <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">
-                _meta.antigravity.systemPrompt.append
+                initialize.result.instructions (# lg)
               </span>
             </>
           }
-          meta={formatBytes(new TextEncoder().encode(systemAppend).length)}
+          meta={formatBytes(new TextEncoder().encode(mcpInstr).length)}
         >
-          <CodeBlock code={systemAppend} language="xml" title="systemPrompt.append" wrap />
+          <CodeBlock code={mcpInstr} language="text" title="initialize.result.instructions" wrap />
         </Disclosure>
       )}
       {toolsDelta && (
@@ -83,8 +115,18 @@ export function AcpRequestView({
               />
             ),
           )
-        : promptExcerpt && <ProseBlock text={promptExcerpt} title={t.excerpt} />}
-      {!systemAppend && !toolsDelta && !hasPrompt && (
+        : hostPrompt?.outbound_turn_prompt
+          ? (
+            <CodeBlock
+              code={hostPrompt.outbound_turn_prompt}
+              language="xml"
+              title={t.turnPrompt}
+              wrap
+              maxHeight={520}
+            />
+          )
+          : promptExcerpt && <ProseBlock text={promptExcerpt} title={t.excerpt} />}
+      {!sessionPrompt && !mcpInstr && !toolsDelta && !hasPrompt && (
         <p className="lg-hint m-0">{t.notSaved}</p>
       )}
     </div>

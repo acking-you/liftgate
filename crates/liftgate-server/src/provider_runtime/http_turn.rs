@@ -239,7 +239,7 @@ pub(super) async fn execute_stateless_http_turn(
         req.render_messages_for_outbound(0, None),
         &resolved.optimization,
     );
-    let forwarded_system_bytes = measure_system_slot_bytes(&rendered_cow);
+    let distilled_caller_system_bytes = measure_system_slot_bytes(&rendered_cow);
     let (mut sys_blocks, mut working_messages) = split_system_and_conversation_messages(
         &rendered_cow,
         resolved.optimization.strip_billing_noise,
@@ -295,6 +295,30 @@ pub(super) async fn execute_stateless_http_turn(
                 .unwrap_or_default(),
         );
     }
+    let gateway_injected_system_bytes: usize = sys_blocks
+        .get(harness_sys_block_count..)
+        .unwrap_or_default()
+        .iter()
+        .map(String::len)
+        .sum();
+    let forwarded_system_bytes =
+        distilled_caller_system_bytes.saturating_add(gateway_injected_system_bytes);
+    task_guard.set_upstream_wire_summary(UpstreamWireSummary {
+        provider_id: provider_id_str.clone(),
+        driver: resolved.profile.driver,
+        wire_protocol: resolved.capabilities.wire_protocol,
+        optimization_mode: opt_mode,
+        isomorphic_wire: resolved.capabilities.is_isomorphic_ingress(protocol),
+        raw_system_bytes,
+        forwarded_system_bytes,
+        raw_tool_count,
+        raw_tool_bytes,
+        forwarded_tool_count,
+        forwarded_tool_bytes,
+        spill_enabled: spill_limit.is_some(),
+        cache_breakpoints_aligned: 0,
+        zero_rtt_continuations: 0,
+    });
 
     let cap = cfg.limits.channel_capacity().get();
     let (events_tx, events_rx) = mpsc::channel::<TurnEvent>(cap);

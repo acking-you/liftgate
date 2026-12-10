@@ -633,7 +633,10 @@ for raw in sys.stdin:
     codex_prov.command_args = Vec::new();
     reg_cfg.upsert(codex_prov);
 
-    let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(reg_cfg, None), None);
+    let (router, telemetry) = build_test_router(
+        ProviderRuntimeRegistry::in_memory(reg_cfg, None),
+        Some(tmp_dir.join("captures")),
+    );
 
     let r1 = router
         .clone()
@@ -695,7 +698,58 @@ for raw in sys.stdin:
     assert_eq!(r2.status(), StatusCode::OK);
     let b2: Value =
         serde_json::from_slice(&to_bytes(r2.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let r2_id = b2["id"].as_str().unwrap().to_owned();
     assert!(b2.to_string().contains("Read README successfully."));
+
+    telemetry.context_captures_written().await;
+    let c1 = telemetry
+        .context_capture_detail(&r1_id)
+        .expect("capture io")
+        .expect("turn 1 capture")
+        .payload;
+    let h1 = c1
+        .provider_host_prompt
+        .expect("turn 1 codex-app-server host prompt trace");
+    assert_eq!(h1.driver, ProviderDriverKind::CodexAppServer);
+    assert_eq!(
+        h1.disposition,
+        liftgate_types::telemetry::HostSystemPromptDisposition::BaseRetainedContextSuppressed
+    );
+    assert!(!h1.session_reused);
+    assert_eq!(
+        h1.session_wire_field,
+        "thread/start → developerInstructions"
+    );
+    assert!(
+        h1.effective_system_prompt
+            .as_deref()
+            .is_some_and(|s| s.contains("<api_gateway_bridge_rules>"))
+    );
+    assert!(
+        h1.outbound_turn_prompt
+            .as_deref()
+            .is_some_and(|s| s.contains("Inspect README.md"))
+    );
+    assert!(
+        c1.upstream_wire
+            .as_ref()
+            .is_some_and(|w| w.forwarded_system_bytes >= h1.effective_system_bytes)
+    );
+
+    let c2 = telemetry
+        .context_capture_detail(&r2_id)
+        .expect("capture io")
+        .expect("turn 2 capture")
+        .payload;
+    let h2 = c2
+        .provider_host_prompt
+        .expect("turn 2 codex-app-server host prompt trace");
+    assert!(h2.session_reused);
+    assert!(
+        h2.suppressed_or_neutralized
+            .iter()
+            .any(|s| s.contains("include_permissions_instructions=false"))
+    );
 
     let logged = std::fs::read_to_string(&log_path).unwrap_or_default();
     assert!(

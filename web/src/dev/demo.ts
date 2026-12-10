@@ -1200,7 +1200,36 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       cache_breakpoints_aligned: 0,
       zero_rtt_continuations: 1,
     },
-    acp_system_append: turn === 1 ? [catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n") : null,
+    provider_host_prompt: {
+      driver: "agy_acp",
+      agent_name: "antigravity-cli",
+      agent_version: "1.5.28",
+      disposition: "retained_with_append",
+      host_prompt_text_observable: false,
+      session_reused: turn > 1,
+      session_wire_field: "session/new → _meta.antigravity.systemPrompt.append",
+      host_components: [
+        "Host prompt sections: <identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>",
+        "Host built-in tools: read_file, write_file, edit_file, run_command, manage_task, update_steps, ask_question, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, schedule, send_message, call_mcp_tool, search_web",
+        "Loopback MCP server `# lg` mounted via `mcpServers` (Lazy `call_mcp_tool(ServerName=\"lg\")` + MCP `initialize.instructions`)",
+      ],
+      suppressed_or_neutralized: session.passthrough
+        ? []
+        : [
+            "Blocked internal host tools: read_file, write_file, edit_file, run_command, manage_task, update_steps, ask_question, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, schedule, send_message",
+            "Restricted `call_mcp_tool`: permitted strictly for `ServerName: \"lg\"` with unprefixed `ToolName`",
+            "Neutralized host prompt sections & URIs: `liftgate-*` cwd, `<appDataDir>/brain`, `~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>`, `file://` / `conversation://` / `sidecar://` URIs",
+          ],
+      effective_system_prompt: session.passthrough
+        ? null
+        : [catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n"),
+      effective_system_bytes: session.passthrough
+        ? 0
+        : bytes([catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n")),
+    },
+    acp_system_append: session.passthrough
+      ? null
+      : [catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n"),
     tools_delta_xml: null,
     outbound_acp_prompt_blocks: [{ type: "text", bytes: bytes(promptText), text: promptText || session.prompt }],
     messages,

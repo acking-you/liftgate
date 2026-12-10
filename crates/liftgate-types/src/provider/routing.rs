@@ -171,8 +171,8 @@ pub fn build_native_api_bridge_rules(
                 has_update_plan,
             } => {
                 out.push_str(&format!(
-                    "- Codex Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ commands, reads, searches, or checks as ONE `{mcp_name}` script (independent calls via `await Promise.all([tools.exec_command(...), ...])`, dependent calls chained in the same script) and print only what you need via `text(...)` (<= 8 KB). Call top-level `exec_command` only for a single command, an interactive PTY session (`write_stdin`), or a long-running process you poll.\n\
-                     - `{mcp_name}` takes raw JavaScript in `{{\"code\": \"...\"}}` (no markdown fences; bare V8 isolate with `btoa`/`atob`, no Node `Buffer`/`require`/`fs`/`process`/`console`); `tools.exec_command(...)` resolves to `{{ output, exit_code, session_id, wall_time_seconds }}`.\n"
+                    "- Codex Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ fast reads, searches, or checks as ONE `{mcp_name}` script (lock-free reads via `await Promise.all([tools.exec_command(...), ...])`, dependent calls chained in the same script) and print bounded slices via `text(...)` (`<= 8 KB`, e.g. `s.slice(off, off + 7000)`). Call top-level `exec_command` only for a single command, lock-sharing builds/tests (e.g. `cargo`, chained with `&&`), or an interactive PTY session (`write_stdin`); pass multi-line/backtick Markdown to shell CLIs via single-quoted `<<'EOF'` heredocs (never double-quoted `JSON.stringify`).\n\
+                     - `{mcp_name}` takes raw JavaScript in `{{\"code\": \"...\"}}` (no markdown fences; bare V8 isolate with `btoa`/`atob`, no Node `Buffer`/`require`/`fs`/`process`/`console`; escape `\\`` and `\\${{...}}` in template literals); `tools.exec_command(...)` resolves to `{{ output, exit_code, session_id, wall_time_seconds }}`.\n"
                 ));
                 if has_apply_patch {
                     out.push_str(
@@ -192,17 +192,17 @@ pub fn build_native_api_bridge_rules(
                 let reads = file_tools.parallel_read_list("");
                 if file_tools.has_search_tools() {
                     out.push_str(&format!(
-                        "- Compound shell work (`{bash_mcp_name}`): chain dependent shell checks with `&&` while issuing independent file {reads} calls in parallel.\n"
+                        "- Compound shell work (`{bash_mcp_name}`): chain dependent or lock-sharing shell checks (e.g. `cargo`) with `&&` and pass multi-line/backtick Markdown via single-quoted `<<'EOF'` heredocs while issuing independent file {reads} calls in parallel.\n"
                     ));
                 } else {
                     out.push_str(&format!(
-                        "- Compound shell work (`{bash_mcp_name}`): put searches and dependent shell checks in one `{bash_mcp_name}` command chained with `&&`, while issuing independent file {reads} calls in parallel.\n"
+                        "- Compound shell work (`{bash_mcp_name}`): put searches and dependent shell checks in one `{bash_mcp_name}` command chained with `&&` (including lock-sharing builds like `cargo`, and single-quoted `<<'EOF'` heredocs for multi-line/backtick Markdown), while issuing independent file {reads} calls in parallel.\n"
                     ));
                 }
             }
             McpOrchestratorContract::ClaudeCodeRepl { mcp_name } => {
                 out.push_str(&format!(
-                    "- Claude Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ shell commands, reads, searches, or checks as ONE `{mcp_name}` script (independent calls via `await Promise.all([$`cmd`.text(), view(path), ...])`, dependent calls chained in the same script, `edit(path, old, new)` / `create(path, content)` for mechanical edits) and return only what you need (<= 8 KB). Pass raw JavaScript in `code` without markdown fences; call `Read`/`Edit`/`Write`/`Bash` directly only for a single step, images/PDFs/notebooks, or edits that need checkpoints and UI diffs.\n"
+                    "- Claude Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ fast reads, searches, or checks as ONE `{mcp_name}` script (lock-free calls via `await Promise.all([$`cmd`.text(), view(path), ...])`; chain lock-sharing builds like `cargo` with `&&` and pass multi-line/backtick Markdown via `<<'EOF'` heredocs; `edit(path, old, new)` / `create(path, content)` for mechanical edits) and return bounded slices (`<= 8 KB`, `s.slice(off, off + 7000)`). Pass raw JavaScript in `code` without markdown fences; call `Read`/`Edit`/`Write`/`Bash` directly only for a single step, images/PDFs/notebooks, or edits that need checkpoints and UI diffs.\n"
                 ));
             }
             McpOrchestratorContract::OpenCodeExecute {
@@ -210,17 +210,17 @@ pub fn build_native_api_bridge_rules(
                 full_code_mode: true,
             } => {
                 out.push_str(&format!(
-                    "- OpenCode Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ reads, searches, shell commands, or checks as ONE `{mcp_name}` script (independent calls via `await Promise.all([tools.read(...), tools.shell(...), ...])`, dependent calls chained in the same script) and return only what you need (<= 8 KB). Pass raw JavaScript in `code` without markdown fences; call top-level tools directly only for a single step or tools not reachable inside `{mcp_name}`.\n"
+                    "- OpenCode Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ reads, searches, shell commands, or checks as ONE `{mcp_name}` script (lock-free reads via `await Promise.all([tools.read(...), ...])`, lock-sharing builds like `cargo` chained sequentially with `&&`, single-quoted `<<'EOF'` heredocs for multi-line/backtick Markdown in `tools.shell`) and return bounded slices (`<= 8 KB`, `s.slice(off, off + 7000)`). Pass raw JavaScript in `code` without markdown fences; call top-level tools directly only for a single step or tools not reachable inside `{mcp_name}`.\n"
                 ));
             }
             McpOrchestratorContract::OpenCodeExecute { mcp_name, .. } => {
                 out.push_str(&format!(
-                    "- OpenCode Code Mode (`{mcp_name}`): pass raw JavaScript without markdown fences and compose multi-step `# Code Mode` catalog calls inside ONE `{mcp_name}` script.\n"
+                    "- OpenCode Code Mode (`{mcp_name}`): pass raw JavaScript without markdown fences and compose multi-step `# Code Mode` catalog calls inside ONE `{mcp_name}` script, bounding returned slices to `<= 8 KB` (`s.slice(off, off + 7000)`).\n"
                 ));
             }
             McpOrchestratorContract::OmpPolyglotEval { mcp_name, .. } => {
                 out.push_str(&format!(
-                    "- OMP Polyglot Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ reads, searches, or shell commands as ONE `{mcp_name}` cell (js: `await Promise.all([tool.read(...), tool.grep(...), sh(...)])`; py: `await tool.<name>(args)` / `sh(...)`), print only what you need (<= 8 KB) and keep raw state in kernel variables. Call top-level tools directly only for a single step, or for `edit`/`write` after reading the target lines via `tool.read` inside `{mcp_name}`.\n"
+                    "- OMP Polyglot Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ reads, searches, or shell commands as ONE `{mcp_name}` cell (js: `await Promise.all([tool.read(...), tool.grep(...), sh(...)])` for lock-free reads; py: `await tool.<name>(args)` / `sh(...)`; chain lock-sharing builds like `cargo` with `&&` and pass multi-line/backtick Markdown via `<<'EOF'` heredocs), print bounded slices (`<= 8 KB`, `s.slice(off, off + 7000)` / `s[off:off+7000]`) and keep raw state in kernel variables. Call top-level tools directly only for a single step, or for `edit`/`write` after reading the target lines via `tool.read` inside `{mcp_name}`.\n"
                 ));
             }
             McpOrchestratorContract::PiCodemode {
@@ -228,7 +228,7 @@ pub fn build_native_api_bridge_rules(
                 only_mode,
             } => {
                 out.push_str(&format!(
-                    "- Pi Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ reads, searches, or shell commands as ONE `{mcp_name}` QuickJS script (`await Promise.all([tools.read(...), tools.bash(...), ...])`, `text(...)` / `return`, `store`/`load`, optional line-1 `// @options: {{\"max_output_tokens\": 2000, \"timeout_ms\": 60000}}`) without markdown fences, keeping output <= 8 KB."
+                    "- Pi Code Mode (`{mcp_name}`) is the default for workspace work: run any step that needs 2+ reads, searches, or shell commands as ONE `{mcp_name}` QuickJS script (lock-free reads via `await Promise.all([tools.read(...), ...])`, lock-sharing builds like `cargo` chained with `&&`, single-quoted `<<'EOF'` heredocs for multi-line/backtick Markdown in `tools.bash`, `text(...)` / `return`, `store`/`load`, optional line-1 `// @options: {{\"max_output_tokens\": 2000, \"timeout_ms\": 60000}}`; no Node `Buffer`/`require`/`fs`) without markdown fences, keeping output `<= 8 KB` (`s.slice(off, off + 7000)`)."
                 ));
                 if only_mode {
                     out.push_str(&format!(
@@ -411,7 +411,7 @@ pub fn build_grok_acp_bridge_rules(
             }
             McpOrchestratorContract::ClaudeCodeRepl { mcp_name } => {
                 out.push_str(&format!(
-                    "- Claude Code Mode (`{prefix}{mcp_name}` via `use_tool`) is the default for workspace work: run any step that needs 2+ shell commands, reads, searches, or checks as ONE `{prefix}{mcp_name}` script (`await Promise.all([$`cmd`.text(), view(path), ...])`), returning only what you need; pass raw JavaScript without markdown fences in `tool_input.code`.\n"
+                    "- Claude Code Mode (`{prefix}{mcp_name}` via `use_tool`) is the default for workspace work: run any step that needs 2+ fast reads, searches, or checks as ONE `{prefix}{mcp_name}` script (lock-free reads via `await Promise.all([$`cmd`.text(), view(path), ...])`; chain lock-sharing builds like `cargo` with `&&` and use `<<'EOF'` heredocs for multi-line/backtick Markdown), returning bounded slices (`<= 8 KB`); pass raw JavaScript without markdown fences in `tool_input.code`.\n"
                 ));
             }
             McpOrchestratorContract::OpenCodeExecute {
@@ -419,17 +419,17 @@ pub fn build_grok_acp_bridge_rules(
                 ..
             } => {
                 out.push_str(&format!(
-                    "- OpenCode Code Mode (`{prefix}execute` via `use_tool`) is the default for workspace work: run any step that needs 2+ reads, searches, shell commands, or checks as ONE `{prefix}execute` script (`await Promise.all([tools.read(...), tools.shell(...), ...])`), returning only what you need; pass raw JavaScript without markdown fences in `tool_input.code`.\n"
+                    "- OpenCode Code Mode (`{prefix}execute` via `use_tool`) is the default for workspace work: run any step that needs 2+ reads, searches, shell commands, or checks as ONE `{prefix}execute` script (lock-free reads via `await Promise.all([tools.read(...), ...])`; chain lock-sharing builds like `cargo` with `&&` and use `<<'EOF'` heredocs for multi-line/backtick Markdown in `tools.shell`), returning bounded slices (`<= 8 KB`, `s.slice(off, off + 7000)`); pass raw JavaScript without markdown fences in `tool_input.code`.\n"
                 ));
             }
             McpOrchestratorContract::OpenCodeExecute { .. } => {
                 out.push_str(&format!(
-                    "- OpenCode Code Mode (`{prefix}execute` via `use_tool`): pass raw JavaScript without markdown fences in `tool_input` and compose multi-step `# Code Mode` catalog calls inside ONE script.\n"
+                    "- OpenCode Code Mode (`{prefix}execute` via `use_tool`): pass raw JavaScript without markdown fences in `tool_input`, compose multi-step `# Code Mode` catalog calls inside ONE script, and bound returned slices to `<= 8 KB`.\n"
                 ));
             }
             McpOrchestratorContract::OmpPolyglotEval { .. } => {
                 out.push_str(&format!(
-                    "- OMP Polyglot Code Mode (`{prefix}eval` via `use_tool`) is the default for workspace work: run any step that needs 2+ reads, searches, or shell commands as ONE `{prefix}eval` cell (`await Promise.all([tool.read(...), tool.grep(...), sh(...)])`), printing only what you need; call other `{prefix}*` tools directly only for a single step or for edits.\n"
+                    "- OMP Polyglot Code Mode (`{prefix}eval` via `use_tool`) is the default for workspace work: run any step that needs 2+ reads, searches, or shell commands as ONE `{prefix}eval` cell (lock-free reads via `await Promise.all([tool.read(...), tool.grep(...), sh(...)])`; chain lock-sharing builds like `cargo` with `&&` and use `<<'EOF'` heredocs for multi-line/backtick Markdown), printing bounded slices (`<= 8 KB`); call other `{prefix}*` tools directly only for a single step or for edits.\n"
                 ));
             }
             McpOrchestratorContract::PiCodemode {
@@ -437,7 +437,7 @@ pub fn build_grok_acp_bridge_rules(
                 only_mode,
             } => {
                 out.push_str(&format!(
-                    "- Pi Code Mode (`{prefix}{mcp_name}` via `use_tool`) is the default for workspace work: run any step that needs 2+ reads, searches, or shell commands as ONE `{prefix}{mcp_name}` QuickJS script (`await Promise.all([tools.read(...), tools.bash(...), ...])` in `tool_input.code` without markdown fences), returning <= 8 KB{}.\n",
+                    "- Pi Code Mode (`{prefix}{mcp_name}` via `use_tool`) is the default for workspace work: run any step that needs 2+ reads, searches, or shell commands as ONE `{prefix}{mcp_name}` QuickJS script (lock-free reads via `await Promise.all([tools.read(...), ...])`, lock-sharing builds like `cargo` chained with `&&`, `<<'EOF'` heredocs for multi-line/backtick Markdown in `tools.bash`, `tool_input.code` without markdown fences), returning bounded slices (`<= 8 KB`, `s.slice(off, off + 7000)`){}.\n",
                     if only_mode {
                         " (`codemode.mode = \"only\"` hides direct workspace tools; reach them via `tools.*`)"
                     } else {

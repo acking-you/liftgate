@@ -103,7 +103,30 @@ impl ActiveTaskGuard {
         };
         buf.forwarded_tools = forwarded_tools;
         buf.injected_system = injected_system;
-        buf.structure_truncated = truncated;
+        buf.structure_truncated |= truncated;
+    }
+
+    /// Records how a stateful provider CLI's own built-in host system prompt interacts with the
+    /// gateway's session instructions, bounding embedded prompt payloads against capture limits.
+    pub fn record_provider_host_prompt(&self, mut trace: ProviderHostPromptTrace) {
+        let Some(capture) = self.text_capture.as_ref() else {
+            return;
+        };
+        let per_part = CONTEXT_STRUCTURE_BUDGET.per_part;
+        let mut remaining = CONTEXT_STRUCTURE_BUDGET.total;
+        let mut truncated = false;
+        trace.effective_system_prompt = trace
+            .effective_system_prompt
+            .map(|s| bound_part_string(&s, &mut remaining, per_part, &mut truncated));
+        trace.outbound_turn_prompt = trace
+            .outbound_turn_prompt
+            .map(|s| bound_part_string(&s, &mut remaining, per_part, &mut truncated));
+        let mut buf = match capture.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        buf.provider_host_prompt = Some(trace);
+        buf.structure_truncated |= truncated;
     }
 
     pub fn bind_session(&self, session_id: &str, reused: bool, resolved_model: &str) {

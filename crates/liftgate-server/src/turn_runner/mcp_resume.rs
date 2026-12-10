@@ -140,15 +140,137 @@ pub(super) fn sync_and_build_warm_tools_delta<
     }
 }
 
-/// Captures the `lg` wire tools of an MCP session; the bridge contract is already captured as
-/// `acp_system_append`, so no injected blocks are recorded here.
-pub(super) fn record_mcp_forwarded_tools(task_guard: &ActiveTaskGuard, handle: &McpSessionHandle) {
-    if task_guard.captures_context() {
-        task_guard.record_forwarded_context(
-            crate::telemetry::forwarded_tools_from_description(&handle.describe_catalog()),
-            &[],
+/// Records Stage-3 `UpstreamWireSummary`, forwarded MCP wire tools, MCP `initialize.instructions`,
+/// and `agy acp`'s own host system-prompt disposition on every `agy` turn (cold, warm, or resumed).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "gathers live ACP lease, optimization policy, and turn routing state in one place"
+)]
+pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
+    task_guard: &ActiveTaskGuard,
+    backend: &B,
+    lease: &SessionLeaseGuard<B>,
+    session_reused: bool,
+    req: &NormalizedTurnRequest,
+    full_messages: &[CanonicalMessage],
+    route_meta: &TurnRoutingMetadata,
+    web_cfg: WebToolBridgeConfig,
+    optimization: &OptimizationPolicy,
+    spill_enabled: bool,
+) {
+    let mcp_handle = lease.mcp_handle();
+    let is_passthrough = matches!(
+        optimization.mode(),
+        liftgate_types::provider::OptimizationMode::Passthrough
+    );
+    let raw_system_bytes = crate::provider_runtime::measure_system_slot_bytes(full_messages);
+    let distilled_caller_bytes = crate::provider_runtime::measure_system_slot_bytes(
+        &req.render_message_slice_for_outbound(full_messages, 0, route_meta.distill_harness),
+    );
+    let append_bytes = route_meta.acp_system_append.as_deref().map_or(0, str::len);
+    let mcp_instr_bytes = if mcp_handle.is_some() {
+        crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS.len()
+    } else {
+        0
+    };
+    let delta_xml_bytes = route_meta.tools_delta_xml.as_deref().map_or(0, str::len);
+    let forwarded_system_bytes = distilled_caller_bytes
+        .saturating_add(append_bytes)
+        .saturating_add(mcp_instr_bytes)
+        .saturating_add(delta_xml_bytes);
+    let (forwarded_tool_count, forwarded_tool_bytes) = mcp_handle.map_or((0, 0), |h| {
+        let cat = h.catalog();
+        (cat.wire_tools.len(), cat.wire_tool_bytes)
+    });
+
+    task_guard.set_upstream_wire_summary(liftgate_types::telemetry::UpstreamWireSummary {
+        provider_id: lease.provider_id().to_owned(),
+        driver: liftgate_types::provider::ProviderDriverKind::AgyAcp,
+        wire_protocol: liftgate_types::provider::UpstreamWireProtocol::AcpSession,
+        optimization_mode: optimization.mode(),
+        isomorphic_wire: false,
+        raw_system_bytes,
+        forwarded_system_bytes,
+        raw_tool_count: req.client_tools.len(),
+        raw_tool_bytes: crate::provider_runtime::estimate_raw_tool_bytes(&req.client_tools),
+        forwarded_tool_count,
+        forwarded_tool_bytes,
+        spill_enabled,
+        cache_breakpoints_aligned: 0,
+        zero_rtt_continuations: 0,
+    });
+
+    if !task_guard.captures_context() {
+        return;
+    }
+
+    let forwarded_tools = mcp_handle.map_or_else(Vec::new, |handle| {
+        crate::telemetry::forwarded_tools_from_description(&handle.describe_catalog())
+    });
+    let mut injected = Vec::new();
+    if mcp_handle.is_some() {
+        injected.push(crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS.to_owned());
+    }
+    if let Some(ref td) = route_meta.tools_delta_xml
+        && td.trim_start().starts_with("<compaction_directive>")
+    {
+        injected.push(td.clone());
+    }
+    task_guard.record_forwarded_context(forwarded_tools, &injected);
+
+    let proc_tel = backend.process_telemetry("", "");
+    let session_wire_field = if matches!(
+        route_meta.routing_strategy,
+        LowCacheRoutingStrategy::PersistedSessionResume
+    ) {
+        "session/resume → _meta.antigravity.systemPrompt.append"
+    } else {
+        "session/new → _meta.antigravity.systemPrompt.append"
+    };
+    let mut host_components = vec![
+        "Host prompt sections: <identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>".to_owned(),
+        "Host built-in tools: read_file, write_file, edit_file, run_command, manage_task, update_steps, ask_question, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, schedule, send_message, call_mcp_tool, search_web".to_owned(),
+    ];
+    if mcp_handle.is_some() {
+        host_components.push(
+            "Loopback MCP server `# lg` mounted via `mcpServers` (Eager `mcp_lg_*` or `agy 1.5.28+` Lazy `call_mcp_tool(ServerName=\"lg\")` + MCP `initialize.instructions`)".to_owned(),
         );
     }
+    let mut suppressed_or_neutralized = Vec::new();
+    if !is_passthrough {
+        suppressed_or_neutralized.push(
+            "Blocked internal host tools: read_file, write_file, edit_file, run_command, manage_task, update_steps, ask_question, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, schedule, send_message".to_owned(),
+        );
+        suppressed_or_neutralized.push(
+            "Restricted `call_mcp_tool`: permitted strictly for `ServerName: \"lg\"` with unprefixed `ToolName`".to_owned(),
+        );
+        suppressed_or_neutralized.push(
+            "Neutralized host prompt sections & URIs: `liftgate-*` cwd, `<appDataDir>/brain` artifacts/transcripts, `~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>`, `file://` / `conversation://` / `sidecar://` URIs".to_owned(),
+        );
+        if !web_cfg.enable_native_web_search {
+            suppressed_or_neutralized
+                .push("Suppressed host `search_web` unless caller enables web search".to_owned());
+        }
+    }
+    let effective_system_prompt = route_meta
+        .acp_system_append
+        .clone()
+        .filter(|s| !s.is_empty());
+    task_guard.record_provider_host_prompt(liftgate_types::telemetry::ProviderHostPromptTrace {
+        driver: liftgate_types::provider::ProviderDriverKind::AgyAcp,
+        agent_name: proc_tel.agent_name.filter(|s| !s.is_empty()),
+        agent_version: proc_tel.agent_version.filter(|s| !s.is_empty()),
+        disposition: liftgate_types::telemetry::HostSystemPromptDisposition::RetainedWithAppend,
+        host_prompt_text_observable: false,
+        session_reused,
+        session_wire_field: session_wire_field.to_owned(),
+        host_components,
+        suppressed_or_neutralized,
+        effective_system_bytes: effective_system_prompt.as_deref().map_or(0, str::len),
+        effective_system_prompt,
+        outbound_turn_prompt: None,
+        outbound_turn_prompt_bytes: 0,
+    });
 }
 
 #[expect(
@@ -203,7 +325,6 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         resolved_model.as_str(),
     );
     if let Some(handle) = step_lease.mcp_handle() {
-        record_mcp_forwarded_tools(&task_guard, handle);
         let catalog = handle.catalog();
         task_guard.set_tool_context(
             catalog.profile_id,
@@ -222,10 +343,23 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         previous_model: None,
         prefix_hash_hex: Some(format_conversation_hash_hex(&promoted.post_turn_hash)),
         base_state_hash_hex: format_conversation_hash_hex(&base_state_hash),
-        acp_system_append: None,
+        acp_system_append: (!step_lease.system_append().is_empty())
+            .then(|| step_lease.system_append().to_owned()),
         tools_delta_xml: tools_delta.clone(),
         distill_harness,
     };
+    record_agy_turn_context_trace(
+        &task_guard,
+        backend.as_ref(),
+        &step_lease,
+        true,
+        &req,
+        &full_messages,
+        &route_meta,
+        web_cfg,
+        &optimization,
+        spill_store.is_some(),
+    );
 
     let turn_cancel = CancellationToken::new();
     let cancel_guard = turn_cancel.clone().drop_guard();

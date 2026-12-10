@@ -849,3 +849,59 @@ fn sanitize_mcp_tool_result_appends_heredoc_hint_on_double_quoted_backtick_expan
     let (plain, _) = sanitize_mcp_tool_result_text(single_missing, "exec_command", &mut spill);
     assert!(!plain.contains("<<'EOF'"));
 }
+
+#[test]
+fn sanitize_mcp_tool_result_heals_pi_omp_opencode_claude_and_dsh_failures() {
+    let mut spill = None;
+
+    // 1. Pi QuickJS `codemode` Node global error (`Code execution error:` envelope).
+    let (pi_healed, _) = sanitize_mcp_tool_result_text(
+        "Code execution error: ReferenceError: Buffer is not defined",
+        "codemode",
+        &mut spill,
+    );
+    assert!(pi_healed.contains("Pi QuickJS `codemode`"));
+    assert!(pi_healed.contains("btoa(...)"));
+
+    // 2. Wire-prefix leak (`mcp_lg_*`) inside OpenCode / OMP / Pi / DSH Code Mode scripts.
+    let (prefix_healed, _) = sanitize_mcp_tool_result_text(
+        "TypeError: tools.mcp_lg_read is not a function",
+        "execute",
+        &mut spill,
+    );
+    assert!(prefix_healed.contains("unprefixed client names"));
+    assert!(prefix_healed.contains("mcp_lg_"));
+
+    // 3. OMP hashline `edit` `unseen_lines` rejection.
+    let (omp_healed, _) = sanitize_mcp_tool_result_text(
+        "Error: unseen_lines: target anchor src/lib.rs#AB12 was not read in this session",
+        "edit",
+        &mut spill,
+    );
+    assert!(omp_healed.contains("LINE#TAG"));
+    assert!(omp_healed.contains("tool.read"));
+
+    // 4. Cross-harness `edit` / `Edit` target mismatch.
+    let (edit_healed, _) = sanitize_mcp_tool_result_text(
+        "Error: oldText not found in src/main.rs",
+        "edit",
+        &mut spill,
+    );
+    assert!(edit_healed.contains("2-4 unique surrounding context lines"));
+
+    // 5. DSH `run_code` TypeScript syntax error.
+    let (dsh_healed, _) = sanitize_mcp_tool_result_text(
+        "SyntaxError: Unexpected token '```'",
+        "run_code",
+        &mut spill,
+    );
+    assert!(dsh_healed.contains("erasable TypeScript"));
+
+    // 6. Double-quoted backtick shell expansion inside Pi `codemode` / OpenCode `shell`.
+    let (shell_healed, _) = sanitize_mcp_tool_result_text(
+        "bash: line 1: FooType: command not found\nbash: line 1: BarTrait: command not found",
+        "shell",
+        &mut spill,
+    );
+    assert!(shell_healed.contains("<<'EOF'"));
+}

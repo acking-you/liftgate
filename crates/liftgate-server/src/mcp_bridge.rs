@@ -20,7 +20,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
+/// MCP `initialize.result.instructions` returned by `LoopbackMcpServer` (`# lg`) and injected by
+/// ACP hosts (`agy`, `grok`) into their `<mcp_servers>` system prompt section.
+pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
 
 pub use liftgate_tool_virtualizer::{
     CALL_CLIENT_TOOL_MCP_NAME, CatalogDescription, ClaudeCodeToolProfile, CodexToolProfile,

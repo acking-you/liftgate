@@ -503,7 +503,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         previous_model,
                         prefix_hash_hex,
                         base_state_hash_hex,
-                        acp_system_append: None,
+                        acp_system_append: (!guard.system_append().is_empty())
+                            .then(|| guard.system_append().to_owned()),
                         tools_delta_xml: tools_delta,
                         distill_harness: req.distillation_harness_with(outbound_harness),
                     };
@@ -653,7 +654,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         base_state_hash_hex: format_conversation_hash_hex(
                             &routing.base_state_hash_before_reply,
                         ),
-                        acp_system_append: None,
+                        acp_system_append: (!guard.system_append().is_empty())
+                            .then(|| guard.system_append().to_owned()),
                         tools_delta_xml: tools_delta,
                         distill_harness: req.distillation_harness_with(outbound_harness),
                     };
@@ -755,7 +757,8 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     base_state_hash_hex: format_conversation_hash_hex(
                         &routing.base_state_hash_before_reply,
                     ),
-                    acp_system_append: None,
+                    acp_system_append: (!guard.system_append().is_empty())
+                        .then(|| guard.system_append().to_owned()),
                     tools_delta_xml: directive,
                     distill_harness: None,
                 };
@@ -867,9 +870,18 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         session_reused,
         active_model.as_str(),
     );
-    if let Some(handle) = lease.mcp_handle() {
-        record_mcp_forwarded_tools(&task_guard, handle);
-    }
+    record_agy_turn_context_trace(
+        &task_guard,
+        backend.as_ref(),
+        &lease,
+        session_reused,
+        &req,
+        &base_messages,
+        &route_meta,
+        web_cfg,
+        &optimization,
+        spill_store.is_some(),
+    );
     let (harness_profile, orchestrator_mode) =
         tool_attribution(lease.mcp_handle(), protocol, &req.client_tools);
     task_guard.set_tool_context(

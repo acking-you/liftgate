@@ -80,7 +80,7 @@ pub(super) fn resolve_non_agy_model_and_effort(
     (profile.default_model.clone(), req.reasoning_effort)
 }
 
-pub(super) fn estimate_raw_tool_bytes(tools: &[CanonicalToolSpec]) -> usize {
+pub(crate) fn estimate_raw_tool_bytes(tools: &[CanonicalToolSpec]) -> usize {
     tools.iter().fold(0usize, |acc, t| {
         let schema_len = match &t.kind {
             CanonicalToolKind::Function { parameters_json } => parameters_json.len(),
@@ -92,7 +92,7 @@ pub(super) fn estimate_raw_tool_bytes(tools: &[CanonicalToolSpec]) -> usize {
     })
 }
 
-pub(super) fn measure_system_slot_bytes(messages: &[CanonicalMessage]) -> usize {
+pub(crate) fn measure_system_slot_bytes(messages: &[CanonicalMessage]) -> usize {
     messages
         .iter()
         .flat_map(|m| m.parts.iter())

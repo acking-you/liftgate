@@ -4,10 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Full Context Trace observability for stateful CLI providers' host system prompts and gateway additions (`FullContextPayload.provider_host_prompt`, `InjectedBlockKind::McpServerInstructions`, `InjectedBlockKind::CompactionDirective`, and Web UI **Request Structure** / **lg Rewrites** / **Session Request** views): records how `agy acp` (`retained_with_append`), `codex app-server` (`base_retained_context_suppressed`), and `grok agent stdio` (`overridden_by_gateway`) handle their built-in host prompts and tools, which host blocks/flags/tools `lg` suppresses or neutralizes, the active session prompt across cold, warm, and resumed turns, Loopback MCP `initialize.result.instructions`, and 3-stage `UpstreamWireSummary` metrics on `agy` turns.
+
 ### Fixed
 
 - Stateless Platform HTTP providers (`gemini` / `GoogleGemini`, `openai`, `anthropic`, and compatible endpoints) no longer enable tool-result spill truncation by default under `Optimized` (`Auto`) mode. Oversized tool outputs are forwarded inline without mounting `read_context_spill` or incurring extra continuation round-trips unless `spill_truncation` is explicitly enabled (`lg provider opt --spill true` or **Spill: Always** in the dashboard, which compacts above 16 KiB). `lg provider opt --spill auto` now also restores automatic per-provider spill limits from the CLI.
-- Antigravity (`agy` 1.5.28+) ACP bridge rules, `LoopbackMcpServer` `initialize` instructions, and ACP `ToolCall` stream tracking now support `# lg` tools mounted under `Lazy:` (`call_mcp_tool` with `ServerName: "lg"` and unprefixed `ToolName`) without burning an initial failed `mcp_lg_*` call or `read_file` schema lookup, block newly added `agy` internal tools (`update_steps`, `list_resources`, `read_resource`) and host prompt blocks (`~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>`, `conversation://` URIs), and harden Code Mode orchestration against unbounded `.slice(off)` spills, parallel `cargo` build-lock contention, and double-quoted shell backtick expansion.
+- Antigravity (`agy` 1.5.28+) ACP bridge rules, `LoopbackMcpServer` `initialize` instructions, ACP `ToolCall` stream tracking, and cross-harness Code Mode / shell self-healing now support `# lg` tools mounted under `Lazy:` (`call_mcp_tool` with `ServerName: "lg"` and unprefixed `ToolName`), neutralize `agy` 1.5.28 internal host tools (`update_steps`, `list_resources`, `read_resource`) and prompt blocks/URIs (`~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>`, `sidecar://`, `conversation://`), and synchronize bounded output slicing, sequential build-lock chaining, single-quoted `<<'EOF'` heredocs, and reactive error recovery across all six supported harnesses (`Codex`, `Claude Code`, `OpenCode`, `Oh My Pi`, `Pi`, and `DeepSeek Harness`).
 
 ## [0.3.25] - 2026-12-10
 

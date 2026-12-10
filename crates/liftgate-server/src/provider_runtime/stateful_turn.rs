@@ -73,7 +73,7 @@ pub(super) fn execute_stateful_dialect_turn(
         .or_else(|| detect_harness_by_tools(&req.client_tools));
 
     let rendered = req.render_messages_for_outbound(0, None);
-    let forwarded_system_bytes = measure_system_slot_bytes(&rendered);
+    let distilled_caller_system_bytes = measure_system_slot_bytes(&rendered);
     let (mut sys_blocks, conv_msgs) = split_system_and_conversation_messages(
         &rendered,
         resolved.optimization.strip_billing_noise,
@@ -349,13 +349,28 @@ pub(super) fn execute_stateful_dialect_turn(
                 })
                 .collect();
         }
-        task_guard.record_forwarded_context(
-            forwarded,
-            sys_blocks
-                .get(harness_sys_block_count..)
-                .unwrap_or_default(),
-        );
+        let mut injected_blocks: Vec<String> = sys_blocks
+            .get(harness_sys_block_count..)
+            .unwrap_or_default()
+            .to_vec();
+        if use_loopback_mcp {
+            injected_blocks.push(crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS.to_owned());
+        }
+        task_guard.record_forwarded_context(forwarded, &injected_blocks);
     }
+    let gateway_injected_system_bytes: usize = sys_blocks
+        .get(harness_sys_block_count..)
+        .unwrap_or_default()
+        .iter()
+        .map(String::len)
+        .sum::<usize>()
+        .saturating_add(if use_loopback_mcp {
+            crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS.len()
+        } else {
+            0
+        });
+    let forwarded_system_bytes =
+        distilled_caller_system_bytes.saturating_add(gateway_injected_system_bytes);
 
     let joined_system_instructions = (!sys_blocks.is_empty()).then(|| sys_blocks.join("\n\n"));
     let system_fp = hash_system_instructions(
@@ -392,6 +407,33 @@ pub(super) fn execute_stateful_dialect_turn(
     let client_emits_web_search = req.caller_web_search();
     let client_emits_web_fetch = req.caller_web_fetch();
     let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
+    task_guard.set_upstream_wire_summary(UpstreamWireSummary {
+        provider_id: provider_id_str.clone(),
+        driver: resolved.profile.driver,
+        wire_protocol: resolved.capabilities.wire_protocol,
+        optimization_mode: opt_mode,
+        isomorphic_wire: false,
+        raw_system_bytes,
+        forwarded_system_bytes,
+        raw_tool_count,
+        raw_tool_bytes,
+        forwarded_tool_count,
+        forwarded_tool_bytes,
+        spill_enabled: false,
+        cache_breakpoints_aligned: 0,
+        zero_rtt_continuations: 0,
+    });
+    if task_guard.captures_context() {
+        task_guard.record_provider_host_prompt(build_stateful_host_prompt_trace(
+            dialect,
+            is_grok_native,
+            use_loopback_mcp,
+            effective_native_web_search,
+            initial_reused,
+            joined_system_instructions.as_deref(),
+            &full_prompt_text,
+        ));
+    }
 
     let cap = cfg.limits.channel_capacity().get();
     let (events_tx, events_rx) = mpsc::channel::<TurnEvent>(cap);
@@ -982,7 +1024,7 @@ pub(super) fn execute_stateful_dialect_turn(
             base_state_hash_hex: &base_hash,
             reasoning_effort: resolved_effort,
             web_cfg,
-            acp_system_append: None,
+            acp_system_append: bridge_rules_for_mcp.as_deref(),
             tools_delta_xml: None,
             outbound_acp_blocks: &[],
             messages: &req.messages,
@@ -1003,6 +1045,110 @@ pub(super) fn execute_stateful_dialect_turn(
         cancel_guard,
         worker,
     ))
+}
+
+/// Constructs the stateful provider host system-prompt trace for `codex app-server` or `grok acp`.
+fn build_stateful_host_prompt_trace(
+    dialect: StatefulDialect,
+    is_grok_native: bool,
+    use_loopback_mcp: bool,
+    enable_native_web_search: bool,
+    session_reused: bool,
+    joined_system_instructions: Option<&str>,
+    outbound_turn_prompt: &str,
+) -> liftgate_types::telemetry::ProviderHostPromptTrace {
+    use liftgate_types::telemetry::{HostSystemPromptDisposition, ProviderHostPromptTrace};
+
+    let effective_system_prompt = joined_system_instructions
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_owned);
+    let effective_system_bytes = effective_system_prompt.as_deref().map_or(0, str::len);
+    let outbound_opt = (!outbound_turn_prompt.is_empty()).then(|| outbound_turn_prompt.to_owned());
+    let outbound_bytes = outbound_turn_prompt.len();
+
+    match dialect {
+        StatefulDialect::CodexAppServer => {
+            let mut suppressed = vec![
+                "Disabled host context injectors in `thread/start.config`: include_permissions_instructions=false, include_environment_context=false, include_apps_instructions=false, include_collaboration_mode_instructions=false, skills.include_instructions=false".to_owned(),
+                "Disabled host workspace tools via `app-server` flags: shell_tool, unified_exec, view_image, apps, browser_use, image_generation, multi_agent, computer_use, in_app_browser".to_owned(),
+            ];
+            if !enable_native_web_search {
+                suppressed.push(
+                    "Disabled host web_search (`thread/start.config.web_search = \"disabled\"`)"
+                        .to_owned(),
+                );
+            }
+            ProviderHostPromptTrace {
+                driver: ProviderDriverKind::CodexAppServer,
+                agent_name: Some("codex app-server".to_owned()),
+                agent_version: None,
+                disposition: HostSystemPromptDisposition::BaseRetainedContextSuppressed,
+                host_prompt_text_observable: false,
+                session_reused,
+                session_wire_field: "thread/start → developerInstructions".to_owned(),
+                host_components: vec![
+                    "Retained model base instructions (`base_instructions` for target OpenAI model)"
+                        .to_owned(),
+                    "Reserved built-in dynamic-tool registry (colliding caller tool names exposed under reversible `lg_*` aliases)"
+                        .to_owned(),
+                ],
+                suppressed_or_neutralized: suppressed,
+                effective_system_prompt,
+                effective_system_bytes,
+                outbound_turn_prompt: outbound_opt,
+                outbound_turn_prompt_bytes: outbound_bytes,
+            }
+        }
+        StatefulDialect::GrokAcp => {
+            let overridden = is_grok_native && effective_system_prompt.is_some();
+            let mut host_components =
+                vec!["ACP built-in MCP tool dispatchers: search_tool, use_tool".to_owned()];
+            if use_loopback_mcp {
+                host_components.push(
+                    "Loopback MCP server `# lg` mounted via `session/new.mcpServers` + MCP `initialize.instructions`"
+                        .to_owned(),
+                );
+            }
+            if enable_native_web_search {
+                host_components
+                    .push("Authorized built-in Grok web tools: WebSearch, WebFetch".to_owned());
+            }
+            let mut suppressed = vec![
+                "Disabled host workspace discovery in `_meta.agentProfile`: discoverSkills=false, agentsMd=false".to_owned(),
+                "Restricted host toolset via `_meta.agentProfile`: allowed `mcp__lg__*` only; disallowed enter_plan_mode, exit_plan_mode, ask_user_question, send_feedback, memory_search, memory_get, send_subagent_message, lsp, image_gen, image_edit, x_search".to_owned(),
+            ];
+            if overridden {
+                suppressed.insert(
+                    0,
+                    "Replaced default Grok host system prompt via `initialize` + `session/new` `_meta.systemPromptOverride`"
+                        .to_owned(),
+                );
+            }
+            ProviderHostPromptTrace {
+                driver: ProviderDriverKind::GrokAcp,
+                agent_name: Some(if is_grok_native { "grok" } else { "acp" }.to_owned()),
+                agent_version: None,
+                disposition: if overridden {
+                    HostSystemPromptDisposition::OverriddenByGateway
+                } else {
+                    HostSystemPromptDisposition::RetainedUnmodified
+                },
+                host_prompt_text_observable: false,
+                session_reused,
+                session_wire_field: if overridden {
+                    "initialize + session/new → _meta.systemPromptOverride".to_owned()
+                } else {
+                    "session/new (default ACP host prompt)".to_owned()
+                },
+                host_components,
+                suppressed_or_neutralized: suppressed,
+                effective_system_prompt,
+                effective_system_bytes,
+                outbound_turn_prompt: outbound_opt,
+                outbound_turn_prompt_bytes: outbound_bytes,
+            }
+        }
+    }
 }
 
 /// The gateway error for a turn a stateful CLI failed with a typed reason.

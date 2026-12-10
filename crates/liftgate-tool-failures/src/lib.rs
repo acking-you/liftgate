@@ -135,7 +135,9 @@ pub struct ToolFailureSignature {
 #[must_use]
 pub fn reports_script_failure(text: &str) -> bool {
     let head = text.trim_start();
-    head.starts_with("Script failed") || clip_utf8(head, 400).contains("\nScript error:")
+    head.starts_with("Script failed")
+        || head.starts_with("Code execution error:")
+        || clip_utf8(head, 400).contains("\nScript error:")
 }
 
 /// `true` when an `apply_patch` result payload reports verification or parse failure even if the
@@ -343,6 +345,7 @@ fn classify_signature(
         return "command_launch_failed";
     }
     for (pattern, signature) in [
+        ("mcp_lg_", "wire_prefix_in_codemode"),
         ("unknown field `toolSummary`", "unknown_tool_summary"),
         ("Buffer is not defined", "node_buffer_undefined"),
         ("ToolCallError", "dsh_tool_call_error"),

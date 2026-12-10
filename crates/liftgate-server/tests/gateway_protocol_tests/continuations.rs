@@ -181,6 +181,48 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ctx_detail["record"]["spill_count"], 1);
+    // Warm resumed ACP turn (`session_turn_index >= 2`) must still expose the active session's
+    // `acp_system_append`, `upstream_wire`, `mcp_server_instructions`, and `provider_host_prompt`.
+    assert!(
+        ctx_detail["payload"]["acp_system_append"]
+            .as_str()
+            .is_some_and(|s| s.contains("<api_gateway_bridge_rules>")),
+        "warm turn capture missing acp_system_append: {}",
+        ctx_detail["payload"]
+    );
+    assert_eq!(ctx_detail["payload"]["upstream_wire"]["driver"], "agy_acp");
+    assert_eq!(
+        ctx_detail["payload"]["upstream_wire"]["spill_enabled"],
+        true
+    );
+    assert!(
+        ctx_detail["payload"]["upstream_wire"]["forwarded_system_bytes"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+    assert!(
+        ctx_detail["payload"]["injected_system"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|b| b["kind"] == "mcp_server_instructions")),
+        "warm turn capture missing mcp_server_instructions in injected_system: {}",
+        ctx_detail["payload"]["injected_system"]
+    );
+    let warm_host = &ctx_detail["payload"]["provider_host_prompt"];
+    assert_eq!(warm_host["driver"], "agy_acp");
+    assert_eq!(warm_host["disposition"], "retained_with_append");
+    assert_eq!(warm_host["session_reused"], true);
+    assert_eq!(warm_host["host_prompt_text_observable"], false);
+    assert!(
+        warm_host["effective_system_prompt"]
+            .as_str()
+            .is_some_and(|s| s.contains("<api_gateway_bridge_rules>"))
+    );
+    assert!(
+        warm_host["suppressed_or_neutralized"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty())
+    );
     let rewrites = ctx_detail["payload"]["rewrites"].as_array().unwrap();
     assert_eq!(rewrites.len(), 2);
     assert_eq!(rewrites[0]["kind"], "prompt_distilled");
@@ -253,6 +295,14 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(r3_ctx["record"]["spill_count"], 1);
+    assert_eq!(
+        r3_ctx["payload"]["provider_host_prompt"]["session_reused"],
+        false
+    );
+    assert_eq!(
+        r3_ctx["payload"]["provider_host_prompt"]["session_wire_field"],
+        "session/new → _meta.antigravity.systemPrompt.append"
+    );
     let r3_rewrites = r3_ctx["payload"]["rewrites"].as_array().unwrap();
     assert!(r3_rewrites.iter().any(|rw| {
         rw["kind"] == "tool_result_spilled"
