@@ -186,20 +186,17 @@ pub enum SecretInput {
     Stdin,
 }
 
-/// Notification emitted when browser-based OAuth sign-in (such as Grok Bot PKCE) prepares a
-/// sign-in URL for the user to complete.
+/// A browser sign-in (Grok Bot's) waiting for the person to finish it at `login_url`.
 #[derive(Clone, Debug)]
 pub struct BrowserLoginPrompt<'a> {
     pub provider_id: &'a str,
     pub login_url: &'a str,
+    /// Whether the page was opened in a browser; otherwise only `login_url` can lead there.
     pub browser_opened: bool,
 }
 
-/// Callback invoked once browser-based OAuth sign-in prepares its login URL.
+/// Shows a [`BrowserLoginPrompt`] to the person.
 pub type BrowserLoginHook<'a> = dyn Fn(&BrowserLoginPrompt<'_>) + Send + Sync + 'a;
-
-/// Environment variable that suppresses automatic browser opening during OAuth sign-in flows.
-pub const NO_BROWSER_ENV: &str = "LIFTGATE_NO_BROWSER";
 
 /// The gateway the CLI talks to, if any.
 pub enum GatewayLink {
@@ -257,14 +254,7 @@ impl GatewayLink {
     }
 }
 
-pub async fn execute_provider_command(
-    state_paths: &StatePaths,
-    action: Option<ProviderCommand>,
-    secret: SecretInput,
-) -> Result<ProviderCommandOutcome, CliError> {
-    execute_provider_command_with_prompt(state_paths, action, secret, None).await
-}
-
+/// Runs `lg provider <action>`; `on_browser_login` shows the person a browser sign-in's page.
 pub async fn execute_provider_command_with_prompt(
     state_paths: &StatePaths,
     action: Option<ProviderCommand>,

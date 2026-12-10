@@ -154,31 +154,19 @@ pub(super) async fn test_providers(
         if let Some(p) = summary
             && p.status == ProviderReadiness::MissingCredentials
         {
-            let detail = match p.driver {
-                ProviderDriverKind::GrokBot => {
-                    if p.auth_source == "cli/none" {
-                        format!(
-                            "no Grok Bot desktop sign-in found ({}); sign in to Grok Bot.app or run `lg provider login {id}`",
-                            p.auth_source
-                        )
-                    } else {
-                        format!(
-                            "no Grok Bot credentials ({}); run `lg provider login {id}`",
-                            p.auth_source
-                        )
-                    }
-                }
-                ProviderDriverKind::AgyAcp
-                | ProviderDriverKind::CodexAppServer
-                | ProviderDriverKind::GrokAcp
-                | ProviderDriverKind::OpenAiResponses
-                | ProviderDriverKind::AnthropicMessages
-                | ProviderDriverKind::GoogleGemini => format!(
-                    "no API key ({}); run `lg provider login {id}`",
+            let missing = if p.driver == ProviderDriverKind::GrokBot {
+                "no Cursor sign-in"
+            } else {
+                "no API key"
+            };
+            results.push(probe_failure_row(
+                id,
+                "missing_credentials",
+                format!(
+                    "{missing} ({}); run `lg provider login {id}`",
                     p.auth_source
                 ),
-            };
-            results.push(probe_failure_row(id, "missing_credentials", detail));
+            ));
             continue;
         }
         results.push(probe_one(link, local.as_ref(), state_paths, id).await);

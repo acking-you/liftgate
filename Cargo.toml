@@ -133,8 +133,11 @@ liftgate-cli-ui = { path = "crates/liftgate-cli-ui", default-features = false }
 liftgate-routing-cli = { path = "crates/liftgate-routing-cli", default-features = false }
 liftgate-tui = { path = "crates/liftgate-tui", default-features = false }
 
+aes = { version = "0.9.4", default-features = false }
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc"] }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 bytes = { version = "1.12.1", default-features = false, features = ["std"] }
+cbc = { version = "0.2.1", default-features = false, features = ["block-padding"] }
 clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "env", "help", "usage", "error-context", "color", "wrap_help"] }
 clap_complete = { version = "4.6.11", default-features = false }
 comfy-table = { version = "8.0.1", default-features = false, features = ["tty"] }
@@ -145,9 +148,11 @@ http-body-util = { version = "0.1.5", default-features = false }
 junction = { version = "2.1.0", default-features = false }
 libc = { version = "0.2.191", default-features = false }
 owo-colors = { version = "4.4.0", default-features = false }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std", "rc"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std", "raw_value", "preserve_order"] }
+sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.1", default-features = false }
 tar = { version = "0.4.46", default-features = false }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }

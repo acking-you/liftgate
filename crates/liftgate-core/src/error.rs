@@ -426,17 +426,10 @@ pub enum CliError {
     #[error("the sign-in of `{id}` was cancelled")]
     LoginCancelled { id: String },
 
-    #[error(
-        "Sign-in for `{id}` was saved locally; gateway reload and verification were interrupted and were not confirmed"
-    )]
-    LoginChecksInterrupted { id: String },
+    #[error("`{id}` is signed in and saved, but was stopped before its test finished")]
+    LoginNotVerified { id: String },
 
-    #[error(
-        "The sign-in and test result for `{id}` were saved locally; the final gateway reload was not confirmed"
-    )]
-    LoginReloadInterrupted { id: String },
-
-    #[error("Grok Bot authentication failed for `{id}`")]
+    #[error("the Grok Bot sign-in of `{id}` failed")]
     GrokBotAuth {
         id: String,
         #[source]
@@ -908,24 +901,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
                 "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
-        CliError::GrokBotAuth { id, source } => Some(match source {
-            liftgate_grok_bot_auth::GrokBotAuthError::VaultMalformed { .. } => format!(
-                "Provide a valid Cursor JWT/Bearer token or StoredGrokBotCredentials JSON, or run `{bin} provider login {id}` for browser PKCE sign-in."
-            ),
-            liftgate_grok_bot_auth::GrokBotAuthError::PkceTimedOut { .. } => format!(
-                "Run `{bin} provider login {id}` again and finish the Cursor sign-in in your browser."
-            ),
-            liftgate_grok_bot_auth::GrokBotAuthError::PolicyRefused { .. } => format!(
-                "Verify that your Cursor account or team allows Grok Bot access, or sign in with another account via `{bin} provider login {id}`."
-            ),
-            liftgate_grok_bot_auth::GrokBotAuthError::DesktopSignInNotFound { .. }
-            | liftgate_grok_bot_auth::GrokBotAuthError::HardwareDpopBound => format!(
-                "Sign in to Grok Bot.app on this machine, or run `{bin} provider login {id}` to store an independent Cursor PKCE sign-in."
-            ),
-            _ => format!(
-                "Run `{bin} provider login {id}` to complete browser PKCE sign-in, or check your network and proxy settings (`{bin} proxy`)."
-            ),
-        }),
+        CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),
         CliError::InvalidOptimizationMode { .. } => {
             Some("Use `optimized` (default) or `passthrough` (forward harness context verbatim).".to_owned())
         }
@@ -941,6 +917,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::ProviderUsesCliLogin { command, .. } => {
             Some(format!("Sign in with `{command}` instead."))
         }
+        CliError::LoginNotVerified { id } => Some(format!("Test it with `{bin} provider test {id}`.")),
         CliError::ProviderNotSignedIn { id } => Some(format!(
             "Run `{bin} provider login {id}` again and finish the sign-in in the browser it opens."
         )),
@@ -963,5 +940,33 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             "Check the key with `{bin} provider login <id>`, the endpoint with `{bin} provider show <id>`, or a proxy with `{bin} provider add <id> --proxy ...`."
         )),
         _ => None,
+    }
+}
+
+fn grok_bot_hint(err: &liftgate_grok_bot_auth::GrokBotAuthError, id: &str, bin: &str) -> String {
+    use liftgate_grok_bot_auth::GrokBotAuthError as E;
+    match err {
+        E::VaultMalformed { .. } => format!(
+            "Give a Cursor access token or the JSON a browser sign-in stored, or sign in in the browser with `{bin} provider login {id}`."
+        ),
+        E::PolicyRefused { .. } => format!(
+            "Check that your Cursor account or team may use Grok Bot, or sign in with another account: `{bin} provider login {id}`."
+        ),
+        E::MissingCredentials { .. }
+        | E::DesktopSignedOut { .. }
+        | E::DesktopSessionExpired
+        | E::DesktopFile { .. }
+        | E::DesktopSecretsMalformed { .. }
+        | E::SafeStorage { .. } => format!(
+            "Sign in to Grok Bot.app on this machine, or sign `{id}` in in the browser with `{bin} provider login {id}`."
+        ),
+        E::TokenExpired | E::SessionRevoked { .. } | E::PkceTimedOut { .. } => {
+            format!("Run `{bin} provider login {id}` and finish signing in in the browser.")
+        }
+        E::UpstreamHttp { .. } | E::OAuthMalformed { .. } | E::Transport { .. } | E::Stopped => {
+            format!(
+                "Check the network and the proxy (`{bin} proxy`), then run `{bin} provider login {id}` again."
+            )
+        }
     }
 }

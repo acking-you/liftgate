@@ -101,7 +101,7 @@ export function NewInstanceDialog({
   // The instance exists once its sign-in succeeds, whether or not its test then passes.
   useEffect(() => {
     if (!status || announced.current === status.provider_id) return;
-    if (status.state === "ready" || status.state === "saved_unverified" || status.state === "verified_reload_unconfirmed" || status.state === "disabled") {
+    if (status.state === "ready" || status.state === "saved_unverified" || status.state === "disabled") {
       announced.current = status.provider_id;
       onCreated(status.provider_id);
     }

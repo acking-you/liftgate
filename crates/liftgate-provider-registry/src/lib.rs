@@ -1,8 +1,7 @@
 //! Multi-provider control-plane state for Liftgate.
 //!
 //! This crate owns everything about *which* upstream serves a request and the state that has to
-//! survive between stateless HTTP turns, performing only synchronous state-file reads and atomic
-//! writes (never spawning processes or making network calls):
+//! survive between stateless HTTP turns, with no async runtime, HTTP or process dependencies:
 //!
 //! - [`ProviderRegistry`]: `providers.json` (profiles, active provider, optimization policy) and
 //!   the owner-only (`0600`) `credentials.json` vault, persisted atomically.
