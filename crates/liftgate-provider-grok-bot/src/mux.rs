@@ -7,6 +7,8 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
+use tokio::time::Instant;
+
 use crate::{
     client::UNARY_TIMEOUT,
     error::GrokBotRuntimeError,
@@ -35,6 +37,8 @@ const SEEN_REQUESTS: usize = 512;
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(3);
 const BACKOFF_FIRST: Duration = Duration::from_millis(250);
 const BACKOFF_MAX: Duration = Duration::from_secs(10);
+/// How long running turns wait for a dropped transcript stream to come back.
+const TRANSCRIPT_OUTAGE: Duration = Duration::from_secs(30);
 
 /// Waits before reconnect attempt `attempt` (from 1), honouring a server `Retry-After`.
 async fn backoff(worker: &Worker, attempt: u32, error: Option<&GrokBotRuntimeError>) {
@@ -53,9 +57,12 @@ async fn backoff(worker: &Worker, attempt: u32, error: Option<&GrokBotRuntimeErr
     }
 }
 
-/// Watches every bot's transcript until the worker stops.
+/// Watches every bot's transcript until the worker stops. A reconnect resumes from the
+/// cursors, so running turns continue; they fail only when the stream stays down longer than
+/// [`TRANSCRIPT_OUTAGE`].
 pub(crate) async fn run_transcripts(worker: Arc<Worker>) {
     let mut attempt = 0u32;
+    let mut down_since: Option<Instant> = None;
     loop {
         let req = WatchTranscriptsRequest {
             cursors: worker.cursors(),
@@ -70,6 +77,7 @@ pub(crate) async fn run_transcripts(worker: Arc<Worker>) {
         };
         let error = match opened {
             Ok(mut stream) => {
+                down_since = None;
                 worker.transcript_ready.send_replace(true);
                 let ended = loop {
                     let next = tokio::select! {
@@ -89,15 +97,16 @@ pub(crate) async fn run_transcripts(worker: Arc<Worker>) {
                     }
                 };
                 worker.transcript_ready.send_replace(false);
-                // Rows may have gone by while the stream was down: no running turn can trust
-                // its transcript any more.
-                for route in worker.routes() {
-                    route.fail(GrokBotRuntimeError::TranscriptLost);
-                }
                 ended
             }
             Err(err) => Some(err),
         };
+        let since = *down_since.get_or_insert_with(Instant::now);
+        if since.elapsed() > TRANSCRIPT_OUTAGE {
+            for route in worker.routes() {
+                route.fail(GrokBotRuntimeError::TranscriptLost);
+            }
+        }
         if let Some(err) = &error {
             tracing::debug!(instance = %worker.cfg.instance_id, error = ?err, "transcript watch ended");
         }
@@ -117,9 +126,9 @@ fn on_transcript(worker: &Worker, payload: TranscriptWatchPayload) {
                 .max()
                 .unwrap_or(0);
             worker.advance_cursor(&rows.agent_id, &rows.session_id, rows.generation, newest);
-            if !rows.replay
-                && let Some(route) = worker.route(&rows.agent_id)
-            {
+            // Replayed rows catch a turn up after a reconnect; the turn skips rows from before
+            // it started and text it already sent.
+            if let Some(route) = worker.route(&rows.agent_id) {
                 route.deliver(RouteEvent::Rows(rows));
             }
         }
