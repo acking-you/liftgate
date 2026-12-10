@@ -853,6 +853,10 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             ProviderRegistryError::Proxy(ProxyRegistryError::StateFile(_)) => {
                 "Fix `~/.liftgate/proxies.json` by hand, or move it away to start over.".to_owned()
             }
+            ProviderRegistryError::Proxy(ProxyRegistryError::MaskedPassword(_)) => {
+                "Type the proxy's password again: a masked one is kept only for the same address."
+                    .to_owned()
+            }
             ProviderRegistryError::Proxy(
                 ProxyRegistryError::Unknown { .. }
                 | ProxyRegistryError::Exists { .. }

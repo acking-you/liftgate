@@ -315,7 +315,13 @@ pub(super) async fn handle_test_proxy<B: AcpBackend>(
         .map(parse_proxy_url)
         .transpose()?;
     let proxy = match (saved, typed) {
-        (Some(stored), Some(edited)) => stored.edited_to(edited),
+        // A masked password is tested only against the address it belongs to.
+        (Some(stored), Some(edited)) => stored.edited_to(edited).map_err(|_| {
+            bad_request(
+                "proxy_password_masked",
+                "type the password again for a new address",
+            )
+        })?,
         (Some(proxy), None) | (None, Some(proxy)) => proxy,
         (None, None) => return Err(bad_request("missing_proxy", "send `proxy_id` or `url`")),
     };

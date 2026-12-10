@@ -11,6 +11,7 @@ use std::path::Path;
 
 use liftgate_state_file::{StateFileError, read_json_strict};
 use liftgate_types::config::{ProxyId, ProxyUrl};
+use liftgate_types::error::MaskedPassword;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -39,6 +40,9 @@ pub enum ProxyRegistryError {
 
     #[error("proxy `{id}` is used by {}", instances.join(", "))]
     InUse { id: ProxyId, instances: Vec<String> },
+
+    #[error(transparent)]
+    MaskedPassword(#[from] MaskedPassword),
 
     #[error(transparent)]
     StateFile(#[from] StateFileError),
@@ -167,8 +171,8 @@ impl ProxyRegistryConfig {
         Ok(id)
     }
 
-    /// Renames proxy `id` and/or changes its address ([`ProxyUrl::edited_to`] keeps stored
-    /// credentials when the masked address comes back).
+    /// Renames proxy `id` and/or changes its address ([`ProxyUrl::edited_to`]: a password left
+    /// masked stays for the same endpoint only).
     pub fn update(
         &mut self,
         id: &ProxyId,
@@ -181,7 +185,7 @@ impl ProxyRegistryConfig {
             .find(|p| &p.id == id)
             .ok_or_else(|| ProxyRegistryError::Unknown { id: id.clone() })?;
         if let Some(url) = url {
-            entry.url = entry.url.edited_to(url);
+            entry.url = entry.url.edited_to(url)?;
         }
         if let Some(name) = name {
             entry.name = clean_name(name, &entry.url);
@@ -224,7 +228,7 @@ impl ProxyRegistryConfig {
                 match self
                     .proxies
                     .iter()
-                    .find(|p| p.url.edited_to(url.clone()) == p.url)
+                    .find(|p| p.url.edited_to(url.clone()).is_ok_and(|same| same == p.url))
                 {
                     Some(entry) => entry.id.clone(),
                     None => self.create(None, "", url)?,
@@ -305,19 +309,22 @@ mod tests {
         assert_eq!(view.name, "127.0.0.1:7890");
         assert!(view.has_credentials && view.is_default);
 
-        // A form sends the masked address back, here with another port: the password stays.
+        // A form sends the masked address back with a new name: the password stays.
         cfg.update(
             &seeded,
             Some("Clash"),
-            Some(url("http://user:***@127.0.0.1:7891")),
+            Some(url("http://user:***@127.0.0.1:7890")),
         )
         .expect("known id");
-        assert_eq!(
-            cfg.default_url(),
-            Some(&url("http://user:secret@127.0.0.1:7891"))
-        );
+        assert_eq!(cfg.default_url(), Some(&legacy));
+        // Another endpoint needs the password typed again; until then nothing changes.
+        assert!(matches!(
+            cfg.update(&seeded, None, Some(url("http://user:***@127.0.0.1:7891"))),
+            Err(ProxyRegistryError::MaskedPassword(_))
+        ));
+        assert_eq!(cfg.default_url(), Some(&legacy));
         // The masked address picks the saved proxy, without saving `***` as a password.
-        cfg.set_default_url(Some(url("http://user:***@127.0.0.1:7891")))
+        cfg.set_default_url(Some(url("http://user:***@127.0.0.1:7890")))
             .expect("saved already");
         assert_eq!(cfg.views().len(), 1);
 

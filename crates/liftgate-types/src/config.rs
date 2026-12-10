@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{GatewayEndpointError, ProxyIdError, ProxyUrlError, ValidationError};
+use crate::error::{
+    GatewayEndpointError, MaskedPassword, ProxyIdError, ProxyUrlError, ValidationError,
+};
 use crate::provider::{SlugFault, check_id_slug};
 
 pub use liftgate_config_defaults::*;
@@ -291,21 +293,25 @@ impl ProxyUrl {
 
     /// The address after an edit to `edited`. Forms only ever see this address masked
     /// ([`Self::redacted_display`]): a password left masked (`user:***@`, or `***@` for a
-    /// user-only token) keeps the stored one, whatever else the edit changed.
-    #[must_use]
-    pub fn edited_to(&self, edited: Self) -> Self {
-        let (Some((_, stored, _)), Some((scheme, kept, host))) = (
+    /// user-only token) keeps the stored one while the endpoint (scheme, host and port) stays.
+    /// Pointing a masked password elsewhere is refused: a stored password never follows an
+    /// edit to another host.
+    pub fn edited_to(&self, edited: Self) -> Result<Self, MaskedPassword> {
+        let (Some((stored_scheme, stored, stored_host)), Some((scheme, kept, host))) = (
             split_userinfo(self.as_str()),
             split_userinfo(edited.as_str()),
         ) else {
-            return edited;
+            return Ok(edited);
         };
         let userinfo = match (kept.split_once(':'), stored.split_once(':')) {
             (Some((user, MASK)), Some((_, password))) => format!("{user}:{password}"),
             (None, _) if kept == MASK => stored.to_owned(),
-            _ => return edited,
+            _ => return Ok(edited),
         };
-        Self(Arc::from(format!("{scheme}://{userinfo}@{host}")))
+        if (stored_scheme, stored_host) != (scheme, host) {
+            return Err(MaskedPassword);
+        }
+        Ok(Self(Arc::from(format!("{scheme}://{userinfo}@{host}"))))
     }
 
     /// Formats the proxy URL for logs, UI, and telemetry while masking any embedded `user:pass@` password.

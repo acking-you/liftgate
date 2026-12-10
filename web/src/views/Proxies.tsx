@@ -34,6 +34,11 @@ function choiceOf(p: ProviderTelemetrySummary): string {
   return p.configured_proxy ? "url" : "default";
 }
 
+/** A proxy address without its user and password: where a masked password may still go. */
+function endpointOf(url: string): string {
+  return url.replace(/^(\w+:\/\/)?[^@/]*@/, "$1");
+}
+
 function instanceProxy(choice: string): InstanceProxy | null {
   if (choice === "default" || choice === "direct") return { mode: choice };
   if (choice.startsWith("saved:")) return { mode: "saved", proxy_id: choice.slice("saved:".length) };
@@ -367,7 +372,13 @@ export function ProxiesView(): React.JSX.Element {
             <Field
               label={t.sheet.address}
               htmlFor="lg-proxy-url"
-              hint={draft.masked !== null && draft.url.includes("***@") ? t.sheet.keepsPassword : undefined}
+              hint={
+                draft.masked !== null && draft.url.includes("***@")
+                  ? endpointOf(draft.url) === endpointOf(draft.masked)
+                    ? t.sheet.keepsPassword
+                    : t.sheet.retypePassword
+                  : undefined
+              }
             >
               <input
                 id="lg-proxy-url"

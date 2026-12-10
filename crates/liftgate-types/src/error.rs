@@ -2,6 +2,12 @@ use std::fmt::Write as _;
 
 use thiserror::Error;
 
+/// An edited proxy address kept its password masked but points to another endpoint: a stored
+/// password goes only where it went before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("the proxy password is masked: type it again for a new address")]
+pub struct MaskedPassword;
+
 /// Specific syntax or range failure when parsing a [`crate::config::ProxyUrl`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum ProxyUrlError {

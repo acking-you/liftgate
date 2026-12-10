@@ -27,7 +27,7 @@ use crate::continuation::{
 use crate::conversation::{ConversationTracker, ConversationTurn};
 use crate::error::ProviderRegistryError;
 use crate::files;
-use crate::persist::{read_json_strict, write_json_private};
+use crate::persist::{PersistError, read_json_strict, write_json_private};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredCredentialsFile {
@@ -295,7 +295,7 @@ impl RegistryInner {
     }
 
     /// `choice` as instance `id` stores it: a saved proxy must exist, and the instance's own
-    /// address sent back masked keeps its credentials ([`ProxyUrl::edited_to`]).
+    /// address sent back with its password masked keeps it ([`ProxyUrl::edited_to`]).
     fn checked_proxy_choice(
         &self,
         id: &ProviderId,
@@ -307,7 +307,7 @@ impl RegistryInner {
             }
             ProxyChoice::Url(url) => Ok(ProxyChoice::Url(
                 match self.config.get(id).and_then(|p| p.proxy.as_ref()) {
-                    Some(stored) => stored.edited_to(url),
+                    Some(stored) => stored.edited_to(url).map_err(ProxyRegistryError::from)?,
                     None => url,
                 },
             )),
@@ -594,26 +594,39 @@ impl ProviderRegistry {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Serializes writers of `providers.json` / `credentials.json` / `proxies.json` (and reloads)
-    /// in this process and across processes, without blocking readers of the in-memory state.
-    fn lock_files(&self) -> FilesLock<'_> {
-        let in_process = lock(&self.file_mutation);
-        // Best effort: a state root that cannot hold the lock file cannot hold the state files
-        // either, and writing them reports why.
-        let across_processes = self.read_guard().state_root().and_then(|root| {
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(root.join(files::LOCK))
-                .ok()?;
-            file.lock().ok()?;
-            Some(file)
-        });
-        FilesLock {
+    /// Serializes this process's readers and writers of `providers.json` / `credentials.json`
+    /// / `proxies.json`, without blocking readers of the in-memory state. Files are replaced
+    /// atomically, so reading them needs no lock across processes.
+    fn lock_files(&self) -> MutexGuard<'_, ()> {
+        lock(&self.file_mutation)
+    }
+
+    /// [`Self::lock_files`] for a change, plus the advisory lock every process takes for its
+    /// changes. When that cannot be taken the change is refused, never made unserialized.
+    fn lock_files_for_change(&self) -> Result<FilesLock<'_>, ProviderRegistryError> {
+        let in_process = self.lock_files();
+        let Some(root) = self.read_guard().state_root() else {
+            return Ok(FilesLock {
+                _in_process: in_process,
+                _across_processes: None,
+            });
+        };
+        std::fs::create_dir_all(&root).map_err(|source| PersistError::CreateDir {
+            path: root.clone(),
+            source,
+        })?;
+        let path = root.join(files::LOCK);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.lock().map(|()| file))
+            .map_err(|source| PersistError::Lock { path, source })?;
+        Ok(FilesLock {
             _in_process: in_process,
-            _across_processes: across_processes,
-        }
+            _across_processes: Some(file),
+        })
     }
 
     /// Applies `change` to the newest on-disk state while holding the file lock, writes what
@@ -624,7 +637,7 @@ impl ProviderRegistry {
         &self,
         change: impl FnOnce(&mut RegistryInner) -> Result<T, ProviderRegistryError>,
     ) -> Result<T, ProviderRegistryError> {
-        let _files = self.lock_files();
+        let _files = self.lock_files_for_change()?;
         let mut next = self.read_guard().clone();
         if let Some(path) = &next.providers_path
             && let Some(config) = read_json_strict::<ProviderRegistryConfig>(path)?
@@ -2405,6 +2418,28 @@ mod tests {
         assert_eq!(proxy_of(&gemini), Some(legacy));
         reg.set_default_proxy_id(None).unwrap();
         assert_eq!(proxy_of(&gemini), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_change_is_refused_while_the_registry_lock_cannot_be_taken() {
+        let root = std::env::temp_dir().join(format!("lg-lock-{}", uuid::Uuid::new_v4()));
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+        // A directory where the lock file goes cannot be opened as one.
+        std::fs::create_dir_all(root.join(files::LOCK)).unwrap();
+        let err = reg
+            .create_proxy(None, "HK", ProxyUrl::try_new("7890").unwrap())
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ProviderRegistryError::Persist(PersistError::Lock { .. })
+            ),
+            "{err:?}"
+        );
+        assert!(!root.join(files::PROXIES).exists());
+        assert!(reg.proxy_overview().proxies.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

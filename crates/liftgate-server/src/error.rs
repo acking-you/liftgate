@@ -242,7 +242,7 @@ pub enum GatewayError {
 
 const fn proxy_status(err: &ProxyRegistryError) -> StatusCode {
     match err {
-        ProxyRegistryError::Full => StatusCode::BAD_REQUEST,
+        ProxyRegistryError::Full | ProxyRegistryError::MaskedPassword(_) => StatusCode::BAD_REQUEST,
         ProxyRegistryError::Unknown { .. } => StatusCode::NOT_FOUND,
         ProxyRegistryError::Exists { .. } | ProxyRegistryError::InUse { .. } => {
             StatusCode::CONFLICT
@@ -257,6 +257,7 @@ const fn proxy_kind(err: &ProxyRegistryError) -> (&'static str, &'static str) {
         ProxyRegistryError::Unknown { .. } => ("not_found_error", "proxy_not_found"),
         ProxyRegistryError::Exists { .. } => ("invalid_request_error", "proxy_exists"),
         ProxyRegistryError::InUse { .. } => ("invalid_request_error", "proxy_in_use"),
+        ProxyRegistryError::MaskedPassword(_) => ("invalid_request_error", "proxy_password_masked"),
         ProxyRegistryError::StateFile(_) => ("api_error", "provider_state_error"),
     }
 }
@@ -304,7 +305,8 @@ impl From<ProviderRegistryError> for GatewayError {
             ProviderRegistryError::Proxy(
                 source @ (ProxyRegistryError::Full
                 | ProxyRegistryError::Exists { .. }
-                | ProxyRegistryError::InUse { .. }),
+                | ProxyRegistryError::InUse { .. }
+                | ProxyRegistryError::MaskedPassword(_)),
             ) => Self::Proxy { source },
             source @ (ProviderRegistryError::InstanceLimit
             | ProviderRegistryError::CorruptStateFile { .. }

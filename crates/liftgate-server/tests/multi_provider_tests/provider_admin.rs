@@ -372,6 +372,13 @@ async fn proxy_endpoints_keep_passwords_to_themselves_and_guard_writes() {
         send("PUT", "/api/proxies/hk-edge", own, Some(edit)).await.0,
         StatusCode::OK
     );
+    // A masked password never follows the address to another endpoint.
+    let elsewhere = json!({ "url": "http://alice:***@10.0.0.3:8080" });
+    let (status, body) = send("PUT", "/api/proxies/hk-edge", own, Some(elsewhere)).await;
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (StatusCode::BAD_REQUEST, &json!("proxy_password_masked"))
+    );
     let id = liftgate_types::config::ProxyId::try_new("hk-edge").unwrap();
     let stored = telemetry.provider_registry().proxy_url(&id).unwrap();
     assert_eq!(stored.as_str(), "http://alice:s3cret@10.0.0.2:8080");
