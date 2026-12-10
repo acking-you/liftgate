@@ -192,6 +192,73 @@ pub(super) fn acp_first_activity_budget(
     Duration::from_secs(secs)
 }
 
+/// Extracts the bare `lg` MCP tool name from either an eager `mcp_lg_<tool>` ACP notification
+/// (`agy <= 1.5.2x`) or a lazy `call_mcp_tool` ACP notification targeting `ServerName: "lg"`
+/// (`agy 1.5.28+`).
+pub(super) fn extract_acp_lg_mcp_tool_name<'a>(
+    name: &'a str,
+    raw_input: Option<&'a str>,
+    args: Option<&'a str>,
+) -> Option<std::borrow::Cow<'a, str>> {
+    use std::borrow::Cow;
+
+    if let Some(mcp_bare) = name.strip_prefix(ACP_MCP_TOOL_PREFIX) {
+        return Some(Cow::Borrowed(mcp_bare));
+    }
+    if name != "call_mcp_tool" {
+        return None;
+    }
+
+    #[derive(serde::Deserialize)]
+    struct LazyMcpCallBorrow<'b> {
+        #[serde(
+            borrow,
+            default,
+            rename = "ServerName",
+            alias = "server_name",
+            alias = "serverName"
+        )]
+        server_name: Option<Cow<'b, str>>,
+        #[serde(
+            borrow,
+            default,
+            rename = "ToolName",
+            alias = "tool_name",
+            alias = "toolName"
+        )]
+        tool_name: Option<Cow<'b, str>>,
+    }
+
+    for candidate in [raw_input, args].into_iter().flatten() {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Ok(parsed) = serde_json::from_str::<LazyMcpCallBorrow<'a>>(trimmed) {
+            if let Some(ref srv) = parsed.server_name
+                && srv.as_ref() != crate::mcp_bridge::LOOPBACK_MCP_SERVER_NAME
+            {
+                return None;
+            }
+            if let Some(tool) = parsed.tool_name {
+                let stripped = match tool {
+                    Cow::Borrowed(s) => {
+                        Cow::Borrowed(s.strip_prefix(ACP_MCP_TOOL_PREFIX).unwrap_or(s))
+                    }
+                    Cow::Owned(s) => match s.strip_prefix(ACP_MCP_TOOL_PREFIX) {
+                        Some(rest) => Cow::Owned(rest.to_owned()),
+                        None => Cow::Owned(s),
+                    },
+                };
+                return Some(stripped);
+            }
+        }
+    }
+    // In-progress ACP `ToolCall` notifications before full JSON arguments arrive still belong to
+    // the lazy MCP dispatcher unless explicitly aimed at another server.
+    Some(Cow::Borrowed("call_mcp_tool"))
+}
+
 /// Returns `true` when `upd` represents real model generation, current-step tool invocation, or
 /// error progress.
 ///
@@ -296,9 +363,13 @@ pub(super) async fn forward_acp_update(
                 state.truncated_tool_abort = Some(open_name);
                 return true;
             }
-            if let Some(mcp_bare) = name.strip_prefix(ACP_MCP_TOOL_PREFIX) {
+            if let Some(mcp_bare) = extract_acp_lg_mcp_tool_name(
+                &name,
+                raw_input.as_deref().map(serde_json::value::RawValue::get),
+                args.as_deref().map(serde_json::value::RawValue::get),
+            ) {
                 if matches!(
-                    mcp_bare,
+                    mcp_bare.as_ref(),
                     READ_CONTEXT_SPILL_MCP_NAME | SEARCH_CLIENT_TOOLS_MCP_NAME
                 ) {
                     task_guard.mark_thinking_ttft();
@@ -438,7 +509,13 @@ pub(super) async fn forward_acp_update(
             args,
             raw_input,
         } => {
-            if name.starts_with(ACP_MCP_TOOL_PREFIX) {
+            if extract_acp_lg_mcp_tool_name(
+                &name,
+                raw_input.as_deref().map(serde_json::value::RawValue::get),
+                args.as_deref().map(serde_json::value::RawValue::get),
+            )
+            .is_some()
+            {
                 return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel)
                     .await;
             }

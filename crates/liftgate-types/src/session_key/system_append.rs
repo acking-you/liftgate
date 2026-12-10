@@ -110,7 +110,7 @@ pub fn orchestrator_contract_rules(contract: McpOrchestratorContract<'_>) -> Str
             has_update_plan,
         } => {
             out.push_str(&format!(
-                "- Codex Code Mode & Elastic I/O (`mcp_lg_{mcp_name}`) is the default for workspace work: run any step that needs 2+ commands, reads, searches, or checks as ONE `mcp_lg_{mcp_name}` script (dependent calls chained in the same script) and call `mcp_lg_exec_command` only for a single command, an interactive PTY session (`mcp_lg_write_stdin`), or a long-running process you poll. Pass concise raw JS in `{{\"code\": \"...\"}}` (no markdown fences; bare V8 isolate with `btoa`/`atob`, no Node `Buffer`/`require`/`fs`/`process`/`console`; pass `toolSummary` to nested calls only when the callee declares it; use JSON-quoted command strings or escape shell expansions as `\\${{...}}` in untagged template literals), fan out parallel reads via `await Promise.all([tools.exec_command(...), ...])`, cache raw state in `store`/`load`, emit `<= 8 KB` via `text(...)`, call `mcp_lg_wait` on `cell_id`, and emit a concise 1-sentence progress commentary (ending with `.` / `。`, no pleasantries or filler) in the same turn right before calling `mcp_lg_*` when starting tool work, shifting phases, or reporting key findings. `tools.exec_command(...)` resolves to `{{ output, exit_code, session_id, wall_time_seconds }}` where `output` merges `stdout` + `stderr` and prepends truncation headers past `max_output_tokens`: before calling `JSON.parse(r.output)`, redirect `2>/dev/null` and emit a single JSON document (never NDJSON like `--jq '.[]'` or chained `&&` banners)."
+                "- Codex Code Mode & Elastic I/O (`mcp_lg_{mcp_name}`) is the default for workspace work: run any step that needs 2+ fast reads, searches, or checks as ONE `mcp_lg_{mcp_name}` script (dependent calls chained in the same script), and call top-level `mcp_lg_exec_command` for builds/tests that share a build lock (e.g. `cargo`, chained with `&&` and polled via `mcp_lg_write_stdin`) or may run `>20s`, an interactive PTY session, or a single command. Pass concise raw JS in `{{\"code\": \"...\"}}` (no markdown fences; bare V8 isolate with `btoa`/`atob`, no Node `Buffer`/`require`/`fs`/`process`/`console`; pass `toolSummary` to nested calls only when the callee declares it; escape `\\`` and `\\${{...}}` in JS template literals, and pass multi-line or backtick-bearing Markdown/commit/PR text to shell CLIs via single-quoted `<<'EOF'` heredocs like `git commit -F - <<'EOF'` / `gh pr create --body-file - <<'EOF'`—never double-quoted `JSON.stringify`, which expands backticks and `$var` in `sh`/`zsh`), fan out parallel lock-free reads via `await Promise.all([tools.exec_command(...), ...])`, cache raw state in `store`/`load`, emit `<= 8 KB` via `text(...)` (always bound slice lengths like `s.slice(off, off + 7000)`, never unbounded `s.slice(off)`), call `mcp_lg_wait` on `cell_id`, and emit a concise 1-sentence progress commentary (ending with `.` / `。`, no pleasantries or filler) in the same turn right before calling `lg` tools when starting tool work, shifting phases, or reporting key findings. `tools.exec_command(...)` resolves to `{{ output, exit_code, session_id, wall_time_seconds }}` where `output` merges `stdout` + `stderr` and prepends truncation headers past `max_output_tokens`: before calling `JSON.parse(r.output)`, redirect `2>/dev/null` and emit a single JSON document (never NDJSON like `--jq '.[]'` or chained `&&` banners)."
             ));
             if has_update_plan {
                 out.push_str(&format!(
@@ -263,14 +263,22 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
     header_rules.push_str(
         "External API gateway protocol contract:\n\
          - NEVER invoke internal host tools (`read_file`, `write_file`, `edit_file`, `run_command`, \
-         `manage_task`, `ask_question`, `invoke_subagent`, `define_subagent`, `manage_subagents`, \
-         `run_workflow`, `swarm`, `schedule`, `send_message`, `call_mcp_tool`) or any `mcp_*` tool \
-         outside `mcp_lg_*`.\n\
-         - Ignore internal ACP host folders (`liftgate-*`), `<appDataDir>/brain` artifacts, and host \
-         plugin rules/snapshots; format workspace file references as plain `path/to/file:line` (never \
-         `file://` URIs) per `<developer_instructions>` / `<caller_system_instructions>`.\n\
-         - Invoke the caller's native `mcp_lg_*` client tools directly as native tool calls (they \
-         execute in the caller's real workspace from `<developer_instructions>` and `<caller_system_instructions>`). ",
+         `manage_task`, `update_steps`, `ask_question`, `list_resources`, `read_resource`, \
+         `invoke_subagent`, `define_subagent`, `manage_subagents`, `run_workflow`, `swarm`, \
+         `schedule`, `send_message`), any `mcp_*` tool outside `mcp_lg_*`, or `call_mcp_tool` for \
+         any `ServerName` other than `\"lg\"`.\n\
+         - Ignore internal ACP host folders (`liftgate-*`), `<appDataDir>/brain` artifacts/transcripts, \
+         host `<skills>` under `~/.gemini/`, host `<slash_commands>` / `<cli_overrides>` (never \
+         recommend `agy`-only slash commands like `/grill-me` or `/artifact`), and host plugin \
+         rules/snapshots; format workspace file references as plain `path/to/file:line` (never \
+         `file://`, `conversation://`, or `sidecar://` URIs) per `<developer_instructions>` / `<caller_system_instructions>`.\n\
+         - Invoke the caller's `lg` MCP client tools in the caller's real workspace (`<developer_instructions>` / `<caller_system_instructions>`): \
+         when `# lg` tools are declared as eager `mcp_lg_<tool>` native tools, call `mcp_lg_<tool>` directly; \
+         when `# lg` tools are listed under `Lazy:` in `<mcp_servers>` (no `mcp_lg_*` declarations), \
+         call `call_mcp_tool({\"ServerName\": \"lg\", \"ToolName\": \"<tool>\", \"Arguments\": { ... }})` \
+         using the unprefixed `<tool>` name under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, \
+         `\"search_client_tools\"`, `\"read_context_spill\"` — never prefix `ToolName` with `mcp_lg_`, \
+         and never call `read_file` on `<appDataDir>/mcp/lg/*.json`). ",
     );
     header_rules.push_str(&batch_clause);
     header_rules.push_str(
@@ -455,21 +463,15 @@ pub fn build_session_system_append_with_sink<S: TruncationSpillSink>(
     out.push_str(&format!(
         "External API gateway protocol contract:\n\
          - NEVER invoke internal host or plugin MCP tools (`read_file`, `write_file`, `edit_file`, \
-         `run_command`, `manage_task`, `ask_question`, `invoke_subagent`, `define_subagent`, \
-         `manage_subagents`, `run_workflow`, `swarm`, `schedule`, `send_message`, `call_mcp_tool`, \
-         `mcp_*`).\n\
-         - Ignore internal ACP host folders (`liftgate-*`), `<appDataDir>/brain`, and host plugin \
-         rules/snapshots; cite workspace files as plain `path/to/file:line` (never `file://`), and \
-         run external `<client_tools>` in the caller's workspace from `<developer_instructions>` / \
-         `<caller_system_instructions>`.\n\
-         - CRITICAL: NEVER emit any native tool/function call (not even an empty one) for external \
-         `<client_tools>` (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, \
-         `Agent`, `REPL`, `exec`, `wait`, `apply_patch`, etc.) or after writing XML tool blocks; doing so triggers a \
-         `Malformed function call` error. External `<client_tools>` may ONLY be invoked by writing \
-         `{open_tag}...{close_tag}` XML blocks in plain assistant text.\n\
-         - NEVER emit transcript or role wrapper markers such as `<user>`, `</user>`, `<assistant>`, \
-         `</assistant>`, `<client_tool_result>`, `</client_tool_result>`, or `[Client Tool Result`. \
-         Generate ONLY the current single assistant turn.\n"
+         `run_command`, `manage_task`, `update_steps`, `ask_question`, `list_resources`, \
+         `read_resource`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `run_workflow`, \
+         `swarm`, `schedule`, `send_message`, `call_mcp_tool`, `mcp_*`).\n\
+         - Ignore ACP host dirs (`liftgate-*`, `~/.gemini/`), `<appDataDir>/brain`, and host `<skills>`/`<slash_commands>`/`<cli_overrides>`; \
+         cite files as `path/to/file:line` (never `file://`/`conversation://`/`sidecar://`), and run `<client_tools>` in the caller's workspace (`<developer_instructions>` / `<caller_system_instructions>`).\n\
+         - CRITICAL: NEVER emit native tool/function calls for `<client_tools>` (`Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`, `WebSearch`, `WebFetch`, \
+         `Agent`, `REPL`, `exec`, `wait`, `apply_patch`, etc.) or after XML tool blocks (`Malformed function call`); invoke `<client_tools>` ONLY via `{open_tag}...{close_tag}` XML in plain text.\n\
+         - NEVER emit transcript/role markers (`<user>`, `</user>`, `<assistant>`, `</assistant>`, `<client_tool_result>`, `</client_tool_result>`, `[Client Tool Result`); \
+         generate ONLY the current assistant turn.\n"
     ));
 
     if web_cfg.force_native_web_search {

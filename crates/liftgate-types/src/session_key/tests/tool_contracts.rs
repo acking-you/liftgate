@@ -383,3 +383,62 @@ fn opencode_execute_contract_preserves_v1_catalog_and_classifies_summary_auxilia
         Some(crate::canonical::AuxiliaryTaskKind::AwayRecapOrSuggestion)
     );
 }
+
+#[test]
+fn mcp_bridge_rules_support_agy_lazy_call_mcp_tool_and_neutralize_host_prompt_conflicts() {
+    let bridged = vec![
+        ("exec".to_owned(), "exec".to_owned()),
+        ("exec_command".to_owned(), "exec_command".to_owned()),
+        ("write_stdin".to_owned(), "write_stdin".to_owned()),
+        ("apply_patch".to_owned(), "apply_patch".to_owned()),
+        ("update_plan".to_owned(), "update_plan".to_owned()),
+    ];
+    let mcp_spec = McpBridgePromptSpec {
+        bridged_tools: &bridged,
+        virtualized_hubs: &[(
+            "ns__mcp_resources".to_owned(),
+            "mcp_resources".to_owned(),
+            3,
+        )],
+        has_virtualized_dispatch: true,
+        has_context_spill_reader: true,
+        orchestrator: Some(McpOrchestratorContract::CodexExec {
+            mcp_name: "exec",
+            has_apply_patch: true,
+            has_update_plan: true,
+        }),
+    };
+    let mut spill = NoopSpillSink;
+    let (append, _) = build_session_system_append_for_mcp_with_spill_sink(
+        Some("Caller instructions."),
+        mcp_spec,
+        WebToolBridgeConfig::default(),
+        "nonce_lazy_agy",
+        &mut spill,
+    );
+
+    // Dual Eager / Lazy `# lg` invocation contract (`agy 1.5.28+` mounts `# lg` under `Lazy:`).
+    assert!(append.contains("\"ServerName\": \"lg\""));
+    assert!(append.contains("\"ToolName\": \"<tool>\""));
+    assert!(append.contains("never prefix `ToolName` with `mcp_lg_`"));
+    assert!(append.contains("never call `read_file` on `<appDataDir>/mcp/lg/*.json`"));
+    assert!(append.contains("for any `ServerName` other than `\"lg\"`"));
+
+    // Newly introduced `agy 1.5.28` internal host tools & built-in prompt blocks are neutralized.
+    for host_tool in ["update_steps", "list_resources", "read_resource"] {
+        assert!(
+            append.contains(host_tool),
+            "missing host tool ban: {host_tool}"
+        );
+    }
+    assert!(append.contains("~/.gemini/"));
+    assert!(append.contains("<slash_commands>"));
+    assert!(append.contains("<cli_overrides>"));
+    assert!(append.contains("conversation://"));
+
+    // Self-evolution guardrails for Codex Code Mode: bounded slices, build-lock routing, and heredocs.
+    assert!(append.contains("s.slice(off, off + 7000)"));
+    assert!(append.contains("share a build lock (e.g. `cargo`"));
+    assert!(append.contains("<<'EOF'"));
+    assert!(!append.contains("use JSON-quoted command strings"));
+}

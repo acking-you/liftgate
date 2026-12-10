@@ -20,6 +20,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
+
 pub use liftgate_tool_virtualizer::{
     CALL_CLIENT_TOOL_MCP_NAME, CatalogDescription, ClaudeCodeToolProfile, CodexToolProfile,
     DetectedHarness, GenericToolProfile, HarnessToolProfile, LocalReplyKind, MAX_NATIVE_MCP_TOOLS,
@@ -264,10 +266,14 @@ impl McpSessionHandle {
             };
             Arc::clone(&guard)
         };
+        let bare_mcp_name = incoming
+            .mcp_name
+            .strip_prefix(ACP_MCP_TOOL_PREFIX)
+            .unwrap_or(incoming.mcp_name.as_str());
         let resolved_mcp_name = self
             .wire_aliases
-            .get(&incoming.mcp_name)
-            .map_or(incoming.mcp_name.as_str(), String::as_str);
+            .get(bare_mcp_name)
+            .map_or(bare_mcp_name, String::as_str);
         match table.resolve_call(resolved_mcp_name, &incoming.arguments, active_tools) {
             VirtualizedCallDecision::LocalReply {
                 text,
@@ -809,7 +815,8 @@ async fn handle_mcp_post(
                 "serverInfo": {
                     "name": "liftgate",
                     "version": env!("CARGO_PKG_VERSION")
-                }
+                },
+                "instructions": LOOPBACK_MCP_INSTRUCTIONS
             }),
         ),
         "ping" => json_rpc_result_response(&req_id, json!({})),

@@ -796,3 +796,56 @@ fn first_activity_budget_scales_with_resident_context_up_to_its_ceilings() {
         COLD_ACP_FIRST_ACTIVITY_MAX_SECS
     );
 }
+
+#[test]
+fn extract_acp_lg_mcp_tool_name_recognizes_eager_prefix_and_agy_lazy_call_mcp_tool() {
+    assert_eq!(
+        updates::extract_acp_lg_mcp_tool_name("mcp_lg_exec", None, None).as_deref(),
+        Some("exec")
+    );
+    assert_eq!(
+        updates::extract_acp_lg_mcp_tool_name(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"lg","ToolName":"read_context_spill","Arguments":{"path":"a"}}"#),
+            None,
+        )
+        .as_deref(),
+        Some("read_context_spill")
+    );
+    assert_eq!(
+        updates::extract_acp_lg_mcp_tool_name(
+            "call_mcp_tool",
+            None,
+            Some(r#"{"ServerName":"lg","ToolName":"mcp_lg_exec","Arguments":{"code":"1"}}"#),
+        )
+        .as_deref(),
+        Some("exec")
+    );
+    // Non-`lg` MCP servers and unrelated ACP host tools must not be classified as `lg` calls.
+    assert_eq!(
+        updates::extract_acp_lg_mcp_tool_name(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"other","ToolName":"exec"}"#),
+            None,
+        ),
+        None
+    );
+    assert_eq!(
+        updates::extract_acp_lg_mcp_tool_name("search_web", None, None),
+        None
+    );
+}
+
+#[test]
+fn sanitize_mcp_tool_result_appends_heredoc_hint_on_double_quoted_backtick_expansion() {
+    let mut spill = None;
+    let expanded_out = "Script completed\nWall time 1.2 seconds\nOutput:\nzsh:1: command not found: GoogleGemini\nzsh:1: command not found: OpenAiResponses\n[main 1234567] commit";
+    let (sanitized, _) = sanitize_mcp_tool_result_text(expanded_out, "exec", &mut spill);
+    assert!(sanitized.contains("<<'EOF'"));
+    assert!(sanitized.contains("JSON.stringify"));
+
+    // A single genuinely missing CLI command must not trigger the Markdown backtick hint.
+    let single_missing = "zsh:1: command not found: non_existent_binary";
+    let (plain, _) = sanitize_mcp_tool_result_text(single_missing, "exec_command", &mut spill);
+    assert!(!plain.contains("<<'EOF'"));
+}

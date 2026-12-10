@@ -179,8 +179,34 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
         == Some(ToolCallErrorKind::SandboxRejected)
     {
         sanitized.push_str("\n[Hint: The caller denied this command. Check its permission policy before retrying.]");
+    } else if matches!(
+        client_tool_name,
+        "exec" | "execute" | "exec_command" | "Bash" | "bash"
+    ) && reports_shell_backtick_expansion(&sanitized)
+    {
+        sanitized.push_str(
+            "\n[Hint: Double-quoted shell arguments (including `JSON.stringify(...)`) expand Markdown backticks (`` `...` ``) and `$var` as subcommands in `sh`/`zsh`/`bash` and keep literal `\\n`; pass multi-line or backtick-bearing commit/PR/Markdown text via single-quoted heredocs (`git commit -F - <<'EOF'`, `gh pr create --body-file - <<'EOF'`).]",
+        );
     }
     (sanitized, spilled)
+}
+
+fn reports_shell_backtick_expansion(text: &str) -> bool {
+    let hits = text
+        .lines()
+        .filter(|line| {
+            let trimmed = line.trim_start();
+            (trimmed.starts_with("zsh:")
+                || trimmed.starts_with("bash:")
+                || trimmed.starts_with("sh:")
+                || trimmed.starts_with("/bin/sh:")
+                || trimmed.starts_with("/bin/zsh:")
+                || trimmed.starts_with("/bin/bash:"))
+                && trimmed.contains("command not found")
+        })
+        .take(2)
+        .count();
+    hits >= 2
 }
 
 fn references_host_js_global(text: &str) -> bool {
