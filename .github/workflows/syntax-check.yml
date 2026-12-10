@@ -112,6 +112,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_INCREMENTAL: 0
+      # CI runs the tests, but does not need debugger data in the test binaries.
+      CARGO_PROFILE_TEST_DEBUG: "0"
       FORGE_STORE: ${{ github.workspace }}/.ci-forge/store
     steps:
       - uses: actions/checkout@v7
@@ -126,15 +128,16 @@ jobs:
       - name: Install Forge
         uses: ./.github/actions/setup-forge
 
-      - name: Cache Rust dependencies and Forge build store
-        uses: actions/cache@v6
+      - name: Restore Rust dependencies and Forge build store
+        id: forge-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             .ci-forge/store
-          key: ${{ runner.os }}-${{ runner.arch }}-forge-ci-${{ hashFiles('.github/actions/setup-forge/**', '.github/workflows/syntax-check.yml', 'rust-toolchain.toml', 'Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-forge-ci-nodebug-v1-${{ hashFiles('.github/actions/setup-forge/**', 'rust-toolchain.toml', 'Cargo.lock') }}
 
       - name: Check Rust formatting
         if: runner.os == 'Linux'
@@ -151,6 +154,19 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
         run: forge doc --workspace --no-deps --locked
+
+      # PRs can restore the reusable default-branch cache without uploading a
+      # large archive that only reruns of that PR can reuse.
+      - name: Save Forge cache on the default branch
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.forge-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            .ci-forge/store
+          key: ${{ steps.forge-cache.outputs.cache-primary-key }}
 
   web-syntax-check:
     needs: changes

@@ -224,8 +224,8 @@ jobs:
             target: x86_64-pc-windows-msvc
             cross_kind: none
           - name: Windows ARM64 (MSVC)
-            # Forge ships an x64 Windows host; MSVC cross-links the ARM64 package.
-            os: windows-latest
+            # Native Cargo/LLVM avoids making x64 cross-linking the release bottleneck.
+            os: windows-11-arm
             target: aarch64-pc-windows-msvc
             cross_kind: none
           - name: Windows i686 (MSVC)
@@ -249,6 +249,7 @@ jobs:
           targets: ${{ matrix.platform.target }}
 
       - name: Set up Forge
+        if: matrix.platform.target != 'aarch64-pc-windows-msvc'
         uses: ./.github/actions/setup-forge
 
       - name: Configure target linker & cross-compilation toolchain
@@ -260,6 +261,8 @@ jobs:
         with:
           key: release-forge-0.1.10-${{ matrix.platform.target }}
           cache-workspace-crates: true
+          # Do not spend runner time uploading per-PR release caches.
+          save-if: ${{ github.event_name != 'pull_request' }}
 
       - name: Build release binary
         shell: bash
@@ -271,17 +274,20 @@ jobs:
           # Keep the packaged alias in sync if the two Cargo entry points ever diverge.
           cmp crates/liftgate/src/main.rs crates/liftgate/src/bin/lg.rs
           target="${{ matrix.platform.target }}"
-          set --
           case "$target" in
             aarch64-unknown-linux-gnu|aarch64-unknown-linux-musl|aarch64-apple-darwin)
-              echo "Forge native codegen: $target" ;;
+              echo "Forge native codegen: $target"
+              set -- forge build ;;
+            aarch64-pc-windows-msvc)
+              # The pinned Forge release has no Windows ARM64 host binary.
+              echo "Native Windows ARM64 runner with Cargo/LLVM: $target"
+              set -- cargo build ;;
             *)
-              # Keep baseline x86 CPU support and all architectures the native backend cannot emit.
-              # Forge still drives Cargo and its build store on the LLVM path.
+              # Keep baseline x86 CPU support and unsupported architectures.
               echo "Forge with LLVM codegen: $target"
-              set -- --llvm ;;
+              set -- forge build --llvm ;;
           esac
-          forge build "$@" --locked --release --target "$target" \
+          "$@" --locked --release --target "$target" \
             -p liftgate --bin liftgate
 
       - name: Smoke-test release binary on its native host
