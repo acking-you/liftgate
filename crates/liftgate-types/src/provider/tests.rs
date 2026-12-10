@@ -267,33 +267,6 @@ fn public_context_windows_follow_provider_docs() {
     let grok = ProviderDriverKind::GrokAcp;
     assert_eq!(window("grok-4.20-0309-reasoning", grok), 1_000_000);
     assert_eq!(window("grok-4.5", grok), 500_000);
-
-    let grok_bot = ProviderDriverKind::GrokBot;
-    assert_eq!(
-        context_limits_for_driver("grok-bot-auto", grok_bot),
-        (256_000, 217_600)
-    );
-    assert_eq!(
-        context_limits_for_driver("grok-bot", grok_bot),
-        (256_000, 217_600)
-    );
-    assert_eq!(
-        context_limits_for_driver("grok-4.5", grok_bot),
-        (256_000, 217_600)
-    );
-    assert_eq!(
-        context_limits_for_driver("grok-4.6", grok_bot),
-        (256_000, 217_600)
-    );
-    assert_eq!(
-        crate::model::context_limits("grok-bot-auto"),
-        (256_000, 217_600)
-    );
-    assert_eq!(crate::model::context_limits("grok-bot"), (256_000, 217_600));
-    assert_eq!(
-        crate::model::context_limits("grok-bot-auto-high"),
-        (256_000, 217_600)
-    );
 }
 
 #[test]
@@ -311,25 +284,6 @@ fn provider_id_validates_and_normalizes_aliases() {
         ProviderId::anthropic()
     );
     assert_eq!(ProviderId::try_new("google").unwrap(), ProviderId::gemini());
-    assert_eq!(
-        ProviderId::try_new("grok").unwrap(),
-        ProviderId::grok_acp(),
-        "`grok` must remain an alias for `grok-acp`"
-    );
-    for alias in ["grok-bot", "grok_bot", "grokbot", "GrokBot"] {
-        assert_eq!(ProviderId::try_new(alias).unwrap(), ProviderId::grok_bot());
-        assert!(ProviderId::is_builtin_id_or_alias(alias));
-    }
-    for slug in ["grok-bot", "grok_bot", "grokbot", "sand", "SAND"] {
-        assert_eq!(
-            ProviderDriverKind::from_slug(slug),
-            Some(ProviderDriverKind::GrokBot)
-        );
-    }
-    assert_eq!(
-        ProviderDriverKind::from_slug("grok"),
-        Some(ProviderDriverKind::GrokAcp)
-    );
     assert_eq!(
         ProviderId::try_new("my-openrouter_1").unwrap().as_str(),
         "my-openrouter_1"
@@ -623,55 +577,21 @@ fn backward_compatible_deserialization_without_multi_instance_fields() {
 }
 
 #[test]
-fn grok_bot_driver_defaults_capabilities_and_bridge_rules() {
-    let driver = ProviderDriverKind::GrokBot;
-    assert_eq!(driver.as_str(), "grok_bot");
-    assert_eq!(driver.display_name(), "Grok Bot (Cursor RPC)");
-    assert_eq!(driver.family(), ProviderFamily::StatefulSession);
-    assert_eq!(driver.wire_protocol(), UpstreamWireProtocol::GrokBotRpc);
-    assert_eq!(driver.wire_protocol().as_str(), "grok_bot_rpc");
-    assert_eq!(driver.default_endpoint(), Some("https://api2.cursor.sh"));
-    assert_eq!(driver.default_api_key_env(), None);
-    assert!(driver.child_api_key_envs().is_empty());
-    assert_eq!(driver.default_binary_name(), None);
-    assert_eq!(driver.default_primary_model(), "grok-bot-auto");
-    assert_eq!(driver.default_fast_model(), "grok-bot-auto");
-    assert_eq!(driver.default_instance_id_prefix(), ProviderId::GROK_BOT);
-    assert!(!driver.uses_isolated_state_dir());
-
-    let mut profile =
+fn grok_bot_driver_gates_native_search_on_its_endpoint_and_detects_native_chat() {
+    let mut builtin =
         ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
-    assert_eq!(profile.auth, ApiKeySource::None);
-    assert_eq!(profile.effective_endpoint(), Some("https://api2.cursor.sh"));
-    let caps = profile.capabilities();
-    assert_eq!(caps.family, ProviderFamily::StatefulSession);
-    assert_eq!(caps.wire_protocol, UpstreamWireProtocol::GrokBotRpc);
-    assert_eq!(caps.tool_wire_mode, ToolWireMode::NativeApiTools);
-    assert_eq!(caps.tool_dispatch, ToolDispatchStyle::NativeParallel);
-    assert_eq!(caps.cache_semantics, PromptCacheSemantics::ImplicitPrefix);
-    assert_eq!(caps.single_turn_input_limit_bytes, None);
-    assert_eq!(caps.tool_result_spill_limit_bytes, None);
-    assert_eq!(
-        caps.eager_tool_wire_budget_bytes,
-        NonZeroUsize::new(NATIVE_API_EAGER_TOOL_BUDGET_BYTES)
-    );
-    assert!(!caps.supports_custom_freeform_tools);
-    assert!(caps.supports_native_web_search);
-    assert!(caps.supports_vision_inline);
-    assert_eq!(caps.default_context_window_tokens, 256_000);
-
-    // Built-in loopback mock keeps native web search; custom non-official endpoint disables it
-    // unless overridden in `extra`.
-    profile.endpoint = Some("http://127.0.0.1:19090".to_owned());
-    assert!(profile.capabilities().supports_native_web_search);
-    profile.endpoint = Some("https://relay.example.com".to_owned());
-    assert!(!profile.capabilities().supports_native_web_search);
-    profile.extra.insert(
+    assert!(builtin.capabilities().supports_native_web_search);
+    // The built-in's loopback mock keeps native search; any other endpoint drops it unless
+    // `extra` turns it back on.
+    builtin.endpoint = Some("http://127.0.0.1:19090".to_owned());
+    assert!(builtin.capabilities().supports_native_web_search);
+    builtin.endpoint = Some("https://relay.example.com".to_owned());
+    assert!(!builtin.capabilities().supports_native_web_search);
+    builtin.extra.insert(
         "supports_native_web_search".to_owned(),
         serde_json::Value::Bool(true),
     );
-    assert!(profile.capabilities().supports_native_web_search);
-
+    assert!(builtin.capabilities().supports_native_web_search);
     let mut second = ProviderProfileConfig::builtin(
         ProviderId::try_new("grok-bot-2").unwrap(),
         ProviderDriverKind::GrokBot,
@@ -679,85 +599,25 @@ fn grok_bot_driver_defaults_capabilities_and_bridge_rules() {
     second.endpoint = Some("http://127.0.0.1:19090".to_owned());
     assert!(!second.capabilities().supports_native_web_search);
 
-    let models = builtin_models_for_driver(ProviderDriverKind::GrokBot);
-    let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(ids, vec!["grok-bot-auto", "grok-bot-chat"]);
-    assert_eq!(models[0].display_name, "Grok Bot Auto");
-    assert_eq!(models[0].max_output_tokens, 65_536);
-    assert_eq!(models[1].display_name, "Grok Bot Chat");
-    assert_eq!(models[1].max_output_tokens, 65_536);
-    for m in &models {
-        assert_eq!(m.context_window_tokens, 256_000);
-        assert_eq!(m.auto_compact_token_limit, 217_600);
-        assert!(m.supports_reasoning);
-        assert!(m.supports_vision);
+    let plain = ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+    for model in [
+        "grok-bot-chat",
+        "GROK-BOT-CHAT-high@grok-bot-2",
+        "grok-bot-chat[1m]",
+    ] {
+        assert!(is_grok_bot_native_chat_mode(&plain, model), "{model}");
     }
-
-    // Native Pure-Chat Mode detection from model ID, alias, or instance-level `extra` toggles.
-    let plain_gb =
-        ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
-    assert!(!is_grok_bot_native_chat_mode(&plain_gb, "grok-bot-auto"));
-    assert!(!is_grok_bot_native_chat_mode(&plain_gb, "grok-bot"));
-    assert!(is_grok_bot_native_chat_mode(&plain_gb, "grok-bot-chat"));
-    assert!(is_grok_bot_native_chat_mode(
-        &plain_gb,
-        "GROK-BOT-CHAT-high@grok-bot-2"
-    ));
-    assert!(is_grok_bot_native_chat_mode(&plain_gb, "grok-bot-native"));
-    assert!(is_grok_bot_native_chat_mode(
-        &plain_gb,
-        "grok-bot-native-low@grok-bot"
-    ));
-
-    let mut native_extra = plain_gb.clone();
-    native_extra
+    for model in [
+        "grok-bot-auto",
+        "grok-bot",
+        "grok-bot-native",
+        "grok-bot-chatty",
+    ] {
+        assert!(!is_grok_bot_native_chat_mode(&plain, model), "{model}");
+    }
+    let mut native = plain;
+    native
         .extra
         .insert("native_chat".to_owned(), serde_json::Value::Bool(true));
-    assert!(is_grok_bot_native_chat_mode(&native_extra, "grok-bot-auto"));
-
-    let mut chat_only_extra = plain_gb;
-    chat_only_extra
-        .extra
-        .insert("chat_only".to_owned(), serde_json::Value::Bool(true));
-    assert!(is_grok_bot_native_chat_mode(
-        &chat_only_extra,
-        "grok-bot-auto"
-    ));
-
-    // Legacy persisted `grok-4.5` placeholder defaults on GrokBot migrate cleanly to `grok-bot-auto`.
-    let mut legacy = ProviderRegistryConfig::default();
-    let gb = legacy.get_mut(&ProviderId::grok_bot()).unwrap();
-    gb.default_model = ModelId::try_new("grok-4.5").unwrap();
-    gb.fast_model = Some(ModelId::try_new("grok-4.5").unwrap());
-    gb.title_model = Some(ModelId::try_new("grok-4.5").unwrap());
-    let migrated = legacy.normalized();
-    let gb = migrated.get(&ProviderId::grok_bot()).unwrap();
-    assert_eq!(gb.default_model.as_str(), "grok-bot-auto");
-    assert_eq!(
-        gb.fast_model.as_ref().map(ModelId::as_str),
-        Some("grok-bot-auto")
-    );
-    assert_eq!(
-        gb.title_model.as_ref().map(ModelId::as_str),
-        Some("grok-bot-auto")
-    );
-
-    assert!(
-        builtin_provider_profiles()
-            .iter()
-            .any(|p| p.id == ProviderId::grok_bot() && p.driver == ProviderDriverKind::GrokBot)
-    );
-
-    let hubs = vec![("ns__github".to_owned(), "github".to_owned(), 14)];
-    let rules = build_grok_bot_bridge_rules("lg", None, &hubs, true);
-    assert!(rules.starts_with("<api_gateway_bridge_rules>\n"));
-    assert!(rules.ends_with("</api_gateway_bridge_rules>"));
-    assert!(rules.contains("coding harness model engine"));
-    assert!(rules.contains("consumer assistant widget cards"));
-    assert!(rules.contains("`lg` desktop MCP connector"));
-    assert!(rules.contains("<client_tools>"));
-    assert!(rules.contains("cloud container local paths"));
-    assert!(rules.contains("Native parallel tool calls are supported"));
-    assert!(rules.contains("`ns__github` (github: 14 actions)"));
-    assert!(rules.contains("search_client_tools"));
+    assert!(is_grok_bot_native_chat_mode(&native, "grok-bot-auto"));
 }

@@ -127,7 +127,6 @@ impl ProviderId {
             "google" | "google-gemini" | "gemini-api" => Self::GEMINI.to_owned(),
             "codex" | "codex-acp" | "codex_app_server" => Self::CODEX_APP_SERVER.to_owned(),
             "grok" | "grok_acp" => Self::GROK_ACP.to_owned(),
-            "grok-bot" | "grok_bot" | "grokbot" => Self::GROK_BOT.to_owned(),
             _ => lower,
         }
     }
@@ -158,8 +157,6 @@ impl ProviderId {
                 | "grok"
                 | "grok_acp"
                 | "grok-bot"
-                | "grok_bot"
-                | "grokbot"
         )
     }
 
@@ -358,7 +355,7 @@ impl ProviderDriverKind {
                 Some(Self::CodexAppServer)
             }
             "grok" | "grok_acp" | "grok-acp" => Some(Self::GrokAcp),
-            "grok-bot" | "grok_bot" | "grokbot" | "sand" => Some(Self::GrokBot),
+            "grok-bot" | "grok_bot" | "grokbot" => Some(Self::GrokBot),
             "openai" | "openai_responses" | "openai-responses" => Some(Self::OpenAiResponses),
             "anthropic" | "anthropic_messages" | "anthropic-messages" | "claude" => {
                 Some(Self::AnthropicMessages)
