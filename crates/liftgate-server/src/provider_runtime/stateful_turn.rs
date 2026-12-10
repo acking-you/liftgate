@@ -911,6 +911,9 @@ pub(super) fn execute_stateful_dialect_turn(
                     refusal,
                 } => {
                     let retry_at = refusal.as_ref().and_then(|r| r.resets_at_unix_ms);
+                    let model_only = refusal
+                        .as_ref()
+                        .is_some_and(|r| liftgate_provider_quota::observed::model_scoped(r));
                     if let Some(refusal) = refusal {
                         crate::quota::observe_refusal(
                             &telemetry_for_worker,
@@ -926,6 +929,7 @@ pub(super) fn execute_stateful_dialect_turn(
                         resolved_model_worker.as_str(),
                         message,
                         retry_after_ms,
+                        model_only,
                     )
                 }
                 other => AcpError::Rpc {
@@ -1138,11 +1142,12 @@ fn publish_acp_models(
 }
 
 /// The gateway error for a turn a stateful CLI failed with a typed reason.
-fn upstream_failure(
+pub(super) fn upstream_failure(
     kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure,
     model: &str,
     detail: String,
     retry_after_ms: Option<u64>,
+    model_only: bool,
 ) -> AcpError {
     use liftgate_provider_stateful::stdio_rpc::UpstreamFailure;
     use liftgate_route_graph::ErrorClass;
@@ -1151,6 +1156,8 @@ fn upstream_failure(
         UpstreamFailure::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
             model: model.to_owned(),
             detail,
+            model_only,
+            retry_after_ms: retry_after_ms.filter(|_| model_only),
         },
         UpstreamFailure::RateLimited => AcpError::UpstreamRateLimited {
             model: model.to_owned(),

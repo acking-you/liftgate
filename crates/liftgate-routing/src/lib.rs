@@ -37,7 +37,7 @@ pub use changeset::{
 pub use events::{
     ChangesetChange, EventListener, MAX_SESSION_NOTES, NoteKind, RoutingEvent, SessionNote,
 };
-pub use liftgate_route_orchestrator::{Cooldown, NoRoute, Pick};
+pub use liftgate_route_orchestrator::{Cooldown, Failure, NoRoute, Pick};
 pub use liftgate_routing_store::{
     AgentCommits, Author, AuthorKind, CommitRecord, FragmentError, MAX_FRAGMENTS, RoutingSettings,
     SavedFragment, StoreError, valid_fragment_name,

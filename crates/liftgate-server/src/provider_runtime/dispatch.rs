@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_routing::Failure;
 
 /// The environment a stateful provider child (`codex app-server`, `grok`) gets on top of the
 /// gateway's: the profile's API key under the driver's variables (when it has one), Codex's
@@ -168,6 +169,8 @@ struct AttemptFailure {
     class: Option<ErrorClass>,
     /// How long the upstream asked to be left alone (`Retry-After`).
     retry_after_ms: Option<u64>,
+    /// The upstream refused only the served model.
+    model_only: bool,
 }
 
 impl From<GatewayError> for AttemptFailure {
@@ -175,6 +178,7 @@ impl From<GatewayError> for AttemptFailure {
         Self {
             class: error.error_class(),
             retry_after_ms: error.retry_after_ms(),
+            model_only: error.model_only(),
             error,
         }
     }
@@ -228,6 +232,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             },
             class: Some(ErrorClass::SlowStart),
             retry_after_ms: None,
+            model_only: false,
         };
         let (stream, first) = match slow_start_ms {
             Some(ms) => {
@@ -380,13 +385,14 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             .as_deref()
             .map(|pool| pool as &dyn LiveCatalogs);
         let dir = GatewayDirectory::current(registry, live, self.telemetry);
-        registry.routing().failed(
-            routed,
+        let failure = Failure {
             class,
-            failure.retry_after_ms,
-            crate::telemetry::unix_timestamp_ms(),
-            &dir,
-        )
+            retry_after_ms: failure.retry_after_ms,
+            model_only: failure.model_only,
+        };
+        registry
+            .routing()
+            .failed(routed, failure, crate::telemetry::unix_timestamp_ms(), &dir)
     }
 
     /// Tags the turn's telemetry task with its graph, trace and session.
@@ -420,13 +426,19 @@ impl RouteObserver {
             Some(TurnEvent::Failed(source)) => {
                 let class = crate::error::acp_error_class(source);
                 let retry_after_ms = match source.as_ref() {
-                    AcpError::UpstreamRateLimited { retry_after_ms, .. } => *retry_after_ms,
+                    AcpError::UpstreamRateLimited { retry_after_ms, .. }
+                    | AcpError::UpstreamQuotaExhausted { retry_after_ms, .. } => *retry_after_ms,
                     _ => None,
                 };
                 let mut routed = self.routed;
                 if let Some(class) = class {
                     let dir = GatewayDirectory::current(&self.registry, None, &self.telemetry);
-                    let _ = routing.failed(&mut routed, class, retry_after_ms, now, &dir);
+                    let failure = Failure {
+                        class,
+                        retry_after_ms,
+                        model_only: source.model_only(),
+                    };
+                    let _ = routing.failed(&mut routed, failure, now, &dir);
                 }
                 routing.gave_up(routed, class, now);
                 SessionOutcome {

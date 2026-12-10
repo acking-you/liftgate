@@ -8,8 +8,25 @@ fn upstream_failures_are_classified_for_routing() {
     let quota = AcpError::UpstreamQuotaExhausted {
         model: "m".to_owned(),
         detail: "d".to_owned(),
+        model_only: false,
+        retry_after_ms: None,
     };
     assert_eq!(acp(quota).error_class(), Some(ErrorClass::QuotaExhausted));
+    // A refusal of only the served model keeps that scope and its reset on the way to routing;
+    // an account-wide one cools the instance until the account's reset.
+    let refused = |model_only| {
+        acp(stateful_turn::upstream_failure(
+            liftgate_provider_stateful::stdio_rpc::UpstreamFailure::QuotaExhausted,
+            "m",
+            "d".to_owned(),
+            Some(60_000),
+            model_only,
+        ))
+    };
+    assert!(refused(true).model_only());
+    assert_eq!(refused(true).retry_after_ms(), Some(60_000));
+    assert!(!refused(false).model_only());
+    assert_eq!(refused(false).retry_after_ms(), None);
     let limited = AcpError::UpstreamRateLimited {
         model: "m".to_owned(),
         detail: "d".to_owned(),

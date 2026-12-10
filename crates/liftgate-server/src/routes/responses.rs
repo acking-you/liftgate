@@ -686,15 +686,21 @@ async fn collect_openai_response(
     Json(resp).into_response()
 }
 
-/// Sets the final status of a response and returns its terminal SSE event: `incomplete` with
-/// reason `max_output_tokens` when the turn ended at the cap the caller set, as the Responses API
-/// reports it; `completed` otherwise.
+/// Sets the final status of a response and returns its terminal SSE event, as the Responses API
+/// reports it: `incomplete` with reason `content_filter` when the upstream's filter ended it, or
+/// `max_output_tokens` when the turn ended at the output limit and the caller set a cap;
+/// `completed` otherwise.
 pub(super) fn finish_response(resp: &mut ResponseObject, stop_reason: &str) -> &'static str {
-    if resp.max_output_tokens.is_some()
-        && stop_reason == crate::provider_runtime::OUTPUT_LIMIT_STOP_REASON
-    {
+    let reason = match stop_reason {
+        liftgate_provider_http::CONTENT_FILTER_STOP_REASON => Some("content_filter"),
+        crate::provider_runtime::OUTPUT_LIMIT_STOP_REASON if resp.max_output_tokens.is_some() => {
+            Some("max_output_tokens")
+        }
+        _ => None,
+    };
+    if let Some(reason) = reason {
         resp.status = Cow::Borrowed("incomplete");
-        resp.incomplete_details = Some(json!({ "reason": "max_output_tokens" }));
+        resp.incomplete_details = Some(json!({ "reason": reason }));
         "response.incomplete"
     } else {
         resp.status = Cow::Borrowed("completed");

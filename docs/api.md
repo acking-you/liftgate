@@ -145,7 +145,8 @@ print(reply.output_text)
   when the catalog lists one. It covers the whole response: a call after a
   gateway-local tool gets only what the calls before it left, and a response
   that reaches the cap ends `incomplete` (reason `max_output_tokens`). CLI
-  providers keep their CLI's own limit.
+  providers keep their CLI's own limit. A response the upstream's content filter
+  ended is `incomplete` (reason `content_filter`), cap or not.
 
 ## Anthropic Messages
 

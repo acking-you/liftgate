@@ -111,8 +111,9 @@ pub fn snapshot_from_refusal(refusal: &QuotaRefusal) -> QuotaSnapshot {
 }
 
 /// Whether a refusal speaks only for some models: its `quota` names a model or shared models,
-/// and no plan cycle (`quotaExceed`) is used up.
-fn model_scoped(refusal: &QuotaRefusal) -> bool {
+/// and no plan cycle (`quotaExceed`) is used up. Routing then cools only the refused model.
+#[must_use]
+pub fn model_scoped(refusal: &QuotaRefusal) -> bool {
     refusal.exceeded.is_none()
         && refusal
             .quota

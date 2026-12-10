@@ -288,6 +288,8 @@ pub(super) fn map_platform_error_to_acp(err: PlatformApiError, model: &str) -> A
         PlatformApiError::QuotaExhausted { message, .. } => AcpError::UpstreamQuotaExhausted {
             model: model.to_owned(),
             detail: message,
+            model_only: false,
+            retry_after_ms: None,
         },
         PlatformApiError::Timeout { elapsed_ms } => AcpError::TurnTimeout {
             seconds: (elapsed_ms / 1_000).max(1),
@@ -321,6 +323,8 @@ pub(super) fn map_platform_error_to_gateway(err: PlatformApiError, model: &str) 
             source: AcpError::UpstreamQuotaExhausted {
                 model: model.to_owned(),
                 detail: message,
+                model_only: false,
+                retry_after_ms: None,
             },
         },
         PlatformApiError::Timeout { elapsed_ms } => GatewayError::Acp {

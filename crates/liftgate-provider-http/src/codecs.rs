@@ -68,6 +68,9 @@ pub struct PreparedWireMetrics {
     pub cache_breakpoints_aligned: usize,
 }
 
+/// The stop reason of a response the upstream ended for its content filter.
+pub const CONTENT_FILTER_STOP_REASON: &str = "content_filter";
+
 /// Normalized streaming event emitted by any stateless Platform HTTP driver.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeStreamEvent {

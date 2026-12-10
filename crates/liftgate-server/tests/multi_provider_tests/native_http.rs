@@ -78,6 +78,23 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
             call_num_srv.fetch_add(1, Ordering::SeqCst);
             let _ = read_raw_http_body(&mut s4).await;
         }
+
+        // A capped turn the upstream ends early for its own reason keeps that reason.
+        let (mut s5, _) = listener.accept().await.unwrap();
+        let req5 = read_raw_http_body(&mut s5).await;
+        assert_eq!(req5["max_output_tokens"], 20);
+        let filtered = concat!(
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Sorry\"}\n\n",
+            "data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"},\"usage\":{\"input_tokens\":50,\"output_tokens\":2}}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s5.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{filtered}")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        drop(s5);
     });
 
     let mut reg_cfg = ProviderRegistryConfig::default();
@@ -158,6 +175,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     assert_eq!(body["status"], "completed");
 
     let capped = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -184,6 +202,30 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     assert_eq!(capped["incomplete_details"]["reason"], "max_output_tokens");
     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
     assert_eq!(call_num.load(Ordering::SeqCst), 3, "no call past the cap");
+
+    let filtered = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/openai/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "gpt-5.4",
+                        "stream": false,
+                        "input": "Say something",
+                        "max_output_tokens": 20,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = to_bytes(filtered.into_body(), 1024 * 1024).await.unwrap();
+    let filtered: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(filtered["status"], "incomplete", "{filtered}");
+    assert_eq!(filtered["incomplete_details"]["reason"], "content_filter");
 }
 
 #[tokio::test]

@@ -21,6 +21,8 @@ impl MockFailureKind {
             Self::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
                 model: "gemini-4-carbon-high".to_owned(),
                 detail: "account quota exhausted".to_owned(),
+                model_only: false,
+                retry_after_ms: None,
             },
         }
     }

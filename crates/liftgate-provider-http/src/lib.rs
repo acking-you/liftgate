@@ -4,9 +4,10 @@ pub mod codecs;
 pub use liftgate_http_transport::{error, sse, transport};
 
 pub use codecs::{
-    DiscoveredHttpModel, NativeDriverInput, NativeStreamEvent, NativeWireTool, OpenedDriverSseStep,
-    PreparedWireMetrics, build_driver_http_request, discover_http_models, execute_driver_sse_step,
-    open_driver_sse_step, probe_http_provider, pump_opened_driver_sse_step,
+    CONTENT_FILTER_STOP_REASON, DiscoveredHttpModel, NativeDriverInput, NativeStreamEvent,
+    NativeWireTool, OpenedDriverSseStep, PreparedWireMetrics, build_driver_http_request,
+    discover_http_models, execute_driver_sse_step, open_driver_sse_step, probe_http_provider,
+    pump_opened_driver_sse_step,
 };
 pub use error::PlatformApiError;
 pub use transport::{DefaultHttpTransport, HttpJsonResponse, HttpRequestSpec, HttpSseTransport};

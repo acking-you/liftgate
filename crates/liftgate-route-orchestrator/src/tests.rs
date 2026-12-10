@@ -80,8 +80,7 @@ fn a_chain_moves_a_failed_request_down_and_keeps_the_session_there() {
     assert!(first.can_fail_over);
     let next = plan
         .failed(
-            ErrorClass::QuotaExhausted,
-            None,
+            Failure::new(ErrorClass::QuotaExhausted),
             40,
             NOW + 40,
             &health,
@@ -118,6 +117,47 @@ fn a_chain_moves_a_failed_request_down_and_keeps_the_session_there() {
         later.first(&health, &dir()).unwrap().instance,
         pid("anthropic")
     );
+
+    // A refusal of only the served model, under default cooldown settings, cools that model
+    // until its own reset; the instance's other model still goes there.
+    let health = Health::new();
+    let g = graph(json!({
+        "id": "one", "root": { "id": "c", "kind": "chain", "stages": [
+            { "id": "a", "kind": "instance", "instance": "agy" },
+            { "id": "z", "kind": "instance", "instance": "anthropic",
+              "when": { "errors": ["quota_exhausted"] },
+              "models": { "map": { "*": "claude-sonnet-4-6" } } }
+        ]}
+    }));
+    let plan_for = |model| {
+        let mut plan = Plan::new(
+            Arc::clone(&g),
+            request(model, SessionRoute::default(), 1),
+            &dir(),
+        );
+        let first = plan.first(&health, &dir()).unwrap();
+        (plan, first)
+    };
+    let (mut plan, first) = plan_for("gemini-4-carbon-high");
+    assert_eq!(first.instance, pid("agy"));
+    let model_only = Failure {
+        class: ErrorClass::QuotaExhausted,
+        retry_after_ms: Some(120_000),
+        model_only: true,
+    };
+    let next = plan
+        .failed(model_only, 1, NOW + 1, &health, &dir())
+        .unwrap();
+    assert_eq!(next.instance, pid("anthropic"));
+    let cooled = health.list(NOW + 1);
+    assert_eq!(cooled.len(), 1);
+    assert_eq!(cooled[0].model.as_deref(), Some("gemini-4-carbon-high"));
+    assert_eq!(cooled[0].until_ms, NOW + 1 + 120_000);
+    assert_eq!(plan_for("gemini-4-hydrogen-low").1.instance, pid("agy"));
+    assert_eq!(
+        plan_for("gemini-4-carbon-high").1.instance,
+        pid("anthropic")
+    );
 }
 
 #[test]
@@ -137,12 +177,24 @@ fn attempts_stop_at_the_chain_budget() {
     );
     plan.first(&health, &dir()).unwrap();
     assert!(
-        plan.failed(ErrorClass::Timeout, None, 1, NOW + 1, &health, &dir())
-            .is_some()
+        plan.failed(
+            Failure::new(ErrorClass::Timeout),
+            1,
+            NOW + 1,
+            &health,
+            &dir()
+        )
+        .is_some()
     );
     assert!(
-        plan.failed(ErrorClass::Timeout, None, 1, NOW + 2, &health, &dir())
-            .is_none()
+        plan.failed(
+            Failure::new(ErrorClass::Timeout),
+            1,
+            NOW + 2,
+            &health,
+            &dir()
+        )
+        .is_none()
     );
     assert_eq!(plan.attempts(), 2);
 }
