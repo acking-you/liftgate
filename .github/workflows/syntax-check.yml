@@ -17,7 +17,6 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  CARGO_FORK_AUTO_UPDATE: "0"
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -26,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
+      packages: ${{ steps.scope.outputs.packages }}
       web: ${{ steps.filter.outputs.web }}
       release_scripts: ${{ steps.filter.outputs.release_scripts }}
     steps:
@@ -59,33 +59,36 @@ jobs:
             exit 0
           fi
 
-          changed="$(git diff --name-only "$base" HEAD)"
-          echo "Changed files:"
-          echo "$changed"
+          changed="$(mktemp)"
+          trap 'rm -f "$changed"' EXIT
+          git diff --no-renames --name-only -z "$base" HEAD > "$changed"
 
           rust=false
           web=false
           release_scripts=false
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
+          while IFS= read -r -d '' file; do
+            printf 'Changed: %q\n' "$file"
             case "$file" in
-              crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|Cross.toml|rustfmt.toml|clippy.toml|*/Cargo.toml|scripts/ci/*)
+              crates/*|*.rs|Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml|Cross.toml|rustfmt.toml|.rustfmt.toml|clippy.toml|.clippy.toml|.cargo/*|*/Cargo.toml)
+                rust=true
+                ;;
+              scripts/ci/*)
                 rust=true
                 release_scripts=true
                 ;;
               web/*)
                 web=true
                 ;;
-              scripts/install.sh|scripts/install.ps1|scripts/release/*|packaging/*|.github/workflows/release*.yml|README.md|README.zh-CN.md)
+              scripts/install.sh|scripts/install.ps1|scripts/release/*|packaging/*|README.md|README.zh-CN.md)
                 release_scripts=true
                 ;;
-              .github/workflows/syntax-check.yml)
+              .github/workflows/syntax-check.yml|.github/workflows/release*.yml|.github/actions/setup-forge/*)
                 rust=true
                 web=true
                 release_scripts=true
                 ;;
             esac
-          done <<< "$changed"
+          done < "$changed"
 
           echo "rust=$rust"
           echo "web=$web"
@@ -93,147 +96,99 @@ jobs:
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "web=$web" >> "$GITHUB_OUTPUT"
           echo "release_scripts=$release_scripts" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
 
-  rust-syntax-check:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_BUILD_GC_FREQUENCY: always
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.100.0
-        with:
-          components: clippy, rustfmt
-
-      - name: Install huacnlee/cargo & configure fast linker
+      - name: Find affected Rust crates
+        id: scope
+        if: steps.filter.outputs.rust == 'true' && steps.filter.outputs.base != ''
+        env:
+          BASE_SHA: ${{ steps.filter.outputs.base }}
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/ci/install-cargo-fork.sh
-          if ! command -v ld.lld >/dev/null 2>&1; then
-            for cand in /usr/bin/ld.lld-*; do
-              if [ -x "$cand" ]; then
-                sudo ln -sf "$cand" /usr/local/bin/ld.lld
-                break
-              fi
-            done
-          fi
-          if command -v ld.lld >/dev/null 2>&1; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-          fi
+          packages="$(python3 scripts/ci/affected_rust_packages.py "$BASE_SHA")"
+          echo "Rust package scope: $packages"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Cache shared Rust dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            ~/.cargo/targets/shared-deps
-          key: ${{ runner.os }}-${{ runner.arch }}-hc-deps-1.100.0-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', '**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-hc-deps-1.100.0-
-
-      - name: Cache content-addressed workspace units
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/targets/liftgate-*
-          key: ${{ runner.os }}-${{ runner.arch }}-hc-ws-1.100.0-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-hc-ws-1.100.0-
-
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-      - name: Run tests
-        run: cargo nextest run --workspace --all-features --locked
-
-      - name: Build docs
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --locked
-
-      - name: Trim transient build scratch dirs before cache save
-        shell: bash
-        run: rm -rf ~/.cargo/targets/*/tmp ~/.cargo/targets/*/debug/incremental 2>/dev/null || true
-
-  # Process supervision (Win32 Job Objects vs macOS killpg) and system proxy
-  # detection compile under OS-specific cfg gates, so lint and test them on
-  # real Windows and macOS runners as well.
-  rust-platform-check:
+  # Keep the existing check names (including branch protection), but share setup
+  # across real Linux, Windows and macOS hosts so they run the same test suite.
+  rust-syntax-check:
+    name: ${{ matrix.check }}
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            check: rust-syntax-check
+          - os: windows-latest
+            check: rust-platform-check (windows-latest)
+          - os: macos-latest
+            check: rust-platform-check (macos-latest)
     runs-on: ${{ matrix.os }}
     env:
       CARGO_INCREMENTAL: 0
-      CARGO_BUILD_GC_FREQUENCY: always
+      AFFECTED_RUST_PACKAGES: ${{ needs.changes.outputs.packages || 'all' }}
+      # CI runs the tests, but does not need debugger data in the test binaries.
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      FORGE_STORE: ${{ github.workspace }}/.ci-forge/store
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.100.0
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
-          components: clippy
+          components: clippy, rustfmt
 
-      - name: Install huacnlee/cargo & configure fast linker
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash scripts/ci/install-cargo-fork.sh
-          if [ "${RUNNER_OS}" = "Windows" ]; then
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld" >> "$GITHUB_ENV"
-          fi
+      - name: Install Forge
+        uses: ./.github/actions/setup-forge
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Cache shared Rust dependencies
-        uses: actions/cache@v6
+      - name: Restore Rust dependencies and Forge build store
+        id: forge-cache
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            ~/.cargo/targets/shared-deps
-          key: ${{ runner.os }}-${{ runner.arch }}-hc-deps-1.100.0-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', '**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-hc-deps-1.100.0-
+            .ci-forge/store
+          key: ${{ runner.os }}-${{ runner.arch }}-forge-ci-nodebug-v1-${{ hashFiles('.github/actions/setup-forge/**', 'rust-toolchain.toml', 'Cargo.lock') }}
 
-      - name: Cache content-addressed workspace units
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/targets/liftgate-*
-          key: ${{ runner.os }}-${{ runner.arch }}-hc-ws-1.100.0-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-hc-ws-1.100.0-
+      - name: Check Rust formatting
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/ci/check-rust.sh fmt
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        shell: bash
+        run: bash scripts/ci/check-rust.sh clippy
 
       - name: Run tests
-        run: cargo nextest run --workspace --all-features --locked
-
-      - name: Trim transient build scratch dirs before cache save
         shell: bash
-        run: rm -rf ~/.cargo/targets/*/tmp ~/.cargo/targets/*/debug/incremental 2>/dev/null || true
+        run: bash scripts/ci/check-rust.sh test
+
+      - name: Build docs
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        shell: bash
+        run: bash scripts/ci/check-rust.sh doc
+
+      # PRs can restore the reusable default-branch cache without uploading a
+      # large archive that only reruns of that PR can reuse.
+      - name: Save Forge cache on the default branch
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.forge-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            .ci-forge/store
+          key: ${{ steps.forge-cache.outputs.cache-primary-key }}
 
   web-syntax-check:
     needs: changes
@@ -283,6 +238,10 @@ jobs:
           sh -n scripts/install.sh
           sh -n scripts/ci/install-cargo-fork.sh
           bash -n scripts/ci/setup-release-toolchain.sh
+          bash -n scripts/ci/check-rust.sh
+
+      - name: Test Rust package selection
+        run: python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
 
       - name: Run release installer unit tests
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
