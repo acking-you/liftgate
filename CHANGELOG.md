@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The READMEs (English and Chinese) are shorter and list what Liftgate supports at a glance: a **Harnesses** table (Codex CLI and App, Claude Code and Desktop, OpenCode, Oh My Pi, Pi, DeepSeek Harness, SDKs) with each launcher and the Code Mode tool it is tuned for, and a **Providers** table that adds the missing Grok Bot and gives each `-P` short name (`agy`, `codex`, `grok`, `grok-bot`, `openai`, `anthropic`, `gemini`). Both tables carry brand marks, the new ones (Antigravity, Codex, Gemini, Grok) copied from the dashboard's lobe-icons set. One clip stays in view and the rest share one collapsed gallery; the full command list moved to a new cheat sheet in the usage guide (`docs/usage.md#cheat-sheet`, `docs/usage.zh-CN.md#常用命令速查`).
+
 ## [0.3.26] - 2026-12-10
 
 ### Added

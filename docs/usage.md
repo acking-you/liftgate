@@ -9,6 +9,52 @@ machine and connect local `cx`, `omp`, `pi`, `dsh`, `cc`, or `oc` clients
 (either via `lg remote` or copy-paste manual configs), see the
 [Remote gateway guide](remote.md).
 
+## Cheat sheet
+
+Everyday commands at a glance; each is covered in detail further down.
+
+```bash
+lg agy install                   # once: the official Antigravity CLI, SHA-512 verified
+lg agy login                     # once: sign in to Antigravity
+lg proxy 7890                    # optional: route agy through a proxy (lg proxy off: direct, the default)
+
+lg                               # command center
+lg cx                            # Codex CLI in this directory (lg cxa: Codex App)
+lg cc                            # Claude Code (lg cd: Claude Desktop)
+lg oc                            # OpenCode
+lg omp                           # Oh My Pi
+lg pi                            # Pi (QuickJS codemode)
+lg dsh                           # DeepSeek Harness (web profile + PTC run_code)
+lg cx resume                     # resume a session (also lg cc -r, lg oc -c, lg omp -c, lg pi -c)
+
+lg provider                      # providers, readiness and the default (★)
+lg cc -P grok                    # this Claude Code session on your Grok plan (grok = grok-acp)
+lg provider login openai         # store an API key (hidden prompt) and test it
+lg cx -P openai@passthrough      # Codex on OpenAI, context forwarded verbatim
+lg provider use anthropic        # default for new sessions; running ones stay put
+
+lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
+lg route bind codex coding --commit   # Codex sessions use the graph; others keep the default
+lg route show coding             # the graph as a tree, its models and bindings
+lg trace --follow                # where each request went, and why
+lg session list                  # live sessions, their graph and instance
+lg cx --mcp                      # Codex can read and tune its own routing over MCP
+
+lg top                           # terminal dashboard: turns, sessions, models, logs
+lg ui                            # web dashboard
+lg st                            # gateway health, session pool, token totals
+lg m -i                          # pick the default Antigravity model
+lg agy                           # agy version, sign-in, proxy, idle auto-update
+lg remote 10.0.0.8:8787          # use a remote gateway (lg remote local to undo)
+lg cfg -g                        # write persistent harness configs (--uninstall removes them)
+lg upgrade                       # update lg and liftgate
+lg down                          # stop the background gateway
+```
+
+Launchers start the background gateway if needed and leave your configs as they
+were when the session ends. In a source checkout, `./run-gateway.{sh,cmd}`
+builds and starts the gateway.
+
 ## Before you start
 
 - **Liftgate (`lg` / `liftgate`)**, installed in one command:
