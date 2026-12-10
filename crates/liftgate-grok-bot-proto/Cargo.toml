@@ -1,0 +1,17 @@
+[package]
+name = "liftgate-grok-bot-proto"
+description = "Grok Bot wire formats: aiserver.v1 Protobuf messages, Connect framing and errors, client headers, transcript and desktop MCP JSON"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+flate2.workspace = true
+prost.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

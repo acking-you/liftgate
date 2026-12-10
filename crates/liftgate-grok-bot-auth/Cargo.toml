@@ -1,0 +1,42 @@
+[package]
+name = "liftgate-grok-bot-auth"
+description = "Grok Bot sign-in: Grok Bot.app's own sign-in (sand-secrets.json and the OS safeStorage key), Cursor's browser PKCE sign-in and the per-instance token cache"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+base64 = { workspace = true }
+bytes = { workspace = true }
+liftgate-http-transport = { workspace = true }
+liftgate-process-group = { workspace = true }
+liftgate-route-graph = { workspace = true }
+liftgate-state-file = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+uuid = { workspace = true }
+
+# macOS and Linux seal with AES-128-CBC under a PBKDF2-HMAC-SHA1 key.
+[target.'cfg(not(windows))'.dependencies]
+aes = { workspace = true }
+cbc = { workspace = true }
+pbkdf2 = { workspace = true }
+sha1 = { workspace = true }
+
+# Windows seals with AES-256-GCM under a key DPAPI unwraps.
+[target.'cfg(windows)'.dependencies]
+aes-gcm = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Security_Cryptography", "Win32_Foundation"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }

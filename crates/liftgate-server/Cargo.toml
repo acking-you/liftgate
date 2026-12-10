@@ -26,6 +26,8 @@ liftgate-grounding-redirect.workspace = true
 liftgate-context-capture = { workspace = true }
 liftgate-resumable-sessions = { workspace = true }
 liftgate-media-retention = { workspace = true }
+liftgate-grok-bot-auth = { workspace = true }
+liftgate-provider-grok-bot = { workspace = true }
 liftgate-provider-http = { workspace = true }
 liftgate-provider-quota = { workspace = true }
 liftgate-scheduler = { workspace = true }
@@ -68,6 +70,7 @@ windows-sys = { workspace = true, features = [
 libc = { workspace = true }
 
 [dev-dependencies]
+liftgate-provider-grok-bot = { workspace = true, features = ["test-support"] }
 liftgate-grounding-redirect = { workspace = true, features = ["test-support"] }
 liftgate-types = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }

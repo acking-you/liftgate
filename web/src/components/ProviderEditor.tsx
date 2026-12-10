@@ -55,10 +55,13 @@ interface Draft {
   opt: OptChoice;
   nativeSearch: boolean | undefined;
   freeform: boolean | undefined;
+  nativeChat: boolean;
   enabled: boolean;
 }
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
+/** Drivers that run a local CLI: an executable `command` and a `data_dir` instead of an endpoint. */
+const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp"]);
 const DRIVER_ORDER = [
   "openai_responses",
   "anthropic_messages",
@@ -66,6 +69,7 @@ const DRIVER_ORDER = [
   "codex_app_server",
   "grok_acp",
   "codebuddy_acp",
+  "grok_bot",
   "agy_acp",
 ] as const;
 
@@ -126,21 +130,22 @@ function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
     opt: optChoice(profile.optimization),
     nativeSearch: boolExtra("supports_native_web_search"),
     freeform: boolExtra("supports_custom_freeform_tools"),
+    nativeChat: boolExtra("native_chat") === true,
     enabled: profile.enabled,
   };
 }
 
 function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
-  const isHttp = HTTP_DRIVERS.has(d.driver);
+  const isCli = LOCAL_CLI_DRIVERS.has(d.driver);
   const out: ProviderProfile = {
     ...base,
     id: d.id.trim(),
     driver: d.driver,
     display_name: d.displayName.trim(),
     enabled: d.enabled,
-    endpoint: isHttp ? d.endpoint.trim() || null : null,
-    command: !isHttp ? d.command.trim() || null : null,
-    data_dir: !isHttp ? d.dataDir.trim() || null : null,
+    endpoint: !isCli ? d.endpoint.trim() || null : null,
+    command: isCli ? d.command.trim() || null : null,
+    data_dir: isCli ? d.dataDir.trim() || null : null,
     auth:
       d.authKind === "env"
         ? { kind: "env", var: d.envVar.trim() }
@@ -160,6 +165,8 @@ function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
   delete out.gateway_web_search; // Retire the legacy local-search opt-in when saving.
   if (d.freeform === undefined) delete out.supports_custom_freeform_tools;
   else out.supports_custom_freeform_tools = d.freeform;
+  if (d.driver === "grok_bot" && d.nativeChat) out.native_chat = true;
+  else delete out.native_chat;
   return out;
 }
 
@@ -373,6 +380,7 @@ export function ProviderEditor({
     }
   };
 
+  const isCli = draft ? LOCAL_CLI_DRIVERS.has(draft.driver) : false;
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";
@@ -457,7 +465,7 @@ export function ProviderEditor({
             </Field>
           </div>
 
-          {isHttp ? (
+          {!isCli ? (
             <Field label={t.endpoint} htmlFor="pe-endpoint" hint={t.endpointHint}>
               <input
                 id="pe-endpoint"
@@ -570,6 +578,13 @@ export function ProviderEditor({
           </div>
 
           <SwitchRow title={t.enabled} checked={draft.enabled} onChange={(enabled) => patch({ enabled })} />
+          {draft.driver === "grok_bot" && (
+            <SwitchRow
+              title={t.nativeChat}
+              checked={draft.nativeChat}
+              onChange={(nativeChat) => patch({ nativeChat })}
+            />
+          )}
           </>
           )}
 
@@ -668,7 +683,7 @@ export function ProviderEditor({
             </div>
           </div>
 
-          {isHttp && (
+          {!isCli && (
             <div className="flex flex-col gap-2.5">
               <span className="lg-label">{t.capabilities}</span>
               <CapabilityOverride
@@ -687,7 +702,7 @@ export function ProviderEditor({
             </div>
           )}
 
-          {!isHttp && <p className="lg-hint m-0">{t.capabilitiesCli}</p>}
+          {isCli && <p className="lg-hint m-0">{t.capabilitiesCli}</p>}
           </>
           )}
 

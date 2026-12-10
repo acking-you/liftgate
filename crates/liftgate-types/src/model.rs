@@ -35,6 +35,23 @@ const _: () = {
     );
 };
 
+/// Grok Bot's coding-harness model: the caller's tools are bridged in and the gateway's bridge
+/// rules apply.
+pub const GROK_BOT_AUTO_MODEL_ID: &str = "grok-bot-auto";
+
+/// Grok Bot's native chat model: no caller tools or bridge rules, Grok Bot's own tools only.
+pub const GROK_BOT_CHAT_MODEL_ID: &str = "grok-bot-chat";
+
+/// `true` when `model`, without an `@<instance>` qualifier, a context-window tag and an effort
+/// suffix, is [`GROK_BOT_CHAT_MODEL_ID`] (ASCII case ignored).
+#[must_use]
+pub fn is_grok_bot_chat_model(model: &str) -> bool {
+    let model = model.trim();
+    let model = model.rsplit_once('@').map_or(model, |(base, _)| base);
+    strip_known_effort_suffix(strip_context_window_tag(model))
+        .eq_ignore_ascii_case(GROK_BOT_CHAT_MODEL_ID)
+}
+
 /// Advertised context window and client compaction threshold for the ACP transport.
 #[must_use]
 pub fn context_limits(model_id: &str) -> (u64, u64) {

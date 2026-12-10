@@ -177,6 +177,13 @@ impl ProviderProfileConfig {
                         caps.supports_native_web_search = false;
                     }
                 }
+                ProviderDriverKind::GrokBot => {
+                    let builtin_loopback_mock =
+                        self.id.as_str() == ProviderId::GROK_BOT && is_loopback_endpoint(trimmed);
+                    if !is_official_grok_bot_endpoint(trimmed) && !builtin_loopback_mock {
+                        caps.supports_native_web_search = false;
+                    }
+                }
                 ProviderDriverKind::AgyAcp
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
@@ -308,6 +315,19 @@ impl ProviderProfileConfig {
     }
 }
 
+/// `true` when a Grok Bot turn runs as native chat (no caller tools or bridge rules, Grok Bot's
+/// own tools only): the model is [`crate::model::GROK_BOT_CHAT_MODEL_ID`] or the instance sets
+/// `extra.native_chat`.
+#[must_use]
+pub fn is_grok_bot_native_chat_mode(profile: &ProviderProfileConfig, resolved_model: &str) -> bool {
+    crate::model::is_grok_bot_chat_model(resolved_model)
+        || profile
+            .extra
+            .get("native_chat")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+}
+
 /// Returns built-in provider profiles shipped out-of-the-box.
 #[must_use]
 pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
@@ -325,6 +345,7 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
         ),
         ProviderProfileConfig::builtin(ProviderId::grok_acp(), ProviderDriverKind::GrokAcp),
         ProviderProfileConfig::builtin(ProviderId::codebuddy(), ProviderDriverKind::CodeBuddyAcp),
+        ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot),
     ]
 }
 

@@ -61,7 +61,9 @@ pub(super) fn resolve_non_agy_model_and_effort(
             }
             ProviderDriverKind::AnthropicMessages => is_openai || is_gemini || is_grok,
             ProviderDriverKind::GoogleGemini => is_claude || is_openai || is_grok,
-            ProviderDriverKind::GrokAcp => is_claude || is_gemini || is_openai,
+            ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => {
+                is_claude || is_gemini || is_openai
+            }
             // CodeBuddy serves several vendors' models; an id its CLI does not list falls back to
             // the session's own model in the dialect.
             ProviderDriverKind::AgyAcp | ProviderDriverKind::CodeBuddyAcp => false,

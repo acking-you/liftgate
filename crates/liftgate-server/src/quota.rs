@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use liftgate_provider_instances::AgySignIn;
 use liftgate_provider_quota::{
-    LastGood, ProbeLogin, QuotaDriver, QuotaFailed, QuotaLimits, QuotaProbe, QuotaReading,
-    QuotaSource,
+    LastGood, PendingQuota, ProbeLogin, QuotaDriver, QuotaFailed, QuotaLimits, QuotaProbe,
+    QuotaReading, QuotaSource,
 };
 use liftgate_provider_registry::launch_revision;
 use liftgate_types::{
@@ -124,6 +124,120 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
     liftgate_provider_quota::check_sign_in(driver, &probe).await
 }
 
+/// What reads an enabled instance's plan quota.
+pub(crate) enum PlannedQuotaProbe {
+    Cli {
+        driver: QuotaDriver,
+        probe: QuotaProbe,
+    },
+    /// A Grok Bot instance over Connect RPC; without a config it signs in with an environment
+    /// token, which has no plan quota.
+    GrokBot {
+        config: Option<Box<liftgate_provider_grok_bot::GrokBotInstanceConfig>>,
+        key: String,
+        automatic: bool,
+    },
+}
+
+impl PlannedQuotaProbe {
+    pub(crate) fn is_automatic(&self, profile: &ProviderProfileConfig, ctx: &QuotaContext) -> bool {
+        match self {
+            Self::Cli { probe, .. } => automatic(profile, probe, ctx),
+            Self::GrokBot { automatic, .. } => *automatic,
+        }
+    }
+
+    pub(crate) fn cached(
+        &self,
+        registry: &ProviderRuntimeRegistry,
+        provider_id: &str,
+    ) -> Option<PendingQuota> {
+        let cache = registry.quota_cache();
+        match self {
+            Self::Cli { driver, probe } => cache.cached(provider_id, driver, probe),
+            Self::GrokBot { key, .. } => cache.cached_for(provider_id, key),
+        }
+    }
+
+    pub(crate) fn begin(
+        self,
+        registry: &Arc<ProviderRuntimeRegistry>,
+        provider_id: &str,
+        force: bool,
+        deadline: Instant,
+    ) -> PendingQuota {
+        let cache = registry.quota_cache();
+        match self {
+            Self::Cli { driver, probe } => cache.begin(provider_id, driver, probe, force, deadline),
+            Self::GrokBot { config, key, .. } => {
+                let registry = Arc::clone(registry);
+                cache.begin_external(provider_id, &key, force, deadline, move || async move {
+                    let Some(config) = config else {
+                        return Err(QuotaFailure {
+                            kind: QuotaFailureKind::Unsupported,
+                            message: "An environment token has no Grok Bot plan quota".to_owned(),
+                        });
+                    };
+                    registry
+                        .grok_bot_pool()
+                        .read_plan_quota(&config)
+                        .await
+                        .map_err(|err| {
+                            tracing::warn!(provider = %config.instance_id, error = ?err, "Grok Bot quota read failed");
+                            err.quota_failure()
+                        })
+                })
+            }
+        }
+    }
+}
+
+/// Plans the quota read of an enabled instance: its CLI, or Grok Bot's RPC. Grok Bot.app's
+/// sign-in is read (which may show a keychain prompt) only for the active instance or one that
+/// passed a test.
+pub(crate) fn plan_quota_probe(
+    registry: &ProviderRuntimeRegistry,
+    ctx: &QuotaContext,
+    profile: &ProviderProfileConfig,
+    proxy: Option<&ProxyUrl>,
+) -> Option<PlannedQuotaProbe> {
+    if !profile.enabled {
+        return None;
+    }
+    if profile.driver != ProviderDriverKind::GrokBot {
+        let (driver, probe) = probe_for(registry, ctx, profile, proxy)?;
+        return Some(PlannedQuotaProbe::Cli { driver, probe });
+    }
+    if matches!(profile.auth, ApiKeySource::Env { .. }) {
+        return Some(PlannedQuotaProbe::GrokBot {
+            config: None,
+            key: String::new(),
+            automatic: false,
+        });
+    }
+    let desktop = profile.auth == ApiKeySource::None;
+    let chosen = registry.active_provider() == profile.id || profile.verified_ms.is_some();
+    if desktop && !chosen {
+        return None;
+    }
+    let credential = registry
+        .probe_target(&profile.id)
+        .ok()
+        .and_then(|(_, key, _)| key);
+    let config = registry
+        .grok_bot_instance_config(profile, credential.as_deref(), proxy.cloned())
+        .ok()?;
+    Some(PlannedQuotaProbe::GrokBot {
+        key: config.revision(),
+        automatic: (!desktop || chosen)
+            && liftgate_provider_instances::uses_installation_launch(
+                profile,
+                ctx.state_root.as_deref(),
+            ),
+        config: Some(Box::new(config)),
+    })
+}
+
 /// Whether the scheduler may read this quota unattended: never with a command, arguments or a
 /// state directory taken from an editable profile, and only under the CLI's own login.
 pub(crate) fn automatic(
@@ -134,18 +248,6 @@ pub(crate) fn automatic(
     profile.enabled
         && liftgate_provider_instances::uses_installation_launch(profile, ctx.state_root.as_deref())
         && probe.login == ProbeLogin::Cli
-}
-
-pub(crate) fn plan_probe(
-    registry: &ProviderRuntimeRegistry,
-    ctx: &QuotaContext,
-    profile: &ProviderProfileConfig,
-    proxy: Option<&ProxyUrl>,
-) -> Option<(QuotaDriver, QuotaProbe)> {
-    if !profile.enabled {
-        return None;
-    }
-    probe_for(registry, ctx, profile, proxy)
 }
 
 /// What `profile`'s CLI is asked, started like a turn of it.
@@ -205,7 +307,7 @@ pub async fn read_quota_report(
             pending.push(Pending::Ready(observed_quota(&profile, revision, seen)));
             continue;
         }
-        let Some((driver, probe)) = plan_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
+        let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
             continue;
         };
         let revision = launch_revision(&profile, proxy.as_ref());
@@ -214,25 +316,21 @@ pub async fn read_quota_report(
         let background = registry
             .scheduler
             .get()
-            .filter(|_| *WARMUP && automatic(&profile, &probe, &ctx))
+            .filter(|_| *WARMUP && planned.is_automatic(&profile, &ctx))
             .and_then(|service| service.quota_warming(profile.id.as_str()));
-        let cache = registry.quota_cache();
         let read = match mode {
             QuotaRead::CacheOnly => {
-                let Some(read) = cache.cached(profile.id.as_str(), &driver, &probe) else {
+                let Some(read) = planned.cached(&registry, profile.id.as_str()) else {
                     continue;
                 };
                 read
             }
-            QuotaRead::Normal if background == Some(true) => cache
-                .cached(profile.id.as_str(), &driver, &probe)
-                .unwrap_or_else(|| {
-                    cache.begin(profile.id.as_str(), driver, probe, false, deadline)
-                }),
-            QuotaRead::Normal | QuotaRead::Force => cache.begin(
+            QuotaRead::Normal if background == Some(true) => planned
+                .cached(&registry, profile.id.as_str())
+                .unwrap_or_else(|| planned.begin(&registry, profile.id.as_str(), false, deadline)),
+            QuotaRead::Normal | QuotaRead::Force => planned.begin(
+                &registry,
                 profile.id.as_str(),
-                driver,
-                probe,
                 matches!(mode, QuotaRead::Force),
                 deadline,
             ),

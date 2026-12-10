@@ -1,9 +1,38 @@
 use super::*;
+use liftgate_types::provider::ProviderDriverKind;
 
 pub async fn run_provider(state_paths: &StatePaths, args: ProviderArgs) -> Result<(), CliError> {
     let ProviderArgs { action, json } = args;
     let secret = provider_secret_input(state_paths, action.as_ref())?;
-    let outcome = execute_provider_command(state_paths, action, secret).await?;
+    let outcome = execute_provider_command_with_prompt(
+        state_paths,
+        action,
+        secret,
+        Some(&|prompt| {
+            if json {
+                eprintln!("Sign in `{}` at: {}", prompt.provider_id, prompt.login_url);
+                return;
+            }
+            let headline = if prompt.browser_opened {
+                format!(
+                    "Opened Cursor sign-in for `{}` in your browser",
+                    prompt.provider_id
+                )
+            } else {
+                format!(
+                    "Open this URL to sign in `{}` to Cursor",
+                    prompt.provider_id
+                )
+            };
+            ui::headline(Tone::Action, &headline);
+            ui::kv_accent("Sign-in URL", prompt.login_url);
+            ui::note(
+                Tone::Muted,
+                "Waiting for the browser sign-in (Ctrl+C cancels)...",
+            );
+        }),
+    )
+    .await?;
     if json {
         let rendered = match &outcome {
             ProviderCommandOutcome::List(r) => serde_json::to_string_pretty(r),
@@ -200,15 +229,15 @@ fn provider_secret_input(
 ) -> Result<SecretInput, CliError> {
     let needs_secret = match action {
         Some(ProviderCommand::Login(args)) => {
-            use liftgate_types::provider::{ProviderDriverKind, ProviderFamily};
+            use liftgate_types::provider::ProviderFamily;
             if args.env.is_some() || args.cli {
                 false
             } else if let Some(raw) = args.driver.as_deref() {
-                // A new local-CLI instance signs in through its CLI; a new API one takes a key.
+                // A new local-CLI or Grok Bot instance signs in on its own; a new API one takes a key.
                 ProviderDriverKind::from_slug(raw.trim())
                     .is_some_and(|d| d.family() == ProviderFamily::StatelessHttp)
             } else {
-                let is_agy_driver = liftgate_types::provider::ProviderId::try_new(&args.id)
+                let signs_in_without_key = liftgate_types::provider::ProviderId::try_new(&args.id)
                     .ok()
                     .and_then(|id| {
                         let reg = liftgate_server::provider_runtime::ProviderRuntimeRegistry::load_from_dir(
@@ -217,10 +246,15 @@ fn provider_secret_input(
                             None,
                         )
                         .ok()?;
-                        reg.profile(&id).map(|p| p.driver == ProviderDriverKind::AgyAcp)
+                        reg.profile(&id).map(|p| {
+                            matches!(
+                                p.driver,
+                                ProviderDriverKind::AgyAcp | ProviderDriverKind::GrokBot
+                            )
+                        })
                     })
                     .unwrap_or(false);
-                !is_agy_driver
+                !signs_in_without_key
             }
         }
         Some(ProviderCommand::Add(args)) => args.api_key_stdin,
@@ -248,9 +282,30 @@ pub(super) const fn gateway_sync_label(sync: GatewaySync) -> &'static str {
     }
 }
 
-fn readiness_cell(status: ProviderReadiness, auth_source: &str) -> Cell {
+/// Grok Bot instances sign in to Cursor; every other driver's missing credential is a key.
+const fn signs_in_to_cursor(driver: ProviderDriverKind) -> bool {
+    match driver {
+        ProviderDriverKind::GrokBot => true,
+        ProviderDriverKind::AgyAcp
+        | ProviderDriverKind::CodexAppServer
+        | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp
+        | ProviderDriverKind::OpenAiResponses
+        | ProviderDriverKind::AnthropicMessages
+        | ProviderDriverKind::GoogleGemini => false,
+    }
+}
+
+fn readiness_cell(
+    driver: ProviderDriverKind,
+    status: ProviderReadiness,
+    auth_source: &str,
+) -> Cell {
     match status {
         ProviderReadiness::Ready => ui::status_cell("ready", Tone::Ok),
+        ProviderReadiness::MissingCredentials if signs_in_to_cursor(driver) => {
+            ui::status_cell(&format!("needs sign-in ({auth_source})"), Tone::Warn)
+        }
         ProviderReadiness::MissingCredentials => {
             ui::status_cell(&format!("needs key ({auth_source})"), Tone::Warn)
         }
@@ -289,9 +344,15 @@ fn render_provider_list(report: &ProviderListReport, bin: &str) {
         } else {
             Cell::new("")
         };
-        let kind = match p.family {
-            liftgate_types::provider::ProviderFamily::StatefulSession => "stdio session",
-            liftgate_types::provider::ProviderFamily::StatelessHttp => "HTTP API",
+        let kind = match p.driver {
+            ProviderDriverKind::AgyAcp
+            | ProviderDriverKind::CodexAppServer
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => "stdio session",
+            ProviderDriverKind::GrokBot => "Cursor RPC",
+            ProviderDriverKind::OpenAiResponses
+            | ProviderDriverKind::AnthropicMessages
+            | ProviderDriverKind::GoogleGemini => "HTTP API",
         };
         let id_cell = if p.active {
             ui::accent_cell(&p.id)
@@ -303,7 +364,7 @@ fn render_provider_list(report: &ProviderListReport, bin: &str) {
             id_cell,
             ui::dim_cell(format!("{kind} · {}", p.driver.as_str())),
             Cell::new(&p.default_model),
-            readiness_cell(p.status, &p.auth_source),
+            readiness_cell(p.driver, p.status, &p.auth_source),
             ui::dim_cell(p.endpoint.clone().unwrap_or_else(|| match &p.data_dir {
                 Some(dir) => format!("isolated: {dir}"),
                 None => "local CLI (stdio)".to_owned(),
@@ -336,6 +397,9 @@ fn render_provider_detail(report: &ProviderDetailReport) {
     );
     let status = match p.status {
         ProviderReadiness::Ready => "ready".to_owned(),
+        ProviderReadiness::MissingCredentials if signs_in_to_cursor(p.driver) => {
+            format!("needs a Cursor sign-in ({})", p.auth_source)
+        }
         ProviderReadiness::MissingCredentials => format!("needs an API key ({})", p.auth_source),
         ProviderReadiness::Disabled => "disabled".to_owned(),
         ProviderReadiness::Unknown => "unknown".to_owned(),
@@ -452,6 +516,9 @@ fn render_provider_detail(report: &ProviderDetailReport) {
             }
             _ => {}
         }
+    }
+    if signs_in_to_cursor(p.driver) && p.status == ProviderReadiness::MissingCredentials {
+        ui::cmd_hint("Sign in to Cursor", &format!("lg provider login {}", p.id));
     }
 }
 

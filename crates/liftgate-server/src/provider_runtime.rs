@@ -7,6 +7,11 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
+use liftgate_grok_bot_auth::GrokBotAuthCache;
+use liftgate_provider_grok_bot::{
+    GrokBotInstanceConfig, GrokBotInstancePool, GrokBotRuntimeError, GrokBotStreamEvent,
+    GrokBotTurnRequest,
+};
 use liftgate_provider_http::{
     DefaultHttpTransport, DiscoveredHttpModel, NativeDriverInput, NativeStreamEvent,
     NativeWireTool, PlatformApiError, discover_http_models, open_driver_sse_step,
@@ -48,7 +53,7 @@ use liftgate_types::{
         ApiKeySource, OptimizationMode, OptimizationPolicy, PromptCacheSemantics,
         ProviderDriverKind, ProviderFamily, ProviderId, ProviderModelEntry, ProviderProfileConfig,
         ProviderRegistryConfig, build_codebuddy_acp_bridge_rules,
-        build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
+        build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules, build_grok_bot_bridge_rules,
         build_native_api_bridge_rules, context_limits_for_driver,
     },
     session_key::{
@@ -102,8 +107,9 @@ pub use liftgate_login_sessions as login;
 /// Dereferences to [`ProviderRegistry`] so control-plane calls read the same either way.
 pub struct ProviderRuntimeRegistry {
     pub(crate) scheduler: std::sync::OnceLock<crate::scheduler::Service>,
-    core: ProviderRegistry,
+    core: Arc<ProviderRegistry>,
     stateful_pool: StatefulSessionPool,
+    grok_bot_pool: GrokBotInstancePool,
     quota_cache: liftgate_provider_quota::QuotaCache,
     grounding_redirects: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
     /// Monotonic per-provider canonical Claude Desktop slot bindings so bare `/claude-desktop/*`
@@ -181,12 +187,42 @@ pub enum ProviderProbeError {
         #[source]
         source: PlatformApiError,
     },
+
+    #[error("provider `{provider_id}` failed the Grok Bot connectivity probe")]
+    GrokBot {
+        provider_id: String,
+        #[source]
+        source: GrokBotRuntimeError,
+    },
+}
+
+fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
+    match source {
+        GrokBotRuntimeError::Auth { source } if source.is_missing_credentials() => {
+            "missing_credentials"
+        }
+        GrokBotRuntimeError::InvalidEndpoint { .. } => "invalid_endpoint",
+        _ => match source.error_class() {
+            ErrorClass::AuthFailed => "authentication_failed",
+            ErrorClass::RateLimited => "rate_limited",
+            ErrorClass::QuotaExhausted => "quota_exhausted",
+            ErrorClass::Timeout | ErrorClass::SlowStart => "timeout",
+            ErrorClass::ModelUnavailable => "not_found",
+            ErrorClass::InvalidRequest => "invalid_request",
+            ErrorClass::ContextOverflow => "context_length_exceeded",
+            ErrorClass::UpstreamUnavailable | ErrorClass::Any | ErrorClass::Unknown => {
+                "upstream_error"
+            }
+            ErrorClass::Connection => "unreachable",
+            ErrorClass::Protocol => "protocol_error",
+        },
+    }
 }
 
 impl ProviderProbeError {
     /// Stable machine-readable tag for API clients and the dashboard.
     #[must_use]
-    pub const fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Registry(ProviderRegistryError::UnknownProvider { .. }) => "unknown_provider",
             Self::Registry(
@@ -212,6 +248,7 @@ impl ProviderProbeError {
                 PlatformApiError::Transport { .. } => "unreachable",
                 PlatformApiError::Protocol { .. } => "protocol_error",
             },
+            Self::GrokBot { source, .. } => grok_bot_probe_error_kind(source),
         }
     }
 }
@@ -234,6 +271,7 @@ impl ProviderRuntimeRegistry {
 
     #[must_use]
     pub fn from_registry(core: ProviderRegistry) -> Self {
+        let core = Arc::new(core);
         let routing = liftgate_routing::Routing::open(
             core.state_root().as_deref(),
             &GatewayDirectory::new(&core, None, None),
@@ -249,6 +287,22 @@ impl ProviderRuntimeRegistry {
         routing.set_event_listener(Arc::new(move |event| {
             let _ = sender.send(Arc::new(event.clone()));
         }));
+        // A refreshed Cursor sign-in goes back to the vault, so a restart keeps it.
+        let vault = Arc::downgrade(&core);
+        let on_refresh: liftgate_grok_bot_auth::VaultRefreshHook = Arc::new(
+            move |id: &str, old: &str, new: String| {
+                let (Some(core), Ok(id)) = (vault.upgrade(), ProviderId::try_new(id)) else {
+                    return false;
+                };
+                core.replace_stored_secret(&id, old, new)
+                    .unwrap_or_else(|err| {
+                        tracing::warn!(provider = %id, error = %err, "saving a refreshed Grok Bot sign-in failed");
+                        false
+                    })
+            },
+        );
+        let grok_bot_pool =
+            GrokBotInstancePool::new(Arc::new(GrokBotAuthCache::new(Some(on_refresh))));
         Self {
             routing,
             traces,
@@ -256,6 +310,7 @@ impl ProviderRuntimeRegistry {
             core,
             scheduler: Default::default(),
             stateful_pool: StatefulSessionPool::default(),
+            grok_bot_pool,
             quota_cache: liftgate_provider_quota::QuotaCache::default(),
             grounding_redirects: Arc::new(
                 liftgate_grounding_redirect::GroundingRedirectResolver::new(),
@@ -346,6 +401,60 @@ impl ProviderRuntimeRegistry {
         &self.stateful_pool
     }
 
+    /// The runtime of every Grok Bot instance.
+    #[must_use]
+    pub const fn grok_bot_pool(&self) -> &GrokBotInstancePool {
+        &self.grok_bot_pool
+    }
+
+    /// A Grok Bot profile's runtime configuration, from its resolved credential and proxy. Only
+    /// the built-in instance and its forks sign in with Grok Bot.app's own sign-in.
+    pub fn grok_bot_instance_config(
+        &self,
+        profile: &ProviderProfileConfig,
+        credential: Option<&str>,
+        proxy: Option<ProxyUrl>,
+    ) -> Result<GrokBotInstanceConfig, GrokBotRuntimeError> {
+        if profile.auth == ApiKeySource::None
+            && !liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
+        {
+            return Err(
+                liftgate_grok_bot_auth::GrokBotAuthError::MissingCredentials {
+                    instance_id: profile.id.as_str().to_owned(),
+                }
+                .into(),
+            );
+        }
+        GrokBotInstanceConfig::from_profile(
+            profile,
+            credential,
+            proxy,
+            self.core.resolved_data_dir(profile),
+        )
+    }
+
+    /// Keeps the Grok Bot runtimes of enabled instances whose configuration is unchanged; the
+    /// rest finish their running turns and stop.
+    pub fn retain_live_grok_bot_runtimes(
+        &self,
+        profiles: &[(ProviderProfileConfig, Option<ProxyUrl>)],
+    ) {
+        let live = profiles
+            .iter()
+            .filter(|(profile, _)| profile.enabled && profile.driver == ProviderDriverKind::GrokBot)
+            .filter_map(|(profile, proxy)| {
+                let credential = self
+                    .core
+                    .probe_target(&profile.id)
+                    .ok()
+                    .and_then(|(_, key, _)| key);
+                self.grok_bot_instance_config(profile, credential.as_deref(), proxy.clone())
+                    .ok()
+            })
+            .collect::<Vec<_>>();
+        self.grok_bot_pool.retain(&live);
+    }
+
     /// Evicts all pooled stateful sessions for `provider_id`.
     pub fn evict_stateful_provider(&self, provider_id: &str) -> usize {
         self.stateful_pool.evict_provider(provider_id)
@@ -402,6 +511,20 @@ impl ProviderRuntimeRegistry {
                         binary: binary.clone(),
                     })?;
                 report.binary = Some(found.display().to_string());
+            }
+            ProviderDriverKind::GrokBot => {
+                let probed =
+                    match self.grok_bot_instance_config(&profile, api_key.as_deref(), proxy) {
+                        Ok(cfg) => self.grok_bot_pool.probe(&cfg).await,
+                        Err(err) => Err(err),
+                    }
+                    .map_err(|source| ProviderProbeError::GrokBot {
+                        provider_id: profile.id.as_str().to_owned(),
+                        source,
+                    })?;
+                report.endpoint = Some(probed.endpoint);
+                report.models_discovered = Some(probed.models.len());
+                self.core.set_discovered_models(&profile.id, probed.models);
             }
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
@@ -489,3 +612,6 @@ use stateful_turn::*;
 
 mod stateful_steps;
 use stateful_steps::*;
+
+mod grok_bot_turn;
+use grok_bot_turn::*;

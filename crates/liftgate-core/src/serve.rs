@@ -1,5 +1,7 @@
 use liftgate_provider_instances::{build_agy_extra_args, ensure_instance_dir};
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
@@ -156,8 +158,7 @@ pub async fn run_managed_serve(paths: &StatePaths) -> Result<(), CliError> {
             .unwrap_or_else(|| "off".to_owned()),
     );
     let (ready, initialized) = tokio::sync::oneshot::channel();
-    let server = serve(paths, args, None, Some((&mut launch, ready)));
-    tokio::pin!(server);
+    let mut server = serve(paths, args, None, Some((&mut launch, ready)));
     tokio::select! {
         biased;
         () = wait_for_shutdown_signal() => Ok(()),
@@ -169,7 +170,17 @@ pub async fn run_managed_serve(paths: &StatePaths) -> Result<(), CliError> {
     }
 }
 
-async fn serve(
+// Keep the gateway future out of the CLI dispatcher's stack even in debug builds.
+fn serve<'a>(
+    state_paths: &'a StatePaths,
+    args: ServeArgs,
+    on_ready: Option<&'a (dyn Fn(&ServeReadyInfo) + Send + Sync)>,
+    managed: Option<(&'a mut ManagedLaunch, tokio::sync::oneshot::Sender<()>)>,
+) -> Pin<Box<impl Future<Output = Result<(), CliError>> + 'a>> {
+    Box::pin(serve_inner(state_paths, args, on_ready, managed))
+}
+
+async fn serve_inner(
     state_paths: &StatePaths,
     args: ServeArgs,
     on_ready: Option<&(dyn Fn(&ServeReadyInfo) + Send + Sync)>,
@@ -653,6 +664,7 @@ async fn serve(
     for extra_backend in agy_backends.drain_all() {
         liftgate_server::agy_instances::ManagedAgyBackend::shutdown(&*extra_backend).await;
     }
+    provider_registry.grok_bot_pool().shutdown().await;
     pool.clear_for_shutdown();
     pool.flush_resumable_sessions().await;
     drop(app_state);

@@ -856,10 +856,14 @@ mod tests {
         assert!((o4_mini.input - 1.10).abs() < 1e-9 && (o4_mini.output - 4.40).abs() < 1e-9);
 
         // Every built-in provider's default primary and fast model has a shipped price, except
+        // Grok Bot's, which publishes none, so its usage stays unpriced rather than guessed, and
         // CodeBuddy's stand-in id, which names no model (the CLI keeps its own selection).
         for drv in crate::provider::ProviderDriverKind::ALL {
             if drv == crate::provider::ProviderDriverKind::CodeBuddyAcp {
                 assert!(family_for_model(drv.default_primary_model()).is_none());
+                continue;
+            }
+            if drv == crate::provider::ProviderDriverKind::GrokBot {
                 continue;
             }
             let primary = drv.default_primary_model();

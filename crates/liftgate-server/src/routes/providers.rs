@@ -602,8 +602,13 @@ pub(super) async fn handle_set_provider_enabled<B: AcpBackend>(
     };
     let (target, enabled) = (id.clone(), payload.enabled);
     let registry = state.telemetry.provider_registry();
-    match write_off_workers(registry, move |r| r.set_provider_enabled(&target, enabled)).await {
+    match write_off_workers(Arc::clone(&registry), move |r| {
+        r.set_provider_enabled(&target, enabled)
+    })
+    .await
+    {
         Ok(()) => {
+            registry.retain_live_grok_bot_runtimes(&registry.profiles_with_effective_proxy());
             state.telemetry.notify_change();
             Json(json!({ "ok": true, "provider_id": id.as_str(), "enabled": payload.enabled }))
                 .into_response()
@@ -697,6 +702,7 @@ pub(super) fn evict_stale_provider_runtimes<B: AcpBackend>(
         Option<liftgate_types::config::ProxyUrl>,
     )],
 ) {
+    registry.retain_live_grok_bot_runtimes(profiles);
     let live_revisions: HashMap<String, String> = profiles
         .iter()
         .map(|(profile, proxy)| {

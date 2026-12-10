@@ -273,7 +273,12 @@ impl HostedWebPolicy {
                         .iter()
                         .all(|l| l.max_uses.is_none() && l.options.is_empty())
             }
-            D::GoogleGemini | D::AgyAcp | D::CodexAppServer | D::GrokAcp | D::CodeBuddyAcp => {
+            D::GoogleGemini
+            | D::AgyAcp
+            | D::CodexAppServer
+            | D::GrokAcp
+            | D::CodeBuddyAcp
+            | D::GrokBot => {
                 !self.offline_only && self.fetch == empty && self.search == empty
             }
         };

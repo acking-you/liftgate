@@ -136,7 +136,8 @@ impl CatalogEntry {
             | ProviderDriverKind::CodexAppServer => true,
             ProviderDriverKind::AgyAcp
             | ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::CodeBuddyAcp => false,
+            | ProviderDriverKind::CodeBuddyAcp
+            | ProviderDriverKind::GrokBot => false,
         }
     }
 }

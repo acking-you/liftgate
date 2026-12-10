@@ -46,6 +46,11 @@ fn codex_exec_bridge_rules_make_code_mode_the_default() {
     assert!(grok.contains("Codex Code Mode (`lg__exec` via `use_tool`) is the default"));
     assert!(!grok.contains("Native parallel tool calls are supported"));
 
+    let grok_bot = build_grok_bot_bridge_rules("lg", codex, &[], false);
+    assert!(grok_bot.contains("Codex Code Mode (`exec`) is the default for workspace work"));
+    assert!(grok_bot.contains("`lg` desktop MCP connector"));
+    assert!(!grok_bot.contains("Native parallel tool calls are supported"));
+
     // Harnesses without Code Mode keep the native parallel-call hint.
     let claude = build_native_api_bridge_rules(
         &caps,
@@ -593,4 +598,50 @@ fn codebuddy_driver_slugs_caps_and_bridge_rules() {
     assert!(rules.ends_with("</api_gateway_bridge_rules>"), "{rules}");
     assert!(rules.contains("your built-in tools are off"));
     assert!(rules.contains("`mcp__lg__<tool>`"));
+}
+
+#[test]
+fn grok_bot_driver_gates_native_search_on_its_endpoint_and_detects_native_chat() {
+    let mut builtin =
+        ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+    assert!(builtin.capabilities().supports_native_web_search);
+    // The built-in's loopback mock keeps native search; any other endpoint drops it unless
+    // `extra` turns it back on.
+    builtin.endpoint = Some("http://127.0.0.1:19090".to_owned());
+    assert!(builtin.capabilities().supports_native_web_search);
+    builtin.endpoint = Some("https://relay.example.com".to_owned());
+    assert!(!builtin.capabilities().supports_native_web_search);
+    builtin.extra.insert(
+        "supports_native_web_search".to_owned(),
+        serde_json::Value::Bool(true),
+    );
+    assert!(builtin.capabilities().supports_native_web_search);
+    let mut second = ProviderProfileConfig::builtin(
+        ProviderId::try_new("grok-bot-2").unwrap(),
+        ProviderDriverKind::GrokBot,
+    );
+    second.endpoint = Some("http://127.0.0.1:19090".to_owned());
+    assert!(!second.capabilities().supports_native_web_search);
+
+    let plain = ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot);
+    for model in [
+        "grok-bot-chat",
+        "GROK-BOT-CHAT-high@grok-bot-2",
+        "grok-bot-chat[1m]",
+    ] {
+        assert!(is_grok_bot_native_chat_mode(&plain, model), "{model}");
+    }
+    for model in [
+        "grok-bot-auto",
+        "grok-bot",
+        "grok-bot-native",
+        "grok-bot-chatty",
+    ] {
+        assert!(!is_grok_bot_native_chat_mode(&plain, model), "{model}");
+    }
+    let mut native = plain;
+    native
+        .extra
+        .insert("native_chat".to_owned(), serde_json::Value::Bool(true));
+    assert!(is_grok_bot_native_chat_mode(&native, "grok-bot-auto"));
 }

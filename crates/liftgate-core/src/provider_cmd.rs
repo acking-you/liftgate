@@ -186,6 +186,18 @@ pub enum SecretInput {
     Stdin,
 }
 
+/// A browser sign-in (Grok Bot's) waiting for the person to finish it at `login_url`.
+#[derive(Clone, Debug)]
+pub struct BrowserLoginPrompt<'a> {
+    pub provider_id: &'a str,
+    pub login_url: &'a str,
+    /// Whether the page was opened in a browser; otherwise only `login_url` can lead there.
+    pub browser_opened: bool,
+}
+
+/// Shows a [`BrowserLoginPrompt`] to the person.
+pub type BrowserLoginHook<'a> = dyn Fn(&BrowserLoginPrompt<'_>) + Send + Sync + 'a;
+
 /// The gateway the CLI talks to, if any.
 pub enum GatewayLink {
     Local(GatewayClient),
@@ -242,10 +254,12 @@ impl GatewayLink {
     }
 }
 
-pub async fn execute_provider_command(
+/// Runs `lg provider <action>`; `on_browser_login` shows the person a browser sign-in's page.
+pub async fn execute_provider_command_with_prompt(
     state_paths: &StatePaths,
     action: Option<ProviderCommand>,
     secret: SecretInput,
+    on_browser_login: Option<&BrowserLoginHook<'_>>,
 ) -> Result<ProviderCommandOutcome, CliError> {
     let link = gateway_link(state_paths).await?;
     match action {
@@ -262,7 +276,7 @@ pub async fn execute_provider_command(
             fork_provider(state_paths, &link, args).await?,
         )),
         Some(ProviderCommand::Login(args)) => Ok(ProviderCommandOutcome::Login(
-            login_provider(state_paths, &link, args, secret).await?,
+            login_provider(state_paths, &link, args, secret, on_browser_login).await?,
         )),
         Some(ProviderCommand::Logout(arg)) => Ok(ProviderCommandOutcome::Mutated(
             logout_provider(state_paths, &link, &arg.id).await?,

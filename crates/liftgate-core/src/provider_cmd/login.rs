@@ -1,7 +1,8 @@
-//! `lg provider login`: signs an instance in, through its CLI's own login or with a key, then
-//! tests it and keeps it enabled only when the test passes. A new instance (`--driver`) is
-//! created only once its sign-in has completed. Started from the dashboard (`--session`), the
-//! run records each step under `<state root>/logins/` for the page to follow.
+//! `lg provider login`: signs an instance in, through its CLI's own login, Cursor's browser
+//! sign-in (Grok Bot) or with a key, then tests it and keeps it enabled only when the test
+//! passes. A new instance (`--driver`) is created only once its sign-in has completed. Started
+//! from the dashboard (`--session`), the run records each step under `<state root>/logins/` for
+//! the page to follow.
 
 use std::path::Path;
 
@@ -20,6 +21,8 @@ struct Session {
     opened: Option<(LoginSessionId, LoginStatus)>,
     /// Set once the instance exists: from then on a cancel no longer stops the sign-in.
     committed: std::sync::atomic::AtomicBool,
+    /// Set once the run recorded how it ended; an interrupt after that changes nothing.
+    concluded: std::sync::atomic::AtomicBool,
 }
 
 impl Session {
@@ -32,17 +35,26 @@ impl Session {
             root,
             opened,
             committed: std::sync::atomic::AtomicBool::new(false),
+            concluded: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     /// Records `state`; a cancelled sign-in reports nothing but that.
     fn record(&self, state: LoginState, message: Option<String>) {
+        if state.is_final() {
+            self.concluded
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let Some((id, base)) = &self.opened else {
             return;
         };
         if state == LoginState::Cancelled || !self.cancelled() {
             let _ = login::save(&self.root, id, &base.clone().at(state, message));
         }
+    }
+
+    fn concluded(&self) -> bool {
+        self.concluded.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether the dashboard has cancelled the sign-in while it can still stop.
@@ -59,23 +71,44 @@ impl Session {
         self.committed
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
+
+    fn is_committed(&self) -> bool {
+        self.committed.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
+
+/// How `lg provider login` signs an instance in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginMode {
+    /// The CLI's own sign-in (`agy acp --login`, `codex login`, `grok login`).
+    Cli,
+    /// Cursor's browser sign-in (Grok Bot).
+    Browser,
+    /// An environment variable (`--env`) or a stored key or token.
+    Credential,
+}
+
+/// How often a browser sign-in checks for a cancel from the dashboard.
+const CANCEL_POLL: Duration = Duration::from_millis(500);
 
 pub(super) async fn login_provider(
     state_paths: &StatePaths,
     link: &GatewayLink,
     args: ProviderLoginArgs,
     secret: SecretInput,
+    on_browser_login: Option<&BrowserLoginHook<'_>>,
 ) -> Result<ProviderLoginReport, CliError> {
     let session = Session::open(state_paths, args.session.as_deref());
-    let outcome = sign_in(state_paths, link, &args, secret, &session).await;
-    if let Err(err) = &outcome {
-        let state = if matches!(err, CliError::LoginCancelled { .. }) {
-            LoginState::Cancelled
-        } else {
-            LoginState::Failed
+    let outcome = sign_in(state_paths, link, &args, secret, &session, on_browser_login).await;
+    if let Err(err) = &outcome
+        && !session.concluded()
+    {
+        let state = match err {
+            CliError::LoginCancelled { .. } => LoginState::Cancelled,
+            CliError::LoginNotVerified { .. } => LoginState::SavedUnverified,
+            _ => LoginState::Failed,
         };
-        session.record(state, Some(err.to_string()));
+        session.record(state, Some(err.display_chain()));
     }
     outcome
 }
@@ -86,6 +119,7 @@ async fn sign_in(
     args: &ProviderLoginArgs,
     secret: SecretInput,
     session: &Session,
+    on_browser_login: Option<&BrowserLoginHook<'_>>,
 ) -> Result<ProviderLoginReport, CliError> {
     link.require_local()?;
     let id = parse_provider_id(&args.id)?;
@@ -122,6 +156,7 @@ async fn sign_in(
         args,
         session,
         new_instance,
+        on_browser_login,
     }
     .run(profile, secret)
     .await
@@ -134,25 +169,56 @@ struct LoginRun<'a> {
     args: &'a ProviderLoginArgs,
     session: &'a Session,
     new_instance: bool,
+    on_browser_login: Option<&'a BrowserLoginHook<'a>>,
 }
 
 impl LoginRun<'_> {
     async fn run(
         &self,
-        mut profile: ProviderProfileConfig,
+        profile: ProviderProfileConfig,
         secret: SecretInput,
     ) -> Result<ProviderLoginReport, CliError> {
-        let id = profile.id.clone();
+        let id = profile.id.to_string();
         // Cancelled before its terminal ran it: nothing has started yet.
         if self.session.cancelled() {
-            return Err(CliError::LoginCancelled { id: id.to_string() });
+            return Err(CliError::LoginCancelled { id });
         }
         if self.new_instance && !self.reg.can_create(&profile).map_err(registry_error)? {
-            return Err(CliError::ProviderExists { id: id.to_string() });
+            return Err(CliError::ProviderExists { id });
         }
-        let cli_login = self.uses_cli_login(&profile)?;
+        let mode = self.login_mode(&profile, &secret)?;
+        if mode != LoginMode::Browser {
+            return self.run_inner(profile, secret, mode).await;
+        }
+        // No CLI runs in the terminal to take Ctrl-C: it stops the sign-in here, as a cancel
+        // until the sign-in is saved and as an unverified sign-in after.
+        let interrupted = async {
+            if tokio::signal::ctrl_c().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            () = interrupted => Err(if self.session.is_committed() {
+                CliError::LoginNotVerified { id }
+            } else {
+                CliError::LoginCancelled { id }
+            }),
+            outcome = self.run_inner(profile, secret, mode) => outcome,
+        }
+    }
+
+    async fn run_inner(
+        &self,
+        mut profile: ProviderProfileConfig,
+        secret: SecretInput,
+        mode: LoginMode,
+    ) -> Result<ProviderLoginReport, CliError> {
+        let id = profile.id.clone();
         let dir = self.reg.resolved_data_dir(&profile);
-        if cli_login && let Some(dir) = &dir {
+        if mode == LoginMode::Cli
+            && let Some(dir) = &dir
+        {
             // A new instance's directory is made by its own sign-in: one already there is
             // another sign-in's, of the same ID, that got there first.
             let made = if self.new_instance {
@@ -174,51 +240,59 @@ impl LoginRun<'_> {
         // From here on the directory is this sign-in's to fill, or to remove when cancelled.
         self.session.record(LoginState::SigningIn, None);
         let mut secret_to_store = None;
-        let auth_source = if cli_login {
-            match self.cli_sign_in(&profile, dir.as_deref()).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    self.discard(&profile, dir.as_deref());
-                    return Err(CliError::ProviderNotSignedIn { id: id.to_string() });
+        let auth_source = match mode {
+            LoginMode::Cli => {
+                match self.cli_sign_in(&profile, dir.as_deref()).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.discard(&profile, dir.as_deref());
+                        return Err(CliError::ProviderNotSignedIn { id: id.to_string() });
+                    }
+                    Err(err) => {
+                        self.discard(&profile, dir.as_deref());
+                        return Err(err);
+                    }
                 }
-                Err(err) => {
-                    self.discard(&profile, dir.as_deref());
-                    return Err(err);
+                if matches!(
+                    profile.driver,
+                    ProviderDriverKind::CodexAppServer
+                        | ProviderDriverKind::GrokAcp
+                        | ProviderDriverKind::CodeBuddyAcp
+                ) && !self.new_instance
+                {
+                    select_cli_auth(self.reg, profile.clone())?;
                 }
+                format!(
+                    "{}{} login",
+                    if dir.is_some() { "isolated " } else { "" },
+                    profile.driver.default_binary_name().unwrap_or("CLI")
+                )
             }
-            if matches!(
-                profile.driver,
-                ProviderDriverKind::CodexAppServer
-                    | ProviderDriverKind::GrokAcp
-                    | ProviderDriverKind::CodeBuddyAcp
-            ) && !self.new_instance
-            {
-                select_cli_auth(self.reg, profile.clone())?;
+            LoginMode::Browser => {
+                secret_to_store = Some(self.browser_sign_in(&profile).await?);
+                profile.auth = ApiKeySource::Stored;
+                "Cursor browser sign-in".to_owned()
             }
-            format!(
-                "{}{} login",
-                if dir.is_some() { "isolated " } else { "" },
-                profile.driver.default_binary_name().unwrap_or("CLI")
-            )
-        } else {
-            match self
-                .args
-                .env
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(var) => {
-                    profile.auth = ApiKeySource::Env {
-                        var: var.to_owned(),
-                    };
+            LoginMode::Credential => {
+                match self
+                    .args
+                    .env
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(var) => {
+                        profile.auth = ApiKeySource::Env {
+                            var: var.to_owned(),
+                        };
+                    }
+                    None => {
+                        profile.auth = ApiKeySource::Stored;
+                        secret_to_store = Some(stored_secret(&profile, read_secret(secret)?)?);
+                    }
                 }
-                None => {
-                    profile.auth = ApiKeySource::Stored;
-                    secret_to_store = Some(read_secret(secret)?);
-                }
+                profile.auth.summary_label()
             }
-            profile.auth.summary_label()
         };
         if self.session.cancelled() {
             self.discard(&profile, dir.as_deref());
@@ -242,9 +316,11 @@ impl LoginRun<'_> {
                 let _ = self.link.sync_local_change().await;
                 return Err(CliError::LoginCancelled { id: id.to_string() });
             }
-        } else if !cli_login {
+        } else if mode != LoginMode::Cli {
+            // Only the sign-in changes: edits made while it ran stay, and an instance removed
+            // meanwhile stays removed.
             self.reg
-                .upsert_provider(profile.clone(), secret_to_store)
+                .set_sign_in(&id, profile.auth.clone(), secret_to_store)
                 .map_err(registry_error)?;
         }
         let _ = liftgate_resumable_sessions::forget_provider_in_file(
@@ -262,11 +338,12 @@ impl LoginRun<'_> {
             self.session.record(LoginState::Testing, None);
             let row = probe_one(self.link, Some(self.reg), self.state_paths, &id).await;
             let (state, message) = self.settle(&id, &row)?;
-            sync = self.link.sync_local_change().await;
             if state == LoginState::Failed {
                 note.clone_from(&message);
             }
+            // The verdict stands even if the reload below is interrupted.
             self.session.record(state, message);
+            sync = self.link.sync_local_change().await;
             Some(row)
         };
         Ok(ProviderLoginReport {
@@ -280,15 +357,32 @@ impl LoginRun<'_> {
         })
     }
 
-    /// agy always signs in through its CLI; Codex and Grok do with `--cli` and, as new instances,
-    /// unless a key variable is named; API providers take a key.
-    fn uses_cli_login(&self, profile: &ProviderProfileConfig) -> Result<bool, CliError> {
+    /// agy always signs in through its CLI; Codex, Grok and CodeBuddy do with `--cli` and, as new instances,
+    /// unless a key variable is named; Grok Bot in the browser, unless a variable or a token is
+    /// given without `--cli`; API providers take a key.
+    fn login_mode(
+        &self,
+        profile: &ProviderProfileConfig,
+        secret: &SecretInput,
+    ) -> Result<LoginMode, CliError> {
         match profile.driver {
-            ProviderDriverKind::AgyAcp => Ok(true),
+            ProviderDriverKind::AgyAcp => Ok(LoginMode::Cli),
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => {
-                Ok(self.args.cli || (self.new_instance && self.args.env.is_none()))
+                if self.args.cli || (self.new_instance && self.args.env.is_none()) {
+                    Ok(LoginMode::Cli)
+                } else {
+                    Ok(LoginMode::Credential)
+                }
+            }
+            ProviderDriverKind::GrokBot => {
+                let given = self.args.env.is_some() || matches!(secret, SecretInput::Provided(_));
+                if given && !self.args.cli {
+                    Ok(LoginMode::Credential)
+                } else {
+                    Ok(LoginMode::Browser)
+                }
             }
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
@@ -299,7 +393,52 @@ impl LoginRun<'_> {
                         driver: profile.driver.as_str(),
                     });
                 }
-                Ok(false)
+                Ok(LoginMode::Credential)
+            }
+        }
+    }
+
+    /// Cursor's browser sign-in: opens (or shows) the sign-in page, then waits for it on the
+    /// instance's endpoint. The vault value it signed in with.
+    async fn browser_sign_in(&self, profile: &ProviderProfileConfig) -> Result<String, CliError> {
+        let id = profile.id.as_str();
+        // Checked before the browser opens: the sign-in could not finish anyway.
+        let api_url = profile.effective_endpoint().unwrap_or_default().trim();
+        if !(api_url.starts_with("https://") || api_url.starts_with("http://")) {
+            return Err(CliError::GrokBotAuth {
+                id: id.to_owned(),
+                source: liftgate_grok_bot_auth::GrokBotAuthError::InvalidEndpoint,
+            });
+        }
+        let login = liftgate_grok_bot_auth::prepare_pkce_login();
+        let browser_opened = !cfg!(test) && crate::daemon::open_browser(&login.login_url).is_ok();
+        if let Some(hook) = self.on_browser_login {
+            hook(&BrowserLoginPrompt {
+                provider_id: id,
+                login_url: &login.login_url,
+                browser_opened,
+            });
+        }
+        let options = liftgate_grok_bot_auth::PkcePollOptions {
+            proxy: self.reg.effective_proxy_for(profile),
+            force_direct_proxy: profile.force_direct_proxy,
+            ..liftgate_grok_bot_auth::PkcePollOptions::default()
+        };
+        let poll = liftgate_grok_bot_auth::poll_pkce_login(api_url, &login, &options);
+        tokio::pin!(poll);
+        loop {
+            tokio::select! {
+                biased;
+                polled = &mut poll => {
+                    return polled
+                        .map(|creds| creds.to_vault_json())
+                        .map_err(|source| CliError::GrokBotAuth { id: id.to_owned(), source });
+                }
+                () = tokio::time::sleep(CANCEL_POLL) => {
+                    if self.session.cancelled() {
+                        return Err(CliError::LoginCancelled { id: id.to_owned() });
+                    }
+                }
             }
         }
     }
@@ -479,7 +618,8 @@ impl LoginRun<'_> {
                 }
                 Ok(true)
             }
-            ProviderDriverKind::OpenAiResponses
+            ProviderDriverKind::GrokBot
+            | ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini => Err(CliError::ProviderCliLoginUnsupported {
                 id,
@@ -598,6 +738,7 @@ mod tests {
             &GatewayLink::Offline,
             args("openai-9", Some("openai")),
             SecretInput::Provided("test-only".into()),
+            None,
         )
         .await
         .unwrap();
@@ -613,6 +754,7 @@ mod tests {
                 &GatewayLink::Offline,
                 args(id, driver),
                 SecretInput::Provided("test-only".into()),
+                None,
             )
             .await
             .unwrap_err();
@@ -649,6 +791,7 @@ mod tests {
             args: &login_args,
             session: &session,
             new_instance: false,
+            on_browser_login: None,
         };
         let row = |ok: bool| ProviderTestRow {
             provider_id: "x".into(),
@@ -721,6 +864,7 @@ exit 7
             args: &login_args,
             session: &session,
             new_instance: true,
+            on_browser_login: None,
         }
         .run(profile, SecretInput::Stdin)
         .await
@@ -805,6 +949,7 @@ exit 7
             &GatewayLink::Offline,
             login_args,
             SecretInput::Stdin,
+            None,
         )
         .await
         .unwrap_err();
@@ -812,6 +957,78 @@ exit 7
         let recorded = login::load(paths.root(), &id).unwrap();
         assert_eq!(recorded.state, LoginState::Failed);
         assert!(recorded.message.unwrap().contains("not-a-driver"));
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[tokio::test]
+    async fn a_grok_bot_browser_sign_in_creates_the_instance_with_its_stored_sign_in() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let paths = state("grok-bot-browser");
+        // Cursor's `/auth/poll`, answering that the browser has signed in.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let cursor = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            let body = r#"{"accessToken":"at-1","refreshToken":"rt-1","selectedTeamId":3}"#;
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            String::from_utf8(head).unwrap()
+        });
+        let reg = load_local_registry(&paths).unwrap();
+        let id = ProviderId::try_new("grok-bot-2").unwrap();
+        let mut profile =
+            liftgate_provider_instances::new_instance(id.clone(), ProviderDriverKind::GrokBot);
+        profile.endpoint = Some(endpoint);
+        let login_args = args("grok-bot-2", Some("grok_bot"));
+        let session = Session::open(&paths, None);
+        let shown = std::sync::Mutex::new(None);
+        let hook = |prompt: &BrowserLoginPrompt<'_>| {
+            *shown.lock().unwrap() = Some(prompt.login_url.to_owned());
+        };
+        let report = LoginRun {
+            state_paths: &paths,
+            link: &GatewayLink::Offline,
+            reg: &reg,
+            args: &login_args,
+            session: &session,
+            new_instance: true,
+            on_browser_login: Some(&hook),
+        }
+        .run(profile, SecretInput::Stdin)
+        .await
+        .unwrap();
+        assert!(report.created && report.enabled);
+
+        // The page shown and the poll belong to one sign-in.
+        let url = shown.lock().unwrap().clone().unwrap();
+        assert!(url.starts_with("https://cursor.com/loginDeepControl?challenge="));
+        let uuid = url
+            .split("uuid=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        let request = cursor.await.unwrap();
+        assert!(request.starts_with(&format!("GET /auth/poll?uuid={uuid}&verifier=")));
+
+        let reloaded = load_local_registry(&paths).unwrap();
+        assert_eq!(reloaded.profile(&id).unwrap().auth, ApiKeySource::Stored);
+        let (_, secret, _) = reloaded.probe_target(&id).unwrap();
+        let stored =
+            liftgate_grok_bot_auth::StoredGrokBotCredentials::parse_vault_value(&secret.unwrap())
+                .unwrap();
+        assert_eq!(stored.access_token, "at-1");
+        assert_eq!(stored.refresh_token.as_deref(), Some("rt-1"));
+        assert_eq!(stored.team_id, Some(3));
         let _ = std::fs::remove_dir_all(paths.root());
     }
 }

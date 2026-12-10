@@ -1,22 +1,28 @@
 //! Dual-mode streaming HTTP/SSE client:
 //! - Pure-Rust cancel-safe tokio::net::TcpStream HTTP/1.1 client for direct http:// endpoints.
 //! - Supervised curl -sS -N -D - --config - client for https:// (HTTP/2 ALPN) and proxied traffic.
+//!
+//! Both read a response the same way: the head first, then the body through its framing
+//! (chunked, `Content-Length` or until EOF), under the request's deadline and with every line
+//! and buffer bounded.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::process::Stdio;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use liftgate_process_group::{ProcessGroupGuard, configure_command_group};
 use liftgate_types::config::ProxyUrl;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, ReadBuf},
     net::TcpStream,
-    process::Command,
+    process::{ChildStdout, Command},
     sync::mpsc,
     time::{Instant, timeout, timeout_at},
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
 
 use crate::{
@@ -26,10 +32,17 @@ use crate::{
 
 const MAX_HEADER_LINE_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_HEADER_LINES: usize = 256;
-const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
-const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+const MAX_CHUNK_LINE_BYTES: usize = 256;
 const MAX_HTTP_CHUNK_BYTES: usize = 16 * 1024 * 1024;
-const STREAM_READ_SCRATCH_BYTES: usize = 8 * 1024;
+const MAX_SSE_LINE_BYTES: usize = 8 * 1024 * 1024;
+/// Largest response body that `send_buffered` and `send_bytes` keep.
+const MAX_BUFFERED_BODY_BYTES: usize = 4 * 1024 * 1024;
+/// Largest error body read from a stream whose status is not 2xx.
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+/// How long such an error body may take to arrive.
+const ERROR_BODY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Frames or chunks a stream holds before it stops reading from upstream.
+const STREAM_CHANNEL_CAPACITY: usize = 128;
 
 /// Outbound HTTP request descriptor.
 #[derive(Clone, Debug)]
@@ -48,7 +61,7 @@ pub struct HttpRequestSpec {
 pub struct HttpSseStream {
     pub status: u16,
     pub frames_rx: mpsc::Receiver<Result<SseFrame, PlatformApiError>>,
-    _cancel_guard: tokio_util::sync::DropGuard,
+    _cancel_guard: DropGuard,
 }
 
 /// Plain buffered HTTP response (used by /models discovery and lg provider test).
@@ -65,6 +78,27 @@ pub struct HttpHeadResponse {
     pub status: u16,
     pub location: Option<String>,
     pub retry_after_ms: Option<u64>,
+}
+
+/// Buffered binary HTTP response, returned as `Ok` for every HTTP status so the caller reads
+/// error payloads (such as Connect JSON errors) itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpBytesResponse {
+    pub status: u16,
+    pub retry_after_ms: Option<u64>,
+    pub body: Bytes,
+}
+
+/// Streaming binary HTTP response, returned as `Ok` for every HTTP status.
+///
+/// A 2xx stream yields the body as it arrives and ends, or yields one error when the transfer
+/// fails. Any other status yields its error body (at most 64 KiB) and ends. Dropping the stream
+/// stops the transfer: the connection closes, or curl is killed.
+pub struct HttpByteStream {
+    pub status: u16,
+    pub retry_after_ms: Option<u64>,
+    pub chunks_rx: mpsc::Receiver<Result<Bytes, PlatformApiError>>,
+    _transfer: Option<DropGuard>,
 }
 
 /// Static-dispatch trait for outbound HTTP/SSE execution (no `#[async_trait]`).
@@ -178,12 +212,38 @@ fn parse_http_url(raw: &str) -> Result<ParsedHttpUrl, PlatformApiError> {
 impl HttpSseTransport for DefaultHttpTransport {
     async fn open_sse(&self, req: HttpRequestSpec) -> Result<HttpSseStream, PlatformApiError> {
         let parsed = parse_http_url(&req.url)?;
-        let use_direct_tokio = !parsed.is_https && req.proxy.is_none();
-        if use_direct_tokio {
-            open_tokio_http1_sse(&parsed, req).await
-        } else {
-            open_curl_sse(req, parsed.is_https).await
+        // A direct connection waits for the head up to the connect timeout; curl waits until
+        // the deadline, its own `--connect-timeout` bounding the connection setup.
+        let head_timeout = (!uses_curl(&parsed, &req)).then_some(req.connect_timeout);
+        let mut response = open(&parsed, &req, head_timeout).await?;
+        let ParsedResponseHeaders {
+            status,
+            retry_after_ms,
+            ..
+        } = response.head;
+        if !(200..300).contains(&status) {
+            let body = response.error_body().await;
+            return Err(PlatformApiError::from_http_status(
+                status,
+                retry_after_ms,
+                &String::from_utf8_lossy(&body),
+            ));
         }
+        let (tx, frames_rx) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
+        let cancel_guard = spawn_until_dropped(async move {
+            let ended = match pump_sse(&mut response.body, &tx).await {
+                Ok(()) => response.finish().await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = ended {
+                let _ = tx.send(Err(err)).await;
+            }
+        });
+        Ok(HttpSseStream {
+            status,
+            frames_rx,
+            _cancel_guard: cancel_guard,
+        })
     }
 
     async fn send_buffered(
@@ -191,12 +251,19 @@ impl HttpSseTransport for DefaultHttpTransport {
         req: HttpRequestSpec,
     ) -> Result<HttpJsonResponse, PlatformApiError> {
         let parsed = parse_http_url(&req.url)?;
-        let use_direct_tokio = !parsed.is_https && req.proxy.is_none();
-        if use_direct_tokio {
-            send_tokio_http1_buffered(&parsed, req).await
-        } else {
-            send_curl_buffered(req).await
+        if uses_curl(&parsed, &req) {
+            return send_curl_buffered(req).await;
         }
+        let mut response = open(&parsed, &req, None).await?;
+        let body = response
+            .body
+            .read_to_end(MAX_BUFFERED_BODY_BYTES, Overflow::Truncate)
+            .await?;
+        Ok(HttpJsonResponse {
+            status: response.head.status,
+            retry_after_ms: response.head.retry_after_ms,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        })
     }
 
     async fn send_head(
@@ -206,12 +273,90 @@ impl HttpSseTransport for DefaultHttpTransport {
         req.method = "HEAD";
         req.body = None;
         let parsed = parse_http_url(&req.url)?;
-        let use_direct_tokio = !parsed.is_https && req.proxy.is_none();
-        if use_direct_tokio {
-            send_tokio_http1_head(&parsed, req).await
-        } else {
-            send_curl_head(req).await
+        if uses_curl(&parsed, &req) {
+            return send_curl_head(req).await;
         }
+        let ParsedResponseHeaders {
+            status,
+            location,
+            retry_after_ms,
+            ..
+        } = open(&parsed, &req, None).await?.head;
+        Ok(HttpHeadResponse {
+            status,
+            location,
+            retry_after_ms,
+        })
+    }
+}
+
+impl DefaultHttpTransport {
+    /// Sends `req` and buffers the binary response body (at most 4 MiB) for every HTTP status.
+    ///
+    /// A body that ends early is an error, never a short body: a cut `Content-Length` or
+    /// chunked body, or a curl transfer that did not exit cleanly.
+    pub async fn send_bytes(
+        &self,
+        req: HttpRequestSpec,
+    ) -> Result<HttpBytesResponse, PlatformApiError> {
+        let mut response = open(&parse_http_url(&req.url)?, &req, None).await?;
+        let body = response
+            .body
+            .read_to_end(MAX_BUFFERED_BODY_BYTES, Overflow::Reject)
+            .await?;
+        let ParsedResponseHeaders {
+            status,
+            retry_after_ms,
+            ..
+        } = response.head;
+        response.finish().await?;
+        Ok(HttpBytesResponse {
+            status,
+            retry_after_ms,
+            body: Bytes::from(body),
+        })
+    }
+
+    /// Opens a streaming request for every HTTP status: see [`HttpByteStream`].
+    ///
+    /// The response head must arrive within the connect timeout of the request going out; the
+    /// body may take until the total timeout.
+    pub async fn open_byte_stream(
+        &self,
+        req: HttpRequestSpec,
+    ) -> Result<HttpByteStream, PlatformApiError> {
+        let parsed = parse_http_url(&req.url)?;
+        let mut response = open(&parsed, &req, Some(req.connect_timeout)).await?;
+        let ParsedResponseHeaders {
+            status,
+            retry_after_ms,
+            ..
+        } = response.head;
+        let (tx, chunks_rx) = mpsc::channel(STREAM_CHANNEL_CAPACITY);
+        let transfer = if (200..300).contains(&status) {
+            Some(spawn_until_dropped(async move {
+                let ended = match pump_bytes(&mut response.body, &tx).await {
+                    Ok(()) => response.finish().await,
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = ended {
+                    let _ = tx.send(Err(err)).await;
+                }
+            }))
+        } else {
+            let body = response.error_body().await;
+            if !body.is_empty() {
+                // The channel is new and empty, so this cannot fail.
+                let _ = tx.try_send(Ok(Bytes::from(body)));
+            }
+            None
+        };
+        Ok(HttpByteStream {
+            status,
+            retry_after_ms,
+            chunks_rx,
+            _transfer: transfer,
+        })
     }
 }
 
@@ -314,135 +459,234 @@ async fn read_http_response_headers<R: AsyncRead + Unpin>(
     }
 }
 
-async fn read_bounded_line<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    out: &mut String,
-    max_bytes: usize,
-) -> Result<usize, PlatformApiError> {
-    let mut raw = Vec::new();
-    let mut total = 0usize;
-    loop {
-        let available = reader
-            .fill_buf()
+/// Buffered input that lines and bodies are read from: the connection, or a response body on
+/// top of it.
+trait BufSource {
+    /// Returns the buffered bytes, reading more when none are; empty once the input has ended.
+    async fn fill(&mut self) -> Result<&[u8], PlatformApiError>;
+
+    /// Marks the first `amount` bytes returned by `fill` as read.
+    fn advance(&mut self, amount: usize);
+}
+
+impl<R: AsyncRead + Unpin> BufSource for BufReader<R> {
+    async fn fill(&mut self) -> Result<&[u8], PlatformApiError> {
+        self.fill_buf()
             .await
             .map_err(|e| PlatformApiError::Transport {
                 message: "stream read failed".to_owned(),
                 source: Some(e),
-            })?;
-        if available.is_empty() {
-            break;
-        }
-        if let Some(nl_pos) = available.iter().position(|&b| b == b'\n') {
-            let take = nl_pos + 1;
-            if total.saturating_add(take) <= max_bytes
-                && let Some(slice) = available.get(..take)
-            {
-                raw.extend_from_slice(slice);
-            }
-            reader.consume(take);
-            total = total.saturating_add(take);
-            break;
-        }
-        let len = available.len();
-        if total.saturating_add(len) <= max_bytes {
-            raw.extend_from_slice(available);
-        }
-        reader.consume(len);
-        total = total.saturating_add(len);
-        if total > max_bytes {
+            })
+    }
+
+    fn advance(&mut self, amount: usize) {
+        self.consume(amount);
+    }
+}
+
+/// Reads one line into `out`, without its LF, and returns the bytes it took (0 at the end of
+/// the input). A line longer than `max_bytes`, LF included, is an error.
+async fn read_bounded_line<S: BufSource>(
+    source: &mut S,
+    out: &mut String,
+    max_bytes: usize,
+) -> Result<usize, PlatformApiError> {
+    let mut raw = Vec::new();
+    loop {
+        let available = source.fill().await?;
+        let (take, complete) = match available.iter().position(|&b| b == b'\n') {
+            Some(newline) => (newline + 1, true),
+            None if available.is_empty() => break,
+            None => (available.len(), false),
+        };
+        if raw.len().saturating_add(take) > max_bytes {
             return Err(PlatformApiError::Protocol {
                 message: format!("HTTP/SSE line exceeded {max_bytes} byte safety bound"),
             });
         }
-    }
-    if !raw.is_empty() {
-        out.push_str(&String::from_utf8_lossy(&raw));
-        if out.ends_with('\n') {
-            out.pop();
+        raw.extend_from_slice(available.get(..take).unwrap_or_default());
+        source.advance(take);
+        if complete {
+            break;
         }
     }
+    let total = raw.len();
+    if raw.last() == Some(&b'\n') {
+        raw.pop();
+    }
+    out.push_str(&String::from_utf8_lossy(&raw));
     Ok(total)
 }
 
-async fn read_http_body_bounded<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    headers: &ParsedResponseHeaders,
-    max_bytes: usize,
-) -> Result<String, PlatformApiError> {
-    let mut buf = Vec::new();
-    if headers.chunked {
-        let mut size_line = String::new();
-        loop {
-            size_line.clear();
-            let n = read_bounded_line(reader, &mut size_line, 256).await?;
-            if n == 0 {
-                break;
-            }
-            let hex_part = size_line.trim().split(';').next().unwrap_or("").trim();
-            if hex_part.is_empty() {
-                continue;
-            }
-            let chunk_len =
-                usize::from_str_radix(hex_part, 16).map_err(|_| PlatformApiError::Protocol {
-                    message: format!("invalid chunk size `{hex_part}`"),
-                })?;
-            if chunk_len == 0 {
-                let _ = read_bounded_line(reader, &mut size_line, 256).await;
-                break;
-            }
-            if chunk_len > MAX_HTTP_CHUNK_BYTES {
-                return Err(PlatformApiError::Protocol {
-                    message: format!(
-                        "HTTP chunk size {chunk_len} exceeded {MAX_HTTP_CHUNK_BYTES} byte safety bound"
-                    ),
-                });
-            }
-            let mut scratch = [0u8; STREAM_READ_SCRATCH_BYTES];
-            let mut remaining = chunk_len;
-            while remaining > 0 {
-                let step = remaining.min(scratch.len());
-                let Some(buf_slice) = scratch.get_mut(..step) else {
-                    break;
-                };
-                reader
-                    .read_exact(buf_slice)
-                    .await
-                    .map_err(|e| PlatformApiError::Transport {
-                        message: "truncated HTTP chunk".to_owned(),
-                        source: Some(e),
-                    })?;
-                let remaining_cap = max_bytes.saturating_sub(buf.len());
-                if remaining_cap > 0
-                    && let Some(keep) = buf_slice.get(..step.min(remaining_cap))
-                {
-                    buf.extend_from_slice(keep);
-                }
-                remaining -= step;
-            }
-            let mut crlf = [0u8; 2];
-            let _ = reader.read_exact(&mut crlf).await;
+/// How a response body is delimited (RFC 9112 §6.3), and how far reading has got.
+#[derive(Clone, Copy, Debug)]
+enum Framing {
+    /// Until the connection closes.
+    UntilEof,
+    /// This many bytes remain (`Content-Length`).
+    Length(usize),
+    /// A chunk-size line comes next.
+    ChunkSize,
+    /// This many bytes of the current chunk remain.
+    Chunk(usize),
+    /// The line break that closes a chunk comes next.
+    ChunkEnd,
+    /// The body has ended. A chunked body's trailers are never read.
+    Done,
+}
+
+impl Framing {
+    fn of(head: &ParsedResponseHeaders, method: &str) -> Self {
+        if method.eq_ignore_ascii_case("HEAD") || matches!(head.status, 204 | 304) {
+            Self::Done
+        } else if head.chunked {
+            Self::ChunkSize
+        } else {
+            head.content_length.map_or(Self::UntilEof, Self::Length)
         }
-    } else if let Some(len) = headers.content_length {
-        let to_read = len.min(max_bytes);
-        buf.resize(to_read, 0);
-        reader
-            .read_exact(&mut buf)
-            .await
-            .map_err(|e| PlatformApiError::Transport {
-                message: "truncated Content-Length body".to_owned(),
-                source: Some(e),
-            })?;
-    } else {
-        let mut limited = reader.take(max_bytes as u64);
-        limited
-            .read_to_end(&mut buf)
-            .await
-            .map_err(|e| PlatformApiError::Transport {
-                message: "failed reading response body".to_owned(),
-                source: Some(e),
-            })?;
     }
-    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// What to do with a body longer than its limit.
+#[derive(Clone, Copy, Debug)]
+enum Overflow {
+    /// Keep the first bytes, up to the limit.
+    Truncate,
+    /// Fail the request.
+    Reject,
+}
+
+/// A response body read through its framing, every read bounded by the deadline.
+struct Body<R> {
+    reader: BufReader<R>,
+    framing: Framing,
+    deadline: Deadline,
+    /// The chunk-size line being read.
+    line: String,
+}
+
+impl<R: AsyncRead + Unpin> Body<R> {
+    fn new(reader: BufReader<R>, framing: Framing, deadline: Deadline) -> Self {
+        Self {
+            reader,
+            framing,
+            deadline,
+            line: String::new(),
+        }
+    }
+
+    /// Reads the rest of the body, keeping at most `max_bytes`: a longer body is cut short or
+    /// rejected, as `overflow` says.
+    async fn read_to_end(
+        &mut self,
+        max_bytes: usize,
+        overflow: Overflow,
+    ) -> Result<Vec<u8>, PlatformApiError> {
+        let mut body = Vec::new();
+        loop {
+            let available = self.fill().await?;
+            if available.is_empty() {
+                return Ok(body);
+            }
+            let room = max_bytes.saturating_sub(body.len());
+            if available.len() > room {
+                return match overflow {
+                    Overflow::Truncate => {
+                        body.extend_from_slice(available.get(..room).unwrap_or_default());
+                        Ok(body)
+                    }
+                    Overflow::Reject => Err(PlatformApiError::Protocol {
+                        message: format!(
+                            "HTTP response body exceeded {max_bytes} byte safety bound"
+                        ),
+                    }),
+                };
+            }
+            body.extend_from_slice(available);
+            let read = available.len();
+            self.advance(read);
+        }
+    }
+
+    /// Reads a chunk-size line, or the line break after a chunk, into `self.line`.
+    async fn read_chunk_line(&mut self) -> Result<(), PlatformApiError> {
+        self.line.clear();
+        let read = read_bounded_line(&mut self.reader, &mut self.line, MAX_CHUNK_LINE_BYTES);
+        if self.deadline.bound(read).await?? == 0 {
+            return Err(truncated_body());
+        }
+        Ok(())
+    }
+}
+
+impl<R: AsyncRead + Unpin> BufSource for Body<R> {
+    async fn fill(&mut self) -> Result<&[u8], PlatformApiError> {
+        loop {
+            let limit = match self.framing {
+                Framing::Done | Framing::Length(0) => return Ok(&[]),
+                Framing::ChunkSize => {
+                    self.read_chunk_line().await?;
+                    self.framing = chunk_size(&self.line)?;
+                    continue;
+                }
+                Framing::ChunkEnd => {
+                    self.read_chunk_line().await?;
+                    if !self.line.trim().is_empty() {
+                        return Err(PlatformApiError::Protocol {
+                            message: "HTTP chunk did not end with a line break".to_owned(),
+                        });
+                    }
+                    self.framing = Framing::ChunkSize;
+                    continue;
+                }
+                Framing::UntilEof => None,
+                Framing::Length(left) | Framing::Chunk(left) => Some(left),
+            };
+            let available = self.deadline.bound(self.reader.fill()).await??;
+            if available.is_empty() {
+                return match limit {
+                    None => Ok(&[]),
+                    Some(_) => Err(truncated_body()),
+                };
+            }
+            let len = limit.map_or(available.len(), |left| left.min(available.len()));
+            return Ok(available.get(..len).unwrap_or(available));
+        }
+    }
+
+    fn advance(&mut self, amount: usize) {
+        self.reader.consume(amount);
+        match &mut self.framing {
+            Framing::Length(left) => *left = left.saturating_sub(amount),
+            Framing::Chunk(left) if *left > amount => *left -= amount,
+            Framing::Chunk(_) => self.framing = Framing::ChunkEnd,
+            Framing::UntilEof | Framing::ChunkSize | Framing::ChunkEnd | Framing::Done => {}
+        }
+    }
+}
+
+/// Parses a chunk-size line (`1a;name=value`); size 0 ends the body.
+fn chunk_size(line: &str) -> Result<Framing, PlatformApiError> {
+    let size = line.split(';').next().unwrap_or_default().trim();
+    match usize::from_str_radix(size, 16) {
+        Ok(0) => Ok(Framing::Done),
+        Ok(len) if len <= MAX_HTTP_CHUNK_BYTES => Ok(Framing::Chunk(len)),
+        Ok(len) => Err(PlatformApiError::Protocol {
+            message: format!(
+                "HTTP chunk size {len} exceeded {MAX_HTTP_CHUNK_BYTES} byte safety bound"
+            ),
+        }),
+        Err(_) => Err(PlatformApiError::Protocol {
+            message: format!("invalid HTTP chunk size `{size}`"),
+        }),
+    }
+}
+
+fn truncated_body() -> PlatformApiError {
+    PlatformApiError::Transport {
+        message: "HTTP response body ended early".to_owned(),
+        source: None,
+    }
 }
 
 async fn write_http1_request(
@@ -499,220 +743,173 @@ async fn write_http1_request(
         })
 }
 
-async fn open_tokio_http1_sse(
+/// When a request must be done by, computed once as it starts.
+#[derive(Clone, Copy, Debug)]
+struct Deadline {
+    at: Instant,
+    /// What the deadline allowed, reported by a timeout.
+    budget: Duration,
+}
+
+impl Deadline {
+    fn after(budget: Duration) -> Self {
+        Self {
+            at: Instant::now() + budget,
+            budget,
+        }
+    }
+
+    /// A deadline `limit` from now, but no later than this one.
+    fn within(self, limit: Duration) -> Self {
+        let at = Instant::now() + limit;
+        if at < self.at {
+            Self { at, budget: limit }
+        } else {
+            self
+        }
+    }
+
+    fn remaining(self) -> Duration {
+        self.at.saturating_duration_since(Instant::now())
+    }
+
+    fn timeout_error(self) -> PlatformApiError {
+        PlatformApiError::Timeout {
+            elapsed_ms: u64::try_from(self.budget.as_millis()).unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Runs `fut`, failing with a timeout once the deadline passes.
+    async fn bound<F: Future>(self, fut: F) -> Result<F::Output, PlatformApiError> {
+        timeout_at(self.at, fut)
+            .await
+            .map_err(|_| self.timeout_error())
+    }
+}
+
+/// Whether `req` goes through curl: HTTPS, or anything through a proxy.
+fn uses_curl(parsed: &ParsedHttpUrl, req: &HttpRequestSpec) -> bool {
+    parsed.is_https || req.proxy.is_some()
+}
+
+/// A response whose head has been read; its body follows.
+struct Response {
+    head: ParsedResponseHeaders,
+    body: Body<Upstream>,
+    /// The curl process the body comes from, when the request went through curl.
+    curl: Option<CurlProcess>,
+}
+
+impl Response {
+    /// The error body of a stream whose status is not 2xx, best effort: at most 64 KiB, read
+    /// for at most 10 s.
+    async fn error_body(&mut self) -> Vec<u8> {
+        self.body.deadline = self.body.deadline.within(ERROR_BODY_TIMEOUT);
+        self.body
+            .read_to_end(MAX_ERROR_BODY_BYTES, Overflow::Truncate)
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Ends a transfer whose body was read to its end: curl must also have exited cleanly, or
+    /// the body may have been cut short.
+    async fn finish(self) -> Result<(), PlatformApiError> {
+        match self.curl {
+            Some(curl) => curl.wait(self.body.deadline).await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// Sends `req` and reads the response head, which must arrive within `head_timeout` of the
+/// request going out, when one is given, and before the request's deadline.
+async fn open(
     parsed: &ParsedHttpUrl,
-    req: HttpRequestSpec,
-) -> Result<HttpSseStream, PlatformApiError> {
-    let total_timeout_ms = u64::try_from(req.total_timeout.as_millis()).unwrap_or(u64::MAX);
-    let deadline = Instant::now() + req.total_timeout;
-    let connect_limit = req.connect_timeout.min(req.total_timeout);
-    let connect_fut = TcpStream::connect((parsed.host.as_str(), parsed.port));
-    let mut stream = timeout(connect_limit, connect_fut)
-        .await
-        .map_err(|_| PlatformApiError::Timeout {
-            elapsed_ms: u64::try_from(connect_limit.as_millis()).unwrap_or(u64::MAX),
-        })?
+    req: &HttpRequestSpec,
+    head_timeout: Option<Duration>,
+) -> Result<Response, PlatformApiError> {
+    let deadline = Deadline::after(req.total_timeout);
+    if uses_curl(parsed, req) {
+        open_curl(req, parsed.is_https, deadline, head_timeout).await
+    } else {
+        open_tcp(parsed, req, deadline, head_timeout).await
+    }
+}
+
+async fn open_tcp(
+    parsed: &ParsedHttpUrl,
+    req: &HttpRequestSpec,
+    deadline: Deadline,
+    head_timeout: Option<Duration>,
+) -> Result<Response, PlatformApiError> {
+    let mut stream = deadline
+        .within(req.connect_timeout)
+        .bound(TcpStream::connect((parsed.host.as_str(), parsed.port)))
+        .await?
         .map_err(|e| PlatformApiError::Transport {
             message: format!("connect failed to {}:{}", parsed.host, parsed.port),
             source: Some(e),
         })?;
     let _ = stream.set_nodelay(true);
-
-    timeout_at(deadline, write_http1_request(&mut stream, parsed, &req))
-        .await
-        .map_err(|_| PlatformApiError::Timeout {
-            elapsed_ms: total_timeout_ms,
-        })??;
-
-    let mut reader = BufReader::new(stream);
-    let header_deadline = Instant::now() + req.connect_timeout;
-    let eff_header_deadline = header_deadline.min(deadline);
-    let headers = timeout_at(eff_header_deadline, read_http_response_headers(&mut reader))
-        .await
-        .map_err(|_| PlatformApiError::Timeout {
-            elapsed_ms: u64::try_from(req.connect_timeout.min(req.total_timeout).as_millis())
-                .unwrap_or(u64::MAX),
-        })??;
-
-    if !(200..300).contains(&headers.status) {
-        let err_body = timeout_at(
-            deadline,
-            read_http_body_bounded(&mut reader, &headers, MAX_ERROR_BODY_BYTES),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
-        return Err(PlatformApiError::from_http_status(
-            headers.status,
-            headers.retry_after_ms,
-            &err_body,
-        ));
-    }
-
-    let (tx, rx) = mpsc::channel(128);
-    let cancel = CancellationToken::new();
-    let cancel_child = cancel.clone();
-    let cancel_guard = cancel.drop_guard();
-    let is_chunked = headers.chunked;
-
-    tokio::spawn(async move {
-        let res = pump_http1_sse_body(
-            &mut reader,
-            is_chunked,
-            deadline,
-            total_timeout_ms,
-            &tx,
-            &cancel_child,
-        )
-        .await;
-        if let Err(err) = res {
-            let _ = tx.send(Err(err)).await;
-        }
-    });
-
-    Ok(HttpSseStream {
-        status: headers.status,
-        frames_rx: rx,
-        _cancel_guard: cancel_guard,
+    deadline
+        .bound(write_http1_request(&mut stream, parsed, req))
+        .await??;
+    let mut reader = BufReader::new(Upstream::Tcp(stream));
+    let head = head_timeout
+        .map_or(deadline, |limit| deadline.within(limit))
+        .bound(read_http_response_headers(&mut reader))
+        .await??;
+    let body = Body::new(reader, Framing::of(&head, req.method), deadline);
+    Ok(Response {
+        head,
+        body,
+        curl: None,
     })
 }
 
-async fn pump_http1_sse_body<R: AsyncRead + Unpin>(
-    reader: &mut BufReader<R>,
-    is_chunked: bool,
-    deadline: Instant,
-    total_timeout_ms: u64,
+/// Where a response is read from: a direct connection, or curl's output.
+enum Upstream {
+    Tcp(TcpStream),
+    Curl(ChildStdout),
+}
+
+impl AsyncRead for Upstream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
+            Self::Curl(stdout) => Pin::new(stdout).poll_read(cx, buf),
+        }
+    }
+}
+
+/// Decodes the body as server-sent events into `tx`, until the body ends or `tx` closes.
+async fn pump_sse<R: AsyncRead + Unpin>(
+    body: &mut Body<R>,
     tx: &mpsc::Sender<Result<SseFrame, PlatformApiError>>,
-    cancel: &CancellationToken,
 ) -> Result<(), PlatformApiError> {
     let mut decoder = SseDecoder::new();
-    if is_chunked {
-        let mut size_line = String::new();
-        let mut carry = Vec::<u8>::new();
-        let mut scratch = [0u8; STREAM_READ_SCRATCH_BYTES];
-        loop {
-            size_line.clear();
-            let read_fut = timeout_at(deadline, read_bounded_line(reader, &mut size_line, 256));
-            let n = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Ok(()),
-                r = read_fut => r.map_err(|_| PlatformApiError::Timeout { elapsed_ms: total_timeout_ms })??,
-            };
-            if n == 0 {
-                break;
-            }
-            let hex_part = size_line.trim().split(';').next().unwrap_or("").trim();
-            if hex_part.is_empty() {
-                continue;
-            }
-            let chunk_len =
-                usize::from_str_radix(hex_part, 16).map_err(|_| PlatformApiError::Protocol {
-                    message: format!("invalid SSE chunk size `{hex_part}`"),
-                })?;
-            if chunk_len == 0 {
-                break;
-            }
-            if chunk_len > MAX_HTTP_CHUNK_BYTES {
-                return Err(PlatformApiError::Protocol {
-                    message: format!(
-                        "SSE chunk size {chunk_len} exceeded {MAX_HTTP_CHUNK_BYTES} byte safety bound"
-                    ),
-                });
-            }
-            let mut remaining = chunk_len;
-            while remaining > 0 {
-                let step = remaining.min(scratch.len());
-                let Some(buf_slice) = scratch.get_mut(..step) else {
-                    break;
-                };
-                let read_chunk = timeout_at(deadline, reader.read_exact(buf_slice));
-                let read_res = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return Ok(()),
-                    r = read_chunk => r.map_err(|_| PlatformApiError::Timeout { elapsed_ms: total_timeout_ms })?,
-                };
-                read_res.map_err(|e| PlatformApiError::Transport {
-                    message: "truncated SSE chunk".to_owned(),
-                    source: Some(e),
-                })?;
-                remaining -= step;
-
-                carry.extend_from_slice(buf_slice);
-                while let Some(pos) = carry.iter().position(|&b| b == b'\n') {
-                    let line_bytes: Vec<u8> = carry.drain(..=pos).collect();
-                    let mut line_str = String::from_utf8_lossy(&line_bytes).into_owned();
-                    if line_str.ends_with('\n') {
-                        line_str.pop();
-                    }
-                    let maybe_frame = decoder.try_push_line(&line_str).map_err(|e| {
-                        PlatformApiError::Protocol {
-                            message: format!(
-                                "SSE frame exceeded safety bound ({} bytes)",
-                                e.attempted_bytes
-                            ),
-                        }
-                    })?;
-                    if let Some(frame) = maybe_frame
-                        && tx.send(Ok(frame)).await.is_err()
-                    {
-                        return Ok(());
-                    }
-                }
-                if carry.len() > MAX_SSE_LINE_BYTES {
-                    return Err(PlatformApiError::Protocol {
-                        message: "SSE line exceeded safety bound".to_owned(),
-                    });
-                }
-            }
-            let mut crlf = [0u8; 2];
-            let _ = timeout_at(deadline, reader.read_exact(&mut crlf)).await;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if read_bounded_line(body, &mut line, MAX_SSE_LINE_BYTES).await? == 0 {
+            break;
         }
-        if !carry.is_empty() {
-            let tail = String::from_utf8_lossy(&carry);
-            let maybe_frame =
-                decoder
-                    .try_push_line(&tail)
-                    .map_err(|e| PlatformApiError::Protocol {
-                        message: format!(
-                            "SSE frame exceeded safety bound ({} bytes)",
-                            e.attempted_bytes
-                        ),
-                    })?;
-            if let Some(frame) = maybe_frame {
-                let _ = tx.send(Ok(frame)).await;
-            }
-        }
-    } else {
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let read_fut = timeout_at(
-                deadline,
-                read_bounded_line(reader, &mut line, MAX_SSE_LINE_BYTES),
-            );
-            let n = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Ok(()),
-                r = read_fut => r.map_err(|_| PlatformApiError::Timeout { elapsed_ms: total_timeout_ms })??,
-            };
-            if n == 0 {
-                break;
-            }
-            let maybe_frame =
-                decoder
-                    .try_push_line(&line)
-                    .map_err(|e| PlatformApiError::Protocol {
-                        message: format!(
-                            "SSE frame exceeded safety bound ({} bytes)",
-                            e.attempted_bytes
-                        ),
-                    })?;
-            if let Some(frame) = maybe_frame
-                && tx.send(Ok(frame)).await.is_err()
-            {
-                return Ok(());
-            }
+        let maybe_frame = decoder
+            .try_push_line(&line)
+            .map_err(|e| PlatformApiError::Protocol {
+                message: format!(
+                    "SSE frame exceeded safety bound ({} bytes)",
+                    e.attempted_bytes
+                ),
+            })?;
+        if let Some(frame) = maybe_frame
+            && tx.send(Ok(frame)).await.is_err()
+        {
+            return Ok(());
         }
     }
     if let Some(tail_frame) = decoder.finish() {
@@ -721,68 +918,36 @@ async fn pump_http1_sse_body<R: AsyncRead + Unpin>(
     Ok(())
 }
 
-async fn send_tokio_http1_headers(
-    parsed: &ParsedHttpUrl,
-    req: &HttpRequestSpec,
-) -> Result<(BufReader<TcpStream>, ParsedResponseHeaders, Instant, u64), PlatformApiError> {
-    let total_timeout_ms = u64::try_from(req.total_timeout.as_millis()).unwrap_or(u64::MAX);
-    let deadline = Instant::now() + req.total_timeout;
-    let connect_limit = req.connect_timeout.min(req.total_timeout);
-    let connect_fut = TcpStream::connect((parsed.host.as_str(), parsed.port));
-    let mut stream = timeout(connect_limit, connect_fut)
-        .await
-        .map_err(|_| PlatformApiError::Timeout {
-            elapsed_ms: u64::try_from(connect_limit.as_millis()).unwrap_or(u64::MAX),
-        })?
-        .map_err(|e| PlatformApiError::Transport {
-            message: format!("connect failed to {}:{}", parsed.host, parsed.port),
-            source: Some(e),
-        })?;
-    timeout_at(deadline, write_http1_request(&mut stream, parsed, req))
-        .await
-        .map_err(|_| PlatformApiError::Timeout {
-            elapsed_ms: total_timeout_ms,
-        })??;
-    let mut reader = BufReader::new(stream);
-    let headers = timeout_at(deadline, read_http_response_headers(&mut reader))
-        .await
-        .map_err(|_| PlatformApiError::Timeout {
-            elapsed_ms: total_timeout_ms,
-        })??;
-    Ok((reader, headers, deadline, total_timeout_ms))
+/// Forwards the body to `tx` as it arrives, until it ends or `tx` closes.
+async fn pump_bytes<R: AsyncRead + Unpin>(
+    body: &mut Body<R>,
+    tx: &mpsc::Sender<Result<Bytes, PlatformApiError>>,
+) -> Result<(), PlatformApiError> {
+    loop {
+        let available = body.fill().await?;
+        if available.is_empty() {
+            return Ok(());
+        }
+        let chunk = Bytes::copy_from_slice(available);
+        body.advance(chunk.len());
+        if tx.send(Ok(chunk)).await.is_err() {
+            return Ok(());
+        }
+    }
 }
 
-async fn send_tokio_http1_buffered(
-    parsed: &ParsedHttpUrl,
-    req: HttpRequestSpec,
-) -> Result<HttpJsonResponse, PlatformApiError> {
-    let (mut reader, headers, deadline, total_timeout_ms) =
-        send_tokio_http1_headers(parsed, &req).await?;
-    let body = timeout_at(
-        deadline,
-        read_http_body_bounded(&mut reader, &headers, 4 * 1024 * 1024),
-    )
-    .await
-    .map_err(|_| PlatformApiError::Timeout {
-        elapsed_ms: total_timeout_ms,
-    })??;
-    Ok(HttpJsonResponse {
-        status: headers.status,
-        retry_after_ms: headers.retry_after_ms,
-        body,
-    })
-}
-
-async fn send_tokio_http1_head(
-    parsed: &ParsedHttpUrl,
-    req: HttpRequestSpec,
-) -> Result<HttpHeadResponse, PlatformApiError> {
-    let (_reader, headers, _, _) = send_tokio_http1_headers(parsed, &req).await?;
-    Ok(HttpHeadResponse {
-        status: headers.status,
-        location: headers.location,
-        retry_after_ms: headers.retry_after_ms,
-    })
+/// Runs `task` in the background until it finishes or the returned guard is dropped.
+fn spawn_until_dropped(task: impl Future<Output = ()> + Send + 'static) -> DropGuard {
+    let cancel = CancellationToken::new();
+    let cancelled = cancel.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            () = cancelled.cancelled() => {}
+            () = task => {}
+        }
+    });
+    cancel.drop_guard()
 }
 
 mod curl;
@@ -791,7 +956,8 @@ use curl::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::net::TcpListener;
+    use std::net::SocketAddr;
+    use tokio::{net::TcpListener, sync::oneshot};
 
     #[tokio::test]
     async fn send_head_reads_redirect_location_without_waiting_for_content_length_body() {
@@ -904,5 +1070,196 @@ mod tests {
             0,
             "`--disable` must prevent `.curlrc` `location` from following redirects"
         );
+    }
+
+    /// Reads one request off `sock`: its head, and a body of its `Content-Length`.
+    async fn read_request(sock: &mut TcpStream) -> (String, Vec<u8>) {
+        let mut raw = Vec::new();
+        let mut scratch = [0u8; 4096];
+        let head_end = loop {
+            let n = sock.read(&mut scratch).await.expect("read request");
+            assert!(n > 0, "request ended inside its head");
+            raw.extend_from_slice(&scratch[..n]);
+            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                break pos + 4;
+            }
+        };
+        let head = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+        let body_len = head
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().expect("content-length"))
+            })
+            .unwrap_or(0);
+        while raw.len() < head_end + body_len {
+            let n = sock.read(&mut scratch).await.expect("read request body");
+            assert!(n > 0, "request ended inside its body");
+            raw.extend_from_slice(&scratch[..n]);
+        }
+        (head, raw[head_end..head_end + body_len].to_vec())
+    }
+
+    /// A plain-HTTP request through a loopback "proxy" that answers it as the origin would, so
+    /// it goes through curl.
+    fn via_curl(proxy: SocketAddr, path: &str, body: &'static [u8]) -> HttpRequestSpec {
+        HttpRequestSpec {
+            method: "POST",
+            url: format!("http://liftgate-test.invalid{path}"),
+            headers: vec![("Content-Type".to_owned(), "application/proto".to_owned())],
+            body: Some(Bytes::from_static(body)),
+            proxy: Some(ProxyUrl::try_new(format!("http://{proxy}")).expect("proxy URL")),
+            force_direct_proxy: false,
+            connect_timeout: Duration::from_secs(5),
+            total_timeout: Duration::from_secs(10),
+        }
+    }
+
+    /// The binary paths replace a removed `Send` trait bound, so their futures must stay `Send`.
+    fn require_send<F: Future + Send>(future: F) -> F {
+        future
+    }
+
+    #[tokio::test]
+    async fn send_bytes_over_curl_returns_every_status_and_rejects_cut_bodies() {
+        const REQUEST: &[u8] = &[0x00, 0x0a, 0x05, 0xff, 0x80, b'\r', b'\n', 0x00, 0xfe];
+        const REPLY: &[u8] = &[0x00, 0x00, 0x00, 0x00, 0x08, 0x96, 0x01, 0xff, 0x00, 0xfe];
+        const ERROR: &[u8] = br#"{"code":"resource_exhausted","message":"slow down"}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let proxy = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            let (head, body) = read_request(&mut sock).await;
+            assert!(head.starts_with("POST http://liftgate-test.invalid/ok HTTP/1.1\r\n"));
+            assert_eq!(body, REQUEST);
+            let reply_head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", REPLY.len());
+            sock.write_all(reply_head.as_bytes()).await.expect("head");
+            sock.write_all(REPLY).await.expect("body");
+
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            read_request(&mut sock).await;
+            let error_head = format!(
+                "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 4\r\nContent-Length: {}\r\n\r\n",
+                ERROR.len()
+            );
+            sock.write_all(error_head.as_bytes()).await.expect("head");
+            sock.write_all(ERROR).await.expect("body");
+
+            // Cut off inside a chunk: curl's output just ends, but curl exits with an error.
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            read_request(&mut sock).await;
+            sock.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nshort")
+                .await
+                .expect("cut body");
+        });
+
+        let ok = require_send(DefaultHttpTransport.send_bytes(via_curl(proxy, "/ok", REQUEST)))
+            .await
+            .expect("200");
+        assert_eq!((ok.status, ok.body.as_ref()), (200, REPLY));
+        let limited = DefaultHttpTransport
+            .send_bytes(via_curl(proxy, "/limited", b""))
+            .await
+            .expect("a 429 is still Ok");
+        assert_eq!(
+            limited,
+            HttpBytesResponse {
+                status: 429,
+                retry_after_ms: Some(4_000),
+                body: Bytes::from_static(ERROR),
+            }
+        );
+        let cut = DefaultHttpTransport
+            .send_bytes(via_curl(proxy, "/cut", b""))
+            .await;
+        assert!(
+            matches!(cut, Err(PlatformApiError::Transport { .. })),
+            "{cut:?}"
+        );
+        server.await.expect("server");
+    }
+
+    #[tokio::test]
+    async fn open_byte_stream_over_curl_streams_caps_error_bodies_and_stops_on_drop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let proxy = listener.local_addr().expect("addr");
+        let (next_tx, next_rx) = oneshot::channel::<()>();
+        let (closed_tx, closed_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            // The second chunk is sent only once the client has read the first.
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            read_request(&mut sock).await;
+            sock.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\n\x00\x01\xff\r\n",
+            )
+            .await
+            .expect("first chunk");
+            next_rx.await.expect("first chunk read");
+            sock.write_all(b"2\r\n{}\r\n0\r\n\r\n")
+                .await
+                .expect("last chunk");
+            drop(sock);
+
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            read_request(&mut sock).await;
+            let body = vec![b'x'; MAX_ERROR_BODY_BYTES + 1024];
+            let head = format!(
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            sock.write_all(head.as_bytes()).await.expect("head");
+            // curl may be gone before all of it is written.
+            let _ = sock.write_all(&body).await;
+            drop(sock);
+
+            // Endless: the connection closes only when curl dies.
+            let (mut sock, _) = listener.accept().await.expect("accept");
+            read_request(&mut sock).await;
+            sock.write_all(b"HTTP/1.1 200 OK\r\n\r\nfirst")
+                .await
+                .expect("first bytes");
+            let mut probe = [0u8; 64];
+            while sock.read(&mut probe).await.is_ok_and(|n| n > 0) {}
+            closed_tx.send(()).expect("closed");
+        });
+
+        let mut stream =
+            require_send(DefaultHttpTransport.open_byte_stream(via_curl(proxy, "/watch", &[0; 5])))
+                .await
+                .expect("200");
+        assert_eq!(stream.status, 200);
+        let first = stream.chunks_rx.recv().await.expect("first chunk");
+        assert_eq!(first.expect("first chunk").as_ref(), [0x00, 0x01, 0xff]);
+        next_tx.send(()).expect("server waits");
+        let mut rest = Vec::new();
+        while let Some(chunk) = stream.chunks_rx.recv().await {
+            rest.extend_from_slice(&chunk.expect("chunk"));
+        }
+        assert_eq!(rest, b"{}");
+
+        let mut denied = DefaultHttpTransport
+            .open_byte_stream(via_curl(proxy, "/denied", b""))
+            .await
+            .expect("a 401 is still Ok");
+        assert_eq!((denied.status, denied.retry_after_ms), (401, None));
+        let mut error_body = Vec::new();
+        while let Some(chunk) = denied.chunks_rx.recv().await {
+            error_body.extend_from_slice(&chunk.expect("error body"));
+        }
+        assert_eq!(error_body, vec![b'x'; MAX_ERROR_BODY_BYTES]);
+
+        let mut endless = DefaultHttpTransport
+            .open_byte_stream(via_curl(proxy, "/endless", b""))
+            .await
+            .expect("200");
+        let first = endless.chunks_rx.recv().await.expect("first bytes");
+        assert_eq!(first.expect("first bytes").as_ref(), b"first");
+        drop(endless);
+        timeout(Duration::from_secs(5), closed_rx)
+            .await
+            .expect("dropping the stream must kill curl")
+            .expect("server saw the close");
+        server.await.expect("server");
     }
 }

@@ -15,6 +15,7 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
   codex_app_server: "Codex App-Server",
   grok_acp: "Grok ACP",
   codebuddy_acp: "CodeBuddy Code ACP",
+  grok_bot: "Grok Bot",
 };
 
 const CANONICAL_DRIVER_ORDER: readonly string[] = [
@@ -25,6 +26,7 @@ const CANONICAL_DRIVER_ORDER: readonly string[] = [
   "codex_app_server",
   "grok_acp",
   "codebuddy_acp",
+  "grok_bot",
 ];
 
 const BUILTIN_IDS: ReadonlySet<string> = new Set([
@@ -34,6 +36,7 @@ const BUILTIN_IDS: ReadonlySet<string> = new Set([
   "gemini",
   "codex-app-server",
   "grok-acp",
+  "grok-bot",
 ]);
 
 export function driverLabel(driver: ProviderDriverKind): string {
@@ -77,9 +80,10 @@ const KNOWN_PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
   gemini: { id: "gemini", label: "Google Gemini API", short: "gemini", color: "#3b82f6" },
   "codex-app-server": { id: "codex-app-server", label: "Codex App-Server", short: "codex", color: "#14b8a6" },
   "grok-acp": { id: "grok-acp", label: "Grok ACP", short: "grok", color: "#8b5cf6" },
+  "grok-bot": { id: "grok-bot", label: "Grok Bot", short: "grok-bot", color: "#6366f1" },
 };
 
-const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp"];
+const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot"];
 
 /** Fallback swatches for custom providers, picked deterministically from the id. */
 const CUSTOM_COLORS = ["#64748b", "#e11d48", "#0ea5e9", "#a855f7", "#84cc16", "#f97316"];
@@ -153,24 +157,29 @@ export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /**
  * The terminal command that signs an instance in: the CLI's own login for agy and for Codex
- * without a key, otherwise a hidden key prompt. Codex `--cli` opts out of API-key auth and can
- * clear a stored key, so only CLI logins get it.
+ * without a key, Grok Bot's Cursor sign-in unless it reads a variable, otherwise a hidden key
+ * prompt. Codex `--cli` opts out of API-key auth and can clear a stored key, so only CLI logins
+ * get it.
  */
 export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" | "id" | "auth_source">): string {
-  return loginCommand(p.id, p.driver, p.auth_source === "cli/none");
+  return loginCommand(p.id, p.driver, opensLoginTerminal(p));
 }
 
-/** Drivers that sign in through their CLI when no key is given. */
-const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "grok_acp", "codebuddy_acp"]);
+/** Drivers that sign in through their CLI (Grok Bot: in the browser) when no key is given. */
+const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "grok_acp", "codebuddy_acp", "grok_bot"]);
 
-/** `lg provider login <id>`, with `--cli` for a Codex, Grok or CodeBuddy instance that signs in without a key. */
+/** `lg provider login <id>`, with `--cli` for a Codex, Grok, CodeBuddy or Grok Bot instance that signs in without a key. */
 export function loginCommand(id: string, driver: ProviderDriverKind, withoutKey: boolean): string {
   const cliLogin = CLI_LOGIN_DRIVERS.has(driver) && withoutKey;
   return `lg provider login ${id}${cliLogin ? " --cli" : ""}`;
 }
 
-/** Whether this kind of instance signs in through its CLI's login, which the gateway can open in a terminal. */
+/**
+ * Whether this kind of instance signs in through its CLI's login (Grok Bot: its Cursor sign-in),
+ * which the gateway can open in a terminal.
+ */
 export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source">): boolean {
+  if (p.driver === "grok_bot") return !p.auth_source.startsWith("env:");
   return p.driver === "agy_acp" || (CLI_LOGIN_DRIVERS.has(p.driver) && p.auth_source === "cli/none");
 }
 

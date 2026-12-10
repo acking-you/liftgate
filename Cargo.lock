@@ -9,6 +9,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "aead"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
+dependencies = [
+ "crypto-common",
+ "inout",
+]
+
+[[package]]
+name = "aes"
+version = "0.9.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
+dependencies = [
+ "cipher",
+ "cpubits",
+ "cpufeatures",
+]
+
+[[package]]
+name = "aes-gcm"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
+dependencies = [
+ "aead",
+ "aes",
+ "cipher",
+ "ctr",
+ "ctutils",
+ "ghash",
+]
+
+[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -72,6 +107,12 @@ dependencies = [
  "once_cell_polyfill",
  "windows-sys",
 ]
+
+[[package]]
+name = "anyhow"
+version = "1.0.105"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "approx"
@@ -164,6 +205,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "block-padding"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
+dependencies = [
+ "hybrid-array",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -191,6 +241,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cbc"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
+dependencies = [
+ "cipher",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -211,6 +270,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "rand_core",
+]
+
+[[package]]
+name = "cipher"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
+dependencies = [
+ "block-buffer",
+ "crypto-common",
+ "inout",
 ]
 
 [[package]]
@@ -263,6 +333,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
+name = "cmov"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -310,6 +386,12 @@ checksum = "633458d4ef8c78b72454de2d54fd6ab2e60f9e02be22f3c6104cdc8a4e0fceb9"
 dependencies = [
  "unicode-segmentation",
 ]
+
+[[package]]
+name = "cpubits"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
@@ -363,6 +445,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
  "hybrid-array",
+]
+
+[[package]]
+name = "ctr"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
+dependencies = [
+ "cipher",
+]
+
+[[package]]
+name = "ctutils"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+dependencies = [
+ "cmov",
 ]
 
 [[package]]
@@ -435,6 +535,7 @@ checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer",
  "crypto-common",
+ "ctutils",
 ]
 
 [[package]]
@@ -577,6 +678,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ghash"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
+dependencies = [
+ "polyval",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -592,6 +702,15 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
+name = "hmac"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
+dependencies = [
+ "digest",
+]
 
 [[package]]
 name = "http"
@@ -813,6 +932,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "inout"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
+dependencies = [
+ "block-padding",
+ "hybrid-array",
+]
+
+[[package]]
 name = "instability"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -898,7 +1027,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "liftgate"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "libc",
  "liftgate-tui",
@@ -909,21 +1038,21 @@ dependencies = [
 
 [[package]]
 name = "liftgate-acp-banners"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "tracing",
 ]
 
 [[package]]
 name = "liftgate-agy-home"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "liftgate-agy-instances"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-provider-instances",
  "liftgate-provider-registry",
@@ -934,14 +1063,14 @@ dependencies = [
 
 [[package]]
 name = "liftgate-api-catalog"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "liftgate-auto-update"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-harness",
  "liftgate-package-manager",
@@ -957,7 +1086,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-auto-update-tui"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "crossterm",
  "liftgate-auto-update",
@@ -969,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-cli-args"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "clap",
  "clap_complete",
@@ -980,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-cli-ui"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "comfy-table",
  "crossterm",
@@ -993,11 +1122,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-codemode-js"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "liftgate-codex-home"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "dunce",
  "junction",
@@ -1011,11 +1140,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-config-defaults"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "liftgate-context-capture"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -1027,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-core"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "dunce",
  "flate2",
@@ -1038,6 +1167,7 @@ dependencies = [
  "liftgate-desktop-catalog",
  "liftgate-display-format",
  "liftgate-executable-path",
+ "liftgate-grok-bot-auth",
  "liftgate-harness",
  "liftgate-launcher-history",
  "liftgate-provider-instances",
@@ -1063,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-desktop-catalog"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "base64",
  "liftgate-types",
@@ -1072,18 +1202,57 @@ dependencies = [
 
 [[package]]
 name = "liftgate-display-format"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "liftgate-executable-path"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "dunce",
 ]
 
 [[package]]
+name = "liftgate-grok-bot-auth"
+version = "0.3.26"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "base64",
+ "bytes",
+ "cbc",
+ "liftgate-http-transport",
+ "liftgate-process-group",
+ "liftgate-route-graph",
+ "liftgate-state-file",
+ "liftgate-types",
+ "pbkdf2",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+ "windows-sys",
+]
+
+[[package]]
+name = "liftgate-grok-bot-proto"
+version = "0.3.26"
+dependencies = [
+ "base64",
+ "bytes",
+ "flate2",
+ "prost",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "liftgate-grounding-redirect"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-http-transport",
  "liftgate-types",
@@ -1095,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-harness"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-codex-home",
  "liftgate-executable-path",
@@ -1110,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-http-transport"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "bytes",
  "liftgate-process-group",
@@ -1125,7 +1294,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-launcher-history"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -1134,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-login-sessions"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-provider-registry",
  "liftgate-types",
@@ -1145,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-mcp-gateway"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-api-catalog",
  "serde_json",
@@ -1153,14 +1322,14 @@ dependencies = [
 
 [[package]]
 name = "liftgate-media-retention"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-types",
 ]
 
 [[package]]
 name = "liftgate-package-manager"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-executable-path",
  "liftgate-types",
@@ -1169,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-process-group"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "libc",
  "thiserror",
@@ -1179,14 +1348,38 @@ dependencies = [
 
 [[package]]
 name = "liftgate-prompt-compact"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-ts-sdk-compact",
 ]
 
 [[package]]
+name = "liftgate-provider-grok-bot"
+version = "0.3.26"
+dependencies = [
+ "base64",
+ "bytes",
+ "liftgate-grok-bot-auth",
+ "liftgate-grok-bot-proto",
+ "liftgate-http-transport",
+ "liftgate-provider-stateful",
+ "liftgate-route-graph",
+ "liftgate-tool-parser",
+ "liftgate-tool-virtualizer",
+ "liftgate-types",
+ "prost",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-provider-http"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "bytes",
  "liftgate-http-transport",
@@ -1198,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-instances"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-agy-home",
  "liftgate-types",
@@ -1206,7 +1399,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-quota"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-agy-home",
  "liftgate-provider-stateful",
@@ -1221,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-registry"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "dunce",
  "liftgate-provider-instances",
@@ -1235,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-provider-stateful"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "bytes",
  "liftgate-process-group",
@@ -1250,11 +1443,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-proxy-env"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "liftgate-proxy-registry"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-state-file",
  "liftgate-types",
@@ -1266,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-quota-ledger"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-state-file",
  "liftgate-types",
@@ -1277,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-resumable-sessions"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-state-file",
  "liftgate-types",
@@ -1289,7 +1482,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-route-graph"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -1299,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-route-orchestrator"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-route-graph",
  "liftgate-types",
@@ -1310,7 +1503,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-routing"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-route-graph",
  "liftgate-route-orchestrator",
@@ -1326,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-routing-cli"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "comfy-table",
  "liftgate-api-catalog",
@@ -1344,7 +1537,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-routing-store"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-route-graph",
  "liftgate-state-file",
@@ -1357,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-scheduler"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "indexmap",
  "liftgate-timing-wheel",
@@ -1366,7 +1559,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-server"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "axum",
  "bytes",
@@ -1378,11 +1571,13 @@ dependencies = [
  "liftgate-context-capture",
  "liftgate-desktop-catalog",
  "liftgate-executable-path",
+ "liftgate-grok-bot-auth",
  "liftgate-grounding-redirect",
  "liftgate-launcher-history",
  "liftgate-login-sessions",
  "liftgate-mcp-gateway",
  "liftgate-media-retention",
+ "liftgate-provider-grok-bot",
  "liftgate-provider-http",
  "liftgate-provider-instances",
  "liftgate-provider-quota",
@@ -1414,11 +1609,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-session-aliases"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "liftgate-session-registry"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-route-graph",
  "liftgate-state-file",
@@ -1430,7 +1625,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-state-file"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -1440,7 +1635,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-task-runner"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-scheduler",
  "tokio",
@@ -1448,11 +1643,11 @@ dependencies = [
 
 [[package]]
 name = "liftgate-timing-wheel"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "liftgate-tool-failures"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -1463,7 +1658,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-tool-parser"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-codemode-js",
  "liftgate-v4a",
@@ -1473,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-tool-virtualizer"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-types",
  "serde",
@@ -1482,18 +1677,18 @@ dependencies = [
 
 [[package]]
 name = "liftgate-transfer-progress"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "liftgate-ts-sdk-compact"
-version = "0.3.25"
+version = "0.3.26"
 
 [[package]]
 name = "liftgate-tui"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "clap",
  "comfy-table",
@@ -1519,7 +1714,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-types"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-codemode-js",
  "liftgate-config-defaults",
@@ -1533,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-usage-ledger"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "liftgate-state-file",
  "liftgate-types",
@@ -1545,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-v4a"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -1553,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "liftgate-workbuddy-home"
-version = "0.3.25"
+version = "0.3.26"
 dependencies = [
  "dunce",
  "junction",
@@ -1785,6 +1980,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pbkdf2"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
+dependencies = [
+ "digest",
+ "hmac",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1795,6 +2000,17 @@ name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+
+[[package]]
+name = "polyval"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
+dependencies = [
+ "cpubits",
+ "cpufeatures",
+ "universal-hash",
+]
 
 [[package]]
 name = "portable-atomic"
@@ -1824,6 +2040,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "prost"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "528ac67416ff8646872a3c02cad9cc4ee5dc9f9540c9b10771855c95cb2e5ae1"
+dependencies = [
+ "bytes",
+ "prost-derive",
+]
+
+[[package]]
+name = "prost-derive"
+version = "0.14.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
+dependencies = [
+ "anyhow",
+ "itertools",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2059,6 +2298,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7523beb55eece201a2356bee0bbca0d1ab466c14c07703b2e0ee6d42cb0c2c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
 ]
 
 [[package]]
@@ -2493,6 +2743,16 @@ name = "unicode-width"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ca718471876992059f251e33aafc334346ada08042b7661dd1fe313a9bced557"
+
+[[package]]
+name = "universal-hash"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
+dependencies = [
+ "crypto-common",
+ "ctutils",
+]
 
 [[package]]
 name = "url"

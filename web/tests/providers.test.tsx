@@ -62,7 +62,7 @@ test("the flow groups its tabs by sign-in and shows one lane's instances, the li
     </I18nProvider>,
   );
   // A tab for every kind, grouped by how it signs in; Antigravity is selected and counts its three instances.
-  expect(html.match(/role="tab"/g)).toHaveLength(8);
+  expect(html.match(/role="tab"/g)).toHaveLength(9);
   for (const group of ["Sign in", "Official API key", "Custom"]) expect(html).toContain(`>${group}</span>`);
   expect(html).toMatch(/aria-selected="true"[^>]*>[^]*?Antigravity[^]*?>3</);
   // The self-hosted endpoint is a custom URL, not an OpenAI instance.
@@ -86,7 +86,7 @@ test("lanes split API instances by endpoint, open on the default and forks get a
     profile("agy", "agy_acp", { active: true }),
   ];
   expect(laneGroups(providers)).toEqual([
-    { group: "login", lanes: ["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp"] },
+    { group: "login", lanes: ["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp", "grok_bot"] },
     { group: "official", lanes: ["openai_responses", "anthropic_messages", "google_gemini"] },
     { group: "custom", lanes: ["custom"] },
   ]);
@@ -148,12 +148,22 @@ test("deleting an instance takes its own sign-in and key, never a shared or chos
 
 test("each kind of instance signs in its own way", () => {
   const kind = (driver: ProviderTelemetrySummary["driver"], auth_source: string) =>
-    signInKind({ driver, auth_source, family: driver.endsWith("_acp") || driver === "codex_app_server" ? "stateful_session" : "stateless_http" });
+    signInKind({
+      driver,
+      auth_source,
+      family:
+        driver.endsWith("_acp") || driver === "codex_app_server" || driver === "grok_bot"
+          ? "stateful_session"
+          : "stateless_http",
+    });
   expect(kind("agy_acp", "cli/none")).toBe("login");
   expect(kind("codex_app_server", "cli/none")).toBe("login");
   expect(kind("codex_app_server", "stored:vault")).toBe("key");
   expect(kind("grok_acp", "cli/none")).toBe("login");
   expect(kind("grok_acp", "stored:vault")).toBe("key");
+  expect(kind("grok_bot", "cli/none")).toBe("login");
+  expect(kind("grok_bot", "stored:vault")).toBe("login");
+  expect(kind("grok_bot", "env:CURSOR_ACCESS_TOKEN")).toBe("key");
   expect(kind("openai_responses", "env:OPENAI_API_KEY")).toBe("key");
   expect(kind("openai_responses", "cli/none")).toBeNull();
 });
@@ -217,4 +227,11 @@ test("Codex key-based profiles are not prompted to clear their key by switching 
   expect(providerLoginCommand({ id: "grok-2", driver: "grok_acp", auth_source: "cli/none" })).toBe("lg provider login grok-2 --cli");
   expect(opensLoginTerminal({ driver: "grok_acp", auth_source: "cli/none" })).toBe(true);
   expect(providerLoginCommand({ id: "grok-3", driver: "grok_acp", auth_source: "stored:vault" })).toBe("lg provider login grok-3");
+  // Grok Bot signs in through Cursor unless its instance is bound to a variable.
+  expect(providerLoginCommand({ id: "grok-bot", driver: "grok_bot", auth_source: "cli/none" })).toBe("lg provider login grok-bot --cli");
+  expect(opensLoginTerminal({ driver: "grok_bot", auth_source: "cli/none" })).toBe(true);
+  expect(providerLoginCommand({ id: "grok-bot-2", driver: "grok_bot", auth_source: "stored:vault" })).toBe("lg provider login grok-bot-2 --cli");
+  expect(opensLoginTerminal({ driver: "grok_bot", auth_source: "stored:vault" })).toBe(true);
+  expect(providerLoginCommand({ id: "grok-bot-env", driver: "grok_bot", auth_source: "env:CURSOR_ACCESS_TOKEN" })).toBe("lg provider login grok-bot-env");
+  expect(opensLoginTerminal({ driver: "grok_bot", auth_source: "env:CURSOR_ACCESS_TOKEN" })).toBe(false);
 });

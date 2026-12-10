@@ -13,14 +13,31 @@ pub fn provider_instance_dir(state_root: &Path, id: &ProviderId) -> PathBuf {
     state_root.join("providers").join(id.as_str())
 }
 
-/// How a new instance signs in: a local CLI logs in again in the instance's own directory, and
-/// an API needs a key of its own. Never another instance's key, login or environment variable.
+/// How a new instance signs in: a local CLI logs in again in the instance's own directory, an
+/// API needs a key of its own, and Grok Bot (no CLI) a Cursor sign-in of its own in the vault.
+/// Never another instance's key, login or environment variable.
 #[must_use]
 pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
-    match driver.family() {
-        ProviderFamily::StatefulSession => ApiKeySource::None,
-        ProviderFamily::StatelessHttp => ApiKeySource::Stored,
+    match driver {
+        ProviderDriverKind::AgyAcp
+        | ProviderDriverKind::CodexAppServer
+        | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp => ApiKeySource::None,
+        ProviderDriverKind::GrokBot
+        | ProviderDriverKind::OpenAiResponses
+        | ProviderDriverKind::AnthropicMessages
+        | ProviderDriverKind::GoogleGemini => ApiKeySource::Stored,
     }
+}
+
+/// Whether a Grok Bot `profile` signs in with Grok Bot.app's own sign-in. Only the built-in
+/// instance and forks of an instance that does may; any other signs in through the browser or
+/// an environment token, since it never takes another instance's login. No I/O.
+#[must_use]
+pub fn grok_bot_uses_desktop_sign_in(profile: &ProviderProfileConfig) -> bool {
+    profile.driver == ProviderDriverKind::GrokBot
+        && profile.auth == ApiKeySource::None
+        && (profile.is_builtin_default() || profile.cli_default_state)
 }
 
 /// A fresh instance of `driver` named `id`: the driver's defaults and a sign-in of its own,
@@ -59,6 +76,8 @@ pub fn fork(
         } else if !source.uses_default_isolated_dir() {
             fork.cli_default_state = true;
         }
+    } else if grok_bot_uses_desktop_sign_in(source) {
+        fork.cli_default_state = true;
     }
     fork
 }
@@ -86,9 +105,11 @@ pub fn uses_installation_launch(p: &ProviderProfileConfig, state_root: Option<&P
             .is_none_or(|dir| is_managed_dir(state_root, dir))
 }
 
-/// Dashboard login starts only the installation's own CLI sign-in (`agy acp --login`, or
-/// `codex login` / `grok login` / an interactive `codebuddy` for an instance without an API key) in the instance's managed
-/// state location. Custom launch profiles sign in through the interactive CLI.
+/// Dashboard login starts only the installation's own sign-in (`agy acp --login`, `codex login`
+/// / `grok login` / an interactive `codebuddy` for an instance without an API key, or Grok Bot's
+/// browser sign-in for one without an environment token) in the instance's managed state
+/// location, on the driver's own endpoint. Custom launch profiles sign in through the interactive
+/// CLI.
 #[must_use]
 pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
     let cli_login = match p.driver {
@@ -102,6 +123,7 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
         | ProviderDriverKind::CodeBuddyAcp => p.auth == ApiKeySource::None,
+        ProviderDriverKind::GrokBot => !matches!(p.auth, ApiKeySource::Env { .. }),
         ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
@@ -109,7 +131,9 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
     cli_login
         && uses_installation_launch(p, state_root)
         && p.proxy.is_none()
-        && p.endpoint.is_none()
+        && p.endpoint.as_deref().is_none_or(|endpoint| {
+            Some(endpoint.trim().trim_end_matches('/')) == p.driver.default_endpoint()
+        })
 }
 
 enum DirArg<'a> {
@@ -196,6 +220,7 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
         ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR"],
         ProviderDriverKind::AgyAcp
+        | ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => &[],

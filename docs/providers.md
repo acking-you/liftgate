@@ -3,7 +3,8 @@
 Liftgate started as a way to put Google Antigravity behind standard APIs. Since
 0.3.0 the same gateway can route any harness to **any provider**: Antigravity,
 the OpenAI, Anthropic and Gemini platform APIs, local CLI agents (`codex
-app-server`, `grok`, `codebuddy`), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
+app-server`, `grok`, `codebuddy`), Grok Bot (`grok-bot`, over Cursor's `GrokBotService`
+Connect RPC), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
 (vLLM, LM Studio, a company proxy). The harness keeps speaking OpenAI Responses
 or Anthropic Messages to Liftgate; Liftgate translates, optimizes, and forwards.
 
@@ -22,7 +23,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok, CodeBuddy), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, CodeBuddy, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -82,7 +83,26 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `gemini` | HTTP API | Gemini `streamGenerateContent` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` or `lg provider login gemini` |
 | `codex-app-server` | local CLI session | `codex app-server` (stdio JSON-RPC) | the Codex CLI's own login, or a stored OpenAI key |
 | `grok-acp` | local CLI session | `grok agent stdio` (ACP) | the `grok` CLI's own login, or a stored / exported `XAI_API_KEY` |
+| `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | the Grok Bot desktop app's sign-in, or Cursor's browser login via `lg provider login` |
 | `codebuddy` | local CLI session | `codebuddy --acp` (CodeBuddy Code, ACP) | the `codebuddy` CLI's own login (a WorkBuddy / CodeBuddy plan), or a stored `CODEBUDDY_API_KEY` |
+
+**Grok Bot (`grok-bot`).** Grok Bot has no public API or local CLI server, so
+Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
+`https://api2.cursor.sh`, the way the Grok Bot desktop app does. Grok Bot picks
+its cloud model itself, so an instance offers two models: `grok-bot-auto` for
+coding harnesses, and `grok-bot-chat` for plain chat with Grok Bot's own web
+and X search and none of the harness's tools or instructions (the instance
+option `extra.native_chat: true`, a toggle in the dashboard editor, does the
+same for every model). The built-in `grok-bot` instance and its forks use the
+desktop app's sign-in (`sand-secrets.json`; the gateway reads it on demand, which
+may show a keychain prompt, and never refreshes it). Any other instance signs in with
+Cursor's browser login: `lg provider login grok-bot-2 --driver grok_bot` (or
+**Sign in** in the dashboard) stores the credential in `credentials.json` and
+refreshes it there. Each session runs on a hidden bot of its own, kept while the
+conversation continues and deleted afterwards. Harness tools reach the bot as a
+desktop MCP server named `lg` (shell, file, message and URL operations stay off,
+so commands run only in your harness); where the bot cannot attach it, the tools
+are described in the prompt and its XML tool calls are parsed from its reply.
 
 ### CodeBuddy (WorkBuddy plans)
 
@@ -234,6 +254,7 @@ lg oc  --provider gemini         # OpenCode
 lg omp -P my-vllm --opt passthrough
 lg pi  -P codex-app-server       # Pi
 lg dsh -P grok-acp               # DeepSeek Harness
+lg cx  -P grok-bot               # Codex CLI on Grok Bot (Cursor RPC)
 ```
 
 `-P` is uppercase on purpose: lowercase `-p` always belongs to the harness
@@ -315,13 +336,14 @@ running, every change is hot-reloaded. Against a remote gateway (`lg remote
 while profiles and keys must be edited on the gateway host.
 
 **Plan quota.** For subscription providers (`agy`, `codex-app-server`,
-`grok-acp`), the dashboard's **Usage** view shows, on its **Plan quota** tab, the plan
+`grok-acp`, `grok-bot`), the dashboard's **Usage** view shows, on its **Plan quota** tab, the plan
 allowance that is left in each window (5-hour, weekly, billing period), when it resets, and any
 credits. The gateway reads it through each CLI's own official interface and
 login: `agy usage --json` (no model turn; signed out it fails instead of opening a sign-in, and an
 isolated instance reads it in its own home),
-`codex app-server` `account/rateLimits/read`, and `grok usage --json` (Grok Build 2,
-read with the instance's own `GROK_HOME`). On-demand answers are cached for a minute. CodeBuddy has no such
+`codex app-server` `account/rateLimits/read`, `grok usage --json` (Grok Build 2,
+read with the instance's own `GROK_HOME`), and Grok Bot's
+`DashboardService/GetSandUsageStatus`. On-demand answers are cached for a minute. CodeBuddy has no such
 interface: it shows the last quota a refused request reported. API-key logins have no plan
 quota and are not shown. The data is also available from
 `GET /api/telemetry/quota` (see the [API reference](api.md)).
@@ -401,11 +423,11 @@ header). Changes never affect sessions already running.
 
 ## How providers differ under the hood
 
-| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
+| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `grok-bot`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
-| Process | one supervised child per session (process group / Job Object), in an isolated empty directory | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
-| Reuse | warm session pool; only the new turn is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy`/`grok`/`codebuddy`: loopback MCP (`mcp_lg_*`, CodeBuddy `mcp__lg__*`); `codex`: dynamic tools | native API tools, unprefixed |
+| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
+| Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
+| Tools | `agy`/`grok`/`codebuddy`: loopback MCP (`mcp_lg_*`, CodeBuddy `mcp__lg__*`); `codex`: dynamic tools; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |

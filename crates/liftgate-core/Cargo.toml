@@ -13,6 +13,7 @@ default = []
 [dependencies]
 liftgate-provider-instances = { workspace = true }
 liftgate-provider-quota = { workspace = true }
+liftgate-grok-bot-auth = { workspace = true }
 liftgate-proxy-registry = { workspace = true }
 liftgate-transfer-progress.workspace = true
 liftgate-proxy-env.workspace = true
