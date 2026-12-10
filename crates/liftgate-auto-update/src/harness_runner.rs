@@ -298,11 +298,48 @@ pub(crate) fn detect_package_manager_fallback_with(
         || path_str.contains("/Caskroom/")
         || path_str.contains("/linuxbrew/");
 
+    if target == AutoUpdateTarget::Claude {
+        if is_homebrew {
+            return find_tool("brew")
+                .map(|brew| (brew, vec!["upgrade".to_owned(), "claude-code".to_owned()]));
+        }
+        // Only fall back to a Node package manager for Claude Code when the resolved
+        // binary/script comes from `@anthropic-ai/claude-code`, and only invoke the
+        // package manager that owns the install so native or differently managed
+        // installs are never shadowed by a second global copy.
+        if !has_path_marker("@anthropic-ai/claude-code") {
+            return None;
+        }
+        let pkg = "@anthropic-ai/claude-code@latest";
+        return if has_path_marker("/pnpm/") || has_path_marker("/.pnpm/") {
+            find_tool("pnpm").map(|pnpm| {
+                (
+                    pnpm,
+                    vec!["add".to_owned(), "-g".to_owned(), pkg.to_owned()],
+                )
+            })
+        } else if has_path_marker("/.bun/") || has_path_marker("/bun/") {
+            find_tool("bun").map(|bun| {
+                (
+                    bun,
+                    vec!["install".to_owned(), "-g".to_owned(), pkg.to_owned()],
+                )
+            })
+        } else {
+            find_tool("npm").map(|npm| {
+                (
+                    npm,
+                    vec!["install".to_owned(), "-g".to_owned(), pkg.to_owned()],
+                )
+            })
+        };
+    }
+
     let brew_package = match target {
         AutoUpdateTarget::Codex => Some("codex"),
-        AutoUpdateTarget::Claude => Some("claude-code"),
         AutoUpdateTarget::Opencode => Some("opencode"),
-        AutoUpdateTarget::Omp
+        AutoUpdateTarget::Claude
+        | AutoUpdateTarget::Omp
         | AutoUpdateTarget::Pi
         | AutoUpdateTarget::Dsh
         | AutoUpdateTarget::Liftgate
@@ -322,12 +359,6 @@ pub(crate) fn detect_package_manager_fallback_with(
             "@earendil-works/pi-coding-agent@latest"
         }),
         AutoUpdateTarget::Dsh => Some("@deepseek-ai/dsh@latest"),
-        // Only fall back to a Node package manager for Claude Code when the resolved
-        // binary/script comes from `@anthropic-ai/claude-code` so native installs are
-        // never shadowed by an extra global npm copy.
-        AutoUpdateTarget::Claude if has_path_marker("@anthropic-ai/claude-code") => {
-            Some("@anthropic-ai/claude-code@latest")
-        }
         _ => None,
     };
 

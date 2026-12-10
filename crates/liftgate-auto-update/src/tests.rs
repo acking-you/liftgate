@@ -501,3 +501,67 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
         ))
     );
 }
+
+#[test]
+fn claude_package_manager_fallback_returns_none_when_owning_manager_is_missing() {
+    use crate::harness_runner::detect_package_manager_fallback_with;
+    use liftgate_harness::ResolvedCommand;
+
+    let without = |missing: &'static str| {
+        move |name: &str| (name != missing).then(|| PathBuf::from(format!("/usr/bin/{name}")))
+    };
+
+    // pnpm-owned Claude must not fall through to npm or bun when pnpm is missing
+    let pnpm_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/home/user/.local/share/pnpm/global/5/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &pnpm_claude,
+            without("pnpm"),
+        ),
+        None
+    );
+
+    // bun-owned Claude must not fall through to npm or pnpm when bun is missing
+    let bun_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/home/user/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(AutoUpdateTarget::Claude, &bun_claude, without("bun"),),
+        None
+    );
+
+    // npm-owned Claude must not fall through to pnpm or bun when npm is missing
+    let npm_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/home/user/.local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(AutoUpdateTarget::Claude, &npm_claude, without("npm"),),
+        None
+    );
+
+    // Homebrew-owned Claude must not fall through to a Node package manager when brew is missing
+    let brew_claude = ResolvedCommand {
+        program: PathBuf::from("/opt/homebrew/Cellar/claude-code/2.1.334/bin/claude"),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &brew_claude,
+            without("brew"),
+        ),
+        None
+    );
+}
