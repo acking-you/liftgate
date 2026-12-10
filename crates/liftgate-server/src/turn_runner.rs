@@ -47,10 +47,11 @@ use crate::{
     acp_client::AcpBackend,
     error::{AcpError, GatewayError},
     mcp_bridge::{
-        ACP_MCP_TOOL_PREFIX, CALL_CLIENT_TOOL_MCP_NAME, IncomingMcpToolCall, LocalReplyKind,
-        LoopbackMcpServer, McpContentItem, McpSessionHandle, McpToolCallReply,
-        NAMESPACE_HUB_MCP_PREFIX, ProtocolHint, READ_CONTEXT_SPILL_MCP_NAME, ResolvedMcpIncoming,
-        SEARCH_CLIENT_TOOLS_MCP_NAME, detect_harness, strip_call_prefix,
+        ACP_LAZY_MCP_CALL_TOOL, ACP_MCP_TOOL_PREFIX, CALL_CLIENT_TOOL_MCP_NAME,
+        IncomingMcpToolCall, LOOPBACK_MCP_SERVER_NAME, LocalReplyKind, LoopbackMcpServer,
+        McpContentItem, McpSessionHandle, McpToolCallReply, NAMESPACE_HUB_MCP_PREFIX, ProtocolHint,
+        READ_CONTEXT_SPILL_MCP_NAME, ResolvedMcpIncoming, SEARCH_CLIENT_TOOLS_MCP_NAME,
+        detect_harness, strip_call_prefix,
     },
     session_pool::{
         CommittedSessionTurn, IdleCheckoutGuard, IdleSessionEntry, McpDriverCommand,

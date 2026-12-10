@@ -797,14 +797,23 @@ fn first_activity_budget_scales_with_resident_context_up_to_its_ceilings() {
     );
 }
 
+/// The bare `lg` tool `extract_acp_lg_mcp_tool_name` reads from a notification whose `rawInput` and
+/// `args` carry these JSON texts.
+fn lg_tool_of(name: &str, raw_input: Option<&str>, args: Option<&str>) -> Option<String> {
+    let raw_input = raw_input.map(|text| RawValue::from_string(text.to_owned()).unwrap());
+    let args = args.map(|text| RawValue::from_string(text.to_owned()).unwrap());
+    extract_acp_lg_mcp_tool_name(name, raw_input.as_deref(), args.as_deref())
+        .map(std::borrow::Cow::into_owned)
+}
+
 #[test]
-fn extract_acp_lg_mcp_tool_name_recognizes_eager_prefix_and_agy_lazy_call_mcp_tool() {
+fn acp_lg_tool_name_reads_eager_prefix_and_agy_lazy_call_mcp_tool() {
     assert_eq!(
-        updates::extract_acp_lg_mcp_tool_name("mcp_lg_exec", None, None).as_deref(),
+        lg_tool_of("mcp_lg_exec", None, None).as_deref(),
         Some("exec")
     );
     assert_eq!(
-        updates::extract_acp_lg_mcp_tool_name(
+        lg_tool_of(
             "call_mcp_tool",
             Some(r#"{"ServerName":"lg","ToolName":"read_context_spill","Arguments":{"path":"a"}}"#),
             None,
@@ -813,26 +822,79 @@ fn extract_acp_lg_mcp_tool_name_recognizes_eager_prefix_and_agy_lazy_call_mcp_to
         Some("read_context_spill")
     );
     assert_eq!(
-        updates::extract_acp_lg_mcp_tool_name(
+        lg_tool_of(
             "call_mcp_tool",
             None,
             Some(r#"{"ServerName":"lg","ToolName":"mcp_lg_exec","Arguments":{"code":"1"}}"#),
         )
         .as_deref(),
-        Some("exec")
+        Some("exec"),
+        "a wire-prefixed `ToolName` names the bare tool"
     );
-    // Non-`lg` MCP servers and unrelated ACP host tools must not be classified as `lg` calls.
     assert_eq!(
-        updates::extract_acp_lg_mcp_tool_name(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"mcp_lg_\u0065xec"}"#),
+            None
+        )
+        .as_deref(),
+        Some("exec"),
+        "an escaped `ToolName` is unescaped before the prefix is stripped"
+    );
+    assert_eq!(
+        lg_tool_of("call_mcp_tool", None, None).as_deref(),
+        Some("call_mcp_tool"),
+        "a lazy call whose arguments have not arrived yet still belongs to `lg`"
+    );
+    assert_eq!(
+        lg_tool_of(
             "call_mcp_tool",
             Some(r#"{"ServerName":"other","ToolName":"exec"}"#),
-            None,
+            None
+        ),
+        None
+    );
+    assert_eq!(lg_tool_of("search_web", None, None), None);
+}
+
+#[test]
+fn acp_lg_tool_name_reads_the_server_from_both_fields_before_the_tool() {
+    // `rawInput` names only the tool, `args` names another server: the call is not `lg`'s.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"exec"}"#),
+            Some(r#"{"ServerName":"other","ToolName":"exec","Arguments":{}}"#),
         ),
         None
     );
     assert_eq!(
-        updates::extract_acp_lg_mcp_tool_name("search_web", None, None),
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"other"}"#),
+            Some(r#"{"ToolName":"exec"}"#),
+        ),
         None
+    );
+    // Either field may name `lg` while the other names the tool.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"apply_patch"}"#),
+            Some(r#"{"ServerName":"lg"}"#),
+        )
+        .as_deref(),
+        Some("apply_patch")
+    );
+    // A field that is not a JSON object decides nothing.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#""exec""#),
+            Some(r#"{"ServerName":"lg","ToolName":"exec"}"#),
+        )
+        .as_deref(),
+        Some("exec")
     );
 }
 

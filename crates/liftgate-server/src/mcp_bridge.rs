@@ -20,10 +20,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-/// MCP `initialize.result.instructions` returned by `LoopbackMcpServer` (`# lg`) and injected by
-/// ACP hosts (`agy`, `grok`) into their `<mcp_servers>` system prompt section.
-pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
-
 pub use liftgate_tool_virtualizer::{
     CALL_CLIENT_TOOL_MCP_NAME, CatalogDescription, ClaudeCodeToolProfile, CodexToolProfile,
     DetectedHarness, GenericToolProfile, HarnessToolProfile, LocalReplyKind, MAX_NATIVE_MCP_TOOLS,
@@ -52,6 +48,14 @@ pub const LOOPBACK_MCP_SERVER_NAME: &str = "lg";
 
 /// Prefix injected by `agy acp` onto tools exposed by [`LOOPBACK_MCP_SERVER_NAME`].
 pub const ACP_MCP_TOOL_PREFIX: &str = "mcp_lg_";
+
+/// `agy acp`'s built-in tool (1.5.28+) that calls a tool of an MCP server it lists under `Lazy:`
+/// in `<mcp_servers>` (`ServerName`, unprefixed `ToolName`, `Arguments`).
+pub const ACP_LAZY_MCP_CALL_TOOL: &str = "call_mcp_tool";
+
+/// MCP `initialize.result.instructions` of [`LoopbackMcpServer`], which ACP hosts (`agy`, `grok`)
+/// put in the `<mcp_servers>` section of their system prompt.
+pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
 
 const INITIAL_MCP_BODY_ALLOC_CAP: usize = 64 * 1024;
 const MCP_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
