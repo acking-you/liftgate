@@ -182,7 +182,8 @@ impl GrokBotRuntimeError {
             Self::ConnectRpc { error, .. } => {
                 // Only `ConnectErrorCode::Unavailable` without a non-retryable / rate-limit / quota detail
                 // is eligible for idempotent RPC retry.
-                error.is_retryable()
+                error.http_status != Some(429)
+                    && error.is_retryable()
                     && matches!(
                         classify_connect_wire_error(error),
                         ErrorClass::UpstreamUnavailable | ErrorClass::Connection
@@ -1133,6 +1134,23 @@ mod tests {
         use ErrorDetailsCode::{
             BadModelName, BadRequest, CustomMessage, ProUserUsageLimit, ProviderError,
         };
+        for (details, expected) in [
+            (&[][..], ErrorClass::RateLimited),
+            (
+                &[ErrorDetailsCode::NetworkError][..],
+                ErrorClass::Connection,
+            ),
+        ] {
+            let err = rpc(
+                ConnectErrorCode::Unavailable,
+                Some(429),
+                "temporary",
+                details,
+            );
+            assert_eq!(err.error_class(), expected);
+            assert_eq!(err.retry_after_ms(), Some(4_000));
+            assert!(!err.is_retryable());
+        }
         let generic = [
             ErrorDetailsCode::Internal,
             ProviderError,
