@@ -774,3 +774,232 @@ async fn gemini_flushes_buffered_text_before_thought_and_search_events() {
     }
     upstream.await.unwrap();
 }
+
+#[tokio::test]
+async fn gemini_stateless_api_keeps_large_tool_output_inline_by_default_and_spills_only_when_forced()
+ {
+    use liftgate_types::provider::OptimizationPolicy;
+
+    let large_tool_output = format!(
+        "{}\nMIDDLE_NEEDLE_LINE: exact stateless payload\n{}",
+        "head_line_0123456789\n".repeat(600),
+        "tail_line_0123456789\n".repeat(600),
+    );
+    assert!(
+        large_tool_output.len() > 24 * 1024,
+        "payload must exceed 16 KiB opt-in spill threshold"
+    );
+    let expected_spill_path = liftgate_types::session_key::format_content_addressed_spill_filename(
+        "tool output",
+        &large_tool_output,
+    );
+    let spill_path_srv = expected_spill_path.clone();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen_reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_srv = Arc::clone(&seen_reqs);
+
+    let upstream = tokio::spawn(async move {
+        // 1. Default `gemini` (`Optimized`, `spill_truncation: None`): single upstream turn with
+        // full >24 KiB tool output inline and NO `read_context_spill` tool injected.
+        let (mut s1, _) = listener.accept().await.unwrap();
+        let req1 = read_raw_http_body(&mut s1).await;
+        seen_srv.lock().unwrap().push(req1);
+        let sse1 = concat!(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"inline verified\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":900,\"candidatesTokenCount\":5}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s1.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse1}").as_bytes(),
+        )
+        .await
+        .unwrap();
+        drop(s1);
+
+        // 2. Explicit `gemini-spill` (`spill_truncation: Some(true)`): middle is omitted on step 0,
+        // `read_context_spill` is mounted, and Gemini reads the omitted needle in 0-RTT.
+        let (mut s2, _) = listener.accept().await.unwrap();
+        let req2 = read_raw_http_body(&mut s2).await;
+        seen_srv.lock().unwrap().push(req2);
+        let sse2 = format!(
+            "data: {{\"candidates\":[{{\"content\":{{\"role\":\"model\",\"parts\":[{{\"functionCall\":{{\"name\":\"read_context_spill\",\"args\":{{\"path\":\"{spill_path_srv}\",\"query\":\"MIDDLE_NEEDLE_LINE\"}}}},\"thoughtSignature\":\"sig_spill_1\"}}]}},\"finishReason\":\"STOP\"}}],\"usageMetadata\":{{\"promptTokenCount\":400,\"candidatesTokenCount\":12}}}}\n\ndata: [DONE]\n\n"
+        );
+        s2.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse2}").as_bytes(),
+        )
+        .await
+        .unwrap();
+        drop(s2);
+
+        let (mut s3, _) = listener.accept().await.unwrap();
+        let req3 = read_raw_http_body(&mut s3).await;
+        seen_srv.lock().unwrap().push(req3);
+        let sse3 = concat!(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"spilled needle recovered\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":450,\"candidatesTokenCount\":6}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        s3.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse3}").as_bytes(),
+        )
+        .await
+        .unwrap();
+        drop(s3);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("lg-gem-spill-{}", uuid::Uuid::new_v4()));
+    let mut cfg = ProviderRegistryConfig::default();
+    let mut gem_default =
+        ProviderProfileConfig::builtin(ProviderId::gemini(), ProviderDriverKind::GoogleGemini);
+    gem_default.endpoint = Some(format!("http://{addr}"));
+    gem_default.auth = ApiKeySource::None;
+    cfg.upsert(gem_default);
+
+    let mut gem_forced = ProviderProfileConfig::builtin(
+        ProviderId::try_new("gemini-spill").unwrap(),
+        ProviderDriverKind::GoogleGemini,
+    );
+    gem_forced.endpoint = Some(format!("http://{addr}"));
+    gem_forced.auth = ApiKeySource::None;
+    gem_forced.optimization = Some(OptimizationPolicy {
+        spill_truncation: Some(true),
+        ..OptimizationPolicy::optimized()
+    });
+    cfg.upsert(gem_forced);
+
+    let (router, telemetry) = build_test_router(
+        ProviderRuntimeRegistry::in_memory(cfg, None),
+        Some(tmp_dir.clone()),
+    );
+
+    let req_body = json!({
+        "model": "gemini-4-carbon",
+        "stream": false,
+        "tools": [{
+            "type": "function",
+            "name": "exec_command",
+            "description": "Run shell command",
+            "parameters": {
+                "type": "object",
+                "properties": { "cmd": { "type": "string" } },
+                "required": ["cmd"]
+            }
+        }],
+        "input": [
+            { "role": "user", "content": "Inspect build output" },
+            {
+                "type": "function_call",
+                "call_id": "call_big_1",
+                "name": "exec_command",
+                "arguments": "{\"cmd\":\"cargo test\"}"
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "call_big_1",
+                "output": large_tool_output
+            }
+        ]
+    });
+
+    let r_default = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/gemini/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_default.status(), StatusCode::OK);
+    let b_default: Value =
+        serde_json::from_slice(&to_bytes(r_default.into_body(), 256 * 1024).await.unwrap())
+            .unwrap();
+    assert_eq!(
+        b_default["output"][0]["content"][0]["text"],
+        "inline verified"
+    );
+
+    let r_forced = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/gemini-spill/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_forced.status(), StatusCode::OK);
+    let b_forced: Value =
+        serde_json::from_slice(&to_bytes(r_forced.into_body(), 256 * 1024).await.unwrap()).unwrap();
+    assert_eq!(
+        b_forced["output"][0]["content"][0]["text"],
+        "spilled needle recovered"
+    );
+
+    upstream.await.unwrap();
+
+    let reqs = seen_reqs.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 3);
+
+    // Request 1 (default `gemini`): full payload preserved inline, no `read_context_spill` tool.
+    let req1_contents = reqs[0]["contents"].to_string();
+    let req1_tools = reqs[0]["tools"].to_string();
+    assert!(
+        req1_contents.contains("MIDDLE_NEEDLE_LINE: exact stateless payload"),
+        "default stateless Gemini turn must keep full tool output inline"
+    );
+    assert!(
+        !req1_tools.contains("read_context_spill"),
+        "default stateless Gemini turn must not inject read_context_spill: {req1_tools}"
+    );
+
+    // Request 2 (opt-in `gemini-spill` step 0): middle omitted + `read_context_spill` mounted.
+    let req2_contents = reqs[1]["contents"].to_string();
+    let req2_tools = reqs[1]["tools"].to_string();
+    assert!(
+        !req2_contents.contains("MIDDLE_NEEDLE_LINE: exact stateless payload")
+            && req2_contents.contains(&expected_spill_path),
+        "explicit spill_truncation=true must compact oversized tool output"
+    );
+    assert!(
+        req2_tools.contains("read_context_spill"),
+        "explicit spill_truncation=true must mount read_context_spill"
+    );
+
+    // Request 3 (opt-in `gemini-spill` 0-RTT continuation): local slice returned to Gemini.
+    let req3_contents = reqs[2]["contents"].to_string();
+    assert!(
+        req3_contents.contains("MIDDLE_NEEDLE_LINE: exact stateless payload"),
+        "0-RTT read_context_spill continuation must supply omitted middle lines"
+    );
+
+    let summaries = telemetry.provider_registry().snapshot().providers;
+    let default_sum = summaries.iter().find(|s| s.id == "gemini").unwrap();
+    let forced_sum = summaries.iter().find(|s| s.id == "gemini-spill").unwrap();
+    assert!(!default_sum.spill_enabled);
+    assert!(forced_sum.spill_enabled);
+
+    for _ in 0..20 {
+        if telemetry.context_captures().records.len() >= 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let caps = telemetry.context_captures();
+    assert_eq!(caps.records.len(), 2);
+    for rec in &caps.records {
+        let detail = telemetry
+            .context_capture_detail(&rec.task_id)
+            .expect("capture io")
+            .expect("capture detail");
+        let wire = detail.payload.upstream_wire.expect("upstream_wire summary");
+        assert_eq!(wire.spill_enabled, rec.provider_id == "gemini-spill");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

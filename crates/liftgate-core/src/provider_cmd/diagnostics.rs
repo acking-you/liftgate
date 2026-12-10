@@ -281,7 +281,7 @@ pub(super) async fn set_optimization(
         policy.strip_billing_noise = v;
     }
     if let Some(v) = args.spill {
-        policy.spill_truncation = Some(v);
+        policy.spill_truncation = v.into_policy_option();
     }
     if let Some(v) = args.media_retention {
         policy.media_retention = v;

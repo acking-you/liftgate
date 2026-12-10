@@ -290,16 +290,28 @@ fn provider_id_validates_and_normalizes_aliases() {
 
 #[test]
 fn capabilities_differentiate_stateful_agy_from_stateless_native_apis() {
+    let default_opt = OptimizationPolicy::optimized();
+    let forced_spill = OptimizationPolicy {
+        spill_truncation: Some(true),
+        ..OptimizationPolicy::optimized()
+    };
+
     let agy = ProviderCapabilities::for_driver(ProviderDriverKind::AgyAcp);
     assert_eq!(agy.family, ProviderFamily::StatefulSession);
     assert!(agy.single_turn_input_limit_bytes.is_some());
     assert!(agy.tool_result_spill_limit_bytes.is_some());
+    assert_eq!(
+        agy.effective_spill_limit(&default_opt)
+            .map(NonZeroUsize::get),
+        Some(AGY_ACP_TOOL_RESULT_SPILL_BYTES)
+    );
     assert_eq!(agy.tool_wire_mode, ToolWireMode::AcpLoopbackMcp);
 
     let oai = ProviderCapabilities::for_driver(ProviderDriverKind::OpenAiResponses);
     assert_eq!(oai.family, ProviderFamily::StatelessHttp);
     assert!(oai.single_turn_input_limit_bytes.is_none());
     assert!(oai.tool_result_spill_limit_bytes.is_none());
+    assert!(oai.effective_spill_limit(&default_opt).is_none());
     assert_eq!(oai.tool_wire_mode, ToolWireMode::NativeApiTools);
     assert!(oai.supports_custom_freeform_tools);
     assert!(oai.is_isomorphic_ingress(TaskProtocol::OpenaiResponses));
@@ -310,7 +322,38 @@ fn capabilities_differentiate_stateful_agy_from_stateless_native_apis() {
         anth.cache_semantics,
         PromptCacheSemantics::ExplicitBreakpoints
     );
+    assert!(anth.tool_result_spill_limit_bytes.is_none());
+    assert!(anth.effective_spill_limit(&default_opt).is_none());
     assert!(anth.is_isomorphic_ingress(TaskProtocol::AnthropicMessages));
+
+    let gemini = ProviderCapabilities::for_driver(ProviderDriverKind::GoogleGemini);
+    assert_eq!(gemini.family, ProviderFamily::StatelessHttp);
+    assert!(gemini.single_turn_input_limit_bytes.is_none());
+    assert!(gemini.tool_result_spill_limit_bytes.is_none());
+    assert!(gemini.effective_spill_limit(&default_opt).is_none());
+
+    for driver in [
+        ProviderDriverKind::OpenAiResponses,
+        ProviderDriverKind::AnthropicMessages,
+        ProviderDriverKind::GoogleGemini,
+    ] {
+        let caps = ProviderCapabilities::for_driver(driver);
+        assert_eq!(
+            caps.effective_spill_limit(&forced_spill)
+                .map(NonZeroUsize::get),
+            Some(NATIVE_API_TOOL_RESULT_SPILL_BYTES),
+            "{driver:?} should honor explicit spill opt-in at 16 KiB"
+        );
+    }
+
+    for driver in [
+        ProviderDriverKind::CodexAppServer,
+        ProviderDriverKind::GrokAcp,
+    ] {
+        let caps = ProviderCapabilities::for_driver(driver);
+        assert!(caps.effective_spill_limit(&default_opt).is_none());
+        assert!(caps.effective_spill_limit(&forced_spill).is_none());
+    }
 }
 
 #[test]

@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- Stateless Platform HTTP providers (`gemini` / `GoogleGemini`, `openai`, `anthropic`, and compatible endpoints) no longer enable tool-result spill truncation by default under `Optimized` (`Auto`) mode. Oversized tool outputs are forwarded inline without mounting `read_context_spill` or incurring extra continuation round-trips unless `spill_truncation` is explicitly enabled (`lg provider opt --spill true` or **Spill: Always** in the dashboard, which compacts above 16 KiB). `lg provider opt --spill auto` now also restores automatic per-provider spill limits from the CLI.
+
 ## [0.3.25] - 2026-12-10
 
 ### Added
