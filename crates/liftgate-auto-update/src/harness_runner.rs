@@ -271,8 +271,28 @@ fn detect_package_manager_fallback(
     target: AutoUpdateTarget,
     resolved: &ResolvedCommand,
 ) -> Option<(PathBuf, Vec<String>)> {
+    detect_package_manager_fallback_with(target, resolved, find_tool_in_path)
+}
+
+pub(crate) fn detect_package_manager_fallback_with(
+    target: AutoUpdateTarget,
+    resolved: &ResolvedCommand,
+    find_tool: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<(PathBuf, Vec<String>)> {
     let canon = canonicalize_clean(&resolved.program);
     let path_str = canon.to_string_lossy();
+    let lower_path = path_str.to_ascii_lowercase().replace('\\', "/");
+    let has_path_marker = |marker: &str| {
+        lower_path.contains(marker)
+            || resolved.prefix_args.iter().any(|arg| {
+                canonicalize_clean(arg)
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .replace('\\', "/")
+                    .contains(marker)
+            })
+    };
+
     let is_homebrew = path_str.contains("/homebrew/")
         || path_str.contains("/Cellar/")
         || path_str.contains("/Caskroom/")
@@ -290,55 +310,57 @@ fn detect_package_manager_fallback(
     };
     if is_homebrew
         && let Some(pkg) = brew_package
-        && let Some(brew) = find_tool_in_path("brew")
+        && let Some(brew) = find_tool("brew")
     {
         return Some((brew, vec!["upgrade".to_owned(), pkg.to_owned()]));
     }
 
-    if matches!(target, AutoUpdateTarget::Pi | AutoUpdateTarget::Dsh) {
-        let npm_pkg = match target {
-            AutoUpdateTarget::Pi => {
-                if path_str.contains("@mariozechner/pi-coding-agent")
-                    || path_str.contains("@mariozechner\\pi-coding-agent")
-                {
-                    "@mariozechner/pi-coding-agent@latest"
-                } else {
-                    "@earendil-works/pi-coding-agent@latest"
-                }
-            }
-            AutoUpdateTarget::Dsh => "@deepseek-ai/dsh@latest",
-            _ => unreachable!("guarded by matches! above"),
-        };
-        let lower_path = path_str.to_ascii_lowercase().replace('\\', "/");
-        if (lower_path.contains("/pnpm/") || lower_path.contains("/.pnpm/"))
-            && let Some(pnpm) = find_tool_in_path("pnpm")
+    let node_pkg = match target {
+        AutoUpdateTarget::Pi => Some(if has_path_marker("@mariozechner/pi-coding-agent") {
+            "@mariozechner/pi-coding-agent@latest"
+        } else {
+            "@earendil-works/pi-coding-agent@latest"
+        }),
+        AutoUpdateTarget::Dsh => Some("@deepseek-ai/dsh@latest"),
+        // Only fall back to a Node package manager for Claude Code when the resolved
+        // binary/script comes from `@anthropic-ai/claude-code` so native installs are
+        // never shadowed by an extra global npm copy.
+        AutoUpdateTarget::Claude if has_path_marker("@anthropic-ai/claude-code") => {
+            Some("@anthropic-ai/claude-code@latest")
+        }
+        _ => None,
+    };
+
+    if let Some(npm_pkg) = node_pkg {
+        if (has_path_marker("/pnpm/") || has_path_marker("/.pnpm/"))
+            && let Some(pnpm) = find_tool("pnpm")
         {
             return Some((
                 pnpm,
                 vec!["add".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
             ));
         }
-        if (lower_path.contains("/.bun/") || lower_path.contains("/bun/"))
-            && let Some(bun) = find_tool_in_path("bun")
+        if (has_path_marker("/.bun/") || has_path_marker("/bun/"))
+            && let Some(bun) = find_tool("bun")
         {
             return Some((
                 bun,
                 vec!["install".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
             ));
         }
-        if let Some(npm) = find_tool_in_path("npm") {
+        if let Some(npm) = find_tool("npm") {
             return Some((
                 npm,
                 vec!["install".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
             ));
         }
-        if let Some(pnpm) = find_tool_in_path("pnpm") {
+        if let Some(pnpm) = find_tool("pnpm") {
             return Some((
                 pnpm,
                 vec!["add".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
             ));
         }
-        if let Some(bun) = find_tool_in_path("bun") {
+        if let Some(bun) = find_tool("bun") {
             return Some((
                 bun,
                 vec!["install".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
@@ -347,7 +369,7 @@ fn detect_package_manager_fallback(
     }
 
     if target == AutoUpdateTarget::Codex
-        && let Some(npm) = find_tool_in_path("npm")
+        && let Some(npm) = find_tool("npm")
     {
         return Some((
             npm,
