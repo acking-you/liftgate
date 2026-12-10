@@ -767,9 +767,18 @@ fn classify_error_details_code(code: ErrorDetailsCode) -> Option<ErrorClass> {
 }
 
 fn classify_connect_wire_error(err: &ConnectWireError) -> ErrorClass {
+    let mut generic_detail = None;
     for detail in err.find_error_details() {
         if let Some(mapped) = classify_error_details_code(detail.error) {
-            return mapped;
+            match detail.error {
+                ErrorDetailsCode::Internal
+                | ErrorDetailsCode::ProviderError
+                | ErrorDetailsCode::BadRequest
+                | ErrorDetailsCode::CustomMessage => {
+                    generic_detail.get_or_insert(mapped);
+                }
+                _ => return mapped,
+            }
         }
     }
 
@@ -779,8 +788,16 @@ fn classify_connect_wire_error(err: &ConnectWireError) -> ErrorClass {
             402 => return ErrorClass::QuotaExhausted,
             408 => return ErrorClass::Timeout,
             413 | 431 => return ErrorClass::ContextOverflow,
+            429 if err.code != ConnectErrorCode::ResourceExhausted => {
+                return ErrorClass::RateLimited;
+            }
             _ => {}
         }
+    }
+
+    if let Some(mapped) = generic_detail.filter(|_| err.code != ConnectErrorCode::ResourceExhausted)
+    {
+        return mapped;
     }
 
     match err.code {
@@ -788,7 +805,8 @@ fn classify_connect_wire_error(err: &ConnectWireError) -> ErrorClass {
             ErrorClass::AuthFailed
         }
         ConnectErrorCode::ResourceExhausted => {
-            if message_indicates_quota_exhausted(&err.message) {
+            // Keep the legacy quota hint when no recognized wire detail was present.
+            if generic_detail.is_none() && message_indicates_quota_exhausted(&err.message) {
                 ErrorClass::QuotaExhausted
             } else {
                 ErrorClass::RateLimited
@@ -1080,6 +1098,89 @@ mod tests {
         assert!(err.is_retryable());
         assert_eq!(err.error_class(), ErrorClass::UpstreamUnavailable);
         assert_eq!(err.retry_after_ms(), Some(1_250));
+    }
+
+    #[test]
+    fn connect_specific_details_and_throttling_win_over_generic_details() {
+        let rpc = |code, http_status, message: &str, details: &[ErrorDetailsCode]| {
+            GrokBotRuntimeError::ConnectRpc {
+                rpc_path: "/aiserver.v1.GrokBotService/SendGrokBotUserMessage",
+                error: Box::new(ConnectWireError {
+                    code,
+                    message: message.to_owned(),
+                    http_status,
+                    retry_after_ms: Some(4_000),
+                    details: details
+                        .iter()
+                        .map(|&error| ConnectErrorDetail {
+                            type_url: "aiserver.v1.ErrorDetails".to_owned(),
+                            value: Some(base64::Engine::encode(
+                                &base64::engine::general_purpose::STANDARD_NO_PAD,
+                                ErrorDetails {
+                                    error,
+                                    details: None,
+                                    is_expected: None,
+                                }
+                                .encode_to_vec(),
+                            )),
+                            debug: None,
+                        })
+                        .collect(),
+                }),
+            }
+        };
+        use ConnectErrorCode::{Internal, ResourceExhausted, Unknown};
+        use ErrorDetailsCode::{
+            BadModelName, BadRequest, CustomMessage, ProUserUsageLimit, ProviderError,
+        };
+        let generic = [
+            ErrorDetailsCode::Internal,
+            ProviderError,
+            BadRequest,
+            CustomMessage,
+        ];
+        for weak in generic {
+            for details in [[weak, ProUserUsageLimit], [ProUserUsageLimit, weak]] {
+                assert_eq!(
+                    rpc(ResourceExhausted, Some(429), "temporary", &details).error_class(),
+                    ErrorClass::QuotaExhausted
+                );
+            }
+            for (code, status) in [(Internal, Some(429)), (ResourceExhausted, None)] {
+                let err = rpc(code, status, "weekly limit reached", &[weak]);
+                assert_eq!(err.error_class(), ErrorClass::RateLimited);
+                assert_eq!(err.retry_after_ms(), Some(4_000));
+                assert!(!err.is_retryable());
+            }
+        }
+        assert_eq!(
+            rpc(ResourceExhausted, Some(429), "weekly limit reached", &[]).error_class(),
+            ErrorClass::QuotaExhausted
+        );
+        assert_eq!(
+            rpc(Internal, Some(500), "not specified", &[ProviderError]).error_class(),
+            ErrorClass::UpstreamUnavailable
+        );
+        assert_eq!(
+            rpc(
+                Unknown,
+                Some(404),
+                "not specified",
+                &[BadRequest, ProviderError]
+            )
+            .error_class(),
+            ErrorClass::InvalidRequest
+        );
+        assert_eq!(
+            rpc(
+                Internal,
+                Some(500),
+                "not specified",
+                &[BadModelName, ProUserUsageLimit]
+            )
+            .error_class(),
+            ErrorClass::ModelUnavailable
+        );
     }
 
     #[test]
