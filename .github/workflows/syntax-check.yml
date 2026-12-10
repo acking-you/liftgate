@@ -17,7 +17,6 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-  CARGO_FORK_AUTO_UPDATE: "0"
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -79,7 +78,7 @@ jobs:
               scripts/install.sh|scripts/install.ps1|scripts/release/*|packaging/*|.github/workflows/release*.yml|README.md|README.zh-CN.md)
                 release_scripts=true
                 ;;
-              .github/workflows/syntax-check.yml)
+              .github/workflows/syntax-check.yml|.github/actions/setup-forge/*)
                 rust=true
                 web=true
                 release_scripts=true
@@ -94,146 +93,64 @@ jobs:
           echo "web=$web" >> "$GITHUB_OUTPUT"
           echo "release_scripts=$release_scripts" >> "$GITHUB_OUTPUT"
 
+  # Keep the existing check names (including branch protection), but share setup
+  # across real Linux, Windows and macOS hosts so they run the same test suite.
   rust-syntax-check:
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-latest
-    env:
-      CARGO_INCREMENTAL: 0
-      CARGO_BUILD_GC_FREQUENCY: always
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.100.0
-        with:
-          components: clippy, rustfmt
-
-      - name: Install huacnlee/cargo & configure fast linker
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash scripts/ci/install-cargo-fork.sh
-          if ! command -v ld.lld >/dev/null 2>&1; then
-            for cand in /usr/bin/ld.lld-*; do
-              if [ -x "$cand" ]; then
-                sudo ln -sf "$cand" /usr/local/bin/ld.lld
-                break
-              fi
-            done
-          fi
-          if command -v ld.lld >/dev/null 2>&1; then
-            echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
-          fi
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Cache shared Rust dependencies
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            ~/.cargo/targets/shared-deps
-          key: ${{ runner.os }}-${{ runner.arch }}-hc-deps-1.100.0-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', '**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-hc-deps-1.100.0-
-
-      - name: Cache content-addressed workspace units
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/targets/liftgate-*
-          key: ${{ runner.os }}-${{ runner.arch }}-hc-ws-1.100.0-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-hc-ws-1.100.0-
-
-      - name: Check Rust formatting
-        run: cargo fmt --all -- --check
-
-      - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-      - name: Run tests
-        run: cargo nextest run --workspace --all-features --locked
-
-      - name: Build docs
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --workspace --no-deps --locked
-
-      - name: Trim transient build scratch dirs before cache save
-        shell: bash
-        run: rm -rf ~/.cargo/targets/*/tmp ~/.cargo/targets/*/debug/incremental 2>/dev/null || true
-
-  # Process supervision (Win32 Job Objects vs macOS killpg) and system proxy
-  # detection compile under OS-specific cfg gates, so lint and test them on
-  # real Windows and macOS runners as well.
-  rust-platform-check:
+    name: ${{ matrix.check }}
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            check: rust-syntax-check
+          - os: windows-latest
+            check: rust-platform-check (windows-latest)
+          - os: macos-latest
+            check: rust-platform-check (macos-latest)
     runs-on: ${{ matrix.os }}
     env:
       CARGO_INCREMENTAL: 0
-      CARGO_BUILD_GC_FREQUENCY: always
+      FORGE_STORE: ${{ github.workspace }}/.ci-forge/store
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@1.100.0
+        uses: dtolnay/rust-toolchain@1.100.1
         with:
-          components: clippy
+          components: clippy, rustfmt
 
-      - name: Install huacnlee/cargo & configure fast linker
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash scripts/ci/install-cargo-fork.sh
-          if [ "${RUNNER_OS}" = "Windows" ]; then
-            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld" >> "$GITHUB_ENV"
-          fi
+      - name: Install Forge
+        uses: ./.github/actions/setup-forge
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Cache shared Rust dependencies
+      - name: Cache Rust dependencies and Forge build store
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            ~/.cargo/targets/shared-deps
-          key: ${{ runner.os }}-${{ runner.arch }}-hc-deps-1.100.0-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', '**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-hc-deps-1.100.0-
+            .ci-forge/store
+          key: ${{ runner.os }}-${{ runner.arch }}-forge-ci-${{ hashFiles('.github/actions/setup-forge/**', '.github/workflows/syntax-check.yml', 'rust-toolchain.toml', 'Cargo.lock') }}
 
-      - name: Cache content-addressed workspace units
-        uses: actions/cache@v6
-        with:
-          path: ~/.cargo/targets/liftgate-*
-          key: ${{ runner.os }}-${{ runner.arch }}-hc-ws-1.100.0-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-${{ runner.arch }}-hc-ws-1.100.0-
+      - name: Check Rust formatting
+        if: runner.os == 'Linux'
+        run: forge fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        run: forge clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Run tests
-        run: cargo nextest run --workspace --all-features --locked
+        run: forge test --fast --workspace --all-features --locked
 
-      - name: Trim transient build scratch dirs before cache save
-        shell: bash
-        run: rm -rf ~/.cargo/targets/*/tmp ~/.cargo/targets/*/debug/incremental 2>/dev/null || true
+      - name: Build docs
+        if: runner.os == 'Linux'
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: forge doc --workspace --no-deps --locked
 
   web-syntax-check:
     needs: changes
