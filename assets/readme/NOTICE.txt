@@ -1,11 +1,21 @@
-The marks in this directory identify the clients the gateway works with in
-README.md and README.zh-CN.md. Path data is copied verbatim from Simple Icons
-15.22.0 (https://simpleicons.org, https://github.com/simple-icons/simple-icons),
-icons "openai", "claude" and "anthropic", released under CC0 1.0 Universal
-(https://creativecommons.org/publicdomain/zero/1.0/); "opencode.svg" is adapted
-from the OpenCode mark (https://github.com/anomalyco/opencode, MIT License); and
-"omp.svg" is adapted from the Oh My Pi mark (https://github.com/can1357/oh-my-pi,
-MIT License, Copyright (c) Mario Zechner, Can Bölük, Stencil Labs, Inc.).
-Only the fill was changed
-to follow the reader's light or dark theme. Brand names and marks belong to
-their owners and are used only to identify each client.
+The marks in this directory identify the clients and providers the gateway
+works with in README.md and README.zh-CN.md.
+
+- "openai.svg", "claude.svg" and "anthropic.svg": path data copied verbatim
+  from Simple Icons 15.22.0 (https://simpleicons.org,
+  https://github.com/simple-icons/simple-icons), released under CC0 1.0
+  Universal (https://creativecommons.org/publicdomain/zero/1.0/).
+- "antigravity.svg", "codex.svg", "gemini.svg" and "grok.svg": copied from the
+  dashboard's brand marks (web/src/lib/brands.ts), which come from lobe-icons
+  (https://github.com/lobehub/lobe-icons, @lobehub/icons-static-svg 1.107.0),
+  MIT License, Copyright (c) 2023 LobeHub. The full license text is in
+  web/THIRD_PARTY_NOTICES.txt.
+- "opencode.svg": adapted from the OpenCode mark
+  (https://github.com/anomalyco/opencode, MIT License).
+- "omp.svg": adapted from the Oh My Pi mark (https://github.com/can1357/oh-my-pi,
+  MIT License, Copyright (c) Mario Zechner, Can Bölük, Stencil Labs, Inc.).
+
+Only the fill of single-colour marks was changed, to follow the reader's light
+or dark theme, and gradient and mask IDs lost the dashboard's per-copy suffix.
+Brand names and marks belong to their owners and are used only to identify
+each client or provider.
