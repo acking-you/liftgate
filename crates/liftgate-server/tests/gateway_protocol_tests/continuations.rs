@@ -1,34 +1,90 @@
 use super::*;
 
+fn capture_router(
+    mut state: AppState<MockAcpBackend>,
+    dir: &std::path::Path,
+) -> (axum::Router, Arc<TelemetryHub>) {
+    use liftgate_server::{context_capture::ContextCaptureConfig, telemetry::TelemetryConfig};
+
+    std::fs::create_dir_all(dir).unwrap();
+    state.telemetry = Arc::new(TelemetryHub::with_telemetry_config(TelemetryConfig {
+        context_capture: ContextCaptureConfig {
+            enabled: true,
+            dir: Some(dir.to_owned()),
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let telemetry = Arc::clone(&state.telemetry);
+    (build_router(state), telemetry)
+}
+
+async fn capture_detail(app: &axum::Router, telemetry: &TelemetryHub, response: &Value) -> Value {
+    tokio::time::timeout(Duration::from_secs(5), telemetry.context_captures_written())
+        .await
+        .unwrap();
+    let id = response["id"].as_str().unwrap();
+    let (status, detail) = get_json(app, &format!("/api/telemetry/context-captures/{id}")).await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    detail
+}
+
+fn exec_command_tool() -> Value {
+    json!({
+        "type": "function",
+        "name": "exec_command",
+        "description": "Run shell command",
+        "parameters": {
+            "type": "object",
+            "properties": { "cmd": { "type": "string" } },
+            "required": ["cmd"]
+        }
+    })
+}
+
+fn long_log_output() -> String {
+    (1..=300)
+        .map(|i| format!("log line {i:03}: {}", "payload ".repeat(6)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn read_large_log(expected_reply: &'static str, answer: &str) -> MockScript {
+    MockScript::McpInteractive {
+        steps: vec![
+            McpMockStep::CallTool {
+                usage_used: 5_000,
+                thoughts: vec![],
+                pre_text_templates: vec![],
+                mcp_name: "exec_command".to_owned(),
+                arguments: json!({ "cmd": "cat large.log" }),
+                expect_reply_substrings: vec![expected_reply],
+            },
+            McpMockStep::FinalReply {
+                usage_used: 6_200,
+                thoughts: vec![],
+                chunks_template: vec![answer.to_owned()],
+                final_usage: AcpUsage {
+                    input_tokens: 1_500,
+                    output_tokens: 80,
+                    cached_read_tokens: 4_500,
+                    cached_write_tokens: 0,
+                    thought_tokens: 20,
+                    total_tokens: 6_100,
+                },
+            },
+        ],
+        cancelled_usage: AcpUsage::default(),
+    }
+}
+
 #[tokio::test]
 async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_records_spill_diff() {
     let backend = Arc::new(MockAcpBackend::new(vec![
-        MockScript::McpInteractive {
-            steps: vec![
-                McpMockStep::CallTool {
-                    usage_used: 5_000,
-                    thoughts: vec![],
-                    pre_text_templates: vec![],
-                    mcp_name: "exec_command".to_owned(),
-                    arguments: json!({ "cmd": "cat large.log" }),
-                    expect_reply_substrings: vec!["Gateway truncated tool_result:exec_command:"],
-                },
-                McpMockStep::FinalReply {
-                    usage_used: 6_200,
-                    thoughts: vec![],
-                    chunks_template: vec!["Summarized spilled log.".to_owned()],
-                    final_usage: AcpUsage {
-                        input_tokens: 1_500,
-                        output_tokens: 80,
-                        cached_read_tokens: 4_500,
-                        cached_write_tokens: 0,
-                        thought_tokens: 20,
-                        total_tokens: 6_100,
-                    },
-                },
-            ],
-            cancelled_usage: AcpUsage::default(),
-        },
+        read_large_log(
+            "Gateway truncated tool_result:exec_command:",
+            "Summarized spilled log.",
+        ),
         MockScript::McpInteractive {
             steps: vec![McpMockStep::FinalReply {
                 usage_used: 7_400,
@@ -54,38 +110,13 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     let spill_dir = root.join("spills");
     let capture_dir = root.join("captures");
     std::fs::create_dir_all(&spill_dir).unwrap();
-    std::fs::create_dir_all(&capture_dir).unwrap();
 
-    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, Some(spill_dir.clone())).await;
-    state.telemetry = Arc::new(TelemetryHub::with_telemetry_config(
-        liftgate_server::telemetry::TelemetryConfig {
-            cache: CacheTelemetryConfig::default(),
-            tool_calls: liftgate_server::tool_calls::ToolCallLimits::default(),
-            context_capture: liftgate_server::context_capture::ContextCaptureConfig {
-                enabled: true,
-                dir: Some(capture_dir.clone()),
-                ..liftgate_server::context_capture::ContextCaptureConfig::default()
-            },
-            pricing_path: None,
-            usage_path: None,
-            ..Default::default()
-        },
-    ));
-    let telemetry = Arc::clone(&state.telemetry);
-    let app = build_router(state);
+    let state = test_state_with_mcp(Arc::clone(&backend), 30, Some(spill_dir)).await;
+    let (app, telemetry) = capture_router(state, &capture_dir);
 
     let codex_tools = json!([
         { "type": "custom", "name": "exec", "description": "Run JavaScript in Code Mode" },
-        {
-            "type": "function",
-            "name": "exec_command",
-            "description": "Run shell command",
-            "parameters": {
-                "type": "object",
-                "properties": { "cmd": { "type": "string" } },
-                "required": ["cmd"]
-            }
-        },
+        exec_command_tool(),
         { "type": "custom", "name": "apply_patch", "description": "Apply V4A patch" }
     ]);
     let codex_base_prompt = format!(
@@ -119,10 +150,7 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
 
     // Continuation omits `tools` so `req.detected_harness` is `None`; outbound distillation must
     // still use the suspended session's Codex harness, and >10 KB output must record spill diff.
-    let big_output = (1..=300)
-        .map(|i| format!("log line {i:03}: {}", "payload ".repeat(6)))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let big_output = long_log_output();
     let (status, r2) = post_json(
         &app,
         "/v1/responses",
@@ -131,11 +159,10 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
             "stream": false,
             "store": true,
             "previous_response_id": r1["id"],
-            "input": [{
-                "type": "function_call_output",
-                "call_id": call_id,
-                "output": big_output,
-            }]
+            "input": [
+                { "type": "function_call_output", "call_id": call_id, "output": big_output },
+                { "type": "message", "role": "developer", "content": "New continuation instructions." }
+            ]
         }),
     )
     .await;
@@ -167,20 +194,44 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
         call_detail["forwarded_output_bytes"]
     );
 
-    tokio::time::timeout(Duration::from_secs(5), telemetry.context_captures_written())
-        .await
-        .unwrap();
-
-    let (status, ctx_detail) = get_json(
-        &app,
-        &format!(
-            "/api/telemetry/context-captures/{}",
-            r2["id"].as_str().unwrap()
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let ctx_detail = capture_detail(&app, &telemetry, &r2).await;
     assert_eq!(ctx_detail["record"]["spill_count"], 1);
+    // A warm turn sends no session prompt of its own: the capture keeps the session's in the
+    // host-prompt trace instead, and the wire summary counts only what this turn sent.
+    let payload = &ctx_detail["payload"];
+    assert!(payload.get("acp_system_append").is_none(), "{payload}");
+    let warm_host = &payload["provider_host_prompt"];
+    assert_eq!(warm_host["driver"], "agy_acp");
+    assert_eq!(warm_host["disposition"], "retained_with_append");
+    assert_eq!(warm_host["session_reused"], true);
+    let session_prompt = warm_host["effective_system_prompt"].as_str().unwrap();
+    assert!(session_prompt.contains("<api_gateway_bridge_rules>"));
+    assert_eq!(
+        warm_host["effective_system_bytes"].as_u64().unwrap(),
+        session_prompt.len() as u64
+    );
+    assert!(
+        warm_host["suppressed_or_neutralized"]
+            .as_array()
+            .is_some_and(|arr| !arr.is_empty())
+    );
+    assert!(
+        payload["injected_system"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{payload}"
+    );
+    let wire = &payload["upstream_wire"];
+    assert_eq!(wire["driver"], "agy_acp");
+    assert_eq!(wire["spill_enabled"], true);
+    // The fresh developer item is input to the continuation but not part of the MCP reply.
+    assert!(wire["raw_system_bytes"].as_u64().unwrap() > 0, "{wire}");
+    let tools_delta_bytes = payload["tools_delta_xml"].as_str().map_or(0, str::len) as u64;
+    assert_eq!(
+        wire["forwarded_system_bytes"].as_u64().unwrap(),
+        tools_delta_bytes,
+        "{wire}"
+    );
     let rewrites = ctx_detail["payload"]["rewrites"].as_array().unwrap();
     assert_eq!(rewrites.len(), 2);
     assert_eq!(rewrites[0]["kind"], "prompt_distilled");
@@ -240,19 +291,16 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    tokio::time::timeout(Duration::from_secs(5), telemetry.context_captures_written())
-        .await
-        .unwrap();
-    let (status, r3_ctx) = get_json(
-        &app,
-        &format!(
-            "/api/telemetry/context-captures/{}",
-            r3["id"].as_str().unwrap()
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let r3_ctx = capture_detail(&app, &telemetry, &r3).await;
     assert_eq!(r3_ctx["record"]["spill_count"], 1);
+    assert_eq!(
+        r3_ctx["payload"]["provider_host_prompt"]["session_reused"],
+        false
+    );
+    assert_eq!(
+        r3_ctx["payload"]["provider_host_prompt"]["session_wire_field"],
+        "session/new → _meta.antigravity.systemPrompt.append"
+    );
     let r3_rewrites = r3_ctx["payload"]["rewrites"].as_array().unwrap();
     assert!(r3_rewrites.iter().any(|rw| {
         rw["kind"] == "tool_result_spilled"
@@ -264,6 +312,180 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     }));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A warm `agy` turn whose history carries a long tool result, on a gateway that keeps no captures:
+/// the turn answers and nothing is kept, so its context trace (counting every system slot of the
+/// conversation) never runs.
+#[tokio::test]
+async fn warm_agy_turn_with_a_long_tool_result_and_no_capture_keeps_no_trace() {
+    let backend = Arc::new(MockAcpBackend::new(vec![read_large_log(
+        "log line 300",
+        "Read the log.",
+    )]));
+    let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
+    let tools = json!([exec_command_tool()]);
+    let (status, r1) = post_json(
+        &app,
+        "/v1/responses",
+        json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "store": true,
+            "instructions": "You are Codex, a coding agent.",
+            "tools": tools,
+            "input": "Inspect large.log"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let call_id = r1["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["type"] == "function_call")
+        .expect("exec_command call")["call_id"]
+        .clone();
+
+    let long_output = long_log_output();
+    let (status, r2) = post_json(
+        &app,
+        "/v1/responses",
+        json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "store": true,
+            "previous_response_id": r1["id"],
+            "tools": tools,
+            "input": [{ "type": "function_call_output", "call_id": call_id, "output": long_output }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r2}");
+    assert!(r2.to_string().contains("Read the log."), "{r2}");
+    let (status, captures) = get_json(&app, "/api/telemetry/context-captures").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        captures["records"].as_array().is_none_or(Vec::is_empty),
+        "{captures}"
+    );
+}
+
+/// A developer block sent on the first turn only. The cold first turn counts it with the session
+/// prompt and the `lg` server's instructions it opens the session with; the warm second turn sends
+/// none of them again, so its wire summary counts none, while its host-prompt trace still shows the
+/// session prompt in effect.
+#[tokio::test]
+async fn warm_agy_turn_counts_only_the_system_context_it_sends() {
+    let backend = Arc::new(MockAcpBackend::new(vec![
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Turn 1 ok.".to_owned()],
+        },
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Turn 2 ok.".to_owned()],
+        },
+    ]));
+    let capture_dir = std::env::temp_dir().join(format!(
+        "liftgate-sent-system-context-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    let (app, telemetry) = capture_router(state, &capture_dir);
+    let tools = json!([exec_command_tool()]);
+    let developer_block =
+        "<permissions instructions>sandbox_mode is read-only</permissions instructions>";
+
+    let (status, r1) = post_json(
+        &app,
+        "/v1/responses",
+        json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "store": true,
+            "tools": tools,
+            "input": [
+                { "type": "message", "role": "developer", "content": developer_block },
+                { "type": "message", "role": "user", "content": "Read the sandbox rules" }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r1}");
+    let (status, r2) = post_json(
+        &app,
+        "/v1/responses",
+        json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "store": true,
+            "previous_response_id": r1["id"],
+            "tools": tools,
+            "input": "Continue"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r2}");
+    {
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[1].session_id, prompts[0].session_id, "warm reuse");
+        assert!(prompts[0].text_joined.contains("sandbox_mode is read-only"));
+        assert!(!prompts[1].text_joined.contains("sandbox_mode is read-only"));
+    }
+
+    let cold = &capture_detail(&app, &telemetry, &r1).await["payload"];
+    let warm = &capture_detail(&app, &telemetry, &r2).await["payload"];
+    let tools_delta_bytes =
+        |payload: &Value| payload["tools_delta_xml"].as_str().map_or(0, str::len);
+    let wire_bytes = |payload: &Value, field: &str| {
+        usize::try_from(payload["upstream_wire"][field].as_u64().unwrap()).unwrap()
+    };
+
+    let cold_host = &cold["provider_host_prompt"];
+    assert_eq!(cold_host["session_reused"], false);
+    let session_prompt = cold["acp_system_append"].as_str().unwrap();
+    assert!(!session_prompt.is_empty());
+    let cold_injected = cold["injected_system"].as_array().unwrap();
+    assert_eq!(cold_injected.len(), 1, "{cold_injected:?}");
+    assert_eq!(cold_injected[0]["kind"], "mcp_server_instructions");
+    let cold_raw = wire_bytes(cold, "raw_system_bytes");
+    assert!(cold_raw > developer_block.len(), "{cold}");
+    assert_eq!(
+        wire_bytes(cold, "forwarded_system_bytes"),
+        cold_raw
+            + session_prompt.len()
+            + usize::try_from(cold_injected[0]["bytes"].as_u64().unwrap()).unwrap()
+            + tools_delta_bytes(cold),
+        "{}",
+        cold["upstream_wire"]
+    );
+
+    let warm_host = &warm["provider_host_prompt"];
+    assert_eq!(warm_host["session_reused"], true);
+    assert_eq!(
+        warm_host["effective_system_prompt"],
+        cold_host["effective_system_prompt"]
+    );
+    assert_eq!(
+        warm_host["effective_system_bytes"].as_u64().unwrap(),
+        session_prompt.len() as u64
+    );
+    assert!(warm.get("acp_system_append").is_none(), "{warm}");
+    assert!(
+        warm["injected_system"].as_array().is_none_or(Vec::is_empty),
+        "{warm}"
+    );
+    assert_eq!(wire_bytes(warm, "raw_system_bytes"), 0);
+    assert_eq!(
+        wire_bytes(warm, "forwarded_system_bytes"),
+        tools_delta_bytes(warm),
+        "{}",
+        warm["upstream_wire"]
+    );
+
+    let _ = std::fs::remove_dir_all(&capture_dir);
 }
 
 #[tokio::test(start_paused = true)]

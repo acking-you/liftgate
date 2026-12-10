@@ -70,6 +70,7 @@ pub(super) struct TurnTextCapture {
     pub(super) tool_result_rewrite_bytes: usize,
     pub(super) forwarded_tools: Vec<CapturedForwardedTool>,
     pub(super) injected_system: Vec<CapturedInjectedBlock>,
+    pub(super) provider_host_prompt: Option<ProviderHostPromptTrace>,
     pub(super) structure_truncated: bool,
 }
 
@@ -88,7 +89,6 @@ pub(super) struct PendingToolResultRewrite {
     pub(super) truncated: bool,
 }
 
-/// Head/tail bounds `raw` within both the per-part and remaining turn rewrite budgets.
 /// Names the origin of a gateway-injected system block from its leading tag.
 pub(super) fn classify_injected_block(text: &str) -> InjectedBlockKind {
     let head = text.trim_start();
@@ -96,6 +96,8 @@ pub(super) fn classify_injected_block(text: &str) -> InjectedBlockKind {
         InjectedBlockKind::WebTools
     } else if head.starts_with("<caller_tool_aliases>") {
         InjectedBlockKind::ToolAliases
+    } else if text == crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS {
+        InjectedBlockKind::McpServerInstructions
     } else {
         InjectedBlockKind::BridgeRules
     }

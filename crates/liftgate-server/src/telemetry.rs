@@ -34,8 +34,9 @@ use liftgate_types::{
         ForwardedToolKind, FullContextPayload, GatewayMetricsSummary, InjectedBlockKind,
         LowCacheDiagnosticCause, LowCacheFullRequestPayload, LowCacheHitReason, LowCacheHitRecord,
         LowCacheHitsResponse, LowCachePayloadDetailResponse, LowCacheRequestCapture,
-        LowCacheRequestMetrics, LowCacheRoutingStrategy, TaskPhase, TaskProtocol, TaskSnapshot,
-        ToolCallDetail, ToolCallTelemetrySummary, ToolCallsResponse, UpstreamWireSummary,
+        LowCacheRequestMetrics, LowCacheRoutingStrategy, ProviderHostPromptTrace, TaskPhase,
+        TaskProtocol, TaskSnapshot, ToolCallDetail, ToolCallTelemetrySummary, ToolCallsResponse,
+        UpstreamWireSummary,
     },
 };
 use serde::{Deserialize, Serialize};

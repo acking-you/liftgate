@@ -703,6 +703,20 @@ pub fn compact_system_reminder_skills_in_slice(slice: &mut [CanonicalMessage]) {
     }
 }
 
+/// Bytes of the text parts of `messages` that carry a `<developer_instructions>` block: the system
+/// slot an upstream provider receives.
+#[must_use]
+pub fn system_slot_bytes(messages: &[CanonicalMessage]) -> usize {
+    messages
+        .iter()
+        .flat_map(|msg| msg.parts.iter())
+        .map(|part| match part {
+            CanonicalPart::Text(text) if text.contains("<developer_instructions>") => text.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
 fn distill_dsh_ptc_prompt(trimmed: &str) -> String {
     let Some((fence_start, fence_end, ts_inner)) = extract_dsh_ptc_ts_fence(trimmed) else {
         return trimmed.to_owned();

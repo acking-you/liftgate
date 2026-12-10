@@ -97,7 +97,7 @@ pub(super) async fn execute_stateless_http_turn(
     let detected_harness = req
         .detected_harness
         .or_else(|| detect_harness_by_tools(&req.client_tools));
-    let raw_system_bytes = measure_system_slot_bytes(&req.messages);
+    let raw_system_bytes = system_slot_bytes(&req.messages);
     let raw_tool_count = req.client_tools.len();
     let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
 
@@ -239,7 +239,7 @@ pub(super) async fn execute_stateless_http_turn(
         req.render_messages_for_outbound(0, None),
         &resolved.optimization,
     );
-    let forwarded_system_bytes = measure_system_slot_bytes(&rendered_cow);
+    let distilled_caller_system_bytes = system_slot_bytes(&rendered_cow);
     let (mut sys_blocks, mut working_messages) = split_system_and_conversation_messages(
         &rendered_cow,
         resolved.optimization.strip_billing_noise,
@@ -279,6 +279,29 @@ pub(super) async fn execute_stateless_http_turn(
     {
         sys_blocks.push(HOSTED_WEB_NOTE.to_owned());
     }
+    let injected_system_blocks = sys_blocks
+        .get(harness_sys_block_count..)
+        .unwrap_or_default();
+    let forwarded_system_bytes = injected_system_blocks
+        .iter()
+        .map(String::len)
+        .fold(distilled_caller_system_bytes, usize::saturating_add);
+    let upstream_wire = UpstreamWireSummary {
+        provider_id: provider_id_str.clone(),
+        driver: resolved.profile.driver,
+        wire_protocol: resolved.capabilities.wire_protocol,
+        optimization_mode: opt_mode,
+        isomorphic_wire: resolved.capabilities.is_isomorphic_ingress(protocol),
+        raw_system_bytes,
+        forwarded_system_bytes,
+        raw_tool_count,
+        raw_tool_bytes,
+        forwarded_tool_count,
+        forwarded_tool_bytes,
+        spill_enabled: spill_limit.is_some(),
+        cache_breakpoints_aligned: 0,
+        zero_rtt_continuations: 0,
+    };
     if task_guard.captures_context() {
         let forwarded = native_catalog.as_ref().map_or_else(
             || plain_forwarded_tools(&wire_tools),
@@ -288,12 +311,10 @@ pub(super) async fn execute_stateless_http_turn(
                 tools
             },
         );
-        task_guard.record_forwarded_context(
-            forwarded,
-            sys_blocks
-                .get(harness_sys_block_count..)
-                .unwrap_or_default(),
-        );
+        task_guard
+            .record_forwarded_context(forwarded, injected_system_blocks.iter().map(String::as_str));
+        // Set now so a turn that fails before it completes keeps it too.
+        task_guard.set_upstream_wire_summary(upstream_wire.clone());
     }
 
     let cap = cfg.limits.channel_capacity().get();
@@ -881,23 +902,11 @@ pub(super) async fn execute_stateless_http_turn(
             );
         }
 
-        let upstream_wire = UpstreamWireSummary {
-            provider_id: provider_id_str,
-            driver: resolved.profile.driver,
-            wire_protocol: resolved.capabilities.wire_protocol,
-            optimization_mode: opt_mode,
-            isomorphic_wire: resolved.capabilities.is_isomorphic_ingress(protocol),
-            raw_system_bytes,
-            forwarded_system_bytes,
-            raw_tool_count,
-            raw_tool_bytes,
-            forwarded_tool_count,
-            forwarded_tool_bytes,
-            spill_enabled: spill_limit.is_some(),
+        task_guard.set_upstream_wire_summary(UpstreamWireSummary {
             cache_breakpoints_aligned: last_breakpoints,
             zero_rtt_continuations: continuations,
-        };
-        task_guard.set_upstream_wire_summary(upstream_wire);
+            ..upstream_wire
+        });
 
         let web_cfg = WebToolBridgeConfig {
             enable_native_web_search: req.enable_native_web_search,

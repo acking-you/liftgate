@@ -796,3 +796,174 @@ fn first_activity_budget_scales_with_resident_context_up_to_its_ceilings() {
         COLD_ACP_FIRST_ACTIVITY_MAX_SECS
     );
 }
+
+/// The bare `lg` tool `extract_acp_lg_mcp_tool_name` reads from a notification whose `rawInput` and
+/// `args` carry these JSON texts.
+fn lg_tool_of(name: &str, raw_input: Option<&str>, args: Option<&str>) -> Option<String> {
+    let raw_input = raw_input.map(|text| RawValue::from_string(text.to_owned()).unwrap());
+    let args = args.map(|text| RawValue::from_string(text.to_owned()).unwrap());
+    extract_acp_lg_mcp_tool_name(name, raw_input.as_deref(), args.as_deref())
+        .map(std::borrow::Cow::into_owned)
+}
+
+#[test]
+fn acp_lg_tool_name_reads_eager_prefix_and_agy_lazy_call_mcp_tool() {
+    assert_eq!(
+        lg_tool_of("mcp_lg_exec", None, None).as_deref(),
+        Some("exec")
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"lg","ToolName":"read_context_spill","Arguments":{"path":"a"}}"#),
+            None,
+        )
+        .as_deref(),
+        Some("read_context_spill")
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            None,
+            Some(r#"{"ServerName":"lg","ToolName":"mcp_lg_exec","Arguments":{"code":"1"}}"#),
+        )
+        .as_deref(),
+        Some("exec"),
+        "a wire-prefixed `ToolName` names the bare tool"
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"mcp_lg_\u0065xec"}"#),
+            None
+        )
+        .as_deref(),
+        Some("exec"),
+        "an escaped `ToolName` is unescaped before the prefix is stripped"
+    );
+    assert_eq!(
+        lg_tool_of("call_mcp_tool", None, None).as_deref(),
+        Some("call_mcp_tool"),
+        "a lazy call whose arguments have not arrived yet still belongs to `lg`"
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"other","ToolName":"exec"}"#),
+            None
+        ),
+        None
+    );
+    assert_eq!(lg_tool_of("search_web", None, None), None);
+}
+
+#[test]
+fn acp_lg_tool_name_reads_the_server_from_both_fields_before_the_tool() {
+    // `rawInput` names only the tool, `args` names another server: the call is not `lg`'s.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"exec"}"#),
+            Some(r#"{"ServerName":"other","ToolName":"exec","Arguments":{}}"#),
+        ),
+        None
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"other"}"#),
+            Some(r#"{"ToolName":"exec"}"#),
+        ),
+        None
+    );
+    // Either field may name `lg` while the other names the tool.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"apply_patch"}"#),
+            Some(r#"{"ServerName":"lg"}"#),
+        )
+        .as_deref(),
+        Some("apply_patch")
+    );
+    // A field that is not a JSON object decides nothing.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#""exec""#),
+            Some(r#"{"ServerName":"lg","ToolName":"exec"}"#),
+        )
+        .as_deref(),
+        Some("exec")
+    );
+}
+
+#[test]
+fn sanitize_mcp_tool_result_appends_heredoc_hint_on_double_quoted_backtick_expansion() {
+    let mut spill = None;
+    let expanded_out = "Script completed\nWall time 1.2 seconds\nOutput:\nzsh:1: command not found: GoogleGemini\nzsh:1: command not found: OpenAiResponses\n[main 1234567] commit";
+    let (sanitized, _) = sanitize_mcp_tool_result_text(expanded_out, "exec", &mut spill);
+    assert!(sanitized.contains("<<'EOF'"));
+    assert!(sanitized.contains("JSON.stringify"));
+
+    // A single genuinely missing CLI command must not trigger the Markdown backtick hint.
+    let single_missing = "zsh:1: command not found: non_existent_binary";
+    let (plain, _) = sanitize_mcp_tool_result_text(single_missing, "exec_command", &mut spill);
+    assert!(!plain.contains("<<'EOF'"));
+}
+
+#[test]
+fn sanitize_mcp_tool_result_heals_pi_omp_opencode_claude_and_dsh_failures() {
+    let mut spill = None;
+
+    // 1. Pi QuickJS `codemode` Node global error (`Code execution error:` envelope).
+    let (pi_healed, _) = sanitize_mcp_tool_result_text(
+        "Code execution error: ReferenceError: Buffer is not defined",
+        "codemode",
+        &mut spill,
+    );
+    assert!(pi_healed.contains("Pi QuickJS `codemode`"));
+    assert!(pi_healed.contains("btoa(...)"));
+
+    // 2. Wire-prefix leak (`mcp_lg_*`) inside OpenCode / OMP / Pi / DSH Code Mode scripts.
+    let (prefix_healed, _) = sanitize_mcp_tool_result_text(
+        "TypeError: tools.mcp_lg_read is not a function",
+        "execute",
+        &mut spill,
+    );
+    assert!(prefix_healed.contains("unprefixed client names"));
+    assert!(prefix_healed.contains("mcp_lg_"));
+
+    // 3. OMP hashline `edit` `unseen_lines` rejection.
+    let (omp_healed, _) = sanitize_mcp_tool_result_text(
+        "Error: unseen_lines: target anchor src/lib.rs#AB12 was not read in this session",
+        "edit",
+        &mut spill,
+    );
+    assert!(omp_healed.contains("LINE#TAG"));
+    assert!(omp_healed.contains("tool.read"));
+
+    // 4. Cross-harness `edit` / `Edit` target mismatch.
+    let (edit_healed, _) = sanitize_mcp_tool_result_text(
+        "Error: oldText not found in src/main.rs",
+        "edit",
+        &mut spill,
+    );
+    assert!(edit_healed.contains("2-4 unique surrounding context lines"));
+
+    // 5. DSH `run_code` TypeScript syntax error.
+    let (dsh_healed, _) = sanitize_mcp_tool_result_text(
+        "SyntaxError: Unexpected token '```'",
+        "run_code",
+        &mut spill,
+    );
+    assert!(dsh_healed.contains("erasable TypeScript"));
+
+    // 6. Double-quoted backtick shell expansion inside Pi `codemode` / OpenCode `shell`.
+    let (shell_healed, _) = sanitize_mcp_tool_result_text(
+        "bash: line 1: FooType: command not found\nbash: line 1: BarTrait: command not found",
+        "shell",
+        &mut spill,
+    );
+    assert!(shell_healed.contains("<<'EOF'"));
+}

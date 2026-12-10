@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Full-context captures of `agy acp`, `codex app-server` and `grok agent stdio` turns record how the CLI's own host prompt met the turn (`provider_host_prompt`): what the CLI brings, which host context, features and tools the gateway turned off or forbade, and the session prompt in effect on cold, warm and resumed turns. Captured `agy` turns also keep their `lg` tools and their wire summary (`upstream_wire`), which counts only the system context the turn sends: the messages new to the session and, on the turn that opens it (`session/new` or `session/resume`), the session prompt and the loopback MCP server's `initialize` instructions (`mcp_server_instructions`). The dashboard shows them under **Request structure**, **lg rewrites** and **Session request**.
+
+### Fixed
+
+- Stateless HTTP providers (OpenAI, Anthropic, Gemini and compatible endpoints) no longer spill large tool output by default: it is forwarded whole, without `read_context_spill` or extra round trips, unless the policy turns spill on (`lg provider opt --spill true` or **Spill: Always** in the dashboard, which spills above 16 KiB). `lg provider opt --spill auto` returns a provider to its default.
+- `agy` 1.5.28+ sessions that list the `lg` MCP server under `Lazy:` work: the bridge rules and the server's `initialize` instructions explain `call_mcp_tool` with `ServerName: "lg"`, and the gateway tracks those calls like `mcp_lg_*` ones (reading the server from both `rawInput` and `args` before the tool). The bridge rules also forbid `agy` 1.5.28's `update_steps`, `list_resources` and `read_resource` and set aside its `~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>` and `sidecar://` / `conversation://` URIs.
+- Code Mode guidance and heal hints for all six harnesses cover bounded output slices, chaining lock-sharing builds (`cargo`) with `&&`, single-quoted `<<'EOF'` heredocs for Markdown, and scripts that call nested tools by their `mcp_lg_` wire names (`wire_prefix_in_codemode`).
+
 ## [0.3.25] - 2026-12-10
 
 ### Added

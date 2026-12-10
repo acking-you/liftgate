@@ -6,7 +6,7 @@ import { ContextRewritesView, ThreeStagePipelineBanner } from "@/components/Cont
 import { CopyButton } from "@/components/CopyButton";
 import { MessageTimeline } from "@/components/MessageTimeline";
 import { AcpRequestView } from "@/components/PayloadViews";
-import { RequestStructureView } from "@/components/RequestStructure";
+import { RequestStructureView, injectedRows } from "@/components/RequestStructure";
 import { InspectorTitle } from "@/components/ToolCallInspector";
 import { ToolInputView } from "@/components/ToolExchange";
 import { ToolResultComparison } from "@/components/ToolResultComparison";
@@ -245,10 +245,19 @@ function ContextSheet({
   }, [taskId, initialTab]);
   const payload = detail.data?.payload ?? null;
   const rewrites = payload?.rewrites ?? [];
-  const tracksRewrites = payload?.rewrites !== undefined || record?.rewrite_count !== undefined;
-  // Only agy turns hand `session/prompt` blocks to ACP; other drivers have nothing more to show.
+  const addedPromptCount = useMemo(
+    () => (payload ? injectedRows(payload).filter((r) => !r.fromHarness).length : 0),
+    [payload],
+  );
+  const tracksRewrites =
+    payload?.rewrites !== undefined ||
+    record?.rewrite_count !== undefined ||
+    addedPromptCount > 0 ||
+    Boolean(payload?.provider_host_prompt);
   const hasAcpRequest =
-    (payload?.outbound_acp_prompt_blocks.length ?? 0) > 0 || Boolean(payload?.tools_delta_xml);
+    (payload?.outbound_acp_prompt_blocks.length ?? 0) > 0 ||
+    Boolean(payload?.tools_delta_xml) ||
+    Boolean(payload?.provider_host_prompt);
   const toolCalls = payload?.tool_calls ?? [];
   const errorText = payload?.error ?? record?.error ?? null;
   // A request lg could not parse has no messages or tools, only the body it received.
@@ -354,7 +363,7 @@ function ContextSheet({
                               {
                                 value: "rewrites" as const,
                                 label: t.tabRewrites,
-                                count: payload ? rewrites.length : record.rewrite_count,
+                                count: payload ? rewrites.length + addedPromptCount : record.rewrite_count,
                               },
                             ]
                           : []),
@@ -401,6 +410,7 @@ function ContextSheet({
           {payload && shownTab === "rewrites" && (
             <ContextRewritesView
               rewrites={rewrites}
+              payload={payload}
               focus={focusRewrite}
               initialKind={initialRewriteKind}
               onLocate={(messageIndex) => {
@@ -412,6 +422,8 @@ function ContextSheet({
           {payload && shownTab === "request" && (
             <AcpRequestView
               systemAppend={payload.acp_system_append}
+              hostPrompt={payload.provider_host_prompt}
+              injectedSystem={payload.injected_system}
               toolsDelta={payload.tools_delta_xml}
               promptBlocks={payload.outbound_acp_prompt_blocks}
             />

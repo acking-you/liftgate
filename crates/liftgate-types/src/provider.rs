@@ -28,6 +28,10 @@ pub const MAX_PROVIDER_ID_BYTES: usize = 64;
 /// Default single tool-result spill threshold (`9.6 KB`) calibrated for `agy acp` `~10 KiB` truncation wall.
 pub const AGY_ACP_TOOL_RESULT_SPILL_BYTES: usize = 9_600;
 
+/// Single tool-result spill threshold (`16 KiB`) of a stateless HTTP API whose policy turns
+/// `spill_truncation` on; these APIs spill nothing by default.
+pub const NATIVE_API_TOOL_RESULT_SPILL_BYTES: usize = 16 * 1024;
+
 /// Default eager wire tool budget (`34 KiB`) calibrated for `agy acp 1.5.18`.
 pub const AGY_ACP_EAGER_TOOL_BUDGET_BYTES: usize = 34 * 1024;
 
@@ -594,8 +598,7 @@ impl ProviderCapabilities {
                 tool_dispatch: ToolDispatchStyle::NativeParallel,
                 cache_semantics: PromptCacheSemantics::ImplicitPrefix,
                 single_turn_input_limit_bytes: None,
-                // Bound repeated tool output on long stateless conversations.
-                tool_result_spill_limit_bytes: NonZeroUsize::new(16 * 1024),
+                tool_result_spill_limit_bytes: None,
                 eager_tool_wire_budget_bytes: NonZeroUsize::new(NATIVE_API_EAGER_TOOL_BUDGET_BYTES),
                 supports_custom_freeform_tools: false,
                 supports_native_web_search: true,
@@ -621,13 +624,22 @@ impl ProviderCapabilities {
     }
 
     /// Effective tool-result spill byte threshold after applying `policy`.
+    ///
+    /// Left automatic (`None`), only a provider with a per-turn input limit (`agy acp`) spills;
+    /// stateless HTTP APIs forward tool output whole unless the policy sets `Some(true)`, and the
+    /// other stateful CLIs never spill.
     #[must_use]
     pub const fn effective_spill_limit(&self, policy: &OptimizationPolicy) -> Option<NonZeroUsize> {
         match policy.spill_truncation {
             Some(false) => None,
             Some(true) => match self.tool_result_spill_limit_bytes {
                 Some(limit) => Some(limit),
-                None => NonZeroUsize::new(AGY_ACP_TOOL_RESULT_SPILL_BYTES),
+                None => match self.family {
+                    ProviderFamily::StatelessHttp => {
+                        NonZeroUsize::new(NATIVE_API_TOOL_RESULT_SPILL_BYTES)
+                    }
+                    ProviderFamily::StatefulSession => None,
+                },
             },
             None => {
                 if matches!(policy.mode(), OptimizationMode::Passthrough) {
@@ -639,6 +651,25 @@ impl ProviderCapabilities {
         }
     }
 }
+
+const _: () = {
+    let mut i = 0;
+    while i < ProviderDriverKind::ALL.len() {
+        let caps = ProviderCapabilities::for_driver(ProviderDriverKind::ALL[i]);
+        if matches!(caps.family, ProviderFamily::StatelessHttp) {
+            assert!(
+                caps.tool_result_spill_limit_bytes.is_none(),
+                "stateless HTTP APIs must never enable tool-result spill truncation by default"
+            );
+        }
+        assert!(
+            caps.tool_result_spill_limit_bytes.is_some()
+                == caps.single_turn_input_limit_bytes.is_some(),
+            "automatic tool-result spill truncation applies only to providers with a per-turn byte limit"
+        );
+        i += 1;
+    }
+};
 
 /// High-level optimization preset for Harness context & tool transformations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

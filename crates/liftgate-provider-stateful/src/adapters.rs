@@ -237,6 +237,26 @@ pub(crate) fn test_grok_hosted_web_activity(upd: &Value) -> Option<HostedWebActi
     grok_hosted_web_activity(upd)
 }
 
+/// The `codex` features `args` turn off, in order: `--disable <feature>` and
+/// `-c features.<feature>=false`.
+#[must_use]
+pub fn codex_disabled_features(args: &[String]) -> Vec<&str> {
+    let mut disabled = Vec::new();
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let feature = match arg {
+            "--disable" => args.next(),
+            "-c" => args.next().and_then(|kv| {
+                kv.strip_prefix("features.")
+                    .and_then(|kv| kv.strip_suffix("=false"))
+            }),
+            _ => None,
+        };
+        disabled.extend(feature);
+    }
+    disabled
+}
+
 impl StatefulDialect {
     #[must_use]
     pub fn default_args(self) -> Vec<String> {

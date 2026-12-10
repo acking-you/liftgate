@@ -1,4 +1,6 @@
 use super::*;
+use crate::host_prompt_trace::{AgyBridgeRules, AgyTurn, agy_trace};
+use crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS;
 
 /// Inline byte ceiling for a single MCP `tools/call` text result when `SpillStore` is active.
 ///
@@ -140,15 +142,117 @@ pub(super) fn sync_and_build_warm_tools_delta<
     }
 }
 
-/// Captures the `lg` wire tools of an MCP session; the bridge contract is already captured as
-/// `acp_system_append`, so no injected blocks are recorded here.
-pub(super) fn record_mcp_forwarded_tools(task_guard: &ActiveTaskGuard, handle: &McpSessionHandle) {
-    if task_guard.captures_context() {
-        task_guard.record_forwarded_context(
-            crate::telemetry::forwarded_tools_from_description(&handle.describe_catalog()),
-            &[],
-        );
+/// System bytes of a turn's prompt: the `<developer_instructions>` slots of the messages it was
+/// rendered from and the tools or compaction directive leading it. Counted only for a turn that
+/// keeps a full-context capture, the one place it is read.
+pub(super) fn captured_prompt_system_bytes(
+    task_guard: &ActiveTaskGuard,
+    rendered: &[CanonicalMessage],
+    directive: Option<&str>,
+) -> Option<usize> {
+    task_guard.captures_context().then(|| {
+        liftgate_types::harness_prompt::system_slot_bytes(rendered)
+            .saturating_add(directive.map_or(0, str::len))
+    })
+}
+
+/// Keeps what an `agy` turn (cold, warm or resumed) forwarded in its full-context capture: the
+/// wire summary, the `lg` tools with the MCP server's instructions, and how `agy`'s own host prompt
+/// met the session prompt. Does nothing when the turn keeps no capture.
+///
+/// The wire summary counts only what this turn sends: the messages new to the session and, when
+/// `session/new` or `session/resume` opens it, the session prompt and the MCP server's
+/// instructions. A warm session already holds those, so the host prompt trace keeps them instead.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "reads the lease, the request and the turn's routing in one place"
+)]
+pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
+    task_guard: &ActiveTaskGuard,
+    backend: &B,
+    lease: &SessionLeaseGuard<B>,
+    session_reused: bool,
+    req: &NormalizedTurnRequest,
+    full_messages: &[CanonicalMessage],
+    route_meta: &TurnRoutingMetadata,
+    web_cfg: WebToolBridgeConfig,
+    optimization: &OptimizationPolicy,
+    spill_enabled: bool,
+) {
+    if !task_guard.captures_context() {
+        return;
     }
+    let resumed = matches!(
+        route_meta.routing_strategy,
+        LowCacheRoutingStrategy::PersistedSessionResume
+    );
+    let opens_session = !session_reused || resumed;
+    let mcp_handle = lease.mcp_handle();
+    let session_prompt = lease.system_append();
+    let sent_session_prompt = if opens_session { session_prompt } else { "" };
+    let sent_mcp_instructions = mcp_handle
+        .filter(|_| opens_session)
+        .map(|_| LOOPBACK_MCP_INSTRUCTIONS);
+    let sent_messages = full_messages
+        .get(route_meta.delta_start_index..)
+        .unwrap_or_default();
+    let forwarded_system_bytes = route_meta
+        .prompt_system_bytes
+        .unwrap_or_default()
+        .saturating_add(sent_session_prompt.len())
+        .saturating_add(sent_mcp_instructions.map_or(0, str::len));
+    let catalog = mcp_handle.map(|handle| handle.catalog());
+    task_guard.set_upstream_wire_summary(liftgate_types::telemetry::UpstreamWireSummary {
+        provider_id: lease.provider_id().to_owned(),
+        driver: liftgate_types::provider::ProviderDriverKind::AgyAcp,
+        wire_protocol: liftgate_types::provider::UpstreamWireProtocol::AcpSession,
+        optimization_mode: optimization.mode(),
+        isomorphic_wire: false,
+        raw_system_bytes: liftgate_types::harness_prompt::system_slot_bytes(sent_messages),
+        forwarded_system_bytes,
+        raw_tool_count: req.client_tools.len(),
+        raw_tool_bytes: crate::provider_runtime::estimate_raw_tool_bytes(&req.client_tools),
+        forwarded_tool_count: catalog.map_or(0, |cat| cat.wire_tools.len()),
+        forwarded_tool_bytes: catalog.map_or(0, |cat| cat.wire_tool_bytes),
+        spill_enabled,
+        cache_breakpoints_aligned: 0,
+        zero_rtt_continuations: 0,
+    });
+    task_guard.record_forwarded_context(
+        mcp_handle.map_or_else(Vec::new, |handle| {
+            crate::telemetry::forwarded_tools_from_description(&handle.describe_catalog())
+        }),
+        sent_mcp_instructions,
+    );
+
+    let bridge_rules = match catalog {
+        Some(_)
+            if matches!(
+                optimization.mode(),
+                liftgate_types::provider::OptimizationMode::Passthrough
+            ) =>
+        {
+            AgyBridgeRules::Passthrough
+        }
+        Some(cat) if !cat.bridged_pairs.is_empty() || cat.has_virtualized_dispatch => {
+            AgyBridgeRules::Mcp
+        }
+        _ => AgyBridgeRules::Xml,
+    };
+    let agent = backend.process_telemetry("", "");
+    task_guard.record_provider_host_prompt(
+        agy_trace(AgyTurn {
+            agent_name: agent.agent_name.filter(|name| !name.is_empty()),
+            agent_version: agent.agent_version.filter(|version| !version.is_empty()),
+            loopback_mcp: mcp_handle.is_some(),
+            bridge_rules,
+            resumed,
+            session_reused,
+            native_web_search: web_cfg.enable_native_web_search,
+            has_session_prompt: !session_prompt.is_empty(),
+        }),
+        session_prompt,
+    );
 }
 
 #[expect(
@@ -203,7 +307,6 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         resolved_model.as_str(),
     );
     if let Some(handle) = step_lease.mcp_handle() {
-        record_mcp_forwarded_tools(&task_guard, handle);
         let catalog = handle.catalog();
         task_guard.set_tool_context(
             catalog.profile_id,
@@ -225,7 +328,21 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         acp_system_append: None,
         tools_delta_xml: tools_delta.clone(),
         distill_harness,
+        // MCP replies omit developer slots; only the tools directive is sent.
+        prompt_system_bytes: captured_prompt_system_bytes(&task_guard, &[], tools_delta.as_deref()),
     };
+    record_agy_turn_context_trace(
+        &task_guard,
+        backend.as_ref(),
+        &step_lease,
+        true,
+        &req,
+        &full_messages,
+        &route_meta,
+        web_cfg,
+        &optimization,
+        spill_store.is_some(),
+    );
 
     let turn_cancel = CancellationToken::new();
     let cancel_guard = turn_cancel.clone().drop_guard();

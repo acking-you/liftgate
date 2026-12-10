@@ -368,6 +368,11 @@ impl<B: AcpBackend> SessionLeaseGuard<B> {
     }
 
     #[must_use]
+    pub fn system_append(&self) -> &str {
+        &self.system_append
+    }
+
+    #[must_use]
     pub fn with_resumable_context(
         mut self,
         system_append: Arc<str>,

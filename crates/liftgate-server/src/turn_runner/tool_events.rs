@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 
 pub(super) async fn emit_parsed_items(
@@ -510,6 +512,71 @@ pub(super) fn is_acp_web_fetch(kind: &str, name: &str) -> bool {
             name,
             "web_fetch" | "fetch_url" | "read_url_content" | "open_page" | "browse_url"
         )
+}
+
+/// The server and tool a lazy [`ACP_LAZY_MCP_CALL_TOOL`] notification names; either can be absent
+/// from one field, or from both while the arguments still stream in.
+#[derive(Deserialize)]
+struct LazyMcpCall<'a> {
+    #[serde(
+        borrow,
+        default,
+        rename = "ServerName",
+        alias = "server_name",
+        alias = "serverName"
+    )]
+    server_name: Option<Cow<'a, str>>,
+    #[serde(
+        borrow,
+        default,
+        rename = "ToolName",
+        alias = "tool_name",
+        alias = "toolName"
+    )]
+    tool_name: Option<Cow<'a, str>>,
+}
+
+/// The bare `lg` tool an ACP tool notification calls: an eager `mcp_lg_<tool>` call, or a lazy
+/// [`ACP_LAZY_MCP_CALL_TOOL`] call (`agy` 1.5.28+) that neither `rawInput` nor `args` aims at
+/// another MCP server.
+///
+/// Both fields are read for the server before either is read for the tool, since `agy` can split
+/// them (`rawInput` naming only the tool, `args` the server). A lazy call whose tool is not known
+/// yet reads as [`ACP_LAZY_MCP_CALL_TOOL`].
+pub(super) fn extract_acp_lg_mcp_tool_name<'a>(
+    name: &'a str,
+    raw_input: Option<&'a RawValue>,
+    args: Option<&'a RawValue>,
+) -> Option<Cow<'a, str>> {
+    if let Some(bare) = name.strip_prefix(ACP_MCP_TOOL_PREFIX) {
+        return Some(Cow::Borrowed(bare));
+    }
+    if name != ACP_LAZY_MCP_CALL_TOOL {
+        return None;
+    }
+    let calls = [raw_input, args]
+        .map(|field| field.and_then(|raw| serde_json::from_str::<LazyMcpCall<'a>>(raw.get()).ok()));
+    let names_other_server = calls.iter().flatten().any(|call| {
+        call.server_name
+            .as_deref()
+            .is_some_and(|server| server != LOOPBACK_MCP_SERVER_NAME)
+    });
+    if names_other_server {
+        return None;
+    }
+    let tool = calls.into_iter().flatten().find_map(|call| call.tool_name);
+    Some(match tool {
+        None => Cow::Borrowed(ACP_LAZY_MCP_CALL_TOOL),
+        Some(Cow::Borrowed(tool)) => {
+            Cow::Borrowed(tool.strip_prefix(ACP_MCP_TOOL_PREFIX).unwrap_or(tool))
+        }
+        Some(Cow::Owned(mut tool)) => {
+            if tool.starts_with(ACP_MCP_TOOL_PREFIX) {
+                tool.drain(..ACP_MCP_TOOL_PREFIX.len());
+            }
+            Cow::Owned(tool)
+        }
+    })
 }
 
 #[derive(Deserialize)]

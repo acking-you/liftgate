@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use crate::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole, CanonicalToolSpec};
 use crate::config::ModelId;
 
-pub(crate) const DSH_PTC_RUNTIME_GUIDANCE: &str = "Each call runs as an isolated async TypeScript function body in a fresh Node process (erasable types only — no `enum`/`namespace`, no cross-call state): invoke SDK bindings via `await tools.<name>(args)` using unprefixed client names (never `mcp_lg_*`), fan out independent read-only calls with `await Promise.all(...)`, handle failures via `try/catch` (`ToolCallError`: `err.toolName`, `err.message`), use `await import(...)` when Node built-ins help, and emit `<= 8 KB` via `return` and/or `console.log(...)`.";
+pub(crate) const DSH_PTC_RUNTIME_GUIDANCE: &str = "Each call runs as an isolated async TypeScript function body in a fresh Node process (erasable types only — no `enum`/`namespace`, no cross-call state): invoke SDK bindings via `await tools.<name>(args)` using unprefixed client names (never `mcp_lg_*`), fan out lock-free read-only calls with `await Promise.all(...)` (chain build-lock commands like `cargo` sequentially with `&&` and pass multi-line/backtick Markdown to `tools.bash` via single-quoted `<<'EOF'` heredocs, never double-quoted `JSON.stringify`), handle failures via `try/catch` (`ToolCallError`: `err.toolName`, `err.message`), use `await import(...)` when Node built-ins help, and emit `<= 8 KB` via `return` / `console.log(...)` using bounded slices (`s.slice(off, off + 7000)`, never unbounded `s.slice(off)`).";
 
 pub use codemode::{
     ClaudeFileTools, McpOrchestratorContract, compact_mcp_tool_description,
@@ -32,13 +32,14 @@ pub use spill::{
     scrub_terminal_control_noise, truncate_head_tail_lines, truncate_head_tail_lines_with_spill,
 };
 pub use system_append::{
-    INTERNAL_CODEX_LOCAL_SHELL_TOOL, INTERNAL_CODEX_TOOL_SEARCH_TOOL, MAX_SYSTEM_APPEND_BYTES,
-    McpBridgePromptSpec, WebToolBridgeConfig, build_client_tools_delta_xml,
-    build_client_tools_delta_xml_with_spill, build_compaction_directive_xml,
-    build_compaction_directive_xml_with_spill, build_mcp_virtualized_tools_delta_xml_with_spill,
-    build_session_system_append, build_session_system_append_for_mcp_with_spill_sink,
-    build_session_system_append_with_sink, build_session_system_append_with_spill,
-    build_session_system_append_with_spill_sink, orchestrator_contract_rules,
+    AGY_FORBIDDEN_HOST_TOOLS, INTERNAL_CODEX_LOCAL_SHELL_TOOL, INTERNAL_CODEX_TOOL_SEARCH_TOOL,
+    MAX_SYSTEM_APPEND_BYTES, McpBridgePromptSpec, WebToolBridgeConfig,
+    build_client_tools_delta_xml, build_client_tools_delta_xml_with_spill,
+    build_compaction_directive_xml, build_compaction_directive_xml_with_spill,
+    build_mcp_virtualized_tools_delta_xml_with_spill, build_session_system_append,
+    build_session_system_append_for_mcp_with_spill_sink, build_session_system_append_with_sink,
+    build_session_system_append_with_spill, build_session_system_append_with_spill_sink,
+    orchestrator_contract_rules,
 };
 
 pub type ConversationHash = [u8; 32];

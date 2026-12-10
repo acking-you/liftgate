@@ -1,5 +1,62 @@
 use super::*;
 
+/// `thread/start.config` switches the gateway turns off: the caller harness brings its own
+/// environment, permissions, apps, collaboration and skills context, and `codex app-server`'s own
+/// versions describe the isolated gateway directory and its read-only sandbox instead.
+pub const CODEX_SUPPRESSED_THREAD_CONTEXT: [&str; 5] = [
+    "include_permissions_instructions",
+    "include_environment_context",
+    "include_apps_instructions",
+    "include_collaboration_mode_instructions",
+    "skills.include_instructions",
+];
+
+/// Grok host tools a gateway session never allows (`_meta.agentProfile.disallowedTools`).
+pub const GROK_DISALLOWED_TOOLS: [&str; 13] = [
+    "enter_plan_mode",
+    "exit_plan_mode",
+    "ask_user_question",
+    "send_feedback",
+    "memory_search",
+    "memory_get",
+    "send_subagent_message",
+    "lsp",
+    "image_gen",
+    "image_edit",
+    "image_to_video",
+    "reference_to_video",
+    "x_search",
+];
+
+/// Grok's web tools: disallowed without hosted web search, allowed with it.
+pub const GROK_WEB_TOOLS: [&str; 2] = ["web_search", "web_fetch"];
+
+/// Toolset ids Grok keeps its backend search under; the allowlist must name them beside
+/// [`GROK_WEB_TOOLS`], since `WebSearch` / `WebFetch` alone silently drop search.
+pub const GROK_WEB_TOOLSET_IDS: [&str; 2] = ["WebSearch", "WebFetch"];
+
+/// Tools a gateway session allows Grok (`_meta.agentProfile.tools`): the loopback `lg` MCP server's,
+/// and its web tools when hosted web search is on.
+#[must_use]
+pub fn grok_allowed_tools(enable_native_web_search: bool) -> Vec<&'static str> {
+    let mut allowed = vec!["mcp__lg__*"];
+    if enable_native_web_search {
+        allowed.extend(GROK_WEB_TOOLSET_IDS);
+        allowed.extend(GROK_WEB_TOOLS);
+    }
+    allowed
+}
+
+/// Tools a gateway session never allows Grok (`_meta.agentProfile.disallowedTools`).
+#[must_use]
+pub fn grok_disallowed_tools(enable_native_web_search: bool) -> Vec<&'static str> {
+    let mut disallowed = GROK_DISALLOWED_TOOLS.to_vec();
+    if !enable_native_web_search {
+        disallowed.extend(GROK_WEB_TOOLS);
+    }
+    disallowed
+}
+
 /// Server-initiated JSON-RPC tool-call request held open across HTTP turns while the client executes the tool.
 #[derive(Clone, Debug)]
 pub struct PendingRpcToolCall {
@@ -171,16 +228,8 @@ fn build_codex_thread_config(
         "model_provider".to_owned(),
         Value::String("openai".to_owned()),
     );
-    // The caller harness brings its own environment, permissions and skills context; the
-    // app-server's versions describe the isolated gateway directory and its read-only sandbox,
-    // which made models refuse edits that the caller's own tools would perform.
-    for key in [
-        "include_permissions_instructions",
-        "include_environment_context",
-        "include_apps_instructions",
-        "include_collaboration_mode_instructions",
-        "skills.include_instructions",
-    ] {
+    // The app-server's own context made models refuse edits the caller's tools would perform.
+    for key in CODEX_SUPPRESSED_THREAD_CONTEXT {
         cfg.insert(key.to_owned(), Value::Bool(false));
     }
     cfg.insert(
@@ -371,31 +420,8 @@ pub async fn start_dialect_session_with_auth(
                 current_model.as_deref(),
             );
 
-            let mut disallowed_tools = vec![
-                "enter_plan_mode",
-                "exit_plan_mode",
-                "ask_user_question",
-                "send_feedback",
-                "memory_search",
-                "memory_get",
-                "send_subagent_message",
-                "lsp",
-                "image_gen",
-                "image_edit",
-                "image_to_video",
-                "reference_to_video",
-                "x_search",
-            ];
-            if !enable_native_web_search {
-                disallowed_tools.push("web_search");
-                disallowed_tools.push("web_fetch");
-            }
-            let mut allowed_tools = vec!["mcp__lg__*"];
-            if enable_native_web_search {
-                // Grok keeps its backend search only when the allowlist also names the
-                // toolset ids; `WebSearch`/`WebFetch` alone silently drop search.
-                allowed_tools.extend(["WebSearch", "WebFetch", "web_search", "web_fetch"]);
-            }
+            let disallowed_tools = grok_disallowed_tools(enable_native_web_search);
+            let allowed_tools = grok_allowed_tools(enable_native_web_search);
 
             let mut meta = serde_json::Map::new();
             meta.insert("yoloMode".to_owned(), Value::Bool(true));

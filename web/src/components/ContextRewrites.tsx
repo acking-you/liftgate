@@ -3,11 +3,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, LocateFixed, WrapText } from "lucide-react";
 import { DiffStat, ProseBlock } from "@/components/CodeBlock";
 import { CopyButton } from "@/components/CopyButton";
+import { InjectedRowView, ProviderHostPromptSection, injectedRows } from "@/components/RequestStructure";
 import { Button, Disclosure, Pill, ProviderBadge, Segmented, type Tone } from "@/components/ui";
 import { byteLength, formatBytes, formatPct, shortId } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { diffLines, foldContext, revealControls } from "@/lib/textdiff";
-import type { ContextRewrite, UpstreamWireSummary } from "@/types/telemetry";
+import type { ContextRewrite, FullContextPayload, UpstreamWireSummary } from "@/types/telemetry";
 
 /** Diff rows mounted before the reader asks for the rest. */
 const ROW_PAGE = 400;
@@ -350,11 +351,13 @@ function RewriteItem({
 /** Every place lg changed the harness context, each comparing what was sent with what went upstream. */
 export function ContextRewritesView({
   rewrites,
+  payload,
   focus,
   initialKind = "all",
   onLocate,
 }: {
   rewrites: readonly ContextRewrite[];
+  payload?: FullContextPayload | null;
   /** Index into `rewrites` to open and scroll to. */
   focus?: number | null;
   /** Rewrite kind to pre-select when jumping from a spill badge. */
@@ -372,6 +375,14 @@ export function ContextRewritesView({
     setActiveFocus(focus ?? null);
     if (focus != null) setKind("all");
   }, [focus]);
+  const addedBlocks = useMemo(
+    () => (payload ? injectedRows(payload).filter((row) => !row.fromHarness) : []),
+    [payload],
+  );
+  const addedBytes = useMemo(
+    () => addedBlocks.reduce((sum, row) => sum + row.bytes, 0),
+    [addedBlocks],
+  );
   const kinds = useMemo(() => {
     const counts = new Map<string, number>();
     for (const rw of rewrites) counts.set(rw.kind, (counts.get(rw.kind) ?? 0) + 1);
@@ -384,49 +395,72 @@ export function ContextRewritesView({
     .map((rewrite, idx) => ({ rewrite, idx }))
     .filter(({ rewrite }) => kind === "all" || rewrite.kind === kind);
 
-  if (rewrites.length === 0) {
+  const hasAdditions = addedBlocks.length > 0 || Boolean(payload?.provider_host_prompt);
+
+  if (rewrites.length === 0 && !hasAdditions) {
     return <p className="lg-hint m-0">{t.none}</p>;
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-3">
-      <p className="lg-hint m-0">{t.intro}</p>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="lg-num text-[12.5px] text-fg-2">
-          <span className="font-semibold text-fg">{t.count(rewrites.length)}</span>
-          <span className="text-fg-4"> · </span>
-          {t.sizes(formatBytes(before), formatBytes(after))}
-          {change && (
-            <span className={change.shrank ? "ml-1.5 text-ok-fg" : "ml-1.5 text-warn-fg"}>
-              {change.shrank ? t.saved(change.pct) : t.grew(change.pct)}
+    <div className="flex min-w-0 flex-col gap-4">
+      {payload?.provider_host_prompt && (
+        <ProviderHostPromptSection trace={payload.provider_host_prompt} />
+      )}
+      {addedBlocks.length > 0 && (
+        <section className="flex flex-col gap-2">
+          <div className="flex items-baseline justify-between gap-2">
+            <h3 className="m-0 text-[13.5px] font-semibold text-fg">{t.addedTitle}</h3>
+            <span className="lg-num text-[12px] text-fg-3">
+              {t.addedCount(addedBlocks.length)} · +{formatBytes(addedBytes)}
             </span>
-          )}
-        </span>
-        {kinds.length > 1 && (
-          <Segmented<string>
-            ariaLabel={t.kindFilter}
-            value={kind}
-            onChange={(next) => {
-              setKind(next);
-              setActiveFocus(null);
-            }}
-            options={[
-              { value: "all", label: t.all, count: rewrites.length },
-              ...kinds.map(([value, count]) => ({ value, label: t.kind[value] ?? value, count })),
-            ]}
-          />
-        )}
-      </div>
-      {listed.length === 0 && <p className="lg-hint m-0">{t.none}</p>}
-      {listed.map(({ rewrite, idx }) => (
-        <RewriteItem
-          key={idx}
-          rewrite={rewrite}
-          focused={activeFocus === idx}
-          defaultOpen={listed.length <= 3 || activeFocus === idx}
-          onLocate={onLocate}
-        />
-      ))}
+          </div>
+          <p className="lg-hint m-0">{t.addedHint}</p>
+          {addedBlocks.map((row) => (
+            <InjectedRowView key={row.key} row={row} />
+          ))}
+        </section>
+      )}
+      {rewrites.length > 0 && (
+        <div className="flex min-w-0 flex-col gap-3">
+          <p className="lg-hint m-0">{t.intro}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="lg-num text-[12.5px] text-fg-2">
+              <span className="font-semibold text-fg">{t.count(rewrites.length)}</span>
+              <span className="text-fg-4"> · </span>
+              {t.sizes(formatBytes(before), formatBytes(after))}
+              {change && (
+                <span className={change.shrank ? "ml-1.5 text-ok-fg" : "ml-1.5 text-warn-fg"}>
+                  {change.shrank ? t.saved(change.pct) : t.grew(change.pct)}
+                </span>
+              )}
+            </span>
+            {kinds.length > 1 && (
+              <Segmented<string>
+                ariaLabel={t.kindFilter}
+                value={kind}
+                onChange={(next) => {
+                  setKind(next);
+                  setActiveFocus(null);
+                }}
+                options={[
+                  { value: "all", label: t.all, count: rewrites.length },
+                  ...kinds.map(([value, count]) => ({ value, label: t.kind[value] ?? value, count })),
+                ]}
+              />
+            )}
+          </div>
+          {listed.length === 0 && <p className="lg-hint m-0">{t.none}</p>}
+          {listed.map(({ rewrite, idx }) => (
+            <RewriteItem
+              key={idx}
+              rewrite={rewrite}
+              focused={activeFocus === idx}
+              defaultOpen={listed.length <= 3 || activeFocus === idx}
+              onLocate={onLocate}
+            />
+          ))}
+        </div>
+      )}
     </div>
   );
 }

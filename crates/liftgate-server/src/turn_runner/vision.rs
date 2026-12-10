@@ -23,7 +23,7 @@ pub(super) async fn configure_new_session<B: AcpBackend>(
 
 const VISION_SUBSESSION_SYSTEM_APPEND: &str = "<vision_subagent_rules>\n\
 Isolated visual inspection sub-session contract:\n\
-- NEVER invoke any tools (`read_file`, `write_file`, `edit_file`, `run_command`, `search_web`, `call_mcp_tool`, `mcp_*`) and NEVER emit XML tool blocks.\n\
+- NEVER invoke any tools (`read_file`, `write_file`, `edit_file`, `run_command`, `manage_task`, `update_steps`, `list_resources`, `read_resource`, `search_web`, `call_mcp_tool`, `mcp_*`) and NEVER emit XML tool blocks.\n\
 - Inspect every attached image thoroughly against the caller context excerpt and respond in concise, exhaustive plain text covering: (1) exact visible text, numbers, labels, and error messages (verbatim OCR); (2) UI layout, component states, colors, alignment, or visual defects; (3) any file paths, stack traces, selectors, or structural relationships shown.\n\
 </vision_subagent_rules>\n";
 

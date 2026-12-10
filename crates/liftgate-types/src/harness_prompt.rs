@@ -58,21 +58,21 @@ Workspace & response contract (be precise, safe, and concise):
 - Resolve the user's request end-to-end; inspect the workspace directly (`rg`, `rg --files`) rather than guessing, and validate changes with targeted checks.
 - Obey scoped `AGENTS.md` files (deeper overrides parent; user/developer instructions take precedence). Never commit or create git branches unless asked.
 - Share concise 1-sentence progress commentary before starting tool work and when shifting phases or uncovering key findings (skip pleasantries/filler and unchanged repeats); for multi-step work when `update_plan` is available (never in `Plan Mode`), maintain a short 3-7 step plan with at most one `in_progress` step without repeating the checklist in prose.
-- Keep your final answer self-contained in GitHub-flavored Markdown (earlier commentary collapses once the final answer renders), wrap identifiers/paths/commands in backticks, and format file references as inline `path/to/file:line` (never emit `file://` URIs, `【F:...】` citations, or host `<appDataDir>/brain` artifacts).";
+- Keep your final answer self-contained in GitHub-flavored Markdown (earlier commentary collapses once the final answer renders), wrap identifiers/paths/commands in backticks, and format file references as inline `path/to/file:line` (never emit `file://`, `sidecar://`, or `conversation://` URIs, `【F:...】` citations, or host `<appDataDir>/brain` artifacts).";
 
 /// Persona-neutral Claude Code (`claude`) workspace contract (`< 550B`).
 pub const CLAUDE_CODE_DISTILLED_PROMPT: &str = "\
 Workspace & response contract (be direct, accurate, and concise):
 - Inspect files and code directly before editing; make minimal, targeted changes within scope and verify with relevant builds/tests.
 - Honor `CLAUDE.md`, `AGENTS.md`, and active `<system-reminder>` / Plan Mode constraints. Never commit, push, or open PRs unless explicitly asked.
-- Keep responses brief and scannable in Markdown; reference code as `path/to/file:line` (never emit `file://` URIs or write host `<appDataDir>/brain` artifacts).";
+- Keep responses brief and scannable in Markdown; reference code as `path/to/file:line` (never emit `file://`, `sidecar://`, or `conversation://` URIs or write host `<appDataDir>/brain` artifacts).";
 
 /// Persona-neutral OpenCode (`opencode`) workspace contract (`< 550B`).
 pub const OPENCODE_DISTILLED_PROMPT: &str = "\
 Workspace & response contract (be concise, precise, and direct):
 - Inspect the workspace before making assumptions, keep edits minimal and idiomatic, and verify changes when appropriate.
 - Follow any `AGENTS.md`, `CLAUDE.md`, project rules, and active mode constraints (`plan` / read-only vs build). Never commit or push unless asked.
-- Keep replies terse in Markdown and cite locations as `path/to/file:line` (never emit `file://` URIs or host `<appDataDir>/brain` artifacts).";
+- Keep replies terse in Markdown and cite locations as `path/to/file:line` (never emit `file://`, `sidecar://`, or `conversation://` URIs or host `<appDataDir>/brain` artifacts).";
 
 /// Persona-neutral Oh My Pi (`omp`) workspace contract (`< 600B`).
 pub const OMP_DISTILLED_PROMPT: &str = "\
@@ -80,7 +80,7 @@ Workspace & response contract (be terse, accurate, and evidence-first):
 - Inspect code before editing, prefer simple zero-overhead designs, verify changes with targeted checks, and never commit or push unless asked.
 - Honor `<project-context>`, `AGENTS.md`, and active mode constraints.
 - When using `omp`'s `edit` tool with hashline anchors, always copy exact `LINE#TAG` anchors returned by `read` (never invent tags).
-- Reference code as `path/to/file:line` (never emit `file://` URIs or host `<appDataDir>/brain` artifacts).";
+- Reference code as `path/to/file:line` (never emit `file://`, `sidecar://`, or `conversation://` URIs or host `<appDataDir>/brain` artifacts).";
 
 /// Persona-neutral Pi (`pi` / `@earendil-works/pi-coding-agent`) workspace contract (`< 550B`).
 pub const PI_DISTILLED_PROMPT: &str = "\
@@ -88,7 +88,7 @@ Workspace & response contract (be concise, direct, and accurate):
 - Inspect files before editing, keep changes minimal and idiomatic, verify with targeted checks, and never commit or push unless asked.
 - Honor `<project_context>`, `<project_instructions>`, `<addendum>`, `AGENTS.md`, `CLAUDE.md`, and active skills.
 - When calling `edit`, pass exact literal `edits: [{ oldText, newText }]` slices from the current file.
-- Format replies in Markdown and cite locations as `path/to/file:line` (never emit `file://` URIs or host `<appDataDir>/brain` artifacts).";
+- Format replies in Markdown and cite locations as `path/to/file:line` (never emit `file://`, `sidecar://`, or `conversation://` URIs or host `<appDataDir>/brain` artifacts).";
 
 /// Persona-neutral DeepSeek Harness (`dsh` / `@deepseek-ai/dsh`) workspace contract (`< 600B`).
 pub const DSH_DISTILLED_PROMPT: &str = "\
@@ -96,7 +96,7 @@ Workspace & response contract (be direct, accurate, and concise):
 - Inspect workspace files before editing, fix root causes cleanly within scope, verify with targeted checks, and never commit or push unless asked.
 - Honor `<system-reminder>` workspace instructions (`AGENTS.md` / `CLAUDE.md`), active goals, and Plan Mode (`exit_plan_mode`) rules.
 - Prefer `apply_patch` (`*** Begin Patch` ... `*** End Patch` in `input`) for multi-hunk/multi-file edits and `edit` (`file_path`, `old_string`, `new_string`) for single replacements.
-- Format replies in Markdown and cite locations as `path/to/file:line` (never emit `file://` URIs or host `<appDataDir>/brain` artifacts).";
+- Format replies in Markdown and cite locations as `path/to/file:line` (never emit `file://`, `sidecar://`, or `conversation://` URIs or host `<appDataDir>/brain` artifacts).";
 
 /// Distilled DeepSeek Harness PTC (`run_code`) contract paired with the compacted TypeScript SDK.
 pub const DSH_PTC_DISTILLED_PROMPT: &str = "\

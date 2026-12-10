@@ -205,7 +205,13 @@ pub struct UpstreamWireSummary {
     pub optimization_mode: OptimizationMode,
     /// `true` when ingress and upstream share the same native wire format (e.g. Codex -> OpenAI Responses).
     pub isomorphic_wire: bool,
+    /// Bytes of the caller's `<developer_instructions>` system slots in the messages this turn
+    /// sent upstream (a warm `agy` session is sent only the messages that are new to it).
     pub raw_system_bytes: usize,
+    /// System bytes the upstream received this turn: those slots as the gateway rendered them,
+    /// plus the instructions it added. An instruction a warm `agy` session already holds (its
+    /// `systemPrompt.append`, the `lg` server's instructions) counts only on the turn that sends
+    /// it; [`ProviderHostPromptTrace`] keeps the session prompt in effect.
     pub forwarded_system_bytes: usize,
     pub raw_tool_count: usize,
     pub raw_tool_bytes: usize,
@@ -216,6 +222,62 @@ pub struct UpstreamWireSummary {
     pub zero_rtt_continuations: usize,
 }
 
+/// How a stateful CLI provider's own built-in host system prompt meets the instructions the
+/// gateway sends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostSystemPromptDisposition {
+    /// The CLI keeps its own host prompt and tools and appends the gateway's session instructions
+    /// (`agy acp` `_meta.antigravity.systemPrompt.append`).
+    RetainedWithAppend,
+    /// The CLI keeps the model's base instructions, the gateway turns its environment, permissions
+    /// and skills context off and sends its own as developer instructions (`codex app-server`
+    /// `thread/start.developerInstructions`).
+    BaseRetainedContextSuppressed,
+    /// The gateway's instructions replace the CLI's default host prompt (`grok agent stdio`
+    /// `_meta.systemPromptOverride`).
+    OverriddenByGateway,
+    /// The CLI keeps its default host prompt; a session prompt, if any, opens the first turn
+    /// instead (an ACP CLI that ignores `_meta.systemPromptOverride`).
+    RetainedUnmodified,
+    #[serde(other)]
+    Unknown,
+}
+
+/// A stateful CLI provider's own host prompt as one turn met it: what the CLI brings, what the
+/// gateway turned off or forbade, and the session prompt in effect.
+///
+/// The CLI assembles its host prompt inside the child process, so its text is never seen; the
+/// lists name the parts the gateway knows of.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ProviderHostPromptTrace {
+    pub driver: ProviderDriverKind,
+    /// Agent name and version the CLI reported (`agy acp` `initialize.agentInfo`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    pub disposition: HostSystemPromptDisposition,
+    /// `true` when the turn reused a session whose prompt was sent when it started.
+    #[serde(default)]
+    pub session_reused: bool,
+    /// JSON-RPC method and field that carried the session prompt.
+    #[serde(default)]
+    pub session_wire_field: String,
+    /// Host prompt sections and built-in tools the CLI brings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_components: Vec<String>,
+    /// Host context, features and tools the gateway turned off, replaced or forbade.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suppressed_or_neutralized: Vec<String>,
+    /// The session prompt in effect, clipped to the capture budget.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_system_prompt: Option<String>,
+    /// Size of `effective_system_prompt` before any clipping.
+    #[serde(default)]
+    pub effective_system_bytes: usize,
+}
+
 /// On-disk payload of one captured turn.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct FullContextPayload {
@@ -224,6 +286,10 @@ pub struct FullContextPayload {
     /// Three-stage pipeline delivery summary (`None` on captures written before multi-provider support).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream_wire: Option<UpstreamWireSummary>,
+    /// How a stateful CLI's own host prompt met this turn (`None` on stateless HTTP turns and
+    /// captures written before it was traced).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_host_prompt: Option<ProviderHostPromptTrace>,
     /// Reasoning the model produced during this turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_reasoning: Option<String>,
@@ -301,6 +367,9 @@ pub enum InjectedBlockKind {
     WebTools,
     /// Reversible `lg_*` alias note for reserved Codex tool names.
     ToolAliases,
+    /// The loopback `lg` MCP server's `initialize` instructions, which the ACP host shows in its
+    /// `<mcp_servers>` prompt section.
+    McpServerInstructions,
     #[serde(other)]
     Unknown,
 }
