@@ -13,6 +13,10 @@ mod probe;
 mod prompt;
 mod quota;
 mod route;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
+#[cfg(test)]
+mod tests;
 mod tools;
 mod turn;
 mod upload;
@@ -29,9 +33,9 @@ use tokio_util::sync::DropGuard;
 
 pub use config::GrokBotInstanceConfig;
 pub use error::{GrokBotRuntimeError, RefusalKind};
+pub use liftgate_grok_bot_proto::desktop_mcp::MCP_SERVER_ID;
 pub use pool::GrokBotInstancePool;
 pub use probe::GrokBotProbeReport;
-pub use liftgate_grok_bot_proto::desktop_mcp::MCP_SERVER_ID;
 pub use tools::anthropic_grok_bot_tool_id;
 
 /// One turn to run.

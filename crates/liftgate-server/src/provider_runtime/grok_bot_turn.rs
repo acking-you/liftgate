@@ -43,8 +43,11 @@ pub(super) async fn execute_grok_bot_turn(
     prepare_driver_request(telemetry, &resolved, protocol, &mut req, &response_id)?;
 
     let registry = telemetry.provider_registry();
-    let (resolved_model, _) =
-        resolve_non_agy_model_and_effort(&resolved.profile, registry.catalog_for(&resolved.profile.id), &req);
+    let (resolved_model, _) = resolve_non_agy_model_and_effort(
+        &resolved.profile,
+        registry.catalog_for(&resolved.profile.id),
+        &req,
+    );
     let model = resolved_model.as_str().to_owned();
     let timeout_secs = cfg.limits.turn_timeout_secs().get();
     let native_chat =
@@ -59,7 +62,14 @@ pub(super) async fn execute_grok_bot_turn(
             let err = GatewayError::Acp {
                 source: grok_bot_acp_error(&err, &model, timeout_secs),
             };
-            return Err(reject_before_task(telemetry, &resolved, protocol, &req, &response_id, err));
+            return Err(reject_before_task(
+                telemetry,
+                &resolved,
+                protocol,
+                &req,
+                &response_id,
+                err,
+            ));
         }
     };
 
@@ -89,7 +99,10 @@ pub(super) async fn execute_grok_bot_turn(
         req.client_tools.clone()
     };
     let detected_harness = (!native_chat)
-        .then(|| req.detected_harness.or_else(|| detect_harness_by_tools(&client_tools)))
+        .then(|| {
+            req.detected_harness
+                .or_else(|| detect_harness_by_tools(&client_tools))
+        })
         .flatten();
     let catalog = (!client_tools.is_empty()
         && (resolved.optimization.tool_virtualization
@@ -133,15 +146,21 @@ pub(super) async fn execute_grok_bot_turn(
         req.render_messages_for_outbound(0, None)
     };
     let distilled_caller_system_bytes = system_slot_bytes(&rendered);
-    let (mut sys_blocks, conv_msgs) =
-        split_system_and_conversation_messages(&rendered, resolved.optimization.strip_billing_noise);
+    let (mut sys_blocks, conv_msgs) = split_system_and_conversation_messages(
+        &rendered,
+        resolved.optimization.strip_billing_noise,
+    );
     let caller_blocks = sys_blocks.len();
     let is_passthrough = matches!(opt_mode, OptimizationMode::Passthrough);
     if !native_chat && !is_passthrough && req.auxiliary_task.is_none() {
         let rules = build_grok_bot_bridge_rules(
             liftgate_provider_grok_bot::MCP_SERVER_ID,
-            catalog.as_ref().and_then(McpSessionCatalog::orchestrator_contract),
-            catalog.as_ref().map_or(&[], |c| c.virtualized_hubs.as_slice()),
+            catalog
+                .as_ref()
+                .and_then(McpSessionCatalog::orchestrator_contract),
+            catalog
+                .as_ref()
+                .map_or(&[], |c| c.virtualized_hubs.as_slice()),
             catalog.as_ref().is_some_and(|c| c.has_virtualized_dispatch),
         );
         if !rules.trim().is_empty() {
@@ -156,9 +175,16 @@ pub(super) async fn execute_grok_bot_turn(
     {
         sys_blocks.push(HOSTED_WEB_NOTE.to_owned());
     }
-    let injected = || sys_blocks.get(caller_blocks..).unwrap_or_default().iter().map(String::as_str);
-    let forwarded_system_bytes =
-        injected().map(str::len).fold(distilled_caller_system_bytes, usize::saturating_add);
+    let injected = || {
+        sys_blocks
+            .get(caller_blocks..)
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+    };
+    let forwarded_system_bytes = injected()
+        .map(str::len)
+        .fold(distilled_caller_system_bytes, usize::saturating_add);
     if task_guard.captures_context() {
         let forwarded = match &catalog {
             Some(cat) => forwarded_tools_from_description(&cat.routing_table.describe(cat)),
@@ -186,11 +212,13 @@ pub(super) async fn execute_grok_bot_turn(
     let system_instructions = (!sys_blocks.is_empty()).then(|| sys_blocks.join("\n\n"));
     // Media retention trims only the copy sent, so the history that decides bot reuse
     // stays the same when an eleventh image arrives.
-    let outbound_messages =
-        match retain_outbound_media(std::borrow::Cow::Borrowed(&conv_msgs), &resolved.optimization) {
-            std::borrow::Cow::Owned(retained) => Some(retained),
-            std::borrow::Cow::Borrowed(_) => None,
-        };
+    let outbound_messages = match retain_outbound_media(
+        std::borrow::Cow::Borrowed(&conv_msgs),
+        &resolved.optimization,
+    ) {
+        std::borrow::Cow::Owned(retained) => Some(retained),
+        std::borrow::Cow::Borrowed(_) => None,
+    };
     let anthropic = matches!(protocol, TaskProtocol::AnthropicMessages);
     let turn_request = GrokBotTurnRequest {
         model: model.clone(),
@@ -204,7 +232,11 @@ pub(super) async fn execute_grok_bot_turn(
         ephemeral: req.auxiliary_task.is_some(),
         timeout: Duration::from_secs(timeout_secs),
     };
-    let stream = match registry.grok_bot_pool().execute_turn(&instance, turn_request).await {
+    let stream = match registry
+        .grok_bot_pool()
+        .execute_turn(&instance, turn_request)
+        .await
+    {
         Ok(stream) => stream,
         Err(err) => {
             let err = GatewayError::Acp {
@@ -322,7 +354,11 @@ pub(super) async fn execute_grok_bot_turn(
                 },
                 Some(Ok(GrokBotStreamEvent::Completed { stop_reason })) => break Ok(stop_reason),
                 Some(Err(err)) => {
-                    break Err(grok_bot_acp_error(&err, model_for_task.as_str(), timeout_secs));
+                    break Err(grok_bot_acp_error(
+                        &err,
+                        model_for_task.as_str(),
+                        timeout_secs,
+                    ));
                 }
                 None => break Err(AcpError::TransportClosed),
             }

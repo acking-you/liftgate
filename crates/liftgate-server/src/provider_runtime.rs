@@ -288,8 +288,8 @@ impl ProviderRuntimeRegistry {
         }));
         // A refreshed Cursor sign-in goes back to the vault, so a restart keeps it.
         let vault = Arc::downgrade(&core);
-        let on_refresh: liftgate_grok_bot_auth::VaultRefreshHook =
-            Arc::new(move |id: &str, old: &str, new: String| {
+        let on_refresh: liftgate_grok_bot_auth::VaultRefreshHook = Arc::new(
+            move |id: &str, old: &str, new: String| {
                 let (Some(core), Ok(id)) = (vault.upgrade(), ProviderId::try_new(id)) else {
                     return;
                 };
@@ -301,7 +301,8 @@ impl ProviderRuntimeRegistry {
                         }
                     });
                 }
-            });
+            },
+        );
         let grok_bot_pool =
             GrokBotInstancePool::new(Arc::new(GrokBotAuthCache::new(Some(on_refresh))));
         Self {
@@ -503,14 +504,15 @@ impl ProviderRuntimeRegistry {
                 report.binary = Some(found.display().to_string());
             }
             ProviderDriverKind::GrokBot => {
-                let probed = match self.grok_bot_instance_config(&profile, api_key.as_deref(), proxy) {
-                    Ok(cfg) => self.grok_bot_pool.probe(&cfg).await,
-                    Err(err) => Err(err),
-                }
-                .map_err(|source| ProviderProbeError::GrokBot {
-                    provider_id: profile.id.as_str().to_owned(),
-                    source,
-                })?;
+                let probed =
+                    match self.grok_bot_instance_config(&profile, api_key.as_deref(), proxy) {
+                        Ok(cfg) => self.grok_bot_pool.probe(&cfg).await,
+                        Err(err) => Err(err),
+                    }
+                    .map_err(|source| ProviderProbeError::GrokBot {
+                        provider_id: profile.id.as_str().to_owned(),
+                        source,
+                    })?;
                 report.endpoint = Some(probed.endpoint);
                 report.models_discovered = Some(probed.models.len());
                 self.core.set_discovered_models(&profile.id, probed.models);
