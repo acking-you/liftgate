@@ -53,8 +53,26 @@ pub(super) async fn execute_stateless_http_turn(
     let live_catalog = telemetry
         .provider_registry()
         .catalog_for(&resolved.profile.id);
+    // The caller's output cap, held to the model's own limit where the catalog knows it.
+    let model_output_limit = |model: &str| {
+        live_catalog
+            .as_deref()
+            .and_then(|catalog| {
+                catalog
+                    .iter()
+                    .find(|entry| entry.id.eq_ignore_ascii_case(model.trim()))
+            })
+            .map(|entry| entry.max_output_tokens)
+            .filter(|limit| *limit > 0)
+    };
+    let requested_output_limit = req.max_output_tokens;
+    let output_limit_for = |model: &str| {
+        requested_output_limit
+            .map(|cap| model_output_limit(model).map_or(cap, |limit| cap.min(limit)))
+    };
     let (resolved_model, resolved_effort) =
-        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog, &req);
+        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.clone(), &req);
+    let max_output_tokens = output_limit_for(resolved_model.as_str());
     let requested_label = req
         .requested_model
         .clone()
@@ -412,7 +430,7 @@ pub(super) async fn execute_stateless_http_turn(
                 model: resolved_model_for_worker.as_str().to_owned(),
                 effort: resolved_effort,
                 thinking_disabled: req.thinking_disabled,
-                max_output_tokens: None,
+                max_output_tokens,
                 system_blocks: sys_blocks.clone(),
                 messages: working_messages.clone(),
                 tools: wire_tools.clone(),

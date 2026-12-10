@@ -575,5 +575,6 @@ pub fn normalize_responses_request_with_options(
         allow_prompt_distillation,
         developer_slots,
         interactive_codex_ui: false,
+        max_output_tokens: req.max_output_tokens.filter(|tokens| *tokens > 0),
     })
 }

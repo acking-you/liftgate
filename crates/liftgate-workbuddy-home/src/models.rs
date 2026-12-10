@@ -25,7 +25,7 @@ use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use liftgate_state_file::{read_json_lenient, write_json_private};
+use liftgate_state_file::{read_json_lenient, remove_if_exists, write_json_private};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -120,6 +120,35 @@ pub fn sync_models(home: &Path, sync: &ModelsSync<'_>) -> Result<SyncOutcome, Wo
         written,
         listed,
     })
+}
+
+/// What [`sync_models`] would leave in `home`'s `models.json`, without writing anything.
+pub fn preview_models(home: &Path, sync: &ModelsSync<'_>) -> Result<Value, WorkBuddyHomeError> {
+    let path = home.join(MODELS_FILE);
+    let existing = read_models(&path)?;
+    let last: Written = read_json_lenient(&home.join(WRITTEN_FILE)).unwrap_or_default();
+    merge_models(existing.as_ref(), sync, &last)
+        .map(|(merged, _)| merged)
+        .map_err(|InvalidShape| WorkBuddyHomeError::InvalidModels { path })
+}
+
+/// Takes Liftgate's entries out of `home`'s `models.json`, keeping every other entry, and drops
+/// the record of what Liftgate wrote. `true` when the file held some.
+pub fn remove_models(home: &Path) -> Result<bool, WorkBuddyHomeError> {
+    if read_models(&home.join(MODELS_FILE))?.is_none() {
+        remove_if_exists(&home.join(WRITTEN_FILE))?;
+        return Ok(false);
+    }
+    let outcome = sync_models(
+        home,
+        &ModelsSync {
+            url: "",
+            api_key: "",
+            models: &[],
+        },
+    )?;
+    remove_if_exists(&home.join(WRITTEN_FILE))?;
+    Ok(outcome.written)
 }
 
 /// `Ok(None)` when the file does not exist or is empty.

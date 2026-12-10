@@ -117,4 +117,5 @@ WorkBuddy Examples:
   lg wb -- <APP_ARGS>             Forward arguments to WorkBuddy
 
 Every launch reuses the same config home (one per build, config home and gateway), so earlier
-sessions stay listed. The user's own `~/.workbuddy` / `~/.workbuddy-ai` is only read.";
+sessions stay listed. The user's own `~/.workbuddy` / `~/.workbuddy-ai` is only read; `lg config workbuddy` is
+the one command that writes its `models.json`.";

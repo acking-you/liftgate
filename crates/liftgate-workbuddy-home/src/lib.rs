@@ -33,7 +33,9 @@ use thiserror::Error;
 
 mod models;
 
-pub use models::{CatalogModel, ModelsSync, SyncOutcome, VENDOR, sync_models};
+pub use models::{
+    CatalogModel, ModelsSync, SyncOutcome, VENDOR, preview_models, remove_models, sync_models,
+};
 
 /// The variable WorkBuddy reads its config home from first.
 pub const CONFIG_DIR_ENV: &str = "WORKBUDDY_CONFIG_DIR";

@@ -643,6 +643,19 @@ pub enum CliError {
     WorkBuddyAlreadyRunning { app: &'static str, pids: String },
 
     #[error(
+        "`{app}` is running (PID {pids}); it rewrites its own `models.json`, so Liftgate left the file alone"
+    )]
+    WorkBuddyRunningForConfig { app: &'static str, pids: String },
+
+    #[error("`{app}`'s home `{}` does not exist yet", path.display())]
+    WorkBuddyHomeMissing { app: &'static str, path: PathBuf },
+
+    #[error(
+        "`lg config workbuddy` lists the live gateway's models and cannot run with `--offline`"
+    )]
+    WorkBuddyConfigOffline,
+
+    #[error(
         "Codex App profile is in use at `{path}`. Close its window before reopening it, or use `--ephemeral` for a disposable window."
     )]
     CodexProfileInUse { path: PathBuf },
@@ -846,6 +859,15 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         ),
         CliError::WorkBuddyAlreadyRunning { .. } => Some(format!(
             "Quit WorkBuddy and run `{bin} wb` again, or re-run with `--restart` to quit it gracefully and start it on Liftgate's config home."
+        )),
+        CliError::WorkBuddyRunningForConfig { .. } => Some(format!(
+            "Quit WorkBuddy and run `{bin} config workbuddy` again; it reads the file afresh when it starts."
+        )),
+        CliError::WorkBuddyHomeMissing { .. } => Some(
+            "Start WorkBuddy once so it creates its home, or set `WORKBUDDY_CONFIG_DIR`.".to_owned(),
+        ),
+        CliError::WorkBuddyConfigOffline => Some(format!(
+            "Run `{bin} config workbuddy` without `--offline`; add `--print` to see the file without writing it."
         )),
         CliError::DesktopAppNotFound { .. } => Some(format!(
             "Run `{bin} doctor` to inspect detected desktop installations, or specify an explicit path via `--codex-app-bin` / `--claude-desktop-bin` / `--workbuddy-bin`."

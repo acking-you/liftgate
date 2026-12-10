@@ -15,6 +15,9 @@ use crate::error::CliError;
 use crate::state::{
     EffectiveTargetMode, StatePaths, format_connect_url, resolve_effective_target_mode,
 };
+use liftgate_workbuddy_home::Build;
+
+mod workbuddy;
 
 pub use liftgate_harness::claude::{
     build_claude_settings_map, merged_claude_settings_into, strip_claude_settings,
@@ -564,6 +567,16 @@ pub async fn execute_config_sync(
     state_paths: &StatePaths,
     args: &ConfigArgs,
 ) -> Result<ConfigSyncOutcome, CliError> {
+    // WorkBuddy's home is the user's own, so only a config that names it writes there.
+    match args.target {
+        ConfigTarget::WorkBuddy => {
+            return workbuddy::config_workbuddy(state_paths, args, Build::China).await;
+        }
+        ConfigTarget::WorkBuddyAi => {
+            return workbuddy::config_workbuddy(state_paths, args, Build::International).await;
+        }
+        _ => {}
+    }
     let want_claude = matches!(args.target, ConfigTarget::All | ConfigTarget::Claude);
     let want_codex = matches!(args.target, ConfigTarget::All | ConfigTarget::Codex);
     let want_opencode = matches!(args.target, ConfigTarget::All | ConfigTarget::Opencode);

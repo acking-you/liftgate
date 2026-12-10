@@ -430,6 +430,7 @@ pub fn normalize_anthropic_request_with_policy(
         allow_prompt_distillation,
         developer_slots,
         interactive_codex_ui: false,
+        max_output_tokens: None,
     })
 }
 

@@ -495,6 +495,12 @@ pub enum ConfigTarget {
     /// Configure DeepSeek Harness (`.dsh/liftgate.patch.yml` or `~/.dsh/{cordis.patch.yml,.credentials.yaml}`).
     #[value(alias = "deepseek-harness")]
     Dsh,
+    /// Configure WorkBuddy's own home (`~/.workbuddy/models.json`) for WorkBuddy started without `lg wb`; only when named, never by `all`.
+    #[value(name = "workbuddy", alias = "wb")]
+    WorkBuddy,
+    /// Configure WorkBuddy AI's own home (`~/.workbuddy-ai/models.json`); only when named, never by `all`.
+    #[value(name = "workbuddy-ai", alias = "wba")]
+    WorkBuddyAi,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -818,7 +824,7 @@ impl DshArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct ConfigArgs {
-    /// Target CLI harness to configure (`all`, `claude`, `codex`, `opencode`, `omp`, `pi`, or `dsh`).
+    /// Target harness to configure (`all`, `claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`, `workbuddy` or `workbuddy-ai`).
     #[arg(value_enum, default_value_t = ConfigTarget::All)]
     pub target: ConfigTarget,
 

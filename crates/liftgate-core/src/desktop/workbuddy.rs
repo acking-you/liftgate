@@ -194,7 +194,7 @@ fn already_running(build: Build, pids: &[u32]) -> CliError {
 
 /// `(efforts, default effort)` by model id, read from the gateway's Codex catalog
 /// (`/v1/codex-models`), which lists the efforts each model takes.
-pub(super) fn catalog_efforts(body: &[u8]) -> HashMap<String, (Vec<String>, Option<String>)> {
+pub(crate) fn catalog_efforts(body: &[u8]) -> HashMap<String, (Vec<String>, Option<String>)> {
     #[derive(Deserialize)]
     struct Catalog {
         #[serde(default)]
