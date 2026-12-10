@@ -30,7 +30,10 @@ impl GrokBotAuthError {
 
     #[must_use]
     pub const fn is_missing_credentials(&self) -> bool {
-        matches!(self, Self::MissingCredentials { .. } | Self::DesktopSignInNotFound { .. })
+        matches!(
+            self,
+            Self::MissingCredentials { .. } | Self::DesktopSignInNotFound { .. }
+        )
     }
 }
 
@@ -98,4 +101,3 @@ fn classify_platform_api_error(err: &PlatformApiError) -> ErrorClass {
         PlatformApiError::Protocol { .. } => ErrorClass::Protocol,
     }
 }
-
