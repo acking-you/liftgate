@@ -175,7 +175,8 @@ export function ProxiesView(): React.JSX.Element {
       setError(null);
       try {
         setOverview(await change());
-        refresh();
+        // Each instance's proxy lives in the snapshot.
+        void refresh();
         return true;
       } catch (e) {
         setError(errorMessage(e));
