@@ -114,13 +114,13 @@ export interface ProviderTelemetrySummary {
   shares_sign_in_with?: string[];
   /** The gateway can open this instance's official CLI sign-in in a terminal on its host. */
   native_login?: boolean;
-  /** Named proxy ID bound on this instance (`proxies.json`). */
+  /** The saved proxy it uses (`proxies.json`). */
   proxy_id?: string | null;
-  /** Inline custom proxy URL configured directly on this instance (redacted). */
+  /** A proxy URL of its own, masked. */
   configured_proxy?: string | null;
-  /** True when the instance explicitly bypasses the default proxy. */
+  /** It uses no proxy, even when a default is set. */
   force_direct_proxy?: boolean;
-  /** Effective outbound proxy URL resolved for this instance (redacted), or null when direct. */
+  /** The proxy its requests go through now, masked; null when direct. */
   effective_proxy?: string | null;
 }
 
@@ -1365,63 +1365,36 @@ export interface ProviderModelCard {
   maxOutputTokens: number | null;
 }
 
-export type ProxyProbeTarget = "gstatic" | "github" | "openai" | "anthropic" | "gemini";
-
-export interface ProxyUsageView {
+/** A saved outbound proxy (`proxies.json`); the password in `url` is masked. */
+export interface ProxyView {
   id: string;
   name: string;
   url: string;
   has_credentials: boolean;
-  note?: string | null;
   is_default: boolean;
-  bound_providers: string[];
-  inherited_providers: string[];
 }
 
+/** `GET /api/proxies`. */
 export interface ProxyOverview {
   default_proxy_id: string | null;
-  default_proxy: string | null;
-  runtime_override?: string | null;
-  ambient_system_proxy?: string | null;
-  proxies: ProxyUsageView[];
+  /** The default the gateway was started with (`--agy-proxy`), until one is chosen here. */
+  startup_proxy?: string | null;
+  /** The host's system proxy, masked, to offer saving it. */
+  system_proxy?: string | null;
+  proxies: ProxyView[];
 }
 
-export interface ProxyUpsertPayload {
-  id: string;
-  name?: string;
-  url?: string;
-  note?: string;
-  create?: boolean;
-  set_default?: boolean;
-}
+/** How an instance reaches its upstream (`PUT /api/proxies/providers/{id}`). */
+export type InstanceProxy =
+  | { mode: "default" }
+  | { mode: "direct" }
+  | { mode: "saved"; proxy_id: string }
+  | { mode: "url"; url: string };
 
-export type InstanceProxyMode = "default" | "direct" | "named" | "custom";
-
-export interface SetProviderProxyPayload {
-  mode: InstanceProxyMode;
-  proxy_id?: string;
-  url?: string;
-}
-
-export interface SetProviderProxyResult {
-  ok: boolean;
-  provider_id: string;
-  effective_proxy: string | null;
-  overview: ProxyOverview;
-}
-
-export interface ProxyTestPayload {
-  proxy_id?: string;
-  url?: string;
-  target?: ProxyProbeTarget;
-}
-
+/** `POST /api/proxies/test`. */
 export interface ProxyTestResult {
   ok: boolean;
-  target: ProxyProbeTarget;
-  target_url: string;
-  proxy: string;
-  http_status: number | null;
+  status: number | null;
   latency_ms: number;
-  error: string | null;
+  error: "timeout" | "unreachable" | "upstream_error" | null;
 }

@@ -309,7 +309,7 @@ export function App(): React.JSX.Element {
           {view === "sessions" && <SessionsView arg={arg} navigate={navigate} />}
           {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
           {view === "launchers" && <LaunchersView />}
-          {view === "proxies" && <ProxiesView navigate={navigate} />}
+          {view === "proxies" && <ProxiesView />}
           {view === "routing" && <RoutingView />}
           {view === "agents" && <AgentsView arg={arg} navigate={navigate} />}
           {view === "optimization" && <OptimizationView />}

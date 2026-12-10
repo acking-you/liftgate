@@ -39,13 +39,9 @@ import type {
   ModelPrice,
   ModelPricingEntry,
   ModelUsage,
+  InstanceProxy,
   ProxyOverview,
-  ProxyProbeTarget,
-  ProxyTestPayload,
   ProxyTestResult,
-  ProxyUpsertPayload,
-  SetProviderProxyPayload,
-  SetProviderProxyResult,
   PricingResponse,
   ProbeEvent,
   ProbeSpec,
@@ -2186,43 +2182,41 @@ export function createDemoClient(): GatewayClient {
     },
   ];
 
-  interface DemoProxyEntry {
-    id: string;
-    name: string;
-    url: string;
-    has_credentials: boolean;
-    note?: string | null;
-  }
-  let demoDefaultProxyId: string | null = "local-clash";
-  const demoProxies: DemoProxyEntry[] = [
-    { id: "local-clash", name: "Clash Verge", url: "http://127.0.0.1:7890", has_credentials: false, note: "Local Clash HTTP/SOCKS" },
-    { id: "hk-socks", name: "HK SOCKS5", url: "socks5://127.0.0.1:1080", has_credentials: false, note: null },
+  // Saved proxies, as `proxies.json` keeps them (passwords already masked).
+  let demoDefaultProxy: string | null = "clash";
+  const demoProxies: Array<{ id: string; name: string; url: string }> = [
+    { id: "clash", name: "Clash Verge", url: "http://127.0.0.1:7890" },
+    { id: "hk-edge", name: "HK Edge", url: "http://ops:***@10.24.0.8:8080" },
   ];
+  for (const p of DEMO_PROVIDERS) {
+    if (p.id === "openai") p.proxy_id = "hk-edge";
+    if (p.id === "my-vllm") p.force_direct_proxy = true;
+  }
+  const demoProxyUrl = (id: string | null | undefined): string | null =>
+    demoProxies.find((x) => x.id === id)?.url ?? null;
   const resolveDemoEffectiveProxy = (p: ProviderTelemetrySummary): string | null => {
     if (p.force_direct_proxy) return null;
-    if (p.proxy_id) {
-      const found = demoProxies.find((x) => x.id === p.proxy_id);
-      if (found) return found.url;
-    }
-    if (p.configured_proxy) return p.configured_proxy;
-    const def = demoDefaultProxyId ? demoProxies.find((x) => x.id === demoDefaultProxyId) : undefined;
-    return def?.url ?? null;
+    if (p.proxy_id) return demoProxyUrl(p.proxy_id) ?? demoProxyUrl(demoDefaultProxy);
+    return p.configured_proxy ?? demoProxyUrl(demoDefaultProxy);
   };
-  const buildDemoProxyOverview = (): ProxyOverview => {
-    const def = demoDefaultProxyId ? demoProxies.find((x) => x.id === demoDefaultProxyId) : undefined;
-    const inheritedAll = DEMO_PROVIDERS.filter((p) => !p.force_direct_proxy && !p.proxy_id && !p.configured_proxy).map((p) => p.id);
-    return {
-      default_proxy_id: def?.id ?? null,
-      default_proxy: def?.url ?? null,
-      ambient_system_proxy: "http://127.0.0.1:7890",
-      proxies: demoProxies.map((entry) => ({
-        ...entry,
-        is_default: entry.id === def?.id,
-        bound_providers: DEMO_PROVIDERS.filter((p) => !p.force_direct_proxy && p.proxy_id === entry.id).map((p) => p.id),
-        inherited_providers: entry.id === def?.id ? inheritedAll : [],
-      })),
-    };
+  const demoProxyOverview = (): ProxyOverview => ({
+    default_proxy_id: demoDefaultProxy,
+    system_proxy: "http://127.0.0.1:7890",
+    proxies: demoProxies.map((x) => ({
+      ...x,
+      has_credentials: x.url.includes("@"),
+      is_default: x.id === demoDefaultProxy,
+    })),
+  });
+  // The gateway makes IDs from names the same way.
+  const demoProxyId = (name: string): string => {
+    const stem = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48) || "proxy";
+    let id = stem;
+    for (let n = 2; demoProxies.some((x) => x.id === id); n += 1) id = `${stem}-${n}`;
+    return id;
   };
+  const demoProxyAddress = (raw: string): string =>
+    /^\d+$/.test(raw) ? `http://127.0.0.1:${raw}` : raw.includes("://") ? raw : `http://${raw}`;
 
   const snapshot = (): GatewayTelemetrySnapshot => {
     const all = [...details.values()];
@@ -2644,102 +2638,47 @@ export function createDemoClient(): GatewayClient {
       return wait({ ok: true });
     },
     proxies() {
-      return wait(buildDemoProxyOverview(), 80);
+      return wait(demoProxyOverview(), 80);
     },
-    upsertProxy(payload: ProxyUpsertPayload) {
-      const idx = demoProxies.findIndex((x) => x.id === payload.id);
-      if (payload.create && idx >= 0) {
-        return Promise.reject(new ApiError(409, `proxy ID \`${payload.id}\` already exists`, "proxy_exists"));
-      }
-      const prev = idx >= 0 ? demoProxies[idx] : undefined;
-      const rawUrl = payload.url?.trim() || prev?.url || "http://127.0.0.1:7890";
-      const normalizedUrl = /^\d+$/.test(rawUrl)
-        ? `http://127.0.0.1:${rawUrl}`
-        : rawUrl.includes("://")
-          ? rawUrl
-          : `http://${rawUrl}`;
-      const entry: DemoProxyEntry = {
-        id: payload.id,
-        name: payload.name?.trim() || prev?.name || payload.id,
-        url: normalizedUrl,
-        has_credentials: normalizedUrl.includes("@"),
-        note: payload.note !== undefined ? payload.note.trim() || null : (prev?.note ?? null),
-      };
-      if (idx >= 0) demoProxies[idx] = entry;
-      else demoProxies.push(entry);
-      if (payload.set_default === true) demoDefaultProxyId = entry.id;
-      else if (payload.set_default === false && demoDefaultProxyId === entry.id) demoDefaultProxyId = null;
-      return wait(buildDemoProxyOverview(), 90);
+    createProxy({ name, url }) {
+      const address = demoProxyAddress(url.trim());
+      demoProxies.push({ id: demoProxyId(name), name: name.trim() || address.replace(/^\w+:\/\//, ""), url: address });
+      return wait(demoProxyOverview(), 90);
     },
-    setDefaultProxyId(proxyId: string | null) {
-      if (proxyId && !demoProxies.some((x) => x.id === proxyId)) {
-        return Promise.reject(new ApiError(404, `unknown proxy \`${proxyId}\``));
-      }
-      demoDefaultProxyId = proxyId;
-      return wait(buildDemoProxyOverview(), 80);
+    updateProxy(id, { name, url }) {
+      const entry = demoProxies.find((x) => x.id === id);
+      if (!entry) return Promise.reject(new ApiError(404, `no saved proxy \`${id}\``));
+      entry.name = name.trim() || entry.name;
+      entry.url = demoProxyAddress(url.trim());
+      return wait(demoProxyOverview(), 90);
     },
-    deleteProxy(proxyId: string, force = false) {
-      const bound = DEMO_PROVIDERS.filter((p) => !p.force_direct_proxy && p.proxy_id === proxyId).map((p) => p.id);
-      if (bound.length > 0 && !force) {
-        return Promise.reject(new ApiError(409, `proxy \`${proxyId}\` is bound to ${bound.join(", ")}`, "proxy_in_use", { providers: bound }));
-      }
-      if (force) {
-        for (const p of DEMO_PROVIDERS) {
-          if (p.proxy_id === proxyId) p.proxy_id = null;
-        }
-      }
-      const idx = demoProxies.findIndex((x) => x.id === proxyId);
-      if (idx < 0) return Promise.reject(new ApiError(404, `unknown proxy \`${proxyId}\``));
-      demoProxies.splice(idx, 1);
-      if (demoDefaultProxyId === proxyId) demoDefaultProxyId = null;
-      return wait(buildDemoProxyOverview(), 90);
+    deleteProxy(id) {
+      for (const p of DEMO_PROVIDERS) if (p.proxy_id === id) p.proxy_id = null;
+      demoProxies.splice(demoProxies.findIndex((x) => x.id === id), 1);
+      if (demoDefaultProxy === id) demoDefaultProxy = null;
+      return wait(demoProxyOverview(), 90);
     },
-    testProxy(payload: ProxyTestPayload): Promise<ProxyTestResult> {
-      const target: ProxyProbeTarget = payload.target ?? "gstatic";
-      const entry = payload.proxy_id ? demoProxies.find((x) => x.id === payload.proxy_id) : undefined;
-      const proxyUrl = payload.url?.trim() || entry?.url || (demoDefaultProxyId ? demoProxies.find((x) => x.id === demoDefaultProxyId)?.url : null) || "http://127.0.0.1:7890";
+    setDefaultProxy(id) {
+      demoDefaultProxy = id;
+      return wait(demoProxyOverview(), 80);
+    },
+    testProxy({ proxy_id, url }): Promise<ProxyTestResult> {
+      const address = url ?? demoProxyUrl(proxy_id) ?? "";
+      const reachable = address.includes("127.0.0.1");
       return wait(
-        {
-          ok: true,
-          target,
-          target_url: "https://www.gstatic.com/generate_204",
-          proxy: proxyUrl,
-          http_status: 204,
-          latency_ms: 42,
-          error: null,
-        },
-        220,
+        reachable
+          ? { ok: true, status: 204, latency_ms: 38 + Math.round(Math.random() * 40), error: null }
+          : { ok: false, status: null, latency_ms: 5000, error: "timeout" },
+        reachable ? 260 : 900,
       );
     },
-    setProviderProxy(providerId: string, payload: SetProviderProxyPayload): Promise<SetProviderProxyResult> {
+    setInstanceProxy(providerId: string, proxy: InstanceProxy) {
       const p = DEMO_PROVIDERS.find((x) => x.id === providerId);
       if (!p) return Promise.reject(new ApiError(404, `unknown provider \`${providerId}\``));
-      if (payload.mode === "default") {
-        p.proxy_id = null;
-        p.configured_proxy = null;
-        p.force_direct_proxy = false;
-      } else if (payload.mode === "direct") {
-        p.proxy_id = null;
-        p.configured_proxy = null;
-        p.force_direct_proxy = true;
-      } else if (payload.mode === "named") {
-        p.proxy_id = payload.proxy_id ?? null;
-        p.configured_proxy = null;
-        p.force_direct_proxy = false;
-      } else {
-        p.proxy_id = null;
-        p.configured_proxy = payload.url ?? null;
-        p.force_direct_proxy = false;
-      }
-      return wait(
-        {
-          ok: true,
-          provider_id: p.id,
-          effective_proxy: resolveDemoEffectiveProxy(p),
-          overview: buildDemoProxyOverview(),
-        },
-        80,
-      );
+      p.proxy_id = proxy.mode === "saved" ? proxy.proxy_id : null;
+      p.configured_proxy = proxy.mode === "url" ? proxy.url : null;
+      p.force_direct_proxy = proxy.mode === "direct";
+      return wait(demoProxyOverview(), 80);
     },
     testProvider(providerId: string) {
       if (providerId === "gemini") {

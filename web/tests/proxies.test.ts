@@ -1,39 +1,17 @@
 import { expect, test } from "bun:test";
-import { isValidProxyId, selectionForProvider } from "../src/views/Proxies";
-import type { ProviderTelemetrySummary } from "../src/types/telemetry";
+import { routeOf } from "../src/views/Proxies";
+import type { ProviderTelemetrySummary, ProxyOverview } from "../src/types/telemetry";
 
-function summary(overrides: Partial<ProviderTelemetrySummary>): ProviderTelemetrySummary {
-  return {
-    id: "openai",
-    display_name: "OpenAI",
-    driver: "openai_responses",
-    family: "stateless_http",
-    wire_protocol: "openai_responses",
-    tool_wire_mode: "native_api_tools",
-    enabled: true,
-    active: false,
-    auth_configured: true,
-    auth_source: "stored:vault",
-    default_model: "gpt-5.4",
-    spill_enabled: false,
-    ...overrides,
-  };
-}
+const saved = (id: string, is_default = false) => ({ id, name: id, url: "http://127.0.0.1:7890", has_credentials: false, is_default });
+const overview: ProxyOverview = { default_proxy_id: "clash", proxies: [saved("clash", true), saved("hk")] };
+const instance = (fields: Partial<ProviderTelemetrySummary>) => ({ id: "openai", ...fields }) as ProviderTelemetrySummary;
 
-test("proxy ID validation matches gateway ProxyId rules and rejects port numbers and reserved keywords", () => {
-  expect(isValidProxyId("clash-local")).toBe(true);
-  expect(isValidProxyId("hk_socks_1")).toBe(true);
-  expect(isValidProxyId("default")).toBe(true);
-  expect(isValidProxyId("7890")).toBe(false);
-  expect(isValidProxyId("direct")).toBe(false);
-  expect(isValidProxyId("off")).toBe(false);
-  expect(isValidProxyId("inherit")).toBe(false);
-  expect(isValidProxyId("-bad")).toBe(false);
-});
-
-test("instance proxy selector reflects direct, named, custom, and inherited modes", () => {
-  expect(selectionForProvider(summary({}))).toBe("__default__");
-  expect(selectionForProvider(summary({ force_direct_proxy: true, proxy_id: "hk" }))).toBe("__direct__");
-  expect(selectionForProvider(summary({ proxy_id: "hk" }))).toBe("named:hk");
-  expect(selectionForProvider(summary({ configured_proxy: "http://127.0.0.1:7890" }))).toBe("__custom__");
+test("an instance's route follows the gateway's order: direct, saved, own URL, default", () => {
+  expect(routeOf(instance({}), overview)).toBe("clash");
+  expect(routeOf(instance({ proxy_id: "hk" }), overview)).toBe("hk");
+  expect(routeOf(instance({ proxy_id: "deleted" }), overview)).toBe("clash");
+  expect(routeOf(instance({ force_direct_proxy: true, proxy_id: "hk" }), overview)).toBeNull();
+  expect(routeOf(instance({ configured_proxy: "http://10.0.0.2:8080" }), overview)).toBeUndefined();
+  expect(routeOf(instance({}), { ...overview, startup_proxy: "direct" })).toBeUndefined();
+  expect(routeOf(instance({}), { ...overview, default_proxy_id: null })).toBeNull();
 });

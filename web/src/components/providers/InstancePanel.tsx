@@ -186,25 +186,13 @@ export function InstancePanel({
     [t.credentials, <CredentialLabel source={p.auth_source} />],
     [
       t.proxyFact,
-      <span className="inline-flex flex-wrap items-center gap-2">
-        <span>
-          {p.force_direct_proxy ? (
-            t.proxyDirectLabel
-          ) : p.proxy_id ? (
-            <>
-              <code className="lg-num">{p.proxy_id}</code>
-              {p.effective_proxy && <span className="text-fg-3"> · {p.effective_proxy}</span>}
-            </>
-          ) : p.configured_proxy ? (
-            <code className="lg-num">{p.configured_proxy}</code>
-          ) : (
-            t.proxyFollowDefault(p.effective_proxy ?? null)
-          )}
-        </span>
-        <a href="#/proxies" className="text-[12px] text-accent hover:underline">
-          {t.proxyManageLink}
-        </a>
-      </span>,
+      // Where its requests go, and why: a saved proxy's ID, or the default it follows.
+      <a href="#/proxies" className="lg-link">
+        <span className="lg-num">{p.effective_proxy ?? t.proxyDirect}</span>
+        {(p.proxy_id ?? (!p.force_direct_proxy && !p.configured_proxy)) && (
+          <span className="text-fg-3"> · {p.proxy_id ?? t.proxyDefault}</span>
+        )}
+      </a>,
     ],
   ];
   if (p.data_dir) facts.push([t.profileDir, p.data_dir, p.data_dir]);

@@ -16,7 +16,7 @@ const zh = {
     sessions: "会话池",
     models: "模型",
     providers: "Provider",
-    proxies: "代理管理",
+    proxies: "代理",
     routing: "路由",
     agents: "Agent 接入",
     optimization: "上下文优化",

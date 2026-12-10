@@ -1,862 +1,465 @@
-import * as React from "react";
+import type * as React from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  CircleAlert,
-  CircleCheck,
-  Download,
-  KeyRound,
-  Pencil,
-  Play,
-  Plus,
-  Shield,
-  Star,
-  Trash2,
-  Waypoints,
-} from "lucide-react";
+import { ChevronRight, CircleAlert, KeyRound, Play, Plus, Trash2, Waypoints } from "lucide-react";
 import { ProviderLogo } from "@/components/Brand";
-import {
-  Button,
-  Card,
-  ConfirmButton,
-  EmptyState,
-  Field,
-  Loading,
-  Note,
-  Pill,
-  Select,
-  SwitchRow,
-  Unsupported,
-} from "@/components/ui";
-import { Modal } from "@/components/ui/dialog";
+import { Button, Card, Dot, EmptyState, Field, Loading, Note, Select, Unsupported } from "@/components/ui";
+import { Modal, Sheet } from "@/components/ui/dialog";
 import { useGateway } from "@/hooks/gateway";
-import type { ViewId } from "@/hooks/useHashRoute";
-import { ApiError, errorMessage, isUnsupported } from "@/lib/api";
+import { errorMessage, isUnsupported } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { sortProviders } from "@/lib/provider";
+import { cn } from "@/lib/utils";
 import type {
-  ProxyOverview,
-  ProxyProbeTarget,
-  ProxyTestResult,
-  ProxyUsageView,
+  InstanceProxy,
   ProviderTelemetrySummary,
+  ProxyOverview,
+  ProxyTestResult,
+  ProxyView,
 } from "@/types/telemetry";
 
-const PROXY_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const RESERVED_PROXY_KEYWORDS = new Set([
-  "off",
-  "none",
-  "direct",
-  "clear",
-  "unset",
-  "false",
-  "disable",
-  "disabled",
-  "system",
-  "status",
-  "inherit",
-  "custom",
-]);
-
-export function isValidProxyId(raw: string): boolean {
-  const s = raw.trim().toLowerCase();
-  if (!PROXY_ID_RE.test(s)) return false;
-  if (/^[0-9]+$/.test(s)) return false;
-  if (RESERVED_PROXY_KEYWORDS.has(s)) return false;
-  return true;
+/**
+ * The saved proxy an instance's requests go through, as the gateway resolves it: `null` when
+ * direct, `undefined` when it uses a URL of its own or the proxy the gateway was started with.
+ */
+export function routeOf(p: ProviderTelemetrySummary, overview: ProxyOverview): string | null | undefined {
+  if (p.force_direct_proxy) return null;
+  if (p.proxy_id && overview.proxies.some((x) => x.id === p.proxy_id)) return p.proxy_id;
+  if (p.configured_proxy || overview.startup_proxy) return undefined;
+  return overview.default_proxy_id;
 }
 
-const PROBE_TARGETS: readonly ProxyProbeTarget[] = [
-  "gstatic",
-  "github",
-  "openai",
-  "anthropic",
-  "gemini",
-];
-
-const SELECT_DEFAULT = "__default__";
-const SELECT_DIRECT = "__direct__";
-const SELECT_CUSTOM = "__custom__";
-const NAMED_PREFIX = "named:";
-
-export function selectionForProvider(p: ProviderTelemetrySummary): string {
-  if (p.force_direct_proxy) return SELECT_DIRECT;
-  if (p.proxy_id) return `${NAMED_PREFIX}${p.proxy_id}`;
-  if (p.configured_proxy) return SELECT_CUSTOM;
-  return SELECT_DEFAULT;
+function choiceOf(p: ProviderTelemetrySummary): string {
+  if (p.force_direct_proxy) return "direct";
+  if (p.proxy_id) return `saved:${p.proxy_id}`;
+  return p.configured_proxy ? "url" : "default";
 }
 
-type EditTarget =
-  | { kind: "add"; initialUrl?: string; initialId?: string; initialName?: string }
-  | { kind: "edit"; entry: ProxyUsageView };
+function instanceProxy(choice: string): InstanceProxy | null {
+  if (choice === "default" || choice === "direct") return { mode: choice };
+  if (choice.startsWith("saved:")) return { mode: "saved", proxy_id: choice.slice("saved:".length) };
+  return null;
+}
 
-export function ProxiesView({
-  navigate,
+type Probe =
+  | { state: "running" }
+  | { state: "done"; result: ProxyTestResult }
+  | { state: "failed"; message: string };
+
+interface Draft {
+  /** `null` for a new proxy. */
+  id: string | null;
+  name: string;
+  url: string;
+  /** The masked address it was opened with, when that holds a password. */
+  masked: string | null;
+}
+
+function ProbeLabel({ probe }: { probe: Probe | undefined }): React.JSX.Element | null {
+  const { m } = useI18n();
+  if (!probe) return null;
+  if (probe.state === "running") return <Dot live />;
+  const failed =
+    probe.state === "failed" ? probe.message : probe.result.ok ? null : m.proxies.result[probe.result.error ?? "unreachable"];
+  return (
+    <span className={cn("flex shrink-0 items-center gap-1.5 text-[12px]", failed ? "text-err" : "text-fg-3")}>
+      <Dot tone={failed ? "err" : "ok"} />
+      {failed ?? (probe.state === "done" && <span className="lg-num">{probe.result.latency_ms} ms</span>)}
+    </span>
+  );
+}
+
+function Users({ providers }: { providers: ProviderTelemetrySummary[] }): React.JSX.Element | null {
+  if (providers.length === 0) return null;
+  return (
+    <span className="flex shrink-0 items-center" title={providers.map((p) => p.id).join(", ")}>
+      {providers.slice(0, 4).map((p, i) => (
+        <span key={p.id} className={cn("flex rounded-md ring-2 ring-surface", i > 0 && "-ml-1.5")}>
+          <ProviderLogo provider={p} size={18} />
+        </span>
+      ))}
+      {providers.length > 4 && <span className="lg-num ml-1 text-[11.5px] text-fg-3">+{providers.length - 4}</span>}
+    </span>
+  );
+}
+
+/** One way out: picking its radio makes it the default; the rest opens it. */
+function RouteRow({
+  name,
+  url,
+  locked = false,
+  checked,
+  pickLabel,
+  users,
+  probe,
+  onPick,
+  onOpen,
 }: {
-  navigate: (view: ViewId, arg?: string | null) => void;
+  name: string;
+  url?: string;
+  locked?: boolean;
+  checked: boolean;
+  pickLabel: string;
+  users: ProviderTelemetrySummary[];
+  probe?: Probe;
+  onPick: () => void;
+  onOpen?: () => void;
 }): React.JSX.Element {
-  const { client, snapshot } = useGateway();
+  const body = (
+    <>
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5 font-medium text-fg">
+          <span className="truncate">{name}</span>
+          {locked && <KeyRound className="size-3 shrink-0 text-fg-4" aria-hidden="true" />}
+        </span>
+        {url && <span className="lg-num block truncate text-[12px] text-fg-3">{url}</span>}
+      </span>
+      <Users providers={users} />
+      <ProbeLabel probe={probe} />
+    </>
+  );
+  return (
+    <li className="flex min-w-0 items-center gap-3 px-4 py-2.5 hover:bg-hover">
+      <input
+        type="radio"
+        name="lg-default-proxy"
+        className="size-4 shrink-0 cursor-pointer accent-accent-solid"
+        checked={checked}
+        onChange={onPick}
+        aria-label={pickLabel}
+      />
+      {onOpen ? (
+        <button type="button" className="flex min-w-0 flex-1 items-center gap-3 text-left" onClick={onOpen}>
+          {body}
+          <ChevronRight className="size-4 shrink-0 text-fg-4" aria-hidden="true" />
+        </button>
+      ) : (
+        <span className="flex min-w-0 flex-1 items-center gap-3">{body}</span>
+      )}
+    </li>
+  );
+}
+
+export function ProxiesView(): React.JSX.Element {
+  const { client, snapshot, refresh } = useGateway();
   const { m } = useI18n();
   const t = m.proxies;
-
   const [overview, setOverview] = useState<ProxyOverview | null>(null);
-  const [loading, setLoading] = useState(true);
   const [unsupported, setUnsupported] = useState(false);
-  const [banner, setBanner] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
-  const [probeTarget, setProbeTarget] = useState<ProxyProbeTarget>("gstatic");
-  const [probes, setProbes] = useState<Record<string, ProxyTestResult | "running">>({});
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [editTarget, setEditTarget] = useState<EditTarget | null>(null);
-  const [inUsePrompt, setInUsePrompt] = useState<{ id: string; providers: string[] } | null>(null);
-  const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
-  const [customModes, setCustomModes] = useState<Record<string, boolean>>({});
-
-  const load = useCallback(async () => {
-    try {
-      const data = await client.proxies();
-      setOverview(data);
-      setUnsupported(false);
-    } catch (err) {
-      if (isUnsupported(err)) setUnsupported(true);
-      else setBanner({ tone: "err", text: t.toast.failed(errorMessage(err)) });
-    } finally {
-      setLoading(false);
-    }
-  }, [client, t.toast]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [probes, setProbes] = useState<Record<string, Probe>>({});
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [removing, setRemoving] = useState<ProxyView | null>(null);
 
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  const providers = snapshot?.providers ?? [];
-
-  const defaultSelectOptions = useMemo(() => {
-    const opts = [{ value: SELECT_DIRECT, label: t.defaultCard.direct }];
-    for (const px of overview?.proxies ?? []) {
-      opts.push({
-        value: px.id,
-        label: `${px.name} (${px.id}) · ${px.url}`,
+    let live = true;
+    client
+      .proxies()
+      .then((next) => live && setOverview(next))
+      .catch((e: unknown) => {
+        if (!live) return;
+        if (isUnsupported(e)) setUnsupported(true);
+        else setError(errorMessage(e));
       });
-    }
-    return opts;
-  }, [overview?.proxies, t.defaultCard.direct]);
+    return () => {
+      live = false;
+    };
+  }, [client]);
 
-  const ambientImportable = useMemo(() => {
-    const amb = overview?.ambient_system_proxy;
-    if (!amb) return null;
-    const exists = (overview?.proxies ?? []).some((p) => p.url === amb);
-    return exists ? null : amb;
-  }, [overview]);
+  const providers = useMemo(() => sortProviders(snapshot?.providers ?? []), [snapshot?.providers]);
 
-  const handleDefaultChange = async (nextVal: string): Promise<void> => {
-    const proxyId = nextVal === SELECT_DIRECT ? null : nextVal;
-    setBusyKey("default");
-    setBanner(null);
-    try {
-      const next = await client.setDefaultProxyId(proxyId);
-      setOverview(next);
-      setBanner({ tone: "ok", text: t.toast.defaultSet(proxyId) });
-    } catch (err) {
-      setBanner({ tone: "err", text: t.toast.failed(errorMessage(err)) });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleTest = async (proxyId: string): Promise<void> => {
-    setProbes((prev) => ({ ...prev, [proxyId]: "running" }));
-    try {
-      const res = await client.testProxy({ proxy_id: proxyId, target: probeTarget });
-      setProbes((prev) => ({ ...prev, [proxyId]: res }));
-    } catch (err) {
-      setProbes((prev) => ({
-        ...prev,
-        [proxyId]: {
-          ok: false,
-          target: probeTarget,
-          target_url: "",
-          proxy: proxyId,
-          http_status: null,
-          latency_ms: 0,
-          error: errorMessage(err),
-        },
-      }));
-    }
-  };
-
-  const handleDelete = async (entry: ProxyUsageView, force = false): Promise<void> => {
-    if (!force && entry.bound_providers.length > 0) {
-      setInUsePrompt({ id: entry.id, providers: entry.bound_providers });
-      return;
-    }
-    setBusyKey(`del:${entry.id}`);
-    setBanner(null);
-    try {
-      const next = await client.deleteProxy(entry.id, force);
-      setOverview(next);
-      setInUsePrompt(null);
-      setBanner({ tone: "ok", text: t.toast.deleted(entry.id) });
-    } catch (err) {
-      if (err instanceof ApiError && err.code === "proxy_in_use") {
-        const bound = Array.isArray(err.extra?.providers)
-          ? err.extra.providers.filter((x): x is string => typeof x === "string")
-          : entry.bound_providers;
-        setInUsePrompt({ id: entry.id, providers: bound });
-      } else {
-        setBanner({ tone: "err", text: t.toast.failed(errorMessage(err)) });
+  /** Runs a change; the gateway answers with the proxies as they are now. */
+  const apply = useCallback(
+    async (change: () => Promise<ProxyOverview>): Promise<boolean> => {
+      setBusy(true);
+      setError(null);
+      try {
+        setOverview(await change());
+        refresh();
+        return true;
+      } catch (e) {
+        setError(errorMessage(e));
+        return false;
+      } finally {
+        setBusy(false);
       }
-    } finally {
-      setBusyKey(null);
-    }
-  };
+    },
+    [refresh],
+  );
 
-  const handleInstanceSelect = async (
-    provider: ProviderTelemetrySummary,
-    choice: string,
-  ): Promise<void> => {
-    if (choice === SELECT_CUSTOM) {
-      setCustomModes((prev) => ({ ...prev, [provider.id]: true }));
-      setCustomDrafts((prev) => ({
-        ...prev,
-        [provider.id]: prev[provider.id] ?? provider.configured_proxy ?? "",
-      }));
-      return;
-    }
-    setCustomModes((prev) => ({ ...prev, [provider.id]: false }));
-    setBusyKey(`inst:${provider.id}`);
-    setBanner(null);
-    try {
-      const payload =
-        choice === SELECT_DIRECT
-          ? ({ mode: "direct" } as const)
-          : choice.startsWith(NAMED_PREFIX)
-            ? ({ mode: "named", proxy_id: choice.slice(NAMED_PREFIX.length) } as const)
-            : ({ mode: "default" } as const);
-      const res = await client.setProviderProxy(provider.id, payload);
-      setOverview(res.overview);
-      setBanner({ tone: "ok", text: t.toast.assigned(provider.id) });
-    } catch (err) {
-      setBanner({ tone: "err", text: t.toast.failed(errorMessage(err)) });
-    } finally {
-      setBusyKey(null);
-    }
-  };
+  const test = useCallback(
+    async (key: string, target: { proxy_id?: string; url?: string }): Promise<void> => {
+      setProbes((all) => ({ ...all, [key]: { state: "running" } }));
+      const probe: Probe = await client.testProxy(target).then(
+        (result) => ({ state: "done", result }),
+        (e: unknown) => ({ state: "failed", message: errorMessage(e) }),
+      );
+      setProbes((all) => ({ ...all, [key]: probe }));
+    },
+    [client],
+  );
 
-  const handleSaveCustomUrl = async (providerId: string): Promise<void> => {
-    const url = (customDrafts[providerId] ?? "").trim();
-    if (!url) return;
-    setBusyKey(`inst:${providerId}`);
-    setBanner(null);
-    try {
-      const res = await client.setProviderProxy(providerId, { mode: "custom", url });
-      setOverview(res.overview);
-      setCustomModes((prev) => ({ ...prev, [providerId]: false }));
-      setBanner({ tone: "ok", text: t.toast.assigned(providerId) });
-    } catch (err) {
-      setBanner({ tone: "err", text: t.toast.failed(errorMessage(err)) });
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  if (loading) return <Loading />;
-  if (unsupported || !overview) {
-    return <Unsupported feature={m.shell.views.proxies} endpoint="GET /api/proxies" />;
+  if (unsupported) return <Unsupported feature={m.shell.views.proxies} endpoint="GET /api/proxies" />;
+  if (!overview) {
+    return error ? <Note tone="err" icon={<CircleAlert />}>{error}</Note> : <Loading />;
   }
 
-  const savedProxies = overview.proxies;
-  const instanceOptions = [
-    { value: SELECT_DEFAULT, label: t.instances.followDefault(overview.default_proxy) },
-    ...savedProxies.map((px) => ({
-      value: `${NAMED_PREFIX}${px.id}`,
-      label: `${px.name} (${px.id}) · ${px.url}`,
-    })),
-    { value: SELECT_DIRECT, label: t.instances.direct },
-    { value: SELECT_CUSTOM, label: t.instances.customOption },
-  ];
-
-  const nextSuggestedSystemId = (): string => {
-    const used = new Set(savedProxies.map((p) => p.id));
-    if (!used.has("system-proxy")) return "system-proxy";
-    let n = 2;
-    while (used.has(`system-proxy-${n}`)) n++;
-    return `system-proxy-${n}`;
+  const users = (route: string | null) => providers.filter((p) => routeOf(p, overview) === route);
+  const defaultProxy = overview.proxies.find((px) => px.is_default);
+  const defaultName = overview.startup_proxy ?? defaultProxy?.name ?? null;
+  // The host's system proxy, offered until it is saved.
+  const system = overview.proxies.some((px) => px.url === overview.system_proxy) ? null : overview.system_proxy;
+  const followsSaved = !overview.startup_proxy;
+  const close = () => {
+    setDraft(null);
+    setError(null);
   };
+  const save = async (): Promise<void> => {
+    if (!draft) return;
+    const body = { name: draft.name.trim(), url: draft.url.trim() };
+    const id = draft.id;
+    if (await apply(() => (id ? client.updateProxy(id, body) : client.createProxy(body)))) close();
+  };
+  const errorNote = error && <Note tone="err" icon={<CircleAlert />}>{error}</Note>;
 
   return (
     <div className="flex flex-col gap-4">
-      {banner && (
-        <Note tone={banner.tone} icon={banner.tone === "ok" ? <CircleCheck /> : <CircleAlert />}>
-          {banner.text}
-        </Note>
-      )}
-
+      {!draft && !removing && errorNote}
       <Card
-        title={t.defaultCard.title}
-        sub={t.defaultCard.sub}
+        title={t.defaultTitle}
+        flush
         actions={
           <>
-            {ambientImportable && (
+            {overview.proxies.length > 0 && (
               <Button
                 size="sm"
-                onClick={() =>
-                  setEditTarget({
-                    kind: "add",
-                    initialId: nextSuggestedSystemId(),
-                    initialName: "System Proxy",
-                    initialUrl: ambientImportable,
-                  })
-                }
+                variant="ghost"
+                onClick={() => overview.proxies.forEach((px) => void test(px.id, { proxy_id: px.id }))}
               >
-                <Download />
-                {t.defaultCard.importSystem(ambientImportable)}
+                <Play />
+                {t.testAll}
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="primary"
-              onClick={() => setEditTarget({ kind: "add" })}
-            >
+            <Button size="sm" onClick={() => setDraft({ id: null, name: "", url: "", masked: null })}>
               <Plus />
-              {t.defaultCard.addProxy}
+              {t.add}
             </Button>
           </>
         }
       >
-        <div className="flex flex-col gap-3">
-          {overview.runtime_override && (
-            <Note tone="warn" icon={<Shield />}>
-              {t.defaultCard.runtimeOverride(overview.runtime_override)}
-            </Note>
-          )}
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="lg-label m-0">{t.defaultCard.selectLabel}</span>
-            <Select
-              ariaLabel={t.defaultCard.selectLabel}
-              className="min-w-[280px] max-w-lg flex-1"
-              value={overview.default_proxy_id ?? SELECT_DIRECT}
-              onChange={(val) => {
-                if (busyKey === "default") return;
-                void handleDefaultChange(val);
-              }}
-              options={defaultSelectOptions}
-            />
-            {overview.default_proxy ? (
-              <Pill tone="ok">
-                <span className="lg-num">{overview.default_proxy}</span>
-              </Pill>
-            ) : (
-              <Pill tone="neutral">{t.instances.effectiveDirect}</Pill>
-            )}
-          </div>
-        </div>
-      </Card>
-
-      <Card
-        title={t.list.title}
-        flush={savedProxies.length > 0}
-        actions={
-          savedProxies.length > 0 ? (
-            <div className="flex items-center gap-2">
-              <span className="text-[12px] text-fg-3">{t.list.probeTarget}</span>
-              <Select
-                ariaLabel={t.list.probeTarget}
-                className="w-48"
-                value={probeTarget}
-                onChange={(v) => setProbeTarget(v as ProxyProbeTarget)}
-                options={PROBE_TARGETS.map((k) => ({
-                  value: k,
-                  label: t.list.targets[k],
-                }))}
-              />
-            </div>
-          ) : undefined
-        }
-      >
-        {savedProxies.length === 0 ? (
+        {overview.startup_proxy && (
+          <p className="m-0 border-b border-line px-4 py-2 text-[12.5px] text-fg-3">
+            {t.startup(overview.startup_proxy)}
+          </p>
+        )}
+        {overview.proxies.length === 0 ? (
           <EmptyState
             icon={<Waypoints />}
-            title={t.list.emptyTitle}
-            hint={t.list.emptySub}
+            title={t.empty}
             action={
-              <Button variant="primary" onClick={() => setEditTarget({ kind: "add" })}>
-                <Plus />
-                {t.defaultCard.addProxy}
-              </Button>
+              system && (
+                <Button disabled={busy} onClick={() => void apply(() => client.createProxy({ name: "", url: system }))}>
+                  {t.useSystem(system)}
+                </Button>
+              )
             }
           />
         ) : (
-          <div className="divide-y divide-line">
-            {savedProxies.map((entry) => {
-              const probe = probes[entry.id];
-              const testing = probe === "running";
-              return (
-                <div
-                  key={entry.id}
-                  className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-medium text-fg">{entry.name}</span>
-                      <code className="lg-num text-[12px] text-fg-3">{entry.id}</code>
-                      {entry.is_default && (
-                        <Pill tone="accent" icon={<Star className="h-3 w-3" />}>
-                          {t.list.defaultBadge}
-                        </Pill>
-                      )}
-                      {entry.has_credentials && (
-                        <Pill tone="neutral" icon={<KeyRound className="h-3 w-3" />}>
-                          {t.list.authBadge}
-                        </Pill>
-                      )}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px]">
-                      <code className="lg-num text-fg-2">{entry.url}</code>
-                      {entry.note && <span className="text-fg-3">· {entry.note}</span>}
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[12px] text-fg-3">
-                      {entry.bound_providers.length > 0 && (
-                        <>
-                          <span>{t.list.boundLabel}:</span>
-                          {entry.bound_providers.map((pid) => (
-                            <button
-                              key={pid}
-                              type="button"
-                              className="lg-tag cursor-pointer hover:text-fg"
-                              onClick={() => navigate("providers", pid)}
-                            >
-                              <span className="lg-num">{pid}</span>
-                            </button>
-                          ))}
-                        </>
-                      )}
-                      {entry.inherited_providers.length > 0 && (
-                        <Pill tone="neutral">
-                          {t.list.inheritedCount(entry.inherited_providers.length)}
-                        </Pill>
-                      )}
-                      {entry.bound_providers.length === 0 &&
-                        entry.inherited_providers.length === 0 && (
-                          <span>{t.list.unused}</span>
-                        )}
-                      {probe && probe !== "running" && (
-                        <Pill
-                          tone={probe.ok ? "ok" : "err"}
-                          icon={
-                            probe.ok ? (
-                              <CircleCheck className="h-3 w-3" />
-                            ) : (
-                              <CircleAlert className="h-3 w-3" />
-                            )
-                          }
-                        >
-                          {probe.ok
-                            ? t.list.testOk(probe.http_status, probe.latency_ms)
-                            : t.list.testFail(probe.error ?? "error")}
-                        </Pill>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      disabled={testing}
-                      onClick={() => void handleTest(entry.id)}
-                    >
-                      <Play />
-                      {testing ? t.list.testing : t.list.test}
-                    </Button>
-                    {entry.is_default ? (
-                      <Button
-                        size="sm"
-                        disabled={busyKey === "default"}
-                        onClick={() => void handleDefaultChange(SELECT_DIRECT)}
-                      >
-                        {t.list.clearDefault}
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        disabled={busyKey === "default"}
-                        onClick={() => void handleDefaultChange(entry.id)}
-                      >
-                        <Star />
-                        {t.list.setDefault}
-                      </Button>
-                    )}
-                    <Button
-                      size="sm"
-                      onClick={() => setEditTarget({ kind: "edit", entry })}
-                    >
-                      <Pencil />
-                      {t.list.edit}
-                    </Button>
-                    {entry.bound_providers.length > 0 ? (
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={busyKey === `del:${entry.id}`}
-                        onClick={() => void handleDelete(entry, false)}
-                      >
-                        <Trash2 />
-                        {t.list.remove}
-                      </Button>
-                    ) : (
-                      <ConfirmButton
-                        label={t.list.remove}
-                        confirmLabel={t.list.confirmRemove}
-                        icon={<Trash2 />}
-                        disabled={busyKey === `del:${entry.id}`}
-                        onConfirm={() => void handleDelete(entry, false)}
-                      />
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+          <ul className="m-0 list-none divide-y divide-line p-0">
+            <RouteRow
+              name={t.direct}
+              checked={followsSaved && !overview.default_proxy_id}
+              pickLabel={t.makeDefault(t.direct)}
+              users={users(null)}
+              onPick={() => void apply(() => client.setDefaultProxy(null))}
+            />
+            {overview.proxies.map((px) => (
+              <RouteRow
+                key={px.id}
+                name={px.name}
+                url={px.url}
+                locked={px.has_credentials}
+                checked={followsSaved && px.is_default}
+                pickLabel={t.makeDefault(px.name)}
+                users={users(px.id)}
+                probe={probes[px.id]}
+                onPick={() => void apply(() => client.setDefaultProxy(px.id))}
+                onOpen={() =>
+                  setDraft({ id: px.id, name: px.name, url: px.url, masked: px.has_credentials ? px.url : null })
+                }
+              />
+            ))}
+          </ul>
         )}
       </Card>
 
       {providers.length > 0 && (
-        <Card title={t.instances.title} sub={t.instances.sub} flush>
-          <div className="overflow-x-auto">
-            <table className="lg-table w-full">
-              <thead>
-                <tr>
-                  <th>{t.instances.colInstance}</th>
-                  <th>{t.instances.colAssignment}</th>
-                  <th>{t.instances.colEffective}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {providers.map((p) => {
-                  const currentSel = customModes[p.id]
-                    ? SELECT_CUSTOM
-                    : selectionForProvider(p);
-                  const showCustomInput =
-                    customModes[p.id] ||
-                    (!p.force_direct_proxy && !p.proxy_id && Boolean(p.configured_proxy));
-                  const draftVal = customDrafts[p.id] ?? p.configured_proxy ?? "";
-                  const effective = p.effective_proxy ?? null;
-                  return (
-                    <tr key={p.id}>
-                      <td>
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-2.5 text-left hover:underline"
-                          onClick={() => navigate("providers", p.id)}
-                        >
-                          <ProviderLogo provider={p} size={22} />
-                          <span className="min-w-0">
-                            <span className="block font-medium text-fg">
-                              {p.display_name || p.id}
-                            </span>
-                            <span className="lg-num block text-[11.5px] text-fg-3">
-                              {p.id}
-                            </span>
-                          </span>
-                        </button>
-                      </td>
-                      <td>
-                        <div className="flex flex-col gap-1.5">
-                          <Select
-                            ariaLabel={`${p.id} ${t.instances.colAssignment}`}
-                            className="max-w-md"
-                            value={currentSel}
-                            onChange={(val) => {
-                              if (busyKey === `inst:${p.id}`) return;
-                              void handleInstanceSelect(p, val);
-                            }}
-                            options={instanceOptions}
-                          />
-                          {showCustomInput && (
-                            <div className="flex max-w-md items-center gap-1.5">
-                              <input
-                                className="lg-input lg-num min-w-0 flex-1"
-                                value={draftVal}
-                                placeholder={t.instances.customPlaceholder}
-                                aria-label={`${p.id} custom proxy URL`}
-                                onChange={(e) =>
-                                  setCustomDrafts((prev) => ({
-                                    ...prev,
-                                    [p.id]: e.target.value,
-                                  }))
-                                }
-                              />
-                              <Button
-                                size="sm"
-                                variant="primary"
-                                disabled={
-                                  busyKey === `inst:${p.id}` ||
-                                  !draftVal.trim() ||
-                                  (!customModes[p.id] && draftVal.trim() === p.configured_proxy)
-                                }
-                                onClick={() => void handleSaveCustomUrl(p.id)}
-                              >
-                                {t.instances.saveCustom}
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-                      <td>
-                        {effective ? (
-                          <code className="lg-num text-[12.5px] text-fg-2">{effective}</code>
-                        ) : (
-                          <Pill tone="neutral">{t.instances.effectiveDirect}</Pill>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+        <Card title={t.instances} flush>
+          <ul className="m-0 list-none divide-y divide-line p-0">
+            {providers.map((p) => (
+              <li key={p.id} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2">
+                <ProviderLogo provider={p} size={20} />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-fg">{p.display_name || p.id}</span>
+                  <span className="lg-num block truncate text-[12px] text-fg-3">{p.id}</span>
+                </span>
+                <Select
+                  ariaLabel={`${t.instances} · ${p.id}`}
+                  className="w-full sm:w-56 sm:shrink-0"
+                  value={choiceOf(p)}
+                  onChange={(choice) => {
+                    const next = instanceProxy(choice);
+                    if (next) void apply(() => client.setInstanceProxy(p.id, next));
+                  }}
+                  options={[
+                    { value: "default", label: t.followDefault(defaultName) },
+                    { value: "direct", label: t.direct },
+                    ...overview.proxies.map((px) => ({ value: `saved:${px.id}`, label: px.name })),
+                    ...(p.proxy_id && !overview.proxies.some((px) => px.id === p.proxy_id)
+                      ? [{ value: `saved:${p.proxy_id}`, label: p.proxy_id }]
+                      : []),
+                    ...(p.configured_proxy ? [{ value: "url", label: t.ownUrl(p.configured_proxy) }] : []),
+                  ]}
+                />
+              </li>
+            ))}
+          </ul>
         </Card>
       )}
 
-      {editTarget && (
-        <ProxyEditModal
-          target={editTarget}
-          hasExistingDefault={Boolean(overview.default_proxy_id)}
-          probeTarget={probeTarget}
-          onClose={() => setEditTarget(null)}
-          onSaved={(next, savedId) => {
-            setOverview(next);
-            setEditTarget(null);
-            setBanner({ tone: "ok", text: t.toast.saved(savedId) });
-          }}
-        />
-      )}
+      <Sheet
+        open={draft !== null}
+        onOpenChange={(open) => !open && close()}
+        title={draft?.id ? draft.name || draft.id : t.sheet.newTitle}
+        description={draft?.id ? <code className="lg-num">{draft.id}</code> : undefined}
+      >
+        {draft && (
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save();
+            }}
+          >
+            <Field label={t.sheet.name} htmlFor="lg-proxy-name">
+              <input
+                id="lg-proxy-name"
+                className="lg-input w-full"
+                value={draft.name}
+                placeholder="Clash"
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              />
+            </Field>
+            <Field
+              label={t.sheet.address}
+              htmlFor="lg-proxy-url"
+              hint={draft.masked !== null && draft.url === draft.masked ? t.sheet.keepsPassword : undefined}
+            >
+              <input
+                id="lg-proxy-url"
+                className="lg-input lg-num w-full"
+                value={draft.url}
+                placeholder="127.0.0.1:7890"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(e) => setDraft({ ...draft, url: e.target.value })}
+              />
+            </Field>
+            {!draft.id && system && draft.url !== system && (
+              <button type="button" className="lg-chip self-start" onClick={() => setDraft({ ...draft, url: system })}>
+                {t.useSystem(system)}
+              </button>
+            )}
+            <div className="flex items-center gap-3">
+              <Button
+                size="sm"
+                disabled={!draft.url.trim() || probes.draft?.state === "running"}
+                onClick={() =>
+                  void test("draft", draft.id ? { proxy_id: draft.id, url: draft.url } : { url: draft.url })
+                }
+              >
+                <Play />
+                {t.sheet.test}
+              </Button>
+              <ProbeLabel probe={probes.draft} />
+            </div>
+            {draft.id && users(draft.id).length > 0 && (
+              <div>
+                <span className="lg-label">{t.sheet.usedBy}</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {users(draft.id).map((p) => (
+                    <span key={p.id} className="lg-chip">
+                      <ProviderLogo provider={p} size={14} />
+                      {p.id}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {errorNote}
+            <div className="flex items-center gap-2 border-t border-line pt-4">
+              {draft.id && (
+                <Button
+                  variant="danger"
+                  onClick={() => setRemoving(overview.proxies.find((px) => px.id === draft.id) ?? null)}
+                >
+                  <Trash2 />
+                  {t.sheet.delete}
+                </Button>
+              )}
+              <span className="flex-1" />
+              <Button variant="ghost" onClick={close}>
+                {t.sheet.cancel}
+              </Button>
+              <Button variant="primary" type="submit" disabled={busy || !draft.url.trim()}>
+                {t.sheet.save}
+              </Button>
+            </div>
+          </form>
+        )}
+      </Sheet>
 
-      {inUsePrompt && (
-        <Modal
-          open
-          onOpenChange={(open) => {
-            if (!open) setInUsePrompt(null);
-          }}
-          title={t.inUseModal.title(inUsePrompt.id)}
-        >
+      <Modal
+        open={removing !== null}
+        onOpenChange={(open) => !open && !busy && setRemoving(null)}
+        title={removing ? t.remove.title(removing.name) : ""}
+        className="max-w-[420px]"
+      >
+        {removing && (
           <div className="mt-3 flex flex-col gap-4">
             <p className="m-0 text-[13px] text-fg-2">
-              {t.inUseModal.body(
-                <code className="lg-num">{inUsePrompt.providers.join(", ")}</code>,
-              )}
+              {users(removing.id).length > 0
+                ? t.remove.moves(
+                    users(removing.id)
+                      .map((p) => p.id)
+                      .join(", "),
+                    removing.is_default ? null : defaultName,
+                  )
+                : t.remove.unused}
             </p>
+            {errorNote}
             <div className="flex justify-end gap-2">
-              <Button onClick={() => setInUsePrompt(null)}>{t.inUseModal.cancel}</Button>
+              <Button variant="ghost" disabled={busy} onClick={() => setRemoving(null)}>
+                {t.sheet.cancel}
+              </Button>
               <Button
                 variant="danger"
-                disabled={busyKey === `del:${inUsePrompt.id}`}
-                onClick={() => {
-                  const found = savedProxies.find((p) => p.id === inUsePrompt.id);
-                  if (found) void handleDelete(found, true);
-                }}
+                disabled={busy}
+                onClick={() =>
+                  void apply(() => client.deleteProxy(removing.id)).then((ok) => {
+                    if (!ok) return;
+                    setRemoving(null);
+                    setDraft(null);
+                  })
+                }
               >
-                {busyKey === `del:${inUsePrompt.id}`
-                  ? t.inUseModal.deleting
-                  : t.inUseModal.confirm}
+                <Trash2 />
+                {t.remove.confirm}
               </Button>
             </div>
           </div>
-        </Modal>
-      )}
+        )}
+      </Modal>
     </div>
-  );
-}
-
-function ProxyEditModal({
-  target,
-  hasExistingDefault,
-  probeTarget,
-  onClose,
-  onSaved,
-}: {
-  target: EditTarget;
-  hasExistingDefault: boolean;
-  probeTarget: ProxyProbeTarget;
-  onClose: () => void;
-  onSaved: (next: ProxyOverview, id: string) => void;
-}): React.JSX.Element {
-  const { client } = useGateway();
-  const { m } = useI18n();
-  const t = m.proxies;
-  const isNew = target.kind === "add";
-  const existing = target.kind === "edit" ? target.entry : null;
-
-  const [id, setId] = useState(() =>
-    target.kind === "edit" ? target.entry.id : (target.initialId ?? ""),
-  );
-  const [name, setName] = useState(() =>
-    target.kind === "edit" ? target.entry.name : (target.initialName ?? ""),
-  );
-  const [url, setUrl] = useState(() =>
-    target.kind === "edit" ? target.entry.url : (target.initialUrl ?? ""),
-  );
-  const [note, setNote] = useState(() =>
-    target.kind === "edit" ? (target.entry.note ?? "") : "",
-  );
-  const [setAsDefault, setSetAsDefault] = useState(() =>
-    target.kind === "edit" ? target.entry.is_default : !hasExistingDefault,
-  );
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [probe, setProbe] = useState<ProxyTestResult | "running" | null>(null);
-
-  const cleanId = id.trim().toLowerCase();
-  const cleanUrl = url.trim();
-
-  const handleTestInModal = async (): Promise<void> => {
-    if (!cleanUrl && !existing) {
-      setError(t.modal.needUrl);
-      return;
-    }
-    setError(null);
-    setProbe("running");
-    try {
-      const res = await client.testProxy({
-        proxy_id: existing ? existing.id : undefined,
-        url: cleanUrl || undefined,
-        target: probeTarget,
-      });
-      setProbe(res);
-    } catch (err) {
-      setProbe(null);
-      setError(errorMessage(err));
-    }
-  };
-
-  const handleSave = async (ev: React.FormEvent): Promise<void> => {
-    ev.preventDefault();
-    if (!isValidProxyId(cleanId)) {
-      setError(t.modal.invalidId);
-      return;
-    }
-    if (!cleanUrl && !existing) {
-      setError(t.modal.needUrl);
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const next = await client.upsertProxy({
-        id: cleanId,
-        name: name.trim() || undefined,
-        url: cleanUrl || undefined,
-        note: note.trim(),
-        create: isNew,
-        set_default: setAsDefault,
-      });
-      onSaved(next, cleanId);
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <Modal
-      open
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-      title={isNew ? t.modal.titleAdd : t.modal.titleEdit(existing?.id ?? "")}
-      description={t.modal.description}
-    >
-      <form className="mt-4 flex flex-col gap-3.5" onSubmit={(ev) => void handleSave(ev)}>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label={t.modal.id} htmlFor="lg-proxy-id" hint={isNew ? t.modal.idHint : undefined}>
-            <input
-              id="lg-proxy-id"
-              className="lg-input lg-num w-full"
-              value={id}
-              disabled={!isNew}
-              placeholder="clash-local"
-              onChange={(e) => setId(e.target.value)}
-            />
-          </Field>
-          <Field label={t.modal.name} htmlFor="lg-proxy-name">
-            <input
-              id="lg-proxy-name"
-              className="lg-input w-full"
-              value={name}
-              placeholder={t.modal.namePlaceholder}
-              onChange={(e) => setName(e.target.value)}
-            />
-          </Field>
-        </div>
-
-        <Field
-          label={t.modal.url}
-          htmlFor="lg-proxy-url"
-          hint={existing?.has_credentials ? t.modal.urlKeepCredsHint : undefined}
-        >
-          <input
-            id="lg-proxy-url"
-            className="lg-input lg-num w-full"
-            value={url}
-            placeholder={t.modal.urlPlaceholder}
-            onChange={(e) => setUrl(e.target.value)}
-          />
-        </Field>
-
-        <Field label={t.modal.note} htmlFor="lg-proxy-note">
-          <input
-            id="lg-proxy-note"
-            className="lg-input w-full"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-          />
-        </Field>
-
-        <SwitchRow
-          title={t.modal.setAsDefault}
-          hint={t.modal.setAsDefaultHint}
-          checked={setAsDefault}
-          onChange={setSetAsDefault}
-        />
-
-        {probe && probe !== "running" && (
-          <Note
-            tone={probe.ok ? "ok" : "err"}
-            icon={probe.ok ? <CircleCheck /> : <CircleAlert />}
-          >
-            {probe.ok
-              ? t.list.testOk(probe.http_status, probe.latency_ms)
-              : t.list.testFail(probe.error ?? "error")}
-          </Note>
-        )}
-
-        {error && (
-          <Note tone="err" icon={<CircleAlert />}>
-            {error}
-          </Note>
-        )}
-
-        <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
-          <Button
-            disabled={probe === "running" || saving}
-            onClick={() => void handleTestInModal()}
-          >
-            <Play />
-            {probe === "running" ? t.list.testing : t.modal.testNow}
-          </Button>
-          <div className="flex items-center gap-2">
-            <Button disabled={saving} onClick={onClose}>
-              {t.modal.cancel}
-            </Button>
-            <button
-              type="submit"
-              className="lg-btn"
-              data-variant="primary"
-              disabled={saving}
-            >
-              {saving ? t.modal.saving : t.modal.save}
-            </button>
-          </div>
-        </div>
-      </form>
-    </Modal>
   );
 }
