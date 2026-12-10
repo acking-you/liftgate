@@ -68,13 +68,6 @@ fn default_user_data_dir() -> Option<PathBuf> {
     Some(config.join("Grok Bot"))
 }
 
-/// Whether Grok Bot.app holds a sign-in in `user_data_dir` (or its default directory): a typed,
-/// size-bounded read of `sand-secrets.json` that never asks the OS key store. Blocking.
-#[must_use]
-pub fn has_desktop_sign_in(user_data_dir: Option<&Path>) -> bool {
-    self::user_data_dir(user_data_dir).is_some_and(|dir| read_sealed(&dir).is_ok())
-}
-
 /// The client version requests report: the installed Grok Bot.app's on macOS (its
 /// `CFBundleShortVersionString`), else 1.9.0. Read once.
 #[must_use]

@@ -177,9 +177,9 @@ impl PlannedQuotaProbe {
     }
 }
 
-/// Plans the quota read of an enabled instance: its CLI, or Grok Bot's RPC. A Grok Bot
-/// desktop sign-in is read (which may show a keychain prompt) only for the active instance,
-/// one that passed a test, or when the read asked for this instance alone (`explicit`).
+/// Plans the quota read of an enabled instance: its CLI, or Grok Bot's RPC. Grok Bot.app's
+/// sign-in is read (which may show a keychain prompt) only for the active instance, one that
+/// passed a test, or when the read asked for this instance alone (`explicit`).
 pub(crate) fn plan_quota_probe(
     registry: &ProviderRuntimeRegistry,
     ctx: &QuotaContext,
@@ -203,12 +203,7 @@ pub(crate) fn plan_quota_probe(
     }
     let desktop = profile.auth == ApiKeySource::None;
     let chosen = registry.active_provider() == profile.id || profile.verified_ms.is_some();
-    if desktop
-        && !((explicit || chosen)
-            && liftgate_grok_bot_auth::has_desktop_sign_in(
-                registry.resolved_data_dir(profile).as_deref(),
-            ))
-    {
+    if desktop && !(explicit || chosen) {
         return None;
     }
     let credential = registry

@@ -26,7 +26,8 @@ pub struct GrokBotInstanceConfig {
 
 impl GrokBotInstanceConfig {
     /// `profile` with its resolved credential (`Stored`/`Env`) and effective proxy. A profile
-    /// without a credential uses the Grok Bot desktop app's sign-in in `desktop_dir`.
+    /// without a credential uses the Grok Bot desktop app's sign-in in `desktop_dir`; the caller
+    /// decides which instances may.
     pub fn from_profile(
         profile: &ProviderProfileConfig,
         credential: Option<&str>,

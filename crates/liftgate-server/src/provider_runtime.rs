@@ -406,13 +406,24 @@ impl ProviderRuntimeRegistry {
         &self.grok_bot_pool
     }
 
-    /// A Grok Bot profile's runtime configuration, from its resolved credential and proxy.
+    /// A Grok Bot profile's runtime configuration, from its resolved credential and proxy. Only
+    /// the built-in instance and its forks sign in with Grok Bot.app's own sign-in.
     pub fn grok_bot_instance_config(
         &self,
         profile: &ProviderProfileConfig,
         credential: Option<&str>,
         proxy: Option<ProxyUrl>,
     ) -> Result<GrokBotInstanceConfig, GrokBotRuntimeError> {
+        if profile.auth == ApiKeySource::None
+            && !liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
+        {
+            return Err(
+                liftgate_grok_bot_auth::GrokBotAuthError::MissingCredentials {
+                    instance_id: profile.id.as_str().to_owned(),
+                }
+                .into(),
+            );
+        }
         GrokBotInstanceConfig::from_profile(
             profile,
             credential,
