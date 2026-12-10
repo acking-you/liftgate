@@ -901,6 +901,7 @@ pub(super) fn execute_stateful_dialect_turn(
                     model: resolved_model_worker.as_str().to_owned(),
                     detail: message,
                     retry_after_ms: None,
+                    model_only: false,
                 },
                 StatefulRpcError::Timeout { elapsed_ms } => AcpError::TurnTimeout {
                     seconds: (elapsed_ms / 1_000).max(1),
@@ -910,26 +911,20 @@ pub(super) fn execute_stateful_dialect_turn(
                     message,
                     refusal,
                 } => {
-                    let retry_at = refusal.as_ref().and_then(|r| r.resets_at_unix_ms);
-                    let model_only = refusal
-                        .as_ref()
-                        .is_some_and(|r| liftgate_provider_quota::observed::model_scoped(r));
-                    if let Some(refusal) = refusal {
+                    if let Some(refusal) = &refusal {
                         crate::quota::observe_refusal(
                             &telemetry_for_worker,
                             &telemetry_for_worker.provider_registry(),
                             &provider_id_for_run,
-                            &refusal,
+                            refusal,
                         );
                     }
-                    let retry_after_ms =
-                        retry_at.map(|at| at.saturating_sub(crate::telemetry::unix_timestamp_ms()));
                     upstream_failure(
                         kind,
                         resolved_model_worker.as_str(),
                         message,
-                        retry_after_ms,
-                        model_only,
+                        refusal.as_deref(),
+                        crate::telemetry::unix_timestamp_ms(),
                     )
                 }
                 other => AcpError::Rpc {
@@ -1141,17 +1136,23 @@ fn publish_acp_models(
         .set_discovered_models(&id, entries);
 }
 
-/// The gateway error for a turn a stateful CLI failed with a typed reason.
+/// The gateway error for a turn a stateful CLI failed with a typed reason. A refusal that names
+/// only some models (a CodeBuddy `quota` with its model, used up or not) stays scoped to the served
+/// model, with its own reset as the retry time, so routing cools that model alone.
 pub(super) fn upstream_failure(
     kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure,
     model: &str,
     detail: String,
-    retry_after_ms: Option<u64>,
-    model_only: bool,
+    refusal: Option<&liftgate_provider_stateful::codebuddy::QuotaRefusal>,
+    now_ms: u64,
 ) -> AcpError {
     use liftgate_provider_stateful::stdio_rpc::UpstreamFailure;
     use liftgate_route_graph::ErrorClass;
 
+    let retry_after_ms = refusal
+        .and_then(|r| r.resets_at_unix_ms)
+        .map(|at| at.saturating_sub(now_ms));
+    let model_only = refusal.is_some_and(liftgate_provider_quota::observed::model_scoped);
     match kind {
         UpstreamFailure::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
             model: model.to_owned(),
@@ -1163,6 +1164,7 @@ pub(super) fn upstream_failure(
             model: model.to_owned(),
             detail,
             retry_after_ms,
+            model_only,
         },
         UpstreamFailure::ContextOverflow => AcpError::ContextLengthExceeded {
             model: model.to_owned(),

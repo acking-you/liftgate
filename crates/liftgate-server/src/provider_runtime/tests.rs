@@ -12,25 +12,51 @@ fn upstream_failures_are_classified_for_routing() {
         retry_after_ms: None,
     };
     assert_eq!(acp(quota).error_class(), Some(ErrorClass::QuotaExhausted));
-    // A refusal of only the served model keeps that scope and its reset on the way to routing;
-    // an account-wide one cools the instance until the account's reset.
-    let refused = |model_only| {
-        acp(stateful_turn::upstream_failure(
-            liftgate_provider_stateful::stdio_rpc::UpstreamFailure::QuotaExhausted,
-            "m",
-            "d".to_owned(),
-            Some(60_000),
-            model_only,
-        ))
-    };
-    assert!(refused(true).model_only());
-    assert_eq!(refused(true).retry_after_ms(), Some(60_000));
-    assert!(!refused(false).model_only());
-    assert_eq!(refused(false).retry_after_ms(), None);
+    // A CodeBuddy refusal of only the served model keeps that scope and its reset on the way to
+    // routing, whether its meter is used up or not; a used-up plan cycle cools the instance.
+    {
+        use liftgate_provider_stateful::codebuddy::{QuotaExceeded, QuotaRefusal, RefusedQuota};
+        let now = 1_800_000_000_000;
+        let named = |used_percent| QuotaRefusal {
+            resets_at_unix_ms: Some(now + 60_000),
+            quota: Some(RefusedQuota {
+                model: Some("glm-5".to_owned()),
+                used_percent: Some(used_percent),
+                resets_at_unix_ms: Some(now + 60_000),
+                ..RefusedQuota::default()
+            }),
+            ..QuotaRefusal::default()
+        };
+        let refused = |refusal: QuotaRefusal| {
+            acp(stateful_turn::upstream_failure(
+                refusal.kind(),
+                "glm-5",
+                "d".to_owned(),
+                Some(&refusal),
+                now,
+            ))
+        };
+        for (used, class) in [
+            (40.0, ErrorClass::RateLimited),
+            (100.0, ErrorClass::QuotaExhausted),
+        ] {
+            let err = refused(named(used));
+            assert_eq!(err.error_class(), Some(class));
+            assert!(err.model_only(), "{used}% used");
+            assert_eq!(err.retry_after_ms(), Some(60_000));
+        }
+        let cycle = refused(QuotaRefusal {
+            exceeded: Some(QuotaExceeded::default()),
+            ..named(100.0)
+        });
+        assert_eq!(cycle.error_class(), Some(ErrorClass::QuotaExhausted));
+        assert!(!cycle.model_only());
+    }
     let limited = AcpError::UpstreamRateLimited {
         model: "m".to_owned(),
         detail: "d".to_owned(),
         retry_after_ms: None,
+        model_only: false,
     };
     assert_eq!(
         GatewayError::SharedAcp {

@@ -79,12 +79,15 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
             let _ = read_raw_http_body(&mut s4).await;
         }
 
-        // A capped turn the upstream ends early for its own reason keeps that reason.
+        // A capped turn the upstream ends early for its own reason keeps that reason, even
+        // after a local search call, which is not run or continued.
         let (mut s5, _) = listener.accept().await.unwrap();
         let req5 = read_raw_http_body(&mut s5).await;
+        call_num_srv.fetch_add(1, Ordering::SeqCst);
         assert_eq!(req5["max_output_tokens"], 20);
         let filtered = concat!(
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Sorry\"}\n\n",
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"c_search\",\"name\":\"search_client_tools\",\"arguments\":\"{\\\"namespace\\\":\\\"slack\\\",\\\"query\\\":\\\"action_7\\\"}\"}}\n\n",
             "data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"content_filter\"},\"usage\":{\"input_tokens\":50,\"output_tokens\":2}}}\n\n",
             "data: [DONE]\n\n"
         );
@@ -95,6 +98,12 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         .await
         .unwrap();
         drop(s5);
+        if let Ok(Ok((mut s6, _))) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), listener.accept()).await
+        {
+            call_num_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = read_raw_http_body(&mut s6).await;
+        }
     });
 
     let mut reg_cfg = ProviderRegistryConfig::default();
@@ -213,7 +222,8 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
                     json!({
                         "model": "gpt-5.4",
                         "stream": false,
-                        "input": "Say something",
+                        "input": "Notify #eng on Slack",
+                        "tools": tools,
                         "max_output_tokens": 20,
                     })
                     .to_string(),
@@ -226,6 +236,12 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
     let filtered: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(filtered["status"], "incomplete", "{filtered}");
     assert_eq!(filtered["incomplete_details"]["reason"], "content_filter");
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    assert_eq!(
+        call_num.load(Ordering::SeqCst),
+        4,
+        "no call after a filtered response"
+    );
 }
 
 #[tokio::test]

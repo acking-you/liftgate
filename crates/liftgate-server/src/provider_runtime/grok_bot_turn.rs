@@ -24,6 +24,7 @@ pub(super) fn grok_bot_acp_error(
             model: model.to_owned(),
             detail,
             retry_after_ms: err.retry_after_ms(),
+            model_only: false,
         },
         ErrorClass::ContextOverflow => AcpError::ContextLengthExceeded {
             model: model.to_owned(),

@@ -90,6 +90,8 @@ pub enum AcpError {
         detail: String,
         /// How long the upstream asked to be left alone (`Retry-After`), when it said.
         retry_after_ms: Option<u64>,
+        /// The upstream limited only this model, not the account: routing cools only it.
+        model_only: bool,
     },
 
     #[error("upstream Antigravity quota exhausted on `{model}`: {detail}")]
@@ -152,6 +154,9 @@ impl AcpError {
         matches!(
             self,
             Self::UpstreamQuotaExhausted {
+                model_only: true,
+                ..
+            } | Self::UpstreamRateLimited {
                 model_only: true,
                 ..
             }

@@ -500,11 +500,10 @@ pub(super) async fn decode_openai_sse(
                         })))
                         .await;
                 }
-                let stop_reason = if saw_tool_call {
-                    "tool_use"
-                } else if ev_type == "response.incomplete" {
-                    // The upstream's own reason: a content filter stays one; the output limit
-                    // (`max_output_tokens`, or no reason given) is `max_tokens`.
+                let stop_reason = if ev_type == "response.incomplete" {
+                    // The upstream's own reason, even after a tool call: a content filter stays
+                    // one; the output limit (`max_output_tokens`, or no reason given) is
+                    // `max_tokens`.
                     match val
                         .pointer("/response/incomplete_details/reason")
                         .and_then(Value::as_str)
@@ -512,6 +511,8 @@ pub(super) async fn decode_openai_sse(
                         Some(CONTENT_FILTER_STOP_REASON) => CONTENT_FILTER_STOP_REASON,
                         _ => "max_tokens",
                     }
+                } else if saw_tool_call {
+                    "tool_use"
                 } else {
                     "end_turn"
                 }

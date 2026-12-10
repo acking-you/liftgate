@@ -146,7 +146,9 @@ print(reply.output_text)
   gateway-local tool gets only what the calls before it left, and a response
   that reaches the cap ends `incomplete` (reason `max_output_tokens`). CLI
   providers keep their CLI's own limit. A response the upstream's content filter
-  ended is `incomplete` (reason `content_filter`), cap or not.
+  ended is `incomplete` (reason `content_filter`), cap or not. A response the
+  upstream ends early keeps its reason even after a tool call, and no
+  gateway-local tool continues it.
 
 ## Anthropic Messages
 

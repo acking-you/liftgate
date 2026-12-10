@@ -710,6 +710,7 @@ pub(super) fn signal_to_acp_error(
             model: model.as_str().to_owned(),
             detail,
             retry_after_ms: None,
+            model_only: false,
         },
         UpstreamBannerSignal::FatalAgentError => AcpError::UpstreamAgentTerminated { detail },
     }

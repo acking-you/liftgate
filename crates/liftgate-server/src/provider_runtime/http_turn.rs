@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_provider_http::CONTENT_FILTER_STOP_REASON;
 
 pub(super) async fn execute_stateless_http_turn(
     telemetry: &Arc<TelemetryHub>,
@@ -643,6 +644,13 @@ pub(super) async fn execute_stateless_http_turn(
                 return;
             }
 
+            // An upstream that ended this response early (its output limit or its content
+            // filter) ends the turn with that reason, over any tool call it made: its local calls
+            // are not run and nothing continues it.
+            let upstream_stop = [OUTPUT_LIMIT_STOP_REASON, CONTENT_FILTER_STOP_REASON]
+                .contains(&final_stop_reason.as_str())
+                .then(|| final_stop_reason.clone());
+
             if emitted_raw_calls.is_empty() {
                 if !step_signed_thinking_parts.is_empty() {
                     final_assistant_parts.extend(step_signed_thinking_parts);
@@ -695,6 +703,11 @@ pub(super) async fn execute_stateless_http_turn(
                     let decision =
                         cat.routing_table
                             .resolve_call(&wire_name, &parsed_args, &req.client_tools);
+                    if upstream_stop.is_some()
+                        && !matches!(decision, VirtualizedCallDecision::ForwardToClient { .. })
+                    {
+                        continue;
+                    }
                     let (text, is_error, kind) = match decision {
                         VirtualizedCallDecision::LocalReply {
                             text,
@@ -867,6 +880,11 @@ pub(super) async fn execute_stateless_http_turn(
                 }
             }
 
+            if let Some(stop) = upstream_stop {
+                final_assistant_parts = client_forwarded_parts;
+                final_stop_reason = stop;
+                break;
+            }
             if forwarded_any_to_client || local_result_parts.is_empty() {
                 final_assistant_parts = client_forwarded_parts;
                 break;
