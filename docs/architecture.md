@@ -216,6 +216,7 @@ working directory.
 | `crates/liftgate-provider-http` | dual-mode HTTP/SSE transport and streaming codecs for OpenAI Responses, Anthropic Messages and Gemini |
 | `crates/liftgate-harness` | synchronous per-harness client adapters (`claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`), structure-preserving YAML/TOML/JSON editors, displaced-config ledger, invocation classifiers, and executable & Windows shim discovery: no async runtime, HTTP or server dependencies |
 | `crates/liftgate-codex-home` | the private `CODEX_HOME` of `lg cx`, one per native home and endpoint: the native `config.toml` and `-p` profile without endpoint or login keys, the gateway's API-key `auth.json`, recorded project trust, and links (Windows: directory junctions) to the native history, skills and instructions; also which `-c` keys belong to the gateway |
+| `crates/liftgate-package-manager` | ownership-verified Homebrew (`brew` Formulae and Casks) and Node (`npm`, `pnpm`, `bun`, including plain-text `cmd-shim` unwrapping) fallback chains for coding harnesses; no async runtime or HTTP |
 | `crates/liftgate-auto-update` | zero-session-gated update sweeps, `auto-update-state.json` ledger and supervised harness updaters |
 | `crates/liftgate-auto-update-tui` | the Ratatui Auto-Update Manager screen |
 | `crates/liftgate-server` | HTTP/SSE routes, provider-aware turn runners (`provider_runtime.rs`), ACP transport, `SessionPool`, `web_fetch`, telemetry (tool I/O ring buffer, session tool catalog, full-context capture, per-provider usage) |
@@ -247,7 +248,8 @@ liftgate-core, liftgate-server, liftgate-harness -> liftgate-executable-path, li
 liftgate-http-transport    -> liftgate-proxy-env
 liftgate-core, liftgate-tui, liftgate-auto-update-tui -> liftgate-display-format
 liftgate-core, liftgate-tui -> liftgate-transfer-progress
-liftgate-auto-update       -> liftgate-harness
+liftgate-auto-update       -> liftgate-harness, liftgate-package-manager
+liftgate-package-manager   -> liftgate-executable-path, liftgate-types
 liftgate-server            -> liftgate-provider-registry, liftgate-provider-http,
                               liftgate-provider-quota, liftgate-task-runner, liftgate-scheduler, liftgate-provider-stateful,
                               liftgate-tool-virtualizer, liftgate-tool-failures,

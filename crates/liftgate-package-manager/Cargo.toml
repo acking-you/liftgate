@@ -1,0 +1,15 @@
+[package]
+name = "liftgate-package-manager"
+description = "Ownership-verified Homebrew and Node package-manager fallback chains for coding harnesses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-executable-path.workspace = true
+liftgate-types.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true
