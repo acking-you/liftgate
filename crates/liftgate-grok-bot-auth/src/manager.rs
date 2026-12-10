@@ -232,14 +232,14 @@ pub struct GrokBotAuthCache<T: HttpSseTransport = DefaultHttpTransport> {
 
 impl Default for GrokBotAuthCache<DefaultHttpTransport> {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
 
 impl GrokBotAuthCache<DefaultHttpTransport> {
     /// Creates a production [`GrokBotAuthCache`] backed by [`DefaultHttpTransport`].
     #[must_use]
-    pub fn new() -> Self {
+    pub fn new(_on_refresh: Option<crate::VaultRefreshHook>) -> Self {
         Self::with_transport(DefaultHttpTransport)
     }
 }

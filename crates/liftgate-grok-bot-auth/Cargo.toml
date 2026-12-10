@@ -15,6 +15,7 @@ base64 = { workspace = true }
 bytes = { workspace = true }
 liftgate-http-transport = { workspace = true }
 liftgate-process-group = { workspace = true }
+liftgate-route-graph = { workspace = true }
 liftgate-state-file = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }
