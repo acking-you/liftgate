@@ -11,6 +11,7 @@ const DRIVER_BRAND: Partial<Record<ProviderDriverKind, Brand>> = {
   agy_acp: "antigravity",
   codex_app_server: "codex",
   grok_acp: "grok",
+  grok_bot: "grok",
 };
 
 /** HTTP drivers show the vendor mark only for the vendor's own endpoint. */

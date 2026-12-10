@@ -13,6 +13,7 @@ fn driver_for(id: &ProviderId, explicit: Option<&str>) -> Result<ProviderDriverK
         ProviderId::GEMINI => Ok(ProviderDriverKind::GoogleGemini),
         ProviderId::CODEX_APP_SERVER => Ok(ProviderDriverKind::CodexAppServer),
         ProviderId::GROK_ACP => Ok(ProviderDriverKind::GrokAcp),
+        ProviderId::GROK_BOT => Ok(ProviderDriverKind::GrokBot),
         other => Err(CliError::CustomProviderNeedsDriver {
             id: other.to_owned(),
         }),
@@ -38,6 +39,23 @@ pub(super) fn read_secret(input: SecretInput) -> Result<String, CliError> {
     Ok(secret)
 }
 
+/// The secret to store for `profile`: a Grok Bot token or credential bundle is checked and
+/// stored as its vault JSON; any other key as given.
+pub(super) fn stored_secret(
+    profile: &ProviderProfileConfig,
+    raw: String,
+) -> Result<String, CliError> {
+    if profile.driver != ProviderDriverKind::GrokBot {
+        return Ok(raw);
+    }
+    liftgate_grok_bot_auth::StoredGrokBotCredentials::parse_vault_value(&raw)
+        .map(|creds| creds.to_vault_json())
+        .map_err(|source| CliError::GrokBotAuth {
+            id: profile.id.to_string(),
+            source,
+        })
+}
+
 fn readiness_hint(
     id: &ProviderId,
     readiness: Option<ProviderReadiness>,
@@ -61,6 +79,10 @@ fn readiness_hint(
             {
                 Some(format!(
                     "`{id}` has no credentials yet: run `lg provider login {id} --cli` or `lg provider login {id}`."
+                ))
+            } else if profile.is_some_and(|p| p.driver == ProviderDriverKind::GrokBot) {
+                Some(format!(
+                    "`{id}` has no Cursor sign-in yet: run `lg provider login {id}`."
                 ))
             } else {
                 Some(format!(
@@ -233,7 +255,7 @@ pub(super) async fn add_provider(
 
     let secret_to_store = if args.api_key_stdin {
         profile.auth = ApiKeySource::Stored;
-        Some(read_secret(secret)?)
+        Some(stored_secret(&profile, read_secret(secret)?)?)
     } else if let Some(var) = args
         .api_key_env
         .as_deref()
@@ -335,6 +357,7 @@ pub(super) async fn logout_provider(
         .get(&id)
         .cloned()
         .ok_or_else(|| unknown_provider(&id))?;
+    let driver = profile.driver;
     if matches!(profile.auth, ApiKeySource::Stored) {
         // Back to how a new instance signs in: a built-in reads its variable again, any other
         // instance waits for a key (or login) of its own, never the built-in's variable.
@@ -346,7 +369,11 @@ pub(super) async fn logout_provider(
     let profile_after = reg.config_snapshot().get(&id).cloned();
     let sync = link.sync_local_change().await;
     Ok(ProviderMutationReport {
-        headline: format!("Forgot the stored API key of `{id}`"),
+        headline: if driver == ProviderDriverKind::GrokBot {
+            format!("Forgot the stored sign-in credentials of `{id}`")
+        } else {
+            format!("Forgot the stored API key of `{id}`")
+        },
         provider_id: id.as_str().to_owned(),
         active_provider: reg.active_provider().as_str().to_owned(),
         sync,

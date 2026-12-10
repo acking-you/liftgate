@@ -310,6 +310,17 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                     response_id,
                 )
             }
+            ProviderDriverKind::GrokBot => {
+                execute_grok_bot_turn(
+                    self.telemetry,
+                    self.cfg,
+                    resolved,
+                    self.protocol,
+                    req,
+                    response_id,
+                )
+                .await
+            }
         }
     }
 
@@ -334,7 +345,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 | ProviderDriverKind::AnthropicMessages
                 | ProviderDriverKind::GoogleGemini
                 | ProviderDriverKind::CodexAppServer
-                | ProviderDriverKind::GrokAcp,
+                | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::GrokBot,
             ) => Ok(fallback),
         }
     }
@@ -406,10 +418,14 @@ impl RouteObserver {
         match event {
             Some(TurnEvent::Failed(source)) => {
                 let class = crate::error::acp_error_class(source);
+                let retry_after_ms = match source.as_ref() {
+                    AcpError::UpstreamRateLimited { retry_after_ms, .. } => *retry_after_ms,
+                    _ => None,
+                };
                 let mut routed = self.routed;
                 if let Some(class) = class {
                     let dir = GatewayDirectory::current(&self.registry, None, &self.telemetry);
-                    let _ = routing.failed(&mut routed, class, None, now, &dir);
+                    let _ = routing.failed(&mut routed, class, retry_after_ms, now, &dir);
                 }
                 routing.gave_up(routed, class, now);
                 SessionOutcome {

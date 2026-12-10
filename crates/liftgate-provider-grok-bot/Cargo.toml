@@ -1,0 +1,36 @@
+[package]
+name = "liftgate-provider-grok-bot"
+description = "Grok Bot runtime: per-session hidden bots over Cursor Connect RPC, the reverse desktop MCP tool bridge, connection test and plan quota"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# The loopback mock server (`testing`), for dependents' tests.
+test-support = ["tokio/net", "tokio/io-util"]
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+liftgate-grok-bot-auth.workspace = true
+liftgate-grok-bot-proto.workspace = true
+liftgate-http-transport.workspace = true
+liftgate-provider-stateful.workspace = true
+liftgate-route-graph.workspace = true
+liftgate-tool-parser.workspace = true
+liftgate-tool-virtualizer.workspace = true
+liftgate-types.workspace = true
+prost.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tokio-util = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "test-util"] }

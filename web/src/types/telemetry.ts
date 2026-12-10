@@ -67,6 +67,7 @@ export type ProviderDriverKind =
   | "google_gemini"
   | "codex_app_server"
   | "grok_acp"
+  | "grok_bot"
   | (string & {});
 
 export type ProviderFamily = "stateful_session" | "stateless_http" | (string & {});
@@ -74,6 +75,7 @@ export type ProviderFamily = "stateful_session" | "stateless_http" | (string & {
 export type UpstreamWireProtocol =
   | "acp_session"
   | "app_server_session"
+  | "grok_bot_rpc"
   | "openai_responses"
   | "anthropic_messages"
   | "google_generate_content"
@@ -197,7 +199,7 @@ export interface ProviderDetail {
 }
 
 /** Where a dashboard sign-in stands (`GET /api/telemetry/providers/login/{session}`). */
-export type LoginState = "waiting" | "signing_in" | "testing" | "ready" | "disabled" | "failed" | "cancelled";
+export type LoginState = "waiting" | "signing_in" | "testing" | "ready" | "saved_unverified" | "disabled" | "failed" | "cancelled";
 
 export interface LoginStatus {
   provider_id: string;

@@ -844,8 +844,12 @@ mod tests {
         assert!((gpt5_mini.input - 0.25).abs() < 1e-9 && (gpt5_mini.output - 2.00).abs() < 1e-9);
         assert!((o4_mini.input - 1.10).abs() < 1e-9 && (o4_mini.output - 4.40).abs() < 1e-9);
 
-        // Every built-in provider's default primary and fast model has a shipped price.
+        // Every built-in provider's default primary and fast model has a shipped price, except
+        // Grok Bot's: it publishes none, so its usage stays unpriced rather than guessed.
         for drv in crate::provider::ProviderDriverKind::ALL {
+            if drv == crate::provider::ProviderDriverKind::GrokBot {
+                continue;
+            }
             let primary = drv.default_primary_model();
             let fast = drv.default_fast_model();
             assert!(

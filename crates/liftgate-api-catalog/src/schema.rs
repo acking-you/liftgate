@@ -22,6 +22,7 @@ const DRIVERS: &[&str] = &[
     "agy_acp",
     "codex_app_server",
     "grok_acp",
+    "grok_bot",
     "openai_responses",
     "anthropic_messages",
     "google_gemini",

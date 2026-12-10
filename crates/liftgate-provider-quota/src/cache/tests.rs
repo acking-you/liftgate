@@ -414,7 +414,8 @@ async fn a_failure_after_the_cli_named_its_login_keeps_no_answer() {
             Fetched {
                 result: Err(QuotaError::Timeout {
                     after: Duration::from_secs(30),
-                }),
+                }
+                .to_failure()),
                 login,
             }
         }
@@ -660,4 +661,32 @@ async fn each_probe_keeps_its_own_newest_answer() {
     assert!(cached.cached);
     assert_eq!(plan(&cached), Some("3"));
     assert_eq!(plan(&other.await.unwrap()), Some("4"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn external_reads_coalesce_and_are_cached_by_key() {
+    let cache = Arc::new(QuotaCache::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let key = "grok-bot-revision";
+    let mut readers = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        let (cache, calls) = (Arc::clone(&cache), Arc::clone(&calls));
+        readers.spawn(async move {
+            cache
+                .begin_external("grok-bot", &key, false, far(), move || async move {
+                    let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok(snapshot(n))
+                })
+                .wait()
+                .await
+        });
+    }
+    while let Some(done) = readers.join_next().await {
+        assert_eq!(plan(&done.unwrap()), Some("1"));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let cached = cache.cached_for("grok-bot", &key).unwrap().wait().await;
+    assert!(cached.cached);
+    assert!(cache.cached_for("grok-bot", &"another revision").is_none());
 }

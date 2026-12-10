@@ -423,8 +423,18 @@ pub enum CliError {
     #[error("`{id}` is not signed in: its CLI reports no signed-in account after the sign-in")]
     ProviderNotSignedIn { id: String },
 
-    #[error("the sign-in of `{id}` was cancelled from the dashboard")]
+    #[error("the sign-in of `{id}` was cancelled")]
     LoginCancelled { id: String },
+
+    #[error("`{id}` is signed in and saved, but was stopped before its test finished")]
+    LoginNotVerified { id: String },
+
+    #[error("the Grok Bot sign-in of `{id}` failed")]
+    GrokBotAuth {
+        id: String,
+        #[source]
+        source: liftgate_grok_bot_auth::GrokBotAuthError,
+    },
 
     #[error("`{id}` signs in to Antigravity on its own, in its own home")]
     AgySignsInOnItsOwn { id: String },
@@ -888,9 +898,10 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         | CliError::CustomProviderNeedsDriver { .. }
         | CliError::ProviderAddNeedsIdOrDriver => {
             Some(format!(
-                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
+                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
+        CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),
         CliError::InvalidOptimizationMode { .. } => {
             Some("Use `optimized` (default) or `passthrough` (forward harness context verbatim).".to_owned())
         }
@@ -906,6 +917,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::ProviderUsesCliLogin { command, .. } => {
             Some(format!("Sign in with `{command}` instead."))
         }
+        CliError::LoginNotVerified { id } => Some(format!("Test it with `{bin} provider test {id}`.")),
         CliError::ProviderNotSignedIn { id } => Some(format!(
             "Run `{bin} provider login {id}` again and finish the sign-in in the browser it opens."
         )),
@@ -928,5 +940,36 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             "Check the key with `{bin} provider login <id>`, the endpoint with `{bin} provider show <id>`, or a proxy with `{bin} provider add <id> --proxy ...`."
         )),
         _ => None,
+    }
+}
+
+fn grok_bot_hint(err: &liftgate_grok_bot_auth::GrokBotAuthError, id: &str, bin: &str) -> String {
+    use liftgate_grok_bot_auth::GrokBotAuthError as E;
+    match err {
+        E::VaultMalformed { .. } => format!(
+            "Give a Cursor access token or the JSON a browser sign-in stored, or sign in in the browser with `{bin} provider login {id}`."
+        ),
+        E::PolicyRefused { .. } => format!(
+            "Check that your Cursor account or team may use Grok Bot, or sign in with another account: `{bin} provider login {id}`."
+        ),
+        E::MissingCredentials { .. }
+        | E::DesktopSignedOut { .. }
+        | E::DesktopSessionExpired
+        | E::DesktopFile { .. }
+        | E::DesktopSecretsMalformed { .. }
+        | E::SafeStorage { .. } => format!(
+            "Sign in to Grok Bot.app on this machine, or sign `{id}` in in the browser with `{bin} provider login {id}`."
+        ),
+        E::TokenExpired | E::SessionRevoked { .. } | E::PkceTimedOut { .. } => {
+            format!("Run `{bin} provider login {id}` and finish signing in in the browser.")
+        }
+        E::InvalidEndpoint => format!(
+            "Set an http(s) endpoint, such as `{bin} provider add {id} --endpoint https://api2.cursor.sh`, or remove it to use Cursor's."
+        ),
+        E::UpstreamHttp { .. } | E::OAuthMalformed { .. } | E::Transport { .. } | E::Stopped => {
+            format!(
+                "Check the network and the proxy (`{bin} proxy`), then run `{bin} provider login {id}` again."
+            )
+        }
     }
 }

@@ -67,11 +67,14 @@ pub enum LoginState {
     Testing,
     /// Signed in, tested and enabled.
     Ready,
+    /// Signed in and saved, but stopped (Ctrl-C) before its test finished.
+    SavedUnverified,
     /// Signed in, but the test failed, so the instance was disabled.
     Disabled,
     /// The sign-in did not finish, or left the instance unusable; a new instance was not created.
     Failed,
-    /// Cancelled from the dashboard; a new instance was not created.
+    /// Cancelled (from the dashboard, or with Ctrl-C) before the sign-in was saved; a new
+    /// instance was not created.
     Cancelled,
 }
 
@@ -81,7 +84,7 @@ impl LoginState {
     pub const fn is_final(self) -> bool {
         matches!(
             self,
-            Self::Ready | Self::Disabled | Self::Failed | Self::Cancelled
+            Self::Ready | Self::SavedUnverified | Self::Disabled | Self::Failed | Self::Cancelled
         )
     }
 }
