@@ -3,6 +3,7 @@
 pub enum UpstreamBannerSignal {
     QuotaExhausted,
     ContextLengthExceeded,
+    ContentPolicyRejected,
     RateLimited,
     FatalAgentError,
 }
@@ -58,7 +59,18 @@ pub fn classify_upstream_error_text(text: &str) -> Option<UpstreamBannerSignal> 
         return Some(UpstreamBannerSignal::ContextLengthExceeded);
     }
 
-    // 2. Server-side capacity / rate-limit congestion (eligible for immediate model failover).
+    // 3. Upstream content safety / policy rejection (non-retryable invalid request; must surface
+    //    immediately as HTTP 400 `invalid_request_error` instead of falling through to a generic
+    //    empty-response failure).
+    if lower.contains("blocked by content safety filters")
+        || lower.contains("content safety filters")
+        || lower.contains("prohibited use policy")
+        || lower.contains("prohibited_content")
+    {
+        return Some(UpstreamBannerSignal::ContentPolicyRejected);
+    }
+
+    // 4. Server-side capacity / rate-limit congestion (eligible for immediate model failover).
     //    Note: transient internal `agy acp` retry notices like `transient 503 — retrying in 1s...`
     //    are intentionally NOT matched here so recoverable 1s retries can complete normally.
     if trimmed.contains("RESOURCE_EXHAUSTED")
@@ -131,12 +143,13 @@ const ACP_BANNER_LINE_PREFIXES: [&str; 4] = [
     "Retries remaining:",
 ];
 
-const POST_TOOL_MIDLINE_BANNER_PREFIXES: [&str; 5] = [
+const POST_TOOL_MIDLINE_BANNER_PREFIXES: [&str; 6] = [
     "⚠ Your previous response",
     "⚠ API error (",
     "⚠ Individual quota",
     "⚠ Agent execution terminated",
     "⚠ Quota ",
+    "⚠ agent executor error:",
 ];
 
 const LEADING_STRAY_WRAPPER_LINES: [&str; 9] = [
@@ -242,6 +255,12 @@ impl AcpBannerFilter {
                     tracing::warn!(
                         banner = %dropped,
                         "detected upstream ACP context-length exceeded banner"
+                    );
+                }
+                UpstreamBannerSignal::ContentPolicyRejected => {
+                    tracing::warn!(
+                        banner = %dropped,
+                        "detected upstream ACP content safety policy rejection banner"
                     );
                 }
                 UpstreamBannerSignal::RateLimited | UpstreamBannerSignal::FatalAgentError => {
