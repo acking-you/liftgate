@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 
 use liftgate_proxy_registry::ProxyRegistryError;
-use liftgate_state_file::StateFileError;
 use liftgate_types::error::ValidationError;
 use thiserror::Error;
 
@@ -89,27 +88,6 @@ impl From<ProxyRegistryError> for ProviderRegistryError {
             ProxyRegistryError::InvalidUrl { value, source } => {
                 Self::InvalidProxyUrl { value, source }
             }
-            ProxyRegistryError::StateFile(sf) => match sf {
-                StateFileError::Read { path, source } => Self::ReadStateFile { path, source },
-                StateFileError::Corrupt { path, source } => Self::CorruptStateFile { path, source },
-                StateFileError::TooLarge { path, max_bytes } => Self::ReadStateFile {
-                    path,
-                    source: std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!("exceeds {max_bytes} byte limit"),
-                    ),
-                },
-                StateFileError::CreateDir { path, source } => {
-                    Self::Persist(PersistError::CreateDir { path, source })
-                }
-                StateFileError::Serialize { path, source } => {
-                    Self::Persist(PersistError::Serialize { path, source })
-                }
-                StateFileError::Write { path, source }
-                | StateFileError::Remove { path, source } => {
-                    Self::Persist(PersistError::WriteTemp { path, source })
-                }
-            },
         }
     }
 }

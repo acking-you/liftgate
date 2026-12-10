@@ -1,5 +1,6 @@
-//! Multi-proxy configuration model, credential-preserving mutations, legacy `agy_proxy`
-//! migration, and owner-only (`0600`) persistence (`proxies.json`).
+//! The named outbound proxies (`proxies.json`): validated entries, the default proxy,
+//! credential-preserving edits, redacted views, seeding from the legacy single `agy_proxy`
+//! setting, and owner-only (`0600`) reads and writes of the file.
 //!
 //! This crate takes no async runtime, HTTP client, or subprocess dependency.
 
@@ -8,9 +9,8 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use liftgate_state_file::{
-    StateFileError, read_json_lenient, read_json_strict, write_json_private,
-};
+pub use liftgate_state_file::StateFileError;
+use liftgate_state_file::{read_json_lenient, read_json_strict, write_json_private};
 use liftgate_types::config::{ProxyId, ProxyUrl};
 use liftgate_types::error::ValidationError;
 use serde::{Deserialize, Serialize};
@@ -28,7 +28,7 @@ pub const MAX_PROXY_NAME_CHARS: usize = 128;
 /// Maximum optional note length in characters for a [`ProxyEntry`].
 pub const MAX_PROXY_NOTE_CHARS: usize = 512;
 
-/// Typed failures of proxy registry validation and persistence.
+/// Why an edit of the proxy list was refused.
 #[derive(Debug, Error)]
 pub enum ProxyRegistryError {
     #[error("proxy list limit of {max} entries reached")]
@@ -46,9 +46,6 @@ pub enum ProxyRegistryError {
         #[source]
         source: ValidationError,
     },
-
-    #[error(transparent)]
-    StateFile(#[from] StateFileError),
 }
 
 /// Persisted definition of a single named outbound proxy.
@@ -146,32 +143,27 @@ impl ProxyRegistryConfig {
         }
     }
 
-    ///Strictly reads `proxies.json` at `path`, seeding from `legacy` when the file is absent.
+    /// Strictly reads `proxies.json` at `path`, seeding from `legacy` when the file is absent.
     /// A present but unparsable file returns an error and is never overwritten.
     pub fn load_from_path_or_legacy(
         path: &Path,
         legacy: Option<ProxyUrl>,
-    ) -> Result<Self, ProxyRegistryError> {
-        match read_json_strict::<Self>(path)? {
-            Some(cfg) => Ok(cfg.normalized()),
-            None => Ok(Self::from_legacy_default(legacy)),
-        }
+    ) -> Result<Self, StateFileError> {
+        Ok(read_json_strict::<Self>(path)?
+            .map_or_else(|| Self::from_legacy_default(legacy), Self::normalized))
     }
 
-    /// Leniently reads `proxies.json` at `path` for read-only CLI helpers, falling back to `legacy`.
+    /// Leniently reads `proxies.json` at `path` for read-only CLI helpers: a missing or
+    /// unparsable file reads as the one seeded from `legacy`.
     #[must_use]
     pub fn load_lenient_or_legacy(path: &Path, legacy: Option<ProxyUrl>) -> Self {
-        match read_json_lenient::<Self>(path) {
-            Some(cfg) => cfg.normalized(),
-            None if path.exists() => Self::from_legacy_default(legacy),
-            None => Self::from_legacy_default(legacy),
-        }
+        read_json_lenient::<Self>(path)
+            .map_or_else(|| Self::from_legacy_default(legacy), Self::normalized)
     }
 
     /// Atomically persists this configuration to `path` with owner-only (`0600`) permissions.
-    pub fn save_to_path(&self, path: &Path) -> Result<(), ProxyRegistryError> {
-        write_json_private(path, self)?;
-        Ok(())
+    pub fn save_to_path(&self, path: &Path) -> Result<(), StateFileError> {
+        write_json_private(path, self)
     }
 
     /// Deduplicates IDs, trims fields, bounds list length, and clears any dangling `default_proxy_id`.

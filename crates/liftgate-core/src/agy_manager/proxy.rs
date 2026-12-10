@@ -41,7 +41,7 @@ pub async fn execute_proxy(
         &state_paths.proxies_file(),
         settings.agy_proxy.clone(),
     )
-    .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
+    .map_err(|source| CliError::ProxyFile { source })?;
     let previous_proxy = proxy_reg.default_url();
     let mut mutated = false;
 
@@ -88,7 +88,7 @@ pub async fn execute_proxy(
         settings.agy_proxy = proxy_reg.default_url();
         proxy_reg
             .save_to_path(&state_paths.proxies_file())
-            .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
+            .map_err(|source| CliError::ProxyFile { source })?;
         state_paths.write_settings(&settings)?;
         crate::auto_update::sync_daemon_state_toggles(state_paths, &settings);
     }

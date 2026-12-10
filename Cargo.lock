@@ -1225,7 +1225,6 @@ dependencies = [
  "dunce",
  "liftgate-provider-instances",
  "liftgate-proxy-registry",
- "liftgate-state-file",
  "liftgate-types",
  "serde",
  "serde_json",

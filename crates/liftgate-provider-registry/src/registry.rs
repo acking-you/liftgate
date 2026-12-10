@@ -27,7 +27,10 @@ use crate::continuation::{
 use crate::conversation::{ConversationTracker, ConversationTurn};
 use crate::error::ProviderRegistryError;
 use crate::files;
-use crate::persist::{read_json_strict, write_json_private};
+use crate::persist::{
+    FileChange, PersistError, json_bytes, parse_json_strict, read_bytes_strict, read_json_strict,
+    save_all, write_json_private,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredCredentialsFile {
@@ -267,22 +270,50 @@ impl RegistryInner {
         }
     }
 
-    fn providers_write(&self) -> Option<(PathBuf, ProviderRegistryConfig)> {
-        self.providers_path
-            .clone()
-            .map(|path| (path, self.config.clone()))
-    }
-
-    fn credentials_write(&self) -> Option<(PathBuf, StoredCredentialsFile)> {
-        self.credentials_path
-            .clone()
-            .map(|path| (path, self.credentials.clone()))
-    }
-
-    fn proxies_write(&self) -> Option<(PathBuf, ProxyRegistryConfig)> {
-        self.proxies_path
-            .clone()
-            .map(|path| (path, self.proxies.clone()))
+    /// The files a commit that turned `before` into `self` replaces, in an order that keeps them
+    /// consistent with each other after each one: the vault first; then, when the commit stops
+    /// saving a proxy, `providers.json` before `proxies.json`, so no profile is left naming a
+    /// proxy that is gone; otherwise `proxies.json` first, so a proxy is saved before a profile
+    /// names it.
+    fn changes_since(
+        &self,
+        before: &Self,
+        on_disk: OnDisk,
+    ) -> Result<Vec<FileChange>, PersistError> {
+        let OnDisk {
+            providers,
+            credentials,
+            proxies,
+        } = on_disk;
+        let credentials = file_change(
+            self.credentials_path.as_deref(),
+            &before.credentials,
+            &self.credentials,
+            credentials,
+        )?;
+        let providers = file_change(
+            self.providers_path.as_deref(),
+            &before.config,
+            &self.config,
+            providers,
+        )?;
+        let proxies = file_change(
+            self.proxies_path.as_deref(),
+            &before.proxies,
+            &self.proxies,
+            proxies,
+        )?;
+        let drops_proxy = before
+            .proxies
+            .proxies
+            .iter()
+            .any(|entry| self.proxies.get(&entry.id).is_none());
+        let (first, second) = if drops_proxy {
+            (providers, proxies)
+        } else {
+            (proxies, providers)
+        };
+        Ok([credentials, first, second].into_iter().flatten().collect())
     }
 
     fn state_root(&self) -> Option<PathBuf> {
@@ -535,8 +566,10 @@ impl ProviderRegistry {
         };
         let credentials =
             read_json_strict::<StoredCredentialsFile>(&credentials_path)?.unwrap_or_default();
-        let proxies =
-            ProxyRegistryConfig::load_from_path_or_legacy(&proxies_path, legacy_default_proxy)?;
+        let proxies = read_json_strict::<ProxyRegistryConfig>(&proxies_path)?.map_or_else(
+            || ProxyRegistryConfig::from_legacy_default(legacy_default_proxy),
+            ProxyRegistryConfig::normalized,
+        );
         Ok(Self {
             file_mutation: Mutex::default(),
             inner: RwLock::new(RegistryInner {
@@ -579,44 +612,35 @@ impl ProviderRegistry {
     }
 
     /// Applies `change` to the newest on-disk state while holding the file lock, writes what
-    /// changed and only then publishes it. An edit another process saved since the last load is
-    /// kept, a failed write leaves the running registry unchanged, and a state file that no
-    /// longer parses is reported instead of being overwritten.
+    /// changed as one save and only then publishes it. An edit another process saved since the
+    /// last load is kept, a failed save leaves both the files and the running registry
+    /// unchanged, and a state file that no longer parses is reported instead of being
+    /// overwritten.
     fn commit<T>(
         &self,
         change: impl FnOnce(&mut RegistryInner) -> Result<T, ProviderRegistryError>,
     ) -> Result<T, ProviderRegistryError> {
         let _files = self.lock_files();
         let mut next = self.read_guard().clone();
-        if let Some(path) = &next.providers_path
-            && let Some(config) = read_json_strict::<ProviderRegistryConfig>(path)?
-        {
-            next.config = config.normalized();
+        let on_disk = OnDisk::read(&next)?;
+        if let (Some(path), Some(raw)) = (&next.providers_path, &on_disk.providers) {
+            next.config = parse_json_strict::<ProviderRegistryConfig>(path, raw)?.normalized();
         }
         if let Some(path) = &next.credentials_path {
             // As on reload: a deleted vault holds no keys.
-            next.credentials = read_json_strict::<StoredCredentialsFile>(path)?.unwrap_or_default();
+            next.credentials = on_disk
+                .credentials
+                .as_deref()
+                .map(|raw| parse_json_strict::<StoredCredentialsFile>(path, raw))
+                .transpose()?
+                .unwrap_or_default();
         }
-        if let Some(path) = &next.proxies_path
-            && let Some(proxies) = read_json_strict::<ProxyRegistryConfig>(path)?
-        {
-            next.proxies = proxies.normalized();
+        if let (Some(path), Some(raw)) = (&next.proxies_path, &on_disk.proxies) {
+            next.proxies = parse_json_strict::<ProxyRegistryConfig>(path, raw)?.normalized();
         }
-        let (config, credentials, proxies) = (
-            next.config.clone(),
-            next.credentials.clone(),
-            next.proxies.clone(),
-        );
+        let before = next.clone();
         let out = change(&mut next)?;
-        if next.credentials != credentials {
-            persist(next.credentials_write())?;
-        }
-        if next.proxies != proxies {
-            persist(next.proxies_write())?;
-        }
-        if next.config != config {
-            persist(next.providers_write())?;
-        }
+        save_all(&next.changes_since(&before, on_disk)?)?;
         *self.write_guard() = next;
         Ok(out)
     }
@@ -694,14 +718,10 @@ impl ProviderRegistry {
         self.read_guard().effective_default_proxy()
     }
 
-    /// Changes the outbound proxy instances without one of their own use. Requests from now on
-    /// use it: an `agy` instance whose proxy changed starts a new process at its next request.
-    pub fn set_default_proxy(&self, proxy: Option<ProxyUrl>) {
-        let _ = self.set_default_proxy_url(proxy);
-    }
-
-    /// Persists a single-URL default proxy change (`PUT /api/settings/proxy`, `lg proxy`),
-    /// preserving saved entries in `proxies.json` when clearing the default.
+    /// Changes the outbound proxy instances without one of their own use, by URL
+    /// (`PUT /api/settings/proxy`): a saved proxy with that URL becomes the default, or a new one
+    /// is saved for it; `None` clears the default and keeps every saved proxy. Requests from now
+    /// on use it: an `agy` instance whose proxy changed starts a new process at its next request.
     pub fn set_default_proxy_url(
         &self,
         proxy: Option<ProxyUrl>,
@@ -1642,11 +1662,43 @@ fn unknown_provider(id: &ProviderId) -> ProviderRegistryError {
     }
 }
 
-fn persist<T: Serialize>(write: Option<(PathBuf, T)>) -> Result<(), ProviderRegistryError> {
-    if let Some((path, value)) = write {
-        write_json_private(&path, &value)?;
+/// The state files as a commit found them: their bytes, `None` when a file does not exist or
+/// the registry keeps none (in memory).
+struct OnDisk {
+    providers: Option<Vec<u8>>,
+    credentials: Option<Vec<u8>>,
+    proxies: Option<Vec<u8>>,
+}
+
+impl OnDisk {
+    fn read(inner: &RegistryInner) -> Result<Self, ProviderRegistryError> {
+        let read = |path: Option<&Path>| -> Result<Option<Vec<u8>>, ProviderRegistryError> {
+            Ok(path.map(read_bytes_strict).transpose()?.flatten())
+        };
+        Ok(Self {
+            providers: read(inner.providers_path.as_deref())?,
+            credentials: read(inner.credentials_path.as_deref())?,
+            proxies: read(inner.proxies_path.as_deref())?,
+        })
     }
-    Ok(())
+}
+
+/// The replacement of the state file at `path` when a commit changed its value from `before` to
+/// `after`; `previous` is what the file held.
+fn file_change<T: Serialize + PartialEq>(
+    path: Option<&Path>,
+    before: &T,
+    after: &T,
+    previous: Option<Vec<u8>>,
+) -> Result<Option<FileChange>, PersistError> {
+    match path {
+        Some(path) if before != after => Ok(Some(FileChange {
+            path: path.to_path_buf(),
+            next: json_bytes(path, after)?,
+            previous,
+        })),
+        Some(_) | None => Ok(None),
+    }
 }
 
 /// Lexically normalizes `.` and `..` path components without requiring the path to exist.
@@ -2510,6 +2562,125 @@ mod tests {
         );
         assert_eq!(reg.proxy_overview().proxies.len(), 2);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A registry in a fresh state directory with `openai` bound to the saved proxy `us-socks`.
+    fn registry_with_bound_proxy() -> (PathBuf, ProviderRegistry, ProxyId) {
+        let root = std::env::temp_dir().join(format!("lg-proxy-save-{}", uuid::Uuid::new_v4()));
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+        let us = ProxyId::try_new("us-socks").unwrap();
+        reg.upsert_proxy_entry(
+            ProxyUpsertInput {
+                id: us.clone(),
+                name: None,
+                url: Some("socks5://10.0.0.3:1080".into()),
+                note: None,
+            },
+            true,
+            None,
+        )
+        .unwrap();
+        reg.set_provider_proxy(
+            &ProviderId::openai(),
+            InstanceProxyAssignment::Named(us.clone()),
+        )
+        .unwrap();
+        (root, reg, us)
+    }
+
+    fn state_files(root: &Path) -> [Option<Vec<u8>>; 2] {
+        [files::PROVIDERS, files::PROXIES].map(|name| std::fs::read(root.join(name)).ok())
+    }
+
+    fn openai_proxy(reg: &ProviderRegistry) -> (Option<ProxyId>, Option<ProxyUrl>) {
+        let profile = reg.profile(&ProviderId::openai()).unwrap();
+        (profile.proxy_id.clone(), reg.effective_proxy_for(&profile))
+    }
+
+    fn assert_still_bound(root: &Path, reg: &ProviderRegistry, us: &ProxyId) {
+        let socks = ProxyUrl::try_new("socks5://10.0.0.3:1080").unwrap();
+        assert_eq!(openai_proxy(reg), (Some(us.clone()), Some(socks.clone())));
+        assert!(reg.reload_from_disk().unwrap());
+        assert_eq!(openai_proxy(reg), (Some(us.clone()), Some(socks)));
+        assert!(reg.proxy_url_by_id(us).is_some());
+        let leftovers: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn forced_proxy_delete_unbinds_before_deleting_and_a_failed_second_write_changes_nothing() {
+        use crate::persist::fault::{self, Step};
+
+        let (root, reg, us) = registry_with_bound_proxy();
+        let before = state_files(&root);
+
+        // The save's second file cannot be renamed into place. It is the deletion
+        // (`proxies.json`): the unbinding (`providers.json`) went first, and is put back.
+        let armed = fault::arm(&[(Step::Rename, None, 1)]);
+        let err = reg.remove_proxy_entry(&us, true).unwrap_err();
+        drop(armed);
+        assert!(
+            matches!(&err, ProviderRegistryError::Persist(PersistError::Rename { path, .. })
+                if path.ends_with(files::PROXIES)),
+            "{err:?}"
+        );
+        assert_eq!(state_files(&root), before);
+        assert_still_bound(&root, &reg, &us);
+
+        // A second file that cannot even be written stops the save before any file changes.
+        let armed = fault::arm(&[(Step::Stage, None, 1)]);
+        let err = reg.remove_proxy_entry(&us, true).unwrap_err();
+        drop(armed);
+        assert!(
+            matches!(
+                err,
+                ProviderRegistryError::Persist(PersistError::WriteTemp { .. })
+            ),
+            "{err:?}"
+        );
+        assert_eq!(state_files(&root), before);
+        assert_still_bound(&root, &reg, &us);
+
+        // Without a fault the same delete goes through, and reloads as it was reported.
+        assert!(reg.remove_proxy_entry(&us, true).unwrap());
+        assert!(reg.reload_from_disk().unwrap());
+        assert_eq!(openai_proxy(&reg), (None, None));
+        assert_eq!(reg.proxy_url_by_id(&us), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_save_that_cannot_restore_still_leaves_no_profile_naming_a_deleted_proxy() {
+        use crate::persist::fault::{self, Step};
+
+        let (root, reg, us) = registry_with_bound_proxy();
+        // The save's second file cannot be renamed into place, and putting `providers.json`
+        // back fails too (its second write: the first is the unbinding itself).
+        let armed = fault::arm(&[
+            (Step::Rename, None, 1),
+            (Step::Stage, Some(files::PROVIDERS), 1),
+        ]);
+        let err = reg.remove_proxy_entry(&us, true).unwrap_err();
+        drop(armed);
+        assert!(
+            matches!(&err, ProviderRegistryError::Persist(PersistError::Restore { path, source, .. })
+                if path.ends_with(files::PROVIDERS)
+                    && matches!(**source, PersistError::Rename { .. })),
+            "{err:?}"
+        );
+        // The running registry still reports the binding it had: the save failed.
+        assert_eq!(openai_proxy(&reg).0, Some(us.clone()));
+        // On disk `openai` was unbound before the proxy would have gone, so the files agree:
+        // the proxy is still saved and nothing names it.
+        assert!(reg.reload_from_disk().unwrap());
+        assert_eq!(openai_proxy(&reg), (None, None));
+        assert!(reg.proxy_url_by_id(&us).is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

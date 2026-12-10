@@ -492,6 +492,12 @@ pub enum CliError {
         source: ProviderProbeError,
     },
 
+    #[error("failed to read or save the proxy list")]
+    ProxyFile {
+        #[source]
+        source: liftgate_proxy_registry::StateFileError,
+    },
+
     #[error("filesystem operation failed at `{}`", path.display())]
     StateIo {
         path: PathBuf,
