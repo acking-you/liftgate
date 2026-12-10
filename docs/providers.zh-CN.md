@@ -55,34 +55,18 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 | `gemini` | HTTP API | Gemini `streamGenerateContent` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` 或 `lg provider login gemini` |
 | `codex-app-server` | 本地 CLI 会话 | `codex app-server`（stdio JSON-RPC） | Codex CLI 自身登录，或保存的 OpenAI Key |
 | `grok-acp` | 本地 CLI 会话 | `grok agent stdio`（ACP） | `grok` CLI 自身登录，或保存/导出的 `XAI_API_KEY` |
-| `grok-bot` | 云端 RPC 会话 | `aiserver.v1.GrokBotService`（`api2.cursor.sh` Connect RPC） | 本机 `Grok Bot.app` 登录（`sand-secrets.json`），或 `lg provider login grok-bot` 浏览器 PKCE 登录 |
+| `grok-bot` | 云端 RPC 会话 | `aiserver.v1.GrokBotService`（`api2.cursor.sh` Connect RPC） | Grok Bot 桌面应用的登录，或用 `lg provider login` 走 Cursor 浏览器登录 |
 
-**Grok Bot（`grok-bot`）。** Grok Bot 没有公开 REST API 或本地 CLI 服务，因此 Liftgate 通过
-`https://api2.cursor.sh` 上的 `aiserver.v1.GrokBotService` Connect RPC 接入。由于标准账号上 Grok Bot
-由云端自动路由模型（`GetGrokBotAgentPreference.enabled == false`），Liftgate 为其提供两个专属模型 ID：
-`grok-bot-auto`（**Grok Bot Auto**，编码 Harness 模式，256K 上下文，支持 `"grok-bot"` 别名）与
-`grok-bot-chat`（**Grok Bot Chat**，100% 原生纯对话模式，适用于翻译与直接 API 调用，支持 `"grok-bot-native"`
-别名；也可在实例上配置 `extra.native_chat: true` / `extra.chat_only: true` 或在面板编辑框里勾选开启）。两者均可在默认池中无需 `-P grok-bot` 直接路由到 `grok-bot`，且不会与 `grok-acp` 的 `grok-4.5`/`4.6`/`4.7` 冲突。在原生纯对话模式下，Liftgate 零客户端工具注入、不注入 `<api_gateway_bridge_rules>`、不写入编码 Bot 描述/技能/插件、省略 `developer_mode` / `mcp_config_json` / `machine_id`，并关闭 `IncrementalToolParser` 以原样透传输出（包括字面 `<agy_tool_call>` 文本），同时完全保留 Grok Bot 自身云端内置工具（Web 搜索、X 搜索等），且热会话与 `grok-bot-auto` 严格隔离；若账号开启了模型选择
-（`enabled == true`），`grok-bot-auto` 与 `grok-bot-chat` 保持首位，后接 `AiService/AvailableModels` 实时发现的可选模型。内置的
-`grok-bot` 实例默认直接识别本机
-`Grok Bot.app` 的 `sand-secrets.json`（macOS `~/Library/Application Support/Grok Bot/sand-secrets.json`、
-Linux `$XDG_CONFIG_HOME/Grok Bot/sand-secrets.json`、Windows `%APPDATA%\Grok Bot\sand-secrets.json`
-或环境变量 `SAND_USER_DATA_DIR`）：就绪探测只检查文件结构，保证 `lg start` 与 `lg provider list`
-绝不触发系统钥匙串弹窗；仅在实际发起对话或读取额度时按需完成 `safeStorage` 解密并在内存中缓存派生密钥。
-若本机未安装 `Grok Bot.app`，或希望并行接入多个相互隔离的 Cursor 账号（`grok-bot-2`、`grok-bot-3`……），
-可运行 `lg provider login grok-bot` 或 `lg provider login grok-bot-2 --driver grok_bot`（或在面板点 **登录**），
-通过 Cursor 官方浏览器 PKCE 登录流（`/loginDeepControl` + `/auth/poll`）将凭据包存入 `0600` 的
-`~/.liftgate/credentials.json`，并由网关通过 `/oauth/token` 自动单飞续期。每个活跃 `grok-bot` 实例默认按会话 **1 对 1 创建专属隐藏 Bot**（每个编码会话拥有独立的隐藏 Temporal
-`agent_id`，不在 `Grok Bot.app` 侧边栏展示、不触发桌面通知；并发会话在同一条
-`WatchGrokBotTranscripts` 多路复用流上按 `agent_id` 严格隔离，`/compact` 或改写历史时自动分配新 Bot，
-临时标题请求与 LRU 淘汰的自动 Bot 会通过 `DeleteGrokBotAgent` 静默清理）。如需在 `Grok Bot.app`
-中直接观察对话，可在配置里设置 `extra.agent_id`（或 `extra.bot_id`）显式绑定已有 Bot：默认保持侧边栏可见（除非
-`extra.hidden_from_sidebar: true`）、绝不自动删除、按 `agent_id` 串行化并发请求，且临时标题生成仍走独立临时
-Bot 避免污染对话。客户端 Harness 工具与 0-RTT 虚拟化工具搜索 / Spill 读取在内存通过
-`WatchGrokBotUserComputerRequests`（`desktop_mcp_op`）桥接（账号支持时通过 `SetGrokBotAgentPlugins`
-挂载 `lg` 桌面 MCP 插件），同时显式关闭 `shell`、`messages_op` 与 `url_file_transfer`，确保宿主机命令始终只由本地
-Harness 按其自身权限执行；当上游未开放单 Bot 桌面连接器时（如个人账号 Bot），自动回退到带前缀抑制的流式 XML
-（`<agy_tool_call>`）工具调用通道，并压制消费级助手卡片与闲聊人设。
+**Grok Bot（`grok-bot`）。** Grok Bot 没有公开 API，也没有本地 CLI 服务，因此 Liftgate 像 Grok Bot
+桌面应用一样，通过 `https://api2.cursor.sh` 上的 `aiserver.v1.GrokBotService` Connect RPC 接入。Grok Bot
+自己选择云端模型，所以每个实例提供两个模型：给编码 Harness 用的 `grok-bot-auto`，以及纯对话用的
+`grok-bot-chat`（保留 Grok Bot 自带的 Web 与 X 搜索，不注入 Harness 的工具和指令；在实例上设置
+`extra.native_chat: true`，或在面板编辑框里勾选，可让所有模型都走纯对话）。内置的 `grok-bot` 实例使用桌面应用的
+登录（`sand-secrets.json`；网关按需读取，可能弹出系统钥匙串提示，且从不刷新它）。其他实例通过 Cursor 的浏览器登录：
+`lg provider login grok-bot-2 --driver grok_bot`（或在面板点 **登录**）把凭据存入 `credentials.json` 并在那里续期。
+每个会话使用一个专属的隐藏 Bot，对话继续时复用，结束后删除。Harness 工具以名为 `lg` 的桌面 MCP 服务提供给 Bot
+（Shell、文件、消息和 URL 操作一律关闭，命令只在你的 Harness 里执行）；Bot 无法挂载它时，工具写进提示词，
+并从回复中解析 Bot 写出的 XML 工具调用。
 
 **就绪状态。** 每个 Provider 处于 `ready`（就绪）、`missing_credentials`（缺少密钥）或
 `disabled`（已停用）。`lg provider`、`lg top` 与面板都会显示；`lg top` 的 `p` 键和面板的
@@ -228,8 +212,7 @@ Provider 配置与密钥则需要在网关所在主机上修改。
 「套餐额度」标签页会显示每个窗口（5 小时、每周、计费周期）还剩多少额度、何时重置，以及积分余额。网关通过各 CLI
 自己的官方接口和登录状态读取：`agy usage --json`（不发起模型调用；未登录时直接报错，不会打开登录页；
 独立实例在自己的 HOME 里读取）、`codex app-server` 的 `account/rateLimits/read`、`grok usage --json`（Grok Build 2，
-使用实例自己的 `GROK_HOME`），以及对 `grok-bot` 通过 `api2.cursor.sh` 上的 `DashboardService/GetSandUsageStatus`
-读取（同时支持桌面端 `sand-secrets.json` 与 `Stored` PKCE 账号）。按需查询的结果缓存一分钟。本地 CLI 的 API Key 登录没有套餐额度，不会显示。也可以直接调用
+使用实例自己的 `GROK_HOME`），以及 Grok Bot 的 `DashboardService/GetSandUsageStatus`。按需查询的结果缓存一分钟。API Key 登录没有套餐额度，不会显示。也可以直接调用
 `GET /api/telemetry/quota`（见 [API 参考](api.md)）。
 
 每个额度条下方还会显示剩余额度折合多少美元。网关把读到的额度结果留作样本，用两次样本之间额度下降的比例，
@@ -269,9 +252,9 @@ Liftgate 在转发前会改写 Harness 的流量。优化策略包含五个开�
 
 | | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`grok-bot`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
 | --- | --- | --- |
-| 进程 / 传输 | 本地 CLI：每个会话一个受监管子进程（隔离空目录）；`grok-bot`：按实例复用 `api2.cursor.sh` Connect RPC 长连接（隐藏 Bridge Agent） | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
+| 进程 / 传输 | 本地 CLI：每个会话一个受监管子进程（隔离空目录）；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
 | 复用 | 热会话池，只发送新一轮或工具结果 | 从 `~/.liftgate/continuations.json` 恢复 `previous_response_id` 历史 |
-| 工具 | `agy`/`grok`：本地回环 MCP（`mcp_lg_*`）；`codex`：动态工具；`grok-bot`：内存 `desktop_mcp_op` 反向通道（禁用 `shell`） | 原生 API 工具，无前缀 |
+| 工具 | `agy`/`grok`：本地回环 MCP（`mcp_lg_*`）；`codex`：动态工具；`grok-bot`：反向桌面 MCP 服务（`lg`） | 原生 API 工具，无前缀 |
 | 网关本地工具 | 工具目录搜索与 Spill 读取 无需模型往返 | 同上，以 0-RTT 续接步骤在同一条客户端流中自动完成 |
 | 缓存 | 会话 KV | 隐式前缀缓存；Anthropic `cache_control` 断点自动对齐 |
 | 推理回放 | 会话内 | 工具续接时回放 Gemini thought signature 与 Anthropic 签名思考块 |

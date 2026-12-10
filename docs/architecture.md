@@ -26,12 +26,11 @@ service. Liftgate does none of that:
   interface the CLI ships for editors and IDEs.
 - Login (`agy acp --login`), token refresh, quota and upstream TLS stay inside
   the `agy` process. Liftgate never reads credentials.
-- No binary patching, no injected certificates, no private endpoints. The single
+- No binary patching, no injected certificates, no private endpoints. The one
   documented exception is `grok-bot`, which has no public API or local CLI
   server: Liftgate speaks `aiserver.v1.GrokBotService` (Connect RPC on
-  `api2.cursor.sh`) as `Grok Bot.app` does, using either `Grok Bot.app`'s local
-  `sand-secrets.json` on the default instance or an isolated browser PKCE login
-  stored in `0600` `credentials.json`.
+  `api2.cursor.sh`) as the Grok Bot desktop app does, with the app's sign-in on
+  the built-in instance or Cursor's browser login stored in `credentials.json`.
 
 ## The request path
 
@@ -63,18 +62,10 @@ Two provider families then diverge:
 - **Stateful sessions** (`agy acp`, `codex app-server`, `grok agent stdio`, and
   `grok-bot`) keep warm upstream sessions and forward only the new turn
   (below). Local CLI providers run one supervised child per session; `grok-bot`
-  keeps one multiplexed `WatchGrokBotTranscripts` +
-  `WatchGrokBotUserComputerRequests` Connect RPC worker per active instance on
-  `api2.cursor.sh` behind a hidden Bridge Agent, advertising the dedicated
-  cloud auto-routed models `grok-bot-auto` (coding-harness mode, alias `"grok-bot"`)
-  and `grok-bot-chat` (100% Native Pure-Chat Mode, alias `"grok-bot-native"` or
-  instance `extra.native_chat: true`: zero client tool injection, zero bridge
-  rules/skills/plugins, `IncrementalToolParser` disabled, Grok Bot's own
-  cloud-native web/X search tools intact, isolated warm sessions),
-  and routing client tool calls back over `desktop_mcp_op` in memory (with
-  `shell`, `messages_op` and `url_file_transfer` disabled so host execution
-  stays in the caller harness, falling back automatically to streaming XML
-  `<agy_tool_call>` framing when desktop connectors are disabled upstream).
+  runs each session on a hidden bot of its own over Connect RPC, with one
+  transcript stream per instance, and serves the harness's tools to the bot as a
+  reverse desktop MCP server (shell, files, messages and URL transfers off), or
+  as XML tool calls in the bot's text where it cannot attach that server.
 - **Stateless HTTP APIs** (`/v1/responses`, `/v1/messages`,
   `streamGenerateContent`) receive the full conversation each step. Liftgate
   restores `previous_response_id` history, replays Gemini thought signatures and
@@ -204,10 +195,10 @@ working directory.
 | `crates/liftgate-desktop-catalog` | immutable Claude Desktop slot plans, picker metadata and gateway profile generation |
 | `crates/liftgate-acp-banners` | streaming ACP banner classification for direct and suspended turns |
 | `crates/liftgate-process-group` | shared child-process supervision on Unix and Windows |
-| `crates/liftgate-http-transport` | bounded HTTP/SSE and binary Connect (`HttpBinaryTransport`) transport shared by the native HTTP and Grok Bot providers |
-| `crates/liftgate-grok-bot-proto` | pure-data Connect Protocol v1 5-byte envelope codec, zero-`unsafe` Protobuf v3 wire encoder/decoder, `Grok Bot.app` client headers and `x-cursor-checksum`, and messages/transcript/`desktop_mcp_op` types for `GrokBotService`, `AiService` and `DashboardService`: no async runtime, HTTP or I/O |
-| `crates/liftgate-grok-bot-auth` | `Grok Bot.app` `sand-secrets.json` discovery, zero-popup `has_desktop_sign_in_configured`, cross-platform Chromium `safeStorage` (`OSCrypt`) decryption, official Cursor browser PKCE sign-in (`/loginDeepControl` + `/auth/poll`), `StoredGrokBotCredentials` vault format, and single-flight `/oauth/token` refresh (`GrokBotAuthCache`) |
-| `crates/liftgate-provider-grok-bot` | revisioned per-instance `GrokBotInstancePool` over Connect RPC on `api2.cursor.sh`: hidden Bridge Agent bootstrap (`grok-bot-auto` coding mode + `grok-bot-chat` / `extra.native_chat` Native Pure-Chat Mode), multiplexed `WatchGrokBotTranscripts` streaming and `WatchGrokBotUserComputerRequests` (`desktop_mcp_op`, plus streaming XML `<agy_tool_call>` fallback) reverse-MCP tool bridge, warm `(agent_id, session_id)` continuations, `GetSandAccessStatus` / `AiService/AvailableModels` probes, and `DashboardService/GetSandUsageStatus` plan quota |
+| `crates/liftgate-http-transport` | bounded HTTP, SSE and binary transport shared by the native HTTP and Grok Bot providers |
+| `crates/liftgate-grok-bot-proto` | Grok Bot wire formats: the `aiserver.v1` messages liftgate uses (`prost`), Connect framing and errors, the desktop app's request headers, transcript and desktop MCP JSON; no async runtime, HTTP or I/O |
+| `crates/liftgate-grok-bot-auth` | Grok Bot sign-in: the desktop app's `sand-secrets.json` (Chromium `safeStorage`; re-read, never refreshed), Cursor's browser PKCE login, the stored credential and the per-instance session cache that refreshes stored sessions |
+| `crates/liftgate-provider-grok-bot` | the Grok Bot runtime (`GrokBotInstancePool`): a hidden bot per session, the transcript stream, the reverse desktop MCP tool bridge with its XML fallback, warm reuse by history prefix, the connection test and plan quota |
 | `crates/liftgate-tool-parser` | streaming `<agy_tool_call>` parser and V4A `apply_patch` validator, unified-diff converter and repairer |
 | `crates/liftgate-types` | protocol, wire, provider and config types (`ProviderCapabilities`, `OptimizationPolicy`, route specs): no async runtime, HTTP or I/O |
 | `crates/liftgate-tool-virtualizer` | zero-cost, trait-driven (`HarnessToolProfile`) 3-tier tool virtualizer for loopback MCP (`mcp_lg_*`) and native API tools, slack-slot backfill, 0-RTT search index and preflight validator: no async runtime, HTTP or I/O |
@@ -234,7 +225,7 @@ working directory.
 | `crates/liftgate-timing-wheel` | Dependency-free hierarchical index, generic reference wheel and one-shot callbacks. |
 | `crates/liftgate-task-runner` | Async group callbacks and supervised Tokio workers. |
 | `crates/liftgate-scheduler` | Recurring policies, FIFO dispatch, run tokens and bounded history over the timer index. |
-| `crates/liftgate-provider-quota` | plan quota of stateful providers through their official CLIs (`agy usage --json`, `codex app-server` `account/rateLimits/read`, `grok usage --json`) and `grok-bot`'s `DashboardService/GetSandUsageStatus`, plus CLI sign-in checks (`codex login status`, `grok whoami`): bounded probes, pure parsers and a single-flight TTL cache |
+| `crates/liftgate-provider-quota` | plan quota of stateful providers through their official CLIs (`agy usage --json`, `codex app-server` `account/rateLimits/read`, `grok usage --json`) and their sign-in checks (`codex login status`, `grok whoami`): zero-sized `QuotaSource` drivers dispatched by a one-byte enum, bounded supervised probes, pure parsers and a single-flight TTL cache |
 | `crates/liftgate-provider-http` | dual-mode HTTP/SSE transport and streaming codecs for OpenAI Responses, Anthropic Messages and Gemini |
 | `crates/liftgate-harness` | synchronous per-harness client adapters (`claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`), structure-preserving YAML/TOML/JSON editors, displaced-config ledger, invocation classifiers, and executable & Windows shim discovery: no async runtime, HTTP or server dependencies |
 | `crates/liftgate-codex-home` | the private `CODEX_HOME` of `lg cx`, one per native home and endpoint: the native `config.toml` and `-p` profile without endpoint or login keys, the gateway's API-key `auth.json`, recorded project trust, and links (Windows: directory junctions) to the native history, skills and instructions; also which `-c` keys belong to the gateway |
@@ -279,9 +270,10 @@ liftgate-server            -> liftgate-provider-registry, liftgate-provider-http
                               liftgate-usage-ledger, liftgate-quota-ledger, liftgate-context-capture,
                               liftgate-media-retention
 liftgate-provider-grok-bot -> liftgate-grok-bot-auth, liftgate-grok-bot-proto,
-                              liftgate-http-transport, liftgate-provider-stateful, liftgate-route-graph
+                              liftgate-http-transport, liftgate-provider-stateful, liftgate-route-graph,
+                              liftgate-tool-parser, liftgate-tool-virtualizer
 liftgate-grok-bot-auth     -> liftgate-http-transport, liftgate-process-group,
-                              liftgate-state-file, liftgate-types
+                              liftgate-route-graph, liftgate-types
 liftgate-provider-http     -> liftgate-http-transport, liftgate-provider-stateful
 liftgate-http-transport, liftgate-provider-stateful -> liftgate-process-group
 liftgate-core, liftgate-server -> liftgate-desktop-catalog -> liftgate-types
@@ -289,7 +281,7 @@ liftgate-server -> liftgate-acp-banners
 liftgate-tool-parser -> liftgate-v4a
 liftgate-prompt-compact -> liftgate-ts-sdk-compact
 liftgate-provider-quota    -> liftgate-provider-stateful (process supervision, JSON-RPC),
-                              liftgate-provider-grok-bot, liftgate-agy-home
+                              liftgate-agy-home
 liftgate-provider-instances -> liftgate-agy-home
 liftgate-provider-registry -> liftgate-route-orchestrator, liftgate-proxy-registry
 liftgate-proxy-registry    -> liftgate-state-file, liftgate-types
