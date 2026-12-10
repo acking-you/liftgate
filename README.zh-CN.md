@@ -34,8 +34,8 @@ Liftgate 是运行在本机的网关，位于编码智能体（Harness）与其�
 | <img src="assets/readme/claude.svg" width="18" alt=""> | [Claude Code · Desktop](docs/usage.zh-CN.md#claude-code) | `lg cc` · `lg cd` | Bash 优先编排、`REPL` |
 | <img src="assets/readme/opencode.svg" width="18" alt=""> | [OpenCode](docs/usage.zh-CN.md#opencode) | `lg oc` | Code Mode `execute` |
 | <img src="assets/readme/omp.svg" width="18" alt=""> | [Oh My Pi](docs/usage.zh-CN.md#oh-my-piomp) | `lg omp` | Code Mode `eval` |
-| | [Pi](docs/usage.zh-CN.md#pipi) | `lg pi` | QuickJS `codemode` |
-| | [DeepSeek Harness](docs/usage.zh-CN.md#deepseek-harnessdsh) | `lg dsh` | PTC `run_code`、V4A `apply_patch` |
+| <img src="assets/readme/pi.svg" width="18" alt=""> | [Pi](docs/usage.zh-CN.md#pipi) | `lg pi` | QuickJS `codemode` |
+| <img src="assets/readme/dsh.svg" width="18" alt=""> | [DeepSeek Harness](docs/usage.zh-CN.md#deepseek-harnessdsh) | `lg dsh` | PTC `run_code`、V4A `apply_patch` |
 | | [WorkBuddy · WorkBuddy AI](docs/usage.zh-CN.md#workbuddywb) | `lg wb` · `lg wba` | OpenAI Responses `models.json`、共享会话记录 |
 | <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> | [SDK 与其它客户端](docs/api.md) | `/v1/responses` · `/v1/messages` | 通用工具入口 |
 
@@ -153,4 +153,4 @@ lg ui                            # Web 监控面板（lg top：终端监控面�
 
 ## 许可证
 
-[Apache License 2.0](LICENSE-APACHE) 或 [MIT](LICENSE-MIT) 双协议，任选其一。`assets/readme/` 中的图标来自 Simple Icons（CC0）、lobe-icons（MIT）以及 OpenCode 和 Oh My Pi 项目（MIT），商标归各自所有者（[说明](assets/readme/NOTICE.txt)）。
+[Apache License 2.0](LICENSE-APACHE) 或 [MIT](LICENSE-MIT) 双协议，任选其一。`assets/readme/` 中的图标来自 Simple Icons（CC0）、lobe-icons（MIT）以及 OpenCode 和 Oh My Pi 项目（MIT），Pi 与 DeepSeek Harness 图标为 Liftgate 自绘；商标归各自所有者（[说明](assets/readme/NOTICE.txt)）。

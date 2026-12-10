@@ -14,6 +14,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - Tests are kept to a small core (see `AGENTS.md`): wire translation at the gateway edge, routing and failover, one end-to-end turn per provider driver family, secrets and auth, writers to user-owned files, and download integrity. The other Rust tests (about 780) and web tests (51) were removed, with the test helpers only they used.
+- The READMEs' Harnesses table shows marks for Pi and DeepSeek Harness too: original icons drawn for Liftgate (`assets/readme/pi.svg`, `assets/readme/dsh.svg`), not the projects' own logos.
 - The READMEs (English and Chinese) are shorter and list what Liftgate supports at a glance: a **Harnesses** table (Codex CLI and App, Claude Code and Desktop, OpenCode, Oh My Pi, Pi, DeepSeek Harness, SDKs) with each launcher and the Code Mode tool it is tuned for, and a **Providers** table that adds the missing Grok Bot and gives each `-P` short name (`agy`, `codex`, `grok`, `grok-bot`, `openai`, `anthropic`, `gemini`). Both tables carry brand marks, the new ones (Antigravity, Codex, Gemini, Grok) copied from the dashboard's lobe-icons set. One clip stays in view and the rest share one collapsed gallery; the full command list moved to a new cheat sheet in the usage guide (`docs/usage.md#cheat-sheet`, `docs/usage.zh-CN.md#常用命令速查`).
 
 ## [0.3.26] - 2026-12-10

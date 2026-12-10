@@ -12,6 +12,9 @@ works with in README.md and README.zh-CN.md.
   web/THIRD_PARTY_NOTICES.txt.
 - "opencode.svg": adapted from the OpenCode mark
   (https://github.com/anomalyco/opencode, MIT License).
+- "pi.svg" and "dsh.svg": original marks drawn for Liftgate (a π glyph, and a
+  terminal prompt over a wave), released with this repository under its MIT OR
+  Apache-2.0 license. They are not the official marks of Pi or DeepSeek.
 - "omp.svg": adapted from the Oh My Pi mark (https://github.com/can1357/oh-my-pi,
   MIT License, Copyright (c) Mario Zechner, Can Bölük, Stencil Labs, Inc.).
 
