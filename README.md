@@ -41,8 +41,8 @@ script and patch repair for its Code Mode tool
 | <img src="assets/readme/claude.svg" width="18" alt=""> | [Claude Code · Desktop](docs/usage.md#claude-code) | `lg cc` · `lg cd` | Bash-first orchestration, `REPL` |
 | <img src="assets/readme/opencode.svg" width="18" alt=""> | [OpenCode](docs/usage.md#opencode) | `lg oc` | Code Mode `execute` |
 | <img src="assets/readme/omp.svg" width="18" alt=""> | [Oh My Pi](docs/usage.md#oh-my-pi-omp) | `lg omp` | Code Mode `eval` |
-| | [Pi](docs/usage.md#pi-pi) | `lg pi` | QuickJS `codemode` |
-| | [DeepSeek Harness](docs/usage.md#deepseek-harness-dsh) | `lg dsh` | PTC `run_code`, V4A `apply_patch` |
+| <img src="assets/readme/pi.svg" width="18" alt=""> | [Pi](docs/usage.md#pi-pi) | `lg pi` | QuickJS `codemode` |
+| <img src="assets/readme/dsh.svg" width="18" alt=""> | [DeepSeek Harness](docs/usage.md#deepseek-harness-dsh) | `lg dsh` | PTC `run_code`, V4A `apply_patch` |
 | <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> | [SDKs, other clients](docs/api.md) | `/v1/responses` · `/v1/messages` | generic tool hubs |
 
 ## Providers
@@ -196,5 +196,6 @@ user-visible changes in the changelog.
 
 Either [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your
 option. The marks in `assets/readme/` come from Simple Icons (CC0), lobe-icons
-(MIT) and the OpenCode and Oh My Pi projects (MIT), and belong to their owners
+(MIT) and the OpenCode and Oh My Pi projects (MIT); the Pi and DeepSeek Harness
+marks are Liftgate's own. Brand names and marks belong to their owners
 ([notice](assets/readme/NOTICE.txt)).
