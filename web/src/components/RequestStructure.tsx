@@ -190,11 +190,11 @@ export function injectedRows(payload: FullContextPayload): InjectedRow[] {
   if (append && !sources.some((b) => b.text.trim() === append.trim())) {
     sources.unshift({ kind: "acp_append", text: append });
   }
-  if (
-    payload.tools_delta_xml &&
-    !sources.some((b) => b.text.trim() === payload.tools_delta_xml?.trim())
-  ) {
-    sources.push({ kind: "tools_delta", text: payload.tools_delta_xml });
+  const delta = payload.tools_delta_xml;
+  if (delta) {
+    // A compaction turn sends its directive where a warm turn sends its tool changes.
+    const kind = delta.trimStart().startsWith("<compaction_directive>") ? "compaction_directive" : "tools_delta";
+    sources.push({ kind, text: delta });
   }
   const rows: InjectedRow[] = [];
   sources.forEach((source, sourceIdx) => {
@@ -403,7 +403,7 @@ export function ProviderHostPromptSection({
           </Pill>
           <code className="lg-num text-[11.5px] text-fg-3">{trace.session_wire_field}</code>
         </div>
-        {!trace.host_prompt_text_observable && <p className="lg-hint m-0">{h.opaqueNote}</p>}
+        <p className="lg-hint m-0">{h.opaqueNote}</p>
         {hostComponents.length > 0 && (
           <Disclosure head={<span className="font-medium text-fg-2">{h.hostSurface(hostComponents.length)}</span>}>
             <ul className="m-0 flex flex-col gap-1.5 pl-4 text-[12px] text-fg-2">

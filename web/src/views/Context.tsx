@@ -257,7 +257,6 @@ function ContextSheet({
   const hasAcpRequest =
     (payload?.outbound_acp_prompt_blocks.length ?? 0) > 0 ||
     Boolean(payload?.tools_delta_xml) ||
-    Boolean(payload?.acp_system_append) ||
     Boolean(payload?.provider_host_prompt);
   const toolCalls = payload?.tool_calls ?? [];
   const errorText = payload?.error ?? record?.error ?? null;

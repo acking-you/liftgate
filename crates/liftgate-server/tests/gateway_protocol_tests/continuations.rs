@@ -181,47 +181,47 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ctx_detail["record"]["spill_count"], 1);
-    // Warm resumed ACP turn (`session_turn_index >= 2`) must still expose the active session's
-    // `acp_system_append`, `upstream_wire`, `mcp_server_instructions`, and `provider_host_prompt`.
-    assert!(
-        ctx_detail["payload"]["acp_system_append"]
-            .as_str()
-            .is_some_and(|s| s.contains("<api_gateway_bridge_rules>")),
-        "warm turn capture missing acp_system_append: {}",
-        ctx_detail["payload"]
-    );
-    assert_eq!(ctx_detail["payload"]["upstream_wire"]["driver"], "agy_acp");
-    assert_eq!(
-        ctx_detail["payload"]["upstream_wire"]["spill_enabled"],
-        true
-    );
-    assert!(
-        ctx_detail["payload"]["upstream_wire"]["forwarded_system_bytes"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0
-    );
-    assert!(
-        ctx_detail["payload"]["injected_system"]
-            .as_array()
-            .is_some_and(|arr| arr.iter().any(|b| b["kind"] == "mcp_server_instructions")),
-        "warm turn capture missing mcp_server_instructions in injected_system: {}",
-        ctx_detail["payload"]["injected_system"]
-    );
-    let warm_host = &ctx_detail["payload"]["provider_host_prompt"];
+    // A warm turn sends no session prompt of its own: the capture keeps the session's in the
+    // host-prompt trace instead, and counts what the model sees without rendering the history again.
+    let payload = &ctx_detail["payload"];
+    assert!(payload.get("acp_system_append").is_none(), "{payload}");
+    let warm_host = &payload["provider_host_prompt"];
     assert_eq!(warm_host["driver"], "agy_acp");
     assert_eq!(warm_host["disposition"], "retained_with_append");
     assert_eq!(warm_host["session_reused"], true);
-    assert_eq!(warm_host["host_prompt_text_observable"], false);
-    assert!(
-        warm_host["effective_system_prompt"]
-            .as_str()
-            .is_some_and(|s| s.contains("<api_gateway_bridge_rules>"))
+    let session_prompt = warm_host["effective_system_prompt"].as_str().unwrap();
+    assert!(session_prompt.contains("<api_gateway_bridge_rules>"));
+    assert_eq!(
+        warm_host["effective_system_bytes"].as_u64().unwrap(),
+        session_prompt.len() as u64
     );
     assert!(
         warm_host["suppressed_or_neutralized"]
             .as_array()
             .is_some_and(|arr| !arr.is_empty())
+    );
+    let injected = payload["injected_system"].as_array().unwrap();
+    assert_eq!(injected.len(), 1, "{injected:?}");
+    assert_eq!(injected[0]["kind"], "mcp_server_instructions");
+    let wire = &payload["upstream_wire"];
+    assert_eq!(wire["driver"], "agy_acp");
+    assert_eq!(wire["spill_enabled"], true);
+    let distilled_away: u64 = payload["rewrites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|rw| rw["kind"] == "prompt_distilled")
+        .map(|rw| rw["original_bytes"].as_u64().unwrap() - rw["rewritten_bytes"].as_u64().unwrap())
+        .sum();
+    assert!(distilled_away > 0);
+    let tools_delta_bytes = payload["tools_delta_xml"].as_str().map_or(0, str::len) as u64;
+    assert_eq!(
+        wire["forwarded_system_bytes"].as_u64().unwrap(),
+        wire["raw_system_bytes"].as_u64().unwrap() - distilled_away
+            + session_prompt.len() as u64
+            + injected[0]["bytes"].as_u64().unwrap()
+            + tools_delta_bytes,
+        "{wire}"
     );
     let rewrites = ctx_detail["payload"]["rewrites"].as_array().unwrap();
     assert_eq!(rewrites.len(), 2);
@@ -314,6 +314,97 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     }));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A warm `agy` turn whose history carries a long tool result, on a gateway that keeps no captures:
+/// the turn answers and nothing is kept, so its context trace (counting every system slot of the
+/// conversation) never runs.
+#[tokio::test]
+async fn warm_agy_turn_with_a_long_tool_result_and_no_capture_keeps_no_trace() {
+    let backend = Arc::new(MockAcpBackend::new(vec![MockScript::McpInteractive {
+        steps: vec![
+            McpMockStep::CallTool {
+                usage_used: 5_000,
+                thoughts: vec![],
+                pre_text_templates: vec![],
+                mcp_name: "exec_command".to_owned(),
+                arguments: json!({ "cmd": "cat large.log" }),
+                expect_reply_substrings: vec!["log line 300"],
+            },
+            McpMockStep::FinalReply {
+                usage_used: 6_200,
+                thoughts: vec![],
+                chunks_template: vec!["Read the log.".to_owned()],
+                final_usage: AcpUsage {
+                    input_tokens: 1_500,
+                    output_tokens: 80,
+                    cached_read_tokens: 4_500,
+                    cached_write_tokens: 0,
+                    thought_tokens: 20,
+                    total_tokens: 6_100,
+                },
+            },
+        ],
+        cancelled_usage: AcpUsage::default(),
+    }]));
+    let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
+    let tools = json!([{
+        "type": "function",
+        "name": "exec_command",
+        "description": "Run shell command",
+        "parameters": {
+            "type": "object",
+            "properties": { "cmd": { "type": "string" } },
+            "required": ["cmd"]
+        }
+    }]);
+    let (status, r1) = post_json(
+        &app,
+        "/v1/responses",
+        json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "store": true,
+            "instructions": "You are Codex, a coding agent.",
+            "tools": tools,
+            "input": "Inspect large.log"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let call_id = r1["output"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["type"] == "function_call")
+        .expect("exec_command call")["call_id"]
+        .clone();
+
+    let long_output = (1..=300)
+        .map(|i| format!("log line {i:03}: {}", "payload ".repeat(6)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (status, r2) = post_json(
+        &app,
+        "/v1/responses",
+        json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "store": true,
+            "previous_response_id": r1["id"],
+            "tools": tools,
+            "input": [{ "type": "function_call_output", "call_id": call_id, "output": long_output }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r2}");
+    assert!(r2.to_string().contains("Read the log."), "{r2}");
+    let (status, captures) = get_json(&app, "/api/telemetry/context-captures").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        captures["records"].as_array().is_none_or(Vec::is_empty),
+        "{captures}"
+    );
 }
 
 #[tokio::test(start_paused = true)]

@@ -1009,21 +1009,18 @@ export interface ProviderHostPromptTrace {
   agent_name?: string | null;
   agent_version?: string | null;
   disposition: HostSystemPromptDisposition;
-  host_prompt_text_observable?: boolean;
   session_reused?: boolean;
   session_wire_field: string;
   host_components?: string[];
   suppressed_or_neutralized?: string[];
   effective_system_prompt?: string | null;
   effective_system_bytes: number;
-  outbound_turn_prompt?: string | null;
-  outbound_turn_prompt_bytes?: number;
 }
 
 export interface FullContextPayload extends LowCacheFullRequestPayload {
   /** Stage-3 upstream delivery summary (`Raw Harness -> Gateway Optimization -> Upstream Provider Wire`). */
   upstream_wire?: UpstreamWireSummary | null;
-  /** Stateful CLI provider's own host system-prompt behavior and active session prompt trace. */
+  /** How a stateful CLI's own host prompt met this turn, with the session prompt in effect. */
   provider_host_prompt?: ProviderHostPromptTrace | null;
   /** Reasoning the model produced during this turn. */
   assistant_reasoning?: string | null;
@@ -1073,7 +1070,6 @@ export interface CapturedInjectedBlock {
     | "web_tools"
     | "tool_aliases"
     | "mcp_server_instructions"
-    | "compaction_directive"
     | "unknown"
     | (string & {});
   text: string;

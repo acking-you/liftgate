@@ -112,13 +112,12 @@ const zh = {
   },
   payload: {
     excerptOnly: "完整载荷文件已不在磁盘上，以下是随记录保存的截断摘录。",
-    bridge: "会话级系统 / 桥接指令",
-    bridgeWarm: "会话首轮已挂载（本轮复用生效）",
+    bridge: "会话提示词",
+    bridgeWarm: "会话创建时已下发",
     mcpInstructions: "Loopback MCP initialize 指令",
     toolsDelta: "增量工具同步",
     textBlock: (n: number) => `session/prompt · 文本块 ${n}`,
     imageBlock: (n: number, mime: string, bytes: string) => `session/prompt · 图像块 ${n} · ${mime} · base64 ${bytes}`,
-    turnPrompt: "本轮发往有状态会话的 Prompt",
     excerpt: "session/prompt 摘录",
     notSaved:
       "这条记录产生时没有保存请求内容。开启「保存完整请求内容」后，之后的轮次会带上实际发往有状态会话的载荷。",
@@ -162,10 +161,10 @@ const zh = {
       opaqueNote:
         "该有状态 CLI 在子进程内部组装自身内置系统提示词，协议层不会回显其原文；下方列出已知的宿主内置组件、lg 的隔离/覆盖策略与本会话实际生效的指令载荷。",
       sessionInit: "新建会话首轮下发",
-      sessionWarm: "复用会话（首轮已挂载生效）",
+      sessionWarm: "复用会话",
       hostSurface: (n: number) => `宿主内置提示词与工具面（${n}）`,
       suppressedSurface: (n: number) => `lg 屏蔽 / 覆盖的宿主项（${n}）`,
-      effectivePayload: "lg 下发的会话级完整指令",
+      effectivePayload: "lg 下发的会话提示词",
       disposition: {
         retained_with_append: "宿主内置保留 + lg 尾部追加",
         base_retained_context_suppressed: "保留基础指令 · 已关闭宿主环境",
@@ -441,13 +440,12 @@ const en: ContextMessages = {
   },
   payload: {
     excerptOnly: "The full payload file is no longer on disk; showing the truncated excerpt kept with the record.",
-    bridge: "Session system / bridge instructions",
-    bridgeWarm: "Bound at session start (active on reused session)",
+    bridge: "Session prompt",
+    bridgeWarm: "Sent when the session started",
     mcpInstructions: "Loopback MCP initialize instructions",
     toolsDelta: "Incremental tool sync",
     textBlock: (n) => `session/prompt · text block ${n}`,
     imageBlock: (n, mime, bytes) => `session/prompt · image block ${n} · ${mime} · base64 ${bytes}`,
-    turnPrompt: "Turn prompt sent to stateful session",
     excerpt: "session/prompt excerpt",
     notSaved:
       "No request content was saved for this record. Turn on \"Save full request content\" and later turns will carry the payload sent to the stateful session.",
@@ -491,10 +489,10 @@ const en: ContextMessages = {
       opaqueNote:
         "This stateful CLI assembles its built-in system prompt inside the child process without echoing raw bytes over stdio; known host components, lg's neutralizations, and the active session instructions are shown below.",
       sessionInit: "Sent at session start",
-      sessionWarm: "Reused session (active from turn 1)",
+      sessionWarm: "Reused session",
       hostSurface: (n) => `Host built-in prompt & tool surface (${n})`,
       suppressedSurface: (n) => `Host items suppressed or neutralized by lg (${n})`,
-      effectivePayload: "Effective session prompt sent by lg",
+      effectivePayload: "Session prompt lg sent",
       disposition: {
         retained_with_append: "Host retained + lg appended",
         base_retained_context_suppressed: "Base retained · host context suppressed",

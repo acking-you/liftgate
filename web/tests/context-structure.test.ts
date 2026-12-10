@@ -17,7 +17,7 @@ function emptyPayload(overrides: Partial<FullContextPayload>): FullContextPayloa
   };
 }
 
-test("injectedRows separates harness caller instructions from lg additions and deduplicates compaction directives", () => {
+test("injectedRows separates the harness's own instructions from lg's additions", () => {
   const compactionXml = "<compaction_directive>\nSummarize prior work.\n</compaction_directive>";
   const payload = emptyPayload({
     acp_system_append:
@@ -28,11 +28,6 @@ test("injectedRows separates harness caller instructions from lg additions and d
         kind: "mcp_server_instructions",
         text: "Caller workspace tools bridged by Liftgate on MCP server `lg`.",
         bytes: 62,
-      },
-      {
-        kind: "compaction_directive",
-        text: compactionXml,
-        bytes: compactionXml.length,
       },
     ],
   });
@@ -48,4 +43,10 @@ test("injectedRows separates harness caller instructions from lg additions and d
     "compaction_directive",
   ]);
   expect(added[0]?.tag).toBe("api_gateway_bridge_rules");
+});
+
+test("injectedRows labels a warm turn's tool changes as a tool sync", () => {
+  const delta = "<client_tools_update>\n+ exec\n</client_tools_update>";
+  const rows = injectedRows(emptyPayload({ tools_delta_xml: delta }));
+  expect(rows.map((r) => r.source)).toEqual(["tools_delta"]);
 });

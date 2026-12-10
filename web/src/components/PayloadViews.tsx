@@ -4,7 +4,7 @@ import { CodeBlock, ProseBlock } from "@/components/CodeBlock";
 import { RankedBars } from "@/components/charts";
 import { ImagePreview } from "@/components/RichContent";
 import { Disclosure, Pill, SearchInput, Tag } from "@/components/ui";
-import { formatBytes } from "@/lib/format";
+import { byteLength, formatBytes } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { prettyJson } from "@/lib/toolcalls";
 import type {
@@ -36,14 +36,15 @@ export function AcpRequestView({
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.context.payload;
-  const sessionPrompt = systemAppend ?? hostPrompt?.effective_system_prompt ?? null;
-  const wireField = hostPrompt?.session_wire_field ?? "_meta.antigravity.systemPrompt.append";
+  // A warm turn sends no session prompt; the host-prompt trace keeps the one in effect.
+  const sessionPrompt = systemAppend || hostPrompt?.effective_system_prompt || null;
+  const sessionPromptBytes = systemAppend
+    ? byteLength(systemAppend)
+    : (hostPrompt?.effective_system_bytes ?? 0);
+  const wireField = hostPrompt?.session_wire_field || "_meta.antigravity.systemPrompt.append";
   const mcpInstr =
     injectedSystem?.find((b) => b.kind === "mcp_server_instructions")?.text ?? null;
-  const hasPrompt =
-    (promptBlocks?.length ?? 0) > 0 ||
-    Boolean(promptExcerpt) ||
-    Boolean(hostPrompt?.outbound_turn_prompt);
+  const hasPrompt = (promptBlocks?.length ?? 0) > 0 || Boolean(promptExcerpt);
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {excerptOnly && (
@@ -58,9 +59,7 @@ export function AcpRequestView({
               <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">{wireField}</span>
             </>
           }
-          meta={formatBytes(
-            hostPrompt?.effective_system_bytes || new TextEncoder().encode(sessionPrompt).length,
-          )}
+          meta={formatBytes(sessionPromptBytes)}
         >
           <CodeBlock code={sessionPrompt} language="xml" title={wireField} wrap />
         </Disclosure>
@@ -75,7 +74,7 @@ export function AcpRequestView({
               </span>
             </>
           }
-          meta={formatBytes(new TextEncoder().encode(mcpInstr).length)}
+          meta={formatBytes(byteLength(mcpInstr))}
         >
           <CodeBlock code={mcpInstr} language="text" title="initialize.result.instructions" wrap />
         </Disclosure>
@@ -115,17 +114,7 @@ export function AcpRequestView({
               />
             ),
           )
-        : hostPrompt?.outbound_turn_prompt
-          ? (
-            <CodeBlock
-              code={hostPrompt.outbound_turn_prompt}
-              language="xml"
-              title={t.turnPrompt}
-              wrap
-              maxHeight={520}
-            />
-          )
-          : promptExcerpt && <ProseBlock text={promptExcerpt} title={t.excerpt} />}
+        : promptExcerpt && <ProseBlock text={promptExcerpt} title={t.excerpt} />}
       {!sessionPrompt && !mcpInstr && !toolsDelta && !hasPrompt && (
         <p className="lg-hint m-0">{t.notSaved}</p>
       )}

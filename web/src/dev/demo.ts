@@ -1083,6 +1083,13 @@ You are a coding agent working in the user's repository. Follow AGENTS.md.
 - Run cargo fmt, clippy and the test suite before declaring the work done.
 </developer_instructions>`;
 
+/** The `agy acp` built-in tools the bridge rules forbid (`host_prompt_trace.rs`). */
+const AGY_FORBIDDEN_HOST_TOOLS =
+  "read_file, write_file, edit_file, run_command, manage_task, update_steps, ask_question, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, schedule, send_message";
+/** `initialize.result.instructions` of the loopback `lg` MCP server (`mcp_bridge.rs`). */
+const LOOPBACK_MCP_INSTRUCTIONS =
+  "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
+
 function buildPayload(session: DemoSession, turn: number, taskId: string): FullContextPayload {
   const messages: CapturedFullMessage[] = [];
   const push = (role: string, inDelta: boolean, parts: CapturedFullPart[]): void => {
@@ -1181,6 +1188,9 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
     .map((p) => (p.kind === "tool_result" ? `<tool_result call_id="${p.call_id}">\n${p.output.slice(0, 1200)}\n</tool_result>` : p.kind === "text" ? p.text : ""))
     .filter((s) => s.length > 0)
     .join("\n\n");
+  const sessionPrompt = session.passthrough
+    ? ""
+    : [catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n");
   return {
     task_id: taskId,
     recorded_at_unix_ms: NOW,
@@ -1205,31 +1215,24 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       agent_name: "antigravity-cli",
       agent_version: "1.5.28",
       disposition: "retained_with_append",
-      host_prompt_text_observable: false,
       session_reused: turn > 1,
       session_wire_field: "session/new → _meta.antigravity.systemPrompt.append",
       host_components: [
         "Host prompt sections: <identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>",
-        "Host built-in tools: read_file, write_file, edit_file, run_command, manage_task, update_steps, ask_question, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, schedule, send_message, call_mcp_tool, search_web",
-        "Loopback MCP server `# lg` mounted via `mcpServers` (Lazy `call_mcp_tool(ServerName=\"lg\")` + MCP `initialize.instructions`)",
+        `Host built-in tools: ${AGY_FORBIDDEN_HOST_TOOLS}, call_mcp_tool, search_web`,
+        "Loopback MCP server `lg` in `mcpServers` with its `initialize` instructions: eager `mcp_lg_*` tools, or `call_mcp_tool` with `ServerName: \"lg\"` where `agy` 1.5.28+ lists it under `Lazy:`",
       ],
       suppressed_or_neutralized: session.passthrough
         ? []
         : [
-            "Blocked internal host tools: read_file, write_file, edit_file, run_command, manage_task, update_steps, ask_question, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, schedule, send_message",
-            "Restricted `call_mcp_tool`: permitted strictly for `ServerName: \"lg\"` with unprefixed `ToolName`",
-            "Neutralized host prompt sections & URIs: `liftgate-*` cwd, `<appDataDir>/brain`, `~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>`, `file://` / `conversation://` / `sidecar://` URIs",
+            `Bridge rules forbid host tools ${AGY_FORBIDDEN_HOST_TOOLS} and \`call_mcp_tool\` for any \`ServerName\` but \`lg\` and \`mcp_*\` tools outside \`mcp_lg_*\``,
+            "Bridge rules set aside host context: the `liftgate-*` working directory, `<appDataDir>/brain`, `~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>` and `file://` / `conversation://` / `sidecar://` URIs",
           ],
-      effective_system_prompt: session.passthrough
-        ? null
-        : [catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n"),
-      effective_system_bytes: session.passthrough
-        ? 0
-        : bytes([catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n")),
+      effective_system_prompt: sessionPrompt || null,
+      effective_system_bytes: bytes(sessionPrompt),
     },
-    acp_system_append: session.passthrough
-      ? null
-      : [catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n"),
+    // Only the turn that starts the session sends its prompt.
+    acp_system_append: turn === 1 && sessionPrompt ? sessionPrompt : null,
     tools_delta_xml: null,
     outbound_acp_prompt_blocks: [{ type: "text", bytes: bytes(promptText), text: promptText || session.prompt }],
     messages,
@@ -1250,15 +1253,18 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       for (const folded of w.folded_actions) if (!serves.includes(folded)) serves.push(folded);
       return { name: w.wire_name, role: w.role, description: w.description, input_schema: w.input_schema, bytes: w.bytes, serves };
     }),
-    injected_system: session.passthrough
-      ? []
-      : [
-          {
-            kind: "web_tools",
-            text: "<web_tools>\n- For web search use your built-in web search (it can also open a page by URL); do not answer web questions from memory.\n</web_tools>",
-            bytes: 132,
-          },
-        ],
+    injected_system: [
+      ...(session.passthrough
+        ? []
+        : [
+            {
+              kind: "web_tools",
+              text: "<web_tools>\n- For web search use your built-in web search (it can also open a page by URL); do not answer web questions from memory.\n</web_tools>",
+              bytes: 132,
+            },
+          ]),
+      { kind: "mcp_server_instructions", text: LOOPBACK_MCP_INSTRUCTIONS, bytes: bytes(LOOPBACK_MCP_INSTRUCTIONS) },
+    ],
   };
 }
 

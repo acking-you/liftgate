@@ -56,8 +56,12 @@ impl ActiveTaskGuard {
         self.hub.notify_change();
     }
 
-    /// Attaches Stage-3 upstream wire delivery metrics for full-context 3-stage comparison.
+    /// Attaches Stage-3 upstream wire delivery metrics for full-context 3-stage comparison; a turn
+    /// that keeps no capture drops them.
     pub fn set_upstream_wire_summary(&self, summary: UpstreamWireSummary) {
+        if !self.captures_context() {
+            return;
+        }
         match self.upstream_wire.lock() {
             Ok(mut g) => *g = Some(summary),
             Err(p) => *p.into_inner() = Some(summary),
@@ -71,7 +75,11 @@ impl ActiveTaskGuard {
     }
 
     /// Keeps the tool definitions sent upstream and the system blocks the gateway injected.
-    pub fn record_forwarded_context(&self, tools: Vec<CapturedForwardedTool>, injected: &[String]) {
+    pub fn record_forwarded_context<'a>(
+        &self,
+        tools: Vec<CapturedForwardedTool>,
+        injected: impl IntoIterator<Item = &'a str>,
+    ) {
         let Some(capture) = self.text_capture.as_ref() else {
             return;
         };
@@ -79,7 +87,7 @@ impl ActiveTaskGuard {
         let mut remaining = CONTEXT_STRUCTURE_BUDGET.total;
         let mut truncated = false;
         let injected_system = injected
-            .iter()
+            .into_iter()
             .map(|text| CapturedInjectedBlock {
                 kind: classify_injected_block(text),
                 bytes: text.len(),
@@ -106,21 +114,27 @@ impl ActiveTaskGuard {
         buf.structure_truncated |= truncated;
     }
 
-    /// Records how a stateful provider CLI's own built-in host system prompt interacts with the
-    /// gateway's session instructions, bounding embedded prompt payloads against capture limits.
-    pub fn record_provider_host_prompt(&self, mut trace: ProviderHostPromptTrace) {
+    /// Keeps how a stateful CLI's own host prompt met this turn, with the session prompt the
+    /// gateway gave that CLI (`session_prompt`, bounded like any injected block).
+    pub fn record_provider_host_prompt(
+        &self,
+        mut trace: ProviderHostPromptTrace,
+        session_prompt: &str,
+    ) {
         let Some(capture) = self.text_capture.as_ref() else {
             return;
         };
-        let per_part = CONTEXT_STRUCTURE_BUDGET.per_part;
-        let mut remaining = CONTEXT_STRUCTURE_BUDGET.total;
+        let mut remaining = CONTEXT_STRUCTURE_BUDGET.per_part;
         let mut truncated = false;
-        trace.effective_system_prompt = trace
-            .effective_system_prompt
-            .map(|s| bound_part_string(&s, &mut remaining, per_part, &mut truncated));
-        trace.outbound_turn_prompt = trace
-            .outbound_turn_prompt
-            .map(|s| bound_part_string(&s, &mut remaining, per_part, &mut truncated));
+        trace.effective_system_bytes = session_prompt.len();
+        trace.effective_system_prompt = (!session_prompt.is_empty()).then(|| {
+            bound_part_string(
+                session_prompt,
+                &mut remaining,
+                CONTEXT_STRUCTURE_BUDGET.per_part,
+                &mut truncated,
+            )
+        });
         let mut buf = match capture.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),

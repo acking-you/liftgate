@@ -5,6 +5,7 @@ pub mod agy_instances;
 mod codex_rollover;
 pub mod context_capture;
 pub mod error;
+mod host_prompt_trace;
 pub mod job;
 pub mod mcp_bridge;
 pub mod platform;

@@ -686,21 +686,97 @@ pub fn compact_system_reminder_skills_in_slice(slice: &mut [CanonicalMessage]) {
         }
         for part in &mut msg.parts {
             if let CanonicalPart::Text(text) = part
-                && text.contains("<system-reminder>")
-                && text.contains("<available_skills>")
+                && let Some(compacted) = compact_reminder_skills_text(text)
             {
-                *text = transform_tag_blocks(
-                    text,
-                    "<system-reminder>",
-                    "</system-reminder>",
-                    |inner| {
-                        let full_block = format!("<system-reminder>{inner}</system-reminder>");
-                        Some(compact_system_reminder_skills_block(&full_block))
-                    },
-                );
+                *text = compacted;
             }
         }
     }
+}
+
+/// `text` with the `<available_skills>` catalogs of its `<system-reminder>` blocks compacted, or
+/// `None` when it carries none.
+fn compact_reminder_skills_text(text: &str) -> Option<String> {
+    (text.contains("<system-reminder>") && text.contains("<available_skills>")).then(|| {
+        transform_tag_blocks(text, "<system-reminder>", "</system-reminder>", |inner| {
+            let full_block = format!("<system-reminder>{inner}</system-reminder>");
+            Some(compact_system_reminder_skills_block(&full_block))
+        })
+    })
+}
+
+/// Bytes of the text parts of `messages` that carry a `<developer_instructions>` block: the system
+/// slot an upstream provider receives.
+#[must_use]
+pub fn system_slot_bytes(messages: &[CanonicalMessage]) -> usize {
+    messages
+        .iter()
+        .flat_map(|msg| msg.parts.iter())
+        .map(|part| match part {
+            CanonicalPart::Text(text) => system_slot_text_bytes(text),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn system_slot_text_bytes(text: &str) -> usize {
+    if text.contains("<developer_instructions>") {
+        text.len()
+    } else {
+        0
+    }
+}
+
+/// [`system_slot_bytes`] of `messages` as outbound rendering forwards them for `harness`, counted
+/// without copying `messages`.
+///
+/// Rendering rewrites or drops developer slots ([`apply_developer_slots_to_slice`]) and then, when
+/// `messages` carry skill reminders, compacts them ([`compact_system_reminder_skills_in_slice`]).
+/// Only the system-slot parts those passes change are rendered here, so a conversation's tool
+/// outputs and other turns are never cloned.
+#[must_use]
+pub fn outbound_system_slot_bytes(
+    harness: DetectedHarness,
+    slots: &[ProtocolDeveloperSlot],
+    messages: &[CanonicalMessage],
+) -> usize {
+    if distilled_harness_system_prompt(harness).is_none() {
+        return system_slot_bytes(messages);
+    }
+    let rewrites = explain_developer_slot_rewrites(harness, slots, messages);
+    let compacts_skills = slice_has_system_reminder_skills(messages);
+    let mut total = 0usize;
+    for (msg_index, msg) in messages.iter().enumerate() {
+        let compacts_part_skills =
+            compacts_skills && msg.role == crate::canonical::CanonicalRole::User;
+        for (part_index, part) in msg.parts.iter().enumerate() {
+            let CanonicalPart::Text(text) = part else {
+                continue;
+            };
+            let rewrite = rewrites
+                .iter()
+                .find(|rw| (rw.msg_index, rw.part_index) == (msg_index, part_index));
+            let forwarded = match rewrite {
+                Some(DeveloperSlotRewrite {
+                    rewritten: Some(rewritten),
+                    ..
+                }) => rewritten.as_str(),
+                Some(DeveloperSlotRewrite {
+                    rewritten: None, ..
+                }) => continue,
+                None => text.as_str(),
+            };
+            let bytes = match compacts_part_skills
+                .then(|| compact_reminder_skills_text(forwarded))
+                .flatten()
+            {
+                Some(compacted) => system_slot_text_bytes(&compacted),
+                None => system_slot_text_bytes(forwarded),
+            };
+            total = total.saturating_add(bytes);
+        }
+    }
+    total
 }
 
 fn distill_dsh_ptc_prompt(trimmed: &str) -> String {

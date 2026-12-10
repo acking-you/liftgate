@@ -92,17 +92,6 @@ pub(crate) fn estimate_raw_tool_bytes(tools: &[CanonicalToolSpec]) -> usize {
     })
 }
 
-pub(crate) fn measure_system_slot_bytes(messages: &[CanonicalMessage]) -> usize {
-    messages
-        .iter()
-        .flat_map(|m| m.parts.iter())
-        .filter_map(|p| match p {
-            CanonicalPart::Text(t) if t.contains("<developer_instructions>") => Some(t.len()),
-            _ => None,
-        })
-        .sum()
-}
-
 /// Applies the policy's media retention to an outbound copy of the history and logs what it dropped.
 ///
 /// Callers pass the copy they forward; session prefix hashes and stored history keep the original.

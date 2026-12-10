@@ -725,10 +725,9 @@ for raw in sys.stdin:
             .as_deref()
             .is_some_and(|s| s.contains("<api_gateway_bridge_rules>"))
     );
-    assert!(
-        h1.outbound_turn_prompt
-            .as_deref()
-            .is_some_and(|s| s.contains("Inspect README.md"))
+    assert_eq!(
+        h1.effective_system_bytes,
+        h1.effective_system_prompt.as_deref().map_or(0, str::len)
     );
     assert!(
         c1.upstream_wire
@@ -1038,12 +1037,7 @@ async fn gemini_stateless_api_keeps_large_tool_output_inline_by_default_and_spil
     assert!(!default_sum.spill_enabled);
     assert!(forced_sum.spill_enabled);
 
-    for _ in 0..20 {
-        if telemetry.context_captures().records.len() >= 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    telemetry.context_captures_written().await;
     let caps = telemetry.context_captures();
     assert_eq!(caps.records.len(), 2);
     for rec in &caps.records {

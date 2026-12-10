@@ -503,8 +503,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         previous_model,
                         prefix_hash_hex,
                         base_state_hash_hex,
-                        acp_system_append: (!guard.system_append().is_empty())
-                            .then(|| guard.system_append().to_owned()),
+                        acp_system_append: None,
                         tools_delta_xml: tools_delta,
                         distill_harness: req.distillation_harness_with(outbound_harness),
                     };
@@ -654,8 +653,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                         base_state_hash_hex: format_conversation_hash_hex(
                             &routing.base_state_hash_before_reply,
                         ),
-                        acp_system_append: (!guard.system_append().is_empty())
-                            .then(|| guard.system_append().to_owned()),
+                        acp_system_append: None,
                         tools_delta_xml: tools_delta,
                         distill_harness: req.distillation_harness_with(outbound_harness),
                     };
@@ -757,8 +755,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     base_state_hash_hex: format_conversation_hash_hex(
                         &routing.base_state_hash_before_reply,
                     ),
-                    acp_system_append: (!guard.system_append().is_empty())
-                        .then(|| guard.system_append().to_owned()),
+                    acp_system_append: None,
                     tools_delta_xml: directive,
                     distill_harness: None,
                 };

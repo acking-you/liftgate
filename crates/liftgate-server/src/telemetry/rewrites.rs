@@ -89,7 +89,6 @@ pub(super) struct PendingToolResultRewrite {
     pub(super) truncated: bool,
 }
 
-/// Head/tail bounds `raw` within both the per-part and remaining turn rewrite budgets.
 /// Names the origin of a gateway-injected system block from its leading tag.
 pub(super) fn classify_injected_block(text: &str) -> InjectedBlockKind {
     let head = text.trim_start();
@@ -97,11 +96,7 @@ pub(super) fn classify_injected_block(text: &str) -> InjectedBlockKind {
         InjectedBlockKind::WebTools
     } else if head.starts_with("<caller_tool_aliases>") {
         InjectedBlockKind::ToolAliases
-    } else if head.starts_with("<compaction_directive>") {
-        InjectedBlockKind::CompactionDirective
-    } else if head == crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS
-        || head.starts_with("Caller workspace tools bridged by Liftgate on MCP server")
-    {
+    } else if text == crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS {
         InjectedBlockKind::McpServerInstructions
     } else {
         InjectedBlockKind::BridgeRules
