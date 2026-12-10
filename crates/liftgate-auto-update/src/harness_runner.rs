@@ -1,6 +1,6 @@
 //! Supervised non-interactive version probing and update runners for supported coding harnesses.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -174,7 +174,7 @@ pub(crate) async fn gated_pass(
     if exec_res.is_err()
         && !check_only
         && let Some((fallback_cmd, fallback_args)) =
-            detect_package_manager_fallback(target, &resolved)
+            detect_package_manager_fallback(target, &resolved, supervisor, stop_rx).await
     {
         let fb_resolved = ResolvedCommand {
             program: fallback_cmd,
@@ -267,36 +267,137 @@ pub(crate) async fn gated_pass(
     }
 }
 
-fn detect_package_manager_fallback(
+async fn detect_package_manager_fallback(
     target: AutoUpdateTarget,
     resolved: &ResolvedCommand,
+    supervisor: &dyn ChildGroupSupervisor,
+    stop_rx: &watch::Receiver<bool>,
 ) -> Option<(PathBuf, Vec<String>)> {
-    detect_package_manager_fallback_with(target, resolved, find_tool_in_path)
+    let npm_root = if is_claude_npm_candidate(target, resolved) {
+        match find_tool_in_path("npm") {
+            Some(npm) => probe_npm_global_root(&npm, supervisor, stop_rx).await,
+            None => None,
+        }
+    } else {
+        None
+    };
+    detect_package_manager_fallback_with(target, resolved, find_tool_in_path, |_| npm_root.clone())
+}
+
+fn normalize_path_for_match(path: &Path) -> String {
+    canonicalize_clean(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn resolved_has_path_marker(resolved: &ResolvedCommand, marker: &str) -> bool {
+    normalize_path_for_match(&resolved.program).contains(marker)
+        || resolved
+            .prefix_args
+            .iter()
+            .any(|arg| normalize_path_for_match(arg).contains(marker))
+}
+
+fn is_homebrew_path(path_str: &str) -> bool {
+    path_str.contains("/homebrew/")
+        || path_str.contains("/Cellar/")
+        || path_str.contains("/Caskroom/")
+        || path_str.contains("/linuxbrew/")
+}
+
+fn is_claude_npm_candidate(target: AutoUpdateTarget, resolved: &ResolvedCommand) -> bool {
+    if target != AutoUpdateTarget::Claude {
+        return false;
+    }
+    let canon = canonicalize_clean(&resolved.program);
+    if is_homebrew_path(&canon.to_string_lossy()) {
+        return false;
+    }
+    resolved_has_path_marker(resolved, "@anthropic-ai/claude-code")
+        && !resolved_has_path_marker(resolved, "/pnpm/")
+        && !resolved_has_path_marker(resolved, "/.pnpm/")
+        && !resolved_has_path_marker(resolved, "/.bun/")
+        && !resolved_has_path_marker(resolved, "/bun/")
+}
+
+fn resolved_claude_owned_by_npm_root(resolved: &ResolvedCommand, global_root: &Path) -> bool {
+    let normalized_root = normalize_path_for_match(global_root);
+    if normalized_root.is_empty() {
+        return false;
+    }
+    let expected_pkg_root = format!("{normalized_root}/@anthropic-ai/claude-code");
+    let expected_pkg_prefix = format!("{expected_pkg_root}/");
+    let matches_pkg = |path: &Path| {
+        let normalized = normalize_path_for_match(path);
+        normalized == expected_pkg_root || normalized.starts_with(&expected_pkg_prefix)
+    };
+    matches_pkg(&resolved.program) || resolved.prefix_args.iter().any(|arg| matches_pkg(arg))
+}
+
+async fn probe_npm_global_root(
+    npm: &Path,
+    supervisor: &dyn ChildGroupSupervisor,
+    stop_rx: &watch::Receiver<bool>,
+) -> Option<PathBuf> {
+    let mut cmd = Command::new(npm);
+    cmd.args(["root", "-g"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("CI", "1")
+        .env("NONINTERACTIVE", "1")
+        .env("NO_COLOR", "1");
+    supervisor.configure_command(&mut cmd);
+
+    let mut child = cmd.spawn().ok()?;
+    let _group_guard = supervisor.attach_guard(&child);
+
+    let stdout_pipe = child.stdout.take();
+    let read_out = async move {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout_pipe {
+            let _ = out
+                .take(MAX_CHILD_CAPTURE_BYTES)
+                .read_to_end(&mut buf)
+                .await;
+        }
+        buf
+    };
+
+    let mut stop_clone = stop_rx.clone();
+    let wait_fut = async { tokio::join!(read_out, child.wait()) };
+    let outcome = tokio::select! {
+        biased;
+        Ok(_) = stop_clone.wait_for(|&stop| stop) => return None,
+        timed = timeout(VERSION_PROBE_TIMEOUT, wait_fut) => timed,
+    };
+
+    let Ok((out_bytes, Ok(status))) = outcome else {
+        return None;
+    };
+    if !status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out_bytes);
+    let root = stdout
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty())?;
+    Some(PathBuf::from(root))
 }
 
 pub(crate) fn detect_package_manager_fallback_with(
     target: AutoUpdateTarget,
     resolved: &ResolvedCommand,
     find_tool: impl Fn(&str) -> Option<PathBuf>,
+    npm_global_root: impl Fn(&Path) -> Option<PathBuf>,
 ) -> Option<(PathBuf, Vec<String>)> {
     let canon = canonicalize_clean(&resolved.program);
     let path_str = canon.to_string_lossy();
-    let lower_path = path_str.to_ascii_lowercase().replace('\\', "/");
-    let has_path_marker = |marker: &str| {
-        lower_path.contains(marker)
-            || resolved.prefix_args.iter().any(|arg| {
-                canonicalize_clean(arg)
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .replace('\\', "/")
-                    .contains(marker)
-            })
-    };
-
-    let is_homebrew = path_str.contains("/homebrew/")
-        || path_str.contains("/Cellar/")
-        || path_str.contains("/Caskroom/")
-        || path_str.contains("/linuxbrew/");
+    let has_path_marker = |marker: &str| resolved_has_path_marker(resolved, marker);
+    let is_homebrew = is_homebrew_path(&path_str);
 
     if target == AutoUpdateTarget::Claude {
         if is_homebrew {
@@ -305,8 +406,8 @@ pub(crate) fn detect_package_manager_fallback_with(
         }
         // Only fall back to a Node package manager for Claude Code when the resolved
         // binary/script comes from `@anthropic-ai/claude-code`, and only invoke the
-        // package manager that owns the install so native or differently managed
-        // installs are never shadowed by a second global copy.
+        // package manager that owns the install so native, project-local, or
+        // differently prefixed installs are never shadowed by a second global copy.
         if !has_path_marker("@anthropic-ai/claude-code") {
             return None;
         }
@@ -326,12 +427,15 @@ pub(crate) fn detect_package_manager_fallback_with(
                 )
             })
         } else {
-            find_tool("npm").map(|npm| {
-                (
-                    npm,
-                    vec!["install".to_owned(), "-g".to_owned(), pkg.to_owned()],
-                )
-            })
+            let npm = find_tool("npm")?;
+            let global_root = npm_global_root(&npm)?;
+            if !resolved_claude_owned_by_npm_root(resolved, &global_root) {
+                return None;
+            }
+            Some((
+                npm,
+                vec!["install".to_owned(), "-g".to_owned(), pkg.to_owned()],
+            ))
         };
     }
 
