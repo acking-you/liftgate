@@ -231,7 +231,7 @@ pub(super) async fn execute_grok_bot_turn(
     let initial_label = format!("grok-bot:{}:{}", provider_id_str, resolved_model.as_str());
     task_guard.bind_session(&initial_label, false, resolved_model.as_str());
 
-    let raw_system_bytes = measure_system_slot_bytes(&req.messages);
+    let raw_system_bytes = system_slot_bytes(&req.messages);
     let raw_tool_count = req.client_tools.len();
     let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
     let effective_client_tools: Vec<CanonicalToolSpec> = if native_chat {
@@ -309,7 +309,7 @@ pub(super) async fn execute_grok_bot_turn(
     } else {
         req.render_messages_for_outbound(0, None)
     };
-    let forwarded_system_bytes = measure_system_slot_bytes(&rendered_cow);
+    let forwarded_system_bytes = system_slot_bytes(&rendered_cow);
     let (mut sys_blocks, mut conv_msgs) = split_system_and_conversation_messages(
         &rendered_cow,
         resolved.optimization.strip_billing_noise,
@@ -379,7 +379,9 @@ pub(super) async fn execute_grok_bot_turn(
             forwarded,
             sys_blocks
                 .get(harness_sys_block_count..)
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .iter()
+                .map(String::as_str),
         );
     }
 
