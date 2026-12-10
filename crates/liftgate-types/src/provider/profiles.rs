@@ -23,8 +23,8 @@ pub struct ProviderProfileConfig {
     pub command_args: Vec<String>,
     #[serde(default)]
     pub auth: ApiKeySource,
-    /// Optional binding to a named proxy entry in `proxies.json`. When unset (and neither `proxy`
-    /// nor `force_direct_proxy` is set), the instance follows the gateway's default proxy.
+    /// A saved proxy from `proxies.json`. These three fields store one [`ProxyChoice`]: read
+    /// and set them through [`Self::proxy_choice`] and [`Self::set_proxy_choice`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_id: Option<ProxyId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,6 +47,19 @@ pub struct ProviderProfileConfig {
     pub verified_ms: Option<u64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// The outbound proxy an instance uses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProxyChoice {
+    /// The gateway's default proxy, or none when no default is set.
+    Default,
+    /// No proxy, even when a default is set.
+    Direct,
+    /// A saved proxy from `proxies.json`.
+    Saved(ProxyId),
+    /// A proxy URL of its own.
+    Url(ProxyUrl),
 }
 
 impl ProviderProfileConfig {
@@ -85,6 +98,33 @@ impl ProviderProfileConfig {
             verified_ms: None,
             extra: BTreeMap::new(),
         }
+    }
+
+    /// How the instance reaches its upstream. A direct override wins over a saved proxy, which
+    /// wins over a URL of its own.
+    #[must_use]
+    pub fn proxy_choice(&self) -> ProxyChoice {
+        if self.force_direct_proxy {
+            ProxyChoice::Direct
+        } else if let Some(id) = &self.proxy_id {
+            ProxyChoice::Saved(id.clone())
+        } else if let Some(url) = &self.proxy {
+            ProxyChoice::Url(url.clone())
+        } else {
+            ProxyChoice::Default
+        }
+    }
+
+    pub fn set_proxy_choice(&mut self, choice: ProxyChoice) {
+        let (proxy_id, proxy, direct) = match choice {
+            ProxyChoice::Default => (None, None, false),
+            ProxyChoice::Direct => (None, None, true),
+            ProxyChoice::Saved(id) => (Some(id), None, false),
+            ProxyChoice::Url(url) => (None, Some(url), false),
+        };
+        self.proxy_id = proxy_id;
+        self.proxy = proxy;
+        self.force_direct_proxy = direct;
     }
 
     #[must_use]

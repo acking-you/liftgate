@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use liftgate_provider_registry::ProviderRegistryError;
+use liftgate_provider_registry::{ProviderRegistryError, ProxyRegistryError};
 use liftgate_route_graph::ErrorClass;
 use liftgate_routing::{NoRoute, RouteError};
 use liftgate_types::{
@@ -231,16 +231,34 @@ pub enum GatewayError {
         source: ProviderRegistryError,
     },
 
-    /// Invalid or conflicting proxy mutation in `proxies.json` / `providers.json`.
-    #[error("invalid proxy configuration")]
-    ProxyValidation {
-        #[source]
-        source: ProviderRegistryError,
-    },
+    /// A refused change to the saved proxies (`proxies.json`).
+    #[error(transparent)]
+    Proxy { source: ProxyRegistryError },
 
     /// No graph or instance takes the request.
     #[error(transparent)]
     Route(#[from] RouteError),
+}
+
+const fn proxy_status(err: &ProxyRegistryError) -> StatusCode {
+    match err {
+        ProxyRegistryError::Full => StatusCode::BAD_REQUEST,
+        ProxyRegistryError::Unknown { .. } => StatusCode::NOT_FOUND,
+        ProxyRegistryError::Exists { .. } | ProxyRegistryError::InUse { .. } => {
+            StatusCode::CONFLICT
+        }
+        ProxyRegistryError::StateFile(_) => StatusCode::INTERNAL_SERVER_ERROR,
+    }
+}
+
+const fn proxy_kind(err: &ProxyRegistryError) -> (&'static str, &'static str) {
+    match err {
+        ProxyRegistryError::Full => ("invalid_request_error", "proxy_limit_reached"),
+        ProxyRegistryError::Unknown { .. } => ("not_found_error", "proxy_not_found"),
+        ProxyRegistryError::Exists { .. } => ("invalid_request_error", "proxy_exists"),
+        ProxyRegistryError::InUse { .. } => ("invalid_request_error", "proxy_in_use"),
+        ProxyRegistryError::StateFile(_) => ("api_error", "provider_state_error"),
+    }
 }
 
 /// The HTTP status of a routing refusal: `liftgate-routing` has no HTTP.
@@ -270,8 +288,8 @@ impl From<ProviderRegistryError> for GatewayError {
             ProviderRegistryError::UnknownProvider { provider_id } => Self::NotFound {
                 resource: format!("provider:{provider_id}"),
             },
-            ProviderRegistryError::UnknownProxy { proxy_id } => Self::NotFound {
-                resource: format!("proxy:{proxy_id}"),
+            ProviderRegistryError::Proxy(ProxyRegistryError::Unknown { id }) => Self::NotFound {
+                resource: format!("proxy:{id}"),
             },
             ProviderRegistryError::InvalidRouteSpec { spec } => Self::NotFound {
                 resource: format!("provider:{spec}"),
@@ -283,14 +301,16 @@ impl From<ProviderRegistryError> for GatewayError {
             ProviderRegistryError::PreviousResponseNotFound { response_id } => {
                 Self::PreviousResponseNotFound { response_id }
             }
-            source @ (ProviderRegistryError::ProxyLimit { .. }
-            | ProviderRegistryError::ProxyInUse { .. }
-            | ProviderRegistryError::MissingProxyUrl { .. }
-            | ProviderRegistryError::InvalidProxyUrl { .. }) => Self::ProxyValidation { source },
+            ProviderRegistryError::Proxy(
+                source @ (ProxyRegistryError::Full
+                | ProxyRegistryError::Exists { .. }
+                | ProxyRegistryError::InUse { .. }),
+            ) => Self::Proxy { source },
             source @ (ProviderRegistryError::InstanceLimit
             | ProviderRegistryError::CorruptStateFile { .. }
             | ProviderRegistryError::ReadStateFile { .. }
             | ProviderRegistryError::DeleteStateDir { .. }
+            | ProviderRegistryError::Proxy(ProxyRegistryError::StateFile(_))
             | ProviderRegistryError::Persist(_)) => Self::ProviderState { source },
         }
     }
@@ -311,10 +331,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_status(source),
             Self::UpstreamProviderHttp { status, .. } => *status,
             Self::ProviderState { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::ProxyValidation { source } => match source {
-                ProviderRegistryError::ProxyInUse { .. } => StatusCode::CONFLICT,
-                _ => StatusCode::BAD_REQUEST,
-            },
+            Self::Proxy { source } => proxy_status(source),
             Self::Route(err) => route_status(err),
         }
     }
@@ -338,10 +355,7 @@ impl GatewayError {
             Self::SharedAcp { source } => Self::acp_anthropic_status(source),
             Self::UpstreamProviderHttp { status, .. } => *status,
             Self::ProviderState { .. } => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::ProxyValidation { source } => match source {
-                ProviderRegistryError::ProxyInUse { .. } => StatusCode::CONFLICT,
-                _ => StatusCode::BAD_REQUEST,
-            },
+            Self::Proxy { source } => proxy_status(source),
             Self::Route(err) => route_status(err),
         }
     }
@@ -432,21 +446,7 @@ impl GatewayError {
                 ..
             } => (*openai_type, *openai_code),
             Self::ProviderState { .. } => ("api_error", "provider_state_error"),
-            Self::ProxyValidation { source } => match source {
-                ProviderRegistryError::ProxyInUse { .. } => {
-                    ("invalid_request_error", "proxy_in_use")
-                }
-                ProviderRegistryError::ProxyLimit { .. } => {
-                    ("invalid_request_error", "proxy_limit_reached")
-                }
-                ProviderRegistryError::MissingProxyUrl { .. } => {
-                    ("invalid_request_error", "missing_proxy_url")
-                }
-                ProviderRegistryError::InvalidProxyUrl { .. } => {
-                    ("invalid_request_error", "invalid_proxy")
-                }
-                _ => ("invalid_request_error", "invalid_request"),
-            },
+            Self::Proxy { source } => proxy_kind(source),
             Self::Route(err) => route_kind(err),
         }
     }
@@ -461,8 +461,8 @@ impl GatewayError {
             Self::ProviderDisabled { .. }
             | Self::PreviousResponseNotFound { .. }
             | Self::InvalidBody { .. }
-            | Self::Protocol { .. }
-            | Self::ProxyValidation { .. } => "invalid_request_error",
+            | Self::Protocol { .. } => "invalid_request_error",
+            Self::Proxy { source } => proxy_kind(source).0,
             Self::Acp { source } => Self::acp_anthropic_error_type(source),
             Self::SharedAcp { source } => Self::acp_anthropic_error_type(source),
             Self::UpstreamProviderHttp { anthropic_type, .. } => anthropic_type,
@@ -557,7 +557,7 @@ impl GatewayError {
             | Self::InvalidBody { .. }
             | Self::UpstreamProviderHttp { .. }
             | Self::ProviderState { .. }
-            | Self::ProxyValidation { .. }
+            | Self::Proxy { .. }
             | Self::Route(_) => None,
         }
     }
@@ -608,7 +608,7 @@ impl GatewayError {
             | Self::InvalidBody { .. }
             | Self::Protocol { .. }
             | Self::ProviderState { .. }
-            | Self::ProxyValidation { .. }
+            | Self::Proxy { .. }
             | Self::Route(_) => None,
         }
     }
@@ -681,7 +681,7 @@ impl GatewayError {
             Self::SharedAcp { source } => format_error_chain(source.as_ref()),
             Self::UpstreamProviderHttp { message, .. } => message.clone(),
             Self::ProviderState { source } => format_error_chain(source),
-            Self::ProxyValidation { source } => format_error_chain(source),
+            Self::Proxy { source } => format_error_chain(source),
             Self::Route(err) => format!("{err}."),
         }
     }

@@ -332,17 +332,24 @@ pub(crate) fn proxy_body() -> Value {
     })
 }
 
-pub(crate) fn proxy_upsert_body() -> Value {
+pub(crate) fn proxy_create_body() -> Value {
     json!({
         "type": "object",
-        "required": ["id"],
+        "required": ["url"],
         "properties": {
-            "id": { "type": "string", "description": "Proxy id (`^[a-z0-9][a-z0-9_-]{0,63}$`, non-numeric, non-reserved)." },
-            "name": { "type": "string", "description": "Display label." },
-            "url": { "type": "string", "description": "`http://host:port`, `socks5://host:port`, `host:port`, or a port (`7890`). Omit or send the redacted URL on update to preserve stored credentials." },
-            "note": { "type": "string", "description": "Optional note." },
-            "create": { "type": "boolean", "description": "Refuse with 409 when `id` already exists." },
-            "set_default": { "type": "boolean", "description": "Make this proxy the default outbound proxy (or unset it when false)." }
+            "name": { "type": "string", "description": "Display name." },
+            "url": { "type": "string", "description": "`http://host:port`, `socks5://host:port`, `host:port` or a port (`7890`)." },
+            "id": { "type": "string", "description": "Lowercase slug; made from `name` when absent." }
+        }
+    })
+}
+
+pub(crate) fn proxy_edit_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "url": { "type": "string", "description": "New address. The masked address sent back unchanged keeps the stored credentials." }
         }
     })
 }
@@ -351,10 +358,7 @@ pub(crate) fn proxy_default_body() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "proxy_id": {
-                "type": ["string", "null"],
-                "description": "Id of a saved proxy entry, or null / `direct` / `off` for no default proxy."
-            }
+            "proxy_id": { "type": ["string", "null"], "description": "A saved proxy's id, or null for no default." }
         }
     })
 }
@@ -363,13 +367,8 @@ pub(crate) fn proxy_test_body() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "proxy_id": { "type": "string", "description": "Saved proxy id to test." },
-            "url": { "type": "string", "description": "Ad-hoc proxy URL to test (overrides `proxy_id` unless matching its redacted URL)." },
-            "target": {
-                "type": "string",
-                "enum": ["gstatic", "github", "openai", "anthropic", "gemini"],
-                "description": "Allowlisted HTTPS probe target (default `gstatic`)."
-            }
+            "proxy_id": { "type": "string", "description": "A saved proxy." },
+            "url": { "type": "string", "description": "An address to test instead; with `proxy_id`, its masked address keeps the stored credentials." }
         }
     })
 }
@@ -381,11 +380,11 @@ pub(crate) fn provider_proxy_body() -> Value {
         "properties": {
             "mode": {
                 "type": "string",
-                "enum": ["default", "direct", "named", "custom"],
-                "description": "`default` follows the gateway default proxy; `direct` forces no proxy; `named` binds `proxy_id`; `custom` sets an inline `url`."
+                "enum": ["default", "direct", "saved", "url"],
+                "description": "`default` follows the default proxy, `direct` uses none, `saved` uses `proxy_id`, `url` uses `url`."
             },
-            "proxy_id": { "type": "string", "description": "Saved proxy id when `mode` is `named`." },
-            "url": { "type": "string", "description": "Proxy URL when `mode` is `custom`." }
+            "proxy_id": { "type": "string" },
+            "url": { "type": "string" }
         }
     })
 }

@@ -152,27 +152,24 @@ pub fn is_proxy_disable_keyword(raw: &str) -> bool {
     )
 }
 
-/// Maximum length in ASCII bytes of a validated [`ProxyId`].
-pub const MAX_PROXY_ID_BYTES: usize = 64;
-
-/// Returns `true` when `raw` is reserved as a proxy mode or CLI subcommand keyword.
-#[must_use]
-pub fn is_reserved_proxy_keyword(raw: &str) -> bool {
-    let lower = raw.trim().to_ascii_lowercase();
-    is_proxy_disable_keyword(&lower)
-        || matches!(lower.as_str(), "system" | "status" | "inherit" | "custom")
+/// Words that already mean something where a saved proxy's ID goes: turning the proxy off,
+/// following the default, a subcommand (`lg proxy status`), or a fixed path segment
+/// (`/api/proxies/default`, `/api/proxies/test`).
+fn is_reserved_proxy_keyword(lower: &str) -> bool {
+    is_proxy_disable_keyword(lower)
+        || matches!(
+            lower,
+            "default" | "inherit" | "system" | "status" | "test" | "providers"
+        )
 }
 
-/// Validated lowercase ASCII identifier for a named proxy entry (`^[a-z0-9][a-z0-9_-]{0,63}$`,
-/// non-numeric and not a reserved mode keyword).
+/// ID of a saved proxy in `proxies.json`: a lowercase slug (`^[a-z0-9][a-z0-9_-]{0,63}$`) that is
+/// neither all digits (a port) nor a reserved keyword.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ProxyId(Arc<str>);
 
 impl ProxyId {
-    /// Default slug seeded when migrating a single legacy `agy_proxy` setting.
-    pub const DEFAULT_SLUG: &'static str = "default";
-
     pub fn try_new(raw: impl AsRef<str>) -> Result<Self, ProxyIdError> {
         let trimmed = raw.as_ref().trim().to_ascii_lowercase();
         check_id_slug(&trimmed).map_err(|fault| match fault {
@@ -187,12 +184,6 @@ impl ProxyId {
             return Err(ProxyIdError::ReservedKeyword);
         }
         Ok(Self(Arc::from(trimmed)))
-    }
-
-    /// Returns the built-in `"default"` proxy identifier.
-    #[must_use]
-    pub fn default_id() -> Self {
-        Self(Arc::from(Self::DEFAULT_SLUG))
     }
 
     #[must_use]
@@ -307,6 +298,18 @@ impl ProxyUrl {
         self.as_str()
             .split_once("://")
             .is_some_and(|(_, after_scheme)| after_scheme.contains('@'))
+    }
+
+    /// The address after an edit to `edited`. A form that was only ever shown this address
+    /// masked ([`Self::redacted_display`]) sends the mask back unchanged: that keeps this
+    /// address, credentials included.
+    #[must_use]
+    pub fn edited_to(&self, edited: Self) -> Self {
+        if self.has_credentials() && self.redacted_display() == edited.as_str() {
+            self.clone()
+        } else {
+            edited
+        }
     }
 
     /// Formats the proxy URL for logs, UI, and telemetry while masking any embedded `user:pass@` password.

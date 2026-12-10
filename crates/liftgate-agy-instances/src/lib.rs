@@ -426,9 +426,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn builtin_proxy_overrides_use_a_worker_with_the_requested_route() {
+    async fn builtin_instance_shares_the_default_backend_only_with_its_proxy() {
         let (default, _, _) = ShutdownTrackingBackend::new("default");
-        let inherited = ProxyUrl::try_new("http://127.0.0.1:3128").unwrap();
+        let started_with = ProxyUrl::try_new("http://127.0.0.1:3128").unwrap();
         let pool = AgyBackendPool::with_factory(
             default,
             Arc::new(|_, _, proxy| {
@@ -436,40 +436,23 @@ mod tests {
                 Box::pin(async move { Ok::<_, String>(ShutdownTrackingBackend::new(tag).0) })
             }),
         )
-        // The default backend runs with the gateway's proxy.
-        .with_default_proxy(Some(inherited.clone()));
-        let mut profile =
-            ProviderProfileConfig::builtin(ProviderId::agy(), ProviderDriverKind::AgyAcp);
-        assert_eq!(
-            pool.resolve(&profile, None, Some(&inherited))
-                .await
-                .unwrap()
-                .tag,
-            "default"
-        );
-        // The gateway's proxy changed since: the built-in instance gets a backend with it.
+        .with_default_proxy(Some(started_with.clone()));
+        let profile = ProviderProfileConfig::builtin(ProviderId::agy(), ProviderDriverKind::AgyAcp);
+        let tag = |proxy: Option<ProxyUrl>| {
+            let (pool, profile) = (&pool, &profile);
+            async move {
+                pool.resolve(profile, None, proxy.as_ref())
+                    .await
+                    .unwrap()
+                    .tag
+            }
+        };
+        // Whether the gateway's proxy or one the instance chose: the same proxy shares it.
+        assert_eq!(tag(Some(started_with)).await, "default");
+        // Another proxy, or none, gets a backend of its own.
         let changed = ProxyUrl::try_new("http://127.0.0.1:7890").unwrap();
-        assert_eq!(
-            pool.resolve(&profile, None, Some(&changed))
-                .await
-                .unwrap()
-                .tag,
-            "proxied"
-        );
-        profile.proxy = Some(inherited);
-        assert_eq!(
-            pool.resolve(&profile, None, profile.proxy.as_ref())
-                .await
-                .unwrap()
-                .tag,
-            "proxied"
-        );
-        profile.proxy = None;
-        profile.force_direct_proxy = true;
-        assert_eq!(
-            pool.resolve(&profile, None, None).await.unwrap().tag,
-            "direct"
-        );
+        assert_eq!(tag(Some(changed)).await, "proxied");
+        assert_eq!(tag(None).await, "direct");
     }
 
     #[tokio::test]

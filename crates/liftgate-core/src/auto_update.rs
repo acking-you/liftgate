@@ -13,7 +13,7 @@ pub use liftgate_auto_update::{
 use liftgate_auto_update::{
     ChildGroupSupervisor, Fleet, FleetSwitchSnapshot, FleetUpdateBackend, ProbedTargetInfo,
     SweepStatus, TargetSelectionError, build_target_telemetry_rows, persist_target_result_file,
-    probe_all_targets_concurrently, run_harness_target_pass_with_proxy,
+    probe_all_targets_concurrently, run_harness_target_pass,
 };
 use liftgate_executable_path::canonicalize_clean;
 use liftgate_server::{
@@ -309,7 +309,7 @@ pub async fn run_manual_single_target(
         | AutoUpdateTarget::Pi
         | AutoUpdateTarget::Dsh => {
             let (_stop_tx, stop_rx) = watch::channel(false);
-            run_harness_target_pass_with_proxy(
+            run_harness_target_pass(
                 target,
                 check_only,
                 default_proxy.as_ref(),
@@ -511,16 +511,7 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
     }
 
     fn default_proxy(&self) -> Option<liftgate_types::config::ProxyUrl> {
-        self.telemetry
-            .provider_registry()
-            .default_proxy()
-            .or_else(|| {
-                let settings = self.state_paths.read_settings().unwrap_or_default();
-                self.state_paths
-                    .resolve_effective_default_proxy(None, &settings)
-                    .ok()
-                    .flatten()
-            })
+        self.telemetry.provider_registry().default_proxy()
     }
 
     async fn probe_lg_and_agy(
@@ -536,10 +527,8 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
         opts: &FleetAutoUpdateOptions,
         _stop_rx: &watch::Receiver<bool>,
     ) -> (SingleTargetRunResult, Option<PathBuf>) {
-        let settings = self.state_paths.read_settings().unwrap_or_default();
         execute_idle_lg_pass(
             &self.state_paths,
-            &settings,
             &self.live_client,
             &self.pool,
             &self.telemetry,
@@ -765,7 +754,6 @@ async fn run_manual_agy_target(
 
 async fn execute_idle_lg_pass(
     state_paths: &StatePaths,
-    settings: &LiftgateSettings,
     live_client: &Arc<LiveAcpClient>,
     pool: &Arc<SessionPool>,
     telemetry: &Arc<TelemetryHub>,
@@ -786,18 +774,16 @@ async fn execute_idle_lg_pass(
         );
     };
 
-    let mut upg_args = UpgradeArgs::default();
-    let effective_proxy = telemetry.provider_registry().default_proxy().or_else(|| {
-        state_paths
-            .resolve_effective_default_proxy(None, settings)
-            .ok()
-            .flatten()
-    });
-    if upg_args.proxy.is_none()
-        && let Some(px) = &effective_proxy
-    {
-        upg_args.proxy = Some(px.as_str().to_owned());
-    }
+    // Downloads go through the gateway's default proxy, or none.
+    let upg_args = UpgradeArgs {
+        proxy: Some(
+            telemetry
+                .provider_registry()
+                .default_proxy()
+                .map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned()),
+        ),
+        ..UpgradeArgs::default()
+    };
 
     let paths_ref = state_paths.clone();
     let client_ref = Arc::clone(live_client);
@@ -948,17 +934,7 @@ async fn execute_idle_agy_pass(
         };
     };
 
-    let proxy = telemetry
-        .provider_registry()
-        .default_proxy()
-        .or_else(|| {
-            let settings = state_paths.read_settings().unwrap_or_default();
-            state_paths
-                .resolve_effective_default_proxy(None, &settings)
-                .ok()
-                .flatten()
-        })
-        .or_else(|| live_client.agy_proxy().cloned());
+    let proxy = crate::agy_manager::agy_download_proxy(telemetry);
     let bin_path = live_client.binary_path().to_path_buf();
     let manifest = match fetch_agy_manifest(
         opts.agy_manifest_base_url.as_deref(),

@@ -367,7 +367,7 @@ pub(super) async fn handle_get_provider_detail<B: AcpBackend>(
         return invalid_provider_id_response();
     };
     let registry = state.telemetry.provider_registry();
-    let Some(mut profile) = registry.profile(&id) else {
+    let Some(profile) = registry.profile(&id) else {
         return GatewayError::NotFound {
             resource: format!("provider:{id}"),
         }
@@ -376,15 +376,14 @@ pub(super) async fn handle_get_provider_detail<B: AcpBackend>(
     let effective_proxy = registry
         .effective_proxy_for(&profile)
         .map(|p| p.redacted_display().into_owned());
-    if let Some(ref px) = profile.proxy
-        && px.has_credentials()
-    {
-        profile.proxy =
-            liftgate_types::config::ProxyUrl::try_new(px.redacted_display().as_ref()).ok();
+    // The editor sends the masked address back unchanged, which keeps the stored one.
+    let mut shown = json!(profile);
+    if let (Some(url), Some(fields)) = (&profile.proxy, shown.as_object_mut()) {
+        fields.insert("proxy".to_owned(), json!(url.redacted_display()));
     }
     let resolved_data_dir = registry.resolved_data_dir(&profile);
     Json(json!({
-        "profile": profile,
+        "profile": shown,
         "builtin": liftgate_types::provider::ProviderId::is_builtin_id_or_alias(id.as_str()),
         "has_stored_key": registry.has_stored_key(&id),
         "status": registry.readiness(&id),

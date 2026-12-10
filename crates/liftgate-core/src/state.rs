@@ -9,7 +9,7 @@ pub use liftgate_auto_update::{
 };
 use liftgate_auto_update::{LedgerError, read_ledger_file, write_ledger_file_atomic};
 use liftgate_executable_path::{canonicalize_clean, is_executable_file, resolve_agy_binary};
-use liftgate_proxy_registry::{PROXIES_FILE, ProxyRegistryConfig};
+use liftgate_proxy_registry::{PROXIES_FILE, ProxyRegistryConfig, ProxyRegistryError};
 use liftgate_types::config::{
     AutoUpdateIntervalMins, AutoUpdateTarget, CacheHitThresholdBps, ContextCaptureDiskMib,
     ContextCaptureRecordLimit, DEFAULT_CHANNEL_CAPACITY, DEFAULT_MAX_BODY_BYTES,
@@ -134,41 +134,38 @@ impl StatePaths {
         self.root.join("credentials.json")
     }
 
-    /// Owner-only (`0600`) named outbound proxy registry (`~/.liftgate/proxies.json`).
+    /// Owner-only (`0600`) saved outbound proxies (`~/.liftgate/proxies.json`).
     #[must_use]
     pub fn proxies_file(&self) -> PathBuf {
         self.root.join(PROXIES_FILE)
     }
 
-    /// Reads `~/.liftgate/proxies.json`, seeding from `settings.agy_proxy` when absent.
-    #[must_use]
-    pub fn read_proxy_registry(&self, settings: &LiftgateSettings) -> ProxyRegistryConfig {
-        ProxyRegistryConfig::load_lenient_or_legacy(
-            &self.proxies_file(),
-            settings.agy_proxy.clone(),
-        )
+    /// The saved proxies; until `proxies.json` exists, `settings.json`'s `agy_proxy` seeds them.
+    pub fn read_proxies(
+        &self,
+        settings: &LiftgateSettings,
+    ) -> Result<ProxyRegistryConfig, CliError> {
+        ProxyRegistryConfig::load(&self.proxies_file(), settings.agy_proxy.clone())
+            .map_err(|err| CliError::ProviderRegistry { source: err.into() })
     }
 
-    /// Resolves the effective default outbound proxy (`CLI/env override` -> `proxies.json` -> `settings.json` -> `None`),
-    /// allowing `cli_override` to name either a saved [`ProxyId`], a proxy URL/port, or `off`.
+    /// The default outbound proxy: `cli_override` (`--agy-proxy`, `AGY_PROXY`: a URL, a port, a
+    /// saved proxy's ID or `off`) when given, else the saved default.
     pub fn resolve_effective_default_proxy(
         &self,
         cli_override: Option<&str>,
         settings: &LiftgateSettings,
     ) -> Result<Option<ProxyUrl>, CliError> {
-        let proxies = self.read_proxy_registry(settings);
-        if let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) {
-            if is_proxy_disable_keyword(raw) {
-                return Ok(None);
-            }
-            if let Ok(pid) = ProxyId::try_new(raw)
-                && let Some(entry) = proxies.get(&pid)
-            {
-                return Ok(Some(entry.url.clone()));
-            }
-            return Ok(Some(ProxyUrl::try_new(raw)?));
+        let proxies = self.read_proxies(settings)?;
+        let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(proxies.default_url().cloned());
+        };
+        if is_proxy_disable_keyword(raw) {
+            return Ok(None);
         }
-        Ok(proxies.default_url())
+        match parse_proxy_arg(raw, |id| proxies.get(id).map(|saved| saved.url.clone()))? {
+            ProxyArg::Saved(url) | ProxyArg::Address(url) => Ok(Some(url)),
+        }
     }
 
     /// Reads `~/.liftgate/providers.json`, falling back to normalized built-in defaults when absent.
@@ -675,18 +672,28 @@ pub fn ambient_gateway_api_key() -> Option<String> {
     )
 }
 
-/// Resolves the effective outbound `agy` proxy (`CLI/env override` -> `settings.json` -> `None`).
-pub fn resolve_effective_agy_proxy(
-    cli_override: Option<&str>,
-    settings: &LiftgateSettings,
-) -> Result<Option<ProxyUrl>, CliError> {
-    if let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) {
-        if is_proxy_disable_keyword(raw) {
-            return Ok(None);
-        }
-        return Ok(Some(ProxyUrl::try_new(raw)?));
-    }
-    Ok(settings.agy_proxy.clone())
+/// A proxy named on the command line (`--agy-proxy`, `lg proxy`, `--proxy`).
+pub(crate) enum ProxyArg<T> {
+    /// What `lookup` found for a saved proxy's ID.
+    Saved(T),
+    Address(ProxyUrl),
+}
+
+/// `raw` as a saved proxy's ID (found by `lookup`) or an address. A value that can only be an ID
+/// (no `.`, `:` or `/`) names a saved proxy, so a mistyped ID is an error, never a host name.
+pub(crate) fn parse_proxy_arg<T>(
+    raw: &str,
+    lookup: impl FnOnce(&ProxyId) -> Option<T>,
+) -> Result<ProxyArg<T>, CliError> {
+    let Ok(id) = ProxyId::try_new(raw) else {
+        return Ok(ProxyArg::Address(ProxyUrl::try_new(raw)?));
+    };
+    let found = lookup(&id);
+    found
+        .map(ProxyArg::Saved)
+        .ok_or_else(|| CliError::ProviderRegistry {
+            source: ProxyRegistryError::Unknown { id }.into(),
+        })
 }
 
 /// Resolves the effective background idle `agy` auto-update toggle (`true` by default).

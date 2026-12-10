@@ -12,7 +12,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use liftgate_types::{
     acp::AcpUsage,
@@ -429,20 +429,17 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         )
         .route(
             "/api/proxies",
-            get(handle_get_proxies::<B>).post(handle_upsert_proxy::<B>),
+            get(handle_get_proxies::<B>).post(handle_create_proxy::<B>),
         )
-        .route(
-            "/api/proxies/default",
-            axum::routing::put(handle_set_default_proxy::<B>),
-        )
+        .route("/api/proxies/default", put(handle_set_default_proxy::<B>))
         .route("/api/proxies/test", post(handle_test_proxy::<B>))
         .route(
             "/api/proxies/{proxy_id}",
-            axum::routing::delete(handle_delete_proxy::<B>),
+            put(handle_update_proxy::<B>).delete(handle_delete_proxy::<B>),
         )
         .route(
             "/api/proxies/providers/{provider_id}",
-            axum::routing::put(handle_set_provider_proxy::<B>),
+            put(handle_set_provider_proxy::<B>),
         )
         .route("/api/fragments", get(handle_list_fragments::<B>))
         .route(

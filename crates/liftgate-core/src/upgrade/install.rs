@@ -657,13 +657,13 @@ async fn restart_legacy_binary(
         .map_err(|source| CliError::DaemonSpawn { source })?;
     Ok(status.success())
 }
+
+/// `--proxy`, else `AGY_PROXY`, else the default proxy.
 fn resolve_upgrade_proxy(
     state_paths: &StatePaths,
     cli_proxy: Option<&str>,
 ) -> Result<Option<liftgate_types::config::ProxyUrl>, CliError> {
-    let settings = state_paths.read_settings().unwrap_or_default();
-    let override_raw = cli_proxy
-        .map(str::to_owned)
-        .or_else(|| std::env::var("AGY_PROXY").ok());
-    state_paths.resolve_effective_default_proxy(override_raw.as_deref(), &settings)
+    let settings = state_paths.read_settings()?;
+    let env_proxy = std::env::var("AGY_PROXY").ok();
+    state_paths.resolve_effective_default_proxy(cli_proxy.or(env_proxy.as_deref()), &settings)
 }

@@ -14,10 +14,10 @@ use liftgate_server::provider_runtime::{
     ProviderProbeReport, ProviderRegistryError, ProviderRuntimeRegistry, ProviderSnapshot,
     RemovedStateDir,
 };
-use liftgate_types::config::{ModelId, ProxyId, ProxyUrl};
+use liftgate_types::config::{ModelId, ProxyUrl, is_proxy_disable_keyword};
 use liftgate_types::provider::{
     ApiKeySource, OptimizationMode, OptimizationPolicy, ProviderCapabilities, ProviderDriverKind,
-    ProviderId, ProviderProfileConfig, context_limits_for_driver,
+    ProviderId, ProviderProfileConfig, ProxyChoice, context_limits_for_driver,
 };
 use liftgate_types::telemetry::{
     GatewayTelemetrySnapshot, ProviderReadiness, ProviderTelemetrySummary,
@@ -32,7 +32,8 @@ use crate::client::GatewayClient;
 use crate::daemon::{is_pid_alive, resolve_client_api_key};
 use crate::error::{CliError, GatewayTransportError};
 use crate::state::{
-    EffectiveTargetMode, StatePaths, resolve_effective_agy_bin, resolve_effective_target_mode,
+    EffectiveTargetMode, ProxyArg, StatePaths, parse_proxy_arg, resolve_effective_agy_bin,
+    resolve_effective_target_mode,
 };
 
 const MAX_STDIN_SECRET_BYTES: u64 = 16 * 1024;
@@ -328,27 +329,31 @@ pub async fn gateway_link(state_paths: &StatePaths) -> Result<GatewayLink, CliEr
 }
 
 pub fn load_local_registry(state_paths: &StatePaths) -> Result<ProviderRuntimeRegistry, CliError> {
-    load_local_registry_with_proxy(state_paths, None)
+    load_registry_with_proxy(state_paths, &ModelId::fallback_primary(), None)
 }
 
-/// The local registry, with `proxy` (as `--agy-proxy` takes it, `off` for none) in place of
-/// the saved default proxy.
-fn load_local_registry_with_proxy(
+/// The local registry. `proxy` (`--agy-proxy`, `AGY_PROXY`: a URL, a port, a saved proxy's ID
+/// or `off`) stands in for the saved default proxy for this process when it names another one.
+pub(crate) fn load_registry_with_proxy(
     state_paths: &StatePaths,
+    fallback_agy_model: &ModelId,
     proxy: Option<&str>,
 ) -> Result<ProviderRuntimeRegistry, CliError> {
     let settings = state_paths.read_settings()?;
-    let runtime_override = match proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(state_paths.resolve_effective_default_proxy(Some(raw), &settings)?),
-        None => None,
-    };
-    ProviderRuntimeRegistry::load_from_dir_with_override(
+    let registry = ProviderRuntimeRegistry::load_from_dir(
         state_paths.root(),
-        &ModelId::fallback_primary(),
-        settings.agy_proxy,
-        runtime_override,
+        fallback_agy_model,
+        settings.agy_proxy.clone(),
     )
-    .map_err(registry_error)
+    .map_err(registry_error)?;
+    if let Some(raw) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        let started_with = state_paths.resolve_effective_default_proxy(Some(raw), &settings)?;
+        // The managed gateway is started with the saved default: that is no override.
+        if started_with != registry.saved_default_proxy() {
+            registry.set_startup_proxy(started_with);
+        }
+    }
+    Ok(registry)
 }
 
 pub(crate) const fn registry_error(source: ProviderRegistryError) -> CliError {

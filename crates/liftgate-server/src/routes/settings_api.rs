@@ -1,6 +1,6 @@
 //! `/api/settings/default-model` and `/api/settings/proxy`: the gateway's default model and the
 //! outbound proxy instances without one of their own use. Both change at once, while the
-//! gateway runs, and are kept in `settings.json` (and the managed gateway's `daemon.json`).
+//! gateway runs; the model is kept in `settings.json`, the proxy in `proxies.json`.
 //! Reads need the gateway key when it has one; writes also keep the same-origin guard.
 #![expect(
     clippy::result_large_err,
@@ -105,9 +105,9 @@ struct ProxyBody {
     proxy: Option<String>,
 }
 
-/// Changes the outbound proxy. Requests from now on use it: an `agy` instance whose proxy
-/// changed starts a new process at its next request, and turns already running finish as they
-/// started.
+/// Makes the saved proxy with this address the default (saving it first when new), or leaves no
+/// default. Requests from now on use it: an `agy` instance whose proxy changed starts a new
+/// process at its next request.
 pub(super) async fn handle_set_proxy<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
@@ -133,11 +133,11 @@ pub(super) async fn handle_set_proxy<B: AcpBackend>(
         })?),
     };
     let registry = state.telemetry.provider_registry();
-    let prev = snapshot_provider_revisions(&registry);
-    let effective = write_off_workers(Arc::clone(&registry), move |r| {
+    let before = revisions(&registry);
+    write_off_workers(Arc::clone(&registry), move |r| {
         r.set_default_proxy_url(next)
     })
     .await?;
-    reconcile_runtimes_after_proxy_mutation(&state, prev).await;
-    Ok(Json(proxy_view(effective.as_ref())).into_response())
+    apply_proxy_change(&state, before).await;
+    Ok(Json(proxy_view(registry.default_proxy().as_ref())).into_response())
 }

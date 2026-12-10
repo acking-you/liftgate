@@ -231,23 +231,6 @@ impl ProviderRuntimeRegistry {
             .map(Self::from_registry)
     }
 
-    /// Loads `providers.json`, `credentials.json` and `proxies.json` from `state_dir` with an
-    /// optional process-scoped `--agy-proxy` / `AGY_PROXY` override layered over `proxies.json`.
-    pub fn load_from_dir_with_override(
-        state_dir: &Path,
-        fallback_agy_model: &ModelId,
-        legacy_default_proxy: Option<ProxyUrl>,
-        runtime_proxy_override: Option<Option<ProxyUrl>>,
-    ) -> Result<Self, ProviderRegistryError> {
-        ProviderRegistry::load_from_dir_with_override(
-            state_dir,
-            fallback_agy_model,
-            legacy_default_proxy,
-            runtime_proxy_override,
-        )
-        .map(Self::from_registry)
-    }
-
     #[must_use]
     pub fn from_registry(core: ProviderRegistry) -> Self {
         let routing = liftgate_routing::Routing::open(

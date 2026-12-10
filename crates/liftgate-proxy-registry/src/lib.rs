@@ -1,195 +1,115 @@
-//! Multi-proxy configuration model, credential-preserving mutations, legacy `agy_proxy`
-//! migration, and owner-only (`0600`) persistence (`proxies.json`).
+//! Saved outbound proxies (`proxies.json`): which one is the default, edits that keep stored
+//! credentials, and the seed from the single `agy_proxy` setting of earlier versions.
 //!
-//! This crate takes no async runtime, HTTP client, or subprocess dependency.
+//! No async runtime, HTTP client or subprocess.
 
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use liftgate_state_file::{
-    StateFileError, read_json_lenient, read_json_strict, write_json_private,
-};
+use liftgate_state_file::{StateFileError, read_json_strict, write_json_private};
 use liftgate_types::config::{ProxyId, ProxyUrl};
-use liftgate_types::error::ValidationError;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// File name inside the Liftgate state directory (`~/.liftgate/proxies.json`).
 pub const PROXIES_FILE: &str = "proxies.json";
 
-/// Maximum number of named proxy entries stored in [`ProxyRegistryConfig`].
+/// Most proxies `proxies.json` keeps.
 pub const MAX_PROXIES: usize = 64;
 
-/// Maximum display-name length in characters for a [`ProxyEntry`].
-pub const MAX_PROXY_NAME_CHARS: usize = 128;
+/// Longest proxy name kept, in characters.
+pub const MAX_PROXY_NAME_CHARS: usize = 64;
 
-/// Maximum optional note length in characters for a [`ProxyEntry`].
-pub const MAX_PROXY_NOTE_CHARS: usize = 512;
+/// Longest ID made from a name, so that a `-N` suffix still fits the ID limit.
+const MAX_ID_STEM_BYTES: usize = 48;
 
-/// Typed failures of proxy registry validation and persistence.
 #[derive(Debug, Error)]
 pub enum ProxyRegistryError {
-    #[error("proxy list limit of {max} entries reached")]
-    ProxyLimit { max: usize },
+    #[error("at most {MAX_PROXIES} proxies can be saved")]
+    Full,
 
-    #[error("unknown proxy `{proxy_id}`")]
-    UnknownProxy { proxy_id: String },
+    #[error("no saved proxy `{id}`")]
+    Unknown { id: ProxyId },
 
-    #[error("proxy `{proxy_id}` requires a valid proxy URL")]
-    MissingUrl { proxy_id: String },
+    #[error("a saved proxy is already called `{id}`")]
+    Exists { id: ProxyId },
 
-    #[error("invalid proxy URL `{value}`")]
-    InvalidUrl {
-        value: String,
-        #[source]
-        source: ValidationError,
-    },
+    #[error("proxy `{id}` is used by {}", instances.join(", "))]
+    InUse { id: ProxyId, instances: Vec<String> },
 
     #[error(transparent)]
     StateFile(#[from] StateFileError),
 }
 
-/// Persisted definition of a single named outbound proxy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyEntry {
     pub id: ProxyId,
     #[serde(default)]
     pub name: String,
     pub url: ProxyUrl,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-impl ProxyEntry {
-    /// Display label falling back to the entry's ID when `name` is empty.
-    #[must_use]
-    pub fn display_name(&self) -> &str {
-        let trimmed = self.name.trim();
-        if trimmed.is_empty() {
-            self.id.as_str()
-        } else {
-            trimmed
-        }
-    }
-
-    fn normalized(mut self) -> Self {
-        self.name = truncate_trimmed(&self.name, MAX_PROXY_NAME_CHARS);
-        if self.name.is_empty() {
-            self.name = self.id.as_str().to_owned();
-        }
-        self.note = self
-            .note
-            .as_deref()
-            .map(|n| truncate_trimmed(n, MAX_PROXY_NOTE_CHARS))
-            .filter(|n| !n.is_empty());
-        self
-    }
-}
-
-/// Redacted wire representation of a [`ProxyEntry`] safe to return over HTTP and logs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProxyEntryView {
-    pub id: String,
+/// A saved proxy as the API shows it: the password in its address is masked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProxyView {
+    pub id: ProxyId,
     pub name: String,
     pub url: String,
     pub has_credentials: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
     pub is_default: bool,
 }
 
-/// Input payload for creating or updating a [`ProxyEntry`].
-#[derive(Clone, Debug)]
-pub struct ProxyUpsertInput {
-    pub id: ProxyId,
-    pub name: Option<String>,
-    /// Raw proxy URL specification (`7890`, `127.0.0.1:7890`, `http://...`, `socks5://...`).
-    /// When updating an existing entry, `None`, empty, or the existing entry's redacted URL
-    /// preserves the stored [`ProxyUrl`] (including any embedded credentials).
-    pub url: Option<String>,
-    pub note: Option<String>,
-}
-
-/// Persisted multi-proxy registry configuration (`~/.liftgate/proxies.json`).
+/// `~/.liftgate/proxies.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxyRegistryConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_proxy_id: Option<ProxyId>,
+    default_proxy_id: Option<ProxyId>,
     #[serde(default)]
-    pub proxies: Vec<ProxyEntry>,
+    proxies: Vec<ProxyEntry>,
     #[serde(flatten)]
-    pub extra: BTreeMap<String, serde_json::Value>,
+    extra: BTreeMap<String, serde_json::Value>,
 }
 
 impl ProxyRegistryConfig {
-    /// Seeds a registry from an existing single `agy_proxy` setting when `proxies.json` does not exist yet.
-    #[must_use]
-    pub fn from_legacy_default(legacy: Option<ProxyUrl>) -> Self {
-        let Some(url) = legacy else {
-            return Self::default();
-        };
-        let id = ProxyId::default_id();
-        Self {
-            default_proxy_id: Some(id.clone()),
-            proxies: vec![ProxyEntry {
-                id,
-                name: "Default".to_owned(),
-                url,
-                note: None,
-                extra: BTreeMap::new(),
-            }],
-            extra: BTreeMap::new(),
-        }
+    /// The registry before `proxies.json` exists: the `agy_proxy` setting of earlier versions, if
+    /// any, saved and made the default.
+    pub fn from_legacy(legacy: Option<ProxyUrl>) -> Result<Self, ProxyRegistryError> {
+        let mut cfg = Self::default();
+        cfg.set_default_url(legacy)?;
+        Ok(cfg)
     }
 
-    ///Strictly reads `proxies.json` at `path`, seeding from `legacy` when the file is absent.
-    /// A present but unparsable file returns an error and is never overwritten.
-    pub fn load_from_path_or_legacy(
-        path: &Path,
-        legacy: Option<ProxyUrl>,
-    ) -> Result<Self, ProxyRegistryError> {
+    /// Reads `path`, or seeds from `legacy` when it does not exist. A file that does not parse
+    /// is an error and is never replaced.
+    pub fn load(path: &Path, legacy: Option<ProxyUrl>) -> Result<Self, ProxyRegistryError> {
         match read_json_strict::<Self>(path)? {
             Some(cfg) => Ok(cfg.normalized()),
-            None => Ok(Self::from_legacy_default(legacy)),
+            None => Self::from_legacy(legacy),
         }
     }
 
-    /// Leniently reads `proxies.json` at `path` for read-only CLI helpers, falling back to `legacy`.
-    #[must_use]
-    pub fn load_lenient_or_legacy(path: &Path, legacy: Option<ProxyUrl>) -> Self {
-        match read_json_lenient::<Self>(path) {
-            Some(cfg) => cfg.normalized(),
-            None if path.exists() => Self::from_legacy_default(legacy),
-            None => Self::from_legacy_default(legacy),
-        }
+    /// Replaces `path` atomically, readable by its owner only.
+    pub fn save(&self, path: &Path) -> Result<(), ProxyRegistryError> {
+        Ok(write_json_private(path, self)?)
     }
 
-    /// Atomically persists this configuration to `path` with owner-only (`0600`) permissions.
-    pub fn save_to_path(&self, path: &Path) -> Result<(), ProxyRegistryError> {
-        write_json_private(path, self)?;
-        Ok(())
-    }
-
-    /// Deduplicates IDs, trims fields, bounds list length, and clears any dangling `default_proxy_id`.
+    /// Drops repeated IDs and entries past [`MAX_PROXIES`], and a default that names no entry.
     #[must_use]
     pub fn normalized(mut self) -> Self {
         let mut seen = HashSet::with_capacity(self.proxies.len());
-        let mut clean = Vec::with_capacity(self.proxies.len().min(MAX_PROXIES));
-        for entry in self.proxies {
-            if clean.len() >= MAX_PROXIES {
-                break;
-            }
-            if seen.insert(entry.id.clone()) {
-                clean.push(entry.normalized());
-            }
+        self.proxies.retain(|p| seen.insert(p.id.clone()));
+        self.proxies.truncate(MAX_PROXIES);
+        for entry in &mut self.proxies {
+            entry.name = clean_name(&entry.name, &entry.url);
         }
-        self.proxies = clean;
-        if let Some(ref def_id) = self.default_proxy_id
-            && !self.proxies.iter().any(|p| &p.id == def_id)
+        if self
+            .default_proxy_id
+            .as_ref()
+            .is_some_and(|id| self.get(id).is_none())
         {
             self.default_proxy_id = None;
         }
@@ -202,296 +122,244 @@ impl ProxyRegistryConfig {
     }
 
     #[must_use]
-    pub fn default_entry(&self) -> Option<&ProxyEntry> {
-        self.default_proxy_id.as_ref().and_then(|id| self.get(id))
+    pub fn default_id(&self) -> Option<&ProxyId> {
+        self.default_proxy_id.as_ref()
     }
 
     #[must_use]
-    pub fn default_url(&self) -> Option<ProxyUrl> {
-        self.default_entry().map(|e| e.url.clone())
+    pub fn default_url(&self) -> Option<&ProxyUrl> {
+        self.default_id()
+            .and_then(|id| self.get(id))
+            .map(|e| &e.url)
     }
 
-    /// Redacted views of every configured proxy in list order.
     #[must_use]
-    pub fn views(&self) -> Vec<ProxyEntryView> {
+    pub fn views(&self) -> Vec<ProxyView> {
         self.proxies
             .iter()
-            .map(|entry| ProxyEntryView {
-                id: entry.id.as_str().to_owned(),
-                name: entry.display_name().to_owned(),
+            .map(|entry| ProxyView {
+                id: entry.id.clone(),
+                name: entry.name.clone(),
                 url: entry.url.redacted_display().into_owned(),
                 has_credentials: entry.url.has_credentials(),
-                note: entry.note.clone(),
                 is_default: self.default_proxy_id.as_ref() == Some(&entry.id),
             })
             .collect()
     }
 
-    /// Inserts or updates a [`ProxyEntry`].
-    ///
-    /// Returns `Ok(false)` when `create_only` is `true` and `input.id` already exists.
-    pub fn upsert(
+    /// Saves a new proxy under `id`, or under an ID made from `name` when `id` is `None`.
+    pub fn create(
         &mut self,
-        input: ProxyUpsertInput,
-        create_only: bool,
-        set_default: Option<bool>,
-    ) -> Result<bool, ProxyRegistryError> {
-        let existing_idx = self.proxies.iter().position(|p| p.id == input.id);
-        if create_only && existing_idx.is_some() {
-            return Ok(false);
-        }
-        if existing_idx.is_none() && self.proxies.len() >= MAX_PROXIES {
-            return Err(ProxyRegistryError::ProxyLimit { max: MAX_PROXIES });
-        }
-
-        let raw_url = input
-            .url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-
-        if let Some(idx) = existing_idx
-            && let Some(existing) = self.proxies.get_mut(idx)
-        {
-            if let Some(raw) = raw_url {
-                // Preserve stored credentials when the caller echoes back the redacted display URL.
-                if !(existing.url.has_credentials() && existing.url.redacted_display() == raw) {
-                    existing.url = ProxyUrl::try_new(raw).map_err(|source| {
-                        ProxyRegistryError::InvalidUrl {
-                            value: raw.to_owned(),
-                            source,
-                        }
-                    })?;
-                }
-            }
-            if let Some(name) = input.name {
-                existing.name = truncate_trimmed(&name, MAX_PROXY_NAME_CHARS);
-                if existing.name.is_empty() {
-                    existing.name = existing.id.as_str().to_owned();
-                }
-            }
-            if let Some(note) = input.note {
-                let trimmed = truncate_trimmed(&note, MAX_PROXY_NOTE_CHARS);
-                existing.note = (!trimmed.is_empty()).then_some(trimmed);
-            }
-        } else {
-            let Some(raw) = raw_url else {
-                return Err(ProxyRegistryError::MissingUrl {
-                    proxy_id: input.id.as_str().to_owned(),
-                });
-            };
-            let url = ProxyUrl::try_new(raw).map_err(|source| ProxyRegistryError::InvalidUrl {
-                value: raw.to_owned(),
-                source,
-            })?;
-            let name = input
-                .name
-                .as_deref()
-                .map(|n| truncate_trimmed(n, MAX_PROXY_NAME_CHARS))
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| input.id.as_str().to_owned());
-            let note = input
-                .note
-                .as_deref()
-                .map(|n| truncate_trimmed(n, MAX_PROXY_NOTE_CHARS))
-                .filter(|n| !n.is_empty());
-            self.proxies.push(ProxyEntry {
-                id: input.id.clone(),
-                name,
-                url,
-                note,
-                extra: BTreeMap::new(),
-            });
-        }
-
-        match set_default {
-            Some(true) => self.default_proxy_id = Some(input.id),
-            Some(false) if self.default_proxy_id.as_ref() == Some(&input.id) => {
-                self.default_proxy_id = None;
-            }
-            Some(false) | None => {}
-        }
-        Ok(true)
-    }
-
-    /// Removes `id` from `proxies` and clears `default_proxy_id` if it pointed to `id`.
-    pub fn remove(&mut self, id: &ProxyId) -> bool {
-        let before = self.proxies.len();
-        self.proxies.retain(|p| &p.id != id);
-        if self.default_proxy_id.as_ref() == Some(id) {
-            self.default_proxy_id = None;
-        }
-        self.proxies.len() != before
-    }
-
-    /// Selects `id` as the default proxy, or clears the default proxy when `None`.
-    pub fn set_default_id(&mut self, id: Option<&ProxyId>) -> Result<(), ProxyRegistryError> {
-        match id {
-            None => {
-                self.default_proxy_id = None;
-                Ok(())
-            }
-            Some(target) => {
-                if self.get(target).is_none() {
-                    return Err(ProxyRegistryError::UnknownProxy {
-                        proxy_id: target.as_str().to_owned(),
-                    });
-                }
-                self.default_proxy_id = Some(target.clone());
-                Ok(())
-            }
-        }
-    }
-
-    /// Backwards-compatible single-URL default setter (`PUT /api/settings/proxy`, `lg proxy <url|off>`).
-    ///
-    /// - `None`: clears `default_proxy_id` while preserving all saved proxy entries.
-    /// - `Some(url)`: selects an existing entry with the same `url`, or allocates a new entry
-    ///   (`"default"`, `"proxy-2"`, …) and makes it the default.
-    pub fn set_default_url(
-        &mut self,
-        url: Option<ProxyUrl>,
-    ) -> Result<Option<ProxyId>, ProxyRegistryError> {
-        let Some(url) = url else {
-            self.default_proxy_id = None;
-            return Ok(None);
-        };
-        if let Some(existing) = self.proxies.iter().find(|p| p.url == url) {
-            let id = existing.id.clone();
-            self.default_proxy_id = Some(id.clone());
-            return Ok(Some(id));
-        }
+        id: Option<ProxyId>,
+        name: &str,
+        url: ProxyUrl,
+    ) -> Result<ProxyId, ProxyRegistryError> {
         if self.proxies.len() >= MAX_PROXIES {
-            return Err(ProxyRegistryError::ProxyLimit { max: MAX_PROXIES });
+            return Err(ProxyRegistryError::Full);
         }
-        let id = self.fresh_proxy_id()?;
-        let name = if id.as_str() == ProxyId::DEFAULT_SLUG {
-            "Default".to_owned()
-        } else {
-            id.as_str().to_owned()
+        let id = match id {
+            Some(id) if self.get(&id).is_some() => return Err(ProxyRegistryError::Exists { id }),
+            Some(id) => id,
+            None => self.free_id(name).ok_or(ProxyRegistryError::Full)?,
         };
         self.proxies.push(ProxyEntry {
             id: id.clone(),
-            name,
+            name: clean_name(name, &url),
             url,
-            note: None,
             extra: BTreeMap::new(),
         });
-        self.default_proxy_id = Some(id.clone());
-        Ok(Some(id))
+        Ok(id)
     }
 
-    fn fresh_proxy_id(&self) -> Result<ProxyId, ProxyRegistryError> {
-        let default_cand = ProxyId::default_id();
-        if self.get(&default_cand).is_none() {
-            return Ok(default_cand);
+    /// Renames proxy `id` and/or changes its address ([`ProxyUrl::edited_to`] keeps stored
+    /// credentials when the masked address comes back).
+    pub fn update(
+        &mut self,
+        id: &ProxyId,
+        name: Option<&str>,
+        url: Option<ProxyUrl>,
+    ) -> Result<(), ProxyRegistryError> {
+        let entry = self
+            .proxies
+            .iter_mut()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| ProxyRegistryError::Unknown { id: id.clone() })?;
+        if let Some(url) = url {
+            entry.url = entry.url.edited_to(url);
         }
-        for n in 2..=65_535_u32 {
-            if let Ok(cand) = ProxyId::try_new(format!("proxy-{n}"))
-                && self.get(&cand).is_none()
-            {
-                return Ok(cand);
-            }
+        if let Some(name) = name {
+            entry.name = clean_name(name, &entry.url);
         }
-        Err(ProxyRegistryError::ProxyLimit { max: MAX_PROXIES })
+        Ok(())
+    }
+
+    /// Deletes proxy `id`; when it was the default, there is none afterwards.
+    pub fn remove(&mut self, id: &ProxyId) -> Result<(), ProxyRegistryError> {
+        let before = self.proxies.len();
+        self.proxies.retain(|p| &p.id != id);
+        if self.proxies.len() == before {
+            return Err(ProxyRegistryError::Unknown { id: id.clone() });
+        }
+        if self.default_proxy_id.as_ref() == Some(id) {
+            self.default_proxy_id = None;
+        }
+        Ok(())
+    }
+
+    /// Makes proxy `id` the default, or leaves no default (`None`: instances that follow it
+    /// connect directly).
+    pub fn set_default(&mut self, id: Option<&ProxyId>) -> Result<(), ProxyRegistryError> {
+        if let Some(id) = id
+            && self.get(id).is_none()
+        {
+            return Err(ProxyRegistryError::Unknown { id: id.clone() });
+        }
+        self.default_proxy_id = id.cloned();
+        Ok(())
+    }
+
+    /// Makes the saved proxy with address `url` the default, saving one first when none has it
+    /// (`lg proxy <url>`, `PUT /api/settings/proxy`). `None` leaves no default and keeps every
+    /// saved proxy.
+    pub fn set_default_url(&mut self, url: Option<ProxyUrl>) -> Result<(), ProxyRegistryError> {
+        let id = match url {
+            None => None,
+            Some(url) => Some(match self.proxies.iter().find(|p| p.url == url) {
+                Some(entry) => entry.id.clone(),
+                None => self.create(None, "", url)?,
+            }),
+        };
+        self.default_proxy_id = id;
+        Ok(())
+    }
+
+    /// The first free ID of `stem`, `stem-2`, `stem-3`, … where `stem` is `name` as a slug
+    /// (`proxy` when that is empty or not a valid ID).
+    fn free_id(&self, name: &str) -> Option<ProxyId> {
+        let stem = Some(slug(name))
+            .filter(|s| ProxyId::try_new(s).is_ok())
+            .unwrap_or_else(|| "proxy".to_owned());
+        (1..=MAX_PROXIES + 1)
+            .map(|n| match n {
+                1 => stem.clone(),
+                n => format!("{stem}-{n}"),
+            })
+            .filter_map(|candidate| ProxyId::try_new(candidate).ok())
+            .find(|id| self.get(id).is_none())
     }
 }
 
-fn truncate_trimmed(raw: &str, max_chars: usize) -> String {
-    raw.trim().chars().take(max_chars).collect()
+/// `raw` trimmed to [`MAX_PROXY_NAME_CHARS`], or the proxy's `host:port` when that is empty.
+fn clean_name(raw: &str, url: &ProxyUrl) -> String {
+    let name: String = raw.trim().chars().take(MAX_PROXY_NAME_CHARS).collect();
+    if !name.is_empty() {
+        return name;
+    }
+    let after_scheme = url
+        .as_str()
+        .split_once("://")
+        .map_or(url.as_str(), |(_, rest)| rest);
+    let host = after_scheme
+        .rsplit_once('@')
+        .map_or(after_scheme, |(_, host)| host);
+    host.trim_end_matches('/').to_owned()
+}
+
+/// Lowercase ASCII letters and digits of `name`, other runs joined by `-`.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if out.len() >= MAX_ID_STEM_BYTES {
+            break;
+        }
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_end_matches('-').to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn legacy_seed_upsert_redaction_and_default_selection() {
-        let legacy = ProxyUrl::try_new("http://user:secret@127.0.0.1:7890").unwrap();
-        let mut cfg = ProxyRegistryConfig::from_legacy_default(Some(legacy.clone()));
-        assert_eq!(cfg.default_url(), Some(legacy.clone()));
-        let views = cfg.views();
-        assert_eq!(views.len(), 1);
-        assert_eq!(views[0].id, "default");
-        assert_eq!(views[0].url, "http://user:***@127.0.0.1:7890");
-        assert!(views[0].has_credentials);
-        assert!(views[0].is_default);
-
-        // Updating metadata with the redacted URL echoed back preserves embedded credentials.
-        let updated = cfg
-            .upsert(
-                ProxyUpsertInput {
-                    id: ProxyId::default_id(),
-                    name: Some("Main Clash".to_owned()),
-                    url: Some("http://user:***@127.0.0.1:7890".to_owned()),
-                    note: Some("HK".to_owned()),
-                },
-                false,
-                None,
-            )
-            .unwrap();
-        assert!(updated);
-        assert_eq!(cfg.default_url(), Some(legacy));
-        assert_eq!(cfg.get(&ProxyId::default_id()).unwrap().name, "Main Clash");
-
-        // Adding a second proxy and switching default.
-        let socks_id = ProxyId::try_new("hk-socks").unwrap();
-        assert!(
-            cfg.upsert(
-                ProxyUpsertInput {
-                    id: socks_id.clone(),
-                    name: Some("HK SOCKS5".to_owned()),
-                    url: Some("socks5://127.0.0.1:1080".to_owned()),
-                    note: None,
-                },
-                true,
-                Some(true),
-            )
-            .unwrap()
-        );
-        assert_eq!(cfg.default_proxy_id.as_ref(), Some(&socks_id));
-        assert_eq!(
-            cfg.default_url(),
-            Some(ProxyUrl::try_new("socks5://127.0.0.1:1080").unwrap())
-        );
-
-        // Clearing default via `set_default_url(None)` keeps both entries intact.
-        assert_eq!(cfg.set_default_url(None).unwrap(), None);
-        assert_eq!(cfg.default_url(), None);
-        assert_eq!(cfg.proxies.len(), 2);
+    fn url(raw: &str) -> ProxyUrl {
+        ProxyUrl::try_new(raw).expect("test URLs parse")
     }
 
     #[test]
-    fn persistence_is_owner_only_and_rejects_corrupt_files() {
+    fn saved_proxies_keep_credentials_and_one_default() {
+        let legacy = url("http://user:secret@127.0.0.1:7890");
+        let mut cfg = ProxyRegistryConfig::from_legacy(Some(legacy.clone())).expect("empty list");
+        let seeded = cfg
+            .default_id()
+            .cloned()
+            .expect("legacy proxy is the default");
+        assert_eq!(seeded.as_str(), "proxy");
+        let view = &cfg.views()[0];
+        assert_eq!(view.url, "http://user:***@127.0.0.1:7890");
+        assert_eq!(view.name, "127.0.0.1:7890");
+        assert!(view.has_credentials && view.is_default);
+
+        // A form echoes the masked address back: the stored password stays.
+        cfg.update(
+            &seeded,
+            Some("Clash"),
+            Some(url("http://user:***@127.0.0.1:7890")),
+        )
+        .expect("known id");
+        assert_eq!(cfg.default_url(), Some(&legacy));
+
+        // IDs come from names; an ID in use is refused.
+        let hk = cfg
+            .create(None, "HK Edge", url("socks5://10.0.0.2:1080"))
+            .expect("room left");
+        assert_eq!(hk.as_str(), "hk-edge");
+        assert!(matches!(
+            cfg.create(Some(hk.clone()), "again", url("7891")),
+            Err(ProxyRegistryError::Exists { .. })
+        ));
+        assert_eq!(
+            cfg.create(None, "HK Edge", url("7892"))
+                .expect("room left")
+                .as_str(),
+            "hk-edge-2"
+        );
+
+        // `lg proxy <url>` picks the saved proxy with that address.
+        cfg.set_default_url(Some(url("socks5://10.0.0.2:1080")))
+            .expect("saved already");
+        assert_eq!(cfg.default_id(), Some(&hk));
+        cfg.remove(&hk).expect("known id");
+        assert_eq!(cfg.default_id(), None);
+        assert_eq!(cfg.views().len(), 2);
+    }
+
+    #[test]
+    fn unreadable_file_is_reported_and_kept() {
         let dir = std::env::temp_dir().join(format!("lg-proxies-{}", uuid::Uuid::new_v4()));
         let path = dir.join(PROXIES_FILE);
         let mut cfg = ProxyRegistryConfig::default();
-        let id = ProxyId::try_new("local-10801").unwrap();
-        cfg.upsert(
-            ProxyUpsertInput {
-                id: id.clone(),
-                name: Some("Local".to_owned()),
-                url: Some("10801".to_owned()),
-                note: None,
-            },
-            true,
-            Some(true),
-        )
-        .unwrap();
-        cfg.save_to_path(&path).unwrap();
+        let id = cfg.create(None, "Local", url("10801")).expect("room left");
+        cfg.set_default(Some(&id)).expect("known id");
+        cfg.save(&path).expect("writable temp dir");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
+            let meta = std::fs::metadata(&path).expect("just written");
+            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         }
-        let loaded = ProxyRegistryConfig::load_from_path_or_legacy(&path, None).unwrap();
+        let loaded = ProxyRegistryConfig::load(&path, None).expect("valid file");
+        assert_eq!(loaded.default_url(), Some(&url("http://127.0.0.1:10801")));
+
+        std::fs::write(&path, b"{ corrupt").expect("writable temp dir");
+        assert!(ProxyRegistryConfig::load(&path, Some(url("7890"))).is_err());
         assert_eq!(
-            loaded.default_url(),
-            Some(ProxyUrl::try_new("http://127.0.0.1:10801").unwrap())
+            std::fs::read(&path).expect("still there"),
+            b"{ corrupt".to_vec()
         );
-        std::fs::write(&path, b"{ corrupt").unwrap();
-        assert!(ProxyRegistryConfig::load_from_path_or_legacy(&path, None).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

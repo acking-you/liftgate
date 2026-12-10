@@ -391,7 +391,7 @@ fn rows_call_a_target_missing_only_after_it_was_probed() {
 async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upgrade() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use crate::harness_runner::execute_resolved_target_pass;
+    use crate::harness_runner::{ChildEnv, execute_resolved_target_pass};
     use liftgate_harness::ResolvedCommand;
     use liftgate_package_manager::PackageManagerStep;
     use uuid::Uuid;
@@ -448,8 +448,12 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
         &resolved,
         Some(&chain),
         false,
-        &DefaultChildSupervisor,
-        &stop_rx,
+        ChildEnv {
+            supervisor: &DefaultChildSupervisor,
+            stop_rx: &stop_rx,
+            proxy: None,
+        },
+        || None,
         || true,
     )
     .await;
@@ -536,8 +540,12 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
         },
         None,
         false,
-        &DefaultChildSupervisor,
-        &stop_rx,
+        ChildEnv {
+            supervisor: &DefaultChildSupervisor,
+            stop_rx: &stop_rx,
+            proxy: None,
+        },
+        || None,
         || true,
     )
     .await;
@@ -586,8 +594,12 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
             ],
         }]),
         false,
-        &DefaultChildSupervisor,
-        &stop_rx,
+        ChildEnv {
+            supervisor: &DefaultChildSupervisor,
+            stop_rx: &stop_rx,
+            proxy: None,
+        },
+        || None,
         || true,
     )
     .await;
@@ -600,100 +612,74 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
 
 #[cfg(unix)]
 #[tokio::test]
-async fn codex_cask_upgrade_injects_default_proxy_homebrew_api_refresh_and_reresolves_replaced_binary()
- {
-    use crate::harness_runner::execute_resolved_target_pass_with_options;
+async fn cask_upgrade_downloads_through_the_proxy_and_probes_the_moved_binary() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    use crate::harness_runner::{ChildEnv, execute_resolved_target_pass};
     use liftgate_harness::ResolvedCommand;
     use liftgate_package_manager::PackageManagerStep;
     use liftgate_types::config::ProxyUrl;
-    use std::os::unix::fs::{PermissionsExt as _, symlink};
 
     let tmp = TempDir::new().unwrap();
-    let cask_old_dir = tmp.path().join("Caskroom/codex/0.173.0/bin");
-    let cask_new_dir = tmp.path().join("Caskroom/codex/0.175.0/bin");
-    let homebrew_bin = tmp.path().join("bin");
-    std::fs::create_dir_all(&cask_old_dir).unwrap();
-    std::fs::create_dir_all(&homebrew_bin).unwrap();
-
-    let old_codex = cask_old_dir.join("codex");
-    std::fs::write(
-        &old_codex,
-        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.173.0'; exit 0; fi\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&old_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let codex_link = homebrew_bin.join("codex");
-    symlink(&old_codex, &codex_link).unwrap();
-
-    let new_codex = cask_new_dir.join("codex");
-    let fake_brew = homebrew_bin.join("brew");
-    std::fs::write(
-        &fake_brew,
-        format!(
-            concat!(
-                "#!/bin/sh\n",
-                "if [ \"$HTTPS_PROXY\" != \"http://127.0.0.1:7890\" ] || [ \"$https_proxy\" != \"http://127.0.0.1:7890\" ]; then\n",
-                "  echo \"missing proxy env: HTTPS_PROXY=$HTTPS_PROXY\" >&2; exit 2\n",
-                "fi\n",
-                "if [ \"$HOMEBREW_NO_AUTO_UPDATE\" != \"1\" ] || [ \"$HOMEBREW_FORCE_API_AUTO_UPDATE\" != \"1\" ]; then\n",
-                "  echo \"missing homebrew api refresh env\" >&2; exit 3\n",
-                "fi\n",
-                "case \"$NO_PROXY\" in *127.0.0.1*) ;; *) echo \"missing loopback NO_PROXY\" >&2; exit 4 ;; esac\n",
-                "rm -rf '{old_root}'\n",
-                "mkdir -p '{new_dir}'\n",
-                "printf '#!/bin/sh\\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.175.0\"; exit 0; fi\\nexit 1\\n' > '{new_bin}'\n",
-                "chmod 755 '{new_bin}'\n",
-                "ln -sf '{new_bin}' '{link}'\n",
-                "exit 0\n"
-            ),
-            old_root = tmp.path().join("Caskroom/codex/0.173.0").display(),
-            new_dir = cask_new_dir.display(),
-            new_bin = new_codex.display(),
-            link = codex_link.display(),
+    let script = |path: &Path, body: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let codex =
+        |v: &str| format!("[ \"$1\" = --version ] && echo 'codex-cli {v}' && exit 0\nexit 1\n");
+    let old = tmp.path().join("Caskroom/codex/0.173.0/codex");
+    let new = tmp.path().join("Caskroom/codex/0.175.0/codex");
+    let shipped = tmp.path().join("download/codex");
+    script(&old, &codex("0.173.0"));
+    script(&shipped, &codex("0.175.0"));
+    // `brew upgrade --cask` needs the proxy and a fresh index, and deletes the old version.
+    let brew = tmp.path().join("brew");
+    script(
+        &brew,
+        &format!(
+            "[ \"$HTTPS_PROXY\" = http://127.0.0.1:7890 ] || exit 2\n\
+             [ \"$HOMEBREW_FORCE_API_AUTO_UPDATE\" = 1 ] || exit 3\n\
+             case \"$NO_PROXY\" in *127.0.0.1*) ;; *) exit 4 ;; esac\n\
+             rm -rf '{old}' && mkdir -p '{new}' && cp '{shipped}' '{new}/codex'\n",
+            old = old.parent().unwrap().display(),
+            new = new.parent().unwrap().display(),
+            shipped = shipped.display(),
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake_brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
-    // Pre-upgrade resolution canonicalizes through `/bin/codex` into `Caskroom/codex/0.173.0/bin/codex`,
-    // which `brew upgrade --cask codex` removes when linking `0.175.0`.
-    let initial_resolved = ResolvedCommand {
-        program: std::fs::canonicalize(&codex_link).unwrap(),
-        prefix_args: Vec::new(),
-    };
-    let proxy = ProxyUrl::try_new("http://127.0.0.1:7890").unwrap();
+    let proxy = ProxyUrl::try_new("7890").unwrap();
     let (_stop_tx, stop_rx) = watch::channel(false);
-    let link_for_re_resolve = codex_link.clone();
-    let re_resolve = move || {
-        std::fs::canonicalize(&link_for_re_resolve)
-            .ok()
-            .map(|program| ResolvedCommand {
-                program,
-                prefix_args: Vec::new(),
-            })
-    };
-
-    let outcome = execute_resolved_target_pass_with_options(
+    let outcome = execute_resolved_target_pass(
         AutoUpdateTarget::Codex,
-        &initial_resolved,
+        &ResolvedCommand {
+            program: old.clone(),
+            prefix_args: Vec::new(),
+        },
         Some(&[PackageManagerStep {
-            program: fake_brew,
+            program: brew,
             args: vec![
                 "upgrade".to_owned(),
                 "--cask".to_owned(),
                 "codex".to_owned(),
             ],
         }]),
-        Some(&proxy),
-        Some(&re_resolve),
         false,
-        &DefaultChildSupervisor,
-        &stop_rx,
+        ChildEnv {
+            supervisor: &DefaultChildSupervisor,
+            stop_rx: &stop_rx,
+            proxy: Some(&proxy),
+        },
+        || {
+            Some(ResolvedCommand {
+                program: new.clone(),
+                prefix_args: Vec::new(),
+            })
+        },
         || true,
     )
     .await;
-
     assert_eq!(
         outcome.status,
         AutoUpdateLastOutcome::Updated,

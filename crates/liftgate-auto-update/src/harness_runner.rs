@@ -83,33 +83,36 @@ pub async fn probe_harness_info(
     }
 }
 
-/// Executes a single non-interactive check or upgrade pass for a coding harness (`codex`, `claude`, `opencode`, `omp`).
-pub async fn run_harness_target_pass(
-    target: AutoUpdateTarget,
-    check_only: bool,
-    supervisor: &dyn ChildGroupSupervisor,
-    stop_rx: &watch::Receiver<bool>,
-) -> SingleTargetRunResult {
-    run_harness_target_pass_with_proxy(target, check_only, None, supervisor, stop_rx).await
+/// Where updater children run: under `supervisor`, stopped by `stop_rx`, downloading through
+/// `proxy` (`None` keeps the proxy variables they inherit).
+#[derive(Clone, Copy)]
+pub(crate) struct ChildEnv<'a> {
+    pub(crate) supervisor: &'a dyn ChildGroupSupervisor,
+    pub(crate) stop_rx: &'a watch::Receiver<bool>,
+    pub(crate) proxy: Option<&'a ProxyUrl>,
 }
 
-/// Executes a single non-interactive check or upgrade pass for a coding harness with an optional outbound proxy.
-pub async fn run_harness_target_pass_with_proxy(
+/// Executes a single non-interactive check or upgrade pass for a coding harness (`codex`,
+/// `claude`, `opencode`, `omp`, `pi`, `dsh`), downloading through `proxy`.
+pub async fn run_harness_target_pass(
     target: AutoUpdateTarget,
     check_only: bool,
     proxy: Option<&ProxyUrl>,
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
 ) -> SingleTargetRunResult {
-    gated_pass(target, check_only, proxy, supervisor, stop_rx, || true).await
+    let env = ChildEnv {
+        supervisor,
+        stop_rx,
+        proxy,
+    };
+    gated_pass(target, check_only, env, || true).await
 }
 
 pub(crate) async fn gated_pass(
     target: AutoUpdateTarget,
     check_only: bool,
-    proxy: Option<&ProxyUrl>,
-    supervisor: &dyn ChildGroupSupervisor,
-    stop_rx: &watch::Receiver<bool>,
+    env: ChildEnv<'_>,
     idle: impl Fn() -> bool + Send,
 ) -> SingleTargetRunResult {
     let Some(resolved) = resolve_harness_for_target(target) else {
@@ -122,58 +125,27 @@ pub(crate) async fn gated_pass(
             note: "not installed in PATH".to_owned(),
         };
     };
-    let re_resolve = || resolve_harness_for_target(target);
-    execute_resolved_target_pass_with_options(
+    execute_resolved_target_pass(
         target,
         &resolved,
         None,
-        proxy,
-        Some(&re_resolve),
         check_only,
-        supervisor,
-        stop_rx,
+        env,
+        || resolve_harness_for_target(target),
         idle,
     )
     .await
 }
 
-#[cfg(test)]
+/// Checks or updates `resolved`. `re_resolve` finds the harness again after an update: a
+/// Homebrew cask or keg swap deletes the versioned directory it ran from.
 pub(crate) async fn execute_resolved_target_pass(
     target: AutoUpdateTarget,
     resolved: &ResolvedCommand,
     fallback_override: Option<&[PackageManagerStep]>,
     check_only: bool,
-    supervisor: &dyn ChildGroupSupervisor,
-    stop_rx: &watch::Receiver<bool>,
-    idle: impl Fn() -> bool + Send,
-) -> SingleTargetRunResult {
-    execute_resolved_target_pass_with_options(
-        target,
-        resolved,
-        fallback_override,
-        None,
-        None,
-        check_only,
-        supervisor,
-        stop_rx,
-        idle,
-    )
-    .await
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal updater engine threads optional proxy, post-upgrade re-resolver, fallback steps, and idle gate"
-)]
-pub(crate) async fn execute_resolved_target_pass_with_options(
-    target: AutoUpdateTarget,
-    resolved: &ResolvedCommand,
-    fallback_override: Option<&[PackageManagerStep]>,
-    proxy: Option<&ProxyUrl>,
-    re_resolve: Option<&(dyn Fn() -> Option<ResolvedCommand> + Send + Sync)>,
-    check_only: bool,
-    supervisor: &dyn ChildGroupSupervisor,
-    stop_rx: &watch::Receiver<bool>,
+    env: ChildEnv<'_>,
+    re_resolve: impl Fn() -> Option<ResolvedCommand> + Send,
     idle: impl Fn() -> bool + Send,
 ) -> SingleTargetRunResult {
     let deferred = || SingleTargetRunResult {
@@ -185,7 +157,7 @@ pub(crate) async fn execute_resolved_target_pass_with_options(
         note: "idle gate closed before updater launch".into(),
     };
 
-    let before_version = probe_resolved_command_version(resolved, supervisor).await;
+    let before_version = probe_resolved_command_version(resolved, env.supervisor).await;
     if check_only && target != AutoUpdateTarget::Omp {
         let note = match &before_version {
             Some(v) => {
@@ -242,10 +214,8 @@ pub(crate) async fn execute_resolved_target_pass_with_options(
                 args,
                 &context_paths,
                 false,
-                proxy,
                 HARNESS_UPDATE_TIMEOUT,
-                supervisor,
-                stop_rx,
+                env,
             )
             .await
         }
@@ -258,7 +228,7 @@ pub(crate) async fn execute_resolved_target_pass_with_options(
         }
         let steps = match fallback_override {
             Some(explicit) => explicit.to_vec(),
-            None => resolve_fallback_steps(fallback_plan, supervisor, stop_rx).await,
+            None => resolve_fallback_steps(fallback_plan, env).await,
         };
         for step in steps {
             if !idle() {
@@ -274,10 +244,8 @@ pub(crate) async fn execute_resolved_target_pass_with_options(
                 &fb_refs,
                 &context_paths,
                 true,
-                proxy,
                 HARNESS_UPDATE_TIMEOUT,
-                supervisor,
-                stop_rx,
+                env,
             )
             .await;
             if exec_res.is_ok() {
@@ -288,13 +256,9 @@ pub(crate) async fn execute_resolved_target_pass_with_options(
 
     match exec_res {
         Ok(output) => {
-            // Re-resolve the executable path after an upgrade so Homebrew Cask / Cellar keg swaps
-            // (which delete the old versioned directory) and versioned-symlink updaters (`claude`)
-            // probe the newly linked binary rather than the retired path.
-            let post_resolved = re_resolve
-                .and_then(|f| f())
-                .unwrap_or_else(|| resolved.clone());
-            let after_version = probe_resolved_command_version(&post_resolved, supervisor)
+            // Versioned installs (Homebrew casks and kegs, `claude`) moved: probe the new one.
+            let updated = re_resolve().unwrap_or_else(|| resolved.clone());
+            let after_version = probe_resolved_command_version(&updated, env.supervisor)
                 .await
                 .or_else(|| before_version.clone());
             if check_only && target == AutoUpdateTarget::Omp {
@@ -365,23 +329,13 @@ pub(crate) async fn execute_resolved_target_pass_with_options(
     }
 }
 
-async fn resolve_fallback_steps(
-    plan: FallbackPlan,
-    supervisor: &dyn ChildGroupSupervisor,
-    stop_rx: &watch::Receiver<bool>,
-) -> Vec<PackageManagerStep> {
+async fn resolve_fallback_steps(plan: FallbackPlan, env: ChildEnv<'_>) -> Vec<PackageManagerStep> {
     match plan {
         FallbackPlan::Ready { steps, .. } => steps,
         FallbackPlan::ProbeNode(node_plan) => {
             for (manager, tool) in node_plan.probes() {
-                if let Some(root) = probe_node_global_root(
-                    *manager,
-                    tool,
-                    node_plan.context_paths(),
-                    supervisor,
-                    stop_rx,
-                )
-                .await
+                if let Some(root) =
+                    probe_node_global_root(*manager, tool, node_plan.context_paths(), env).await
                     && let Some(step) = node_plan.verify_root(*manager, tool, &root)
                 {
                     return vec![step];
@@ -396,8 +350,7 @@ async fn probe_node_global_root(
     manager: NodePackageManager,
     tool: &Path,
     context_paths: &[PathBuf],
-    supervisor: &dyn ChildGroupSupervisor,
-    stop_rx: &watch::Receiver<bool>,
+    env: ChildEnv<'_>,
 ) -> Option<PathBuf> {
     let probe_cmd = ResolvedCommand {
         program: tool.to_path_buf(),
@@ -409,10 +362,8 @@ async fn probe_node_global_root(
         context_paths,
         true,
         false,
-        None,
         VERSION_PROBE_TIMEOUT,
-        supervisor,
-        stop_rx,
+        env,
     )
     .await
     .ok()?;
@@ -431,32 +382,29 @@ pub async fn run_supervised_resolved_command(
     let mut context_paths = Vec::with_capacity(1 + resolved.prefix_args.len());
     context_paths.push(resolved.program.clone());
     context_paths.extend(resolved.prefix_args.iter().cloned());
+    let env = ChildEnv {
+        supervisor,
+        stop_rx,
+        proxy: None,
+    };
     run_supervised_command_with_path(
         resolved,
         extra_args,
         &context_paths,
         false,
-        None,
         max_duration,
-        supervisor,
-        stop_rx,
+        env,
     )
     .await
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal wrapper forwarding path priority and optional proxy into process spawner"
-)]
 async fn run_supervised_command_with_path(
     resolved: &ResolvedCommand,
     extra_args: &[&str],
     context_paths: &[PathBuf],
     prioritize_program_dir: bool,
-    proxy: Option<&ProxyUrl>,
     max_duration: Duration,
-    supervisor: &dyn ChildGroupSupervisor,
-    stop_rx: &watch::Receiver<bool>,
+    env: ChildEnv<'_>,
 ) -> Result<String, String> {
     let (out_bytes, err_bytes) = spawn_and_capture(
         resolved,
@@ -464,30 +412,27 @@ async fn run_supervised_command_with_path(
         context_paths,
         prioritize_program_dir,
         true,
-        proxy,
         max_duration,
-        supervisor,
-        stop_rx,
+        env,
     )
     .await?;
     Ok(merge_captured_output(&out_bytes, &err_bytes))
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal process spawner uniting probe and updater supervision"
-)]
 async fn spawn_and_capture(
     resolved: &ResolvedCommand,
     extra_args: &[&str],
     context_paths: &[PathBuf],
     prioritize_program_dir: bool,
     capture_stderr: bool,
-    proxy: Option<&ProxyUrl>,
     max_duration: Duration,
-    supervisor: &dyn ChildGroupSupervisor,
-    stop_rx: &watch::Receiver<bool>,
+    env: ChildEnv<'_>,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let ChildEnv {
+        supervisor,
+        stop_rx,
+        proxy,
+    } = env;
     let mut cmd = Command::new(&resolved.program);
     cmd.args(&resolved.prefix_args)
         .args(extra_args)
@@ -502,21 +447,21 @@ async fn spawn_and_capture(
         .env("NONINTERACTIVE", "1")
         .env("NPM_CONFIG_YES", "true")
         .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+        // Still refresh the cask and formula index: a stale one names downloads that are gone.
         .env("HOMEBREW_FORCE_API_AUTO_UPDATE", "1")
         .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
         .env("HOMEBREW_NO_ASK", "1")
         .env("NO_COLOR", "1");
-    if let Some(px) = proxy {
-        let merged_no_proxy = merge_loopback_no_proxy(
+    if let Some(proxy) = proxy {
+        let no_proxy = merge_loopback_no_proxy(
             std::env::var("NO_PROXY")
+                .or_else(|_| std::env::var("no_proxy"))
                 .ok()
-                .or_else(|| std::env::var("no_proxy").ok())
                 .as_deref(),
         );
-        cmd.env("NO_PROXY", &merged_no_proxy)
-            .env("no_proxy", &merged_no_proxy);
+        cmd.env("NO_PROXY", &no_proxy).env("no_proxy", &no_proxy);
         for &key in OUTBOUND_PROXY_ENV_KEYS {
-            cmd.env(key, px.as_str());
+            cmd.env(key, proxy.as_str());
         }
     }
     if let Some(path_env) =

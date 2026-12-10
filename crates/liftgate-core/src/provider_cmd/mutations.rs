@@ -75,40 +75,24 @@ fn readiness_hint(
     }
 }
 
+/// `--proxy`: `off` (or `none`, `direct`), `inherit` (or `default`), a saved proxy's ID, or a
+/// URL of the instance's own.
 fn apply_proxy_flag(
     reg: &ProviderRuntimeRegistry,
     profile: &mut ProviderProfileConfig,
     raw: &str,
 ) -> Result<(), CliError> {
-    match raw.to_ascii_lowercase().as_str() {
-        "off" | "none" | "direct" => {
-            profile.proxy_id = None;
-            profile.proxy = None;
-            profile.force_direct_proxy = true;
+    let choice = if is_proxy_disable_keyword(raw) {
+        ProxyChoice::Direct
+    } else if raw.eq_ignore_ascii_case("inherit") || raw.eq_ignore_ascii_case("default") {
+        ProxyChoice::Default
+    } else {
+        match parse_proxy_arg(raw, |id| reg.proxy_url(id).map(|_| id.clone()))? {
+            ProxyArg::Saved(id) => ProxyChoice::Saved(id),
+            ProxyArg::Address(url) => ProxyChoice::Url(url),
         }
-        "inherit" => {
-            profile.proxy_id = None;
-            profile.proxy = None;
-            profile.force_direct_proxy = false;
-        }
-        _ => {
-            if let Ok(pid) = ProxyId::try_new(raw)
-                && reg.proxy_url_by_id(&pid).is_some()
-            {
-                profile.proxy_id = Some(pid);
-                profile.proxy = None;
-                profile.force_direct_proxy = false;
-            } else if raw.eq_ignore_ascii_case("default") {
-                profile.proxy_id = None;
-                profile.proxy = None;
-                profile.force_direct_proxy = false;
-            } else {
-                profile.proxy_id = None;
-                profile.proxy = Some(ProxyUrl::try_new(raw)?);
-                profile.force_direct_proxy = false;
-            }
-        }
-    }
+    };
+    profile.set_proxy_choice(choice);
     Ok(())
 }
 

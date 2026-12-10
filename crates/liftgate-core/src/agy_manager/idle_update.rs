@@ -91,10 +91,7 @@ pub(crate) async fn run_idle_agy_auto_updater_with_options(
             return;
         }
 
-        let proxy = telemetry
-            .provider_registry()
-            .default_proxy()
-            .or_else(|| live_client.agy_proxy().cloned());
+        let proxy = agy_download_proxy(&telemetry);
         let bin_path = live_client.binary_path().to_path_buf();
 
         let manifest_opt = if let Some(cached) = pending_manifest.clone() {
@@ -222,6 +219,15 @@ pub(crate) async fn run_idle_agy_auto_updater_with_options(
     }
 }
 
+/// The proxy `agy` updates download through: the one the built-in `agy` instance runs with.
+pub(crate) fn agy_download_proxy(telemetry: &TelemetryHub) -> Option<ProxyUrl> {
+    let registry = telemetry.provider_registry();
+    match registry.profile(&liftgate_types::provider::ProviderId::agy()) {
+        Some(agy) => registry.effective_proxy_for(&agy),
+        None => registry.default_proxy(),
+    }
+}
+
 async fn apply_idle_agy_hot_update(
     state_paths: &StatePaths,
     live_client: &Arc<LiveAcpClient>,
@@ -235,10 +241,7 @@ async fn apply_idle_agy_hot_update(
     let pool_ref = Arc::clone(pool);
     let telemetry_ref = Arc::clone(telemetry);
     let opts_ref = opts.clone();
-    let proxy = telemetry
-        .provider_registry()
-        .default_proxy()
-        .or_else(|| live_client.agy_proxy().cloned());
+    let proxy = agy_download_proxy(telemetry);
     apply_idle_agy_hot_update_if_idle(
         state_paths,
         live_client,
@@ -264,10 +267,8 @@ where
     F: Fn() -> bool,
 {
     let stage = StageDirGuard::create(state_paths, "agy-auto-stage")?;
-    let fallback_proxy = live_client.agy_proxy().cloned();
-    let effective_proxy = download_proxy.or(fallback_proxy.as_ref());
     let staged_bin =
-        download_and_verify_agy_staged(manifest, &stage.path, effective_proxy, None).await?;
+        download_and_verify_agy_staged(manifest, &stage.path, download_proxy, None).await?;
 
     let auto_update_record = Some((
         previous_version.to_owned(),
