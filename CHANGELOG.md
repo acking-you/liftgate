@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.25] - 2026-12-10
+
+### Added
+
+- Ownership-verified package-manager fallback for harness auto-updates (new crate `liftgate-package-manager`). When a built-in updater (`claude update`, `codex update`, `opencode upgrade`, `pi update --self`, `omp update`) fails or is absent (`dsh`), idle auto-update sweeps fall back to the exact owning Homebrew (`brew upgrade --cask` / `--formula` across Apple Silicon, Intel macOS, custom prefixes, third-party taps, and verified `INSTALL_RECEIPT.json` artifact paths) or Node (`npm`, `pnpm` including global v5 sibling `.pnpm/` virtual stores, and `bun` including `bun pm ls -g` and Windows `<name>.bunx` sidecars) installation. Multiple candidate executables per manager are probed in order so a system `npm` on a daemon's minimal `PATH` never masks an NVM/FNM runtime, plain-text Unix/Windows/PowerShell `cmd-shim` scripts are unwrapped safely, and unmapped or coexisting standalone binaries are left untouched.
+
+### Fixed
+
+- Upstream content-safety and policy rejections in ACP turns (`liftgate-acp-banners`, `liftgate-server`) now classify as `400 invalid_request_error` and abort mid-turn rejections immediately instead of retrying or tripping provider rate-limit and capacity cooldowns.
+
 ## [0.3.24] - 2026-12-08
 
 ### Added
