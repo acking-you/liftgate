@@ -218,8 +218,10 @@ impl AcpBannerFilter {
         let should_replace = match self.signal.as_ref() {
             None => true,
             Some((existing, _)) => {
-                *existing != UpstreamBannerSignal::QuotaExhausted
-                    && sig == UpstreamBannerSignal::QuotaExhausted
+                (*existing != UpstreamBannerSignal::QuotaExhausted
+                    && sig == UpstreamBannerSignal::QuotaExhausted)
+                    || (*existing == UpstreamBannerSignal::FatalAgentError
+                        && sig != UpstreamBannerSignal::FatalAgentError)
             }
         };
         if should_replace {

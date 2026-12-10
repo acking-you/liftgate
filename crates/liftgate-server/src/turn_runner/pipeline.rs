@@ -298,16 +298,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                             }
                         }
                         if let Some((sig, detail)) = banner_filter.take_signal() {
-                            let no_output_yet = state.text_accumulator.is_empty()
-                                && state.assistant_parts.is_empty()
-                                && !state.emitted_client_tool
-                                && state.seen_search_ids.is_empty()
-                                && state.seen_fetch_ids.is_empty();
-                            if state.has_open_streamed_tool()
-                                || no_output_yet
-                                || (sig == UpstreamBannerSignal::QuotaExhausted
-                                    && !state.emitted_client_tool)
-                            {
+                            if state.should_abort_on_banner_signal(sig, "") {
                                 state.active_streaming_tool = None;
                                 upstream_abort = Some((sig, detail));
                                 break;
@@ -434,16 +425,7 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
                     }
                 }
                 if let Some((sig, detail)) = banner_filter.take_signal() {
-                    let no_output_yet = state.text_accumulator.is_empty()
-                        && state.assistant_parts.is_empty()
-                        && !state.emitted_client_tool
-                        && state.seen_search_ids.is_empty()
-                        && state.seen_fetch_ids.is_empty();
-                    if state.has_open_streamed_tool()
-                        || no_output_yet
-                        || (sig == UpstreamBannerSignal::QuotaExhausted
-                            && !state.emitted_client_tool)
-                    {
+                    if state.should_abort_on_banner_signal(sig, "") {
                         state.active_streaming_tool = None;
                         upstream_abort = Some((sig, detail));
                         break;
@@ -468,20 +450,11 @@ pub(super) async fn run_turn_pipeline<B: AcpBackend>(
             filter_out.clear();
             banner_filter.finish(&mut filter_out);
             if let Some((sig, detail)) = banner_filter.take_signal() {
-                let no_output_yet = state.text_accumulator.is_empty()
-                    && state.assistant_parts.is_empty()
-                    && !state.emitted_client_tool
-                    && state.seen_search_ids.is_empty()
-                    && state.seen_fetch_ids.is_empty()
-                    && filter_out.trim().is_empty();
-                if state.has_open_streamed_tool()
-                    || no_output_yet
-                    || (sig == UpstreamBannerSignal::QuotaExhausted
-                        && !state.emitted_client_tool
-                        && filter_out.trim().is_empty())
-                {
+                if state.should_abort_on_banner_signal(sig, &filter_out) {
                     state.active_streaming_tool = None;
                     upstream_abort = Some((sig, detail));
+                } else {
+                    state.tainted_session = true;
                 }
             }
         }

@@ -256,6 +256,41 @@ fn content_policy_banner_surfaces_invalid_request_error_immediately() {
         Some((UpstreamBannerSignal::ContentPolicyRejected, _))
     ));
 
+    // A generic termination banner preceding the policy diagnostic upgrades to
+    // `ContentPolicyRejected` instead of remaining `FatalAgentError` (502).
+    let mut combined = AcpBannerFilter::new();
+    let mut combined_out = String::new();
+    combined.feed(
+        "⚠ Agent execution terminated due to error.\n",
+        &mut combined_out,
+    );
+    combined.feed(banner, &mut combined_out);
+    combined.finish(&mut combined_out);
+    assert!(combined_out.is_empty());
+    assert!(matches!(
+        combined.take_signal(),
+        Some((UpstreamBannerSignal::ContentPolicyRejected, _))
+    ));
+
+    // Policy rejection still aborts the turn when native search or partial text preceded it,
+    // while preserving an already-captured client tool call.
+    let mut after_search = TurnStreamState::new(0);
+    after_search.seen_search_ids.insert("search_1".to_owned());
+    assert!(
+        after_search.should_abort_on_banner_signal(UpstreamBannerSignal::ContentPolicyRejected, "")
+    );
+    let mut after_partial_text = TurnStreamState::new(0);
+    after_partial_text.text_accumulator.push_str("Partial ");
+    assert!(
+        after_partial_text
+            .should_abort_on_banner_signal(UpstreamBannerSignal::ContentPolicyRejected, "")
+    );
+    after_partial_text.emitted_client_tool = true;
+    assert!(
+        !after_partial_text
+            .should_abort_on_banner_signal(UpstreamBannerSignal::ContentPolicyRejected, "")
+    );
+
     // Signal maps to `AcpError::UpstreamFailed { class: InvalidRequest }` (HTTP 400).
     let model = ModelId::try_new("gemini-4-carbon-high").unwrap();
     let err = signal_to_acp_error(sig, &model, detail);
