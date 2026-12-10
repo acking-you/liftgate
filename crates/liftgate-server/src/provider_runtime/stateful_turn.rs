@@ -1,4 +1,5 @@
 use super::*;
+use crate::host_prompt_trace::{CodexTurn, GrokTurn, codex_trace, grok_trace};
 
 pub(super) fn execute_stateful_dialect_turn(
     telemetry: &Arc<TelemetryHub>,
@@ -65,7 +66,7 @@ pub(super) fn execute_stateful_dialect_turn(
     let sess_label = format!("stateful:{}:{}", provider_id_str, resolved_model.as_str());
     task_guard.bind_session(&sess_label, false, resolved_model.as_str());
 
-    let raw_system_bytes = measure_system_slot_bytes(&req.messages);
+    let raw_system_bytes = system_slot_bytes(&req.messages);
     let raw_tool_count = req.client_tools.len();
     let raw_tool_bytes = estimate_raw_tool_bytes(&req.client_tools);
     let detected_harness = req
@@ -73,7 +74,7 @@ pub(super) fn execute_stateful_dialect_turn(
         .or_else(|| detect_harness_by_tools(&req.client_tools));
 
     let rendered = req.render_messages_for_outbound(0, None);
-    let forwarded_system_bytes = measure_system_slot_bytes(&rendered);
+    let distilled_caller_system_bytes = system_slot_bytes(&rendered);
     let (mut sys_blocks, conv_msgs) = split_system_and_conversation_messages(
         &rendered,
         resolved.optimization.strip_billing_noise,
@@ -318,6 +319,16 @@ pub(super) fn execute_stateful_dialect_turn(
                 .and_then(|c| c.orchestrator_contract().map(|o| o.mode_id()))
         });
 
+    // The blocks the gateway adds to the caller's system prompt; the loopback MCP server's
+    // instructions reach the model through `grok`'s `<mcp_servers>` section.
+    let injected_system_blocks = || {
+        sys_blocks
+            .get(harness_sys_block_count..)
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .chain(use_loopback_mcp.then_some(crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS))
+    };
     if task_guard.captures_context() {
         let catalog = fresh_mcp_catalog.as_ref().or(dynamic_catalog.as_ref());
         let mut forwarded = catalog.map_or_else(Vec::new, |cat| {
@@ -349,13 +360,11 @@ pub(super) fn execute_stateful_dialect_turn(
                 })
                 .collect();
         }
-        task_guard.record_forwarded_context(
-            forwarded,
-            sys_blocks
-                .get(harness_sys_block_count..)
-                .unwrap_or_default(),
-        );
+        task_guard.record_forwarded_context(forwarded, injected_system_blocks());
     }
+    let forwarded_system_bytes = injected_system_blocks()
+        .map(str::len)
+        .fold(distilled_caller_system_bytes, usize::saturating_add);
 
     let joined_system_instructions = (!sys_blocks.is_empty()).then(|| sys_blocks.join("\n\n"));
     let system_fp = hash_system_instructions(
@@ -392,6 +401,42 @@ pub(super) fn execute_stateful_dialect_turn(
     let client_emits_web_search = req.caller_web_search();
     let client_emits_web_fetch = req.caller_web_fetch();
     let is_grok_native = is_grok_cli_program(&spawn_cfg.program);
+    let upstream_wire = UpstreamWireSummary {
+        provider_id: provider_id_str.clone(),
+        driver: resolved.profile.driver,
+        wire_protocol: resolved.capabilities.wire_protocol,
+        optimization_mode: opt_mode,
+        isomorphic_wire: false,
+        raw_system_bytes,
+        forwarded_system_bytes,
+        raw_tool_count,
+        raw_tool_bytes,
+        forwarded_tool_count,
+        forwarded_tool_bytes,
+        spill_enabled: false,
+        cache_breakpoints_aligned: 0,
+        zero_rtt_continuations: 0,
+    };
+    if task_guard.captures_context() {
+        // Set now so a turn that fails before it completes keeps it too.
+        task_guard.set_upstream_wire_summary(upstream_wire.clone());
+        let session_prompt = joined_system_instructions.as_deref().map_or("", str::trim);
+        let trace = match dialect {
+            StatefulDialect::CodexAppServer => codex_trace(CodexTurn {
+                args: &spawn_cfg.args,
+                native_web_search: effective_native_web_search,
+                session_reused: initial_reused,
+            }),
+            StatefulDialect::GrokAcp => grok_trace(GrokTurn {
+                native: is_grok_native,
+                loopback_mcp: use_loopback_mcp,
+                native_web_search: effective_native_web_search,
+                session_reused: initial_reused,
+                has_session_prompt: !session_prompt.is_empty(),
+            }),
+        };
+        task_guard.record_provider_host_prompt(trace, session_prompt);
+    }
 
     let cap = cfg.limits.channel_capacity().get();
     let (events_tx, events_rx) = mpsc::channel::<TurnEvent>(cap);
@@ -945,20 +990,8 @@ pub(super) fn execute_stateful_dialect_turn(
         zero_rtt_count = zero_rtt_count.saturating_add(ds + dh);
 
         task_guard.set_upstream_wire_summary(UpstreamWireSummary {
-            provider_id: provider_id_str,
-            driver: resolved.profile.driver,
-            wire_protocol: resolved.capabilities.wire_protocol,
-            optimization_mode: opt_mode,
-            isomorphic_wire: false,
-            raw_system_bytes,
-            forwarded_system_bytes,
-            raw_tool_count,
-            raw_tool_bytes,
-            forwarded_tool_count,
-            forwarded_tool_bytes,
-            spill_enabled: false,
-            cache_breakpoints_aligned: 0,
             zero_rtt_continuations: zero_rtt_count,
+            ..upstream_wire
         });
 
         let web_cfg = WebToolBridgeConfig::default();

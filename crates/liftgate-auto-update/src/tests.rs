@@ -385,3 +385,215 @@ fn rows_call_a_target_missing_only_after_it_was_probed() {
             .all(|r| r.target == AutoUpdateTarget::Liftgate || !r.pinned)
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upgrade() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::harness_runner::execute_resolved_target_pass;
+    use liftgate_harness::ResolvedCommand;
+    use liftgate_package_manager::PackageManagerStep;
+    use uuid::Uuid;
+
+    let tmp = std::env::temp_dir().join(format!("lg-fallback-e2e-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let version_file = tmp.join("version.txt");
+    std::fs::write(&version_file, "2.1.334\n").unwrap();
+
+    let fake_claude = tmp.join("claude");
+    std::fs::write(
+        &fake_claude,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\necho 'package-manager install: use brew' >&2\nexit 1\n",
+            version_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_brew = tmp.join("brew");
+    std::fs::write(
+        &fake_brew,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"upgrade\" ] && [ \"$2\" = \"--cask\" ] && [ \"$3\" = \"claude-code\" ]; then printf '2.1.341\\n' > '{}'; exit 0; fi\nexit 1\n",
+            version_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let resolved = ResolvedCommand {
+        program: fake_claude,
+        prefix_args: Vec::new(),
+    };
+    let chain = vec![
+        PackageManagerStep {
+            program: tmp.join("missing-first-step"),
+            args: vec!["upgrade".to_owned()],
+        },
+        PackageManagerStep {
+            program: fake_brew,
+            args: vec![
+                "upgrade".to_owned(),
+                "--cask".to_owned(),
+                "claude-code".to_owned(),
+            ],
+        },
+    ];
+
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let outcome = execute_resolved_target_pass(
+        AutoUpdateTarget::Claude,
+        &resolved,
+        Some(&chain),
+        false,
+        &DefaultChildSupervisor,
+        &stop_rx,
+        || true,
+    )
+    .await;
+
+    assert_eq!(outcome.status, AutoUpdateLastOutcome::Updated);
+    assert_eq!(outcome.previous_version.as_deref(), Some("2.1.334"));
+    assert_eq!(outcome.current_version.as_deref(), Some("2.1.341"));
+    assert_eq!(outcome.note, "auto-updated v2.1.334 -> v2.1.341");
+
+    // Live multi-candidate `npm` probing (CR #1) + `pi update --self`:
+    // Put a non-owning `system-bin/npm` stub AND an owning `nvm-node/bin/npm` stub on disk,
+    // run with `fallback_override = None` so `plan_fallback` + `probe_node_global_root` execute
+    // for real, and verify the owning `nvm-node/bin/npm` upgrades `pi` using its sibling helper.
+    let system_bin = tmp.join("system-bin");
+    let nvm_prefix = tmp.join("nvm-node");
+    let isolated_node_bin = nvm_prefix.join("bin");
+    let nvm_global_nm = nvm_prefix.join("lib").join("node_modules");
+    let pi_pkg_dir = nvm_global_nm
+        .join("@earendil-works")
+        .join("pi-coding-agent");
+    std::fs::create_dir_all(&system_bin).unwrap();
+    std::fs::create_dir_all(&isolated_node_bin).unwrap();
+    std::fs::create_dir_all(&pi_pkg_dir).unwrap();
+    let pi_version_file = tmp.join("pi-version.txt");
+    std::fs::write(&pi_version_file, "0.72.0\n").unwrap();
+
+    let system_npm = system_bin.join("npm");
+    std::fs::write(
+        &system_npm,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"root\" ] && [ \"$2\" = \"-g\" ]; then printf '%s\\n' '{}'; exit 0; fi\nexit 1\n",
+            tmp.join("unowned-system-nm").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&system_npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_pi = pi_pkg_dir.join("cli.js");
+    std::fs::write(
+        &fake_pi,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\nif [ \"$1\" = \"update\" ] && [ \"$2\" = \"--self\" ]; then echo 'Unknown option --self' >&2; exit 1; fi\nexit 0\n",
+            pi_version_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_sibling_helper = isolated_node_bin.join("lg-test-sibling-node");
+    std::fs::write(
+        &fake_sibling_helper,
+        format!(
+            "#!/bin/sh\nprintf '1.9.0\\n' > '{}'\n",
+            pi_version_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_sibling_helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_npm = isolated_node_bin.join("npm");
+    std::fs::write(
+        &fake_npm,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"root\" ] && [ \"$2\" = \"-g\" ]; then printf '%s\\n' '{}'; exit 0; fi\nif [ \"$1\" = \"install\" ] && [ \"$2\" = \"-g\" ] && [ \"$3\" = \"@earendil-works/pi-coding-agent@latest\" ]; then exec lg-test-sibling-node; fi\nexit 1\n",
+            nvm_global_nm.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let pi_shim = system_bin.join("pi");
+    std::fs::write(
+        &pi_shim,
+        format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", fake_pi.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&pi_shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let pi_outcome = execute_resolved_target_pass(
+        AutoUpdateTarget::Pi,
+        &ResolvedCommand {
+            program: pi_shim,
+            prefix_args: Vec::new(),
+        },
+        None,
+        false,
+        &DefaultChildSupervisor,
+        &stop_rx,
+        || true,
+    )
+    .await;
+    assert_eq!(pi_outcome.status, AutoUpdateLastOutcome::Updated);
+    assert_eq!(pi_outcome.previous_version.as_deref(), Some("0.72.0"));
+    assert_eq!(pi_outcome.current_version.as_deref(), Some("1.9.0"));
+
+    // `Dsh` has no built-in self-update subcommand (positional args are `--profile <name>`),
+    // so it skips invoking `dsh update` and delegates directly to its fallback step.
+    let dsh_version_file = tmp.join("dsh-version.txt");
+    std::fs::write(&dsh_version_file, "0.3.0\n").unwrap();
+    let fake_dsh = tmp.join("dsh");
+    std::fs::write(
+        &fake_dsh,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then cat '{}'; exit 0; fi\nprintf 'unexpected-primary-call\\n' > '{}'\nexit 0\n",
+            dsh_version_file.display(),
+            dsh_version_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_dsh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fake_bun = tmp.join("bun");
+    std::fs::write(
+        &fake_bun,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"install\" ] && [ \"$2\" = \"-g\" ] && [ \"$3\" = \"@deepseek-ai/dsh@latest\" ]; then printf '0.4.0\\n' > '{}'; exit 0; fi\nexit 1\n",
+            dsh_version_file.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_bun, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dsh_outcome = execute_resolved_target_pass(
+        AutoUpdateTarget::Dsh,
+        &ResolvedCommand {
+            program: fake_dsh,
+            prefix_args: Vec::new(),
+        },
+        Some(&[PackageManagerStep {
+            program: fake_bun,
+            args: vec![
+                "install".to_owned(),
+                "-g".to_owned(),
+                "@deepseek-ai/dsh@latest".to_owned(),
+            ],
+        }]),
+        false,
+        &DefaultChildSupervisor,
+        &stop_rx,
+        || true,
+    )
+    .await;
+    assert_eq!(dsh_outcome.status, AutoUpdateLastOutcome::Updated);
+    assert_eq!(dsh_outcome.previous_version.as_deref(), Some("0.3.0"));
+    assert_eq!(dsh_outcome.current_version.as_deref(), Some("0.4.0"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

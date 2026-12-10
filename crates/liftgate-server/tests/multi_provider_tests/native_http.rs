@@ -633,7 +633,10 @@ for raw in sys.stdin:
     codex_prov.command_args = Vec::new();
     reg_cfg.upsert(codex_prov);
 
-    let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(reg_cfg, None), None);
+    let (router, telemetry) = build_test_router(
+        ProviderRuntimeRegistry::in_memory(reg_cfg, None),
+        Some(tmp_dir.join("captures")),
+    );
 
     let r1 = router
         .clone()
@@ -695,7 +698,57 @@ for raw in sys.stdin:
     assert_eq!(r2.status(), StatusCode::OK);
     let b2: Value =
         serde_json::from_slice(&to_bytes(r2.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    let r2_id = b2["id"].as_str().unwrap().to_owned();
     assert!(b2.to_string().contains("Read README successfully."));
+
+    telemetry.context_captures_written().await;
+    let c1 = telemetry
+        .context_capture_detail(&r1_id)
+        .expect("capture io")
+        .expect("turn 1 capture")
+        .payload;
+    let h1 = c1
+        .provider_host_prompt
+        .expect("turn 1 codex-app-server host prompt trace");
+    assert_eq!(h1.driver, ProviderDriverKind::CodexAppServer);
+    assert_eq!(
+        h1.disposition,
+        liftgate_types::telemetry::HostSystemPromptDisposition::BaseRetainedContextSuppressed
+    );
+    assert!(!h1.session_reused);
+    assert_eq!(
+        h1.session_wire_field,
+        "thread/start → developerInstructions"
+    );
+    assert!(
+        h1.effective_system_prompt
+            .as_deref()
+            .is_some_and(|s| s.contains("<api_gateway_bridge_rules>"))
+    );
+    assert_eq!(
+        h1.effective_system_bytes,
+        h1.effective_system_prompt.as_deref().map_or(0, str::len)
+    );
+    assert!(
+        c1.upstream_wire
+            .as_ref()
+            .is_some_and(|w| w.forwarded_system_bytes >= h1.effective_system_bytes)
+    );
+
+    let c2 = telemetry
+        .context_capture_detail(&r2_id)
+        .expect("capture io")
+        .expect("turn 2 capture")
+        .payload;
+    let h2 = c2
+        .provider_host_prompt
+        .expect("turn 2 codex-app-server host prompt trace");
+    assert!(h2.session_reused);
+    assert!(
+        h2.suppressed_or_neutralized
+            .iter()
+            .any(|s| s.contains("include_permissions_instructions=false"))
+    );
 
     let logged = std::fs::read_to_string(&log_path).unwrap_or_default();
     assert!(
@@ -773,4 +826,174 @@ async fn gemini_flushes_buffered_text_before_thought_and_search_events() {
             .1;
     }
     upstream.await.unwrap();
+}
+
+#[tokio::test]
+async fn gemini_stateless_api_keeps_large_tool_output_inline_by_default_and_spills_only_when_forced()
+ {
+    use liftgate_types::provider::OptimizationPolicy;
+
+    let large_tool_output = format!(
+        "{}\nMIDDLE_NEEDLE_LINE: exact stateless payload\n{}",
+        "head_line_0123456789\n".repeat(600),
+        "tail_line_0123456789\n".repeat(600),
+    );
+    assert!(
+        large_tool_output.len() > 24 * 1024,
+        "payload must exceed 16 KiB opt-in spill threshold"
+    );
+    let expected_spill_path = liftgate_types::session_key::format_content_addressed_spill_filename(
+        "tool output",
+        &large_tool_output,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    // Default: one inline response. Forced spill: request the omitted line and then return it.
+    let replies = [
+        (json!({ "text": "inline verified" }), 900, 5),
+        (
+            json!({ "functionCall": { "name": "read_context_spill", "args": {
+            "path": expected_spill_path, "query": "MIDDLE_NEEDLE_LINE"
+        }}, "thoughtSignature": "sig_spill_1" }),
+            400,
+            12,
+        ),
+        (json!({ "text": "spilled needle recovered" }), 450, 6),
+    ];
+    let upstream = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for (part, prompt, output) in replies {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            requests.push(read_raw_http_body(&mut socket).await);
+            let chunk = json!({
+                "candidates": [{ "content": { "role": "model", "parts": [part] }, "finishReason": "STOP" }],
+                "usageMetadata": { "promptTokenCount": prompt, "candidatesTokenCount": output },
+            });
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {chunk}\n\ndata: [DONE]\n\n"
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+        requests
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!("lg-gem-spill-{}", uuid::Uuid::new_v4()));
+    let mut cfg = ProviderRegistryConfig::default();
+    for (id, spill) in [("gemini", None), ("gemini-spill", Some(true))] {
+        let mut profile = ProviderProfileConfig::builtin(
+            ProviderId::try_new(id).unwrap(),
+            ProviderDriverKind::GoogleGemini,
+        );
+        profile.endpoint = Some(format!("http://{addr}"));
+        profile.auth = ApiKeySource::None;
+        profile.optimization = spill.map(|enabled| OptimizationPolicy {
+            spill_truncation: Some(enabled),
+            ..OptimizationPolicy::optimized()
+        });
+        cfg.upsert(profile);
+    }
+
+    let (router, telemetry) = build_test_router(
+        ProviderRuntimeRegistry::in_memory(cfg, None),
+        Some(tmp_dir.clone()),
+    );
+
+    let req_body = json!({
+        "model": "gemini-4-carbon",
+        "stream": false,
+        "tools": [{
+            "type": "function",
+            "name": "exec_command",
+            "description": "Run shell command",
+            "parameters": {
+                "type": "object",
+                "properties": { "cmd": { "type": "string" } },
+                "required": ["cmd"]
+            }
+        }],
+        "input": [
+            { "role": "user", "content": "Inspect build output" },
+            {
+                "type": "function_call",
+                "call_id": "call_big_1",
+                "name": "exec_command",
+                "arguments": "{\"cmd\":\"cargo test\"}"
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "call_big_1",
+                "output": large_tool_output
+            }
+        ]
+    });
+
+    for (provider, expected) in [
+        ("gemini", "inline verified"),
+        ("gemini-spill", "spilled needle recovered"),
+    ] {
+        let (status, body) = api(
+            &router,
+            "POST",
+            &format!("/p/{provider}/v1/responses"),
+            None,
+            Some(req_body.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["output"][0]["content"][0]["text"], expected);
+    }
+    let reqs = upstream.await.unwrap();
+    assert_eq!(reqs.len(), 3);
+
+    // Request 1 (default `gemini`): full payload preserved inline, no `read_context_spill` tool.
+    let req1_contents = reqs[0]["contents"].to_string();
+    let req1_tools = reqs[0]["tools"].to_string();
+    assert!(
+        req1_contents.contains("MIDDLE_NEEDLE_LINE: exact stateless payload"),
+        "default stateless Gemini turn must keep full tool output inline"
+    );
+    assert!(
+        !req1_tools.contains("read_context_spill"),
+        "default stateless Gemini turn must not inject read_context_spill: {req1_tools}"
+    );
+
+    // Request 2 (opt-in `gemini-spill` step 0): middle omitted + `read_context_spill` mounted.
+    let req2_contents = reqs[1]["contents"].to_string();
+    let req2_tools = reqs[1]["tools"].to_string();
+    assert!(
+        !req2_contents.contains("MIDDLE_NEEDLE_LINE: exact stateless payload")
+            && req2_contents.contains(&expected_spill_path),
+        "explicit spill_truncation=true must compact oversized tool output"
+    );
+    assert!(
+        req2_tools.contains("read_context_spill"),
+        "explicit spill_truncation=true must mount read_context_spill"
+    );
+
+    // Request 3 (opt-in `gemini-spill` 0-RTT continuation): local slice returned to Gemini.
+    let req3_contents = reqs[2]["contents"].to_string();
+    assert!(
+        req3_contents.contains("MIDDLE_NEEDLE_LINE: exact stateless payload"),
+        "0-RTT read_context_spill continuation must supply omitted middle lines"
+    );
+
+    let summaries = telemetry.provider_registry().snapshot().providers;
+    let default_sum = summaries.iter().find(|s| s.id == "gemini").unwrap();
+    let forced_sum = summaries.iter().find(|s| s.id == "gemini-spill").unwrap();
+    assert!(!default_sum.spill_enabled);
+    assert!(forced_sum.spill_enabled);
+
+    telemetry.context_captures_written().await;
+    let caps = telemetry.context_captures();
+    assert_eq!(caps.records.len(), 2);
+    for rec in &caps.records {
+        let detail = telemetry
+            .context_capture_detail(&rec.task_id)
+            .expect("capture io")
+            .expect("capture detail");
+        let wire = detail.payload.upstream_wire.expect("upstream_wire summary");
+        assert_eq!(wire.spill_enabled, rec.provider_id == "gemini-spill");
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

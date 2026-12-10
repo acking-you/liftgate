@@ -383,3 +383,157 @@ fn opencode_execute_contract_preserves_v1_catalog_and_classifies_summary_auxilia
         Some(crate::canonical::AuxiliaryTaskKind::AwayRecapOrSuggestion)
     );
 }
+
+#[test]
+fn mcp_bridge_rules_support_agy_lazy_call_mcp_tool_and_neutralize_host_prompt_conflicts() {
+    let bridged = vec![
+        ("exec".to_owned(), "exec".to_owned()),
+        ("exec_command".to_owned(), "exec_command".to_owned()),
+        ("write_stdin".to_owned(), "write_stdin".to_owned()),
+        ("apply_patch".to_owned(), "apply_patch".to_owned()),
+        ("update_plan".to_owned(), "update_plan".to_owned()),
+    ];
+    let mcp_spec = McpBridgePromptSpec {
+        bridged_tools: &bridged,
+        virtualized_hubs: &[(
+            "ns__mcp_resources".to_owned(),
+            "mcp_resources".to_owned(),
+            3,
+        )],
+        has_virtualized_dispatch: true,
+        has_context_spill_reader: true,
+        orchestrator: Some(McpOrchestratorContract::CodexExec {
+            mcp_name: "exec",
+            has_apply_patch: true,
+            has_update_plan: true,
+        }),
+    };
+    let mut spill = NoopSpillSink;
+    let (append, _) = build_session_system_append_for_mcp_with_spill_sink(
+        Some("Caller instructions."),
+        mcp_spec,
+        WebToolBridgeConfig::default(),
+        "nonce_lazy_agy",
+        &mut spill,
+    );
+
+    // Dual Eager / Lazy `# lg` invocation contract (`agy 1.5.28+` mounts `# lg` under `Lazy:`).
+    assert!(append.contains("\"ServerName\": \"lg\""));
+    assert!(append.contains("\"ToolName\": \"<tool>\""));
+    assert!(append.contains("never prefix `ToolName` with `mcp_lg_`"));
+    assert!(append.contains("never `read_file` `<appDataDir>/mcp/lg/*.json`"));
+    assert!(append.contains("every `mcp_lg_<tool>` rule below is invoked via `call_mcp_tool"));
+    assert!(append.contains("for any `ServerName` other than `\"lg\"`"));
+
+    // Newly introduced `agy 1.5.28` internal host tools & built-in prompt blocks are neutralized.
+    for host_tool in ["update_steps", "list_resources", "read_resource"] {
+        assert!(
+            append.contains(host_tool),
+            "missing host tool ban: {host_tool}"
+        );
+    }
+    assert!(append.contains("~/.gemini/"));
+    assert!(append.contains("<slash_commands>"));
+    assert!(append.contains("<cli_overrides>"));
+    assert!(append.contains("conversation://"));
+
+    // Self-evolution guardrails for Codex Code Mode: bounded slices, build-lock routing, and heredocs.
+    assert!(append.contains("s.slice(off, off + 7000)"));
+    assert!(append.contains("share a build lock (e.g. `cargo`"));
+    assert!(append.contains("<<'EOF'"));
+    assert!(!append.contains("use JSON-quoted command strings"));
+}
+
+#[test]
+fn all_supported_harnesses_synchronize_lazy_mcp_bounded_slices_build_locks_and_heredocs() {
+    use crate::harness_prompt::{
+        CLAUDE_CODE_DISTILLED_PROMPT, CODEX_DISTILLED_PROMPT, DSH_DISTILLED_PROMPT,
+        OMP_DISTILLED_PROMPT, OPENCODE_DISTILLED_PROMPT, PI_DISTILLED_PROMPT,
+    };
+    use crate::provider::{
+        ProviderCapabilities, ProviderDriverKind, build_grok_acp_bridge_rules,
+        build_native_api_bridge_rules,
+    };
+    use crate::session_key::ClaudeFileTools;
+
+    let contracts = [
+        McpOrchestratorContract::ClaudeBashFirst {
+            bash_mcp_name: "Bash",
+            file_tools: ClaudeFileTools {
+                grep: true,
+                glob: true,
+                multi_edit: true,
+            },
+        },
+        McpOrchestratorContract::ClaudeCodeRepl { mcp_name: "REPL" },
+        McpOrchestratorContract::OpenCodeExecute {
+            mcp_name: "execute",
+            full_code_mode: true,
+        },
+        McpOrchestratorContract::OmpPolyglotEval {
+            mcp_name: "eval",
+            elided_subordinate_tools: true,
+        },
+        McpOrchestratorContract::PiCodemode {
+            mcp_name: "codemode",
+            only_mode: false,
+        },
+        McpOrchestratorContract::DshRunCode {
+            mcp_name: "run_code",
+        },
+    ];
+    let gemini_caps = ProviderCapabilities::for_driver(ProviderDriverKind::GoogleGemini);
+
+    for contract in contracts {
+        let acp_rules = orchestrator_contract_rules(contract);
+        assert!(
+            !acp_rules.contains("invoke native `mcp_lg_"),
+            "contract {:?} must not say `invoke native mcp_lg_*` under Lazy MCP: {acp_rules}",
+            contract.mode_id()
+        );
+        assert!(
+            acp_rules.contains("<<'EOF'"),
+            "contract {:?} missing single-quoted heredoc guidance: {acp_rules}",
+            contract.mode_id()
+        );
+        assert!(
+            acp_rules.contains("cargo"),
+            "contract {:?} missing lock-sharing build chaining guidance: {acp_rules}",
+            contract.mode_id()
+        );
+        if !matches!(contract, McpOrchestratorContract::ClaudeBashFirst { .. }) {
+            assert!(
+                acp_rules.contains("s.slice(off, off + 7000)"),
+                "contract {:?} missing bounded slice windowing: {acp_rules}",
+                contract.mode_id()
+            );
+        }
+
+        let native_rules = build_native_api_bridge_rules(&gemini_caps, Some(contract), &[], false)
+            .expect("native bridge rules");
+        assert!(
+            native_rules.contains("<<'EOF'") && native_rules.contains("cargo"),
+            "native HTTP rules for {:?} out of sync: {native_rules}",
+            contract.mode_id()
+        );
+
+        let grok_rules = build_grok_acp_bridge_rules("lg", Some(contract), &[], false);
+        assert!(
+            grok_rules.contains("<= 8 KB") || grok_rules.contains("&&"),
+            "grok ACP rules for {:?} out of sync: {grok_rules}",
+            contract.mode_id()
+        );
+    }
+
+    for prompt in [
+        CODEX_DISTILLED_PROMPT,
+        CLAUDE_CODE_DISTILLED_PROMPT,
+        OPENCODE_DISTILLED_PROMPT,
+        OMP_DISTILLED_PROMPT,
+        PI_DISTILLED_PROMPT,
+        DSH_DISTILLED_PROMPT,
+    ] {
+        assert!(prompt.contains("sidecar://"));
+        assert!(prompt.contains("conversation://"));
+    }
+}

@@ -117,6 +117,196 @@ fn classifies_individual_quota_banner_distinct_from_transient_capacity_and_retry
         ),
         None
     );
+    assert_eq!(
+        classify_upstream_error_text(
+            "⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: The prompt could not be submitted. The prompt contains sensitive words that violate Google's [Generative AI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy)."
+        ),
+        Some(UpstreamBannerSignal::ContentPolicyRejected)
+    );
+    assert_eq!(
+        classify_upstream_error_text("PROHIBITED_CONTENT: request blocked"),
+        Some(UpstreamBannerSignal::ContentPolicyRejected)
+    );
+    assert_eq!(
+        classify_upstream_error_text(
+            "The docs explain the prohibited use policy for generative models."
+        ),
+        None
+    );
+    assert_eq!(
+        classify_upstream_error_text("Let's review how content safety filters are configured."),
+        None
+    );
+    assert_eq!(
+        classify_upstream_error_text("This test checks prompts blocked by content safety filters."),
+        None
+    );
+    assert_eq!(
+        classify_upstream_error_text("Handling prohibited_content in ordinary prose."),
+        None
+    );
+}
+
+#[tokio::test]
+async fn ordinary_policy_prose_between_tool_calls_does_not_halt_turn() {
+    let hub = Arc::new(TelemetryHub::new());
+    let task = hub.begin_task(
+        "resp_policy_bridge".into(),
+        TaskProtocol::OpenaiResponses,
+        true,
+        "gemini".into(),
+        None,
+        &[],
+    );
+    let input = serde_json::from_value(serde_json::json!({
+        "input": "Check both policy docs",
+        "stream": true,
+        "tools": [{
+            "type": "function",
+            "name": "read",
+            "parameters": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }
+        }]
+    }))
+    .unwrap();
+    let req = liftgate_types::openai::normalize_responses_request(&input).unwrap();
+    let mut state = TurnStreamState::for_request(
+        0,
+        &req,
+        TaskProtocol::OpenaiResponses,
+        &task,
+        &OptimizationPolicy::optimized(),
+        Instant::now() + Duration::from_secs(10),
+    );
+    let bridge = "Next I'll check the prohibited use policy and content safety filters doc.";
+    assert!(
+        bridge.chars().filter(|c| !c.is_whitespace()).count() <= MAX_POST_TOOL_BRIDGE_NON_WS_CHARS
+    );
+    state
+        .parsed_buf
+        .push(ParsedStreamItem::ToolCall(ParsedToolCall {
+            name: "read".to_owned(),
+            arguments: r#"{"path":"policy.md"}"#.to_owned(),
+            is_raw_input: false,
+        }));
+    state
+        .parsed_buf
+        .push(ParsedStreamItem::TextDelta(bridge.to_owned()));
+    state
+        .parsed_buf
+        .push(ParsedStreamItem::ToolCall(ParsedToolCall {
+            name: "read".to_owned(),
+            arguments: r#"{"path":"filters.md"}"#.to_owned(),
+            is_raw_input: false,
+        }));
+
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    assert!(emit_parsed_items(&req, &task, &mut state, &tx, &cancel).await);
+    assert!(!state.halted_post_tool_runaway);
+    assert!(!state.tainted_session);
+
+    let mut emitted_calls = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let TurnEvent::ClientToolCall {
+            name, arguments, ..
+        } = ev
+        {
+            emitted_calls.push((name, arguments));
+        }
+    }
+    assert_eq!(
+        emitted_calls,
+        vec![
+            ("read".to_owned(), r#"{"path":"policy.md"}"#.to_owned()),
+            ("read".to_owned(), r#"{"path":"filters.md"}"#.to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn content_policy_banner_surfaces_invalid_request_error_immediately() {
+    let banner = "⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: The prompt contains sensitive words that violate Google's Generative AI Prohibited Use policy.";
+
+    // Line-start banner is stripped from assistant output and raises `ContentPolicyRejected`.
+    let mut filter = AcpBannerFilter::new();
+    let mut out = String::new();
+    filter.feed(banner, &mut out);
+    filter.feed("\n", &mut out);
+    filter.finish(&mut out);
+    assert!(out.is_empty());
+    let (sig, detail) = filter
+        .take_signal()
+        .expect("content safety banner must produce an immediate signal");
+    assert_eq!(sig, UpstreamBannerSignal::ContentPolicyRejected);
+    assert!(detail.contains("blocked by content safety filters"));
+
+    // Mid-line banner right after a closing tool call tag is also detected.
+    let mut mid = AcpBannerFilter::with_tool_nonce("abcd");
+    let mut mid_out = String::new();
+    mid.feed("</agy_tool_call_abcd>", &mut mid_out);
+    mid.feed(banner, &mut mid_out);
+    mid.finish(&mut mid_out);
+    assert_eq!(mid_out, "</agy_tool_call_abcd>");
+    assert!(matches!(
+        mid.take_signal(),
+        Some((UpstreamBannerSignal::ContentPolicyRejected, _))
+    ));
+
+    // A generic termination banner preceding the policy diagnostic upgrades to
+    // `ContentPolicyRejected` instead of remaining `FatalAgentError` (502).
+    let mut combined = AcpBannerFilter::new();
+    let mut combined_out = String::new();
+    combined.feed(
+        "⚠ Agent execution terminated due to error.\n",
+        &mut combined_out,
+    );
+    combined.feed(banner, &mut combined_out);
+    combined.finish(&mut combined_out);
+    assert!(combined_out.is_empty());
+    assert!(matches!(
+        combined.take_signal(),
+        Some((UpstreamBannerSignal::ContentPolicyRejected, _))
+    ));
+
+    // Policy rejection still aborts the turn when native search or partial text preceded it,
+    // while preserving an already-captured client tool call.
+    let mut after_search = TurnStreamState::new(0);
+    after_search.seen_search_ids.insert("search_1".to_owned());
+    assert!(
+        after_search.should_abort_on_banner_signal(UpstreamBannerSignal::ContentPolicyRejected, "")
+    );
+    let mut after_partial_text = TurnStreamState::new(0);
+    after_partial_text.text_accumulator.push_str("Partial ");
+    assert!(
+        after_partial_text
+            .should_abort_on_banner_signal(UpstreamBannerSignal::ContentPolicyRejected, "")
+    );
+    after_partial_text.emitted_client_tool = true;
+    assert!(
+        !after_partial_text
+            .should_abort_on_banner_signal(UpstreamBannerSignal::ContentPolicyRejected, "")
+    );
+
+    // Signal maps to `AcpError::UpstreamFailed { class: InvalidRequest }` (HTTP 400).
+    let model = ModelId::try_new("gemini-4-carbon-high").unwrap();
+    let err = signal_to_acp_error(sig, &model, detail);
+    assert!(matches!(
+        err,
+        AcpError::UpstreamFailed {
+            class: liftgate_route_graph::ErrorClass::InvalidRequest,
+            ..
+        }
+    ));
+    let gw_err = GatewayError::from(err);
+    assert_eq!(gw_err.status_code(), axum::http::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        gw_err.anthropic_status_code(),
+        axum::http::StatusCode::BAD_REQUEST
+    );
 }
 
 #[test]
@@ -605,4 +795,175 @@ fn first_activity_budget_scales_with_resident_context_up_to_its_ceilings() {
         secs(false, usize::MAX, 0, true),
         COLD_ACP_FIRST_ACTIVITY_MAX_SECS
     );
+}
+
+/// The bare `lg` tool `extract_acp_lg_mcp_tool_name` reads from a notification whose `rawInput` and
+/// `args` carry these JSON texts.
+fn lg_tool_of(name: &str, raw_input: Option<&str>, args: Option<&str>) -> Option<String> {
+    let raw_input = raw_input.map(|text| RawValue::from_string(text.to_owned()).unwrap());
+    let args = args.map(|text| RawValue::from_string(text.to_owned()).unwrap());
+    extract_acp_lg_mcp_tool_name(name, raw_input.as_deref(), args.as_deref())
+        .map(std::borrow::Cow::into_owned)
+}
+
+#[test]
+fn acp_lg_tool_name_reads_eager_prefix_and_agy_lazy_call_mcp_tool() {
+    assert_eq!(
+        lg_tool_of("mcp_lg_exec", None, None).as_deref(),
+        Some("exec")
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"lg","ToolName":"read_context_spill","Arguments":{"path":"a"}}"#),
+            None,
+        )
+        .as_deref(),
+        Some("read_context_spill")
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            None,
+            Some(r#"{"ServerName":"lg","ToolName":"mcp_lg_exec","Arguments":{"code":"1"}}"#),
+        )
+        .as_deref(),
+        Some("exec"),
+        "a wire-prefixed `ToolName` names the bare tool"
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"mcp_lg_\u0065xec"}"#),
+            None
+        )
+        .as_deref(),
+        Some("exec"),
+        "an escaped `ToolName` is unescaped before the prefix is stripped"
+    );
+    assert_eq!(
+        lg_tool_of("call_mcp_tool", None, None).as_deref(),
+        Some("call_mcp_tool"),
+        "a lazy call whose arguments have not arrived yet still belongs to `lg`"
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"other","ToolName":"exec"}"#),
+            None
+        ),
+        None
+    );
+    assert_eq!(lg_tool_of("search_web", None, None), None);
+}
+
+#[test]
+fn acp_lg_tool_name_reads_the_server_from_both_fields_before_the_tool() {
+    // `rawInput` names only the tool, `args` names another server: the call is not `lg`'s.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"exec"}"#),
+            Some(r#"{"ServerName":"other","ToolName":"exec","Arguments":{}}"#),
+        ),
+        None
+    );
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ServerName":"other"}"#),
+            Some(r#"{"ToolName":"exec"}"#),
+        ),
+        None
+    );
+    // Either field may name `lg` while the other names the tool.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#"{"ToolName":"apply_patch"}"#),
+            Some(r#"{"ServerName":"lg"}"#),
+        )
+        .as_deref(),
+        Some("apply_patch")
+    );
+    // A field that is not a JSON object decides nothing.
+    assert_eq!(
+        lg_tool_of(
+            "call_mcp_tool",
+            Some(r#""exec""#),
+            Some(r#"{"ServerName":"lg","ToolName":"exec"}"#),
+        )
+        .as_deref(),
+        Some("exec")
+    );
+}
+
+#[test]
+fn sanitize_mcp_tool_result_appends_heredoc_hint_on_double_quoted_backtick_expansion() {
+    let mut spill = None;
+    let expanded_out = "Script completed\nWall time 1.2 seconds\nOutput:\nzsh:1: command not found: GoogleGemini\nzsh:1: command not found: OpenAiResponses\n[main 1234567] commit";
+    let (sanitized, _) = sanitize_mcp_tool_result_text(expanded_out, "exec", &mut spill);
+    assert!(sanitized.contains("<<'EOF'"));
+    assert!(sanitized.contains("JSON.stringify"));
+
+    // A single genuinely missing CLI command must not trigger the Markdown backtick hint.
+    let single_missing = "zsh:1: command not found: non_existent_binary";
+    let (plain, _) = sanitize_mcp_tool_result_text(single_missing, "exec_command", &mut spill);
+    assert!(!plain.contains("<<'EOF'"));
+}
+
+#[test]
+fn sanitize_mcp_tool_result_heals_pi_omp_opencode_claude_and_dsh_failures() {
+    let mut spill = None;
+
+    // 1. Pi QuickJS `codemode` Node global error (`Code execution error:` envelope).
+    let (pi_healed, _) = sanitize_mcp_tool_result_text(
+        "Code execution error: ReferenceError: Buffer is not defined",
+        "codemode",
+        &mut spill,
+    );
+    assert!(pi_healed.contains("Pi QuickJS `codemode`"));
+    assert!(pi_healed.contains("btoa(...)"));
+
+    // 2. Wire-prefix leak (`mcp_lg_*`) inside OpenCode / OMP / Pi / DSH Code Mode scripts.
+    let (prefix_healed, _) = sanitize_mcp_tool_result_text(
+        "TypeError: tools.mcp_lg_read is not a function",
+        "execute",
+        &mut spill,
+    );
+    assert!(prefix_healed.contains("unprefixed client names"));
+    assert!(prefix_healed.contains("mcp_lg_"));
+
+    // 3. OMP hashline `edit` `unseen_lines` rejection.
+    let (omp_healed, _) = sanitize_mcp_tool_result_text(
+        "Error: unseen_lines: target anchor src/lib.rs#AB12 was not read in this session",
+        "edit",
+        &mut spill,
+    );
+    assert!(omp_healed.contains("LINE#TAG"));
+    assert!(omp_healed.contains("tool.read"));
+
+    // 4. Cross-harness `edit` / `Edit` target mismatch.
+    let (edit_healed, _) = sanitize_mcp_tool_result_text(
+        "Error: oldText not found in src/main.rs",
+        "edit",
+        &mut spill,
+    );
+    assert!(edit_healed.contains("2-4 unique surrounding context lines"));
+
+    // 5. DSH `run_code` TypeScript syntax error.
+    let (dsh_healed, _) = sanitize_mcp_tool_result_text(
+        "SyntaxError: Unexpected token '```'",
+        "run_code",
+        &mut spill,
+    );
+    assert!(dsh_healed.contains("erasable TypeScript"));
+
+    // 6. Double-quoted backtick shell expansion inside Pi `codemode` / OpenCode `shell`.
+    let (shell_healed, _) = sanitize_mcp_tool_result_text(
+        "bash: line 1: FooType: command not found\nbash: line 1: BarTrait: command not found",
+        "shell",
+        &mut spill,
+    );
+    assert!(shell_healed.contains("<<'EOF'"));
 }

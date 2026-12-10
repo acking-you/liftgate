@@ -47,7 +47,7 @@ use liftgate_types::{
     },
     config::{ModelId, ProxyUrl},
     error::ProtocolError,
-    harness_prompt::detect_harness_by_tools,
+    harness_prompt::{detect_harness_by_tools, system_slot_bytes},
     model::{resolve_model_id, strip_model_effort_and_window_tags},
     provider::{
         ApiKeySource, OptimizationMode, OptimizationPolicy, PromptCacheSemantics,

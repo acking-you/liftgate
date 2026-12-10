@@ -296,9 +296,11 @@ pub(super) async fn forward_acp_update(
                 state.truncated_tool_abort = Some(open_name);
                 return true;
             }
-            if let Some(mcp_bare) = name.strip_prefix(ACP_MCP_TOOL_PREFIX) {
+            if let Some(mcp_bare) =
+                extract_acp_lg_mcp_tool_name(&name, raw_input.as_deref(), args.as_deref())
+            {
                 if matches!(
-                    mcp_bare,
+                    mcp_bare.as_ref(),
                     READ_CONTEXT_SPILL_MCP_NAME | SEARCH_CLIENT_TOOLS_MCP_NAME
                 ) {
                     task_guard.mark_thinking_ttft();
@@ -438,7 +440,8 @@ pub(super) async fn forward_acp_update(
             args,
             raw_input,
         } => {
-            if name.starts_with(ACP_MCP_TOOL_PREFIX) {
+            if extract_acp_lg_mcp_tool_name(&name, raw_input.as_deref(), args.as_deref()).is_some()
+            {
                 return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel)
                     .await;
             }
@@ -694,6 +697,10 @@ pub(super) fn signal_to_acp_error(
         },
         UpstreamBannerSignal::ContextLengthExceeded => AcpError::ContextLengthExceeded {
             model: model.as_str().to_owned(),
+            detail,
+        },
+        UpstreamBannerSignal::ContentPolicyRejected => AcpError::UpstreamFailed {
+            class: liftgate_route_graph::ErrorClass::InvalidRequest,
             detail,
         },
         UpstreamBannerSignal::RateLimited => AcpError::UpstreamRateLimited {

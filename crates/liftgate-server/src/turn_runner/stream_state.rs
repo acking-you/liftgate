@@ -220,6 +220,27 @@ impl TurnStreamState {
         }
     }
 
+    pub(super) fn should_abort_on_banner_signal(
+        &self,
+        sig: UpstreamBannerSignal,
+        unparsed_tail: &str,
+    ) -> bool {
+        let tail_empty = unparsed_tail.trim().is_empty();
+        let no_output_yet = self.text_accumulator.is_empty()
+            && self.assistant_parts.is_empty()
+            && !self.emitted_client_tool
+            && self.seen_search_ids.is_empty()
+            && self.seen_fetch_ids.is_empty()
+            && tail_empty;
+        self.has_open_streamed_tool()
+            || no_output_yet
+            || (matches!(
+                sig,
+                UpstreamBannerSignal::QuotaExhausted | UpstreamBannerSignal::ContentPolicyRejected
+            ) && !self.emitted_client_tool
+                && tail_empty)
+    }
+
     pub(super) fn observe_usage_update(&mut self, used: u64, size: u64) {
         if !is_context_window_sample(used, size) {
             return;

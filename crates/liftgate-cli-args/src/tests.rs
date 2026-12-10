@@ -1014,3 +1014,27 @@ fn completions_report_output_errors() {
         io::ErrorKind::BrokenPipe
     );
 }
+
+#[test]
+fn provider_opt_spill_accepts_auto_true_and_false() {
+    for (flag, expected) in [
+        ("auto", None),
+        ("true", Some(true)),
+        ("on", Some(true)),
+        ("false", Some(false)),
+        ("off", Some(false)),
+    ] {
+        let cli = Cli::try_parse_from(["lg", "provider", "opt", "--spill", flag]).unwrap();
+        let Some(Commands::Provider(p)) = cli.command else {
+            panic!("expected provider command");
+        };
+        let Some(ProviderCommand::Opt(opt)) = p.action else {
+            panic!("expected provider opt subcommand");
+        };
+        assert_eq!(
+            opt.spill.map(SpillTruncationArg::into_policy_option),
+            Some(expected),
+            "flag={flag}"
+        );
+    }
+}

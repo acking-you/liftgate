@@ -44,6 +44,7 @@ members = [
     "crates/liftgate-codex-home",
     "crates/liftgate-harness",
     "crates/liftgate-launcher-history",
+    "crates/liftgate-package-manager",
     "crates/liftgate-auto-update",
     "crates/liftgate-auto-update-tui",
     "crates/liftgate-server",
@@ -62,7 +63,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.24"
+version = "0.3.25"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -114,6 +115,7 @@ liftgate-timing-wheel = { path = "crates/liftgate-timing-wheel", default-feature
 liftgate-launcher-history = { path = "crates/liftgate-launcher-history" }
 liftgate-codex-home = { path = "crates/liftgate-codex-home" }
 liftgate-harness = { path = "crates/liftgate-harness", default-features = false }
+liftgate-package-manager = { path = "crates/liftgate-package-manager" }
 liftgate-auto-update = { path = "crates/liftgate-auto-update", default-features = false }
 liftgate-auto-update-tui = { path = "crates/liftgate-auto-update-tui", default-features = false }
 liftgate-server = { path = "crates/liftgate-server", default-features = false }

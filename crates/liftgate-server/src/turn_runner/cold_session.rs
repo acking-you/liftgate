@@ -15,6 +15,7 @@ pub(super) struct ColdSessionPlan<'a> {
     resumable_config: ResumableSessionConfig,
     tools_spill: Option<String>,
     blocks: Vec<AcpPromptBlock>,
+    prompt_system_bytes: Option<usize>,
 }
 
 impl<'a> ColdSessionPlan<'a> {
@@ -103,6 +104,8 @@ impl<'a> ColdSessionPlan<'a> {
             &mut observed_spill,
         )?;
         observed_spill.finish();
+        let prompt_system_bytes =
+            captured_prompt_system_bytes(task_guard, &outbound, initial_tools_spill.as_deref());
         let resumable_config = ResumableSessionConfig {
             mcp_enabled: mcp_session_handle.is_some(),
             passthrough: matches!(
@@ -125,6 +128,7 @@ impl<'a> ColdSessionPlan<'a> {
             resumable_config,
             tools_spill: initial_tools_spill,
             blocks,
+            prompt_system_bytes,
         })
     }
 
@@ -209,6 +213,7 @@ impl<'a> ColdSessionPlan<'a> {
             acp_system_append: None,
             tools_delta_xml: None,
             distill_harness: self.harness,
+            prompt_system_bytes: self.prompt_system_bytes,
         };
         if self.req.auxiliary_task.is_none() {
             let routing = compute_routing_plan(

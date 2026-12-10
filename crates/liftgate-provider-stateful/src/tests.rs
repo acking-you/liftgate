@@ -793,3 +793,34 @@ fn codex_error_info_maps_by_tag_and_http_status() {
 }
 
 mod continuations;
+
+#[test]
+fn codex_disabled_features_reads_disable_flags_and_false_feature_overrides() {
+    use crate::adapters::codex_disabled_features;
+
+    let args = StatefulDialect::CodexAppServer.default_args();
+    assert_eq!(
+        codex_disabled_features(&args),
+        [
+            "in_app_browser",
+            "browser_use_external",
+            "browser_use_full_cdp_access",
+            "browser_annotation_api",
+            "computer_use",
+            "shell_tool",
+            "unified_exec",
+            "view_image",
+            "apps",
+            "browser_use",
+            "image_generation",
+            "multi_agent",
+        ]
+    );
+    let custom: Vec<String> = ["-c", "features.apps=true", "-c", "model=x", "--disable"]
+        .map(str::to_owned)
+        .to_vec();
+    assert!(
+        codex_disabled_features(&custom).is_empty(),
+        "only `=false` feature overrides and complete `--disable` pairs count"
+    );
+}

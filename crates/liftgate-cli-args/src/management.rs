@@ -603,6 +603,30 @@ pub struct ProviderTestArgs {
     pub all: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum SpillTruncationArg {
+    /// Follow the provider's per-turn limits (`agy` only; off on stateless HTTP APIs).
+    #[value(alias = "default")]
+    Auto,
+    /// Always spill oversized tool output (`true`).
+    #[value(name = "true", aliases = ["on", "always"])]
+    Always,
+    /// Never spill oversized tool output (`false`).
+    #[value(name = "false", aliases = ["off", "never"])]
+    Never,
+}
+
+impl SpillTruncationArg {
+    #[must_use]
+    pub const fn into_policy_option(self) -> Option<bool> {
+        match self {
+            Self::Auto => None,
+            Self::Always => Some(true),
+            Self::Never => Some(false),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Args)]
 pub struct ProviderOptArgs {
     /// Preset to apply (`optimized` or `passthrough`); omit to show the current policy.
@@ -620,9 +644,9 @@ pub struct ProviderOptArgs {
     /// Strip billing headers and terminal noise from prompts and tool output.
     #[arg(long, value_name = "BOOL")]
     pub strip_billing: Option<bool>,
-    /// Spill oversized tool output to disk (`true`/`false`; omit to follow the provider's limits).
-    #[arg(long, value_name = "BOOL")]
-    pub spill: Option<bool>,
+    /// Spill oversized tool output (`auto`, `true`, `false`; omit to keep the current setting).
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub spill: Option<SpillTruncationArg>,
     /// Forward only the 10 most recent images (and other media) of a conversation.
     #[arg(long, value_name = "BOOL")]
     pub media_retention: Option<bool>,
