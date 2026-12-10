@@ -298,7 +298,7 @@ fn unwrap_bunx_sidecar(path: &Path, node_packages: &[(&str, &str)]) -> Option<Pa
     }
 }
 
-fn has_win_drive(slash: &str) -> bool {
+pub(crate) fn has_win_drive(slash: &str) -> bool {
     slash.as_bytes().get(1) == Some(&b':')
         && slash
             .as_bytes()

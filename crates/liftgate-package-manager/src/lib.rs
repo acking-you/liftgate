@@ -17,8 +17,8 @@ use liftgate_types::config::AutoUpdateTarget;
 pub use tool_lookup::{augmented_command_path_env, find_package_manager_tools};
 
 use shim::{
-    collect_effective_paths, extract_segment_after_ci, match_node_package, normalize_path,
-    read_bounded_file,
+    collect_effective_paths, extract_segment_after_ci, has_win_drive, match_node_package,
+    normalize_path, read_bounded_file,
 };
 
 /// Borrowed view of a resolved harness command (`program` plus optional launcher `prefix_args`).
@@ -425,8 +425,10 @@ fn receipt_names_exact_executable(receipt_path: &Path, target_norm: &str) -> boo
             break;
         };
         rest = after_close;
-        let unescaped = raw.replace("\\/", "/");
-        if unescaped.starts_with('/') && normalize_path(Path::new(&unescaped)) == target_norm {
+        let unescaped = raw.replace("\\/", "/").replace("\\\\", "/");
+        if (unescaped.starts_with('/') || has_win_drive(&unescaped))
+            && normalize_path(Path::new(&unescaped)) == target_norm
+        {
             return true;
         }
     }
