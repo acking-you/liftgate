@@ -376,6 +376,22 @@ async fn proxy_endpoints_keep_passwords_to_themselves_and_guard_writes() {
     let stored = telemetry.provider_registry().proxy_url(&id).unwrap();
     assert_eq!(stored.as_str(), "http://alice:s3cret@10.0.0.2:8080");
 
+    // A string names a saved proxy; only `null` leaves no default.
+    let set_default = |id: Value| {
+        send(
+            "PUT",
+            "/api/proxies/default",
+            own,
+            Some(json!({ "proxy_id": id })),
+        )
+    };
+    assert_eq!(
+        set_default(json!("hk-edge")).await.1["default_proxy_id"],
+        "hk-edge"
+    );
+    assert_eq!(set_default(json!("off")).await.0, StatusCode::BAD_REQUEST);
+    assert!(set_default(Value::Null).await.1["default_proxy_id"].is_null());
+
     let saved = json!({ "mode": "saved", "proxy_id": "hk-edge" });
     assert_eq!(
         send("PUT", "/api/proxies/providers/openai", own, Some(saved))

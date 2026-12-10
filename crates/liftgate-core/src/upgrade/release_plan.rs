@@ -218,16 +218,33 @@ async fn resolve_latest_tag_via_redirect(
         "-w",
         "%{http_code}\t%{url_effective}",
     ]);
-    if let Some(p) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.arg("--proxy").arg(p);
+    // A proxy may hold a password: curl reads it from a config on stdin, not from argv.
+    let config = proxy
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(curl_proxy_config);
+    if config.is_some() {
+        cmd.args(["--config", "-"]);
     }
     cmd.arg(&latest_url)
-        .stdin(Stdio::null())
+        .stdin(if config.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     suppress_windows_console(&mut cmd);
 
-    let out = timeout(FETCH_METADATA_TIMEOUT, cmd.output())
+    let run = async {
+        let mut child = cmd.spawn()?;
+        if let (Some(config), Some(mut stdin)) = (config, child.stdin.take()) {
+            stdin.write_all(config.as_bytes()).await?;
+        }
+        child.wait_with_output().await
+    };
+    let out = timeout(FETCH_METADATA_TIMEOUT, run)
         .await
         .map_err(|_| CliError::UpgradeNetwork {
             url: latest_url.clone(),

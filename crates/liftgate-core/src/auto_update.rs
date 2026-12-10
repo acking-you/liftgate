@@ -295,8 +295,9 @@ pub async fn run_manual_single_target(
     check_only: bool,
 ) -> SingleTargetRunResult {
     let now = now_unix_ms();
+    let env_proxy = std::env::var("AGY_PROXY").ok();
     let default_proxy = state_paths
-        .resolve_effective_default_proxy(None, settings)
+        .resolve_effective_default_proxy(env_proxy.as_deref(), settings)
         .ok()
         .flatten();
     let res = match target {

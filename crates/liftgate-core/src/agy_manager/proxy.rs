@@ -36,8 +36,9 @@ pub async fn execute_proxy(
     args: &ProxyArgs,
 ) -> Result<ProxyOutcome, CliError> {
     let mut settings = state_paths.read_settings()?;
-    let mut proxies = state_paths.read_proxies(&settings)?;
-    let previous_proxy = proxies.default_url().cloned();
+    // Through the registry: it saves under the lock the gateway holds for its own changes.
+    let registry = crate::provider_cmd::load_local_registry(state_paths)?;
+    let previous_proxy = registry.saved_default_proxy();
     let target = args
         .target
         .as_deref()
@@ -46,26 +47,24 @@ pub async fn execute_proxy(
     let system = args.from_system || target.is_some_and(|t| t.eq_ignore_ascii_case("system"));
     let mutated = args.off || system || target.is_some();
     if args.off || target.is_some_and(is_proxy_disable_keyword) {
-        proxies.set_default(None)
+        registry.set_default_proxy_id(None)
     } else if system {
         let detected = detect_system_proxy_url().ok_or(CliError::NoSystemProxyDetected)?;
-        proxies.set_default_url(Some(ProxyUrl::try_new(detected)?))
+        registry.set_default_proxy_url(Some(ProxyUrl::try_new(detected)?))
     } else if let Some(raw) = target {
         // A saved proxy's ID, or an address (saved when new).
-        match parse_proxy_arg(raw, |id| proxies.get(id).map(|saved| saved.id.clone()))? {
-            ProxyArg::Saved(id) => proxies.set_default(Some(&id)),
-            ProxyArg::Address(url) => proxies.set_default_url(Some(url)),
+        match parse_proxy_arg(raw, |id| Ok(registry.proxy_url(id).map(|_| id.clone())))? {
+            ProxyArg::Saved(id) => registry.set_default_proxy_id(Some(&id)),
+            ProxyArg::Address(url) => registry.set_default_proxy_url(Some(url)),
         }
     } else {
         Ok(())
     }
-    .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
+    .map_err(|source| CliError::ProviderRegistry { source })?;
+    let saved_default = registry.saved_default_proxy();
 
     if mutated {
-        settings.agy_proxy = proxies.default_url().cloned();
-        proxies
-            .save(&state_paths.proxies_file())
-            .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
+        settings.agy_proxy = saved_default.clone();
         state_paths.write_settings(&settings)?;
         crate::auto_update::sync_daemon_state_toggles(state_paths, &settings);
     }
@@ -80,7 +79,7 @@ pub async fn execute_proxy(
     let mut daemon_restarted = false;
     if mutated
         && !args.no_restart
-        && previous_proxy.as_ref() != proxies.default_url()
+        && previous_proxy != saved_default
         && let Some(d) = state_paths.read_daemon()?
         && daemon::is_pid_alive(d.pid)
     {
@@ -113,7 +112,7 @@ pub async fn execute_proxy(
 
     Ok(ProxyOutcome {
         updated: mutated,
-        configured_proxy: proxies.default_url().cloned(),
+        configured_proxy: saved_default,
         env_override: env_override_raw,
         effective_proxy,
         ambient_system_proxy: detect_system_proxy_url(),

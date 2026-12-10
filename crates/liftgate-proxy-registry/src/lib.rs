@@ -1,5 +1,6 @@
 //! Saved outbound proxies (`proxies.json`): which one is the default, edits that keep stored
-//! credentials, and the seed from the single `agy_proxy` setting of earlier versions.
+//! credentials, and the seed from the single `agy_proxy` setting of earlier versions. Changes are
+//! saved by `liftgate-provider-registry`, under the lock it shares with other processes.
 //!
 //! No async runtime, HTTP client or subprocess.
 
@@ -8,7 +9,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 
-use liftgate_state_file::{StateFileError, read_json_strict, write_json_private};
+use liftgate_state_file::{StateFileError, read_json_strict};
 use liftgate_types::config::{ProxyId, ProxyUrl};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -90,11 +91,6 @@ impl ProxyRegistryConfig {
             Some(cfg) => Ok(cfg.normalized()),
             None => Self::from_legacy(legacy),
         }
-    }
-
-    /// Replaces `path` atomically, readable by its owner only.
-    pub fn save(&self, path: &Path) -> Result<(), ProxyRegistryError> {
-        Ok(write_json_private(path, self)?)
     }
 
     /// Drops repeated IDs and entries past [`MAX_PROXIES`], and a default that names no entry.
@@ -218,16 +214,22 @@ impl ProxyRegistryConfig {
         Ok(())
     }
 
-    /// Makes the saved proxy with address `url` the default, saving one first when none has it
-    /// (`lg proxy <url>`, `PUT /api/settings/proxy`). `None` leaves no default and keeps every
-    /// saved proxy.
+    /// Makes the saved proxy with address `url` (or its masked address) the default, saving one
+    /// first when none has it (`lg proxy <url>`, `PUT /api/settings/proxy`). `None` leaves no
+    /// default and keeps every saved proxy.
     pub fn set_default_url(&mut self, url: Option<ProxyUrl>) -> Result<(), ProxyRegistryError> {
         let id = match url {
             None => None,
-            Some(url) => Some(match self.proxies.iter().find(|p| p.url == url) {
-                Some(entry) => entry.id.clone(),
-                None => self.create(None, "", url)?,
-            }),
+            Some(url) => Some(
+                match self
+                    .proxies
+                    .iter()
+                    .find(|p| p.url.edited_to(url.clone()) == p.url)
+                {
+                    Some(entry) => entry.id.clone(),
+                    None => self.create(None, "", url)?,
+                },
+            ),
         };
         self.default_proxy_id = id;
         Ok(())
@@ -303,14 +305,21 @@ mod tests {
         assert_eq!(view.name, "127.0.0.1:7890");
         assert!(view.has_credentials && view.is_default);
 
-        // A form echoes the masked address back: the stored password stays.
+        // A form sends the masked address back, here with another port: the password stays.
         cfg.update(
             &seeded,
             Some("Clash"),
-            Some(url("http://user:***@127.0.0.1:7890")),
+            Some(url("http://user:***@127.0.0.1:7891")),
         )
         .expect("known id");
-        assert_eq!(cfg.default_url(), Some(&legacy));
+        assert_eq!(
+            cfg.default_url(),
+            Some(&url("http://user:secret@127.0.0.1:7891"))
+        );
+        // The masked address picks the saved proxy, without saving `***` as a password.
+        cfg.set_default_url(Some(url("http://user:***@127.0.0.1:7891")))
+            .expect("saved already");
+        assert_eq!(cfg.views().len(), 1);
 
         // IDs come from names; an ID in use is refused.
         let hk = cfg
@@ -341,16 +350,11 @@ mod tests {
     fn unreadable_file_is_reported_and_kept() {
         let dir = std::env::temp_dir().join(format!("lg-proxies-{}", uuid::Uuid::new_v4()));
         let path = dir.join(PROXIES_FILE);
+        std::fs::create_dir_all(&dir).expect("writable temp dir");
         let mut cfg = ProxyRegistryConfig::default();
         let id = cfg.create(None, "Local", url("10801")).expect("room left");
         cfg.set_default(Some(&id)).expect("known id");
-        cfg.save(&path).expect("writable temp dir");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let meta = std::fs::metadata(&path).expect("just written");
-            assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-        }
+        std::fs::write(&path, serde_json::to_vec(&cfg).expect("serializable")).expect("writable");
         let loaded = ProxyRegistryConfig::load(&path, None).expect("valid file");
         assert_eq!(loaded.default_url(), Some(&url("http://127.0.0.1:10801")));
 

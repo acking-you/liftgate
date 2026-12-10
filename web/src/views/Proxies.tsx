@@ -211,6 +211,16 @@ export function ProxiesView(): React.JSX.Element {
   // The host's system proxy, offered until it is saved.
   const system = overview.proxies.some((px) => px.url === overview.system_proxy) ? null : overview.system_proxy;
   const followsSaved = !overview.startup_proxy;
+  // A sheet's own test, apart from the list's: a result never shows in another proxy's sheet.
+  const sheetKey = (d: Draft) => `sheet:${d.id ?? ""}`;
+  const openSheet = (next: Draft): void => {
+    setProbes((all) => {
+      const rest = { ...all };
+      delete rest[sheetKey(next)];
+      return rest;
+    });
+    setDraft(next);
+  };
   const close = () => {
     setDraft(null);
     setError(null);
@@ -241,7 +251,7 @@ export function ProxiesView(): React.JSX.Element {
                 {t.testAll}
               </Button>
             )}
-            <Button size="sm" onClick={() => setDraft({ id: null, name: "", url: "", masked: null })}>
+            <Button size="sm" onClick={() => openSheet({ id: null, name: "", url: "", masked: null })}>
               <Plus />
               {t.add}
             </Button>
@@ -286,7 +296,7 @@ export function ProxiesView(): React.JSX.Element {
                 probe={probes[px.id]}
                 onPick={() => void apply(() => client.setDefaultProxy(px.id))}
                 onOpen={() =>
-                  setDraft({ id: px.id, name: px.name, url: px.url, masked: px.has_credentials ? px.url : null })
+                  openSheet({ id: px.id, name: px.name, url: px.url, masked: px.has_credentials ? px.url : null })
                 }
               />
             ))}
@@ -354,7 +364,7 @@ export function ProxiesView(): React.JSX.Element {
             <Field
               label={t.sheet.address}
               htmlFor="lg-proxy-url"
-              hint={draft.masked !== null && draft.url === draft.masked ? t.sheet.keepsPassword : undefined}
+              hint={draft.masked !== null && draft.url.includes("***@") ? t.sheet.keepsPassword : undefined}
             >
               <input
                 id="lg-proxy-url"
@@ -374,15 +384,15 @@ export function ProxiesView(): React.JSX.Element {
             <div className="flex items-center gap-3">
               <Button
                 size="sm"
-                disabled={!draft.url.trim() || probes.draft?.state === "running"}
+                disabled={!draft.url.trim() || probes[sheetKey(draft)]?.state === "running"}
                 onClick={() =>
-                  void test("draft", draft.id ? { proxy_id: draft.id, url: draft.url } : { url: draft.url })
+                  void test(sheetKey(draft), draft.id ? { proxy_id: draft.id, url: draft.url } : { url: draft.url })
                 }
               >
                 <Play />
                 {t.sheet.test}
               </Button>
-              <ProbeLabel probe={probes.draft} />
+              <ProbeLabel probe={probes[sheetKey(draft)]} />
             </div>
             {draft.id && users(draft.id).length > 0 && (
               <div>

@@ -13,8 +13,8 @@ use std::time::Instant;
 use liftgate_provider_http::{
     DefaultHttpTransport, HttpRequestSpec, HttpSseTransport as _, PlatformApiError,
 };
-use liftgate_provider_registry::launch_revision;
-use liftgate_types::config::{ProxyId, ProxyUrl, is_proxy_disable_keyword};
+use liftgate_provider_registry::{ProviderRegistryError, launch_revision};
+use liftgate_types::config::{ProxyId, ProxyUrl};
 use liftgate_types::provider::{ProviderId, ProxyChoice};
 
 use super::*;
@@ -24,12 +24,12 @@ use super::*;
 const PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 
 /// Each instance's launch revision before a proxy change.
-pub(super) struct Revisions {
+struct Revisions {
     instances: HashMap<String, String>,
     builtin_agy: Option<String>,
 }
 
-pub(super) fn revisions(registry: &crate::provider_runtime::ProviderRuntimeRegistry) -> Revisions {
+fn revisions(registry: &crate::provider_runtime::ProviderRuntimeRegistry) -> Revisions {
     Revisions {
         instances: registry
             .profiles_with_effective_proxy()
@@ -43,14 +43,29 @@ pub(super) fn revisions(registry: &crate::provider_runtime::ProviderRuntimeRegis
     }
 }
 
-/// Brings the running gateway in line with a proxy change: the saved default goes to
-/// `settings.json` for earlier versions, runtimes whose proxy changed restart at their next
-/// request, and HTTP model catalogs are fetched again through the new proxy. It runs to the
-/// end in a task of its own, even when the client that made the change goes away.
-pub(super) async fn apply_proxy_change<B: AcpBackend>(state: &AppState<B>, before: Revisions) {
+/// Saves a proxy change with `write`, then brings the running gateway in line with it: the
+/// saved default goes to `settings.json` for earlier versions, runtimes whose proxy changed
+/// restart at their next request, and HTTP model catalogs are fetched again through the new
+/// proxy. Both run in one task of their own, so a client that goes away mid-change cannot leave
+/// it saved but not applied.
+pub(super) async fn change_proxies<B: AcpBackend, T: Send + 'static>(
+    state: &AppState<B>,
+    write: impl FnOnce(
+        &crate::provider_runtime::ProviderRuntimeRegistry,
+    ) -> Result<T, ProviderRegistryError>
+    + Send
+    + 'static,
+) -> Result<T, Response> {
     let state = state.clone();
-    // A join error means the task panicked; the change itself is already saved.
-    let _ = tokio::spawn(async move { restart_changed_runtimes(&state, before).await }).await;
+    tokio::spawn(async move {
+        let registry = state.telemetry.provider_registry();
+        let before = revisions(&registry);
+        let out = write_off_workers(registry, write).await?;
+        restart_changed_runtimes(&state, before).await;
+        Ok(out)
+    })
+    .await
+    .unwrap_or_else(|_| Err(StatusCode::INTERNAL_SERVER_ERROR.into_response()))
 }
 
 async fn restart_changed_runtimes<B: AcpBackend>(state: &AppState<B>, before: Revisions) {
@@ -109,14 +124,20 @@ fn parse_proxy_url(raw: &str) -> Result<ProxyUrl, Response> {
     })
 }
 
-/// The saved proxies, plus the system proxy the gateway's host uses (to offer saving it).
-async fn overview<B: AcpBackend>(state: &AppState<B>) -> Response {
-    let mut body = json!(state.telemetry.provider_registry().proxy_overview());
-    let system = tokio::task::spawn_blocking(crate::platform::detect_system_proxy_url)
+/// The proxy the gateway's host uses (environment or OS settings).
+async fn system_proxy() -> Option<ProxyUrl> {
+    tokio::task::spawn_blocking(crate::platform::detect_system_proxy_url)
         .await
         .ok()
         .flatten()
         .and_then(|raw| ProxyUrl::try_new(raw).ok())
+}
+
+/// The saved proxies, plus the host's system proxy (masked) to offer saving it.
+async fn overview<B: AcpBackend>(state: &AppState<B>) -> Response {
+    let mut body = json!(state.telemetry.provider_registry().proxy_overview());
+    let system = system_proxy()
+        .await
         .map(|url| url.redacted_display().into_owned());
     if let Some(obj) = body.as_object_mut() {
         obj.insert("system_proxy".to_owned(), json!(system));
@@ -151,9 +172,16 @@ pub(super) async fn handle_create_proxy<B: AcpBackend>(
 ) -> Result<Response, Response> {
     let (_, body): (_, NewProxy) = write_json(&state, req).await?;
     let id = body.id.as_deref().map(parse_proxy_id).transpose()?;
-    let url = parse_proxy_url(&body.url)?;
-    let registry = state.telemetry.provider_registry();
-    write_off_workers(registry, move |r| r.create_proxy(id, &body.name, url)).await?;
+    let mut url = parse_proxy_url(&body.url)?;
+    // The overview shows the system proxy masked: saving that mask saves the proxy itself.
+    if url.has_credentials()
+        && url.redacted_display() == url.as_str()
+        && let Some(system) = system_proxy().await
+        && system.redacted_display() == url.as_str()
+    {
+        url = system;
+    }
+    change_proxies(&state, move |r| r.create_proxy(id, &body.name, url)).await?;
     Ok(overview(&state).await)
 }
 
@@ -175,13 +203,10 @@ pub(super) async fn handle_update_proxy<B: AcpBackend>(
     let (_, body): (_, ProxyEdit) = write_json(&state, req).await?;
     let id = parse_proxy_id(&raw_id)?;
     let url = body.url.as_deref().map(parse_proxy_url).transpose()?;
-    let registry = state.telemetry.provider_registry();
-    let before = revisions(&registry);
-    write_off_workers(registry, move |r| {
+    change_proxies(&state, move |r| {
         r.update_proxy(&id, body.name.as_deref(), url)
     })
     .await?;
-    apply_proxy_change(&state, before).await;
     Ok(overview(&state).await)
 }
 
@@ -197,17 +222,16 @@ pub(super) async fn handle_delete_proxy<B: AcpBackend>(
     let id = parse_proxy_id(&raw_id)?;
     let force =
         query_param(&uri, "force").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let registry = state.telemetry.provider_registry();
-    let before = revisions(&registry);
-    write_off_workers(registry, move |r| r.remove_proxy(&id, force)).await?;
-    apply_proxy_change(&state, before).await;
+    change_proxies(&state, move |r| r.remove_proxy(&id, force)).await?;
     Ok(overview(&state).await)
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct DefaultProxy {
-    /// A saved proxy's ID; `null` (or `direct`) leaves no default.
-    #[serde(default)]
+    /// A saved proxy's ID; `null` leaves no default. Required, so that a misspelled body never
+    /// clears the default.
+    #[serde(deserialize_with = "Option::deserialize")]
     proxy_id: Option<String>,
 }
 
@@ -217,15 +241,8 @@ pub(super) async fn handle_set_default_proxy<B: AcpBackend>(
     req: Request,
 ) -> Result<Response, Response> {
     let (_, body): (_, DefaultProxy) = write_json(&state, req).await?;
-    let id = match body.proxy_id.as_deref().map(str::trim) {
-        None | Some("") => None,
-        Some(raw) if is_proxy_disable_keyword(raw) => None,
-        Some(raw) => Some(parse_proxy_id(raw)?),
-    };
-    let registry = state.telemetry.provider_registry();
-    let before = revisions(&registry);
-    write_off_workers(registry, move |r| r.set_default_proxy_id(id.as_ref())).await?;
-    apply_proxy_change(&state, before).await;
+    let id = body.proxy_id.as_deref().map(parse_proxy_id).transpose()?;
+    change_proxies(&state, move |r| r.set_default_proxy_id(id.as_ref())).await?;
     Ok(overview(&state).await)
 }
 
@@ -257,10 +274,7 @@ pub(super) async fn handle_set_provider_proxy<B: AcpBackend>(
         InstanceProxy::Saved { proxy_id } => ProxyChoice::Saved(parse_proxy_id(&proxy_id)?),
         InstanceProxy::Url { url } => ProxyChoice::Url(parse_proxy_url(&url)?),
     };
-    let registry = state.telemetry.provider_registry();
-    let before = revisions(&registry);
-    write_off_workers(registry, move |r| r.set_provider_proxy(&id, choice)).await?;
-    apply_proxy_change(&state, before).await;
+    change_proxies(&state, move |r| r.set_provider_proxy(&id, choice)).await?;
     Ok(overview(&state).await)
 }
 

@@ -266,6 +266,34 @@ impl RegistryInner {
         }
     }
 
+    /// Moves the instances that use saved proxy `id` to the default proxy; while any do, only
+    /// when `force`.
+    fn release_proxy(&mut self, id: &ProxyId, force: bool) -> Result<(), ProviderRegistryError> {
+        if self.proxies.get(id).is_none() {
+            return Err(ProxyRegistryError::Unknown { id: id.clone() }.into());
+        }
+        let instances: Vec<String> = self
+            .config
+            .providers
+            .iter()
+            .filter(|p| uses_saved_proxy(p, id))
+            .map(|p| p.id.as_str().to_owned())
+            .collect();
+        if !instances.is_empty() && !force {
+            return Err(ProxyRegistryError::InUse {
+                id: id.clone(),
+                instances,
+            }
+            .into());
+        }
+        for profile in &mut self.config.providers {
+            if uses_saved_proxy(profile, id) {
+                profile.set_proxy_choice(ProxyChoice::Default);
+            }
+        }
+        Ok(())
+    }
+
     /// `choice` as instance `id` stores it: a saved proxy must exist, and the instance's own
     /// address sent back masked keeps its credentials ([`ProxyUrl::edited_to`]).
     fn checked_proxy_choice(
@@ -283,7 +311,9 @@ impl RegistryInner {
                     None => url,
                 },
             )),
-            other => Ok(other),
+            choice @ (ProxyChoice::Default | ProxyChoice::Direct | ProxyChoice::Saved(_)) => {
+                Ok(choice)
+            }
         }
     }
 
@@ -466,6 +496,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Held while the state files are read, changed and written. Closing the file releases the
+/// advisory lock.
+struct FilesLock<'a> {
+    _in_process: MutexGuard<'a, ()>,
+    _across_processes: Option<std::fs::File>,
+}
+
 impl ProviderRegistry {
     /// Builds a registry that never touches disk (tests and embedded use).
     #[must_use]
@@ -558,11 +595,25 @@ impl ProviderRegistry {
     }
 
     /// Serializes writers of `providers.json` / `credentials.json` / `proxies.json` (and reloads)
-    /// without blocking readers of the in-memory state.
-    fn lock_files(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.file_mutation
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// in this process and across processes, without blocking readers of the in-memory state.
+    fn lock_files(&self) -> FilesLock<'_> {
+        let in_process = lock(&self.file_mutation);
+        // Best effort: a state root that cannot hold the lock file cannot hold the state files
+        // either, and writing them reports why.
+        let across_processes = self.read_guard().state_root().and_then(|root| {
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(root.join(files::LOCK))
+                .ok()?;
+            file.lock().ok()?;
+            Some(file)
+        });
+        FilesLock {
+            _in_process: in_process,
+            _across_processes: across_processes,
+        }
     }
 
     /// Applies `change` to the newest on-disk state while holding the file lock, writes what
@@ -584,10 +635,14 @@ impl ProviderRegistry {
             // As on reload: a deleted vault holds no keys.
             next.credentials = read_json_strict::<StoredCredentialsFile>(path)?.unwrap_or_default();
         }
-        if let Some(path) = &next.proxies_path
-            && let Some(proxies) = read_json_strict::<ProxyRegistryConfig>(path)?
-        {
-            next.proxies = proxies.normalized();
+        // Proxies seeded from the earlier `agy_proxy` are saved with the first change, so that
+        // instances can name them.
+        let mut proxies_unsaved = false;
+        if let Some(path) = &next.proxies_path {
+            match read_json_strict::<ProxyRegistryConfig>(path)? {
+                Some(proxies) => next.proxies = proxies.normalized(),
+                None => proxies_unsaved = next.proxies != ProxyRegistryConfig::default(),
+            }
         }
         let (config, credentials, proxies) = (
             next.config.clone(),
@@ -598,12 +653,10 @@ impl ProviderRegistry {
         if next.credentials != credentials {
             persist(next.credentials_write())?;
         }
-        // Instances let go of a deleted proxy before it goes: a failed write in between leaves
-        // an unused proxy, never an instance pointing at a missing one.
         if next.config != config {
             persist(next.providers_write())?;
         }
-        if next.proxies != proxies {
+        if next.proxies != proxies || proxies_unsaved {
             persist(next.proxies_write())?;
         }
         *self.write_guard() = next;
@@ -745,30 +798,13 @@ impl ProviderRegistry {
     }
 
     /// Deletes saved proxy `id`. While instances use it this is refused, unless `force` moves
-    /// them to the default proxy.
+    /// them to the default proxy. They move first and that is saved before the proxy goes: a
+    /// failure in between leaves an unused proxy, never an instance pointing at a missing one.
     pub fn remove_proxy(&self, id: &ProxyId, force: bool) -> Result<(), ProviderRegistryError> {
+        self.commit(|next| next.release_proxy(id, force))?;
         self.commit(|next| {
-            let instances: Vec<String> = next
-                .config
-                .providers
-                .iter()
-                .filter(|p| uses_saved_proxy(p, id))
-                .map(|p| p.id.as_str().to_owned())
-                .collect();
-            if !instances.is_empty() && !force {
-                return Err(ProxyRegistryError::InUse {
-                    id: id.clone(),
-                    instances,
-                }
-                .into());
-            }
-            next.proxies.remove(id)?;
-            for profile in &mut next.config.providers {
-                if uses_saved_proxy(profile, id) {
-                    profile.set_proxy_choice(ProxyChoice::Default);
-                }
-            }
-            Ok(())
+            next.release_proxy(id, force)?;
+            Ok(next.proxies.remove(id)?)
         })
     }
 
@@ -1351,6 +1387,11 @@ impl ProviderRegistry {
                 let auth_configured = guard.auth_configured(p);
                 let eff_proxy = guard.effective_proxy(p);
                 let choice = p.proxy_choice();
+                let (proxy_id, configured_proxy) = match &choice {
+                    ProxyChoice::Saved(id) => (Some(id.to_string()), None),
+                    ProxyChoice::Url(url) => (None, Some(url.redacted_display().into_owned())),
+                    ProxyChoice::Default | ProxyChoice::Direct => (None, None),
+                };
                 let managed_state = state_root
                     .as_deref()
                     .zip(data_dir.as_deref())
@@ -1393,14 +1434,8 @@ impl ProviderRegistry {
                         .filter(|id| **id != p.id.as_str())
                         .map(|id| (*id).to_owned())
                         .collect(),
-                    proxy_id: match &choice {
-                        ProxyChoice::Saved(id) => Some(id.to_string()),
-                        _ => None,
-                    },
-                    configured_proxy: match &choice {
-                        ProxyChoice::Url(url) => Some(url.redacted_display().into_owned()),
-                        _ => None,
-                    },
+                    proxy_id,
+                    configured_proxy,
                     force_direct_proxy: choice == ProxyChoice::Direct,
                     effective_proxy: eff_proxy
                         .as_ref()

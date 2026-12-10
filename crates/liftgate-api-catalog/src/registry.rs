@@ -911,7 +911,7 @@ static OPERATIONS: &[Operation] = &[
         "The outbound proxy",
         "The proxy instances without one of their own use, with any credentials in it hidden; null connects directly.",
     ),
-    with_body(
+    no_tool(with_body(
         op(
             "settings_proxy_set",
             Put,
@@ -922,7 +922,7 @@ static OPERATIONS: &[Operation] = &[
             "Saves the address in proxies.json (or picks the saved proxy with it) and makes it the default, at once: an `agy` instance whose proxy changed starts a new process at its next request.",
         ),
         Body::Fields(schema::proxy_body),
-    ),
+    )),
     op(
         "proxies_list",
         Get,

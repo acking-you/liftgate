@@ -87,7 +87,7 @@ fn apply_proxy_flag(
     } else if raw.eq_ignore_ascii_case("inherit") || raw.eq_ignore_ascii_case("default") {
         ProxyChoice::Default
     } else {
-        match parse_proxy_arg(raw, |id| reg.proxy_url(id).map(|_| id.clone()))? {
+        match parse_proxy_arg(raw, |id| Ok(reg.proxy_url(id).map(|_| id.clone())))? {
             ProxyArg::Saved(id) => ProxyChoice::Saved(id),
             ProxyArg::Address(url) => ProxyChoice::Url(url),
         }

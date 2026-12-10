@@ -132,12 +132,7 @@ pub(super) async fn handle_set_proxy<B: AcpBackend>(
             )
         })?),
     };
-    let registry = state.telemetry.provider_registry();
-    let before = revisions(&registry);
-    write_off_workers(Arc::clone(&registry), move |r| {
-        r.set_default_proxy_url(next)
-    })
-    .await?;
-    apply_proxy_change(&state, before).await;
-    Ok(Json(proxy_view(registry.default_proxy().as_ref())).into_response())
+    change_proxies(&state, move |r| r.set_default_proxy_url(next)).await?;
+    let default = state.telemetry.provider_registry().default_proxy();
+    Ok(Json(proxy_view(default.as_ref())).into_response())
 }

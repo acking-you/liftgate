@@ -44,6 +44,9 @@ pub mod files {
     pub const CREDENTIALS: &str = "credentials.json";
     /// Owner-only (`0600`) saved outbound proxies and which one is the default.
     pub const PROXIES: &str = liftgate_proxy_registry::PROXIES_FILE;
+    /// Advisory lock every process (the gateway, `lg` commands) holds while it changes the
+    /// files above, so that one never saves over what another just saved.
+    pub const LOCK: &str = "registry.lock";
     /// Bounded `previous_response_id` continuation history for native providers.
     pub const CONTINUATIONS: &str = "continuations.json";
     /// Sessions and their places in route graphs (written by `liftgate-routing`).

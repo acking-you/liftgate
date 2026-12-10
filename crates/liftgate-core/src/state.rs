@@ -156,14 +156,15 @@ impl StatePaths {
         cli_override: Option<&str>,
         settings: &LiftgateSettings,
     ) -> Result<Option<ProxyUrl>, CliError> {
-        let proxies = self.read_proxies(settings)?;
         let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(proxies.default_url().cloned());
+            return Ok(self.read_proxies(settings)?.default_url().cloned());
         };
         if is_proxy_disable_keyword(raw) {
             return Ok(None);
         }
-        match parse_proxy_arg(raw, |id| proxies.get(id).map(|saved| saved.url.clone()))? {
+        // `proxies.json` is read only to look up an ID: an address works even when it is broken.
+        let saved = |id: &ProxyId| Ok(self.read_proxies(settings)?.get(id).map(|p| p.url.clone()));
+        match parse_proxy_arg(raw, saved)? {
             ProxyArg::Saved(url) | ProxyArg::Address(url) => Ok(Some(url)),
         }
     }
@@ -679,21 +680,24 @@ pub(crate) enum ProxyArg<T> {
     Address(ProxyUrl),
 }
 
-/// `raw` as a saved proxy's ID (found by `lookup`) or an address. A value that can only be an ID
-/// (no `.`, `:` or `/`) names a saved proxy, so a mistyped ID is an error, never a host name.
+/// `raw` as an address or a saved proxy's ID (found by `lookup`). A port, or anything with `.`,
+/// `:` or `/`, is an address; any other word names a saved proxy, so a mistyped or reserved one
+/// is an error, never a host name.
 pub(crate) fn parse_proxy_arg<T>(
     raw: &str,
-    lookup: impl FnOnce(&ProxyId) -> Option<T>,
+    lookup: impl FnOnce(&ProxyId) -> Result<Option<T>, CliError>,
 ) -> Result<ProxyArg<T>, CliError> {
-    let Ok(id) = ProxyId::try_new(raw) else {
+    let raw = raw.trim();
+    if raw.bytes().all(|b| b.is_ascii_digit()) || raw.contains(['.', ':', '/']) {
         return Ok(ProxyArg::Address(ProxyUrl::try_new(raw)?));
-    };
-    let found = lookup(&id);
-    found
-        .map(ProxyArg::Saved)
-        .ok_or_else(|| CliError::ProviderRegistry {
+    }
+    let id = ProxyId::try_from(raw.to_owned())?;
+    match lookup(&id)? {
+        Some(found) => Ok(ProxyArg::Saved(found)),
+        None => Err(CliError::ProviderRegistry {
             source: ProxyRegistryError::Unknown { id }.into(),
-        })
+        }),
+    }
 }
 
 /// Resolves the effective background idle `agy` auto-update toggle (`true` by default).
