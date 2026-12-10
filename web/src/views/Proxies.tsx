@@ -331,7 +331,7 @@ export function ProxiesView({
             <span className="lg-label m-0">{t.defaultCard.selectLabel}</span>
             <Select
               ariaLabel={t.defaultCard.selectLabel}
-              className="min-w-[260px] max-w-md flex-1"
+              className="min-w-[280px] max-w-lg flex-1"
               value={overview.default_proxy_id ?? SELECT_DIRECT}
               onChange={(val) => {
                 if (busyKey === "default") return;
@@ -359,7 +359,7 @@ export function ProxiesView({
               <span className="text-[12px] text-fg-3">{t.list.probeTarget}</span>
               <Select
                 ariaLabel={t.list.probeTarget}
-                className="w-40"
+                className="w-48"
                 value={probeTarget}
                 onChange={(v) => setProbeTarget(v as ProxyProbeTarget)}
                 options={PROBE_TARGETS.map((k) => ({
@@ -561,7 +561,7 @@ export function ProxiesView({
                         <div className="flex flex-col gap-1.5">
                           <Select
                             ariaLabel={`${p.id} ${t.instances.colAssignment}`}
-                            className="max-w-sm"
+                            className="max-w-md"
                             value={currentSel}
                             onChange={(val) => {
                               if (busyKey === `inst:${p.id}`) return;
@@ -570,7 +570,7 @@ export function ProxiesView({
                             options={instanceOptions}
                           />
                           {showCustomInput && (
-                            <div className="flex max-w-sm items-center gap-1.5">
+                            <div className="flex max-w-md items-center gap-1.5">
                               <input
                                 className="lg-input lg-num min-w-0 flex-1"
                                 value={draftVal}
