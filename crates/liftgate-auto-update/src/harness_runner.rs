@@ -10,8 +10,8 @@ use liftgate_harness::{
     pi::resolve_pi_command,
 };
 use liftgate_package_manager::{
-    CommandInvocation, NodePackageManager, PackageManagerStep, augmented_command_path_env,
-    find_package_manager_tool, plan_node_root_probes, resolve_fallback_chain,
+    CommandInvocation, FallbackPlan, NodePackageManager, PackageManagerStep,
+    augmented_command_path_env, find_package_manager_tools, plan_fallback,
 };
 use liftgate_types::{config::AutoUpdateTarget, telemetry::AutoUpdateLastOutcome};
 use tokio::io::AsyncReadExt as _;
@@ -106,13 +106,8 @@ pub(crate) async fn gated_pass(
             note: "not installed in PATH".to_owned(),
         };
     };
-    let chain = if check_only {
-        Vec::new()
-    } else {
-        plan_fallback_chain(target, &resolved, supervisor, stop_rx).await
-    };
     execute_resolved_target_pass(
-        target, &resolved, &chain, check_only, supervisor, stop_rx, idle,
+        target, &resolved, None, check_only, supervisor, stop_rx, idle,
     )
     .await
 }
@@ -120,7 +115,7 @@ pub(crate) async fn gated_pass(
 pub(crate) async fn execute_resolved_target_pass(
     target: AutoUpdateTarget,
     resolved: &ResolvedCommand,
-    fallback_chain: &[PackageManagerStep],
+    fallback_override: Option<&[PackageManagerStep]>,
     check_only: bool,
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
@@ -175,12 +170,12 @@ pub(crate) async fn execute_resolved_target_pass(
         AutoUpdateTarget::Liftgate | AutoUpdateTarget::Agy => Some(&[]),
     };
 
-    let context_paths = plan_node_root_probes(
+    let fallback_plan = plan_fallback(
         target,
         CommandInvocation::new(&resolved.program, &resolved.prefix_args),
-    )
-    .context_paths()
-    .to_vec();
+        find_package_manager_tools,
+    );
+    let context_paths = fallback_plan.context_paths().to_vec();
 
     if !idle() {
         return deferred();
@@ -202,12 +197,19 @@ pub(crate) async fn execute_resolved_target_pass(
     };
 
     if exec_res.is_err() && !check_only {
-        for step in fallback_chain {
+        if !idle() {
+            return deferred();
+        }
+        let steps = match fallback_override {
+            Some(explicit) => explicit.to_vec(),
+            None => resolve_fallback_steps(fallback_plan, supervisor, stop_rx).await,
+        };
+        for step in steps {
             if !idle() {
                 return deferred();
             }
             let fb_resolved = ResolvedCommand {
-                program: step.program.clone(),
+                program: step.program,
                 prefix_args: Vec::new(),
             };
             let fb_refs: Vec<&str> = step.args.iter().map(String::as_str).collect();
@@ -300,40 +302,31 @@ pub(crate) async fn execute_resolved_target_pass(
     }
 }
 
-async fn plan_fallback_chain(
-    target: AutoUpdateTarget,
-    resolved: &ResolvedCommand,
+async fn resolve_fallback_steps(
+    plan: FallbackPlan,
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
 ) -> Vec<PackageManagerStep> {
-    let invocation = CommandInvocation::new(&resolved.program, &resolved.prefix_args);
-    let probe_plan = plan_node_root_probes(target, invocation);
-    let context_paths = probe_plan.context_paths().to_vec();
-
-    let mut probed_roots: Vec<(NodePackageManager, PathBuf)> = Vec::new();
-    for &manager in probe_plan.candidates() {
-        if let Some(tool) = find_package_manager_tool(manager.tool_name(), &context_paths)
-            && let Some(root) =
-                probe_node_global_root(manager, &tool, &context_paths, supervisor, stop_rx).await
-        {
-            let owned = probe_plan.is_owned_by(manager, &root);
-            probed_roots.push((manager, root));
-            if owned {
-                break;
+    match plan {
+        FallbackPlan::Ready { steps, .. } => steps,
+        FallbackPlan::ProbeNode(node_plan) => {
+            for (manager, tool) in node_plan.probes() {
+                if let Some(root) = probe_node_global_root(
+                    *manager,
+                    tool,
+                    node_plan.context_paths(),
+                    supervisor,
+                    stop_rx,
+                )
+                .await
+                    && let Some(step) = node_plan.verify_root(*manager, tool, &root)
+                {
+                    return vec![step];
+                }
             }
+            Vec::new()
         }
     }
-    resolve_fallback_chain(
-        target,
-        invocation,
-        |name| find_package_manager_tool(name, &context_paths),
-        |manager, _| {
-            probed_roots
-                .iter()
-                .find(|(m, _)| *m == manager)
-                .map(|(_, root)| root.clone())
-        },
-    )
 }
 
 async fn probe_node_global_root(
@@ -343,48 +336,22 @@ async fn probe_node_global_root(
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
 ) -> Option<PathBuf> {
-    let mut cmd = Command::new(tool);
-    cmd.args(manager.probe_args())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .env("CI", "1")
-        .env("NONINTERACTIVE", "1")
-        .env("NO_COLOR", "1");
-    if let Some(path_env) = augmented_command_path_env(tool, context_paths, true) {
-        cmd.env("PATH", path_env);
-    }
-    supervisor.configure_command(&mut cmd);
-
-    let mut child = cmd.spawn().ok()?;
-    let _group_guard = supervisor.attach_guard(&child);
-
-    let stdout_pipe = child.stdout.take();
-    let read_out = async move {
-        let mut buf = Vec::new();
-        if let Some(out) = stdout_pipe {
-            let _ = out
-                .take(MAX_CHILD_CAPTURE_BYTES)
-                .read_to_end(&mut buf)
-                .await;
-        }
-        buf
+    let probe_cmd = ResolvedCommand {
+        program: tool.to_path_buf(),
+        prefix_args: Vec::new(),
     };
-
-    let mut stop_clone = stop_rx.clone();
-    let wait_fut = async { tokio::join!(read_out, child.wait()) };
-    let outcome = tokio::select! {
-        biased;
-        Ok(_) = stop_clone.wait_for(|&stop| stop) => return None,
-        timed = timeout(VERSION_PROBE_TIMEOUT, wait_fut) => timed,
-    };
-
-    let Ok((out_bytes, Ok(status))) = outcome else {
-        return None;
-    };
-    if !status.success() {
-        return None;
-    }
+    let (out_bytes, _) = spawn_and_capture(
+        &probe_cmd,
+        manager.probe_args(),
+        context_paths,
+        true,
+        false,
+        VERSION_PROBE_TIMEOUT,
+        supervisor,
+        stop_rx,
+    )
+    .await
+    .ok()?;
     let stdout = String::from_utf8_lossy(&out_bytes);
     manager.parse_global_root_stdout(&stdout)
 }
@@ -421,12 +388,44 @@ async fn run_supervised_command_with_path(
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
 ) -> Result<String, String> {
+    let (out_bytes, err_bytes) = spawn_and_capture(
+        resolved,
+        extra_args,
+        context_paths,
+        prioritize_program_dir,
+        true,
+        max_duration,
+        supervisor,
+        stop_rx,
+    )
+    .await?;
+    Ok(merge_captured_output(&out_bytes, &err_bytes))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal process spawner uniting probe and updater supervision"
+)]
+async fn spawn_and_capture(
+    resolved: &ResolvedCommand,
+    extra_args: &[&str],
+    context_paths: &[PathBuf],
+    prioritize_program_dir: bool,
+    capture_stderr: bool,
+    max_duration: Duration,
+    supervisor: &dyn ChildGroupSupervisor,
+    stop_rx: &watch::Receiver<bool>,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
     let mut cmd = Command::new(&resolved.program);
     cmd.args(&resolved.prefix_args)
         .args(extra_args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(if capture_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .env("CI", "1")
         .env("NONINTERACTIVE", "1")
         .env("NPM_CONFIG_YES", "true")
@@ -487,10 +486,10 @@ async fn run_supervised_command_with_path(
         return Err(format!("timed out after {}s", max_duration.as_secs()));
     };
     let status = wait_res.map_err(|e| format!("wait failed: {e}"))?;
-    let combined = merge_captured_output(&out_bytes, &err_bytes);
     if status.success() {
-        Ok(combined)
+        Ok((out_bytes, err_bytes))
     } else {
+        let combined = merge_captured_output(&out_bytes, &err_bytes);
         let detail = summarize_child_output(
             &combined,
             &format!("exited with status {}", status.code().unwrap_or(-1)),

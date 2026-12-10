@@ -4,8 +4,8 @@ use liftgate_types::config::AutoUpdateTarget;
 use uuid::Uuid;
 
 use crate::{
-    CommandInvocation, NodePackageManager, PackageManagerStep, parse_bun_global_root_from_pm_ls,
-    plan_node_root_probes, resolve_fallback_chain_for_platform,
+    CommandInvocation, FallbackPlan, NodePackageManager, PackageManagerStep, plan_fallback,
+    resolve_fallback_chain,
 };
 
 fn step(program: &str, args: &[&str]) -> PackageManagerStep {
@@ -16,252 +16,161 @@ fn step(program: &str, args: &[&str]) -> PackageManagerStep {
 }
 
 #[test]
-fn macos_homebrew_resolves_formulae_casks_taps_and_intel_prefixes_without_hijacking_node() {
-    let mac_tools = |name: &str| match name {
-        "brew" => Some(PathBuf::from("/opt/homebrew/bin/brew")),
-        "npm" => Some(PathBuf::from("/opt/homebrew/bin/npm")),
-        "pnpm" => Some(PathBuf::from("/opt/homebrew/bin/pnpm")),
-        "bun" => Some(PathBuf::from("/opt/homebrew/bin/bun")),
-        _ => None,
-    };
-    let brew_node_roots = |manager: NodePackageManager, _: &Path| {
-        (manager == NodePackageManager::Npm)
-            .then(|| PathBuf::from("/opt/homebrew/lib/node_modules"))
+fn homebrew_requires_verified_keg_link_or_exact_receipt_path_and_never_hijacks_node() {
+    let mac_tools = |name: &str, _: &[PathBuf]| match name {
+        "brew" => vec![
+            PathBuf::from("/usr/local/bin/brew"),
+            PathBuf::from("/opt/homebrew/bin/brew"),
+        ],
+        "npm" => vec![PathBuf::from("/opt/homebrew/bin/npm")],
+        _ => Vec::new(),
     };
 
-    // 1. Apple Silicon Caskroom installs (`claude-code`, `codex`) emit `brew upgrade --cask <token>`.
-    for (target, bin_path, cask_token) in [
+    for (target, bin_path, expected) in [
         (
             AutoUpdateTarget::Claude,
             "/opt/homebrew/Caskroom/claude-code/2.1.341/claude",
-            "claude-code",
+            step(
+                "/opt/homebrew/bin/brew",
+                &["upgrade", "--cask", "claude-code"],
+            ),
         ),
         (
             AutoUpdateTarget::Codex,
-            "/opt/homebrew/Caskroom/codex/0.173.0/bin/codex",
-            "codex",
+            "/usr/local/Caskroom/codex/0.173.0/bin/codex",
+            step("/usr/local/bin/brew", &["upgrade", "--cask", "codex"]),
         ),
-    ] {
-        let inv = CommandInvocation::new(Path::new(bin_path), &[]);
-        assert!(plan_node_root_probes(target, inv).candidates().is_empty());
-        assert_eq!(
-            resolve_fallback_chain_for_platform(target, inv, true, mac_tools, brew_node_roots),
-            vec![step(
-                "/opt/homebrew/bin/brew",
-                &["upgrade", "--cask", cask_token]
-            )]
-        );
-    }
-
-    // 2. Cellar Formula installs (including Node-backed `libexec/lib/node_modules/...` formulae
-    //    and custom tap formulae for `omp`/`pi`/`dsh`) emit `brew upgrade --formula <name>`.
-    for (target, bin_path, formula_name) in [
         (
             AutoUpdateTarget::Opencode,
             "/opt/homebrew/Cellar/opencode/1.2.0/libexec/lib/node_modules/opencode-ai/bin/opencode",
-            "opencode",
+            step(
+                "/opt/homebrew/bin/brew",
+                &["upgrade", "--formula", "opencode"],
+            ),
         ),
         (
             AutoUpdateTarget::Pi,
             "/opt/homebrew/Cellar/pi-coding-agent/0.9.1/bin/pi",
-            "pi-coding-agent",
+            step(
+                "/opt/homebrew/bin/brew",
+                &["upgrade", "--formula", "pi-coding-agent"],
+            ),
         ),
         (
             AutoUpdateTarget::Dsh,
             "/opt/homebrew/Cellar/deepseek-dsh/0.5.0/bin/dsh",
-            "deepseek-dsh",
+            step(
+                "/opt/homebrew/bin/brew",
+                &["upgrade", "--formula", "deepseek-dsh"],
+            ),
         ),
     ] {
         let inv = CommandInvocation::new(Path::new(bin_path), &[]);
-        assert!(plan_node_root_probes(target, inv).candidates().is_empty());
+        assert!(matches!(
+            plan_fallback(target, inv, mac_tools),
+            FallbackPlan::Ready { .. }
+        ));
         assert_eq!(
-            resolve_fallback_chain_for_platform(target, inv, true, mac_tools, brew_node_roots),
+            resolve_fallback_chain(target, inv, mac_tools, |_, _| None),
+            vec![expected]
+        );
+    }
+
+    for (pkg_path, root) in [
+        (
+            "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            "/opt/homebrew/lib/node_modules",
+        ),
+        (
+            "/opt/homebrew/Cellar/node/23.6.0/lib/node_modules/@anthropic-ai/claude-code/cli.js",
+            "/opt/homebrew/Cellar/node/23.6.0/lib/node_modules",
+        ),
+    ] {
+        assert_eq!(
+            resolve_fallback_chain(
+                AutoUpdateTarget::Claude,
+                CommandInvocation::new(Path::new(pkg_path), &[]),
+                mac_tools,
+                |m, _| (m == NodePackageManager::Npm).then(|| PathBuf::from(root)),
+            ),
             vec![step(
-                "/opt/homebrew/bin/brew",
-                &["upgrade", "--formula", formula_name]
+                "/opt/homebrew/bin/npm",
+                &["install", "-g", "@anthropic-ai/claude-code@latest"],
             )]
         );
     }
 
-    // 3. Global npm packages installed under Homebrew's Node runtime (`/opt/homebrew/lib/node_modules`
-    //    or `/opt/homebrew/Cellar/node/23.6.0/lib/node_modules`) MUST route to `npm`, NOT `brew`.
-    for brew_node_pkg in [
-        "/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-        "/opt/homebrew/Cellar/node/23.6.0/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-    ] {
-        let inv = CommandInvocation::new(Path::new(brew_node_pkg), &[]);
-        assert_eq!(
-            resolve_fallback_chain_for_platform(
-                AutoUpdateTarget::Claude,
-                inv,
-                true,
-                mac_tools,
-                |_, _| Some(PathBuf::from(
-                    "/opt/homebrew/Cellar/node/23.6.0/lib/node_modules"
-                )),
-            ),
-            if brew_node_pkg.contains("/Cellar/node/") {
-                vec![step(
-                    "/opt/homebrew/bin/npm",
-                    &["install", "-g", "@anthropic-ai/claude-code@latest"],
-                )]
-            } else {
-                Vec::new()
-            }
-        );
-    }
-    let inv = CommandInvocation::new(
-        Path::new("/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js"),
-        &[],
-    );
-    assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Claude,
-            inv,
-            true,
-            mac_tools,
-            brew_node_roots,
-        ),
-        vec![step(
-            "/opt/homebrew/bin/npm",
-            &["install", "-g", "@anthropic-ai/claude-code@latest"]
-        )]
-    );
-
-    // 4. Deterministic Intel-style prefix (`Cellar/` present on disk vs virtual prefix) and
-    //    Apple Silicon `.pkg` cask placing `/usr/local/bin/claude` with `Caskroom/claude-code`.
-    let virtual_intel_tools =
-        |name: &str| (name == "brew").then(|| PathBuf::from("/virtual-intel/usr/local/bin/brew"));
-    assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Codex,
-            CommandInvocation::new(Path::new("/virtual-intel/usr/local/bin/codex"), &[]),
-            true,
-            virtual_intel_tools,
-            |_, _| None,
-        ),
-        vec![step(
-            "/virtual-intel/usr/local/bin/brew",
-            &["upgrade", "codex"]
-        )]
-    );
-    // Bare `dsh` in a shared prefix never guesses Homebrew Core's unrelated Distributed Shell formula.
-    assert!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Dsh,
-            CommandInvocation::new(Path::new("/virtual-intel/usr/local/bin/dsh"), &[]),
-            true,
-            virtual_intel_tools,
-            |_, _| None,
-        )
-        .is_empty()
-    );
-
+    // CR #3: Standalone `claude` in `/usr/local/bin` (or non-symlinked inside `<brew_prefix>/bin`)
+    // coexisting with `/opt/homebrew/Caskroom/claude-code` is skipped unless linked into `Caskroom/`
+    // or explicitly listed as an absolute artifact path in `INSTALL_RECEIPT.json`.
     let tmp = std::env::temp_dir().join(format!("lg-brew-pkg-test-{}", Uuid::new_v4()));
-    let intel_prefix = tmp.join("intel-usr-local");
-    let intel_brew = intel_prefix.join("bin").join("brew");
-    std::fs::create_dir_all(intel_prefix.join("bin")).unwrap();
-    std::fs::create_dir_all(intel_prefix.join("Cellar")).unwrap();
-    std::fs::write(&intel_brew, b"#!/bin/sh\n").unwrap();
-    let on_disk_intel_brew = |name: &str| (name == "brew").then(|| intel_brew.clone());
-
-    // Standalone binary placed in an active Homebrew `/usr/local/bin` without a `Caskroom`/`Cellar`
-    // receipt is NOT hijacked by `brew`, whereas an installed `Caskroom/codex` or `Cellar/opencode-v2`
-    // receipt resolves to the exact Homebrew kind and formula/cask name.
-    assert!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Codex,
-            CommandInvocation::new(&intel_prefix.join("bin").join("codex"), &[]),
-            true,
-            on_disk_intel_brew,
-            |_, _| None,
-        )
-        .is_empty()
-    );
-    std::fs::create_dir_all(intel_prefix.join("Caskroom").join("codex")).unwrap();
-    std::fs::create_dir_all(intel_prefix.join("Cellar").join("opencode-v2")).unwrap();
-    assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Codex,
-            CommandInvocation::new(&intel_prefix.join("bin").join("codex"), &[]),
-            true,
-            on_disk_intel_brew,
-            |_, _| None,
-        ),
-        vec![PackageManagerStep {
-            program: intel_brew.clone(),
-            args: vec![
-                "upgrade".to_owned(),
-                "--cask".to_owned(),
-                "codex".to_owned(),
-            ],
-        }]
-    );
-    assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Opencode,
-            CommandInvocation::new(&intel_prefix.join("bin").join("opencode"), &[]),
-            true,
-            on_disk_intel_brew,
-            |_, _| None,
-        ),
-        vec![PackageManagerStep {
-            program: intel_brew.clone(),
-            args: vec![
-                "upgrade".to_owned(),
-                "--formula".to_owned(),
-                "opencode-v2".to_owned(),
-            ],
-        }]
-    );
-
-    let fake_brew = tmp.join("opt-brew").join("bin").join("brew");
-    let cask_dir = tmp.join("opt-brew").join("Caskroom").join("claude-code");
+    let brew_prefix = tmp.join("opt-homebrew");
+    let fake_brew = brew_prefix.join("bin").join("brew");
+    let cask_meta = brew_prefix
+        .join("Caskroom")
+        .join("claude-code")
+        .join(".metadata");
+    let standalone_usr_local = tmp.join("usr-local").join("bin").join("claude");
+    let standalone_in_brew_bin = brew_prefix.join("bin").join("claude");
+    std::fs::create_dir_all(&cask_meta).unwrap();
+    std::fs::create_dir_all(standalone_usr_local.parent().unwrap()).unwrap();
     std::fs::create_dir_all(fake_brew.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(&cask_dir).unwrap();
     std::fs::write(&fake_brew, b"#!/bin/sh\n").unwrap();
-    let custom_brew = |name: &str| (name == "brew").then(|| fake_brew.clone());
+    std::fs::write(&standalone_usr_local, b"\xcf\xfa\xed\xfe").unwrap();
+    std::fs::write(&standalone_in_brew_bin, b"\xcf\xfa\xed\xfe").unwrap();
+    std::fs::write(
+        cask_meta.join("INSTALL_RECEIPT.json"),
+        r#"{"uninstall_artifacts":[{"binary":["claude"]}]}"#,
+    )
+    .unwrap();
 
-    // macOS `.pkg` binary in `/usr/local/bin/claude` backed by `Caskroom/claude-code` upgrades via cask,
-    // while standalone native `~/.local/share/claude/versions/...` is untouched.
-    assert_eq!(
-        resolve_fallback_chain_for_platform(
+    let custom_brew = |n: &str, _: &[PathBuf]| {
+        (n == "brew")
+            .then(|| fake_brew.clone())
+            .into_iter()
+            .collect()
+    };
+    let resolve_claude = |p: &Path| {
+        resolve_fallback_chain(
             AutoUpdateTarget::Claude,
-            CommandInvocation::new(Path::new("/usr/local/bin/claude"), &[]),
-            true,
+            CommandInvocation::new(p, &[]),
             custom_brew,
             |_, _| None,
+        )
+    };
+    assert!(resolve_claude(&standalone_usr_local).is_empty());
+    assert!(resolve_claude(&standalone_in_brew_bin).is_empty());
+
+    std::fs::write(
+        cask_meta.join("INSTALL_RECEIPT.json"),
+        format!(
+            r#"{{"uninstall_artifacts":[{{"files":["{}"]}}]}}"#,
+            standalone_usr_local.to_string_lossy().replace('\\', "/")
         ),
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_claude(&standalone_usr_local),
         vec![PackageManagerStep {
             program: fake_brew.clone(),
-            args: vec![
-                "upgrade".to_owned(),
-                "--cask".to_owned(),
-                "claude-code".to_owned(),
-            ],
+            args: vec!["upgrade".into(), "--cask".into(), "claude-code".into()],
         }]
     );
-    assert!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Claude,
-            CommandInvocation::new(
-                Path::new("/Users/dev/.local/share/claude/versions/2.1.341"),
-                &[],
-            ),
-            true,
-            custom_brew,
-            |_, _| None,
-        )
-        .is_empty()
-    );
+    assert!(resolve_claude(&standalone_in_brew_bin).is_empty());
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
-fn node_ownership_covers_all_six_harnesses_and_rejects_unowned_or_missing_managers() {
-    let all_tools = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
+fn node_ownership_covers_all_harnesses_and_probes_past_masking_system_npm() {
+    let all_tools = |name: &str, _: &[PathBuf]| vec![PathBuf::from(format!("/usr/bin/{name}"))];
     let without = |missing: &'static str| {
-        move |name: &str| (name != missing).then(|| PathBuf::from(format!("/usr/bin/{name}")))
+        move |name: &str, _: &[PathBuf]| {
+            if name == missing {
+                Vec::new()
+            } else {
+                vec![PathBuf::from(format!("/usr/bin/{name}"))]
+            }
+        }
     };
     let linux_roots = |manager: NodePackageManager, _: &Path| match manager {
         NodePackageManager::Npm => Some(PathBuf::from("/home/user/.local/lib/node_modules")),
@@ -273,8 +182,6 @@ fn node_ownership_covers_all_six_harnesses_and_rejects_unowned_or_missing_manage
         }
     };
 
-    // Positive controls across all 6 coding harnesses (`Claude`, `Codex`, `Opencode`, `Omp`, `Pi`, `Dsh`),
-    // including `pnpm` v5 sibling `.pnpm/` store and Windows `node.exe <script>` prefix args.
     for (target, prog, expected_step) in [
         (
             AutoUpdateTarget::Claude,
@@ -349,19 +256,56 @@ fn node_ownership_covers_all_six_harnesses_and_rejects_unowned_or_missing_manage
     ] {
         let inv = CommandInvocation::new(Path::new(prog), &[]);
         assert_eq!(
-            resolve_fallback_chain_for_platform(target, inv, false, all_tools, linux_roots),
+            resolve_fallback_chain(target, inv, all_tools, linux_roots),
             vec![expected_step]
         );
     }
+
+    // CR #1: System `/usr/bin/npm` ahead of `~/.nvm/.../bin/npm` reports a non-owning global
+    // root; probing continues until `~/.nvm/.../bin/npm` matches and retains that executable.
+    let two_npms = |name: &str, _: &[PathBuf]| {
+        if name == "npm" {
+            vec![
+                PathBuf::from("/usr/bin/npm"),
+                PathBuf::from("/home/user/.nvm/versions/node/v22/bin/npm"),
+            ]
+        } else {
+            Vec::new()
+        }
+    };
+    assert_eq!(
+        resolve_fallback_chain(
+            AutoUpdateTarget::Opencode,
+            CommandInvocation::new(
+                Path::new(
+                    "/home/user/.nvm/versions/node/v22/lib/node_modules/@opencode/cli/bin/opencode.cjs"
+                ),
+                &[],
+            ),
+            two_npms,
+            |_, tool| {
+                if tool == Path::new("/usr/bin/npm") {
+                    Some(PathBuf::from("/usr/lib/node_modules"))
+                } else {
+                    Some(PathBuf::from(
+                        "/home/user/.nvm/versions/node/v22/lib/node_modules",
+                    ))
+                }
+            },
+        ),
+        vec![step(
+            "/home/user/.nvm/versions/node/v22/bin/npm",
+            &["install", "-g", "@opencode/cli@latest"],
+        )]
+    );
 
     let win_args = [PathBuf::from(
         r"C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js",
     )];
     assert_eq!(
-        resolve_fallback_chain_for_platform(
+        resolve_fallback_chain(
             AutoUpdateTarget::Claude,
             CommandInvocation::new(Path::new(r"C:\Program Files\nodejs\node.exe"), &win_args),
-            false,
             all_tools,
             |m, _| {
                 (m == NodePackageManager::Npm)
@@ -374,7 +318,6 @@ fn node_ownership_covers_all_six_harnesses_and_rejects_unowned_or_missing_manage
         )]
     );
 
-    // Missing owning manager never falls through to a different manager.
     for (target, prog, missing) in [
         (
             AutoUpdateTarget::Claude,
@@ -398,10 +341,9 @@ fn node_ownership_covers_all_six_harnesses_and_rejects_unowned_or_missing_manage
         ),
     ] {
         assert!(
-            resolve_fallback_chain_for_platform(
+            resolve_fallback_chain(
                 target,
                 CommandInvocation::new(Path::new(prog), &[]),
-                true,
                 without(missing),
                 linux_roots,
             )
@@ -409,7 +351,6 @@ fn node_ownership_covers_all_six_harnesses_and_rejects_unowned_or_missing_manage
         );
     }
 
-    // Native binaries, project-local installs, prefix mismatches, and unresolvable global roots skip fallback.
     for (target, prog) in [
         (
             AutoUpdateTarget::Claude,
@@ -437,10 +378,9 @@ fn node_ownership_covers_all_six_harnesses_and_rejects_unowned_or_missing_manage
         ),
     ] {
         assert!(
-            resolve_fallback_chain_for_platform(
+            resolve_fallback_chain(
                 target,
                 CommandInvocation::new(Path::new(prog), &[]),
-                false,
                 all_tools,
                 linux_roots,
             )
@@ -450,18 +390,19 @@ fn node_ownership_covers_all_six_harnesses_and_rejects_unowned_or_missing_manage
 }
 
 #[test]
-fn unwraps_pnpm_and_windows_cmd_shims_and_bun_global_dir_independently_of_bin_dir() {
+fn shims_and_bun_launchers_require_verified_package_mapping_when_variants_coexist() {
     let tmp = std::env::temp_dir().join(format!("lg-pm-shim-test-{}", Uuid::new_v4()));
     let pnpm_home = tmp.join("pnpm-home");
     let pnpm_global_nm = pnpm_home.join("global").join("5").join("node_modules");
     let local_bin = tmp.join("project").join("node_modules").join(".bin");
-    let bun_global_nm = tmp.join("bun-custom-global").join("node_modules");
-    let scoop_bun_bin = tmp.join("scoop-bun").join("bin");
+    let bun_home = tmp.join("bun-home");
+    let bun_bin = bun_home.join("bin");
+    let bun_global_nm = bun_home.join("install").join("global").join("node_modules");
     std::fs::create_dir_all(&pnpm_global_nm).unwrap();
     std::fs::create_dir_all(&local_bin).unwrap();
-    std::fs::create_dir_all(bun_global_nm.join("@oh-my-pi/pi-coding-agent")).unwrap();
-    std::fs::create_dir_all(bun_global_nm.join("@openai/codex")).unwrap();
-    std::fs::create_dir_all(&scoop_bun_bin).unwrap();
+    std::fs::create_dir_all(&bun_bin).unwrap();
+    std::fs::create_dir_all(bun_global_nm.join("@earendil-works/pi-coding-agent/dist")).unwrap();
+    std::fs::create_dir_all(bun_global_nm.join("@mariozechner/pi-coding-agent/dist")).unwrap();
 
     let unix_shim = pnpm_home.join("claude");
     std::fs::write(
@@ -510,7 +451,7 @@ fn unwraps_pnpm_and_windows_cmd_shims_and_bun_global_dir_independently_of_bin_di
     )
     .unwrap();
 
-    let all_tools = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
+    let all_tools = |name: &str, _: &[PathBuf]| vec![PathBuf::from(format!("/usr/bin/{name}"))];
     let roots = |manager: NodePackageManager, _: &Path| match manager {
         NodePackageManager::Pnpm => Some(pnpm_global_nm.clone()),
         NodePackageManager::Bun => Some(bun_global_nm.clone()),
@@ -520,119 +461,94 @@ fn unwraps_pnpm_and_windows_cmd_shims_and_bun_global_dir_independently_of_bin_di
         "/usr/bin/pnpm",
         &["add", "-g", "@anthropic-ai/claude-code@latest"],
     )];
+    let resolve_inv = |target, prog: &Path, args: &[PathBuf]| {
+        resolve_fallback_chain(target, CommandInvocation::new(prog, args), all_tools, roots)
+    };
 
-    assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Claude,
-            CommandInvocation::new(&unix_shim, &[]),
-            false,
-            all_tools,
-            roots,
-        ),
-        expected_pnpm
-    );
     let cmd_args = [PathBuf::from("/d"), PathBuf::from("/c"), win_cmd_shim];
-    assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Claude,
-            CommandInvocation::new(Path::new(r"C:\Windows\System32\cmd.exe"), &cmd_args),
-            false,
-            all_tools,
-            roots,
-        ),
-        expected_pnpm
-    );
     let ps1_args = [PathBuf::from("-File"), win_ps1_shim];
     assert_eq!(
-        resolve_fallback_chain_for_platform(
+        resolve_inv(AutoUpdateTarget::Claude, &unix_shim, &[]),
+        expected_pnpm
+    );
+    assert_eq!(
+        resolve_inv(
             AutoUpdateTarget::Claude,
-            CommandInvocation::new(Path::new("powershell.exe"), &ps1_args),
-            false,
-            all_tools,
-            roots,
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            &cmd_args
         ),
         expected_pnpm
     );
     assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Pi,
-            CommandInvocation::new(&single_quoted_pi_shim, &[]),
-            true,
-            all_tools,
-            roots,
+        resolve_inv(
+            AutoUpdateTarget::Claude,
+            Path::new("powershell.exe"),
+            &ps1_args
         ),
+        expected_pnpm
+    );
+    assert_eq!(
+        resolve_inv(AutoUpdateTarget::Pi, &single_quoted_pi_shim, &[]),
         vec![step(
             "/usr/bin/pnpm",
             &["add", "-g", "@earendil-works/pi-coding-agent@latest"]
         )]
     );
-    assert!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Claude,
-            CommandInvocation::new(&local_shim, &[]),
-            false,
-            all_tools,
-            roots,
-        )
-        .is_empty()
-    );
+    assert!(resolve_inv(AutoUpdateTarget::Claude, &local_shim, &[]).is_empty());
 
-    // Bun decoupled `globalDir` via `bun pm ls -g` + non-symlinked `~/.bun/bin/omp` binary.
-    let parsed = parse_bun_global_root_from_pm_ls(&format!(
-        "bun notice\n{} node_modules (1 installed)\n└── @oh-my-pi/pi-coding-agent@18.15.0\n",
-        tmp.join("bun-custom-global").display()
-    ))
-    .unwrap();
+    // CR #2: Both Pi variants coexist in Bun's global root. A Windows `<exe>.bunx` UTF-16LE
+    // sidecar (`[WSTR:bin_path][u16 '"'][u16 0]`) pointing to the legacy `@mariozechner` variant
+    // upgrades `@mariozechner/pi-coding-agent@latest` (never picking the first spec entry),
+    // whereas an unmapped standalone binary in `~/.bun/bin` skips fallback completely.
+    let parsed = NodePackageManager::Bun
+        .parse_global_root_stdout(&format!(
+            "bun notice\n{} node_modules (2 installed)\n",
+            bun_home.join("install").join("global").display()
+        ))
+        .unwrap();
     assert_eq!(parsed, bun_global_nm);
+
+    let win_pi_exe = bun_bin.join("pi.exe");
+    std::fs::write(&win_pi_exe, b"MZ").unwrap();
+    let rel_wstr = r"install\global\node_modules\@mariozechner\pi-coding-agent\dist\cli.js";
+    let bunx_bytes: Vec<u8> = rel_wstr
+        .encode_utf16()
+        .chain([u16::from(b'"'), 0u16, 5478u16 << 3])
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    std::fs::write(bun_bin.join("pi.bunx"), &bunx_bytes).unwrap();
+
     assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Omp,
-            CommandInvocation::new(Path::new("/Users/dev/.bun/bin/omp"), &[]),
-            true,
-            all_tools,
-            roots,
-        ),
+        resolve_inv(AutoUpdateTarget::Pi, &win_pi_exe, &[]),
         vec![step(
             "/usr/bin/bun",
-            &["install", "-g", "@oh-my-pi/pi-coding-agent@latest"]
+            &["install", "-g", "@mariozechner/pi-coding-agent@latest"]
         )]
     );
 
-    // Windows Bun `<tool>.exe` + `<tool>.bunx` sidecar outside `~/.bun/bin` (e.g. Scoop Bun).
-    let scoop_codex_exe = scoop_bun_bin.join("codex.exe");
-    std::fs::write(&scoop_codex_exe, b"MZ").unwrap();
-    std::fs::write(scoop_bun_bin.join("codex.bunx"), b"@openai/codex").unwrap();
-    assert_eq!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Codex,
-            CommandInvocation::new(&scoop_codex_exe, &[]),
-            false,
-            all_tools,
-            roots,
-        ),
-        vec![step(
-            "/usr/bin/bun",
-            &["install", "-g", "@openai/codex@latest"]
-        )]
-    );
-    assert!(
-        resolve_fallback_chain_for_platform(
-            AutoUpdateTarget::Claude,
-            CommandInvocation::new(
-                Path::new(
-                    "/home/user/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js"
-                ),
-                &[],
-            ),
-            false,
-            all_tools,
-            roots,
+    #[cfg(unix)]
+    {
+        let unix_pi_link = bun_bin.join("pi-legacy");
+        std::os::unix::fs::symlink(
+            "../install/global/node_modules/@mariozechner/pi-coding-agent/dist/cli.js",
+            &unix_pi_link,
         )
-        .is_empty()
-    );
-    assert_eq!(parse_bun_global_root_from_pm_ls(""), None);
+        .unwrap();
+        assert_eq!(
+            resolve_inv(AutoUpdateTarget::Pi, &unix_pi_link, &[]),
+            vec![step(
+                "/usr/bin/bun",
+                &["install", "-g", "@mariozechner/pi-coding-agent@latest"]
+            )]
+        );
+    }
+
+    let unmapped_bun_bin = bun_bin.join("pi-standalone");
+    std::fs::write(&unmapped_bun_bin, b"\xcf\xfa\xed\xfe").unwrap();
+    assert!(resolve_inv(AutoUpdateTarget::Pi, &unmapped_bun_bin, &[]).is_empty());
+    assert_eq!(NodePackageManager::Bun.parse_global_root_stdout(""), None);
     assert_eq!(
-        parse_bun_global_root_from_pm_ls("error: No package.json was found"),
+        NodePackageManager::Bun.parse_global_root_stdout("error: No package.json was found"),
         None
     );
 

@@ -446,7 +446,7 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
     let outcome = execute_resolved_target_pass(
         AutoUpdateTarget::Claude,
         &resolved,
-        &chain,
+        Some(&chain),
         false,
         &DefaultChildSupervisor,
         &stop_rx,
@@ -459,15 +459,35 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
     assert_eq!(outcome.current_version.as_deref(), Some("2.1.341"));
     assert_eq!(outcome.note, "auto-updated v2.1.334 -> v2.1.341");
 
-    // `Pi` runs `pi update --self` (so legacy `< 0.73` releases without `--self` exit non-zero
-    // instead of exiting 0 after checking extensions) and prepends the fallback manager's own
-    // `bin/` directory to `PATH` so `#!/usr/bin/env node` finds its sibling `node` runtime.
-    let isolated_node_bin = tmp.join("nvm-node").join("bin");
+    // Live multi-candidate `npm` probing (CR #1) + `pi update --self`:
+    // Put a non-owning `system-bin/npm` stub AND an owning `nvm-node/bin/npm` stub on disk,
+    // run with `fallback_override = None` so `plan_fallback` + `probe_node_global_root` execute
+    // for real, and verify the owning `nvm-node/bin/npm` upgrades `pi` using its sibling helper.
+    let system_bin = tmp.join("system-bin");
+    let nvm_prefix = tmp.join("nvm-node");
+    let isolated_node_bin = nvm_prefix.join("bin");
+    let nvm_global_nm = nvm_prefix.join("lib").join("node_modules");
+    let pi_pkg_dir = nvm_global_nm
+        .join("@earendil-works")
+        .join("pi-coding-agent");
+    std::fs::create_dir_all(&system_bin).unwrap();
     std::fs::create_dir_all(&isolated_node_bin).unwrap();
+    std::fs::create_dir_all(&pi_pkg_dir).unwrap();
     let pi_version_file = tmp.join("pi-version.txt");
     std::fs::write(&pi_version_file, "0.72.0\n").unwrap();
 
-    let fake_pi = tmp.join("pi");
+    let system_npm = system_bin.join("npm");
+    std::fs::write(
+        &system_npm,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"root\" ] && [ \"$2\" = \"-g\" ]; then printf '%s\\n' '{}'; exit 0; fi\nexit 1\n",
+            tmp.join("unowned-system-nm").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&system_npm, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let fake_pi = pi_pkg_dir.join("cli.js");
     std::fs::write(
         &fake_pi,
         format!(
@@ -492,25 +512,29 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
     let fake_npm = isolated_node_bin.join("npm");
     std::fs::write(
         &fake_npm,
-        "#!/bin/sh\nif [ \"$1\" = \"install\" ] && [ \"$2\" = \"-g\" ] && [ \"$3\" = \"@earendil-works/pi-coding-agent@latest\" ]; then exec lg-test-sibling-node; fi\nexit 1\n",
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = \"root\" ] && [ \"$2\" = \"-g\" ]; then printf '%s\\n' '{}'; exit 0; fi\nif [ \"$1\" = \"install\" ] && [ \"$2\" = \"-g\" ] && [ \"$3\" = \"@earendil-works/pi-coding-agent@latest\" ]; then exec lg-test-sibling-node; fi\nexit 1\n",
+            nvm_global_nm.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&fake_npm, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    let pi_shim = system_bin.join("pi");
+    std::fs::write(
+        &pi_shim,
+        format!("#!/bin/sh\nexec \"{}\" \"$@\"\n", fake_pi.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&pi_shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let pi_outcome = execute_resolved_target_pass(
         AutoUpdateTarget::Pi,
         &ResolvedCommand {
-            program: fake_pi,
+            program: pi_shim,
             prefix_args: Vec::new(),
         },
-        &[PackageManagerStep {
-            program: fake_npm.clone(),
-            args: vec![
-                "install".to_owned(),
-                "-g".to_owned(),
-                "@earendil-works/pi-coding-agent@latest".to_owned(),
-            ],
-        }],
+        None,
         false,
         &DefaultChildSupervisor,
         &stop_rx,
@@ -553,14 +577,14 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
             program: fake_dsh,
             prefix_args: Vec::new(),
         },
-        &[PackageManagerStep {
+        Some(&[PackageManagerStep {
             program: fake_bun,
             args: vec![
                 "install".to_owned(),
                 "-g".to_owned(),
                 "@deepseek-ai/dsh@latest".to_owned(),
             ],
-        }],
+        }]),
         false,
         &DefaultChildSupervisor,
         &stop_rx,

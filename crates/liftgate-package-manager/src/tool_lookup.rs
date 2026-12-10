@@ -8,33 +8,34 @@ use std::path::{Path, PathBuf};
 use liftgate_executable_path::is_executable_file;
 use liftgate_executable_path::{canonicalize_clean, split_expanded_path_var};
 
-/// Locates a package-manager executable (`brew`, `npm`, `pnpm`, `bun`) by checking:
-/// 1. Process `PATH` (`split_expanded_path_var`),
-/// 2. Sibling runtime `bin/` directories inferred from `context_paths` (e.g. `~/.nvm/.../bin/npm`
-///    for `~/.nvm/.../lib/node_modules/...`, or `/opt/homebrew/bin/brew`),
-/// 3. Well-known per-OS package-manager directories so `launchd`/`systemd`/service daemons
-///    with a minimal `PATH` still discover Homebrew and user-installed Node managers.
+/// Locates all distinct candidate executables for a package manager (`brew`, `npm`, `pnpm`, `bun`),
+/// deduplicated by canonical path and ordered so sibling runtime `bin/` directories inferred from
+/// `context_paths` (such as `~/.nvm/versions/node/<ver>/bin/npm`) are probed before a system-wide
+/// `/usr/bin/npm` on a daemon's `PATH`, followed by `PATH` and standard OS package-manager locations.
 #[must_use]
-pub fn find_package_manager_tool(name: &str, context_paths: &[PathBuf]) -> Option<PathBuf> {
+pub fn find_package_manager_tools(name: &str, context_paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found_tools = Vec::new();
+    let mut seen_canonical = Vec::new();
+    let mut consider = |dir: PathBuf| {
+        if let Some(found) = check_tool_in_dir(&dir, name) {
+            let canon = canonicalize_clean(&found);
+            if !seen_canonical.iter().any(|existing| existing == &canon) {
+                seen_canonical.push(canon);
+                found_tools.push(found);
+            }
+        }
+    };
+
+    for dir in inferred_bin_dirs(context_paths, true) {
+        consider(dir);
+    }
     for dir in split_expanded_path_var() {
-        if let Some(found) = check_tool_in_dir(&dir, name) {
-            return Some(found);
-        }
+        consider(dir);
     }
-
-    for dir in inferred_context_bin_dirs(context_paths) {
-        if let Some(found) = check_tool_in_dir(&dir, name) {
-            return Some(found);
-        }
+    for dir in platform_fallback_dirs(Some(name)) {
+        consider(dir);
     }
-
-    for dir in platform_fallback_tool_dirs(name) {
-        if let Some(found) = check_tool_in_dir(&dir, name) {
-            return Some(found);
-        }
-    }
-
-    None
+    found_tools
 }
 
 /// Builds an augmented `PATH` value for supervised harness or package-manager execution so
@@ -68,7 +69,7 @@ pub fn augmented_command_path_env(
         if let Some(canon_parent) = canonicalize_clean(program).parent() {
             push_unique(canon_parent.to_path_buf());
         }
-        for dir in inferred_node_runtime_bin_dirs(context_paths) {
+        for dir in inferred_bin_dirs(context_paths, false) {
             push_unique(dir);
         }
     }
@@ -76,15 +77,11 @@ pub fn augmented_command_path_env(
     for dir in split_expanded_path_var() {
         push_unique(dir);
     }
-
-    for dir in inferred_context_bin_dirs(context_paths) {
+    for dir in inferred_bin_dirs(context_paths, true) {
         push_unique(dir);
     }
-
-    for name in ["brew", "npm", "pnpm", "bun"] {
-        for dir in platform_fallback_tool_dirs(name) {
-            push_unique(dir);
-        }
+    for dir in platform_fallback_dirs(None) {
+        push_unique(dir);
     }
 
     (!dirs.is_empty()).then(|| std::env::join_paths(dirs).ok())?
@@ -111,20 +108,7 @@ fn check_tool_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
     }
 }
 
-fn inferred_context_bin_dirs(context_paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    for path in context_paths {
-        for candidate in [path.clone(), canonicalize_clean(path)] {
-            if let Some(parent) = candidate.parent() {
-                dirs.push(parent.to_path_buf());
-            }
-        }
-    }
-    dirs.extend(inferred_node_runtime_bin_dirs(context_paths));
-    dirs
-}
-
-fn inferred_node_runtime_bin_dirs(context_paths: &[PathBuf]) -> Vec<PathBuf> {
+fn inferred_bin_dirs(context_paths: &[PathBuf], include_parents: bool) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     for path in context_paths {
         for candidate in [path.clone(), canonicalize_clean(path)] {
@@ -134,7 +118,6 @@ fn inferred_node_runtime_bin_dirs(context_paths: &[PathBuf]) -> Vec<PathBuf> {
                     .file_name()
                     .is_some_and(|n| n.eq_ignore_ascii_case("node_modules"))
                 {
-                    // Unix `<prefix>/lib/node_modules/...` -> `<prefix>/bin`
                     if parent
                         .file_name()
                         .is_some_and(|n| n.eq_ignore_ascii_case("lib"))
@@ -142,23 +125,26 @@ fn inferred_node_runtime_bin_dirs(context_paths: &[PathBuf]) -> Vec<PathBuf> {
                     {
                         dirs.push(prefix.join("bin"));
                     }
-                    // Windows `<prefix>\node_modules\...` -> `<prefix>`
                     dirs.push(parent.to_path_buf());
                     break;
                 }
                 cursor = parent;
+            }
+            if include_parents && let Some(parent) = candidate.parent() {
+                dirs.push(parent.to_path_buf());
             }
         }
     }
     dirs
 }
 
-fn platform_fallback_tool_dirs(name: &str) -> Vec<PathBuf> {
+fn platform_fallback_dirs(filter_name: Option<&str>) -> Vec<PathBuf> {
+    let wants = |tool: &str| filter_name.is_none_or(|n| n == tool);
     let mut out = Vec::new();
 
     #[cfg(windows)]
     {
-        if matches!(name, "npm") {
+        if wants("npm") {
             if let Some(appdata) = std::env::var_os("APPDATA") {
                 out.push(PathBuf::from(appdata).join("npm"));
             }
@@ -166,12 +152,12 @@ fn platform_fallback_tool_dirs(name: &str) -> Vec<PathBuf> {
                 out.push(PathBuf::from(pf).join("nodejs"));
             }
         }
-        if matches!(name, "pnpm")
+        if wants("pnpm")
             && let Some(local) = std::env::var_os("LOCALAPPDATA")
         {
             out.push(PathBuf::from(local).join("pnpm"));
         }
-        if matches!(name, "bun")
+        if wants("bun")
             && let Some(profile) = std::env::var_os("USERPROFILE")
         {
             out.push(PathBuf::from(profile).join(".bun").join("bin"));
@@ -182,17 +168,16 @@ fn platform_fallback_tool_dirs(name: &str) -> Vec<PathBuf> {
     {
         if let Some(home_os) = std::env::var_os("HOME") {
             let home = PathBuf::from(home_os);
-            match name {
-                "bun" => out.push(home.join(".bun").join("bin")),
-                "pnpm" => {
-                    out.push(home.join("Library").join("pnpm"));
-                    out.push(home.join(".local").join("share").join("pnpm"));
-                }
-                "npm" => {
-                    out.push(home.join(".npm-global").join("bin"));
-                    out.push(home.join(".local").join("bin"));
-                }
-                _ => {}
+            if wants("bun") {
+                out.push(home.join(".bun").join("bin"));
+            }
+            if wants("pnpm") {
+                out.push(home.join("Library").join("pnpm"));
+                out.push(home.join(".local").join("share").join("pnpm"));
+            }
+            if wants("npm") {
+                out.push(home.join(".npm-global").join("bin"));
+                out.push(home.join(".local").join("bin"));
             }
         }
         out.push(PathBuf::from("/opt/homebrew/bin"));
