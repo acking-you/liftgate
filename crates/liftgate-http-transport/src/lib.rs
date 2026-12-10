@@ -4,6 +4,6 @@ pub mod sse;
 pub mod transport;
 
 pub use transport::{
-    DefaultHttpTransport, HttpBinaryTransport, HttpByteStream, HttpBytesResponse, HttpHeadResponse,
-    HttpJsonResponse, HttpRequestSpec, HttpSseStream, HttpSseTransport,
+    DefaultHttpTransport, HttpByteStream, HttpBytesResponse, HttpHeadResponse, HttpJsonResponse,
+    HttpRequestSpec, HttpSseStream, HttpSseTransport,
 };
