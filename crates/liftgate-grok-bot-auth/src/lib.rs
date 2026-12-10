@@ -21,6 +21,7 @@ pub mod refresh;
 pub mod vault;
 mod shim;
 pub use shim::{VaultRefreshHook, client_version};
+pub use desktop::has_desktop_sign_in_configured as has_desktop_sign_in;
 
 pub use crypto::{
     AES_BLOCK_BYTES, AES_GCM_NONCE_BYTES, AES_GCM_TAG_BYTES, Aes128, Aes256, CryptoError,

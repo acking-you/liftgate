@@ -21,6 +21,7 @@ pub mod conversation;
 pub mod error;
 pub mod persist;
 pub mod registry;
+mod temp_shim;
 
 pub use affinity::push_affinity_key;
 pub use continuation::{
