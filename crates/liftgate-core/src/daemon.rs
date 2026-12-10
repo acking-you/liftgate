@@ -189,8 +189,12 @@ pub(crate) async fn start_locked(
     control: File,
 ) -> Result<DaemonStartOutcome, CliError> {
     let settings = state_paths.read_settings()?;
-    let effective_proxy =
-        state_paths.resolve_effective_default_proxy(serve.agy_proxy.as_deref(), &settings)?;
+    let proxy_override =
+        state_paths.resolve_proxy_override(serve.agy_proxy.as_deref(), &settings)?;
+    let effective_proxy = match &proxy_override {
+        Some(proxy) => proxy.clone(),
+        None => state_paths.resolve_effective_default_proxy(None, &settings)?,
+    };
     let effective_auto_update = resolve_effective_agy_auto_update(
         serve.agy_auto_update,
         serve.no_agy_auto_update,
@@ -253,6 +257,7 @@ pub(crate) async fn start_locked(
                 && existing.acp_mode == serve.acp_mode
                 && existing.api_key == requested_key
                 && existing.agy_proxy.as_deref() == effective_proxy.as_ref().map(ProxyUrl::as_str)
+                && existing.agy_proxy_override.is_some() == proxy_override.is_some()
                 && existing.lg_auto_update == effective_lg_auto_update
                 && existing.agy_auto_update == effective_auto_update
                 && existing.vision_offload == effective_vision_offload
@@ -381,6 +386,8 @@ pub(crate) async fn start_locked(
         acp_cwd: serve.acp_cwd,
         ui_dir: serve.ui_dir,
         agy_proxy: effective_proxy.as_ref().map(|p| p.as_str().to_owned()),
+        agy_proxy_override: proxy_override
+            .map(|proxy| proxy.map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned())),
         lg_auto_update: effective_lg_auto_update,
         agy_auto_update: effective_auto_update,
         vision_offload: effective_vision_offload,

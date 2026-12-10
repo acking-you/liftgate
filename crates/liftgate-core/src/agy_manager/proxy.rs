@@ -97,8 +97,7 @@ pub async fn execute_proxy(
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let effective_proxy =
-        state_paths.resolve_effective_default_proxy(env_override_raw.as_deref(), &settings)?;
+    let effective_proxy = state_paths.resolve_cli_default_proxy(None, &settings)?;
 
     let mut daemon_restarted = false;
     if mutated

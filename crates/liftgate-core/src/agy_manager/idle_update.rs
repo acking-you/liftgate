@@ -1,4 +1,7 @@
+use liftgate_types::config::AutoUpdateTarget;
+
 use super::*;
+use crate::auto_update::gateway_update_proxy;
 
 // ============================================================================
 // Gateway Idle `agy` Auto-Updater Background Task
@@ -91,10 +94,7 @@ pub(crate) async fn run_idle_agy_auto_updater_with_options(
             return;
         }
 
-        let proxy = telemetry
-            .provider_registry()
-            .default_proxy()
-            .or_else(|| live_client.agy_proxy().cloned());
+        let proxy = gateway_update_proxy(&telemetry.provider_registry(), AutoUpdateTarget::Agy);
         let bin_path = live_client.binary_path().to_path_buf();
 
         let manifest_opt = if let Some(cached) = pending_manifest.clone() {
@@ -235,10 +235,7 @@ async fn apply_idle_agy_hot_update(
     let pool_ref = Arc::clone(pool);
     let telemetry_ref = Arc::clone(telemetry);
     let opts_ref = opts.clone();
-    let proxy = telemetry
-        .provider_registry()
-        .default_proxy()
-        .or_else(|| live_client.agy_proxy().cloned());
+    let proxy = gateway_update_proxy(&telemetry.provider_registry(), AutoUpdateTarget::Agy);
     apply_idle_agy_hot_update_if_idle(
         state_paths,
         live_client,
@@ -251,6 +248,8 @@ async fn apply_idle_agy_hot_update(
     .await
 }
 
+/// Downloads `manifest`'s release through `download_proxy` (`None`: a direct connection) and
+/// swaps it in once the gateway is idle.
 pub(crate) async fn apply_idle_agy_hot_update_if_idle<F>(
     state_paths: &StatePaths,
     live_client: &Arc<LiveAcpClient>,
@@ -264,10 +263,8 @@ where
     F: Fn() -> bool,
 {
     let stage = StageDirGuard::create(state_paths, "agy-auto-stage")?;
-    let fallback_proxy = live_client.agy_proxy().cloned();
-    let effective_proxy = download_proxy.or(fallback_proxy.as_ref());
     let staged_bin =
-        download_and_verify_agy_staged(manifest, &stage.path, effective_proxy, None).await?;
+        download_and_verify_agy_staged(manifest, &stage.path, download_proxy, None).await?;
 
     let auto_update_record = Some((
         previous_version.to_owned(),
@@ -360,9 +357,8 @@ pub async fn quick_local_agy_summary(
     explicit_agy_bin: Option<PathBuf>,
 ) -> LocalAgySummary {
     let settings = state_paths.read_settings().unwrap_or_default();
-    let env_proxy = std::env::var("AGY_PROXY").ok();
     let proxy = state_paths
-        .resolve_effective_default_proxy(env_proxy.as_deref(), &settings)
+        .resolve_cli_default_proxy(None, &settings)
         .ok()
         .flatten();
     let binary_path = resolve_effective_agy_bin(explicit_agy_bin, &settings);

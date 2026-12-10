@@ -473,6 +473,25 @@ async fn run_supervised_command_with_path(
     Ok(merge_captured_output(&out_bytes, &err_bytes))
 }
 
+/// Points an updater child at `proxy`: every outbound proxy variable names it, and `NO_PROXY`
+/// keeps loopback direct. With `None` the child's environment is left as it is.
+pub fn apply_updater_proxy(cmd: &mut Command, proxy: Option<&ProxyUrl>) {
+    let Some(proxy) = proxy else {
+        return;
+    };
+    let merged_no_proxy = merge_loopback_no_proxy(
+        std::env::var("NO_PROXY")
+            .ok()
+            .or_else(|| std::env::var("no_proxy").ok())
+            .as_deref(),
+    );
+    cmd.env("NO_PROXY", &merged_no_proxy)
+        .env("no_proxy", &merged_no_proxy);
+    for &key in OUTBOUND_PROXY_ENV_KEYS {
+        cmd.env(key, proxy.as_str());
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal process spawner uniting probe and updater supervision"
@@ -506,19 +525,7 @@ async fn spawn_and_capture(
         .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
         .env("HOMEBREW_NO_ASK", "1")
         .env("NO_COLOR", "1");
-    if let Some(px) = proxy {
-        let merged_no_proxy = merge_loopback_no_proxy(
-            std::env::var("NO_PROXY")
-                .ok()
-                .or_else(|| std::env::var("no_proxy").ok())
-                .as_deref(),
-        );
-        cmd.env("NO_PROXY", &merged_no_proxy)
-            .env("no_proxy", &merged_no_proxy);
-        for &key in OUTBOUND_PROXY_ENV_KEYS {
-            cmd.env(key, px.as_str());
-        }
-    }
+    apply_updater_proxy(&mut cmd, proxy);
     if let Some(path_env) =
         augmented_command_path_env(&resolved.program, context_paths, prioritize_program_dir)
     {

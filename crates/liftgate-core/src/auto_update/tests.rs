@@ -139,3 +139,58 @@ fn a_dashboard_change_saves_switches_and_interval_like_the_cli() {
     assert!(settings.is_auto_update_enabled(AutoUpdateTarget::Pi));
     assert_eq!(settings.auto_update_interval_mins.get(), 60);
 }
+
+/// The outbound proxy variables an updater child would be started with.
+fn updater_child_proxy_env(proxy: Option<&ProxyUrl>) -> Vec<(String, String)> {
+    let mut cmd = Command::new("updater");
+    liftgate_auto_update::apply_updater_proxy(&mut cmd, proxy);
+    cmd.as_std()
+        .get_envs()
+        .filter_map(|(key, value)| {
+            let key = key.to_str()?;
+            let value = value?.to_string_lossy().into_owned();
+            liftgate_proxy_env::OUTBOUND_PROXY_ENV_KEYS
+                .contains(&key)
+                .then(|| (key.to_owned(), value))
+        })
+        .collect()
+}
+
+#[test]
+fn a_runtime_direct_override_keeps_every_updater_direct_although_a_default_proxy_is_saved() {
+    let tmp = TempDir::new().unwrap();
+    let paths = StatePaths::resolve(Some(tmp.path().to_path_buf())).unwrap();
+    let settings = LiftgateSettings::default();
+    // Nothing is ever started or connected to: only the child's configuration is read.
+    let saved = ProxyUrl::try_new("http://127.0.0.1:9").unwrap();
+    let mut proxies = paths.read_proxy_registry(&settings);
+    proxies.set_default_url(Some(saved.clone())).unwrap();
+    proxies.save_to_path(&paths.proxies_file()).unwrap();
+
+    // `--agy-proxy off`, as the gateway resolves it.
+    let direct = paths
+        .resolve_proxy_override(Some("off"), &settings)
+        .unwrap();
+    assert_eq!(direct, Some(None));
+    let model = liftgate_types::config::ModelId::fallback_primary();
+    let gateway =
+        ProviderRuntimeRegistry::load_from_dir_with_override(paths.root(), &model, None, direct)
+            .unwrap();
+    for target in AutoUpdateTarget::ALL {
+        let proxy = gateway_update_proxy(&gateway, target);
+        assert_eq!(proxy, None, "{target:?} must update directly");
+        assert_eq!(updater_child_proxy_env(proxy.as_ref()), Vec::new());
+    }
+
+    // Without the override the saved default applies to every updater.
+    let gateway =
+        ProviderRuntimeRegistry::load_from_dir_with_override(paths.root(), &model, None, None)
+            .unwrap();
+    for target in AutoUpdateTarget::ALL {
+        let proxy = gateway_update_proxy(&gateway, target);
+        assert_eq!(proxy.as_ref(), Some(&saved), "{target:?}");
+        let env = updater_child_proxy_env(proxy.as_ref());
+        assert_eq!(env.len(), liftgate_proxy_env::OUTBOUND_PROXY_ENV_KEYS.len());
+        assert!(env.iter().all(|(_, value)| value == saved.as_str()));
+    }
+}

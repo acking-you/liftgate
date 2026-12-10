@@ -30,9 +30,7 @@ pub async fn inspect_doctor(
         &settings,
     )?;
     let is_remote_target = matches!(effective_target, EffectiveTargetMode::Remote { .. });
-    let env_proxy = std::env::var("AGY_PROXY").ok();
-    let effective_proxy =
-        state_paths.resolve_effective_default_proxy(env_proxy.as_deref(), &settings)?;
+    let effective_proxy = state_paths.resolve_cli_default_proxy(None, &settings)?;
     let auto_update_enabled = settings.agy_auto_update;
     let mut checks: Vec<DoctorCheckItem> = Vec::with_capacity(13);
     let mut has_error = false;

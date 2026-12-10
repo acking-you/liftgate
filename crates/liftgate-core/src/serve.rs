@@ -149,13 +149,9 @@ pub async fn run_serve_with_hook(
 pub async fn run_managed_serve(paths: &StatePaths) -> Result<(), CliError> {
     let mut launch = ManagedLaunch::claim(paths).await?;
     let mut args = serve_args_from_daemon_state(&launch.state);
-    args.agy_proxy = Some(
-        launch
-            .state
-            .agy_proxy
-            .clone()
-            .unwrap_or_else(|| "off".to_owned()),
-    );
+    // Only a proxy the gateway was started with overrides the saved default; without one the
+    // saved default applies, so the dashboard can change or delete it while the gateway runs.
+    args.agy_proxy.clone_from(&launch.state.agy_proxy_override);
     let (ready, initialized) = tokio::sync::oneshot::channel();
     let server = serve(paths, args, None, Some((&mut launch, ready)));
     tokio::pin!(server);
@@ -188,15 +184,8 @@ async fn serve(
     )?;
 
     let settings = state_paths.read_settings()?;
-    let runtime_proxy_override = match args
-        .agy_proxy
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) => Some(state_paths.resolve_effective_default_proxy(Some(raw), &settings)?),
-        None => None,
-    };
+    let runtime_proxy_override =
+        state_paths.resolve_proxy_override(args.agy_proxy.as_deref(), &settings)?;
     let lg_auto_update_enabled =
         resolve_effective_lg_auto_update(args.lg_auto_update, args.no_lg_auto_update, &settings);
     let auto_update_enabled =
@@ -233,13 +222,9 @@ async fn serve(
         )
         .map_err(|source| CliError::ProviderRegistry { source })?,
     );
-    let agy_proxy = provider_registry.default_proxy();
-    let builtin_agy_proxy = provider_registry
-        .profile(&liftgate_types::provider::ProviderId::agy())
-        .map_or_else(
-            || agy_proxy.clone(),
-            |p| provider_registry.effective_proxy_for(&p),
-        );
+    let default_proxy = provider_registry.default_proxy();
+    let builtin_agy_proxy =
+        provider_registry.instance_proxy(&liftgate_types::provider::ProviderId::agy());
     let allow_missing_agy = provider_registry.config_snapshot().active_provider.as_str() != "agy"
         || std::env::var(ENV_ALLOW_NO_AGY).as_deref() == Ok("1");
     let maybe_binary_path = if managed.is_some() {
@@ -290,7 +275,7 @@ async fn serve(
         session_cwd = %session_cwd.display(),
         default_model = %default_model,
         acp_mode = %acp_mode,
-        agy_proxy = agy_proxy
+        default_proxy = default_proxy
             .as_ref()
             .map(liftgate_types::config::ProxyUrl::redacted_display)
             .as_deref()
@@ -598,7 +583,7 @@ async fn serve(
     let dash_url = args
         .ui_listen
         .map_or_else(|| listen_url.clone(), format_connect_url);
-    let proxy_banner = agy_proxy
+    let proxy_banner = default_proxy
         .as_ref()
         .map(|p| p.redacted_display().into_owned());
     let ready_info = ServeReadyInfo {

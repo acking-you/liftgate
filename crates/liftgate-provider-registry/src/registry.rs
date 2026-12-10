@@ -712,10 +712,23 @@ impl ProviderRegistry {
         self.read_guard().effective_proxy(profile)
     }
 
-    /// The outbound proxy instances without one of their own use.
+    /// The outbound proxy instances without one of their own use (`None`: a direct
+    /// connection). A startup override (`--agy-proxy`, `AGY_PROXY`) wins over the saved default
+    /// until the default is changed, so `None` can be a direct connection that was asked for.
     #[must_use]
     pub fn default_proxy(&self) -> Option<ProxyUrl> {
         self.read_guard().effective_default_proxy()
+    }
+
+    /// The outbound proxy instance `id` runs with now (`None`: a direct connection); the default
+    /// proxy when no instance has that id.
+    #[must_use]
+    pub fn instance_proxy(&self, id: &ProviderId) -> Option<ProxyUrl> {
+        let guard = self.read_guard();
+        match guard.config.get(id) {
+            Some(profile) => guard.effective_proxy(profile),
+            None => guard.effective_default_proxy(),
+        }
     }
 
     /// Changes the outbound proxy instances without one of their own use, by URL

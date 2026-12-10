@@ -39,6 +39,7 @@ fn atomic_daemon_state_roundtrip() {
         acp_cwd: None,
         ui_dir: None,
         agy_proxy: None,
+        agy_proxy_override: None,
         lg_auto_update: true,
         agy_auto_update: true,
         vision_offload: true,
@@ -145,5 +146,67 @@ fn atomic_daemon_state_roundtrip() {
         false,
         &reloaded
     ));
+    let _ = fs::remove_dir_all(&temp_root);
+}
+
+#[test]
+fn a_proxy_override_names_a_saved_proxy_a_url_or_a_direct_connection() {
+    let temp_root = std::env::temp_dir().join(format!("liftgate-proxy-test-{}", Uuid::new_v4()));
+    let paths = StatePaths::resolve(Some(temp_root.clone())).unwrap();
+    let settings = LiftgateSettings::default();
+    let office = ProxyUrl::try_new("http://127.0.0.1:9").unwrap();
+    let mut proxies = paths.read_proxy_registry(&settings);
+    let office_id = proxies.set_default_url(Some(office.clone())).unwrap();
+    proxies.save_to_path(&paths.proxies_file()).unwrap();
+
+    for blank in [None, Some(""), Some("  ")] {
+        assert_eq!(
+            paths.resolve_proxy_override(blank, &settings).unwrap(),
+            None
+        );
+    }
+    for direct in ["off", "none", "direct", " OFF "] {
+        assert_eq!(
+            paths
+                .resolve_proxy_override(Some(direct), &settings)
+                .unwrap(),
+            Some(None),
+            "{direct}"
+        );
+    }
+    let saved_id = office_id.unwrap();
+    assert_eq!(
+        paths
+            .resolve_proxy_override(Some(saved_id.as_str()), &settings)
+            .unwrap(),
+        Some(Some(office.clone()))
+    );
+    let other = ProxyUrl::try_new("http://127.0.0.1:10").unwrap();
+    assert_eq!(
+        paths
+            .resolve_proxy_override(Some(other.as_str()), &settings)
+            .unwrap(),
+        Some(Some(other))
+    );
+    assert!(
+        paths
+            .resolve_proxy_override(Some("not a proxy"), &settings)
+            .is_err()
+    );
+
+    // No override: the saved default; `off`: none at all.
+    assert_eq!(
+        paths
+            .resolve_effective_default_proxy(None, &settings)
+            .unwrap(),
+        Some(office)
+    );
+    assert_eq!(
+        paths
+            .resolve_effective_default_proxy(Some("off"), &settings)
+            .unwrap(),
+        None
+    );
+
     let _ = fs::remove_dir_all(&temp_root);
 }

@@ -1,3 +1,5 @@
+use liftgate_types::config::ProxyUrl;
+
 use super::*;
 
 /// Best-effort startup cleanup for Windows `.old-upgrade` backup files left behind by
@@ -128,9 +130,11 @@ pub(crate) enum IdleSelfUpgradeOutcome {
 /// Checks GitHub Releases while idle, stages and verifies `SHA256SUMS` + `--version`, re-checks
 /// `is_idle` right before modifying disk binaries, and atomically replaces `liftgate` and `lg`
 /// without stopping the caller process (allowing a managed daemon to spawn a detached respawn helper).
+/// Downloads go through `proxy` as the caller resolved it (`None`: no proxy is set for them).
 pub(crate) async fn stage_and_install_upgrade_if_idle<F>(
     state_paths: &StatePaths,
     args: &UpgradeArgs,
+    proxy: Option<&ProxyUrl>,
     current_exe: &Path,
     mut is_idle: F,
 ) -> Result<IdleSelfUpgradeOutcome, CliError>
@@ -151,10 +155,7 @@ where
         .filter(|s| !s.is_empty())
         .unwrap_or(COMPILE_TARGET);
     validate_target_triple(desired_target)?;
-    let effective_proxy = resolve_upgrade_proxy(state_paths, args.proxy.as_deref())?;
-    let proxy_str = effective_proxy
-        .as_ref()
-        .map(liftgate_types::config::ProxyUrl::as_str);
+    let proxy_str = proxy.map(ProxyUrl::as_str);
 
     let plan = resolve_release_plan(
         &args.repo,
@@ -312,10 +313,11 @@ pub async fn execute_upgrade_with_progress(
         .filter(|s| !s.is_empty())
         .unwrap_or(COMPILE_TARGET);
     validate_target_triple(desired_target)?;
-    let effective_proxy = resolve_upgrade_proxy(state_paths, args.proxy.as_deref())?;
-    let proxy_str = effective_proxy
-        .as_ref()
-        .map(liftgate_types::config::ProxyUrl::as_str);
+    // An upgrade may be what repairs a broken install, so unreadable settings never stop it.
+    let settings = state_paths.read_settings().unwrap_or_default();
+    let effective_proxy =
+        state_paths.resolve_cli_default_proxy(args.proxy.as_deref(), &settings)?;
+    let proxy_str = effective_proxy.as_ref().map(ProxyUrl::as_str);
 
     if !args.check
         && let Some(bundle_kind) = detect_packaged_bundle_kind(current_exe)
@@ -656,14 +658,4 @@ async fn restart_legacy_binary(
         .await
         .map_err(|source| CliError::DaemonSpawn { source })?;
     Ok(status.success())
-}
-fn resolve_upgrade_proxy(
-    state_paths: &StatePaths,
-    cli_proxy: Option<&str>,
-) -> Result<Option<liftgate_types::config::ProxyUrl>, CliError> {
-    let settings = state_paths.read_settings().unwrap_or_default();
-    let override_raw = cli_proxy
-        .map(str::to_owned)
-        .or_else(|| std::env::var("AGY_PROXY").ok());
-    state_paths.resolve_effective_default_proxy(override_raw.as_deref(), &settings)
 }

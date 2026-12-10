@@ -73,25 +73,23 @@ pub fn resolve_agy_login_target(
     args: &AgyLoginArgs,
 ) -> Result<AgyProviderLoginTarget, CliError> {
     let settings = state_paths.read_settings()?;
-    let env_proxy = std::env::var("AGY_PROXY").ok();
-    let explicit_cli_proxy = match args.proxy.as_deref() {
-        Some(raw) => Some(state_paths.resolve_effective_default_proxy(Some(raw), &settings)?),
-        None => None,
-    };
-    let runtime_override = match env_proxy
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(raw) if explicit_cli_proxy.is_none() => {
-            Some(state_paths.resolve_effective_default_proxy(Some(raw), &settings)?)
+    // `--proxy` wins; otherwise `AGY_PROXY` overrides the saved default, as it does for a gateway.
+    let explicit_cli_proxy =
+        state_paths.resolve_proxy_override(args.proxy.as_deref(), &settings)?;
+    let runtime_override = match explicit_cli_proxy {
+        Some(_) => None,
+        None => {
+            let env_proxy = std::env::var("AGY_PROXY").ok();
+            state_paths.resolve_proxy_override(env_proxy.as_deref(), &settings)?
         }
-        _ => None,
     };
-    let legacy_default_proxy = if explicit_cli_proxy.is_some() {
-        None
-    } else {
-        settings.agy_proxy.clone()
+    let load_registry = || {
+        liftgate_server::provider_runtime::ProviderRuntimeRegistry::load_from_dir_with_override(
+            state_paths.root(),
+            &liftgate_types::config::ModelId::fallback_primary(),
+            settings.agy_proxy.clone(),
+            runtime_override.clone(),
+        )
     };
 
     if let Some(raw_provider) = args
@@ -106,13 +104,7 @@ pub fn resolve_agy_login_target(
                 source,
             }
         })?;
-        let reg = liftgate_server::provider_runtime::ProviderRuntimeRegistry::load_from_dir_with_override(
-            state_paths.root(),
-            &liftgate_types::config::ModelId::fallback_primary(),
-            legacy_default_proxy,
-            runtime_override,
-        )
-        .map_err(|source| CliError::ProviderRegistry { source })?;
+        let reg = load_registry().map_err(|source| CliError::ProviderRegistry { source })?;
         let profile =
             reg.config_snapshot()
                 .get(&id)
@@ -139,13 +131,7 @@ pub fn resolve_agy_login_target(
         );
     }
 
-    if let Ok(reg) =
-        liftgate_server::provider_runtime::ProviderRuntimeRegistry::load_from_dir_with_override(
-            state_paths.root(),
-            &liftgate_types::config::ModelId::fallback_primary(),
-            legacy_default_proxy,
-            runtime_override.clone(),
-        )
+    if let Ok(reg) = load_registry()
         && let Some(profile) = reg
             .config_snapshot()
             .get(&liftgate_types::provider::ProviderId::agy())
@@ -161,11 +147,10 @@ pub fn resolve_agy_login_target(
         );
     }
 
-    let fallback_default_proxy = match runtime_override {
-        Some(ov) => ov,
+    let effective_proxy = match explicit_cli_proxy.or(runtime_override) {
+        Some(proxy) => proxy,
         None => state_paths.resolve_effective_default_proxy(None, &settings)?,
     };
-    let effective_proxy = explicit_cli_proxy.unwrap_or(fallback_default_proxy);
     let binary_path = resolve_effective_agy_bin(explicit_agy_bin, &settings);
     Ok(AgyProviderLoginTarget {
         provider_id: liftgate_types::provider::ProviderId::AGY.to_owned(),
@@ -226,9 +211,7 @@ pub fn prepare_agy_terminal_spec(
     hold_open_on_exit: bool,
 ) -> Result<TerminalLaunchSpec, CliError> {
     let settings = state_paths.read_settings()?;
-    let env_proxy = std::env::var("AGY_PROXY").ok();
-    let effective_proxy = state_paths
-        .resolve_effective_default_proxy(proxy_override.or(env_proxy.as_deref()), &settings)?;
+    let effective_proxy = state_paths.resolve_cli_default_proxy(proxy_override, &settings)?;
     let agy_bin = resolve_effective_agy_bin(explicit_agy_bin, &settings)
         .ok_or(CliError::AgyBinaryNotFound)?;
 
@@ -285,9 +268,7 @@ pub async fn run_agy_captured(
     max_wait: Duration,
 ) -> Result<AgyCapturedOutput, CliError> {
     let settings = state_paths.read_settings()?;
-    let env_proxy = std::env::var("AGY_PROXY").ok();
-    let effective_proxy =
-        state_paths.resolve_effective_default_proxy(env_proxy.as_deref(), &settings)?;
+    let effective_proxy = state_paths.resolve_cli_default_proxy(None, &settings)?;
     let agy_bin = resolve_effective_agy_bin(explicit_agy_bin, &settings)
         .ok_or(CliError::AgyBinaryNotFound)?;
 
@@ -373,9 +354,7 @@ pub async fn run_agy_passthrough(
     argv: &[OsString],
 ) -> Result<i32, CliError> {
     let settings = state_paths.read_settings()?;
-    let env_proxy = std::env::var("AGY_PROXY").ok();
-    let effective_proxy =
-        state_paths.resolve_effective_default_proxy(env_proxy.as_deref(), &settings)?;
+    let effective_proxy = state_paths.resolve_cli_default_proxy(None, &settings)?;
     let agy_bin = resolve_effective_agy_bin(explicit_agy_bin, &settings)
         .ok_or(CliError::AgyBinaryNotFound)?;
     spawn_interactive_agy(&agy_bin, argv, effective_proxy.as_ref()).await

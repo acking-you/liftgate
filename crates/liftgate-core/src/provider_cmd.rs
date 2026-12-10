@@ -338,10 +338,7 @@ fn load_local_registry_with_proxy(
     proxy: Option<&str>,
 ) -> Result<ProviderRuntimeRegistry, CliError> {
     let settings = state_paths.read_settings()?;
-    let runtime_override = match proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(state_paths.resolve_effective_default_proxy(Some(raw), &settings)?),
-        None => None,
-    };
+    let runtime_override = state_paths.resolve_proxy_override(proxy, &settings)?;
     ProviderRuntimeRegistry::load_from_dir_with_override(
         state_paths.root(),
         &ModelId::fallback_primary(),

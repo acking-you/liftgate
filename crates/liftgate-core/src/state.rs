@@ -149,26 +149,52 @@ impl StatePaths {
         )
     }
 
-    /// Resolves the effective default outbound proxy (`CLI/env override` -> `proxies.json` -> `settings.json` -> `None`),
-    /// allowing `cli_override` to name either a saved [`ProxyId`], a proxy URL/port, or `off`.
+    /// Resolves the effective default outbound proxy (`None`: a direct connection): the override
+    /// when one is given (see [`Self::resolve_proxy_override`]), otherwise the saved default
+    /// (`proxies.json`, seeded from `settings.json` when that file is absent).
     pub fn resolve_effective_default_proxy(
         &self,
         cli_override: Option<&str>,
         settings: &LiftgateSettings,
     ) -> Result<Option<ProxyUrl>, CliError> {
-        let proxies = self.read_proxy_registry(settings);
-        if let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) {
-            if is_proxy_disable_keyword(raw) {
-                return Ok(None);
-            }
-            if let Ok(pid) = ProxyId::try_new(raw)
-                && let Some(entry) = proxies.get(&pid)
-            {
-                return Ok(Some(entry.url.clone()));
-            }
-            return Ok(Some(ProxyUrl::try_new(raw)?));
+        match self.resolve_proxy_override(cli_override, settings)? {
+            Some(proxy) => Ok(proxy),
+            None => Ok(self.read_proxy_registry(settings).default_url()),
         }
-        Ok(proxies.default_url())
+    }
+
+    /// The proxy an override names (`--agy-proxy`, `AGY_PROXY`, a command's `--proxy`): a saved
+    /// [`ProxyId`], a proxy URL or port, or `off` (`Some(None)`, a direct connection). `None` when
+    /// `raw` is absent or blank, so the saved default applies.
+    pub fn resolve_proxy_override(
+        &self,
+        raw: Option<&str>,
+        settings: &LiftgateSettings,
+    ) -> Result<Option<Option<ProxyUrl>>, CliError> {
+        let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        if is_proxy_disable_keyword(raw) {
+            return Ok(Some(None));
+        }
+        if let Ok(id) = ProxyId::try_new(raw)
+            && let Some(entry) = self.read_proxy_registry(settings).get(&id)
+        {
+            return Ok(Some(Some(entry.url.clone())));
+        }
+        Ok(Some(Some(ProxyUrl::try_new(raw)?)))
+    }
+
+    /// The default proxy a command run outside the gateway uses: `explicit` (its `--proxy`
+    /// flag), else `AGY_PROXY`, else the saved default. See [`Self::resolve_proxy_override`].
+    pub fn resolve_cli_default_proxy(
+        &self,
+        explicit: Option<&str>,
+        settings: &LiftgateSettings,
+    ) -> Result<Option<ProxyUrl>, CliError> {
+        let env = std::env::var("AGY_PROXY").ok();
+        let explicit = explicit.map(str::trim).filter(|s| !s.is_empty());
+        self.resolve_effective_default_proxy(explicit.or(env.as_deref()), settings)
     }
 
     /// Reads `~/.liftgate/providers.json`, falling back to normalized built-in defaults when absent.
@@ -675,20 +701,6 @@ pub fn ambient_gateway_api_key() -> Option<String> {
     )
 }
 
-/// Resolves the effective outbound `agy` proxy (`CLI/env override` -> `settings.json` -> `None`).
-pub fn resolve_effective_agy_proxy(
-    cli_override: Option<&str>,
-    settings: &LiftgateSettings,
-) -> Result<Option<ProxyUrl>, CliError> {
-    if let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) {
-        if is_proxy_disable_keyword(raw) {
-            return Ok(None);
-        }
-        return Ok(Some(ProxyUrl::try_new(raw)?));
-    }
-    Ok(settings.agy_proxy.clone())
-}
-
 /// Resolves the effective background idle `agy` auto-update toggle (`true` by default).
 #[must_use]
 pub const fn resolve_effective_agy_auto_update(
@@ -886,8 +898,14 @@ pub struct DaemonState {
     pub acp_cwd: Option<PathBuf>,
     #[serde(default)]
     pub ui_dir: Option<PathBuf>,
+    /// The outbound default proxy the gateway started with (`None`: a direct connection).
     #[serde(default)]
     pub agy_proxy: Option<String>,
+    /// The `--agy-proxy` / `AGY_PROXY` value the gateway was started with, resolved (a proxy URL,
+    /// or `off` for a direct connection). `None` when none was given: the saved default proxy
+    /// applies then, and the dashboard can change it while the gateway runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agy_proxy_override: Option<String>,
     #[serde(default = "default_true")]
     pub lg_auto_update: bool,
     #[serde(default = "default_true")]

@@ -22,9 +22,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use harness_runner::{
-    ChildGroupSupervisor, DefaultChildSupervisor, extract_clean_version_token, probe_harness_info,
-    probe_resolved_command_version, resolve_harness_for_target, run_harness_target_pass,
-    run_harness_target_pass_with_proxy, run_supervised_resolved_command,
+    ChildGroupSupervisor, DefaultChildSupervisor, apply_updater_proxy, extract_clean_version_token,
+    probe_harness_info, probe_resolved_command_version, resolve_harness_for_target,
+    run_harness_target_pass, run_harness_target_pass_with_proxy, run_supervised_resolved_command,
 };
 pub use ledger::{
     AutoUpdateLedger, FleetSwitchSnapshot, HarnessAutoUpdateSettings, LedgerError,
@@ -393,10 +393,9 @@ pub trait FleetUpdateBackend: Send + Sync {
     /// OS process-group / Win32 Job Object supervisor for third-party harness subprocesses.
     fn child_supervisor(&self) -> &dyn ChildGroupSupervisor;
 
-    /// Effective default outbound proxy configured on the gateway, applied to component updates.
-    fn default_proxy(&self) -> Option<ProxyUrl> {
-        None
-    }
+    /// The outbound proxy the update of `target` downloads through (`None`: a direct
+    /// connection), as the running gateway says now.
+    fn update_proxy(&self, target: AutoUpdateTarget) -> Option<ProxyUrl>;
 
     /// Probes `lg` and `agy` binary paths and installed versions.
     fn probe_lg_and_agy(
@@ -552,7 +551,6 @@ impl Fleet {
             );
 
             let now_ms = current_unix_ms();
-            let default_proxy = backend.default_proxy();
             let (result, respawn_exe) = match target {
                 AutoUpdateTarget::Liftgate => backend.run_idle_lg_pass(opts, &stop_rx).await,
                 AutoUpdateTarget::Agy => (backend.run_idle_agy_pass(opts).await, None),
@@ -565,7 +563,7 @@ impl Fleet {
                     harness_runner::gated_pass(
                         target,
                         false,
-                        default_proxy.as_ref(),
+                        backend.update_proxy(target).as_ref(),
                         backend.child_supervisor(),
                         &stop_rx,
                         || backend.evaluate_idle_gate(opts).is_idle(),

@@ -205,6 +205,10 @@ impl FleetUpdateBackend for MockBackend {
         &DefaultChildSupervisor
     }
 
+    fn update_proxy(&self, _target: AutoUpdateTarget) -> Option<ProxyUrl> {
+        None
+    }
+
     async fn probe_lg_and_agy(
         &self,
         _switches: FleetSwitchSnapshot,
