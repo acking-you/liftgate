@@ -85,7 +85,7 @@ lg agy mcp -- --help                    # 透传任意官方子命令（`mcp`、
 - **默认零代理直连**：Liftgate 默认**不设置任何代理**，并在拉起 `agy` 时清理父进程残留的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（也不会自动注入系统注册表代理）。只有当你通过 `lg proxy`（持久化于 `~/.liftgate/settings.json`）或 `--agy-proxy` / `AGY_PROXY` 显式配置后，Liftgate 才会在每次启动 `agy` 时强制注入代理环境变量，并自动将 `127.0.0.1,localhost,::1` 写入 `NO_PROXY`。
 - **空闲无感自动热更新**：网关运行时默认开启 `agy` 自动更新（`true`）。后台任务会定期检查官方 Antigravity 清单；发现新版本时**绝不打断进行中的请求**，而是等待网关完全空闲（0 活跃请求、0 活跃流且会话池静置），排空缓存空闲会话并优雅释放旧 `agy` 进程文件锁（含 Windows `.exe` 锁），完成 SHA-512 校验替换后立即拉起新进程——若新版本握手异常还会自动回滚旧二进制。
 
-## 零副作用临时启动（`lg cx` / `lg cc` / `lg oc` / `lg omp` / `lg pi` / `lg dsh` / `lg cxa` / `lg cd`）
+## 零副作用临时启动（`lg cx` / `lg cc` / `lg oc` / `lg omp` / `lg pi` / `lg dsh` / `lg cxa` / `lg cd` / `lg wb`）
 
 跨 Windows、macOS、Linux 在**任意目录**下零污染启动 Codex CLI、Claude Code、**OpenCode**、**Oh My Pi（`omp`）**、**Pi（`pi`）**、**DeepSeek Harness（`dsh`）**、**Codex App** 或 **Claude Desktop**，退出后**完全 0 残留**（不改动当前项目、`~/.claude/settings.json`、`~/.codex/config.toml`、`~/.config/opencode/opencode.json`、`~/.omp/agent/`、`~/.pi/agent/`、`~/.dsh/`、官方桌面端配置或父终端环境）：
 
@@ -140,6 +140,9 @@ lg codex-app --ephemeral                    # 使用一次性 Codex 历史和 El
 lg claude-desktop                           # 短别名 `lg cd` 或 `lg cc --desktop`（3P 网关会话注入，退出自动无损还原）
 lg claude-desktop --restart-app             # 若 Claude Desktop 已在运行，优雅重启并切入网关
 lg claude-desktop --restore                 # 手动立即执行回滚日志恢复（断电/强杀亦会在下次启动自动恢复）
+lg wb                                       # `lg workbuddy` 的短别名：以 Liftgate 持久配置目录启动 WorkBuddy（国内版）
+lg wba                                      # `lg workbuddy-ai` / `lg wb --build ai` 的短别名：WorkBuddy AI（国际版）
+lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy，再走指定 Provider 路由启动
 ```
 
 - 若后台网关尚未启动，`liftgate codex`、`liftgate claude`、`liftgate opencode`、`liftgate omp`、`liftgate pi`、`liftgate dsh` 及桌面端命令会自动在后台拉起它。
@@ -152,6 +155,7 @@ lg claude-desktop --restore                 # 手动立即执行回滚日志恢�
 - **Codex App（`lg cxa`）**：在当前状态目录复用 `desktop/sessions/codex-app-default/codex-home`，保留会话、归档与工作区记录，每次启动重新生成网关配置（只读合并 `~/.codex/config.toml`，强制设置 `cli_auth_credentials_store = "file"`、`forced_login_method = "api"` 并生成独立 API Key 模式 `auth.json`，绝不混入个人 ChatGPT OAuth 登录态、也绝不触碰 `~/.codex`），同时通过 `--user-data-dir`（`~/.liftgate/desktop/codex-app-isolated`）隔离桌面端数据目录；Windows Microsoft Store MSIX 包通过无窗口容器内启动器（`conhost --headless` + `Invoke-CommandInDesktopPackage -PreventBreakaway`）跨 COM 边界完整注入 `CODEX_HOME`，且不篡改 `HOME` / `USERPROFILE` / `APPDATA`，确保内置终端中的 `git`、`cargo`、`ssh` 完全正常。
 - Dashboard 的「启动器数据」列出网关主机上的数据目录。通过本机回环地址打开网关自带的 Dashboard，同源页面还会展示 Codex CLI 和 Codex App 索引中的最近会话标题。仍在磁盘上的旧目录可以用 `lg cxa --history-profile <ID>` 原地重开。旧版本退出时已经删除的历史无法通过 Liftgate 恢复。
 - **Claude Desktop（`lg cd` 或 `lg ccd`）**：修改前先写入原子回滚日志（`~/.liftgate/desktop-journals/`），覆盖标准目录、Windows MSIX `LocalCache` 与 Linux Flatpak 沙箱目录注入临时第三方推理配置（`deploymentMode: "3p"`，指向本地 `/claude-desktop` 路由），后台守护进程监听窗口关闭后自动精准还原原始 `deploymentMode` 与 Profile 列表，同时保留应用在 3P 目录中写入的对话、偏好设置以及新增的 `mcpServers`。
+- **WorkBuddy（`lg wb`，WorkBuddy AI 用 `lg wba`）**：以 `WORKBUDDY_CONFIG_DIR` 指向 `<state-dir>/workbuddy/` 下的持久配置目录启动桌面端（按版本、原生目录与网关地址各一份）。原生目录依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy`（WorkBuddy AI 为 `~/.workbuddy-ai`）；其中已存在的会话记录（`projects/`、`file-history/`）、plans、blobs、agents、plugins、skills、commands 与 `CODEBUDDY.md` 以链接方式共享（Windows 上目录使用 junction），对话仍留在原处；设置、MCP 服务器与审批记录归 Liftgate 目录所有。`models.json` 把网关模型写成指向 `/l/workbuddy/<launch>/v1/responses` 的 OpenAI Responses 条目，上下文长度、输出上限与推理强度取自网关目录；你自己添加的条目，以及你在 Liftgate 条目里改过的输出上限或默认推理强度，下次启动都会保留。Liftgate 只在 WorkBuddy 未运行时写入该文件：已在运行的 WorkBuddy 不会被打断，除非传入 `--restart`。每个 WorkBuddy 对话（`X-Conversation-ID`）是 `workbuddy` Harness 下的独立会话。Liftgate 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`，也绝不读取 CodeBuddy 凭据（`workbuddy-desktop*.info`）。应用不在标准安装位置时，用 `--workbuddy-bin <PATH>`（或 `WORKBUDDY_BIN`）指定。
 - 默认开启全自动免确认模式（Codex 传 `--dangerously-bypass-approvals-and-sandbox`，Claude Code 传 `--dangerously-skip-permissions`）；加 `--no-bypass`（或显式传入权限/沙箱参数）即可保留常规权限确认。
 - 原生子命令与选项无需额外写 `--`：本地管理/查询类子命令（如 `lg cx queue|archive|delete|mcp|plugin|features|-V`、`lg cx resume --help`、`lg cc logs|attach|stop|rm|mcp|plugin|purge|-v`、`lg cc agents --json`）会保持原生子命令位置并直接离线秒开（无需拉起网关）；Liftgate 自身参数（`-m`、`--no-bypass`、`--no-code-mode`、`--code-mode-only` 等）放在原生子命令前或后均可识别。如需完全禁用别名转换并原样透传参数（如查看完整原生帮助 `lg cx -- --help` / `lg cc -- --help`），显式加上 `--` 即可。
 

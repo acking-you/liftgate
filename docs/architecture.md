@@ -217,6 +217,7 @@ working directory.
 | `crates/liftgate-provider-http` | dual-mode HTTP/SSE transport and streaming codecs for OpenAI Responses, Anthropic Messages and Gemini |
 | `crates/liftgate-harness` | synchronous per-harness client adapters (`claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`), structure-preserving YAML/TOML/JSON editors, displaced-config ledger, invocation classifiers, and executable & Windows shim discovery: no async runtime, HTTP or server dependencies |
 | `crates/liftgate-codex-home` | the private `CODEX_HOME` of `lg cx`, one per native home and endpoint: the native `config.toml` and `-p` profile without endpoint or login keys, the gateway's API-key `auth.json`, recorded project trust, and links (Windows: directory junctions) to the native history, skills and instructions; also which `-c` keys belong to the gateway |
+| `crates/liftgate-workbuddy-home` | the persistent `WORKBUDDY_CONFIG_DIR` of `lg wb` / `lg wba`, one per build, native home and endpoint: links (Windows: directory junctions) to the native history, plans, skills, agents and instructions, its own settings, MCP config and approvals, and the `models.json` merge that keeps the gateway's OpenAI Responses entries current while the user's entries and edits survive; never reads CodeBuddy credentials |
 | `crates/liftgate-package-manager` | ownership-verified Homebrew (`brew` Formulae and Casks) and Node (`npm`, `pnpm`, `bun`, including plain-text `cmd-shim` unwrapping) fallback chains for coding harnesses; no async runtime or HTTP |
 | `crates/liftgate-auto-update` | zero-session-gated update sweeps, `auto-update-state.json` ledger and supervised harness updaters |
 | `crates/liftgate-auto-update-tui` | the Ratatui Auto-Update Manager screen |
@@ -241,6 +242,7 @@ liftgate                   -> liftgate-tui -> liftgate-core, liftgate-auto-updat
 liftgate-auto-update-tui   -> liftgate-auto-update
 liftgate-core              -> liftgate-cli-args, liftgate-server, liftgate-harness, liftgate-auto-update
 liftgate-core, liftgate-harness -> liftgate-codex-home -> liftgate-state-file
+liftgate-core              -> liftgate-workbuddy-home -> liftgate-state-file
 liftgate-tui               -> liftgate-cli-args
 liftgate-cli-args          -> liftgate-session-aliases, liftgate-config-defaults
 liftgate-types             -> liftgate-config-defaults

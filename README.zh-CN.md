@@ -204,6 +204,7 @@ lg oc                            # OpenCode
 lg omp                           # Oh My Pi
 lg pi                            # Pi（QuickJS codemode）
 lg dsh                           # DeepSeek Harness（默认 web Profile + PTC run_code）
+lg wb                            # WorkBuddy 桌面端（lg wba：WorkBuddy AI 国际版）
 lg cx resume                     # 恢复会话（另有 lg cc -r、lg oc -c、lg omp -c、lg pi -c）
 ```
 

@@ -270,6 +270,7 @@ lg oc                            # OpenCode
 lg omp                           # Oh My Pi
 lg pi                            # Pi (QuickJS codemode)
 lg dsh                           # DeepSeek Harness (web profile + PTC run_code)
+lg wb                            # WorkBuddy desktop app (lg wba: WorkBuddy AI)
 lg cx resume                     # resume a session (also lg cc -r, lg oc -c, lg omp -c, lg pi -c)
 ```
 
