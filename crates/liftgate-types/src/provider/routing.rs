@@ -163,6 +163,23 @@ pub fn build_native_api_bridge_rules(
             "- Native parallel tool calls are supported: emit independent read, search, or check tool calls in parallel in the same turn whenever safe.\n",
         );
     }
+    push_native_api_contract_rules(
+        &mut out,
+        orchestrator,
+        virtualized_hubs,
+        has_virtualized_dispatch,
+    );
+    out.push_str("</api_gateway_bridge_rules>");
+    Some(out)
+}
+
+/// Appends the Code Mode contract and virtualized-dispatch lines of the native API bridge rules.
+fn push_native_api_contract_rules(
+    out: &mut String,
+    orchestrator: Option<McpOrchestratorContract<'_>>,
+    virtualized_hubs: &[(String, String, usize)],
+    has_virtualized_dispatch: bool,
+) {
     if let Some(contract) = orchestrator {
         match contract {
             McpOrchestratorContract::CodexExec {
@@ -262,8 +279,6 @@ pub fn build_native_api_bridge_rules(
             "- Virtualized tool discovery & dispatch: call `search_client_tools` first (0-RTT gateway-resolved) to inspect exact action names and JSON `inputSchema`s, then invoke grouped actions via `ns__<namespace>` (`{\"action\": \"<action>\", \"args\": {{ ... }}}}`) or long-tail tools via `call_client_tool` (`{\"name\": \"<exact_tool_name>\", \"arguments\": {{ ... }}}}`).\n",
         );
     }
-    out.push_str("</api_gateway_bridge_rules>");
-    Some(out)
 }
 
 /// Extracts the normalized hostname from an HTTP(S) base URL without trailing port or path.
@@ -481,17 +496,15 @@ pub fn build_grok_acp_bridge_rules(
     out
 }
 
-/// Builds concise bridge instructions for the cloud `GrokBot` agent (`aiserver.v1.GrokBotService`)
-/// so it operates purely as the caller's coding harness model engine and routes workspace tools
-/// exclusively through the `desktop_mcp_op` connector (`mcp_server_name`).
+/// Bridge rules for Grok Bot (`aiserver.v1.GrokBotService`): it acts only as the caller's coding
+/// model and reaches the caller's tools through the `mcp_server_name` desktop MCP connector.
 #[must_use]
 pub fn build_grok_bot_bridge_rules(
     mcp_server_name: &str,
-    contract: Option<McpOrchestratorContract<'_>>,
+    orchestrator: Option<McpOrchestratorContract<'_>>,
     virtualized_hubs: &[(String, String, usize)],
     has_virtualized_dispatch: bool,
 ) -> String {
-    let caps = ProviderCapabilities::for_driver(ProviderDriverKind::GrokBot);
     let mut out = String::with_capacity(1024);
     out.push_str("<api_gateway_bridge_rules>\n");
     out.push_str(
@@ -500,25 +513,17 @@ pub fn build_grok_bot_bridge_rules(
     out.push_str(&format!(
         "- Client workspace authority & tool routing: treat the caller's client workspace as the ONLY authoritative environment. Never operate on cloud container local paths or call internal sandbox/container tools (`bash`, sandbox file reads/searches, connector catalog searches, or `SetStatus` narration). Invoke client tools exclusively via the `{mcp_server_name}` desktop MCP connector when attached, or via the `<client_tools>` XML tool-call block format specified in the prompt — emit the tool call(s) directly and stop immediately so the client harness can execute them and return `<tool_result>`.\n"
     ));
-    if !contract.is_some_and(|c| c.batches_workspace_calls()) {
+    if !orchestrator.is_some_and(|c| c.batches_workspace_calls()) {
         out.push_str(&format!(
             "- Native parallel tool calls are supported: emit independent read, search, or verification tool calls via `{mcp_server_name}` in parallel in the same turn whenever safe.\n"
         ));
     }
-    if let Some(inner) =
-        build_native_api_bridge_rules(&caps, contract, virtualized_hubs, has_virtualized_dispatch)
-    {
-        let stripped = inner
-            .trim_start_matches("<api_gateway_bridge_rules>")
-            .trim_end_matches("</api_gateway_bridge_rules>")
-            .trim();
-        for line in stripped.lines() {
-            if !line.starts_with("- Native parallel tool calls") {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-    }
+    push_native_api_contract_rules(
+        &mut out,
+        orchestrator,
+        virtualized_hubs,
+        has_virtualized_dispatch,
+    );
     out.push_str("</api_gateway_bridge_rules>");
     out
 }
