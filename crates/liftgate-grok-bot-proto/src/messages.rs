@@ -21,7 +21,6 @@ pub mod rpc {
         GET_RUNTIME_CAPABILITIES = "GrokBotService" / "GetGrokBotRuntimeCapabilities";
         CREATE_TEMPORAL_AGENT = "GrokBotService" / "CreateGrokBotTemporalAgent";
         CREATE_AGENT = "GrokBotService" / "CreateGrokBotAgent";
-        ENSURE_DEFAULT_MAIN_AGENT = "GrokBotService" / "EnsureGrokBotDefaultMainAgent";
         DELETE_AGENT = "GrokBotService" / "DeleteGrokBotAgent";
         SET_AGENT_CLIENT_STATE = "GrokBotService" / "SetGrokBotAgentClientState";
         ADD_AGENT_SKILL = "GrokBotService" / "AddGrokBotAgentSkill";
@@ -332,28 +331,6 @@ pub struct Agent {
     pub id: String,
     #[prost(string, tag = "12")]
     pub agent_id: String,
-}
-
-/// `EnsureGrokBotDefaultMainAgentResponse`.
-#[derive(Clone, PartialEq, Eq, Message)]
-pub struct EnsureDefaultMainAgentResponse {
-    #[prost(string, tag = "1")]
-    pub agent_id: String,
-    #[prost(enumeration = "EnsureDefaultMainAgentOutcome", tag = "2")]
-    pub outcome: i32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
-#[repr(i32)]
-pub enum EnsureDefaultMainAgentOutcome {
-    Unspecified = 0,
-    Created = 1,
-    Present = 2,
-    HasMainAgent = 3,
-    Tombstoned = 4,
-    PinnedFull = 5,
-    Busy = 6,
-    Unavailable = 7,
 }
 
 /// `DeleteGrokBotAgentRequest`.

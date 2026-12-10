@@ -4,11 +4,6 @@ use base64::Engine as _;
 
 use crate::connect::{CONTENT_TYPE_STREAM, CONTENT_TYPE_UNARY};
 
-/// The Grok Bot Connect endpoint.
-pub const DEFAULT_ENDPOINT: &str = "https://api2.cursor.sh";
-/// The desktop app version sent when the app is not installed.
-pub const DEFAULT_CLIENT_VERSION: &str = "1.9.0";
-
 /// What one RPC call sends besides its body.
 /// Not `Debug`: it holds the access token.
 #[derive(Clone, Copy)]
@@ -22,7 +17,7 @@ pub struct RpcHeaders<'a> {
     pub request_id: &'a str,
     pub ghost_mode: bool,
     pub timezone: Option<&'a str>,
-    /// The installed desktop app's version, or [`DEFAULT_CLIENT_VERSION`].
+    /// The installed desktop app's version (`x-cursor-client-version`).
     pub client_version: &'a str,
 }
 
