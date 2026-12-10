@@ -12,10 +12,7 @@ use liftgate_grok_bot_proto::{
     ConnectError, ConnectErrorCode, Frame, FrameDecoder, encode_frame, headers::RpcHeaders,
     headers::rpc_url,
 };
-use liftgate_http_transport::{
-    DefaultHttpTransport, HttpBinaryTransport as _, HttpByteStream, HttpRequestSpec,
-    error::PlatformApiError,
-};
+use liftgate_http_transport::{DefaultHttpTransport, HttpByteStream, HttpRequestSpec};
 use prost::Message;
 use tokio::time::Instant;
 
@@ -144,19 +141,13 @@ impl RpcClient {
         loop {
             let session = self.auth.resolve(&auth_req).await?;
             let spec = self.spec(cfg, &session, rpc, true, body.clone(), STREAM_LIFETIME);
-            let mut stream = match DefaultHttpTransport.open_byte_stream(spec).await {
-                Ok(stream) => stream,
-                Err(PlatformApiError::AuthenticationFailed { status: 401, .. }) if !retried => {
-                    retried = true;
-                    self.auth
-                        .note_unauthenticated(cfg.instance_id.as_str(), &session.access_token);
-                    continue;
-                }
-                Err(source) => return Err(GrokBotRuntimeError::Transport { rpc, source }),
-            };
+            let mut stream = DefaultHttpTransport
+                .open_byte_stream(spec)
+                .await
+                .map_err(|source| GrokBotRuntimeError::Transport { rpc, source })?;
             if !(200..300).contains(&stream.status) {
                 let body = drain(&mut stream).await;
-                let source = ConnectError::from_http(stream.status, None, &body);
+                let source = ConnectError::from_http(stream.status, stream.retry_after_ms, &body);
                 if !retried && is_unauthenticated(&source) {
                     retried = true;
                     self.auth
