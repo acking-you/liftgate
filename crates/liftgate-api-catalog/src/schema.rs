@@ -350,10 +350,11 @@ pub(crate) fn proxy_upsert_body() -> Value {
 pub(crate) fn proxy_default_body() -> Value {
     json!({
         "type": "object",
+        "required": ["proxy_id"],
         "properties": {
             "proxy_id": {
                 "type": ["string", "null"],
-                "description": "Id of a saved proxy entry, or null / `direct` / `off` for no default proxy."
+                "description": "Id of a saved proxy, or null for no default proxy. A string is always an id: mode words such as `off` or `direct` cannot name a proxy and are refused."
             }
         }
     })

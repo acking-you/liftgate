@@ -287,8 +287,11 @@ async fn model_listings_report_public_windows_and_500k_harness_windows_with_over
     assert_eq!(entry("gemini-4-argon")["context_window"], 700_000);
 }
 
-#[tokio::test]
-async fn proxy_management_endpoints_redact_credentials_enforce_in_use_and_bind_instances() {
+/// The dashboard's own origin on the test gateway.
+const SAME_ORIGIN: Option<&str> = Some("http://127.0.0.1:8787");
+
+/// A gateway over a registry in a fresh state directory, with that directory.
+fn proxy_test_gateway() -> (std::path::PathBuf, axum::Router, Arc<TelemetryHub>) {
     let root = std::env::temp_dir().join(format!("lg-srv-proxies-{}", uuid::Uuid::new_v4()));
     let registry = ProviderRuntimeRegistry::load_from_dir(
         &root,
@@ -297,40 +300,54 @@ async fn proxy_management_endpoints_redact_credentials_enforce_in_use_and_bind_i
     )
     .unwrap();
     let (router, telemetry) = build_test_router(registry, None);
+    (root, router, telemetry)
+}
 
-    let call = |method: &str, uri: &str, origin: Option<&str>, body: Option<Value>| {
-        let mut req = Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("host", "127.0.0.1:8787");
-        if let Some(o) = origin {
-            req = req.header("origin", o);
+/// Sends one request from `origin` (none: not a browser) and reads back its status,
+/// `Cache-Control` and JSON body.
+async fn dashboard_call(
+    router: &axum::Router,
+    method: &str,
+    uri: &str,
+    origin: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, String, Value) {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", "127.0.0.1:8787");
+    if let Some(origin) = origin {
+        req = req.header("origin", origin);
+    }
+    let payload = match body {
+        Some(body) => {
+            req = req.header("content-type", "application/json");
+            Body::from(body.to_string())
         }
-        let payload = match body {
-            Some(b) => {
-                req = req.header("content-type", "application/json");
-                Body::from(b.to_string())
-            }
-            None => Body::empty(),
-        };
-        req.body(payload).unwrap()
+        None => Body::empty(),
     };
-    let send = |method: &str, uri: &str, origin: Option<&str>, body: Option<Value>| {
-        let router = router.clone();
-        let req = call(method, uri, origin, body);
-        async move {
-            let resp = router.oneshot(req).await.unwrap();
-            let status = resp.status();
-            let cache_control = resp
-                .headers()
-                .get("cache-control")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_owned();
-            let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
-            let json_val = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
-            (status, cache_control, json_val)
-        }
+    let resp = router
+        .clone()
+        .oneshot(req.body(payload).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let cache_control = resp
+        .headers()
+        .get("cache-control")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_owned();
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    let body = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+    (status, cache_control, body)
+}
+
+#[tokio::test]
+async fn proxy_management_endpoints_redact_credentials_enforce_in_use_and_bind_instances() {
+    let (root, router, telemetry) = proxy_test_gateway();
+    let send = |method: &'static str, uri: &'static str, origin, body| {
+        dashboard_call(&router, method, uri, origin, body)
     };
 
     // 1. Cross-origin browser writes are rejected with 403.
@@ -344,7 +361,7 @@ async fn proxy_management_endpoints_redact_credentials_enforce_in_use_and_bind_i
     assert_eq!(status, StatusCode::FORBIDDEN);
 
     // 2. Create two named proxies (one carrying credentials, marked as default).
-    let same_origin = Some("http://127.0.0.1:8787");
+    let same_origin = SAME_ORIGIN;
     let (status, cc, body) = send(
         "POST",
         "/api/proxies",
@@ -499,6 +516,77 @@ async fn proxy_management_endpoints_redact_credentials_enforce_in_use_and_bind_i
     let (_, _, openai_after_clear) =
         send("GET", "/api/telemetry/providers/openai", None, None).await;
     assert!(openai_after_clear["effective_proxy"].is_null());
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn default_proxy_takes_saved_ids_as_strings_and_clears_only_on_null() {
+    let (root, router, _telemetry) = proxy_test_gateway();
+    let send = |method: &'static str, uri: &'static str, body| {
+        dashboard_call(&router, method, uri, SAME_ORIGIN, body)
+    };
+    let set_default = |body: Value| send("PUT", "/api/proxies/default", Some(body));
+    let default_id = || async {
+        let (status, _, overview) = send("GET", "/api/proxies", None).await;
+        assert_eq!(status, StatusCode::OK, "{overview}");
+        overview["default_proxy_id"].clone()
+    };
+
+    // Mode words cannot name a proxy, so a saved id never means "no proxy".
+    for reserved in ["off", "none", "direct", "OFF"] {
+        let (status, _, refused) = send(
+            "POST",
+            "/api/proxies",
+            Some(json!({ "id": reserved, "url": "http://127.0.0.1:7890", "create": true })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reserved}: {refused}");
+        assert_eq!(refused["error"]["code"], "invalid_proxy_id");
+    }
+    let (status, _, created) = send(
+        "POST",
+        "/api/proxies",
+        Some(json!({ "id": "office", "url": "http://127.0.0.1:7890", "create": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+
+    // Select: a string is the id of a saved proxy.
+    let (status, _, selected) = set_default(json!({ "proxy_id": "office" })).await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["default_proxy_id"], "office");
+    assert_eq!(selected["default_proxy"], "http://127.0.0.1:7890");
+
+    // A mode word, an empty string and a missing key are refused, never read as a clear.
+    for (body, code) in [
+        (json!({ "proxy_id": "off" }), Some("invalid_proxy_id")),
+        (json!({ "proxy_id": "direct" }), Some("invalid_proxy_id")),
+        (json!({ "proxy_id": "" }), Some("invalid_proxy_id")),
+        (json!({}), None),
+    ] {
+        let (status, _, refused) = set_default(body.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {refused}");
+        if let Some(code) = code {
+            assert_eq!(refused["error"]["code"], code, "{body}");
+        }
+        assert_eq!(default_id().await, "office", "{body}");
+    }
+    let (status, _, missing) = set_default(json!({ "proxy_id": "nowhere" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    assert_eq!(default_id().await, "office");
+
+    // Clear: only `null`, which keeps the saved proxy.
+    let (status, _, cleared) = set_default(json!({ "proxy_id": null })).await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert!(cleared["default_proxy_id"].is_null());
+    assert!(cleared["default_proxy"].is_null());
+    assert_eq!(cleared["proxies"][0]["id"], "office");
+    assert_eq!(cleared["proxies"][0]["is_default"], false);
+
+    let (status, _, reselected) = set_default(json!({ "proxy_id": "office" })).await;
+    assert_eq!(status, StatusCode::OK, "{reselected}");
+    assert_eq!(reselected["default_proxy_id"], "office");
 
     let _ = std::fs::remove_dir_all(&root);
 }

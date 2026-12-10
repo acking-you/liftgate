@@ -16,7 +16,7 @@ use liftgate_provider_registry::{
     InstanceProxyAssignment, ProviderRegistryError, ProxyUpsertInput, launch_revision,
 };
 use liftgate_types::{
-    config::{ProxyId, ProxyUrl, is_proxy_disable_keyword},
+    config::{ProxyId, ProxyUrl},
     provider::ProviderId,
 };
 
@@ -179,7 +179,9 @@ pub(super) async fn handle_upsert_proxy<B: AcpBackend>(
 
 #[derive(Deserialize)]
 struct SetDefaultProxyBody {
-    #[serde(default)]
+    /// A saved proxy's id, or `null` for no default proxy. A string is always an id, never a
+    /// keyword, and the key is required, so that an empty body never clears the default.
+    #[serde(deserialize_with = "Option::deserialize")]
     proxy_id: Option<String>,
 }
 
@@ -189,16 +191,11 @@ pub(super) async fn handle_set_default_proxy<B: AcpBackend>(
     http_req: Request,
 ) -> Result<Response, Response> {
     let (_, body): (_, SetDefaultProxyBody) = write_json(&state, http_req).await?;
-    let target = match body
+    let target = body
         .proxy_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        None => None,
-        Some(raw) if is_proxy_disable_keyword(raw) => None,
-        Some(raw) => Some(ProxyId::try_new(raw).map_err(|_| invalid_id_response("proxy"))?),
-    };
+        .map(ProxyId::try_new)
+        .transpose()
+        .map_err(|_| invalid_id_response("proxy"))?;
     let registry = state.telemetry.provider_registry();
     let prev = snapshot_provider_revisions(&registry);
     write_off_workers(Arc::clone(&registry), move |r| {
