@@ -62,10 +62,11 @@ pub fn classify_upstream_error_text(text: &str) -> Option<UpstreamBannerSignal> 
     // 3. Upstream content safety / policy rejection (non-retryable invalid request; must surface
     //    immediately as HTTP 400 `invalid_request_error` instead of falling through to a generic
     //    empty-response failure).
-    if lower.contains("blocked by content safety filters")
-        || lower.contains("content safety filters")
-        || lower.contains("prohibited use policy")
-        || lower.contains("prohibited_content")
+    if trimmed.contains("PROHIBITED_CONTENT")
+        || lower.contains("a response attempt was blocked by content safety filters")
+        || (lower.contains("the prompt could not be submitted")
+            && lower.contains("prohibited use policy"))
+        || lower.contains("the prompt contains sensitive words that violate")
     {
         return Some(UpstreamBannerSignal::ContentPolicyRejected);
     }
