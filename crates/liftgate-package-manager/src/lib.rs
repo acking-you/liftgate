@@ -203,9 +203,9 @@ pub fn plan_fallback(
     let effective_paths = collect_effective_paths(invocation, spec.node_packages);
 
     // 1. Direct Homebrew `Caskroom/<cask>` or non-JS-runtime `Cellar/<formula>` keg link.
-    if let Some(step) = detect_homebrew_keg_step(&effective_paths, &find_tools) {
+    if let Some(steps) = plan_homebrew_keg(&effective_paths, &find_tools) {
         return FallbackPlan::Ready {
-            steps: vec![step],
+            steps,
             context_paths: effective_paths,
         };
     }
@@ -337,18 +337,20 @@ const fn harness_spec(target: AutoUpdateTarget) -> Option<HarnessSpec> {
     }
 }
 
-fn detect_homebrew_keg_step(
+// A recognized keg settles ownership even when its brew is unavailable. In that
+// case return an empty plan rather than looking for Node or another brew receipt.
+fn plan_homebrew_keg(
     effective_paths: &[PathBuf],
     find_tools: &dyn Fn(&str, &[PathBuf]) -> Vec<PathBuf>,
-) -> Option<PackageManagerStep> {
+) -> Option<Vec<PackageManagerStep>> {
     for path in effective_paths {
         let canon = canonicalize_clean(path);
         let slash = canon.to_string_lossy().replace('\\', "/");
-        if let Some((prefix, cask, _)) = extract_segment_after_ci(&slash, "/caskroom/") {
-            return select_brew_for_prefix(prefix, effective_paths, find_tools)
-                .map(|brew| brew_step(brew, "--cask", cask));
-        }
-        if let Some((prefix, formula, rest)) = extract_segment_after_ci(&slash, "/cellar/") {
+        let (prefix, flag, package) = if let Some((prefix, cask, _)) =
+            extract_segment_after_ci(&slash, "/caskroom/")
+        {
+            (prefix, "--cask", cask)
+        } else if let Some((prefix, formula, rest)) = extract_segment_after_ci(&slash, "/cellar/") {
             let lower = formula.to_ascii_lowercase();
             let is_js_runtime = matches!(
                 lower.as_str(),
@@ -357,9 +359,16 @@ fn detect_homebrew_keg_step(
             if is_js_runtime && rest.to_ascii_lowercase().contains("node_modules/") {
                 continue;
             }
-            return select_brew_for_prefix(prefix, effective_paths, find_tools)
-                .map(|brew| brew_step(brew, "--formula", formula));
-        }
+            (prefix, "--formula", formula)
+        } else {
+            continue;
+        };
+        return Some(
+            select_brew_for_prefix(prefix, effective_paths, find_tools)
+                .into_iter()
+                .map(|brew| brew_step(brew, flag, package))
+                .collect(),
+        );
     }
     None
 }
@@ -369,16 +378,15 @@ fn select_brew_for_prefix(
     effective_paths: &[PathBuf],
     find_tools: &dyn Fn(&str, &[PathBuf]) -> Vec<PathBuf>,
 ) -> Option<PathBuf> {
-    let candidates = find_tools("brew", effective_paths);
     let norm_keg = normalize_path(Path::new(keg_prefix));
-    if !norm_keg.is_empty()
-        && let Some(matched) = candidates
-            .iter()
-            .find(|b| infer_brew_prefix(b).is_some_and(|p| normalize_path(&p) == norm_keg))
-    {
-        return Some(matched.clone());
+    if norm_keg.is_empty() {
+        return None;
     }
-    candidates.into_iter().next()
+    find_tools("brew", effective_paths)
+        .into_iter()
+        .find(|brew| {
+            infer_brew_prefix(brew).is_some_and(|prefix| normalize_path(&prefix) == norm_keg)
+        })
 }
 
 fn detect_homebrew_receipt_step(
