@@ -158,26 +158,26 @@ pub async fn run_proxy(state_paths: &StatePaths, args: ProxyArgs) -> Result<(), 
         match &out.configured_proxy {
             Some(p) => ui::headline(
                 Tone::Ok,
-                &format!("Configured forced `agy` proxy -> {}", p.redacted_display()),
+                &format!("Default proxy -> {}", p.redacted_display()),
             ),
             None => ui::headline(
                 Tone::Ok,
-                "Cleared `agy` proxy (restored default: direct connection, no proxy injected)",
+                "No default proxy: instances that follow it connect directly",
             ),
         }
     } else {
         let badge = if out.effective_proxy.is_some() {
-            (Tone::Info, "FORCED PROXY")
+            (Tone::Info, "PROXY")
         } else {
-            (Tone::Muted, "DIRECT · NO PROXY")
+            (Tone::Muted, "DIRECT")
         };
-        ui::banner("Antigravity Proxy Policy", Some(badge), None);
+        ui::banner("Default Proxy", Some(badge), None);
     }
 
     ui::kv_accent(
-        "Saved Setting",
+        "Saved Default",
         &out.configured_proxy.as_ref().map_or_else(
-            || "none (default · no proxy injected into `agy`)".to_owned(),
+            || "none (direct)".to_owned(),
             |p| p.redacted_display().into_owned(),
         ),
     );
@@ -186,10 +186,7 @@ pub async fn run_proxy(state_paths: &StatePaths, args: ProxyArgs) -> Result<(), 
     }
     ui::kv("Settings File", &out.settings_file.display().to_string());
     if out.daemon_restarted {
-        ui::note(
-            Tone::Ok,
-            "Restarted background gateway onto updated proxy policy.",
-        );
+        ui::note(Tone::Ok, "Restarted the background gateway with it.");
     }
 
     if let Some(probe) = out.connectivity_probe {
@@ -213,12 +210,13 @@ pub async fn run_proxy(state_paths: &StatePaths, args: ProxyArgs) -> Result<(), 
 
     if !out.updated {
         println!();
-        ui::cmd_hint("Set local port shorthand", &format!("{bin} proxy 7890"));
+        ui::cmd_hint("Use a saved proxy", &format!("{bin} proxy <id>"));
+        ui::cmd_hint("Use a local port", &format!("{bin} proxy 7890"));
         ui::cmd_hint(
-            "Set explicit HTTP/SOCKS5 proxy",
+            "Use an HTTP/SOCKS5 proxy",
             &format!("{bin} proxy socks5://127.0.0.1:1080"),
         );
-        ui::cmd_hint("Disable proxy (default)", &format!("{bin} proxy off"));
+        ui::cmd_hint("No default proxy", &format!("{bin} proxy off"));
     }
     Ok(())
 }

@@ -151,6 +151,11 @@ export function ProxiesView(): React.JSX.Element {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [removing, setRemoving] = useState<ProxyView | null>(null);
 
+  const providers = useMemo(() => sortProviders(snapshot?.providers ?? []), [snapshot?.providers]);
+  // Where each instance's requests go: when that changes, proxies changed, here or elsewhere
+  // (`lg proxy`, another tab), and the list is read again.
+  const routes = providers.map((p) => `${p.id}=${p.effective_proxy ?? ""}`).join(" ");
+
   useEffect(() => {
     let live = true;
     client
@@ -164,9 +169,7 @@ export function ProxiesView(): React.JSX.Element {
     return () => {
       live = false;
     };
-  }, [client]);
-
-  const providers = useMemo(() => sortProviders(snapshot?.providers ?? []), [snapshot?.providers]);
+  }, [client, routes]);
 
   /** Runs a change; the gateway answers with the proxies as they are now. */
   const apply = useCallback(
