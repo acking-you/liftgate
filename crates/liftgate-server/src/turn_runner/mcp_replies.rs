@@ -154,13 +154,7 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
         && (crate::tool_calls::reports_script_failure(&sanitized)
             || crate::tool_calls::looks_like_exception(&sanitized))
     {
-        if sanitized.contains("mcp_lg_")
-            && (sanitized.contains("is not a function")
-                || sanitized.contains("not found")
-                || sanitized.contains("Unknown tool")
-                || sanitized.contains("ToolCallError")
-                || sanitized.contains("AttributeError"))
-        {
+        if crate::tool_calls::reports_wire_prefixed_nested_call(&sanitized) {
             sanitized.push_str(
                 "\n[Hint: Inside Code Mode scripts (`exec`, `execute`, `codemode`, `eval`, `REPL`, `run_code`), call nested tools by their unprefixed client names (e.g. `tools.read(...)` / `tool.read(...)`), never with the `mcp_lg_` wire prefix.]",
             );

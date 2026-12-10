@@ -13,7 +13,7 @@ pub use liftgate_tool_failures::{
     PendingLedgerFlush, ToolFailureEntry, ToolFailureInput, ToolFailureLedger,
     ToolFailureLedgerLimits, classify_client_tool_output, looks_like_exception,
     reports_apply_patch_failure, reports_command_launch_or_rejection, reports_script_failure,
-    reports_silent_orchestrator_subprocess_error,
+    reports_silent_orchestrator_subprocess_error, reports_wire_prefixed_nested_call,
 };
 use liftgate_tool_virtualizer::{LocalReplyKind, strip_call_prefix};
 use liftgate_types::{

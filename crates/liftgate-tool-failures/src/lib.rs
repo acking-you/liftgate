@@ -140,6 +140,22 @@ pub fn reports_script_failure(text: &str) -> bool {
         || clip_utf8(head, 400).contains("\nScript error:")
 }
 
+/// `true` when a Code Mode script failed to call a nested tool by its `mcp_lg_` wire name, which
+/// exists only outside the script (inside it, tools go by their unprefixed client names).
+#[must_use]
+pub fn reports_wire_prefixed_nested_call(text: &str) -> bool {
+    text.contains("mcp_lg_")
+        && [
+            "is not a function",
+            "not found",
+            "Unknown tool",
+            "ToolCallError",
+            "AttributeError",
+        ]
+        .iter()
+        .any(|failure| text.contains(failure))
+}
+
 /// `true` when an `apply_patch` result payload reports verification or parse failure even if the
 /// wire protocol omitted `is_error`.
 #[must_use]
@@ -344,8 +360,10 @@ fn classify_signature(
     if reports_command_launch_or_rejection(sample).is_some() {
         return "command_launch_failed";
     }
+    if reports_wire_prefixed_nested_call(sample) {
+        return "wire_prefix_in_codemode";
+    }
     for (pattern, signature) in [
-        ("mcp_lg_", "wire_prefix_in_codemode"),
         ("unknown field `toolSummary`", "unknown_tool_summary"),
         ("Buffer is not defined", "node_buffer_undefined"),
         ("ToolCallError", "dsh_tool_call_error"),
@@ -894,5 +912,24 @@ mod tests {
             "Could not find the exact text in src/main.rs.",
         );
         assert_eq!(edit_sig.signature, "edit_target_mismatch");
+    }
+
+    #[test]
+    fn wire_prefix_signature_needs_a_failed_nested_call() {
+        let prefixed = fingerprint_tool_failure(
+            "exec",
+            ToolCallErrorKind::ScriptException,
+            false,
+            "Script error:\nTypeError: tools.mcp_lg_exec_command is not a function",
+        );
+        assert_eq!(prefixed.signature, "wire_prefix_in_codemode");
+        // A script that only mentions a wire name keeps its own diagnosis.
+        let mentioned = fingerprint_tool_failure(
+            "exec",
+            ToolCallErrorKind::ScriptException,
+            false,
+            "Script error:\nSyntaxError: Unexpected token in `grep mcp_lg_ src/`",
+        );
+        assert_eq!(mentioned.signature, "syntax_error");
     }
 }

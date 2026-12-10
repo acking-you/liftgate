@@ -28,14 +28,9 @@ pub const MAX_PROVIDER_ID_BYTES: usize = 64;
 /// Default single tool-result spill threshold (`9.6 KB`) calibrated for `agy acp` `~10 KiB` truncation wall.
 pub const AGY_ACP_TOOL_RESULT_SPILL_BYTES: usize = 9_600;
 
-/// Opt-in single tool-result spill threshold (`16 KiB`) when `spill_truncation: Some(true)` is
-/// explicitly forced on a stateless Platform HTTP API.
+/// Single tool-result spill threshold (`16 KiB`) of a stateless HTTP API whose policy turns
+/// `spill_truncation` on; these APIs spill nothing by default.
 pub const NATIVE_API_TOOL_RESULT_SPILL_BYTES: usize = 16 * 1024;
-
-const _: () = assert!(
-    NATIVE_API_TOOL_RESULT_SPILL_BYTES > AGY_ACP_TOOL_RESULT_SPILL_BYTES,
-    "opt-in stateless HTTP spill watermark must exceed agy acp 10 KiB MCP cliff watermark"
-);
 
 /// Default eager wire tool budget (`34 KiB`) calibrated for `agy acp 1.5.18`.
 pub const AGY_ACP_EAGER_TOOL_BUDGET_BYTES: usize = 34 * 1024;
@@ -630,9 +625,9 @@ impl ProviderCapabilities {
 
     /// Effective tool-result spill byte threshold after applying `policy`.
     ///
-    /// Automatic (`None`) spill truncation activates only on providers with a built-in per-turn
-    /// spill watermark (`agy acp`); stateless Platform HTTP APIs keep full tool outputs inline
-    /// unless `spill_truncation` is explicitly set to `Some(true)`.
+    /// Left automatic (`None`), only a provider with a per-turn input limit (`agy acp`) spills;
+    /// stateless HTTP APIs forward tool output whole unless the policy sets `Some(true)`, and the
+    /// other stateful CLIs never spill.
     #[must_use]
     pub const fn effective_spill_limit(&self, policy: &OptimizationPolicy) -> Option<NonZeroUsize> {
         match policy.spill_truncation {
