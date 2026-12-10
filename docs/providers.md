@@ -83,63 +83,25 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `gemini` | HTTP API | Gemini `streamGenerateContent` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` or `lg provider login gemini` |
 | `codex-app-server` | local CLI session | `codex app-server` (stdio JSON-RPC) | the Codex CLI's own login, or a stored OpenAI key |
 | `grok-acp` | local CLI session | `grok agent stdio` (ACP) | the `grok` CLI's own login, or a stored / exported `XAI_API_KEY` |
-| `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | local `Grok Bot.app` login (`sand-secrets.json`), or browser PKCE via `lg provider login grok-bot` |
+| `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | the Grok Bot desktop app's sign-in, or Cursor's browser login via `lg provider login` |
 
-**Grok Bot (`grok-bot`).** Grok Bot has no public REST API or local CLI server,
-so Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
-`https://api2.cursor.sh`. Because Grok Bot automatically routes its cloud agent
-model on standard accounts (`GetGrokBotAgentPreference.enabled == false`),
-Liftgate exposes two dedicated model IDs: `grok-bot-auto` (**Grok Bot Auto**,
-coding-harness mode with client tool bridging and `<api_gateway_bridge_rules>`,
-256K context window; `"grok-bot"` is accepted as a caller alias) and
-`grok-bot-chat` (**Grok Bot Chat**, 100% Native Pure-Chat Mode for translation
-and direct API calls; `"grok-bot-native"` is accepted as a caller alias, or set
-`extra.native_chat: true` / `extra.chat_only: true` on an instance — also
-toggleable in the dashboard provider editor). Both route straight to `grok-bot`
-in the default pool without `-P grok-bot` and without colliding with
-`grok-acp`'s `grok-4.5`/`4.6`/`4.7`. In Native Pure-Chat Mode (`grok-bot-chat`
-or `extra.native_chat: true`), Liftgate drops caller client tools, omits
-`<api_gateway_bridge_rules>`, coding-harness bot descriptions, `AddGrokBotAgentSkill`,
-`SetGrokBotAgentPlugins`, `developer_mode`, `mcp_config_json`, and `machine_id`,
-and disables `IncrementalToolParser` so verbatim text (including literal
-`<agy_tool_call>` strings) streams untouched while Grok Bot's own cloud-native
-tools (web search, X search, cloud reasoning) stay 100% open; its warm sessions
-are isolated from `grok-bot-auto` bots. When an account enables model selection
-(`enabled == true`), `grok-bot-auto` and `grok-bot-chat` stay first followed by
-live `AiService/AvailableModels` entries. By default, the
-built-in `grok-bot` instance picks up `Grok Bot.app`'s own sign-in from
-`sand-secrets.json` (macOS
-`~/Library/Application Support/Grok Bot/sand-secrets.json`, Linux
-`$XDG_CONFIG_HOME/Grok Bot/sand-secrets.json`, Windows
-`%APPDATA%\Grok Bot\sand-secrets.json`, or `SAND_USER_DATA_DIR`). Readiness uses
-a fast file-only check so `lg start` and `lg provider list` never trigger an OS
-keychain dialog; `safeStorage` decryption runs on demand when a turn or quota
-read needs the token and caches the derived key in memory. To sign in without
-`Grok Bot.app` installed — or to run multiple isolated Cursor accounts side by
-side (`grok-bot-2`, `grok-bot-3`, …) — run `lg provider login grok-bot` or
-`lg provider login grok-bot-2 --driver grok_bot` (or **Sign in** in the
-dashboard), which completes Cursor's official browser PKCE flow
-(`/loginDeepControl` + `/auth/poll`), stores the credential bundle in
-`0600` `~/.liftgate/credentials.json`, and refreshes tokens automatically via
-`/oauth/token`. Every active `grok-bot` instance multiplexes
-`WatchGrokBotTranscripts` and `WatchGrokBotUserComputerRequests` across
-dedicated **1-to-1 per-session hidden bots** (each coding session mints its own
-hidden Temporal `agent_id` with sidebar visibility and notifications muted,
-streaming concurrently without cross-talk, minting a fresh bot on `/compact` or
-history edits, and retiring ephemeral title bots or LRU-evicted session bots via
-`DeleteGrokBotAgent`). To inspect a session live inside `Grok Bot.app` instead,
-pin an existing bot ID on the profile via `extra.agent_id` (or `extra.bot_id`;
-it stays visible in the sidebar unless `extra.hidden_from_sidebar: true`, is
-never auto-deleted, serializes turns targeting it, and still routes ephemeral
-title turns to a separate temporary hidden bot). Client harness tools and 0-RTT
-virtualized `tool_search` / spill reads bridge in memory over `desktop_mcp_op`
-(attaching an inline `lg` desktop MCP plugin via `SetGrokBotAgentPlugins` where
-the account allows it) while keeping `shell`, `messages_op` and
-`url_file_transfer` disabled so host commands run only in your harness. When
-per-agent desktop connectors are unavailable upstream (e.g. personal owner
-bots), Liftgate automatically falls back to a streaming XML tool-call channel
-(`<agy_tool_call>`) with holdback buffering and 0-RTT local tool handling while
-overriding consumer Grok Bot persona and card chatter.
+**Grok Bot (`grok-bot`).** Grok Bot has no public API or local CLI server, so
+Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
+`https://api2.cursor.sh`, the way the Grok Bot desktop app does. Grok Bot picks
+its cloud model itself, so an instance offers two models: `grok-bot-auto` for
+coding harnesses, and `grok-bot-chat` for plain chat with Grok Bot's own web
+and X search and none of the harness's tools or instructions (the instance
+option `extra.native_chat: true`, a toggle in the dashboard editor, does the
+same for every model). The built-in `grok-bot` instance uses the desktop app's
+sign-in (`sand-secrets.json`; the gateway reads it on demand, which may show a
+keychain prompt, and never refreshes it). Any other instance signs in with
+Cursor's browser login: `lg provider login grok-bot-2 --driver grok_bot` (or
+**Sign in** in the dashboard) stores the credential in `credentials.json` and
+refreshes it there. Each session runs on a hidden bot of its own, kept while the
+conversation continues and deleted afterwards. Harness tools reach the bot as a
+desktop MCP server named `lg` (shell, file, message and URL operations stay off,
+so commands run only in your harness); where the bot cannot attach it, the tools
+are described in the prompt and its XML tool calls are parsed from its reply.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard
@@ -346,12 +308,11 @@ while profiles and keys must be edited on the gateway host.
 `grok-acp`, `grok-bot`), the dashboard's **Usage** view shows, on its **Plan quota** tab, the plan
 allowance that is left in each window (5-hour, weekly, billing period), when it resets, and any
 credits. The gateway reads it through each CLI's own official interface and
-login — `agy usage --json` (no model turn; signed out it fails instead of opening a sign-in, and an
+login: `agy usage --json` (no model turn; signed out it fails instead of opening a sign-in, and an
 isolated instance reads it in its own home),
-`codex app-server` `account/rateLimits/read`, and `grok usage --json` (Grok Build 2,
-read with the instance's own `GROK_HOME`) — and, for `grok-bot`, through
-`DashboardService/GetSandUsageStatus` on `api2.cursor.sh` (for both desktop
-`sand-secrets.json` and `Stored` PKCE accounts). On-demand answers are cached for a minute. API-key logins on CLI providers have no plan
+`codex app-server` `account/rateLimits/read`, `grok usage --json` (Grok Build 2,
+read with the instance's own `GROK_HOME`), and Grok Bot's
+`DashboardService/GetSandUsageStatus`. On-demand answers are cached for a minute. API-key logins have no plan
 quota and are not shown. The data is also available from
 `GET /api/telemetry/quota` (see the [API reference](api.md)).
 
@@ -432,9 +393,9 @@ header). Changes never affect sessions already running.
 
 | | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `grok-bot`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
-| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: multiplexed Connect RPC streams on `api2.cursor.sh` behind a hidden Bridge Agent | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
+| Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy`/`grok`: loopback MCP (`mcp_lg_*`); `codex`: dynamic tools; `grok-bot`: in-memory `desktop_mcp_op` reverse tunnel (`shell` disabled) | native API tools, unprefixed |
+| Tools | `agy`/`grok`: loopback MCP (`mcp_lg_*`); `codex`: dynamic tools; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |
