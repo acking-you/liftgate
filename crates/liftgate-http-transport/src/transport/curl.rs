@@ -1,5 +1,9 @@
 use super::*;
 
+/// Room for the response head in curl's buffered output: all of a `HEAD` probe's, and the slack
+/// above a buffered body's limit.
+const MAX_CURL_HEAD_BYTES: usize = 64 * 1024;
+
 fn escape_curl_config_string(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len() + 8);
     out.push('"');
@@ -99,6 +103,7 @@ fn build_curl_stdin_config(req: &HttpRequestSpec, body_file: Option<&std::path::
     } else if !req.method.eq_ignore_ascii_case("HEAD")
         && (req.body.is_some() || req.method.eq_ignore_ascii_case("POST"))
     {
+        // An empty body is still sent with `Content-Length: 0`, as over a direct connection.
         cfg.push_str("data-binary = \"\"\n");
     }
     cfg
@@ -146,7 +151,7 @@ fn retryable_connect_failure(exit_code: Option<i32>, counters: &str) -> bool {
     }
 }
 
-async fn spawn_curl_sse(
+async fn spawn_curl(
     req: &HttpRequestSpec,
     config_text: &str,
     remaining: Duration,
@@ -178,7 +183,7 @@ async fn spawn_curl_sse(
     ]);
 
     let mut child = cmd.spawn().map_err(|e| PlatformApiError::Transport {
-        message: "failed to spawn curl for HTTPS SSE transport".to_owned(),
+        message: "failed to spawn curl".to_owned(),
         source: Some(e),
     })?;
     let group_guard =
@@ -201,44 +206,62 @@ async fn spawn_curl_sse(
     Ok((child, group_guard))
 }
 
-struct OpenedCurlStream {
-    headers: ParsedResponseHeaders,
-    reader: BufReader<tokio::process::ChildStdout>,
+/// The curl process a response is read from. Dropping it kills curl's process group and
+/// deletes the request body file.
+pub(super) struct CurlProcess {
     child: tokio::process::Child,
-    group_guard: ProcessGroupGuard,
-    temp_body: Option<TempBodyGuard>,
-    deadline: Instant,
-    total_timeout_ms: u64,
+    _group: ProcessGroupGuard,
+    _body_file: Option<TempBodyGuard>,
 }
 
-async fn open_curl_streaming_headers(
-    req: HttpRequestSpec,
+impl CurlProcess {
+    /// Waits for curl to exit once its output has ended: anything but a clean exit means the
+    /// transfer failed (a timeout, a reset stream) and the body may have been cut short.
+    pub(super) async fn wait(mut self, deadline: Deadline) -> Result<(), PlatformApiError> {
+        let status =
+            deadline
+                .bound(self.child.wait())
+                .await?
+                .map_err(|e| PlatformApiError::Transport {
+                    message: "failed waiting for curl".to_owned(),
+                    source: Some(e),
+                })?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(PlatformApiError::Transport {
+                message: format!("curl transfer ended with {status}"),
+                source: None,
+            })
+        }
+    }
+}
+
+/// Sends `req` through curl and reads the response head, which must arrive within
+/// `head_timeout` of curl starting, when one is given, and before the deadline. An HTTPS
+/// request whose proxy tunnel failed before anything was sent is retried once.
+pub(super) async fn open_curl(
+    req: &HttpRequestSpec,
     is_https: bool,
-) -> Result<OpenedCurlStream, PlatformApiError> {
-    let total_timeout_ms = u64::try_from(req.total_timeout.as_millis()).unwrap_or(u64::MAX);
-    let deadline = Instant::now() + req.total_timeout;
-    let temp_body = match req.body.as_deref() {
+    deadline: Deadline,
+    head_timeout: Option<Duration>,
+) -> Result<Response, PlatformApiError> {
+    let body_file = match req.body.as_deref() {
         Some(b) if !b.is_empty() => Some(write_temp_request_body(b)?),
         _ => None,
     };
-    let config_text =
-        build_curl_stdin_config(&req, temp_body.as_ref().and_then(|g| g.0.as_deref()));
+    let config_text = build_curl_stdin_config(req, body_file.as_ref().and_then(|g| g.0.as_deref()));
 
-    let timeout_error = || PlatformApiError::Timeout {
-        elapsed_ms: total_timeout_ms,
-    };
     let mut retried = false;
-    let (headers, mut reader, child, group_guard) = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+    loop {
+        let remaining = deadline.remaining();
         if remaining.is_zero() {
-            return Err(timeout_error());
+            return Err(deadline.timeout_error());
         }
-        let (mut child, group_guard) = timeout_at(
-            deadline,
-            spawn_curl_sse(&req, &config_text, remaining, is_https),
-        )
-        .await
-        .map_err(|_| timeout_error())??;
+        let (mut child, group_guard) = deadline
+            .bound(spawn_curl(req, &config_text, remaining, is_https))
+            .await??;
+        let head_by = head_timeout.map_or(deadline, |limit| deadline.within(limit));
         let stdout = child
             .stdout
             .take()
@@ -246,19 +269,30 @@ async fn open_curl_streaming_headers(
                 message: "missing curl stdout pipe".to_owned(),
                 source: None,
             })?;
-        let mut reader = BufReader::new(stdout);
-        let first = timeout_at(deadline, reader.fill_buf())
-            .await
-            .map_err(|_| timeout_error())?
-            .map_err(|source| PlatformApiError::Transport {
+        let mut reader = BufReader::new(Upstream::Curl(stdout));
+        let first = head_by.bound(reader.fill_buf()).await?.map_err(|source| {
+            PlatformApiError::Transport {
                 message: "failed reading curl response".to_owned(),
                 source: Some(source),
-            })?;
+            }
+        })?;
         if !first.is_empty() {
-            let headers = timeout_at(deadline, read_http_response_headers(&mut reader))
-                .await
-                .map_err(|_| timeout_error())??;
-            break (headers, reader, child, group_guard);
+            let mut head = head_by
+                .bound(read_http_response_headers(&mut reader))
+                .await??;
+            // curl has already removed any chunked transfer coding.
+            head.chunked = false;
+            let body = Body::new(reader, Framing::of(&head, req.method), deadline);
+            let curl = CurlProcess {
+                child,
+                _group: group_guard,
+                _body_file: body_file,
+            };
+            return Ok(Response {
+                head,
+                body,
+                curl: Some(curl),
+            });
         }
 
         const MAX_DIAGNOSTIC_BYTES: usize = 16 * 1024;
@@ -268,14 +302,14 @@ async fn open_curl_streaming_headers(
             let mut stderr = stderr.take(MAX_DIAGNOSTIC_BYTES as u64);
             let read = stderr.read_to_string(&mut diagnostic);
             complete_diagnostic =
-                matches!(timeout_at(deadline, read).await, Ok(Ok(n)) if n < MAX_DIAGNOSTIC_BYTES);
+                matches!(timeout_at(head_by.at, read).await, Ok(Ok(n)) if n < MAX_DIAGNOSTIC_BYTES);
         }
         let (message, counters) = diagnostic
             .trim_end()
             .rsplit_once("\nliftgate-transfer: ")
             .unwrap_or((diagnostic.trim(), ""));
         let exit_code = if complete_diagnostic && !counters.is_empty() {
-            timeout_at(deadline, child.wait())
+            timeout_at(head_by.at, child.wait())
                 .await
                 .ok()
                 .and_then(Result::ok)
@@ -288,7 +322,7 @@ async fn open_curl_streaming_headers(
         if is_https
             && !retried
             && retryable_connect_failure(exit_code, counters)
-            && deadline.saturating_duration_since(Instant::now()) > backoff
+            && deadline.remaining() > backoff
         {
             retried = true;
             tokio::time::sleep(backoff).await;
@@ -302,204 +336,7 @@ async fn open_curl_streaming_headers(
             },
             source: None,
         });
-    };
-
-    if !(200..300).contains(&headers.status) {
-        let mut err_headers = headers;
-        err_headers.chunked = false;
-        let err_body = timeout_at(
-            deadline.min(Instant::now() + Duration::from_secs(10)),
-            read_http_body_bounded(&mut reader, &err_headers, MAX_ERROR_BODY_BYTES),
-        )
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
-        return Err(PlatformApiError::from_http_status(
-            err_headers.status,
-            err_headers.retry_after_ms,
-            &err_body,
-        ));
     }
-
-    Ok(OpenedCurlStream {
-        headers,
-        reader,
-        child,
-        group_guard,
-        temp_body,
-        deadline,
-        total_timeout_ms,
-    })
-}
-
-pub(super) async fn open_curl_sse(
-    req: HttpRequestSpec,
-    is_https: bool,
-) -> Result<HttpSseStream, PlatformApiError> {
-    let OpenedCurlStream {
-        headers,
-        mut reader,
-        mut child,
-        group_guard,
-        temp_body,
-        deadline,
-        total_timeout_ms,
-    } = open_curl_streaming_headers(req, is_https).await?;
-
-    let (tx, rx) = mpsc::channel(128);
-    let cancel = CancellationToken::new();
-    let cancel_child = cancel.clone();
-    let cancel_guard = cancel.drop_guard();
-
-    tokio::spawn(async move {
-        let _keep_group = group_guard;
-        let _keep_body = temp_body;
-        let res = pump_http1_sse_body(
-            &mut reader,
-            false,
-            deadline,
-            total_timeout_ms,
-            &tx,
-            &cancel_child,
-        )
-        .await;
-        let result = match res {
-            Ok(()) => tokio::select! {
-                biased;
-                () = cancel_child.cancelled() => return,
-                status = timeout_at(deadline, child.wait()) => match status {
-                    Ok(Ok(status)) if status.success() => Ok(()),
-                    Ok(Ok(status)) => Err(PlatformApiError::Transport {
-                        message: format!("curl stream ended with {status}"), source: None,
-                    }),
-                    Ok(Err(source)) => Err(PlatformApiError::Transport {
-                        message: "failed waiting for curl stream".to_owned(), source: Some(source),
-                    }),
-                    Err(_) => Err(PlatformApiError::Timeout { elapsed_ms: total_timeout_ms }),
-                },
-            },
-            Err(err) => Err(err),
-        };
-        if let Err(err) = result {
-            let _ = tx.send(Err(err)).await;
-        }
-    });
-
-    Ok(HttpSseStream {
-        status: headers.status,
-        frames_rx: rx,
-        _cancel_guard: cancel_guard,
-    })
-}
-
-pub(super) async fn open_curl_byte_stream(
-    req: HttpRequestSpec,
-    is_https: bool,
-) -> Result<HttpByteStream, PlatformApiError> {
-    let OpenedCurlStream {
-        headers,
-        mut reader,
-        mut child,
-        group_guard,
-        temp_body,
-        deadline,
-        total_timeout_ms,
-    } = open_curl_streaming_headers(req, is_https).await?;
-
-    let (tx, rx) = mpsc::channel(128);
-    let cancel = CancellationToken::new();
-    let cancel_child = cancel.clone();
-    let cancel_guard = cancel.drop_guard();
-    let content_length = headers.content_length;
-    let content_type = headers.content_type;
-
-    tokio::spawn(async move {
-        let _keep_group = group_guard;
-        let _keep_body = temp_body;
-        let res = pump_http1_byte_stream_body(
-            &mut reader,
-            false,
-            content_length,
-            deadline,
-            total_timeout_ms,
-            &tx,
-            &cancel_child,
-        )
-        .await;
-        let result = match res {
-            Ok(()) => tokio::select! {
-                biased;
-                () = cancel_child.cancelled() => return,
-                status = timeout_at(deadline, child.wait()) => match status {
-                    Ok(Ok(status)) if status.success() => Ok(()),
-                    Ok(Ok(status)) => Err(PlatformApiError::Transport {
-                        message: format!("curl byte stream ended with {status}"),
-                        source: None,
-                    }),
-                    Ok(Err(source)) => Err(PlatformApiError::Transport {
-                        message: "failed waiting for curl byte stream".to_owned(),
-                        source: Some(source),
-                    }),
-                    Err(_) => Err(PlatformApiError::Timeout {
-                        elapsed_ms: total_timeout_ms,
-                    }),
-                },
-            },
-            Err(err) => Err(err),
-        };
-        if let Err(err) = result {
-            let _ = tx.send(Err(err)).await;
-        }
-    });
-
-    Ok(HttpByteStream {
-        status: headers.status,
-        content_type,
-        chunks_rx: rx,
-        _cancel_guard: cancel_guard,
-    })
-}
-
-pub(super) async fn send_curl_bytes(
-    req: HttpRequestSpec,
-    is_https: bool,
-) -> Result<HttpBytesResponse, PlatformApiError> {
-    let temp_body = match req.body.as_deref() {
-        Some(b) if !b.is_empty() => Some(write_temp_request_body(b)?),
-        _ => None,
-    };
-    let config_text =
-        build_curl_stdin_config(&req, temp_body.as_ref().and_then(|g| g.0.as_deref()));
-    const MAX_CURL_STDOUT_BYTES: usize = MAX_BUFFERED_BODY_BYTES + 64 * 1024;
-    let cmd = new_curl_command(&req);
-    let extra_flags: &[&str] = if is_https {
-        &["-D", "-"]
-    } else {
-        &["--http1.1", "-D", "-"]
-    };
-    let stdout_bytes = run_curl_oneshot(
-        cmd,
-        &req,
-        &config_text,
-        extra_flags,
-        (1, 1),
-        MAX_CURL_STDOUT_BYTES,
-    )
-    .await;
-    drop(temp_body);
-    let stdout_bytes = stdout_bytes?;
-    let mut reader = BufReader::new(stdout_bytes.as_slice());
-    let mut headers = read_http_response_headers(&mut reader).await?;
-    headers.chunked = false;
-    let body =
-        read_http_bytes_bounded(&mut reader, &headers, req.method, MAX_BUFFERED_BODY_BYTES).await?;
-    Ok(HttpBytesResponse {
-        status: headers.status,
-        retry_after_ms: headers.retry_after_ms,
-        content_type: headers.content_type,
-        body,
-    })
 }
 
 pub(super) async fn send_curl_buffered(
@@ -511,7 +348,6 @@ pub(super) async fn send_curl_buffered(
     };
     let config_text =
         build_curl_stdin_config(&req, temp_body.as_ref().and_then(|g| g.0.as_deref()));
-    const MAX_CURL_STDOUT_BYTES: usize = 4 * 1024 * 1024 + 64 * 1024;
     let cmd = new_curl_command(&req);
     let stdout_bytes = run_curl_oneshot(
         cmd,
@@ -519,19 +355,22 @@ pub(super) async fn send_curl_buffered(
         &config_text,
         &["--http1.1", "-D", "-"],
         (5, 20),
-        MAX_CURL_STDOUT_BYTES,
+        MAX_BUFFERED_BODY_BYTES + MAX_CURL_HEAD_BYTES,
     )
     .await;
     drop(temp_body);
     let stdout_bytes = stdout_bytes?;
     let mut reader = BufReader::new(stdout_bytes.as_slice());
-    let mut headers = read_http_response_headers(&mut reader).await?;
-    headers.chunked = false;
-    let body = read_http_body_bounded(&mut reader, &headers, 4 * 1024 * 1024).await?;
+    let mut head = read_http_response_headers(&mut reader).await?;
+    head.chunked = false;
+    let framing = Framing::of(&head, req.method);
+    let body = Body::new(reader, framing, Deadline::after(req.total_timeout))
+        .read_to_end(MAX_BUFFERED_BODY_BYTES, Overflow::Truncate)
+        .await?;
     Ok(HttpJsonResponse {
-        status: headers.status,
-        retry_after_ms: headers.retry_after_ms,
-        body,
+        status: head.status,
+        retry_after_ms: head.retry_after_ms,
+        body: String::from_utf8_lossy(&body).into_owned(),
     })
 }
 
@@ -557,16 +396,8 @@ async fn send_curl_head_with_cmd(
     req: HttpRequestSpec,
 ) -> Result<HttpHeadResponse, PlatformApiError> {
     let config_text = build_curl_stdin_config(&req, None);
-    const MAX_CURL_HEAD_STDOUT_BYTES: usize = 64 * 1024;
-    let stdout_bytes = run_curl_oneshot(
-        cmd,
-        &req,
-        &config_text,
-        &[],
-        (1, 1),
-        MAX_CURL_HEAD_STDOUT_BYTES,
-    )
-    .await?;
+    let stdout_bytes =
+        run_curl_oneshot(cmd, &req, &config_text, &[], (1, 1), MAX_CURL_HEAD_BYTES).await?;
     let mut reader = BufReader::new(stdout_bytes.as_slice());
     let headers = read_http_response_headers(&mut reader).await?;
     Ok(HttpHeadResponse {
