@@ -511,25 +511,6 @@ impl NormalizedTurnRequest {
         std::borrow::Cow::Owned(rendered)
     }
 
-    /// [`crate::harness_prompt::system_slot_bytes`] of
-    /// `self.render_message_slice_for_outbound(messages, 0, harness_override)`, counted without
-    /// copying `messages`.
-    #[must_use]
-    pub fn outbound_system_slot_bytes(
-        &self,
-        messages: &[CanonicalMessage],
-        harness_override: Option<crate::harness_prompt::DetectedHarness>,
-    ) -> usize {
-        match self.distillation_harness_with(harness_override) {
-            Some(harness) => crate::harness_prompt::outbound_system_slot_bytes(
-                harness,
-                &self.developer_slots,
-                messages,
-            ),
-            None => crate::harness_prompt::system_slot_bytes(messages),
-        }
-    }
-
     /// Effective harness whose developer slots [`Self::render_messages_for_outbound`] distills
     /// under `harness_override`, or `None` when developer slots are forwarded verbatim.
     #[must_use]

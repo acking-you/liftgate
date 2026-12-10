@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- Full-context captures of `agy acp`, `codex app-server` and `grok agent stdio` turns record how the CLI's own host prompt met the turn (`provider_host_prompt`): what the CLI brings, which host context, features and tools the gateway turned off or forbade, and the session prompt in effect on cold, warm and resumed turns. Captured `agy` turns also keep their wire summary (`upstream_wire`), their `lg` tools and the loopback MCP server's `initialize` instructions (`mcp_server_instructions`), counted without rendering the conversation again. The dashboard shows them under **Request structure**, **lg rewrites** and **Session request**.
+- Full-context captures of `agy acp`, `codex app-server` and `grok agent stdio` turns record how the CLI's own host prompt met the turn (`provider_host_prompt`): what the CLI brings, which host context, features and tools the gateway turned off or forbade, and the session prompt in effect on cold, warm and resumed turns. Captured `agy` turns also keep their `lg` tools and their wire summary (`upstream_wire`), which counts only the system context the turn sends: the messages new to the session and, on the turn that opens it (`session/new` or `session/resume`), the session prompt and the loopback MCP server's `initialize` instructions (`mcp_server_instructions`). The dashboard shows them under **Request structure**, **lg rewrites** and **Session request**.
 
 ### Fixed
 

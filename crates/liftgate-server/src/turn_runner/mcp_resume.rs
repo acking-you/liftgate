@@ -142,10 +142,27 @@ pub(super) fn sync_and_build_warm_tools_delta<
     }
 }
 
+/// System bytes of a turn's prompt: the `<developer_instructions>` slots of the messages it was
+/// rendered from and the tools or compaction directive leading it. Counted only for a turn that
+/// keeps a full-context capture, the one place it is read.
+pub(super) fn captured_prompt_system_bytes(
+    task_guard: &ActiveTaskGuard,
+    rendered: &[CanonicalMessage],
+    directive: Option<&str>,
+) -> Option<usize> {
+    task_guard.captures_context().then(|| {
+        liftgate_types::harness_prompt::system_slot_bytes(rendered)
+            .saturating_add(directive.map_or(0, str::len))
+    })
+}
+
 /// Keeps what an `agy` turn (cold, warm or resumed) forwarded in its full-context capture: the
 /// wire summary, the `lg` tools with the MCP server's instructions, and how `agy`'s own host prompt
-/// met the session prompt. Does nothing when the turn keeps no capture, and counts system slots
-/// without rendering the conversation again.
+/// met the session prompt. Does nothing when the turn keeps no capture.
+///
+/// The wire summary counts only what this turn sends: the messages new to the session and, when
+/// `session/new` or `session/resume` opens it, the session prompt and the MCP server's
+/// instructions. A warm session already holds those, so the host prompt trace keeps them instead.
 #[expect(
     clippy::too_many_arguments,
     reason = "reads the lease, the request and the turn's routing in one place"
@@ -165,14 +182,25 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
     if !task_guard.captures_context() {
         return;
     }
+    let resumed = matches!(
+        route_meta.routing_strategy,
+        LowCacheRoutingStrategy::PersistedSessionResume
+    );
+    let opens_session = !session_reused || resumed;
     let mcp_handle = lease.mcp_handle();
     let session_prompt = lease.system_append();
-    let mcp_instructions = mcp_handle.map(|_| LOOPBACK_MCP_INSTRUCTIONS);
-    let forwarded_system_bytes = req
-        .outbound_system_slot_bytes(full_messages, route_meta.distill_harness)
-        .saturating_add(session_prompt.len())
-        .saturating_add(mcp_instructions.map_or(0, str::len))
-        .saturating_add(route_meta.tools_delta_xml.as_deref().map_or(0, str::len));
+    let sent_session_prompt = if opens_session { session_prompt } else { "" };
+    let sent_mcp_instructions = mcp_handle
+        .filter(|_| opens_session)
+        .map(|_| LOOPBACK_MCP_INSTRUCTIONS);
+    let sent_messages = full_messages
+        .get(route_meta.delta_start_index..)
+        .unwrap_or_default();
+    let forwarded_system_bytes = route_meta
+        .prompt_system_bytes
+        .unwrap_or_default()
+        .saturating_add(sent_session_prompt.len())
+        .saturating_add(sent_mcp_instructions.map_or(0, str::len));
     let catalog = mcp_handle.map(|handle| handle.catalog());
     task_guard.set_upstream_wire_summary(liftgate_types::telemetry::UpstreamWireSummary {
         provider_id: lease.provider_id().to_owned(),
@@ -180,7 +208,7 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
         wire_protocol: liftgate_types::provider::UpstreamWireProtocol::AcpSession,
         optimization_mode: optimization.mode(),
         isomorphic_wire: false,
-        raw_system_bytes: liftgate_types::harness_prompt::system_slot_bytes(full_messages),
+        raw_system_bytes: liftgate_types::harness_prompt::system_slot_bytes(sent_messages),
         forwarded_system_bytes,
         raw_tool_count: req.client_tools.len(),
         raw_tool_bytes: crate::provider_runtime::estimate_raw_tool_bytes(&req.client_tools),
@@ -194,7 +222,7 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
         mcp_handle.map_or_else(Vec::new, |handle| {
             crate::telemetry::forwarded_tools_from_description(&handle.describe_catalog())
         }),
-        mcp_instructions,
+        sent_mcp_instructions,
     );
 
     let bridge_rules = match catalog {
@@ -218,10 +246,7 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
             agent_version: agent.agent_version.filter(|version| !version.is_empty()),
             loopback_mcp: mcp_handle.is_some(),
             bridge_rules,
-            resumed: matches!(
-                route_meta.routing_strategy,
-                LowCacheRoutingStrategy::PersistedSessionResume
-            ),
+            resumed,
             session_reused,
             native_web_search: web_cfg.enable_native_web_search,
             has_session_prompt: !session_prompt.is_empty(),
@@ -303,6 +328,11 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
         acp_system_append: None,
         tools_delta_xml: tools_delta.clone(),
         distill_harness,
+        prompt_system_bytes: captured_prompt_system_bytes(
+            &task_guard,
+            &delta_for_reply,
+            tools_delta.as_deref(),
+        ),
     };
     record_agy_turn_context_trace(
         &task_guard,

@@ -190,6 +190,8 @@ pub(crate) struct TurnRoutingMetadata {
     acp_system_append: Option<String>,
     tools_delta_xml: Option<String>,
     distill_harness: Option<liftgate_types::harness_prompt::DetectedHarness>,
+    /// [`captured_prompt_system_bytes`] of the prompt this turn sends.
+    prompt_system_bytes: Option<usize>,
 }
 
 /// A model id several parts of the gateway read and one setting changes while it runs.

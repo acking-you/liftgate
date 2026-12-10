@@ -205,7 +205,13 @@ pub struct UpstreamWireSummary {
     pub optimization_mode: OptimizationMode,
     /// `true` when ingress and upstream share the same native wire format (e.g. Codex -> OpenAI Responses).
     pub isomorphic_wire: bool,
+    /// Bytes of the caller's `<developer_instructions>` system slots in the messages this turn
+    /// sent upstream (a warm `agy` session is sent only the messages that are new to it).
     pub raw_system_bytes: usize,
+    /// System bytes the upstream received this turn: those slots as the gateway rendered them,
+    /// plus the instructions it added. An instruction a warm `agy` session already holds (its
+    /// `systemPrompt.append`, the `lg` server's instructions) counts only on the turn that sends
+    /// it; [`ProviderHostPromptTrace`] keeps the session prompt in effect.
     pub forwarded_system_bytes: usize,
     pub raw_tool_count: usize,
     pub raw_tool_bytes: usize,

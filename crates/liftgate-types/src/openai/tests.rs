@@ -509,17 +509,6 @@ fn responses_normalization_preserves_hashes_across_tool_mutations_and_literal_as
         .join("\n");
     assert!(!delta_joined.contains("drop protocol apps prose"));
     assert!(delta_joined.contains("read-only"));
-
-    // Counting the forwarded system slot never needs the rendered copy.
-    for harness in [norm2.detected_harness, None] {
-        assert_eq!(
-            norm2.outbound_system_slot_bytes(&norm2.messages, harness),
-            crate::harness_prompt::system_slot_bytes(
-                &norm2.render_messages_for_outbound(0, harness)
-            ),
-            "{harness:?}"
-        );
-    }
 }
 
 #[test]

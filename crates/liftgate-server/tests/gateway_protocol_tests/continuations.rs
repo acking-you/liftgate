@@ -182,7 +182,7 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
     assert_eq!(status, StatusCode::OK);
     assert_eq!(ctx_detail["record"]["spill_count"], 1);
     // A warm turn sends no session prompt of its own: the capture keeps the session's in the
-    // host-prompt trace instead, and counts what the model sees without rendering the history again.
+    // host-prompt trace instead, and the wire summary counts only what this turn sent.
     let payload = &ctx_detail["payload"];
     assert!(payload.get("acp_system_append").is_none(), "{payload}");
     let warm_host = &payload["provider_host_prompt"];
@@ -200,27 +200,21 @@ async fn resumed_mcp_continuation_without_tools_preserves_distill_harness_and_re
             .as_array()
             .is_some_and(|arr| !arr.is_empty())
     );
-    let injected = payload["injected_system"].as_array().unwrap();
-    assert_eq!(injected.len(), 1, "{injected:?}");
-    assert_eq!(injected[0]["kind"], "mcp_server_instructions");
+    assert!(
+        payload["injected_system"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{payload}"
+    );
     let wire = &payload["upstream_wire"];
     assert_eq!(wire["driver"], "agy_acp");
     assert_eq!(wire["spill_enabled"], true);
-    let distilled_away: u64 = payload["rewrites"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|rw| rw["kind"] == "prompt_distilled")
-        .map(|rw| rw["original_bytes"].as_u64().unwrap() - rw["rewritten_bytes"].as_u64().unwrap())
-        .sum();
-    assert!(distilled_away > 0);
+    // The tool output is the only message this turn sent; it carries no system slot.
+    assert_eq!(wire["raw_system_bytes"], 0, "{wire}");
     let tools_delta_bytes = payload["tools_delta_xml"].as_str().map_or(0, str::len) as u64;
     assert_eq!(
         wire["forwarded_system_bytes"].as_u64().unwrap(),
-        wire["raw_system_bytes"].as_u64().unwrap() - distilled_away
-            + session_prompt.len() as u64
-            + injected[0]["bytes"].as_u64().unwrap()
-            + tools_delta_bytes,
+        tools_delta_bytes,
         "{wire}"
     );
     let rewrites = ctx_detail["payload"]["rewrites"].as_array().unwrap();
@@ -405,6 +399,165 @@ async fn warm_agy_turn_with_a_long_tool_result_and_no_capture_keeps_no_trace() {
         captures["records"].as_array().is_none_or(Vec::is_empty),
         "{captures}"
     );
+}
+
+/// A developer block sent on the first turn only. The cold first turn counts it with the session
+/// prompt and the `lg` server's instructions it opens the session with; the warm second turn sends
+/// none of them again, so its wire summary counts none, while its host-prompt trace still shows the
+/// session prompt in effect.
+#[tokio::test]
+async fn warm_agy_turn_counts_only_the_system_context_it_sends() {
+    let backend = Arc::new(MockAcpBackend::new(vec![
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Turn 1 ok.".to_owned()],
+        },
+        MockScript::Immediate {
+            thoughts: vec![],
+            chunks_template: vec!["Turn 2 ok.".to_owned()],
+        },
+    ]));
+    let capture_dir = std::env::temp_dir().join(format!(
+        "liftgate-sent-system-context-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir_all(&capture_dir).unwrap();
+    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    state.telemetry = Arc::new(TelemetryHub::with_telemetry_config(
+        liftgate_server::telemetry::TelemetryConfig {
+            cache: CacheTelemetryConfig::default(),
+            tool_calls: liftgate_server::tool_calls::ToolCallLimits::default(),
+            context_capture: liftgate_server::context_capture::ContextCaptureConfig {
+                enabled: true,
+                dir: Some(capture_dir.clone()),
+                ..liftgate_server::context_capture::ContextCaptureConfig::default()
+            },
+            pricing_path: None,
+            usage_path: None,
+            ..Default::default()
+        },
+    ));
+    let telemetry = Arc::clone(&state.telemetry);
+    let app = build_router(state);
+    let tools = json!([{
+        "type": "function",
+        "name": "exec_command",
+        "description": "Run shell command",
+        "parameters": {
+            "type": "object",
+            "properties": { "cmd": { "type": "string" } },
+            "required": ["cmd"]
+        }
+    }]);
+    let developer_block =
+        "<permissions instructions>sandbox_mode is read-only</permissions instructions>";
+
+    let (status, r1) = post_json(
+        &app,
+        "/v1/responses",
+        json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "store": true,
+            "tools": tools,
+            "input": [
+                { "type": "message", "role": "developer", "content": developer_block },
+                { "type": "message", "role": "user", "content": "Read the sandbox rules" }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r1}");
+    let (status, r2) = post_json(
+        &app,
+        "/v1/responses",
+        json!({
+            "model": "gpt-5.4",
+            "stream": false,
+            "store": true,
+            "previous_response_id": r1["id"],
+            "tools": tools,
+            "input": "Continue"
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{r2}");
+    {
+        let prompts = backend.recorded_prompts.lock().unwrap();
+        assert_eq!(prompts.len(), 2);
+        assert_eq!(prompts[1].session_id, prompts[0].session_id, "warm reuse");
+        assert!(prompts[0].text_joined.contains("sandbox_mode is read-only"));
+        assert!(!prompts[1].text_joined.contains("sandbox_mode is read-only"));
+    }
+
+    tokio::time::timeout(Duration::from_secs(5), telemetry.context_captures_written())
+        .await
+        .unwrap();
+    let mut payloads = Vec::new();
+    for response in [&r1, &r2] {
+        let (status, detail) = get_json(
+            &app,
+            &format!(
+                "/api/telemetry/context-captures/{}",
+                response["id"].as_str().unwrap()
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        payloads.push(detail["payload"].clone());
+    }
+    let [cold, warm] = payloads.as_slice() else {
+        panic!("two captures");
+    };
+    let tools_delta_bytes =
+        |payload: &Value| payload["tools_delta_xml"].as_str().map_or(0, str::len);
+    let wire_bytes = |payload: &Value, field: &str| {
+        usize::try_from(payload["upstream_wire"][field].as_u64().unwrap()).unwrap()
+    };
+
+    let cold_host = &cold["provider_host_prompt"];
+    assert_eq!(cold_host["session_reused"], false);
+    let session_prompt = cold["acp_system_append"].as_str().unwrap();
+    assert!(!session_prompt.is_empty());
+    let cold_injected = cold["injected_system"].as_array().unwrap();
+    assert_eq!(cold_injected.len(), 1, "{cold_injected:?}");
+    assert_eq!(cold_injected[0]["kind"], "mcp_server_instructions");
+    let cold_raw = wire_bytes(cold, "raw_system_bytes");
+    assert!(cold_raw > developer_block.len(), "{cold}");
+    assert_eq!(
+        wire_bytes(cold, "forwarded_system_bytes"),
+        cold_raw
+            + session_prompt.len()
+            + usize::try_from(cold_injected[0]["bytes"].as_u64().unwrap()).unwrap()
+            + tools_delta_bytes(cold),
+        "{}",
+        cold["upstream_wire"]
+    );
+
+    let warm_host = &warm["provider_host_prompt"];
+    assert_eq!(warm_host["session_reused"], true);
+    assert_eq!(
+        warm_host["effective_system_prompt"],
+        cold_host["effective_system_prompt"]
+    );
+    assert_eq!(
+        warm_host["effective_system_bytes"].as_u64().unwrap(),
+        session_prompt.len() as u64
+    );
+    assert!(warm.get("acp_system_append").is_none(), "{warm}");
+    assert!(
+        warm["injected_system"].as_array().is_none_or(Vec::is_empty),
+        "{warm}"
+    );
+    assert_eq!(wire_bytes(warm, "raw_system_bytes"), 0);
+    assert_eq!(
+        wire_bytes(warm, "forwarded_system_bytes"),
+        tools_delta_bytes(warm),
+        "{}",
+        warm["upstream_wire"]
+    );
+
+    let _ = std::fs::remove_dir_all(&capture_dir);
 }
 
 #[tokio::test(start_paused = true)]

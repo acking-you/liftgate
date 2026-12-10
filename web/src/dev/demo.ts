@@ -19,6 +19,7 @@ import type {
   CacheTelemetrySummary,
   CapturedFullMessage,
   CapturedFullPart,
+  CapturedInjectedBlock,
   CatalogToolEntry,
   CatalogToolTier,
   CatalogWireTool,
@@ -1191,6 +1192,22 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
   const sessionPrompt = session.passthrough
     ? ""
     : [catalog.bridge_rules_prompt, catalog.orchestrator_contract_prompt].filter(Boolean).join("\n\n");
+  // Only the turn that starts the session sends its prompt and the `lg` server's instructions.
+  const opensSession = turn === 1;
+  const injectedSystem: CapturedInjectedBlock[] = opensSession
+    ? [
+        ...(session.passthrough
+          ? []
+          : [
+              {
+                kind: "web_tools",
+                text: "<web_tools>\n- For web search use your built-in web search (it can also open a page by URL); do not answer web questions from memory.\n</web_tools>",
+                bytes: 132,
+              },
+            ]),
+        { kind: "mcp_server_instructions", text: LOOPBACK_MCP_INSTRUCTIONS, bytes: bytes(LOOPBACK_MCP_INSTRUCTIONS) },
+      ]
+    : [];
   return {
     task_id: taskId,
     recorded_at_unix_ms: NOW,
@@ -1200,8 +1217,10 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       wire_protocol: "acp_session",
       optimization_mode: "optimized",
       isomorphic_wire: false,
-      raw_system_bytes: bytes(HARNESS_PROMPT),
-      forwarded_system_bytes: bytes(DEV_INSTRUCTIONS),
+      raw_system_bytes: opensSession ? bytes(HARNESS_PROMPT) : 0,
+      forwarded_system_bytes: opensSession
+        ? injectedSystem.reduce((sum, block) => sum + block.bytes, bytes(DEV_INSTRUCTIONS) + bytes(sessionPrompt))
+        : 0,
       raw_tool_count: catalog.tools.length,
       raw_tool_bytes: catalog.client_tools_bytes,
       forwarded_tool_count: catalog.wire_tools.length,
@@ -1231,8 +1250,7 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       effective_system_prompt: sessionPrompt || null,
       effective_system_bytes: bytes(sessionPrompt),
     },
-    // Only the turn that starts the session sends its prompt.
-    acp_system_append: turn === 1 && sessionPrompt ? sessionPrompt : null,
+    acp_system_append: opensSession && sessionPrompt ? sessionPrompt : null,
     tools_delta_xml: null,
     outbound_acp_prompt_blocks: [{ type: "text", bytes: bytes(promptText), text: promptText || session.prompt }],
     messages,
@@ -1253,18 +1271,7 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       for (const folded of w.folded_actions) if (!serves.includes(folded)) serves.push(folded);
       return { name: w.wire_name, role: w.role, description: w.description, input_schema: w.input_schema, bytes: w.bytes, serves };
     }),
-    injected_system: [
-      ...(session.passthrough
-        ? []
-        : [
-            {
-              kind: "web_tools",
-              text: "<web_tools>\n- For web search use your built-in web search (it can also open a page by URL); do not answer web questions from memory.\n</web_tools>",
-              bytes: 132,
-            },
-          ]),
-      { kind: "mcp_server_instructions", text: LOOPBACK_MCP_INSTRUCTIONS, bytes: bytes(LOOPBACK_MCP_INSTRUCTIONS) },
-    ],
+    injected_system: injectedSystem,
   };
 }
 
