@@ -161,6 +161,38 @@ fn homebrew_requires_verified_keg_link_or_exact_receipt_path_and_never_hijacks_n
 }
 
 #[test]
+fn homebrew_keg_never_falls_back_to_another_prefix() {
+    let tmp = std::env::temp_dir().join(format!("lg-brew-owner-test-{}", Uuid::new_v4()));
+    let other = tmp.join("other-prefix");
+    let brew = other.join("bin/brew");
+    let metadata = other.join("Caskroom/claude-code/.metadata");
+    std::fs::create_dir_all(&metadata).unwrap();
+    let owner = tmp.join("owner-prefix");
+    let cask = owner.join("Caskroom/claude-code/1.0.0/claude");
+    let formula = owner.join("Cellar/claude-code/1.0.0/bin/claude");
+    let find_other_brew =
+        |name: &str, _: &[PathBuf]| (name == "brew").then(|| brew.clone()).into_iter().collect();
+
+    for program in [&cask, &formula] {
+        // A stale receipt in the other prefix must not override the identified keg owner.
+        std::fs::write(
+            metadata.join("INSTALL_RECEIPT.json"),
+            format!(
+                r#"{{"artifact":"{}"}}"#,
+                program.to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let invocation = CommandInvocation::new(program, &[]);
+        assert!(matches!(
+            plan_fallback(AutoUpdateTarget::Claude, invocation, find_other_brew),
+            FallbackPlan::Ready { steps, .. } if steps.is_empty()
+        ));
+    }
+    let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
 fn node_ownership_covers_all_harnesses_and_probes_past_masking_system_npm() {
     let all_tools = |name: &str, _: &[PathBuf]| vec![PathBuf::from(format!("/usr/bin/{name}"))];
     let without = |missing: &'static str| {
