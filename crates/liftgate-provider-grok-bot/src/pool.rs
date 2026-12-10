@@ -40,6 +40,7 @@ impl GrokBotInstancePool {
         if let Some(worker) = workers.get(cfg.instance_id.as_str())
             && worker.revision == revision
         {
+            worker.take_newer(cfg);
             return Arc::clone(worker);
         }
         let worker = Worker::new(cfg.clone(), self.client.clone());
@@ -75,16 +76,26 @@ impl GrokBotInstancePool {
         quota::read(&self.client, cfg).await
     }
 
-    /// Keeps the workers whose instance is in `live` at the same revision; the rest finish
-    /// their running turns and stop in the background. Forgets sign-ins of other instances.
-    pub fn retain(&self, live: &HashMap<String, String>) {
+    /// Keeps the workers of the `live` instances whose revision is unchanged, handing them
+    /// the newest configuration; the rest finish their running turns and stop in the
+    /// background. Forgets the sign-ins of other instances.
+    pub fn retain(&self, live: &[GrokBotInstanceConfig]) {
+        let live: HashMap<&str, &GrokBotInstanceConfig> = live
+            .iter()
+            .map(|cfg| (cfg.instance_id.as_str(), cfg))
+            .collect();
         let mut workers = lock(&self.workers);
         workers.retain(|id, worker| {
-            let keep = live.get(id) == Some(&worker.revision);
-            if !keep {
-                self.retiring.spawn(Arc::clone(worker).retire());
+            let newest = live
+                .get(id.as_str())
+                .filter(|cfg| cfg.revision() == worker.revision);
+            match newest {
+                Some(cfg) => worker.take_newer(cfg),
+                None => {
+                    self.retiring.spawn(Arc::clone(worker).retire());
+                }
             }
-            keep
+            newest.is_some()
         });
         drop(workers);
         self.client.auth().retain(|id| live.contains_key(id));

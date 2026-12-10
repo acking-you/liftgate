@@ -291,16 +291,13 @@ impl ProviderRuntimeRegistry {
         let on_refresh: liftgate_grok_bot_auth::VaultRefreshHook = Arc::new(
             move |id: &str, old: &str, new: String| {
                 let (Some(core), Ok(id)) = (vault.upgrade(), ProviderId::try_new(id)) else {
-                    return;
+                    return false;
                 };
-                let old = old.to_owned();
-                if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                    handle.spawn_blocking(move || {
-                        if let Err(err) = core.replace_stored_secret(&id, &old, new) {
-                            tracing::warn!(provider = %id, error = %err, "saving a refreshed Grok Bot sign-in failed");
-                        }
-                    });
-                }
+                core.replace_stored_secret(&id, old, new)
+                    .unwrap_or_else(|err| {
+                        tracing::warn!(provider = %id, error = %err, "saving a refreshed Grok Bot sign-in failed");
+                        false
+                    })
             },
         );
         let grok_bot_pool =
@@ -439,12 +436,10 @@ impl ProviderRuntimeRegistry {
                     .probe_target(&profile.id)
                     .ok()
                     .and_then(|(_, key, _)| key);
-                let cfg = self
-                    .grok_bot_instance_config(profile, credential.as_deref(), proxy.clone())
-                    .ok()?;
-                Some((profile.id.as_str().to_owned(), cfg.revision()))
+                self.grok_bot_instance_config(profile, credential.as_deref(), proxy.clone())
+                    .ok()
             })
-            .collect();
+            .collect::<Vec<_>>();
         self.grok_bot_pool.retain(&live);
     }
 

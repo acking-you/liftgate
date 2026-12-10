@@ -70,10 +70,11 @@ pub(crate) async fn run_transcripts(worker: Arc<Worker>) {
             inline_body_max_bytes: INLINE_BODY_MAX_BYTES,
             accept_reply_previews: Some(true),
         };
+        let cfg = worker.cfg();
         let opened = tokio::select! {
             biased;
             () = worker.stop.cancelled() => return,
-            opened = worker.client.stream::<TranscriptWatchFrame>(&worker.cfg, rpc::WATCH_TRANSCRIPTS, &req) => opened,
+            opened = worker.client.stream::<TranscriptWatchFrame>(&cfg, rpc::WATCH_TRANSCRIPTS, &req) => opened,
         };
         let error = match opened {
             Ok(mut stream) => {
@@ -108,7 +109,7 @@ pub(crate) async fn run_transcripts(worker: Arc<Worker>) {
             }
         }
         if let Some(err) = &error {
-            tracing::debug!(instance = %worker.cfg.instance_id, error = ?err, "transcript watch ended");
+            tracing::debug!(instance = %worker.cfg().instance_id, error = ?err, "transcript watch ended");
         }
         attempt = attempt.saturating_add(1);
         backoff(&worker, attempt, error.as_ref()).await;
@@ -177,7 +178,7 @@ pub(crate) async fn run_user_computer(worker: Arc<Worker>) {
             error = serve_user_computer(&worker, &mut poller, &mut attempt) => error,
         };
         worker.computer_ready.send_replace(false);
-        tracing::debug!(instance = %worker.cfg.instance_id, error = ?error, "user-computer channel ended");
+        tracing::debug!(instance = %worker.cfg().instance_id, error = ?error, "user-computer channel ended");
         attempt = attempt.saturating_add(1);
         backoff(&worker, attempt, Some(&error)).await;
     }
@@ -191,7 +192,7 @@ async fn serve_user_computer(
     let issued = worker
         .client
         .unary::<IssueCredentialResponse>(
-            &worker.cfg,
+            &worker.cfg(),
             rpc::ISSUE_USER_COMPUTER_CREDENTIAL,
             &IssueCredentialRequest {
                 machine_id: worker.machine_id.clone(),
@@ -223,7 +224,7 @@ async fn serve_user_computer(
     };
     let mut stream = match worker
         .client
-        .stream::<UserComputerEvent>(&worker.cfg, rpc::WATCH_USER_COMPUTER_REQUESTS, &watch)
+        .stream::<UserComputerEvent>(&worker.cfg(), rpc::WATCH_USER_COMPUTER_REQUESTS, &watch)
         .await
     {
         Ok(stream) => stream,
@@ -281,7 +282,7 @@ impl Poller {
             let polled = worker
                 .client
                 .unary::<PollUserComputerResponse>(
-                    &worker.cfg,
+                    &worker.cfg(),
                     rpc::POLL_USER_COMPUTER_REQUESTS,
                     &req,
                     UNARY_TIMEOUT,
@@ -503,7 +504,7 @@ async fn submit(
     let outcome = worker
         .client
         .unary::<SubmitUserComputerResponsesResponse>(
-            &worker.cfg,
+            &worker.cfg(),
             rpc::SUBMIT_USER_COMPUTER_RESPONSES,
             &req,
             SUBMIT_TIMEOUT,
@@ -514,7 +515,7 @@ async fn submit(
         Err(_) => false,
     };
     if !confirmed {
-        tracing::warn!(instance = %worker.cfg.instance_id, outcome = ?outcome.map(|(r, _)| r.accepted_count), "desktop MCP answers not confirmed");
+        tracing::warn!(instance = %worker.cfg().instance_id, outcome = ?outcome.map(|(r, _)| r.accepted_count), "desktop MCP answers not confirmed");
         for owner in owners {
             owner.fail(GrokBotRuntimeError::ToolAnswerUnconfirmed);
         }

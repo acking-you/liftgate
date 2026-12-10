@@ -213,7 +213,7 @@ impl Driver {
     fn stopped(&self) -> End {
         End::Failed(
             GrokBotRuntimeError::Stopped {
-                instance_id: self.worker.cfg.instance_id.as_str().to_owned(),
+                instance_id: self.worker.cfg().instance_id.as_str().to_owned(),
             },
             false,
         )
@@ -368,7 +368,7 @@ impl Driver {
                 .map(str::to_owned)
         };
         let mut blob = nonempty(&entry.blob_hash);
-        let (client, cfg) = (&self.worker.client, &self.worker.cfg);
+        let (client, cfg) = (&self.worker.client, self.worker.cfg());
         if blob.is_none() && entry.body_omitted {
             let list = ListTranscriptEntriesRequest {
                 agent_id: rows.agent_id.clone(),
@@ -379,7 +379,7 @@ impl Driver {
             };
             let (listed, _) = client
                 .unary::<ListTranscriptEntriesResponse>(
-                    cfg,
+                    &cfg,
                     rpc::LIST_TRANSCRIPT_ENTRIES,
                     &list,
                     UNARY_TIMEOUT,
@@ -409,7 +409,7 @@ impl Driver {
         };
         let (presigned, _) = client
             .unary::<PresignBoxStoreReadsResponse>(
-                cfg,
+                &cfg,
                 rpc::PRESIGN_BOX_STORE_READS,
                 &PresignBoxStoreReadsRequest {
                     rel_paths: vec![rel_path.clone()],
@@ -427,7 +427,7 @@ impl Driver {
                 rpc: rpc::PRESIGN_BOX_STORE_READS,
                 missing: "a read URL",
             })?;
-        client.get_presigned(cfg, &url).await.map(Some)
+        client.get_presigned(&cfg, &url).await.map(Some)
     }
 
     async fn live(&mut self, live: &AgentLiveState) -> Result<bool, End> {

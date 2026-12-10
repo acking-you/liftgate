@@ -34,10 +34,11 @@ const KEY_RELOAD: Duration = Duration::from_secs(60);
 /// Vault values one stored sign-in is known by: the one read and those its refreshes wrote.
 const LINEAGE: usize = 4;
 
-/// Called after a refresh of a stored sign-in with the instance ID, the vault value it started
-/// from and the new vault JSON, for the caller to store (compare-and-swap on the old value). It
-/// must not block.
-pub type VaultRefreshHook = Arc<dyn Fn(&str, &str, String) + Send + Sync>;
+/// Called after a refresh of a stored sign-in with the instance ID, the vault value the caller was
+/// last known to store for it and the new vault JSON. The caller stores the new value only while
+/// it still stores the old one (compare-and-swap) and returns whether it did. It runs off the
+/// async workers, so it may block.
+pub type VaultRefreshHook = Arc<dyn Fn(&str, &str, String) -> bool + Send + Sync>;
 
 /// Where an instance's sign-in comes from. `Debug` hides the stored value.
 #[derive(Clone, PartialEq, Eq)]
@@ -135,6 +136,9 @@ struct DesktopState {
 struct VaultState {
     /// Digests of the vault values this sign-in is known by, most recent first.
     lineage: VecDeque<Digest>,
+    /// The vault value the caller was last known to store: the one first read, then each
+    /// renewal the hook stored. A request may still carry an older one.
+    stored: String,
     creds: StoredGrokBotCredentials,
     email: Option<String>,
     expires_at_ms: Option<u64>,
@@ -326,6 +330,7 @@ impl VaultState {
         let claims = claims(&creds.access_token);
         Ok(Self {
             lineage: VecDeque::from([raw]),
+            stored: raw_value.trim().to_owned(),
             creds,
             email: claims.email,
             expires_at_ms: claims.expires_at_ms,
@@ -422,10 +427,16 @@ impl Renewal {
                 vault.blocked = None;
                 let json = vault.creds.to_vault_json();
                 vault.remember(digest(&json));
-                if let (Some(hook), GrokBotAuthSource::Vault { raw_value }) =
-                    (&self.on_refresh, &req.source)
-                {
-                    hook(&req.instance_id, raw_value, json);
+                if let Some(hook) = self.on_refresh.clone() {
+                    let (id, old, new) =
+                        (req.instance_id.clone(), vault.stored.clone(), json.clone());
+                    // A hook that panicked stored nothing.
+                    if tokio::task::spawn_blocking(move || hook(&id, &old, new))
+                        .await
+                        .unwrap_or(false)
+                    {
+                        vault.stored = json;
+                    }
                 }
                 Ok(vault.session())
             }
@@ -634,6 +645,7 @@ mod tests {
             log.lock()
                 .unwrap()
                 .push((id.to_owned(), from.to_owned(), to));
+            true
         });
         let cache = Arc::new(GrokBotAuthCache::new(Some(hook)));
         let req = request(

@@ -62,7 +62,9 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// One instance's bots, streams and turns.
 pub(crate) struct Worker {
-    pub(crate) cfg: GrokBotInstanceConfig,
+    /// The instance's newest configuration at this revision: a renewed or new sign-in of the
+    /// same account, or another time zone, reaches the running worker.
+    cfg: Mutex<Arc<GrokBotInstanceConfig>>,
     pub(crate) revision: String,
     pub(crate) client: RpcClient,
     /// liftgate's own user-computer id, apart from any desktop app on this machine.
@@ -90,7 +92,7 @@ impl Worker {
     pub(crate) fn new(cfg: GrokBotInstanceConfig, client: RpcClient) -> Arc<Self> {
         Arc::new(Self {
             revision: cfg.revision(),
-            cfg,
+            cfg: Mutex::new(Arc::new(cfg)),
             client,
             machine_id: uuid::Uuid::new_v4().to_string(),
             presence_token: uuid::Uuid::new_v4().to_string(),
@@ -111,9 +113,21 @@ impl Worker {
         })
     }
 
+    pub(crate) fn cfg(&self) -> Arc<GrokBotInstanceConfig> {
+        Arc::clone(&lock(&self.cfg))
+    }
+
+    /// Takes `cfg` (same revision) when its sign-in or time zone is another.
+    pub(crate) fn take_newer(&self, cfg: &GrokBotInstanceConfig) {
+        let mut current = lock(&self.cfg);
+        if current.auth_source != cfg.auth_source || current.timezone != cfg.timezone {
+            *current = Arc::new(cfg.clone());
+        }
+    }
+
     fn stopped(&self) -> GrokBotRuntimeError {
         GrokBotRuntimeError::Stopped {
-            instance_id: self.cfg.instance_id.as_str().to_owned(),
+            instance_id: self.cfg().instance_id.as_str().to_owned(),
         }
     }
 
@@ -501,7 +515,7 @@ impl Worker {
     pub(crate) fn delete_bot(&self, agent_id: String) {
         lock(&self.cursors).retain(|(agent, _), _| *agent != agent_id);
         let client = self.client.clone();
-        let cfg = self.cfg.clone();
+        let cfg = self.cfg();
         self.background.spawn(async move {
             let deleted = client
                 .unary::<Empty>(&cfg, rpc::DELETE_AGENT, &DeleteAgentRequest { id: agent_id }, CLEANUP_TIMEOUT)
@@ -520,7 +534,7 @@ impl Worker {
         };
         let _ = self
             .client
-            .unary::<Empty>(&self.cfg, rpc::INTERRUPT_AGENT_RUN, &req, CLEANUP_TIMEOUT)
+            .unary::<Empty>(&self.cfg(), rpc::INTERRUPT_AGENT_RUN, &req, CLEANUP_TIMEOUT)
             .await;
     }
 
@@ -531,7 +545,7 @@ impl Worker {
                 let (caps, _) = self
                     .client
                     .unary::<GetRuntimeCapabilitiesResponse>(
-                        &self.cfg,
+                        &self.cfg(),
                         rpc::GET_RUNTIME_CAPABILITIES,
                         &Empty {},
                         UNARY_TIMEOUT,
@@ -577,7 +591,7 @@ impl Worker {
             match self
                 .client
                 .unary::<CreateAgentResponse>(
-                    &self.cfg,
+                    &self.cfg(),
                     rpc::CREATE_TEMPORAL_AGENT,
                     &create,
                     UNARY_TIMEOUT,
@@ -593,7 +607,7 @@ impl Worker {
                     create.harness = AgentHarnessKind::Box.into();
                     self.client
                         .unary::<CreateAgentResponse>(
-                            &self.cfg,
+                            &self.cfg(),
                             rpc::CREATE_AGENT,
                             &create,
                             UNARY_TIMEOUT,
@@ -604,7 +618,12 @@ impl Worker {
             }
         } else {
             self.client
-                .unary::<CreateAgentResponse>(&self.cfg, rpc::CREATE_AGENT, &create, UNARY_TIMEOUT)
+                .unary::<CreateAgentResponse>(
+                    &self.cfg(),
+                    rpc::CREATE_AGENT,
+                    &create,
+                    UNARY_TIMEOUT,
+                )
                 .await
         };
         let (resp, _) = created?;
@@ -672,7 +691,7 @@ impl Worker {
         }
         match self
             .client
-            .unary::<Resp>(&self.cfg, rpc, req, UNARY_TIMEOUT)
+            .unary::<Resp>(&self.cfg(), rpc, req, UNARY_TIMEOUT)
             .await
         {
             Ok(_) => true,
@@ -682,7 +701,7 @@ impl Worker {
                 {
                     flag.store(true, Ordering::Release);
                 }
-                tracing::debug!(instance = %self.cfg.instance_id, rpc, error = ?err, "optional Grok Bot call failed");
+                tracing::debug!(instance = %self.cfg().instance_id, rpc, error = ?err, "optional Grok Bot call failed");
                 false
             }
         }
@@ -702,8 +721,15 @@ impl Worker {
         let mut paths = Vec::with_capacity(images.len());
         let mut names = Vec::with_capacity(images.len());
         for (index, image) in images.iter().enumerate() {
-            let (path, name) =
-                upload::upload(&self.client, &self.cfg, agent_id, session_id, index, image).await?;
+            let (path, name) = upload::upload(
+                &self.client,
+                &self.cfg(),
+                agent_id,
+                session_id,
+                index,
+                image,
+            )
+            .await?;
             paths.push(path);
             names.push(name);
         }
@@ -729,7 +755,7 @@ impl Worker {
         let (resp, _) = self
             .client
             .unary::<SendUserMessageResponse>(
-                &self.cfg,
+                &self.cfg(),
                 rpc::SEND_USER_MESSAGE,
                 &send,
                 UNARY_TIMEOUT,
@@ -808,7 +834,7 @@ impl Worker {
         match self
             .client
             .unary::<SubmitUserComputerResponsesResponse>(
-                &self.cfg,
+                &self.cfg(),
                 rpc::SUBMIT_USER_COMPUTER_RESPONSES,
                 &req,
                 UNARY_TIMEOUT,
@@ -817,7 +843,7 @@ impl Worker {
         {
             Ok((resp, _)) => usize::try_from(resp.accepted_count).is_ok_and(|n| n >= expected),
             Err(err) => {
-                tracing::debug!(instance = %self.cfg.instance_id, error = ?err, "resuming suspended tool calls failed");
+                tracing::debug!(instance = %self.cfg().instance_id, error = ?err, "resuming suspended tool calls failed");
                 false
             }
         }
@@ -842,7 +868,7 @@ impl Worker {
         self.retire_sessions(sessions);
         if let Some(credential) = lock(&self.credential).take() {
             let client = self.client.clone();
-            let cfg = self.cfg.clone();
+            let cfg = self.cfg();
             let req = WithdrawPresenceRequest {
                 machine_id: self.machine_id.clone(),
                 credential,
