@@ -27,6 +27,7 @@ use crate::{ProbedTargetInfo, SingleTargetRunResult};
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
 const HARNESS_UPDATE_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_CHILD_CAPTURE_BYTES: u64 = 128 * 1024;
+const MAX_CMD_SHIM_BYTES: u64 = 64 * 1024;
 
 /// Pluggable OS child process-group / Job Object supervisor injected by the host runtime.
 pub trait ChildGroupSupervisor: Send + Sync {
@@ -312,12 +313,17 @@ async fn detect_package_manager_fallback(
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
 ) -> Option<(PathBuf, Vec<String>)> {
+    let claude_paths = if target == AutoUpdateTarget::Claude {
+        claude_effective_paths(resolved)
+    } else {
+        Vec::new()
+    };
     let mut probed_roots: Vec<(&'static str, PathBuf)> = Vec::new();
-    for &manager in claude_node_manager_candidates(target, resolved) {
+    for &manager in claude_node_manager_candidates(target, resolved, &claude_paths) {
         if let Some(tool) = find_tool_in_path(manager.tool_name())
             && let Some(root) = probe_node_global_root(manager, &tool, supervisor, stop_rx).await
         {
-            let owned = resolved_claude_owned_by_global_root(resolved, manager, &root);
+            let owned = claude_paths_owned_by_global_root(&claude_paths, manager, &root);
             probed_roots.push((manager.tool_name(), root));
             if owned {
                 break;
@@ -333,11 +339,42 @@ async fn detect_package_manager_fallback(
 }
 
 fn normalize_path_for_match(path: &Path) -> String {
-    canonicalize_clean(path)
+    let raw = canonicalize_clean(path)
         .to_string_lossy()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
+        .replace('\\', "/");
+    let (prefix, rest) = if let Some(after_unc) = raw.strip_prefix("//") {
+        ("//", after_unc)
+    } else if let Some(after_root) = raw.strip_prefix('/') {
+        ("/", after_root)
+    } else if raw.as_bytes().get(1) == Some(&b':')
+        && raw.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && let Some((drive, tail)) = raw.split_at_checked(2)
+    {
+        (drive, tail.trim_start_matches('/'))
+    } else {
+        ("", raw.as_str())
+    };
+
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in rest.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                let _ = stack.pop();
+            }
+            other => stack.push(other),
+        }
+    }
+
+    let joined = stack.join("/");
+    let combined = match (prefix, joined.is_empty()) {
+        ("", _) => joined,
+        ("/" | "//", true) => prefix.to_owned(),
+        ("/" | "//", false) => format!("{prefix}{joined}"),
+        (drive, true) => drive.to_owned(),
+        (drive, false) => format!("{drive}/{joined}"),
+    };
+    combined.trim_end_matches('/').to_ascii_lowercase()
 }
 
 fn resolved_has_path_marker(resolved: &ResolvedCommand, marker: &str) -> bool {
@@ -355,9 +392,99 @@ fn is_homebrew_path(path_str: &str) -> bool {
         || path_str.contains("/linuxbrew/")
 }
 
+/// Collects `resolved.program`, `resolved.prefix_args`, and any target script path referenced
+/// by a plain-text Node `cmd-shim` (`$PNPM_HOME/claude` on Unix, `claude.cmd` / `claude.ps1`
+/// on Windows), where `pnpm` generates wrapper scripts instead of symlinks.
+fn claude_effective_paths(resolved: &ResolvedCommand) -> Vec<PathBuf> {
+    let mut out = Vec::with_capacity(2 + resolved.prefix_args.len());
+    out.push(resolved.program.clone());
+    if let Some(target) = unwrap_node_cmd_shim_target(&resolved.program) {
+        out.push(target);
+    }
+    for arg in &resolved.prefix_args {
+        out.push(arg.clone());
+        if let Some(target) = unwrap_node_cmd_shim_target(arg) {
+            out.push(target);
+        }
+    }
+    out
+}
+
+fn unwrap_node_cmd_shim_target(path: &Path) -> Option<PathBuf> {
+    use std::io::Read as _;
+
+    if normalize_path_for_match(path).contains("@anthropic-ai/claude-code") {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CMD_SHIM_BYTES {
+        return None;
+    }
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(MAX_CMD_SHIM_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_CMD_SHIM_BYTES || buf.contains(&0) {
+        return None;
+    }
+    let text = std::str::from_utf8(&buf).ok()?;
+    let trimmed_start = text.trim_start_matches('\u{feff}').trim_start();
+    if !trimmed_start.starts_with("#!") && !trimmed_start.starts_with('@') {
+        return None;
+    }
+    let shim_dir = path.parent()?;
+    parse_cmd_shim_package_script(text, shim_dir, "@anthropic-ai/claude-code")
+}
+
+fn parse_cmd_shim_package_script(text: &str, shim_dir: &Path, pkg_marker: &str) -> Option<PathBuf> {
+    for line in text.lines() {
+        let lower_line = line.to_ascii_lowercase();
+        if lower_line.contains("node_path") || lower_line.contains("prepend_path") {
+            continue;
+        }
+        let mut rest = line;
+        while let Some((_, after_open)) = rest.split_once('"') {
+            let Some((quoted, after_close)) = after_open.split_once('"') else {
+                break;
+            };
+            rest = after_close;
+            let slash_quoted = quoted.replace('\\', "/");
+            let lower_q = slash_quoted.to_ascii_lowercase();
+            if !lower_q.contains(pkg_marker)
+                || slash_quoted.contains(';')
+                || lower_q.ends_with("/node_modules")
+                || lower_q.contains("/node_modules:")
+            {
+                continue;
+            }
+            if let Some(rel) = slash_quoted.strip_prefix("$basedir/") {
+                return Some(shim_dir.join(rel));
+            }
+            if (lower_q.starts_with("%~dp0/") || lower_q.starts_with("%dp0%/"))
+                && let Some((_, rel)) = slash_quoted.split_once('/')
+            {
+                return Some(shim_dir.join(rel));
+            }
+            let has_win_drive = slash_quoted.as_bytes().get(1) == Some(&b':')
+                && slash_quoted
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphabetic);
+            let candidate = Path::new(quoted);
+            if candidate.is_absolute() || slash_quoted.starts_with('/') || has_win_drive {
+                return Some(candidate.to_path_buf());
+            }
+        }
+    }
+    None
+}
+
 fn claude_node_manager_candidates(
     target: AutoUpdateTarget,
     resolved: &ResolvedCommand,
+    effective_paths: &[PathBuf],
 ) -> &'static [ClaudeNodeManager] {
     if target != AutoUpdateTarget::Claude {
         return &[];
@@ -366,15 +493,17 @@ fn claude_node_manager_candidates(
     if is_homebrew_path(&canon.to_string_lossy()) {
         return &[];
     }
-    if !resolved_has_path_marker(resolved, "@anthropic-ai/claude-code") {
+    let has_marker = |marker: &str| {
+        effective_paths
+            .iter()
+            .any(|p| normalize_path_for_match(p).contains(marker))
+    };
+    if !has_marker("@anthropic-ai/claude-code") {
         return &[];
     }
-    if resolved_has_path_marker(resolved, "/pnpm/") || resolved_has_path_marker(resolved, "/.pnpm/")
-    {
+    if has_marker("/pnpm/") || has_marker("/.pnpm/") {
         &[ClaudeNodeManager::Pnpm]
-    } else if resolved_has_path_marker(resolved, "/.bun/")
-        || resolved_has_path_marker(resolved, "/bun/")
-    {
+    } else if has_marker("/.bun/") || has_marker("/bun/") {
         &[ClaudeNodeManager::Bun]
     } else {
         // Generic paths (including custom `globalDir` locations without a manager marker)
@@ -387,8 +516,8 @@ fn claude_node_manager_candidates(
     }
 }
 
-fn resolved_claude_owned_by_global_root(
-    resolved: &ResolvedCommand,
+fn claude_paths_owned_by_global_root(
+    effective_paths: &[PathBuf],
     manager: ClaudeNodeManager,
     global_root: &Path,
 ) -> bool {
@@ -396,25 +525,48 @@ fn resolved_claude_owned_by_global_root(
     if normalized_root.is_empty() {
         return false;
     }
-    let expected_pkg_root = format!("{normalized_root}/@anthropic-ai/claude-code");
-    let expected_pkg_prefix = format!("{expected_pkg_root}/");
-    let store_prefix = manager
-        .store_dir_name()
-        .map(|store| format!("{normalized_root}/{store}/"));
+    let lexical_pkg_root = format!("{normalized_root}/@anthropic-ai/claude-code");
+    let canonical_pkg_root =
+        normalize_path_for_match(&global_root.join("@anthropic-ai/claude-code"));
+
+    let mut store_prefixes = Vec::with_capacity(2);
+    if let Some(store) = manager.store_dir_name() {
+        store_prefixes.push(format!("{normalized_root}/{store}/"));
+        // `pnpm` global layout v5 places `.pnpm/` alongside `node_modules/`
+        // (`<global-dir>/5/.pnpm/...`) while `pnpm root -g` prints `<global-dir>/5/node_modules`.
+        if manager == ClaudeNodeManager::Pnpm
+            && let Some(parent) = normalized_root.strip_suffix("/node_modules")
+            && !parent.is_empty()
+            && !parent.ends_with(':')
+        {
+            store_prefixes.push(format!("{parent}/{store}/"));
+        }
+    }
+
+    let is_under_pkg_root = |normalized: &str, pkg_root: &str| {
+        !pkg_root.is_empty()
+            && (normalized == pkg_root
+                || normalized
+                    .strip_prefix(pkg_root)
+                    .is_some_and(|rest| rest.starts_with('/')))
+    };
     let matches_pkg = |path: &Path| {
         let normalized = normalize_path_for_match(path);
-        if normalized == expected_pkg_root || normalized.starts_with(&expected_pkg_prefix) {
+        if is_under_pkg_root(&normalized, &lexical_pkg_root)
+            || is_under_pkg_root(&normalized, &canonical_pkg_root)
+        {
             return true;
         }
-        if let Some(ref store_prefix) = store_prefix
-            && normalized.starts_with(store_prefix)
+        if store_prefixes
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
         {
             return normalized.ends_with("/node_modules/@anthropic-ai/claude-code")
                 || normalized.contains("/node_modules/@anthropic-ai/claude-code/");
         }
         false
     };
-    matches_pkg(&resolved.program) || resolved.prefix_args.iter().any(|arg| matches_pkg(arg))
+    effective_paths.iter().any(|p| matches_pkg(p))
 }
 
 async fn probe_node_global_root(
@@ -474,22 +626,25 @@ async fn probe_node_global_root(
 }
 
 pub(crate) fn parse_bun_global_root_from_pm_ls(stdout: &str) -> Option<PathBuf> {
-    // `bun pm ls -g` prints `<globalDir> node_modules (<count>)` on its first non-empty line,
+    // `bun pm ls -g` prints `<globalDir> node_modules (<count>)` on its header line,
     // reflecting the actual configured `install.globalDir` / `BUN_INSTALL_GLOBAL_DIR` rather
     // than deriving it from `globalBinDir`.
-    let header = stdout
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    let (global_dir, suffix) = header.rsplit_once(" node_modules")?;
-    if !suffix.is_empty() && !suffix.starts_with(' ') && !suffix.starts_with('(') {
-        return None;
+    for line in stdout.lines().map(str::trim) {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((global_dir, suffix)) = line.rsplit_once(" node_modules") else {
+            continue;
+        };
+        if !suffix.is_empty() && !suffix.starts_with(' ') && !suffix.starts_with('(') {
+            continue;
+        }
+        let global_dir = global_dir.trim();
+        if !global_dir.is_empty() {
+            return Some(PathBuf::from(global_dir).join("node_modules"));
+        }
     }
-    let global_dir = global_dir.trim();
-    if global_dir.is_empty() {
-        return None;
-    }
-    Some(PathBuf::from(global_dir).join("node_modules"))
+    None
 }
 
 pub(crate) fn detect_package_manager_fallback_with(
@@ -509,10 +664,11 @@ pub(crate) fn detect_package_manager_fallback_with(
                 .map(|brew| (brew, vec!["upgrade".to_owned(), "claude-code".to_owned()]));
         }
         // Only fall back to a Node package manager for Claude Code when the resolved
-        // binary/script comes from `@anthropic-ai/claude-code` and a candidate
+        // binary, script, or `cmd-shim` comes from `@anthropic-ai/claude-code` and a candidate
         // manager's probed global root actually owns it, so native, project-local,
         // or differently prefixed installs are never shadowed by a second global copy.
-        for &manager in claude_node_manager_candidates(target, resolved) {
+        let claude_paths = claude_effective_paths(resolved);
+        for &manager in claude_node_manager_candidates(target, resolved, &claude_paths) {
             let tool_name = manager.tool_name();
             let Some(tool) = find_tool(tool_name) else {
                 continue;
@@ -520,7 +676,7 @@ pub(crate) fn detect_package_manager_fallback_with(
             let Some(root) = global_root(tool_name, &tool) else {
                 continue;
             };
-            if resolved_claude_owned_by_global_root(resolved, manager, &root) {
+            if claude_paths_owned_by_global_root(&claude_paths, manager, &root) {
                 return Some((
                     tool,
                     manager.install_args("@anthropic-ai/claude-code@latest"),

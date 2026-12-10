@@ -387,162 +387,11 @@ fn rows_call_a_target_missing_only_after_it_was_probed() {
 }
 
 #[test]
-fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_installs() {
+fn claude_fallback_verifies_owning_manager_and_global_root() {
     use crate::harness_runner::detect_package_manager_fallback_with;
     use liftgate_harness::ResolvedCommand;
 
-    let fake_tool = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
-    let no_global_root = |_: &str, _: &std::path::Path| None;
-    let linux_roots = |manager: &str, _: &std::path::Path| match manager {
-        "npm" => Some(PathBuf::from("/home/user/.local/lib/node_modules")),
-        "pnpm" => Some(PathBuf::from(
-            "/home/user/.local/share/pnpm/global/5/node_modules",
-        )),
-        "bun" => Some(PathBuf::from("/home/user/.bun/install/global/node_modules")),
-        _ => None,
-    };
-    let win_npm_root = |manager: &str, _: &std::path::Path| {
-        (manager == "npm").then(|| PathBuf::from(r"C:\Users\dev\AppData\Roaming\npm\node_modules"))
-    };
-
-    // npm global install (same-root positive control)
-    let npm_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
-        ),
-        prefix_args: Vec::new(),
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &npm_claude,
-        fake_tool,
-        linux_roots,
-    );
-    assert_eq!(
-        res,
-        Some((
-            PathBuf::from("/usr/bin/npm"),
-            vec![
-                "install".to_owned(),
-                "-g".to_owned(),
-                "@anthropic-ai/claude-code@latest".to_owned(),
-            ],
-        ))
-    );
-
-    // pnpm global install (same-root positive control)
-    let pnpm_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.local/share/pnpm/global/5/node_modules/@anthropic-ai/claude-code/cli.js",
-        ),
-        prefix_args: Vec::new(),
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &pnpm_claude,
-        fake_tool,
-        linux_roots,
-    );
-    assert_eq!(
-        res,
-        Some((
-            PathBuf::from("/usr/bin/pnpm"),
-            vec![
-                "add".to_owned(),
-                "-g".to_owned(),
-                "@anthropic-ai/claude-code@latest".to_owned(),
-            ],
-        ))
-    );
-
-    // bun global install (same-root positive control)
-    let bun_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js",
-        ),
-        prefix_args: Vec::new(),
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &bun_claude,
-        fake_tool,
-        linux_roots,
-    );
-    assert_eq!(
-        res,
-        Some((
-            PathBuf::from("/usr/bin/bun"),
-            vec![
-                "install".to_owned(),
-                "-g".to_owned(),
-                "@anthropic-ai/claude-code@latest".to_owned(),
-            ],
-        ))
-    );
-
-    // Windows node + script prefix_args (same-root positive control)
-    let win_node_claude = ResolvedCommand {
-        program: PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
-        prefix_args: vec![PathBuf::from(
-            r"C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js",
-        )],
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &win_node_claude,
-        fake_tool,
-        win_npm_root,
-    );
-    assert_eq!(
-        res,
-        Some((
-            PathBuf::from("/usr/bin/npm"),
-            vec![
-                "install".to_owned(),
-                "-g".to_owned(),
-                "@anthropic-ai/claude-code@latest".to_owned(),
-            ],
-        ))
-    );
-
-    // Native install must NOT fall back to npm
-    let native_claude = ResolvedCommand {
-        program: PathBuf::from("/home/user/.local/share/claude/versions/2.1.334/claude"),
-        prefix_args: Vec::new(),
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &native_claude,
-        fake_tool,
-        linux_roots,
-    );
-    assert_eq!(res, None);
-
-    // Homebrew install keeps brew upgrade
-    let brew_claude = ResolvedCommand {
-        program: PathBuf::from("/opt/homebrew/Cellar/claude-code/2.1.334/bin/claude"),
-        prefix_args: Vec::new(),
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &brew_claude,
-        fake_tool,
-        no_global_root,
-    );
-    assert_eq!(
-        res,
-        Some((
-            PathBuf::from("/usr/bin/brew"),
-            vec!["upgrade".to_owned(), "claude-code".to_owned()],
-        ))
-    );
-}
-
-#[test]
-fn claude_package_manager_fallback_returns_none_when_owning_manager_is_missing() {
-    use crate::harness_runner::detect_package_manager_fallback_with;
-    use liftgate_harness::ResolvedCommand;
-
+    let all_tools = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
     let without = |missing: &'static str| {
         move |name: &str| (name != missing).then(|| PathBuf::from(format!("/usr/bin/{name}")))
     };
@@ -554,282 +403,276 @@ fn claude_package_manager_fallback_returns_none_when_owning_manager_is_missing()
         "bun" => Some(PathBuf::from("/home/user/.bun/install/global/node_modules")),
         _ => None,
     };
-
-    // pnpm-owned Claude must not fall through to npm or bun when pnpm is missing
-    let pnpm_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.local/share/pnpm/global/5/node_modules/@anthropic-ai/claude-code/cli.js",
-        ),
+    let expected = |tool: &str, verb: &str, pkg: &str| {
+        Some((
+            PathBuf::from(format!("/usr/bin/{tool}")),
+            vec![verb.to_owned(), "-g".to_owned(), pkg.to_owned()],
+        ))
+    };
+    let cmd = |program: &str| ResolvedCommand {
+        program: PathBuf::from(program),
         prefix_args: Vec::new(),
     };
-    assert_eq!(
-        detect_package_manager_fallback_with(
-            AutoUpdateTarget::Claude,
-            &pnpm_claude,
-            without("pnpm"),
-            linux_roots,
-        ),
-        None
+
+    let npm_claude =
+        cmd("/home/user/.local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+    let pnpm_sibling_store = cmd(
+        "/home/user/.local/share/pnpm/global/5/.pnpm/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
     );
-
-    // bun-owned Claude must not fall through to npm or pnpm when bun is missing
-    let bun_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js",
-        ),
-        prefix_args: Vec::new(),
-    };
-    assert_eq!(
-        detect_package_manager_fallback_with(
-            AutoUpdateTarget::Claude,
-            &bun_claude,
-            without("bun"),
-            linux_roots,
-        ),
-        None
+    let pnpm_nested_store = cmd(
+        "/home/user/.local/share/pnpm/global/5/node_modules/.pnpm/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
     );
-
-    // npm-owned Claude must not fall through to pnpm or bun when npm is missing
-    let npm_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.local/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe",
-        ),
-        prefix_args: Vec::new(),
+    let bun_store = cmd(
+        "/home/user/.bun/install/global/node_modules/.bun/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
+    );
+    let brew_claude = cmd("/opt/homebrew/Cellar/claude-code/2.1.334/bin/claude");
+    let native_claude = cmd("/home/user/.local/share/claude/versions/2.1.334/claude");
+    let win_node_claude = ResolvedCommand {
+        program: PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+        prefix_args: vec![PathBuf::from(
+            r"C:\Users\dev\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\cli.js",
+        )],
     };
+
+    // Positive controls across npm, pnpm (both v5 sibling `.pnpm` and nested `.pnpm`), bun,
+    // Windows `node.exe <script>`, and Homebrew.
     assert_eq!(
         detect_package_manager_fallback_with(
             AutoUpdateTarget::Claude,
             &npm_claude,
-            without("npm"),
+            all_tools,
             linux_roots,
         ),
-        None
+        expected("npm", "install", "@anthropic-ai/claude-code@latest")
     );
-
-    // Homebrew-owned Claude must not fall through to a Node package manager when brew is missing
-    let brew_claude = ResolvedCommand {
-        program: PathBuf::from("/opt/homebrew/Cellar/claude-code/2.1.334/bin/claude"),
-        prefix_args: Vec::new(),
-    };
+    for pnpm_cmd in [&pnpm_sibling_store, &pnpm_nested_store] {
+        assert_eq!(
+            detect_package_manager_fallback_with(
+                AutoUpdateTarget::Claude,
+                pnpm_cmd,
+                all_tools,
+                linux_roots,
+            ),
+            expected("pnpm", "add", "@anthropic-ai/claude-code@latest")
+        );
+    }
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &bun_store,
+            all_tools,
+            linux_roots,
+        ),
+        expected("bun", "install", "@anthropic-ai/claude-code@latest")
+    );
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &win_node_claude,
+            all_tools,
+            |m, _| {
+                (m == "npm")
+                    .then(|| PathBuf::from(r"C:\Users\dev\AppData\Roaming\npm\node_modules"))
+            },
+        ),
+        expected("npm", "install", "@anthropic-ai/claude-code@latest")
+    );
     assert_eq!(
         detect_package_manager_fallback_with(
             AutoUpdateTarget::Claude,
             &brew_claude,
-            without("brew"),
-            linux_roots,
+            all_tools,
+            |_, _| None,
         ),
-        None
-    );
-}
-
-#[test]
-fn claude_npm_fallback_requires_matching_global_root() {
-    use crate::harness_runner::detect_package_manager_fallback_with;
-    use liftgate_harness::ResolvedCommand;
-
-    let fake_tool = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
-
-    // Same-root positive control
-    let prefix_a_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.nvm/versions/node/v20/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-        ),
-        prefix_args: Vec::new(),
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &prefix_a_claude,
-        fake_tool,
-        |_, _| {
-            Some(PathBuf::from(
-                "/home/user/.nvm/versions/node/v20/lib/node_modules",
-            ))
-        },
-    );
-    assert_eq!(
-        res,
         Some((
-            PathBuf::from("/usr/bin/npm"),
-            vec![
-                "install".to_owned(),
-                "-g".to_owned(),
-                "@anthropic-ai/claude-code@latest".to_owned(),
-            ],
+            PathBuf::from("/usr/bin/brew"),
+            vec!["upgrade".to_owned(), "claude-code".to_owned()],
         ))
     );
 
-    // Different prefix mismatch (Claude under prefix A, npm writes to prefix B)
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &prefix_a_claude,
-        fake_tool,
-        |_, _| {
-            Some(PathBuf::from(
-                "/home/user/.nvm/versions/node/v22/lib/node_modules",
-            ))
-        },
-    );
-    assert_eq!(res, None);
+    // Missing owning manager must never cross over to another installed manager.
+    for (owned_cmd, missing_tool) in [
+        (&npm_claude, "npm"),
+        (&pnpm_sibling_store, "pnpm"),
+        (&bun_store, "bun"),
+        (&brew_claude, "brew"),
+    ] {
+        assert_eq!(
+            detect_package_manager_fallback_with(
+                AutoUpdateTarget::Claude,
+                owned_cmd,
+                without(missing_tool),
+                linux_roots,
+            ),
+            None
+        );
+    }
 
-    // Project-local Claude must not trigger a global npm install
-    let project_local_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/workspace/project/node_modules/@anthropic-ai/claude-code/cli.js",
-        ),
-        prefix_args: Vec::new(),
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &project_local_claude,
-        fake_tool,
-        |_, _| Some(PathBuf::from("/home/user/.local/lib/node_modules")),
-    );
-    assert_eq!(res, None);
-
-    // Unresolvable npm global root must not fall back
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &prefix_a_claude,
-        fake_tool,
-        |_, _| None,
-    );
-    assert_eq!(res, None);
-
-    // Windows project-local script under node.exe must not match a different global root
-    let win_local_claude = ResolvedCommand {
-        program: PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
-        prefix_args: vec![PathBuf::from(
-            r"C:\Users\dev\project\node_modules\@anthropic-ai\claude-code\cli.js",
-        )],
-    };
-    let res = detect_package_manager_fallback_with(
-        AutoUpdateTarget::Claude,
-        &win_local_claude,
-        fake_tool,
-        |_, _| {
-            Some(PathBuf::from(
-                r"C:\Users\dev\AppData\Roaming\npm\node_modules",
-            ))
-        },
-    );
-    assert_eq!(res, None);
-}
-
-#[test]
-fn claude_pnpm_and_bun_fallbacks_require_verified_global_ownership() {
-    use crate::harness_runner::detect_package_manager_fallback_with;
-    use liftgate_harness::ResolvedCommand;
-
-    let fake_tool = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
-    let global_roots = |manager: &str, _: &std::path::Path| match manager {
-        "pnpm" => Some(PathBuf::from(
-            "/home/user/.local/share/pnpm/global/5/node_modules",
-        )),
-        "bun" => Some(PathBuf::from("/home/user/.bun/install/global/node_modules")),
-        _ => None,
-    };
-
-    // Verified global pnpm store path (canonicalized symlink target inside pnpm global root)
-    let global_pnpm_store_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.local/share/pnpm/global/5/node_modules/.pnpm/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
-        ),
-        prefix_args: Vec::new(),
-    };
-    assert_eq!(
-        detect_package_manager_fallback_with(
-            AutoUpdateTarget::Claude,
-            &global_pnpm_store_claude,
-            fake_tool,
-            global_roots,
-        ),
-        Some((
-            PathBuf::from("/usr/bin/pnpm"),
-            vec![
-                "add".to_owned(),
-                "-g".to_owned(),
-                "@anthropic-ai/claude-code@latest".to_owned(),
-            ],
-        ))
-    );
-
-    // Verified global Bun isolated store path inside Bun's global root
-    let global_bun_store_claude = ResolvedCommand {
-        program: PathBuf::from(
-            "/home/user/.bun/install/global/node_modules/.bun/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
-        ),
-        prefix_args: Vec::new(),
-    };
-    assert_eq!(
-        detect_package_manager_fallback_with(
-            AutoUpdateTarget::Claude,
-            &global_bun_store_claude,
-            fake_tool,
-            global_roots,
-        ),
-        Some((
-            PathBuf::from("/usr/bin/bun"),
-            vec![
-                "install".to_owned(),
-                "-g".to_owned(),
-                "@anthropic-ai/claude-code@latest".to_owned(),
-            ],
-        ))
-    );
-
-    // Project-local pnpm install must NOT trigger a global pnpm update
-    let local_pnpm_claude = ResolvedCommand {
-        program: PathBuf::from(
+    // Native binaries, project-local installs (npm/pnpm/bun/Windows), prefix mismatches,
+    // and unresolvable global roots must all skip fallback.
+    for rejected in [
+        native_claude,
+        cmd("/home/user/.nvm/versions/node/v20/lib/node_modules/@anthropic-ai/claude-code/cli.js"),
+        cmd("/home/user/workspace/project/node_modules/@anthropic-ai/claude-code/cli.js"),
+        cmd(
             "/home/user/workspace/project/node_modules/.pnpm/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
         ),
-        prefix_args: Vec::new(),
-    };
-    assert_eq!(
-        detect_package_manager_fallback_with(
-            AutoUpdateTarget::Claude,
-            &local_pnpm_claude,
-            fake_tool,
-            global_roots,
-        ),
-        None
-    );
-
-    // Project-local isolated Bun install must NOT trigger a global Bun update
-    let local_bun_claude = ResolvedCommand {
-        program: PathBuf::from(
+        cmd(
             "/home/user/workspace/project/node_modules/.bun/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
         ),
-        prefix_args: Vec::new(),
-    };
+        ResolvedCommand {
+            program: PathBuf::from(r"C:\Program Files\nodejs\node.exe"),
+            prefix_args: vec![PathBuf::from(
+                r"C:\Users\dev\project\node_modules\@anthropic-ai\claude-code\cli.js",
+            )],
+        },
+    ] {
+        assert_eq!(
+            detect_package_manager_fallback_with(
+                AutoUpdateTarget::Claude,
+                &rejected,
+                all_tools,
+                linux_roots,
+            ),
+            None
+        );
+    }
+    for unresolvable in [&npm_claude, &pnpm_sibling_store, &bun_store] {
+        assert_eq!(
+            detect_package_manager_fallback_with(
+                AutoUpdateTarget::Claude,
+                unresolvable,
+                all_tools,
+                |_, _| None,
+            ),
+            None
+        );
+    }
+}
+
+#[test]
+fn claude_fallback_unwraps_pnpm_and_windows_cmd_shims_without_accepting_local_shims() {
+    use crate::harness_runner::detect_package_manager_fallback_with;
+    use liftgate_harness::ResolvedCommand;
+    use uuid::Uuid;
+
+    let tmp = std::env::temp_dir().join(format!("lg-claude-shim-test-{}", Uuid::new_v4()));
+    let pnpm_home = tmp.join("pnpm-home");
+    let pnpm_global_nm = pnpm_home.join("global").join("5").join("node_modules");
+    let local_bin = tmp.join("project").join("node_modules").join(".bin");
+    std::fs::create_dir_all(&pnpm_global_nm).unwrap();
+    std::fs::create_dir_all(&local_bin).unwrap();
+
+    let unix_shim = pnpm_home.join("claude");
+    std::fs::write(
+        &unix_shim,
+        concat!(
+            "#!/bin/sh\n",
+            "basedir=$(dirname \"$(echo \"$0\" | sed -e 's,\\\\,/,g')\")\n",
+            "export NODE_PATH=\"/tmp/fake/.pnpm/node_modules/@anthropic-ai/claude-code/node_modules\"\n",
+            "exec node \"$basedir/global/5/node_modules/@anthropic-ai/claude-code/cli.js\" \"$@\"\n",
+        ),
+    )
+    .unwrap();
+
+    let win_cmd_shim = pnpm_home.join("claude.cmd");
+    std::fs::write(
+        &win_cmd_shim,
+        concat!(
+            "@SETLOCAL\r\n",
+            "@SET \"NODE_PATH=C:\\pnpm\\global\\5\\.pnpm\\node_modules\"\r\n",
+            "\"%~dp0\\node.exe\"  \"%~dp0\\global\\5\\node_modules\\@anthropic-ai\\claude-code\\cli.js\" %*\r\n",
+        ),
+    )
+    .unwrap();
+
+    let win_ps1_shim = pnpm_home.join("claude.ps1");
+    std::fs::write(
+        &win_ps1_shim,
+        concat!(
+            "#!/usr/bin/env pwsh\n",
+            "$basedir=Split-Path $MyInvocation.MyCommand.Definition -Parent\n",
+            "$new_node_path=\"C:\\pnpm\\global\\5\\.pnpm\\node_modules\"\n",
+            "& \"node$exe\"  \"$basedir/global/5/node_modules/@anthropic-ai/claude-code/cli.js\" $args\n",
+        ),
+    )
+    .unwrap();
+
+    let local_shim = local_bin.join("claude");
+    std::fs::write(
+        &local_shim,
+        "#!/bin/sh\nexec node \"$basedir/../@anthropic-ai/claude-code/cli.js\" \"$@\"\n",
+    )
+    .unwrap();
+
+    let all_tools = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
+    let pnpm_root =
+        |manager: &str, _: &std::path::Path| (manager == "pnpm").then(|| pnpm_global_nm.clone());
+    let expected_pnpm = Some((
+        PathBuf::from("/usr/bin/pnpm"),
+        vec![
+            "add".to_owned(),
+            "-g".to_owned(),
+            "@anthropic-ai/claude-code@latest".to_owned(),
+        ],
+    ));
+
     assert_eq!(
         detect_package_manager_fallback_with(
             AutoUpdateTarget::Claude,
-            &local_bun_claude,
-            fake_tool,
-            global_roots,
+            &ResolvedCommand {
+                program: unix_shim,
+                prefix_args: Vec::new(),
+            },
+            all_tools,
+            pnpm_root,
+        ),
+        expected_pnpm
+    );
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &ResolvedCommand {
+                program: PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+                prefix_args: vec![PathBuf::from("/d"), PathBuf::from("/c"), win_cmd_shim],
+            },
+            all_tools,
+            pnpm_root,
+        ),
+        expected_pnpm
+    );
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &ResolvedCommand {
+                program: PathBuf::from("powershell.exe"),
+                prefix_args: vec![
+                    PathBuf::from("-NoProfile"),
+                    PathBuf::from("-ExecutionPolicy"),
+                    PathBuf::from("Bypass"),
+                    PathBuf::from("-File"),
+                    win_ps1_shim,
+                ],
+            },
+            all_tools,
+            pnpm_root,
+        ),
+        expected_pnpm
+    );
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &ResolvedCommand {
+                program: local_shim,
+                prefix_args: Vec::new(),
+            },
+            all_tools,
+            pnpm_root,
         ),
         None
     );
 
-    // Unresolvable pnpm/bun global root must skip fallback
-    assert_eq!(
-        detect_package_manager_fallback_with(
-            AutoUpdateTarget::Claude,
-            &global_pnpm_store_claude,
-            fake_tool,
-            |_, _| None,
-        ),
-        None
-    );
-    assert_eq!(
-        detect_package_manager_fallback_with(
-            AutoUpdateTarget::Claude,
-            &global_bun_store_claude,
-            fake_tool,
-            |_, _| None,
-        ),
-        None
-    );
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 #[test]
