@@ -39,17 +39,19 @@ pub(super) fn read_secret(input: SecretInput) -> Result<String, CliError> {
     Ok(secret)
 }
 
-pub(super) fn normalize_grok_bot_secret(id: &ProviderId, raw: &str) -> Result<String, CliError> {
-    let parsed = liftgate_grok_bot_auth::StoredGrokBotCredentials::parse_vault_value(raw).map_err(
-        |source| CliError::GrokBotAuth {
-            id: id.as_str().to_owned(),
-            source,
-        },
-    )?;
-    parsed
-        .to_vault_json()
+/// The secret to store for `profile`: a Grok Bot token or credential bundle is checked and
+/// stored as its vault JSON; any other key as given.
+pub(super) fn stored_secret(
+    profile: &ProviderProfileConfig,
+    raw: String,
+) -> Result<String, CliError> {
+    if profile.driver != ProviderDriverKind::GrokBot {
+        return Ok(raw);
+    }
+    liftgate_grok_bot_auth::StoredGrokBotCredentials::parse_vault_value(&raw)
+        .map(|creds| creds.to_vault_json())
         .map_err(|source| CliError::GrokBotAuth {
-            id: id.as_str().to_owned(),
+            id: profile.id.to_string(),
             source,
         })
 }
@@ -71,45 +73,20 @@ fn readiness_hint(
     }
     match readiness? {
         ProviderReadiness::MissingCredentials => {
-            if let Some(p) = profile {
-                match p.driver {
-                    ProviderDriverKind::GrokBot => {
-                        if matches!(p.auth, ApiKeySource::None) {
-                            Some(format!(
-                                "`{id}` has no Grok Bot sign-in yet: sign in to Grok Bot.app or run `lg provider login {id}`."
-                            ))
-                        } else {
-                            Some(format!(
-                                "`{id}` has no Cursor sign-in yet: run `lg provider login {id}`."
-                            ))
-                        }
-                    }
-                    ProviderDriverKind::CodexAppServer
-                        if p.uses_default_isolated_dir() || p.explicit_data_dir().is_some() =>
-                    {
-                        Some(format!(
-                            "`{id}` has no credentials yet: run `lg provider login {id} --cli` or `lg provider login {id}`."
-                        ))
-                    }
-                    ProviderDriverKind::GrokAcp
-                        if p.uses_default_isolated_dir() || p.explicit_data_dir().is_some() =>
-                    {
-                        Some(format!(
-                            "`{id}` has no credentials yet: run `lg provider login {id} --cli` or `lg provider login {id}`."
-                        ))
-                    }
-                    ProviderDriverKind::AgyAcp
-                    | ProviderDriverKind::CodexAppServer
-                    | ProviderDriverKind::GrokAcp
-                    | ProviderDriverKind::OpenAiResponses
-                    | ProviderDriverKind::AnthropicMessages
-                    | ProviderDriverKind::GoogleGemini => Some(format!(
-                        "`{id}` has no API key yet: run `lg provider login {id}`."
-                    )),
-                }
+            if let Some(p) = profile
+                && p.driver == ProviderDriverKind::CodexAppServer
+                && (p.uses_default_isolated_dir() || p.explicit_data_dir().is_some())
+            {
+                Some(format!(
+                    "`{id}` has no credentials yet: run `lg provider login {id} --cli` or `lg provider login {id}`."
+                ))
+            } else if profile.is_some_and(|p| p.driver == ProviderDriverKind::GrokBot) {
+                Some(format!(
+                    "`{id}` has no Cursor sign-in yet: run `lg provider login {id}`."
+                ))
             } else {
                 Some(format!(
-                    "`{id}` has no credentials yet: run `lg provider login {id}`."
+                    "`{id}` has no API key yet: run `lg provider login {id}`."
                 ))
             }
         }
@@ -278,13 +255,7 @@ pub(super) async fn add_provider(
 
     let secret_to_store = if args.api_key_stdin {
         profile.auth = ApiKeySource::Stored;
-        let raw_secret = read_secret(secret)?;
-        let validated = if profile.driver == ProviderDriverKind::GrokBot {
-            normalize_grok_bot_secret(&id, &raw_secret)?
-        } else {
-            raw_secret
-        };
-        Some(validated)
+        Some(stored_secret(&profile, read_secret(secret)?)?)
     } else if let Some(var) = args
         .api_key_env
         .as_deref()

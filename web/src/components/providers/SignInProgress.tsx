@@ -5,7 +5,7 @@ import { useGateway } from "@/hooks/gateway";
 import { useI18n } from "@/lib/i18n";
 import type { LoginState, LoginStatus } from "@/types/telemetry";
 
-const FINAL: ReadonlySet<LoginState> = new Set(["ready", "saved_unverified", "verified_reload_unconfirmed", "disabled", "failed", "cancelled"]);
+const FINAL: ReadonlySet<LoginState> = new Set(["ready", "saved_unverified", "disabled", "failed", "cancelled"]);
 
 /** Nothing follows these states. */
 export const isFinalLogin = (state: LoginState): boolean => FINAL.has(state);
@@ -53,7 +53,6 @@ export function SignInProgress({ status }: { status: LoginStatus | null }): Reac
     testing: t.testing,
     ready: t.ready(id),
     saved_unverified: t.savedUnverified(id),
-    verified_reload_unconfirmed: t.verifiedReloadUnconfirmed(id),
     disabled: t.disabled(id, why),
     failed: fresh ? t.failedNew(why) : t.failed(why),
     cancelled: fresh ? t.cancelledNew : t.cancelled,
@@ -61,7 +60,7 @@ export function SignInProgress({ status }: { status: LoginStatus | null }): Reac
   const icon =
     state === "ready" ? (
       <CircleCheck className="text-ok" />
-    ) : state === "disabled" || state === "failed" || state === "saved_unverified" || state === "verified_reload_unconfirmed" ? (
+    ) : state === "disabled" || state === "failed" || state === "saved_unverified" ? (
       <CircleAlert className="text-err" />
     ) : state === "cancelled" ? (
       <CircleX className="text-fg-3" />

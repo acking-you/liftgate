@@ -185,7 +185,7 @@ impl RegistryInner {
                 .map(|key| SignIn::Key(PROCESS_HASH_KEY.hash_one(key))),
             ApiKeySource::None
                 if p.driver.uses_isolated_state_dir()
-                    || p.driver == ProviderDriverKind::GrokBot =>
+                    || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(p) =>
             {
                 if p.driver == ProviderDriverKind::AgyAcp
                     && liftgate_provider_instances::has_agy_state_dir_arg(p)
@@ -236,26 +236,17 @@ impl RegistryInner {
     }
 
     fn readiness(&self, profile: &ProviderProfileConfig) -> ProviderReadiness {
-        if !profile.enabled {
-            return ProviderReadiness::Disabled;
-        }
-        ProviderReadiness::derive(true, self.auth_configured(profile))
+        ProviderReadiness::derive(profile.enabled, self.auth_configured(profile))
     }
 
     fn auth_configured(&self, profile: &ProviderProfileConfig) -> bool {
         match &profile.auth {
-            ApiKeySource::None => match profile.driver {
-                ProviderDriverKind::GrokBot => {
-                    let override_dir = self.resolved_data_dir(profile);
-                    liftgate_grok_bot_auth::has_desktop_sign_in_configured(override_dir.as_deref())
-                }
-                ProviderDriverKind::AgyAcp
-                | ProviderDriverKind::CodexAppServer
-                | ProviderDriverKind::GrokAcp
-                | ProviderDriverKind::OpenAiResponses
-                | ProviderDriverKind::AnthropicMessages
-                | ProviderDriverKind::GoogleGemini => true,
-            },
+            // A CLI or Grok Bot.app keeps its own sign-in, which is only asked when used. Any
+            // other Grok Bot instance needs a sign-in of its own.
+            ApiKeySource::None => {
+                profile.driver != ProviderDriverKind::GrokBot
+                    || liftgate_provider_instances::grok_bot_uses_desktop_sign_in(profile)
+            }
             ApiKeySource::Env { .. } | ApiKeySource::Stored => {
                 resolve_api_key(&profile.id, &profile.auth, &self.credentials.keys).is_some()
             }
@@ -954,11 +945,11 @@ impl ProviderRegistry {
             .providers
             .iter()
             .filter(|p| {
-                (&p.id == active
-                    || !p.is_builtin_default()
-                    || matches!(p.auth, ApiKeySource::Stored)
-                    || p.verified_ms.is_some())
-                    && guard.readiness(p) == ProviderReadiness::Ready
+                guard.readiness(p) == ProviderReadiness::Ready
+                    && (&p.id == active
+                        || !p.is_builtin_default()
+                        || matches!(p.auth, ApiKeySource::Stored)
+                        || p.verified_ms.is_some())
             })
             .map(|p| p.id.clone())
             .collect()
@@ -1150,6 +1141,46 @@ impl ProviderRegistry {
         secret: Option<String>,
     ) -> Result<bool, ProviderRegistryError> {
         self.write_profile(profile, secret, Write::CreateSignedIn)
+    }
+
+    /// Replaces `id`'s stored secret with `new` (its sign-in, renewed) only while `id` still signs
+    /// in with the stored secret `expected_old`: a sign-in, logout or removal since then wins.
+    /// Instances sharing that sign-in (forks holding a copy of it) get `new` too. Whether `id`'s
+    /// secret was replaced.
+    pub fn replace_stored_secret(
+        &self,
+        id: &ProviderId,
+        expected_old: &str,
+        new: String,
+    ) -> Result<bool, ProviderRegistryError> {
+        let (expected_old, new) = (expected_old.trim(), new.trim());
+        if expected_old.is_empty() || new.is_empty() {
+            return Ok(false);
+        }
+        self.commit(|next| {
+            let holds_old = |p: &ProviderProfileConfig| {
+                p.auth == ApiKeySource::Stored
+                    && next
+                        .credentials
+                        .keys
+                        .get(p.id.as_str())
+                        .is_some_and(|key| key.trim() == expected_old)
+            };
+            if !next.config.get(id).is_some_and(holds_old) {
+                return Ok(false);
+            }
+            let sharing: Vec<_> = next
+                .config
+                .providers
+                .iter()
+                .filter(|p| holds_old(p))
+                .map(|p| p.id.as_str().to_owned())
+                .collect();
+            for sharer in sharing {
+                next.credentials.keys.insert(sharer, new.to_owned());
+            }
+            Ok(true)
+        })
     }
 
     /// Removes a custom provider, or resets a built-in one to factory defaults, and clears its
@@ -1375,12 +1406,6 @@ impl ProviderRegistry {
         }
     }
 
-    /// Checks registry membership without looking up any sign-in or credentials.
-    #[must_use]
-    pub fn contains_instance(&self, id: &ProviderId) -> bool {
-        self.read_guard().config.get(id).is_some()
-    }
-
     /// Readiness of `id`, or `None` when unknown.
     #[must_use]
     pub fn readiness(&self, id: &ProviderId) -> Option<ProviderReadiness> {
@@ -1446,7 +1471,7 @@ impl ProviderRegistry {
                     tool_wire_mode: caps.tool_wire_mode,
                     enabled: p.enabled,
                     active: p.id == guard.config.active_provider,
-                    status: ProviderReadiness::derive(p.enabled, auth_configured),
+                    status: guard.readiness(p),
                     auth_configured,
                     auth_source: p.auth.summary_label(),
                     endpoint: p.effective_endpoint().map(str::to_owned),
@@ -2464,6 +2489,76 @@ mod tests {
         );
         assert!(!root.join(files::PROXIES).exists());
         assert!(reg.proxy_overview().proxies.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn grok_bot_desktop_readiness_reads_no_file_and_a_renewed_sign_in_replaces_its_old_value() {
+        let root = std::env::temp_dir().join(format!("lg-grok-bot-{}", uuid::Uuid::new_v4()));
+        let reg =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+        // The built-in instance and a fork of it use Grok Bot.app's sign-in, ready without
+        // any file read (none exists here).
+        let builtin = ProviderId::grok_bot();
+        let fork = reg.fork_provider(&builtin, None, None).unwrap().unwrap();
+        for id in [&builtin, &fork] {
+            assert_eq!(reg.readiness(id), Some(ProviderReadiness::Ready));
+        }
+        let snapshot = reg.snapshot();
+        let shares = |id: &ProviderId| {
+            let p = snapshot
+                .providers
+                .iter()
+                .find(|p| p.id == id.as_str())
+                .unwrap();
+            p.shares_sign_in_with.clone()
+        };
+        assert_eq!(shares(&builtin), [fork.as_str()]);
+        // Any other instance never takes Grok Bot.app's sign-in.
+        let mut other = liftgate_provider_instances::new_instance(
+            ProviderId::try_new("grok-bot-9").unwrap(),
+            ProviderDriverKind::GrokBot,
+        );
+        assert_eq!(other.auth, ApiKeySource::Stored);
+        other.auth = ApiKeySource::None;
+        reg.upsert_provider(other.clone(), None).unwrap();
+        assert_eq!(
+            reg.readiness(&other.id),
+            Some(ProviderReadiness::MissingCredentials)
+        );
+
+        // A renewed sign-in replaces the value it was renewed from, in every instance sharing it.
+        let id = reg
+            .add_driver_instance(ProviderDriverKind::GrokBot, None)
+            .unwrap()
+            .unwrap();
+        reg.upsert_provider(reg.profile(&id).unwrap(), Some("old".to_owned()))
+            .unwrap();
+        let shared = reg.fork_provider(&id, None, None).unwrap().unwrap();
+        assert!(
+            !reg.replace_stored_secret(&id, "stale", "new".to_owned())
+                .unwrap()
+        );
+        assert!(
+            reg.replace_stored_secret(&id, "old", "new".to_owned())
+                .unwrap()
+        );
+        let reloaded =
+            ProviderRegistry::load_from_dir(&root, &ModelId::fallback_primary(), None).unwrap();
+        for id in [&id, &shared] {
+            let (_, secret, _) = reloaded.probe_target(id).unwrap();
+            assert_eq!(secret.as_deref(), Some("new"));
+        }
+        // A sign-in since then wins.
+        reg.upsert_provider(
+            reg.profile(&id).unwrap(),
+            Some("signed-in-again".to_owned()),
+        )
+        .unwrap();
+        assert!(
+            !reg.replace_stored_secret(&id, "new", "renewed".to_owned())
+                .unwrap()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -14,7 +14,6 @@ default = []
 liftgate-provider-instances = { workspace = true }
 liftgate-provider-quota = { workspace = true }
 liftgate-grok-bot-auth = { workspace = true }
-liftgate-http-transport = { workspace = true }
 liftgate-proxy-registry = { workspace = true }
 liftgate-transfer-progress.workspace = true
 liftgate-proxy-env.workspace = true
@@ -37,7 +36,6 @@ sha2 = { workspace = true }
 tar = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "process", "io-util", "io-std", "sync", "time", "fs", "signal"] }
-tokio-util = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 zip = { workspace = true }
@@ -55,6 +53,4 @@ windows-sys = { workspace = true, features = [
 libc = { workspace = true }
 
 [dev-dependencies]
-base64 = { workspace = true }
-liftgate-grok-bot-proto = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

@@ -199,7 +199,7 @@ export interface ProviderDetail {
 }
 
 /** Where a dashboard sign-in stands (`GET /api/telemetry/providers/login/{session}`). */
-export type LoginState = "waiting" | "signing_in" | "testing" | "ready" | "saved_unverified" | "verified_reload_unconfirmed" | "disabled" | "failed" | "cancelled";
+export type LoginState = "waiting" | "signing_in" | "testing" | "ready" | "saved_unverified" | "disabled" | "failed" | "cancelled";
 
 export interface LoginStatus {
   provider_id: string;

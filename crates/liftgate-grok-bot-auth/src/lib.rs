@@ -1,56 +1,31 @@
-//! Grok Bot (`com.anysphere.sand`) authentication, desktop `safeStorage` credential reader,
-//! official Cursor PKCE browser login, and single-flight `/oauth/token` session manager.
+//! Grok Bot sign-in for Liftgate's `grok_bot` driver.
 //!
-//! Supports two isolated credential sources matching Liftgate's multi-instance invariants:
+//! An instance signs in one of two ways ([`GrokBotAuthSource`]):
 //!
-//! 1. **Desktop sign-in (`GrokBotAuthSource::Desktop`)**: Reads `Grok Bot.app`'s atomic
-//!    `sand-secrets.json` across macOS, Linux, and Windows. [`has_desktop_sign_in_configured`]
-//!    performs a fast file-only check without invoking OS keyring utilities so daemon startup and
-//!    `lg provider list` never trigger keychain prompts; actual `safeStorage` decryption runs on
-//!    demand and caches the derived key in memory.
-//! 2. **Vault sign-in (`GrokBotAuthSource::Vault`)**: Stores independent browser PKCE credentials
-//!    ([`prepare_pkce_login`] + [`poll_pkce_login`]) or raw Bearer/JWT tokens in `ProviderRegistry`'s
-//!    owner-only `0600` `credentials.json` vault via [`StoredGrokBotCredentials`].
+//! - **Grok Bot.app's own sign-in** (only the built-in instance and its forks): read from the
+//!   app's `sand-secrets.json`, sealed with Electron `safeStorage` under a key the OS keeps (the
+//!   macOS keychain, the Linux Secret Service or Chromium's fixed `v10` key, Windows DPAPI). The
+//!   app renews its token; this crate reads the file again and never sends the app's refresh
+//!   token. [`has_desktop_sign_in`] checks for it without asking the OS key store.
+//! - **A stored sign-in** ([`StoredGrokBotCredentials`] in the `0600` vault, which only the
+//!   provider registry reads and writes): Cursor's browser sign-in ([`prepare_pkce_login`],
+//!   [`poll_pkce_login`]) or a bearer token. [`GrokBotAuthCache`] renews it with the refresh
+//!   grant and hands each new vault value to a [`VaultRefreshHook`] to store.
 
-pub mod crypto;
-pub mod desktop;
-pub mod error;
-pub mod manager;
-pub mod pkce;
-pub mod refresh;
-mod shim;
-pub mod vault;
-pub use desktop::has_desktop_sign_in_configured as has_desktop_sign_in;
-pub use shim::{VaultRefreshHook, client_version};
+mod cache;
+mod desktop;
+mod error;
+mod oauth;
+mod safe_storage;
+mod vault;
 
-pub use crypto::{
-    AES_BLOCK_BYTES, AES_GCM_NONCE_BYTES, AES_GCM_TAG_BYTES, Aes128, Aes256, CryptoError,
-    OSCRYPT_CBC_IV, OSCRYPT_LINUX_ITERATIONS, OSCRYPT_LINUX_PEANUTS_PASSWORD,
-    OSCRYPT_MACOS_ITERATIONS, OSCRYPT_PBKDF2_SALT, Sha1, aes_128_cbc_pkcs7_decrypt,
-    aes_256_gcm_decrypt, decrypt_oscrypt_aes128_cbc, decrypt_oscrypt_aes256_gcm, hmac_sha1,
-    pbkdf2_hmac_sha1, pbkdf2_hmac_sha1_array, sha1,
+pub use cache::{
+    GrokBotAuthCache, GrokBotAuthRequest, GrokBotAuthSession, GrokBotAuthSource, VaultRefreshHook,
 };
-pub use desktop::{
-    DEFAULT_GROK_BOT_VERSION, DEFAULT_SAFE_STORAGE_TIMEOUT, DesktopAccountProfile,
-    DesktopGrokBotCredentials, DesktopSafeStorageKey, GROKBOT_USER_DATA_MARKER, ParsedRefreshToken,
-    SAND_SECRETS_FILE_NAME, SAND_USER_DATA_DIR_ENV, ScopedCiphertext,
-    detect_installed_grok_bot_version, has_desktop_sign_in_configured, load_desktop_credentials,
-    load_platform_safestorage_key, parse_refresh_token, parse_scoped_ciphertext,
-    read_desktop_credentials_with_key, resolve_desktop_user_data_dir, resolve_linux_user_data_dir,
-    resolve_macos_user_data_dir, resolve_windows_user_data_dir,
-};
+pub use desktop::{client_version, has_desktop_sign_in};
 pub use error::GrokBotAuthError;
-pub use manager::{
-    GrokBotAuthCache, GrokBotAuthRequest, GrokBotAuthSession, GrokBotAuthSource,
-    NEAR_EXPIRY_REFRESH_WINDOW_MS,
-};
-pub use pkce::{
-    CURSOR_CLIENT_APP_HEADER, CURSOR_CLIENT_TYPE_HEADER, DEFAULT_CURSOR_API_URL,
-    DEFAULT_CURSOR_WEBSITE_URL, PkceLoginSession, PkceLoginTokens, PkcePollOptions,
-    poll_pkce_login, prepare_pkce_login, try_prepare_pkce_login,
-};
-pub use refresh::{RefreshOptions, RefreshedTokens, refresh_access_token};
-pub use vault::{
-    JwtClaims, STORED_GROK_BOT_CREDENTIALS_VERSION, StoredGrokBotCredentials,
-    account_scope_of_token, jwt_claims,
-};
+pub use oauth::{PkceLogin, PkcePollOptions, poll_pkce_login, prepare_pkce_login};
+pub use vault::StoredGrokBotCredentials;
+
+#[cfg(test)]
+mod testkit;
