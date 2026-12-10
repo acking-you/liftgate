@@ -117,6 +117,161 @@ fn classifies_individual_quota_banner_distinct_from_transient_capacity_and_retry
         ),
         None
     );
+    assert_eq!(
+        classify_upstream_error_text(
+            "⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: The prompt could not be submitted. The prompt contains sensitive words that violate Google's [Generative AI Prohibited Use policy](https://policies.google.com/terms/generative-ai/use-policy)."
+        ),
+        Some(UpstreamBannerSignal::ContentPolicyRejected)
+    );
+    assert_eq!(
+        classify_upstream_error_text("PROHIBITED_CONTENT: request blocked"),
+        Some(UpstreamBannerSignal::ContentPolicyRejected)
+    );
+    assert_eq!(
+        classify_upstream_error_text(
+            "The docs explain the prohibited use policy for generative models."
+        ),
+        None
+    );
+    assert_eq!(
+        classify_upstream_error_text("Let's review how content safety filters are configured."),
+        None
+    );
+    assert_eq!(
+        classify_upstream_error_text("This test checks prompts blocked by content safety filters."),
+        None
+    );
+    assert_eq!(
+        classify_upstream_error_text("Handling prohibited_content in ordinary prose."),
+        None
+    );
+}
+
+#[tokio::test]
+async fn ordinary_policy_prose_between_tool_calls_does_not_halt_turn() {
+    let hub = Arc::new(TelemetryHub::new());
+    let task = hub.begin_task(
+        "resp_policy_bridge".into(),
+        TaskProtocol::OpenaiResponses,
+        true,
+        "gemini".into(),
+        None,
+        &[],
+    );
+    let input = serde_json::from_value(serde_json::json!({
+        "input": "Check both policy docs",
+        "stream": true,
+        "tools": [{
+            "type": "function",
+            "name": "read",
+            "parameters": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }
+        }]
+    }))
+    .unwrap();
+    let req = liftgate_types::openai::normalize_responses_request(&input).unwrap();
+    let mut state = TurnStreamState::for_request(
+        0,
+        &req,
+        TaskProtocol::OpenaiResponses,
+        &task,
+        &OptimizationPolicy::optimized(),
+        Instant::now() + Duration::from_secs(10),
+    );
+    let bridge = "Next I'll check the prohibited use policy and content safety filters doc.";
+    assert!(
+        bridge.chars().filter(|c| !c.is_whitespace()).count() <= MAX_POST_TOOL_BRIDGE_NON_WS_CHARS
+    );
+    state
+        .parsed_buf
+        .push(ParsedStreamItem::ToolCall(ParsedToolCall {
+            name: "read".to_owned(),
+            arguments: r#"{"path":"policy.md"}"#.to_owned(),
+            is_raw_input: false,
+        }));
+    state
+        .parsed_buf
+        .push(ParsedStreamItem::TextDelta(bridge.to_owned()));
+    state
+        .parsed_buf
+        .push(ParsedStreamItem::ToolCall(ParsedToolCall {
+            name: "read".to_owned(),
+            arguments: r#"{"path":"filters.md"}"#.to_owned(),
+            is_raw_input: false,
+        }));
+
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancel = CancellationToken::new();
+    assert!(emit_parsed_items(&req, &task, &mut state, &tx, &cancel).await);
+    assert!(!state.halted_post_tool_runaway);
+    assert!(!state.tainted_session);
+
+    let mut emitted_calls = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        if let TurnEvent::ClientToolCall {
+            name, arguments, ..
+        } = ev
+        {
+            emitted_calls.push((name, arguments));
+        }
+    }
+    assert_eq!(
+        emitted_calls,
+        vec![
+            ("read".to_owned(), r#"{"path":"policy.md"}"#.to_owned()),
+            ("read".to_owned(), r#"{"path":"filters.md"}"#.to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn content_policy_banner_surfaces_invalid_request_error_immediately() {
+    let banner = "⚠ agent executor error: generating and executing: A response attempt was blocked by content safety filters: The prompt contains sensitive words that violate Google's Generative AI Prohibited Use policy.";
+
+    // Line-start banner is stripped from assistant output and raises `ContentPolicyRejected`.
+    let mut filter = AcpBannerFilter::new();
+    let mut out = String::new();
+    filter.feed(banner, &mut out);
+    filter.feed("\n", &mut out);
+    filter.finish(&mut out);
+    assert!(out.is_empty());
+    let (sig, detail) = filter
+        .take_signal()
+        .expect("content safety banner must produce an immediate signal");
+    assert_eq!(sig, UpstreamBannerSignal::ContentPolicyRejected);
+    assert!(detail.contains("blocked by content safety filters"));
+
+    // Mid-line banner right after a closing tool call tag is also detected.
+    let mut mid = AcpBannerFilter::with_tool_nonce("abcd");
+    let mut mid_out = String::new();
+    mid.feed("</agy_tool_call_abcd>", &mut mid_out);
+    mid.feed(banner, &mut mid_out);
+    mid.finish(&mut mid_out);
+    assert_eq!(mid_out, "</agy_tool_call_abcd>");
+    assert!(matches!(
+        mid.take_signal(),
+        Some((UpstreamBannerSignal::ContentPolicyRejected, _))
+    ));
+
+    // Signal maps to `AcpError::UpstreamFailed { class: InvalidRequest }` (HTTP 400).
+    let model = ModelId::try_new("gemini-4-carbon-high").unwrap();
+    let err = signal_to_acp_error(sig, &model, detail);
+    assert!(matches!(
+        err,
+        AcpError::UpstreamFailed {
+            class: liftgate_route_graph::ErrorClass::InvalidRequest,
+            ..
+        }
+    ));
+    let gw_err = GatewayError::from(err);
+    assert_eq!(gw_err.status_code(), axum::http::StatusCode::BAD_REQUEST);
+    assert_eq!(
+        gw_err.anthropic_status_code(),
+        axum::http::StatusCode::BAD_REQUEST
+    );
 }
 
 #[test]

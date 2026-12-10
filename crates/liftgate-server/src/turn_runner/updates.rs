@@ -696,6 +696,10 @@ pub(super) fn signal_to_acp_error(
             model: model.as_str().to_owned(),
             detail,
         },
+        UpstreamBannerSignal::ContentPolicyRejected => AcpError::UpstreamFailed {
+            class: liftgate_route_graph::ErrorClass::InvalidRequest,
+            detail,
+        },
         UpstreamBannerSignal::RateLimited => AcpError::UpstreamRateLimited {
             model: model.as_str().to_owned(),
             detail,
