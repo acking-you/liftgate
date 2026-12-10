@@ -1,6 +1,6 @@
 //! Supervised non-interactive version probing and update runners for supported coding harnesses.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -174,7 +174,7 @@ pub(crate) async fn gated_pass(
     if exec_res.is_err()
         && !check_only
         && let Some((fallback_cmd, fallback_args)) =
-            detect_package_manager_fallback(target, &resolved)
+            detect_package_manager_fallback(target, &resolved, supervisor, stop_rx).await
     {
         let fb_resolved = ResolvedCommand {
             program: fallback_cmd,
@@ -267,22 +267,274 @@ pub(crate) async fn gated_pass(
     }
 }
 
-fn detect_package_manager_fallback(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClaudeNodeManager {
+    Pnpm,
+    Bun,
+    Npm,
+}
+
+impl ClaudeNodeManager {
+    fn tool_name(self) -> &'static str {
+        match self {
+            Self::Pnpm => "pnpm",
+            Self::Bun => "bun",
+            Self::Npm => "npm",
+        }
+    }
+
+    fn install_args(self, pkg: &str) -> Vec<String> {
+        match self {
+            Self::Pnpm => vec!["add".to_owned(), "-g".to_owned(), pkg.to_owned()],
+            Self::Bun | Self::Npm => vec!["install".to_owned(), "-g".to_owned(), pkg.to_owned()],
+        }
+    }
+
+    fn probe_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Pnpm | Self::Npm => &["root", "-g"],
+            Self::Bun => &["pm", "ls", "-g"],
+        }
+    }
+
+    fn store_dir_name(self) -> Option<&'static str> {
+        match self {
+            Self::Pnpm => Some(".pnpm"),
+            Self::Bun => Some(".bun"),
+            Self::Npm => None,
+        }
+    }
+}
+
+async fn detect_package_manager_fallback(
     target: AutoUpdateTarget,
     resolved: &ResolvedCommand,
+    supervisor: &dyn ChildGroupSupervisor,
+    stop_rx: &watch::Receiver<bool>,
+) -> Option<(PathBuf, Vec<String>)> {
+    let mut probed_roots: Vec<(&'static str, PathBuf)> = Vec::new();
+    for &manager in claude_node_manager_candidates(target, resolved) {
+        if let Some(tool) = find_tool_in_path(manager.tool_name())
+            && let Some(root) = probe_node_global_root(manager, &tool, supervisor, stop_rx).await
+        {
+            let owned = resolved_claude_owned_by_global_root(resolved, manager, &root);
+            probed_roots.push((manager.tool_name(), root));
+            if owned {
+                break;
+            }
+        }
+    }
+    detect_package_manager_fallback_with(target, resolved, find_tool_in_path, |name, _| {
+        probed_roots
+            .iter()
+            .find(|(m, _)| *m == name)
+            .map(|(_, root)| root.clone())
+    })
+}
+
+fn normalize_path_for_match(path: &Path) -> String {
+    canonicalize_clean(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn resolved_has_path_marker(resolved: &ResolvedCommand, marker: &str) -> bool {
+    normalize_path_for_match(&resolved.program).contains(marker)
+        || resolved
+            .prefix_args
+            .iter()
+            .any(|arg| normalize_path_for_match(arg).contains(marker))
+}
+
+fn is_homebrew_path(path_str: &str) -> bool {
+    path_str.contains("/homebrew/")
+        || path_str.contains("/Cellar/")
+        || path_str.contains("/Caskroom/")
+        || path_str.contains("/linuxbrew/")
+}
+
+fn claude_node_manager_candidates(
+    target: AutoUpdateTarget,
+    resolved: &ResolvedCommand,
+) -> &'static [ClaudeNodeManager] {
+    if target != AutoUpdateTarget::Claude {
+        return &[];
+    }
+    let canon = canonicalize_clean(&resolved.program);
+    if is_homebrew_path(&canon.to_string_lossy()) {
+        return &[];
+    }
+    if !resolved_has_path_marker(resolved, "@anthropic-ai/claude-code") {
+        return &[];
+    }
+    if resolved_has_path_marker(resolved, "/pnpm/") || resolved_has_path_marker(resolved, "/.pnpm/")
+    {
+        &[ClaudeNodeManager::Pnpm]
+    } else if resolved_has_path_marker(resolved, "/.bun/")
+        || resolved_has_path_marker(resolved, "/bun/")
+    {
+        &[ClaudeNodeManager::Bun]
+    } else {
+        // Generic paths (including custom `globalDir` locations without a manager marker)
+        // are matched strictly by whichever manager's probed global root owns the path.
+        &[
+            ClaudeNodeManager::Npm,
+            ClaudeNodeManager::Pnpm,
+            ClaudeNodeManager::Bun,
+        ]
+    }
+}
+
+fn resolved_claude_owned_by_global_root(
+    resolved: &ResolvedCommand,
+    manager: ClaudeNodeManager,
+    global_root: &Path,
+) -> bool {
+    let normalized_root = normalize_path_for_match(global_root);
+    if normalized_root.is_empty() {
+        return false;
+    }
+    let expected_pkg_root = format!("{normalized_root}/@anthropic-ai/claude-code");
+    let expected_pkg_prefix = format!("{expected_pkg_root}/");
+    let store_prefix = manager
+        .store_dir_name()
+        .map(|store| format!("{normalized_root}/{store}/"));
+    let matches_pkg = |path: &Path| {
+        let normalized = normalize_path_for_match(path);
+        if normalized == expected_pkg_root || normalized.starts_with(&expected_pkg_prefix) {
+            return true;
+        }
+        if let Some(ref store_prefix) = store_prefix
+            && normalized.starts_with(store_prefix)
+        {
+            return normalized.ends_with("/node_modules/@anthropic-ai/claude-code")
+                || normalized.contains("/node_modules/@anthropic-ai/claude-code/");
+        }
+        false
+    };
+    matches_pkg(&resolved.program) || resolved.prefix_args.iter().any(|arg| matches_pkg(arg))
+}
+
+async fn probe_node_global_root(
+    manager: ClaudeNodeManager,
+    tool: &Path,
+    supervisor: &dyn ChildGroupSupervisor,
+    stop_rx: &watch::Receiver<bool>,
+) -> Option<PathBuf> {
+    let mut cmd = Command::new(tool);
+    cmd.args(manager.probe_args())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .env("CI", "1")
+        .env("NONINTERACTIVE", "1")
+        .env("NO_COLOR", "1");
+    supervisor.configure_command(&mut cmd);
+
+    let mut child = cmd.spawn().ok()?;
+    let _group_guard = supervisor.attach_guard(&child);
+
+    let stdout_pipe = child.stdout.take();
+    let read_out = async move {
+        let mut buf = Vec::new();
+        if let Some(out) = stdout_pipe {
+            let _ = out
+                .take(MAX_CHILD_CAPTURE_BYTES)
+                .read_to_end(&mut buf)
+                .await;
+        }
+        buf
+    };
+
+    let mut stop_clone = stop_rx.clone();
+    let wait_fut = async { tokio::join!(read_out, child.wait()) };
+    let outcome = tokio::select! {
+        biased;
+        Ok(_) = stop_clone.wait_for(|&stop| stop) => return None,
+        timed = timeout(VERSION_PROBE_TIMEOUT, wait_fut) => timed,
+    };
+
+    let Ok((out_bytes, Ok(status))) = outcome else {
+        return None;
+    };
+    if !status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out_bytes);
+    match manager {
+        ClaudeNodeManager::Pnpm | ClaudeNodeManager::Npm => stdout
+            .lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())
+            .map(PathBuf::from),
+        ClaudeNodeManager::Bun => parse_bun_global_root_from_pm_ls(&stdout),
+    }
+}
+
+pub(crate) fn parse_bun_global_root_from_pm_ls(stdout: &str) -> Option<PathBuf> {
+    // `bun pm ls -g` prints `<globalDir> node_modules (<count>)` on its first non-empty line,
+    // reflecting the actual configured `install.globalDir` / `BUN_INSTALL_GLOBAL_DIR` rather
+    // than deriving it from `globalBinDir`.
+    let header = stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    let (global_dir, suffix) = header.rsplit_once(" node_modules")?;
+    if !suffix.is_empty() && !suffix.starts_with(' ') && !suffix.starts_with('(') {
+        return None;
+    }
+    let global_dir = global_dir.trim();
+    if global_dir.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(global_dir).join("node_modules"))
+}
+
+pub(crate) fn detect_package_manager_fallback_with(
+    target: AutoUpdateTarget,
+    resolved: &ResolvedCommand,
+    find_tool: impl Fn(&str) -> Option<PathBuf>,
+    global_root: impl Fn(&str, &Path) -> Option<PathBuf>,
 ) -> Option<(PathBuf, Vec<String>)> {
     let canon = canonicalize_clean(&resolved.program);
     let path_str = canon.to_string_lossy();
-    let is_homebrew = path_str.contains("/homebrew/")
-        || path_str.contains("/Cellar/")
-        || path_str.contains("/Caskroom/")
-        || path_str.contains("/linuxbrew/");
+    let has_path_marker = |marker: &str| resolved_has_path_marker(resolved, marker);
+    let is_homebrew = is_homebrew_path(&path_str);
+
+    if target == AutoUpdateTarget::Claude {
+        if is_homebrew {
+            return find_tool("brew")
+                .map(|brew| (brew, vec!["upgrade".to_owned(), "claude-code".to_owned()]));
+        }
+        // Only fall back to a Node package manager for Claude Code when the resolved
+        // binary/script comes from `@anthropic-ai/claude-code` and a candidate
+        // manager's probed global root actually owns it, so native, project-local,
+        // or differently prefixed installs are never shadowed by a second global copy.
+        for &manager in claude_node_manager_candidates(target, resolved) {
+            let tool_name = manager.tool_name();
+            let Some(tool) = find_tool(tool_name) else {
+                continue;
+            };
+            let Some(root) = global_root(tool_name, &tool) else {
+                continue;
+            };
+            if resolved_claude_owned_by_global_root(resolved, manager, &root) {
+                return Some((
+                    tool,
+                    manager.install_args("@anthropic-ai/claude-code@latest"),
+                ));
+            }
+        }
+        return None;
+    }
 
     let brew_package = match target {
         AutoUpdateTarget::Codex => Some("codex"),
-        AutoUpdateTarget::Claude => Some("claude-code"),
         AutoUpdateTarget::Opencode => Some("opencode"),
-        AutoUpdateTarget::Omp
+        AutoUpdateTarget::Claude
+        | AutoUpdateTarget::Omp
         | AutoUpdateTarget::Pi
         | AutoUpdateTarget::Dsh
         | AutoUpdateTarget::Liftgate
@@ -290,55 +542,51 @@ fn detect_package_manager_fallback(
     };
     if is_homebrew
         && let Some(pkg) = brew_package
-        && let Some(brew) = find_tool_in_path("brew")
+        && let Some(brew) = find_tool("brew")
     {
         return Some((brew, vec!["upgrade".to_owned(), pkg.to_owned()]));
     }
 
-    if matches!(target, AutoUpdateTarget::Pi | AutoUpdateTarget::Dsh) {
-        let npm_pkg = match target {
-            AutoUpdateTarget::Pi => {
-                if path_str.contains("@mariozechner/pi-coding-agent")
-                    || path_str.contains("@mariozechner\\pi-coding-agent")
-                {
-                    "@mariozechner/pi-coding-agent@latest"
-                } else {
-                    "@earendil-works/pi-coding-agent@latest"
-                }
-            }
-            AutoUpdateTarget::Dsh => "@deepseek-ai/dsh@latest",
-            _ => unreachable!("guarded by matches! above"),
-        };
-        let lower_path = path_str.to_ascii_lowercase().replace('\\', "/");
-        if (lower_path.contains("/pnpm/") || lower_path.contains("/.pnpm/"))
-            && let Some(pnpm) = find_tool_in_path("pnpm")
+    let node_pkg = match target {
+        AutoUpdateTarget::Pi => Some(if has_path_marker("@mariozechner/pi-coding-agent") {
+            "@mariozechner/pi-coding-agent@latest"
+        } else {
+            "@earendil-works/pi-coding-agent@latest"
+        }),
+        AutoUpdateTarget::Dsh => Some("@deepseek-ai/dsh@latest"),
+        _ => None,
+    };
+
+    if let Some(npm_pkg) = node_pkg {
+        if (has_path_marker("/pnpm/") || has_path_marker("/.pnpm/"))
+            && let Some(pnpm) = find_tool("pnpm")
         {
             return Some((
                 pnpm,
                 vec!["add".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
             ));
         }
-        if (lower_path.contains("/.bun/") || lower_path.contains("/bun/"))
-            && let Some(bun) = find_tool_in_path("bun")
+        if (has_path_marker("/.bun/") || has_path_marker("/bun/"))
+            && let Some(bun) = find_tool("bun")
         {
             return Some((
                 bun,
                 vec!["install".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
             ));
         }
-        if let Some(npm) = find_tool_in_path("npm") {
+        if let Some(npm) = find_tool("npm") {
             return Some((
                 npm,
                 vec!["install".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
             ));
         }
-        if let Some(pnpm) = find_tool_in_path("pnpm") {
+        if let Some(pnpm) = find_tool("pnpm") {
             return Some((
                 pnpm,
                 vec!["add".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
             ));
         }
-        if let Some(bun) = find_tool_in_path("bun") {
+        if let Some(bun) = find_tool("bun") {
             return Some((
                 bun,
                 vec!["install".to_owned(), "-g".to_owned(), npm_pkg.to_owned()],
@@ -347,7 +595,7 @@ fn detect_package_manager_fallback(
     }
 
     if target == AutoUpdateTarget::Codex
-        && let Some(npm) = find_tool_in_path("npm")
+        && let Some(npm) = find_tool("npm")
     {
         return Some((
             npm,
