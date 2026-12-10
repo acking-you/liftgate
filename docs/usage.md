@@ -26,6 +26,7 @@ lg omp                           # Oh My Pi
 lg pi                            # Pi (QuickJS codemode)
 lg dsh                           # DeepSeek Harness (web profile + PTC run_code)
 lg wb                            # WorkBuddy desktop on the gateway (lg wba: WorkBuddy AI)
+lg config workbuddy              # put the gateway's models in ~/.workbuddy (WorkBuddy closed; --uninstall removes them)
 lg cx resume                     # resume a session (also lg cc -r, lg oc -c, lg omp -c, lg pi -c)
 
 lg provider                      # providers, readiness and the default (★)
@@ -285,9 +286,9 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
   are kept on the next launch. Liftgate writes the file only while WorkBuddy
   is closed: a WorkBuddy that is already running is left alone unless you pass
   `--restart`. Each WorkBuddy conversation (`X-Conversation-ID`) is its own
-  session of the `workbuddy` harness. Liftgate never writes `~/.workbuddy` or
-  `~/.workbuddy-ai` and never reads CodeBuddy credentials
-  (`workbuddy-desktop*.info`). Use `--workbuddy-bin <PATH>` (or `WORKBUDDY_BIN`)
+  session of the `workbuddy` harness. `lg wb` never writes `~/.workbuddy` or
+  `~/.workbuddy-ai` (only `lg config workbuddy` does, below), and Liftgate never
+  reads CodeBuddy credentials (`workbuddy-desktop*.info`). Use `--workbuddy-bin <PATH>` (or `WORKBUDDY_BIN`)
   when the app is not in a standard install location.
 - By default both launch in autonomous mode (`--dangerously-bypass-approvals-and-sandbox`
   for Codex, `--dangerously-skip-permissions` for Claude Code); pass
@@ -724,9 +725,23 @@ Run `lg config dsh --global` to add the Liftgate provider to `$DSH_HOME/cordis.p
 `lg wba` (`lg workbuddy-ai`, `lg wb --build ai`) does the same for WorkBuddy AI.
 Each launch gets a persistent Liftgate config home whose `models.json` lists the
 gateway's models as OpenAI Responses entries, while your history, skills and plugins
-stay shared with your own WorkBuddy home. Liftgate never writes `~/.workbuddy` or
-`~/.workbuddy-ai` and never reads CodeBuddy credentials. Details are under
+stay shared with your own WorkBuddy home. `lg wb` never writes `~/.workbuddy` or
+`~/.workbuddy-ai`, and Liftgate never reads CodeBuddy credentials. Details are under
 [Zero-side-effect launch](#zero-side-effect-launch-lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb).
+
+To use the gateway from WorkBuddy started on its own, run `lg config workbuddy`
+(`lg config workbuddy-ai` or `lg config wba` for WorkBuddy AI) while WorkBuddy is
+closed. It writes the same OpenAI Responses entries into the native home's
+`models.json` (`WORKBUDDY_CONFIG_DIR`, then `CODEBUDDY_CONFIG_DIR`, then
+`~/.workbuddy` or `~/.workbuddy-ai`), pointed at `/l/workbuddy/config/v1/responses`,
+and keeps your own entries and your edits to Liftgate's. `--print` shows the result
+without writing, `-m <model>` picks the default model, and `--uninstall` takes
+Liftgate's entries out again. It needs a running gateway (no `--offline`) and an
+existing WorkBuddy home, and `lg config -g` without a target leaves WorkBuddy alone.
+
+The `max_output_tokens` a WorkBuddy entry carries (or any Responses client sends)
+reaches HTTP providers as their output cap, lowered to the model's own limit when
+the catalog lists one.
 To use your WorkBuddy plan as a provider instead, see
 [CodeBuddy](providers.md#codebuddy-workbuddy-plans).
 

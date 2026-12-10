@@ -281,9 +281,6 @@ pub use liftgate_acp_banners::{
     AcpBannerFilter, UpstreamBannerSignal, classify_upstream_error_text,
 };
 
-#[cfg(test)]
-mod tests;
-
 mod cold_session;
 use cold_session::ColdSessionPlan;
 mod observed_spill;

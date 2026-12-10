@@ -1777,6 +1777,3 @@ pub async fn execute_cooldown_command(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -530,6 +530,3 @@ fn prune_revisions(dir: &Path) -> Result<(), StoreError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

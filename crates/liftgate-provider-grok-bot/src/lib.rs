@@ -15,8 +15,6 @@ mod quota;
 mod route;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
-#[cfg(test)]
-mod tests;
 mod tools;
 mod turn;
 mod upload;

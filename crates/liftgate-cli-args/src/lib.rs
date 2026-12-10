@@ -828,9 +828,6 @@ pub struct RemoteArgs {
     pub json: bool,
 }
 
-#[cfg(test)]
-mod tests;
-
 mod management;
 pub use management::*;
 

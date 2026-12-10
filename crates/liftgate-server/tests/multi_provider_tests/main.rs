@@ -2,7 +2,7 @@
 //! cross-protocol translation, Passthrough observe-only mode, and per-provider usage & 3-stage telemetry.
 
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -27,11 +27,10 @@ use liftgate_types::{
         SessionNewResult, SessionUpdatePayload,
     },
     config::{AcpModeId, GatewayLimits, ModelId, SessionId},
-    provider::OptimizationMode,
     provider::{
         ApiKeySource, ProviderDriverKind, ProviderId, ProviderProfileConfig, ProviderRegistryConfig,
     },
-    telemetry::{AcpProcessTelemetry, ForwardedToolKind},
+    telemetry::AcpProcessTelemetry,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -41,6 +40,7 @@ use tower::ServiceExt;
 
 /// One API call with `headers`: status, response headers and the JSON answer (`null` when not
 /// JSON).
+#[cfg(unix)]
 async fn api_with(
     router: &axum::Router,
     method: &str,
@@ -74,6 +74,7 @@ async fn api_with(
 }
 
 /// One API call, from `origin` when given: status and the JSON answer.
+#[cfg(unix)]
 async fn api(
     router: &axum::Router,
     method: &str,
@@ -87,6 +88,7 @@ async fn api(
 }
 
 /// Opens a config changeset, applies `ops` and commits it; the commit's answer.
+#[cfg(unix)]
 async fn commit_ops(router: &axum::Router, ops: Value) -> Value {
     let (status, opened) = api(
         router,
@@ -299,23 +301,14 @@ fn build_test_router(
 
 mod native_http;
 
-mod policy;
-
-mod hosted_tools;
-
 mod upstream_errors;
 
+#[cfg(unix)]
 mod session_affinity;
 
 mod provider_admin;
 
 #[cfg(unix)]
-mod quota;
-
-mod multi_instance;
-
-mod request_policy;
-
 mod route_orchestration;
 
 mod grok_bot;

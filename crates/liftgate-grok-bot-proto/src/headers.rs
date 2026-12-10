@@ -118,16 +118,3 @@ pub fn rpc_url(endpoint: &str, rpc_path: &str) -> String {
         rpc_path.trim_start_matches('/')
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn checksum_matches_the_desktop_app() {
-        // `Jv()` in Grok Bot.app 1.9.0 gives these for these times.
-        assert_eq!(cursor_checksum(1_765_000_000_000, "m"), "S8TG3zXCm");
-        assert_eq!(cursor_checksum(1_765_000_500_000, "m"), "S8TG3zXCm");
-        assert_eq!(cursor_checksum(1_765_001_000_000, "m"), "S8PF4hCem");
-    }
-}

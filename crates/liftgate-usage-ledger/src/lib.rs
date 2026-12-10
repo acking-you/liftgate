@@ -965,20 +965,7 @@ impl UsageLedger {
             },
         })
     }
-
-    #[cfg(test)]
-    fn rows(&self) -> &[LedgerRow] {
-        &self.rows
-    }
-
-    #[cfg(test)]
-    const fn bucket_count(&self) -> usize {
-        self.bucket_count
-    }
 }
-
-#[cfg(test)]
-mod tests;
 
 mod price_book;
 pub use price_book::*;

@@ -26,6 +26,3 @@ pub use desktop::client_version;
 pub use error::GrokBotAuthError;
 pub use oauth::{PkceLogin, PkcePollOptions, poll_pkce_login, prepare_pkce_login};
 pub use vault::StoredGrokBotCredentials;
-
-#[cfg(test)]
-mod testkit;

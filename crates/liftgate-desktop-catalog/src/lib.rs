@@ -309,35 +309,3 @@ pub fn plan_claude_desktop_models_with_pinned(
     }
     families
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn full_plan_fits_the_url_and_overflow_aliases_round_trip() {
-        let inputs: Vec<_> = (0..=CLAUDE_DESKTOP_EFFORT_SLOTS.len())
-            .map(|i| ClaudeDesktopModelInput {
-                id: format!("gemini-{i:03}-{}", "x".repeat(149)),
-                display_name: String::new(),
-                context_window: 128_000,
-            })
-            .collect();
-        let families = plan_claude_desktop_models_with_pinned(&inputs, &Default::default());
-        let token = ClaudeDesktopSlotPlan::from_families(&families)
-            .encode()
-            .unwrap();
-        let plan = ClaudeDesktopSlotPlan::decode(&token).unwrap();
-        for family in families {
-            assert!(!family.slot_id.contains("gemini"));
-            let id = plan
-                .resolve(&family.slot_id)
-                .map(str::to_owned)
-                .or_else(|| liftgate_types::model::decode_claude_desktop_route_id(&family.slot_id));
-            assert_eq!(id.as_deref(), Some(family.upstream_base_id.as_str()));
-        }
-        for payload in ["v2\n0\tgpt", "v1\n0\tgpt\n0\tgrok", "v1\n99\tgpt"] {
-            assert!(ClaudeDesktopSlotPlan::decode(&URL_SAFE_NO_PAD.encode(payload)).is_none());
-        }
-    }
-}

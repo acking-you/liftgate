@@ -140,6 +140,9 @@ print(reply.output_text)
 - `instructions` and `developer` / `system` items become
   `<developer_instructions>` blocks in the prompt
   ([why](architecture.md#translate)).
+- `max_output_tokens`: HTTP providers (OpenAI, Anthropic, Gemini and compatible
+  endpoints) get it as their output cap, lowered to the model's own output limit
+  when the catalog lists one. CLI providers keep their CLI's own limit.
 
 ## Anthropic Messages
 

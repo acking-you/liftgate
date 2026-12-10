@@ -949,36 +949,3 @@ pub(super) fn stateful_command(
 
     (program, args)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use liftgate_types::provider::{ProviderDriverKind, ProviderId, ProviderProfileConfig};
-    use std::path::Path;
-
-    #[test]
-    fn stateful_child_env_sets_codex_home_only_for_isolated_instances() {
-        let builtin = ProviderProfileConfig::builtin(
-            ProviderId::try_new("codex-app-server").unwrap(),
-            ProviderDriverKind::CodexAppServer,
-        );
-        let env_builtin = stateful_child_env(&builtin, None, None, None);
-        assert!(
-            !env_builtin.iter().any(|(k, _)| k == "CODEX_HOME"),
-            "built-in codex-app-server without data_dir must not override CODEX_HOME"
-        );
-
-        let isolated = ProviderProfileConfig::builtin(
-            ProviderId::try_new("codex-app-server-2").unwrap(),
-            ProviderDriverKind::CodexAppServer,
-        );
-        let custom_dir = Path::new("/tmp/codex-work");
-        let env_isolated = stateful_child_env(&isolated, None, None, Some(custom_dir));
-        assert!(
-            env_isolated
-                .iter()
-                .any(|(k, v)| k == "CODEX_HOME" && v == &custom_dir.display().to_string()),
-            "isolated codex instance must set CODEX_HOME"
-        );
-    }
-}

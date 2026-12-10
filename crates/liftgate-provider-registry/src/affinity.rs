@@ -14,18 +14,3 @@ pub fn push_affinity_key(out: &mut Vec<String>, prefix: &str, raw: &str) {
         out.push(key);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn affinity_keys_reject_noise() {
-        let mut out = Vec::new();
-        push_affinity_key(&mut out, "sess:id:", "ab");
-        push_affinity_key(&mut out, "sess:id:", "bad\u{7}id");
-        push_affinity_key(&mut out, "sess:id:", " good-id ");
-        push_affinity_key(&mut out, "sess:id:", "good-id");
-        assert_eq!(out, vec!["sess:id:good-id".to_owned()]);
-    }
-}

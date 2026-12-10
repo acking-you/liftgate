@@ -122,25 +122,3 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn undeliverable_requests_get_a_json_rpc_error_and_notifications_none() {
-        let err = bridge_error(br#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, "down")
-            .expect("a request gets an answer");
-        let parsed: serde_json::Value = serde_json::from_slice(&err).expect("json");
-        assert_eq!(parsed["id"], 4);
-        assert_eq!(parsed["error"]["code"], -32000);
-        assert!(
-            bridge_error(
-                br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
-                "down"
-            )
-            .is_none()
-        );
-        assert!(bridge_error(b"not json", "down").is_none());
-    }
-}

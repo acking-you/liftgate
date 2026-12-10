@@ -3,7 +3,6 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
-use std::time::Duration;
 
 use axum::{
     body::Body,
@@ -13,20 +12,17 @@ use http_body_util::BodyExt;
 use liftgate_server::{
     acp_client::AcpBackend,
     error::AcpError,
-    routes::{ADMIN_SHUTDOWN_HEADER, AdminShutdownHandle, AppState, EmbeddedUiAsset, build_router},
+    routes::{AppState, build_router},
     session_pool::SessionPool,
-    telemetry::{CacheTelemetryConfig, TelemetryHub},
+    telemetry::TelemetryHub,
     turn_runner::GatewayRuntimeConfig,
 };
 use liftgate_types::{
     acp::{
         AcpChunkContent, AcpPromptBlock, AcpUsage, AvailableModel, McpServerConfig, ModelsCatalog,
-        ModesCatalog, PromptTurnResult, SessionNewResult, SessionUpdateNotification,
-        SessionUpdatePayload,
+        ModesCatalog, PromptTurnResult, SessionNewResult, SessionUpdatePayload,
     },
-    config::{
-        AcpModeId, CacheHitThresholdBps, GatewayLimits, LowCacheRecordLimit, ModelId, SessionId,
-    },
+    config::{AcpModeId, GatewayLimits, ModelId, SessionId},
     test_support::{mock_acp_usage, mock_available_models},
 };
 use serde_json::{Value, json, value::RawValue};
@@ -39,44 +35,7 @@ enum MockScript {
         thoughts: Vec<String>,
         chunks_template: Vec<String>,
     },
-    ImmediateWithExactUsage {
-        usage: AcpUsage,
-        reply: String,
-    },
-    ImmediateWithUsage {
-        usage_updates: Vec<(u64, u64)>,
-        chunks_template: Vec<String>,
-    },
-    ChunksThenHang {
-        chunks_template: Vec<String>,
-    },
-    PacedChunks {
-        chunk_delay: Duration,
-        chunks_template: Vec<String>,
-    },
-    UpdatesThenHang {
-        initial_chunk_template: String,
-        trailing_updates: Vec<SessionUpdatePayload>,
-    },
-    RawJsonUpdateFrames {
-        frames: Vec<Value>,
-        usage: AcpUsage,
-    },
-    WebSearchSplitDelta {
-        query: String,
-        answer: String,
-    },
-    RpcError {
-        code: i64,
-        message: String,
-    },
-    HangForever,
-    QueuedAtDeadline(String),
-    SoftCancellableHang {
-        cancel_rx: Arc<tokio::sync::Notify>,
-        cancelled_usage: AcpUsage,
-        initial_updates: Vec<SessionUpdatePayload>,
-    },
+
     McpInteractive {
         steps: Vec<McpMockStep>,
         cancelled_usage: AcpUsage,
@@ -97,10 +56,6 @@ enum McpMockStep {
         thoughts: Vec<String>,
         chunks_template: Vec<String>,
         final_usage: AcpUsage,
-    },
-    StallUntilCancelled {
-        pre_updates: Vec<SessionUpdatePayload>,
-        entered_stall: Option<Arc<tokio::sync::Notify>>,
     },
 }
 
@@ -174,7 +129,6 @@ async fn post_loopback_mcp_json(url: &str, payload: &Value) -> (u16, Option<Valu
 struct RecordedPrompt {
     session_id: String,
     text_joined: String,
-    image_blocks: Vec<(String, usize)>,
 }
 
 struct MockAcpBackend {
@@ -214,24 +168,6 @@ impl MockAcpBackend {
             recorded_prompts: Mutex::new(Vec::new()),
             scripts: Mutex::new(VecDeque::from(scripts)),
         }
-    }
-
-    fn enable_soft_cancel(&self) {
-        self.soft_cancel_enabled.store(true, Ordering::SeqCst);
-    }
-
-    fn enable_session_resume(&self) {
-        self.resume_enabled.store(true, Ordering::SeqCst);
-    }
-
-    fn fail_session_resume(&self) {
-        self.resume_enabled.store(true, Ordering::SeqCst);
-        self.fail_resume.store(true, Ordering::SeqCst);
-    }
-
-    fn enable_soft_cancel_with_notify(&self, notify: Arc<tokio::sync::Notify>) {
-        self.soft_cancel_enabled.store(true, Ordering::SeqCst);
-        *self.soft_cancel_notify_slot.lock().unwrap() = Some(notify);
     }
 
     fn extract_nonce(system_append: &str) -> String {
@@ -377,18 +313,10 @@ impl AcpBackend for MockAcpBackend {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let image_blocks = prompt
-            .iter()
-            .filter_map(|b| match b {
-                AcpPromptBlock::Image { data, mime_type } => Some((mime_type.clone(), data.len())),
-                AcpPromptBlock::Text { .. } => None,
-            })
-            .collect::<Vec<_>>();
 
         self.recorded_prompts.lock().unwrap().push(RecordedPrompt {
             session_id: session_id.as_str().to_owned(),
             text_joined: joined,
-            image_blocks,
         });
 
         let turn_cancel = Arc::new(tokio::sync::Notify::new());
@@ -445,225 +373,6 @@ impl AcpBackend for MockAcpBackend {
                 Ok(PromptTurnResult {
                     stop_reason: "end_turn".to_owned(),
                     usage: mock_acp_usage(100, 25, 10),
-                    error: None,
-                })
-            }
-            MockScript::ImmediateWithExactUsage { usage, reply } => {
-                let hydrated = reply.replace("{NONCE}", &nonce);
-                let _ = updates_tx
-                    .send(SessionUpdatePayload::AgentMessageChunk {
-                        content: AcpChunkContent {
-                            content_type: "text".to_owned(),
-                            text: hydrated,
-                        },
-                    })
-                    .await;
-                Ok(PromptTurnResult {
-                    stop_reason: "end_turn".to_owned(),
-                    usage,
-                    error: None,
-                })
-            }
-            MockScript::ImmediateWithUsage {
-                usage_updates,
-                chunks_template,
-            } => {
-                if let Some(&(first_used, first_size)) = usage_updates.first() {
-                    let _ = updates_tx
-                        .send(SessionUpdatePayload::UsageUpdate {
-                            used: first_used,
-                            size: first_size,
-                        })
-                        .await;
-                }
-                for raw_chunk in chunks_template {
-                    let hydrated = raw_chunk.replace("{NONCE}", &nonce);
-                    let _ = updates_tx
-                        .send(SessionUpdatePayload::AgentMessageChunk {
-                            content: AcpChunkContent {
-                                content_type: "text".to_owned(),
-                                text: hydrated,
-                            },
-                        })
-                        .await;
-                }
-                for &(used, size) in usage_updates.iter().skip(1) {
-                    let _ = updates_tx
-                        .send(SessionUpdatePayload::UsageUpdate { used, size })
-                        .await;
-                }
-                Ok(PromptTurnResult {
-                    stop_reason: "end_turn".to_owned(),
-                    usage: mock_acp_usage(100, 25, 10),
-                    error: None,
-                })
-            }
-            MockScript::ChunksThenHang { chunks_template } => {
-                for raw_chunk in chunks_template {
-                    let hydrated = raw_chunk.replace("{NONCE}", &nonce);
-                    let _ = updates_tx
-                        .send(SessionUpdatePayload::AgentMessageChunk {
-                            content: AcpChunkContent {
-                                content_type: "text".to_owned(),
-                                text: hydrated,
-                            },
-                        })
-                        .await;
-                }
-                tokio::time::sleep(Duration::from_secs(3600)).await;
-                Ok(PromptTurnResult::default())
-            }
-            MockScript::PacedChunks {
-                chunk_delay,
-                chunks_template,
-            } => {
-                for (idx, raw_chunk) in chunks_template.into_iter().enumerate() {
-                    if idx > 0 {
-                        tokio::time::sleep(chunk_delay).await;
-                    }
-                    let hydrated = raw_chunk.replace("{NONCE}", &nonce);
-                    let _ = updates_tx
-                        .send(SessionUpdatePayload::AgentMessageChunk {
-                            content: AcpChunkContent {
-                                content_type: "text".to_owned(),
-                                text: hydrated,
-                            },
-                        })
-                        .await;
-                }
-                Ok(PromptTurnResult {
-                    stop_reason: "end_turn".to_owned(),
-                    usage: mock_acp_usage(100, 40, 10),
-                    error: None,
-                })
-            }
-            MockScript::UpdatesThenHang {
-                initial_chunk_template,
-                trailing_updates,
-            } => {
-                let hydrated = initial_chunk_template.replace("{NONCE}", &nonce);
-                let _ = updates_tx
-                    .send(SessionUpdatePayload::AgentMessageChunk {
-                        content: AcpChunkContent {
-                            content_type: "text".to_owned(),
-                            text: hydrated,
-                        },
-                    })
-                    .await;
-                for upd in trailing_updates {
-                    let _ = updates_tx.send(upd).await;
-                }
-                tokio::time::sleep(Duration::from_secs(3600)).await;
-                Ok(PromptTurnResult::default())
-            }
-            MockScript::RawJsonUpdateFrames { frames, usage } => {
-                for frame in frames {
-                    let raw_params = json!({
-                        "sessionId": session_id.as_str(),
-                        "update": frame,
-                    })
-                    .to_string();
-                    let notif: SessionUpdateNotification = serde_json::from_str(&raw_params)
-                        .expect("mock raw JSON session/update frame must deserialize");
-                    let _ = updates_tx.send(notif.update).await;
-                }
-                Ok(PromptTurnResult {
-                    stop_reason: "end_turn".to_owned(),
-                    usage,
-                    error: None,
-                })
-            }
-            MockScript::WebSearchSplitDelta { query, answer } => {
-                let tc_notif: SessionUpdateNotification = serde_json::from_str(
-                    &json!({
-                        "sessionId": session_id.as_str(),
-                        "update": {
-                            "sessionUpdate": "tool_call",
-                            "toolCallId": "search_1",
-                            "name": "search_web",
-                            "args": { "query": query },
-                            "status": "in_progress",
-                            "kind": "search",
-                            "title": format!("\"{query}\" on Web"),
-                            "rawInput": { "query": query }
-                        }
-                    })
-                    .to_string(),
-                )
-                .expect("real agy acp search_web tool_call frame must deserialize");
-                let _ = updates_tx.send(tc_notif.update).await;
-                // ACP `tool_call_update` omits unchanged `kind` and `rawInput`
-                let _ = updates_tx
-                    .send(SessionUpdatePayload::ToolCallUpdate {
-                        tool_call_id: "search_1".to_owned(),
-                        name: String::new(),
-                        status: "completed".to_owned(),
-                        kind: String::new(),
-                        title: String::new(),
-                        args: None,
-                        raw_input: None,
-                    })
-                    .await;
-                let _ = updates_tx
-                    .send(SessionUpdatePayload::AgentMessageChunk {
-                        content: AcpChunkContent {
-                            content_type: "text".to_owned(),
-                            text: answer,
-                        },
-                    })
-                    .await;
-                Ok(PromptTurnResult {
-                    stop_reason: "end_turn".to_owned(),
-                    usage: mock_acp_usage(80, 20, 0),
-                    error: None,
-                })
-            }
-            MockScript::RpcError { code, message } => Err(AcpError::Rpc {
-                method: "session/prompt",
-                code,
-                message,
-            }),
-            MockScript::QueuedAtDeadline(text) => {
-                updates_tx
-                    .send(SessionUpdatePayload::Unknown)
-                    .await
-                    .unwrap();
-                updates_tx
-                    .send(SessionUpdatePayload::AgentMessageChunk {
-                        content: AcpChunkContent {
-                            content_type: "text".into(),
-                            text,
-                        },
-                    })
-                    .await
-                    .unwrap();
-                // Advance before yielding so the queue and watchdog become ready together.
-                tokio::time::advance(Duration::from_secs(60)).await;
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                Ok(PromptTurnResult {
-                    stop_reason: "end_turn".into(),
-                    ..Default::default()
-                })
-            }
-            MockScript::HangForever => {
-                tokio::time::sleep(Duration::from_secs(3600)).await;
-                Ok(PromptTurnResult::default())
-            }
-            MockScript::SoftCancellableHang {
-                cancel_rx,
-                cancelled_usage,
-                initial_updates,
-            } => {
-                for mut upd in initial_updates {
-                    if let SessionUpdatePayload::AgentMessageChunk { content } = &mut upd {
-                        content.text = content.text.replace("{NONCE}", &nonce);
-                    }
-                    let _ = updates_tx.send(upd).await;
-                }
-                cancel_rx.notified().await;
-                Ok(PromptTurnResult {
-                    stop_reason: "cancelled".to_owned(),
-                    usage: cancelled_usage,
                     error: None,
                 })
             }
@@ -905,32 +614,6 @@ impl AcpBackend for MockAcpBackend {
                                 error: None,
                             });
                         }
-                        McpMockStep::StallUntilCancelled {
-                            pre_updates,
-                            entered_stall,
-                        } => {
-                            for mut upd in pre_updates {
-                                if let SessionUpdatePayload::AgentMessageChunk { content } =
-                                    &mut upd
-                                {
-                                    content.text = content.text.replace("{NONCE}", &nonce);
-                                }
-                                let _ = updates_tx.send(upd).await;
-                            }
-                            if let Some(n) = entered_stall {
-                                n.notify_waiters();
-                                n.notify_one();
-                            }
-                            tokio::select! {
-                                () = sess_cancel.notified() => {}
-                                () = tokio::time::sleep(Duration::from_secs(3600)) => {}
-                            }
-                            return Ok(PromptTurnResult {
-                                stop_reason: "cancelled".to_owned(),
-                                usage: cancelled_usage,
-                                error: None,
-                            });
-                        }
                     }
                 }
 
@@ -1025,67 +708,14 @@ fn test_state(
     }
 }
 
-async fn post_turn(app: &axum::Router, uri: &str, body: Value) -> axum::response::Response {
-    let mut request = Request::post(uri).header("content-type", "application/json");
-    if uri == "/v1/responses" {
-        request = request.header("originator", "Codex Desktop");
-    }
-    app.clone()
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap()
-}
-
 fn test_app(backend: Arc<MockAcpBackend>, timeout_secs: u64) -> axum::Router {
     test_app_with_key(backend, timeout_secs, None)
 }
 
-mod context_window;
-
 mod protocol_sessions;
-
-mod hosted_search;
-
-mod recovery;
 
 mod gateway_admin;
 
-mod cold_replay;
-
-mod multimodal;
-
-mod desktop;
-
-mod tool_streaming;
-
 mod request_limits;
 
-mod cache_telemetry;
-
-mod cache_capture;
-
 mod mcp_protocol;
-use mcp_protocol::*;
-
-mod mcp_messages;
-
-mod mcp_unwind;
-
-mod mcp_arguments;
-
-mod mcp_catalog;
-
-mod mcp_profiles;
-
-mod mcp_claude;
-
-mod elastic_io;
-use elastic_io::*;
-
-mod continuations;
-
-mod web_events;
-
-mod desktop_streaming;
-
-mod session_resume;

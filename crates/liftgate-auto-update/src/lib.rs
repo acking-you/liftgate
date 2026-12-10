@@ -685,6 +685,3 @@ fn env_duration_secs(key: &str, default_secs: u64) -> Duration {
 fn env_u64_ms(key: &str, default_ms: u64) -> u64 {
     env_u64_opt(key).unwrap_or(default_ms)
 }
-
-#[cfg(test)]
-mod tests;

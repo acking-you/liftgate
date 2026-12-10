@@ -73,24 +73,3 @@ fn short_id(keys: &[String]) -> String {
     }
     format!("{:016x}", hasher.finish())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn turns_chain_through_response_ids_and_session_keys() {
-        let mut t = ConversationTracker::default();
-        let first = t.record_turn(&["sess:id:abc".to_owned(), "resp:r1".to_owned()]);
-        assert_eq!((first.turn_index, first.continued), (1, false));
-        // Next turn only knows the previous response id.
-        let second = t.record_turn(&["resp:r1".to_owned(), "resp:r2".to_owned()]);
-        assert_eq!(second.conversation_id, first.conversation_id);
-        assert_eq!((second.turn_index, second.continued), (2, true));
-        let third = t.record_turn(&["resp:r2".to_owned()]);
-        assert_eq!(third.turn_index, 3);
-        let other = t.record_turn(&["sess:id:other".to_owned()]);
-        assert_ne!(other.conversation_id, first.conversation_id);
-        assert!(!other.continued);
-    }
-}

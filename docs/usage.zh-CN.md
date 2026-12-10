@@ -21,6 +21,7 @@ lg omp                           # Oh My Pi
 lg pi                            # Pi（QuickJS codemode）
 lg dsh                           # DeepSeek Harness（默认 web Profile + PTC run_code）
 lg wb                            # 让 WorkBuddy 桌面端走网关（lg wba：WorkBuddy AI）
+lg config workbuddy              # 把网关模型写进 ~/.workbuddy（需先关闭 WorkBuddy；--uninstall 移除）
 lg cx resume                     # 恢复会话（另有 lg cc -r、lg oc -c、lg omp -c、lg pi -c）
 
 lg provider                      # Provider、就绪状态与默认项（★）
@@ -201,7 +202,7 @@ lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy
 - **Codex App（`lg cxa`）**：在当前状态目录复用 `desktop/sessions/codex-app-default/codex-home`，保留会话、归档与工作区记录，每次启动重新生成网关配置（只读合并 `~/.codex/config.toml`，强制设置 `cli_auth_credentials_store = "file"`、`forced_login_method = "api"` 并生成独立 API Key 模式 `auth.json`，绝不混入个人 ChatGPT OAuth 登录态、也绝不触碰 `~/.codex`），同时通过 `--user-data-dir`（`~/.liftgate/desktop/codex-app-isolated`）隔离桌面端数据目录；Windows Microsoft Store MSIX 包通过无窗口容器内启动器（`conhost --headless` + `Invoke-CommandInDesktopPackage -PreventBreakaway`）跨 COM 边界完整注入 `CODEX_HOME`，且不篡改 `HOME` / `USERPROFILE` / `APPDATA`，确保内置终端中的 `git`、`cargo`、`ssh` 完全正常。
 - Dashboard 的「启动器数据」列出网关主机上的数据目录。通过本机回环地址打开网关自带的 Dashboard，同源页面还会展示 Codex CLI 和 Codex App 索引中的最近会话标题。仍在磁盘上的旧目录可以用 `lg cxa --history-profile <ID>` 原地重开。旧版本退出时已经删除的历史无法通过 Liftgate 恢复。
 - **Claude Desktop（`lg cd` 或 `lg ccd`）**：修改前先写入原子回滚日志（`~/.liftgate/desktop-journals/`），覆盖标准目录、Windows MSIX `LocalCache` 与 Linux Flatpak 沙箱目录注入临时第三方推理配置（`deploymentMode: "3p"`，指向本地 `/claude-desktop` 路由），后台守护进程监听窗口关闭后自动精准还原原始 `deploymentMode` 与 Profile 列表，同时保留应用在 3P 目录中写入的对话、偏好设置以及新增的 `mcpServers`。
-- **WorkBuddy（`lg wb`，WorkBuddy AI 用 `lg wba`）**：以 `WORKBUDDY_CONFIG_DIR` 指向 `<state-dir>/workbuddy/` 下的持久配置目录启动桌面端（按版本、原生目录与网关地址各一份）。原生目录依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy`（WorkBuddy AI 为 `~/.workbuddy-ai`）；其中已存在的会话记录（`projects/`、`file-history/`）、plans、blobs、agents、plugins、skills、commands 与 `CODEBUDDY.md` 以链接方式共享（Windows 上目录使用 junction），对话仍留在原处；设置、MCP 服务器与审批记录归 Liftgate 目录所有。`models.json` 把网关模型写成指向 `/l/workbuddy/<launch>/v1/responses` 的 OpenAI Responses 条目，上下文长度、输出上限与推理强度取自网关目录；你自己添加的条目，以及你在 Liftgate 条目里改过的输出上限或默认推理强度，下次启动都会保留。Liftgate 只在 WorkBuddy 未运行时写入该文件：已在运行的 WorkBuddy 不会被打断，除非传入 `--restart`。每个 WorkBuddy 对话（`X-Conversation-ID`）是 `workbuddy` Harness 下的独立会话。Liftgate 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`，也绝不读取 CodeBuddy 凭据（`workbuddy-desktop*.info`）。应用不在标准安装位置时，用 `--workbuddy-bin <PATH>`（或 `WORKBUDDY_BIN`）指定。
+- **WorkBuddy（`lg wb`，WorkBuddy AI 用 `lg wba`）**：以 `WORKBUDDY_CONFIG_DIR` 指向 `<state-dir>/workbuddy/` 下的持久配置目录启动桌面端（按版本、原生目录与网关地址各一份）。原生目录依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy`（WorkBuddy AI 为 `~/.workbuddy-ai`）；其中已存在的会话记录（`projects/`、`file-history/`）、plans、blobs、agents、plugins、skills、commands 与 `CODEBUDDY.md` 以链接方式共享（Windows 上目录使用 junction），对话仍留在原处；设置、MCP 服务器与审批记录归 Liftgate 目录所有。`models.json` 把网关模型写成指向 `/l/workbuddy/<launch>/v1/responses` 的 OpenAI Responses 条目，上下文长度、输出上限与推理强度取自网关目录；你自己添加的条目，以及你在 Liftgate 条目里改过的输出上限或默认推理强度，下次启动都会保留。Liftgate 只在 WorkBuddy 未运行时写入该文件：已在运行的 WorkBuddy 不会被打断，除非传入 `--restart`。每个 WorkBuddy 对话（`X-Conversation-ID`）是 `workbuddy` Harness 下的独立会话。`lg wb` 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`（只有下文的 `lg config workbuddy` 会写），Liftgate 也绝不读取 CodeBuddy 凭据（`workbuddy-desktop*.info`）。应用不在标准安装位置时，用 `--workbuddy-bin <PATH>`（或 `WORKBUDDY_BIN`）指定。
 - 默认开启全自动免确认模式（Codex 传 `--dangerously-bypass-approvals-and-sandbox`，Claude Code 传 `--dangerously-skip-permissions`）；加 `--no-bypass`（或显式传入权限/沙箱参数）即可保留常规权限确认。
 - 原生子命令与选项无需额外写 `--`：本地管理/查询类子命令（如 `lg cx queue|archive|delete|mcp|plugin|features|-V`、`lg cx resume --help`、`lg cc logs|attach|stop|rm|mcp|plugin|purge|-v`、`lg cc agents --json`）会保持原生子命令位置并直接离线秒开（无需拉起网关）；Liftgate 自身参数（`-m`、`--no-bypass`、`--no-code-mode`、`--code-mode-only` 等）放在原生子命令前或后均可识别。如需完全禁用别名转换并原样透传参数（如查看完整原生帮助 `lg cx -- --help` / `lg cc -- --help`），显式加上 `--` 即可。
 
@@ -475,7 +476,11 @@ providers:
 
 ## WorkBuddy（`wb`）
 
-`lg wb`（`liftgate workbuddy`）让 WorkBuddy 桌面端走网关启动，`lg wba`（`lg workbuddy-ai`、`lg wb --build ai`）对应 WorkBuddy AI。每次启动使用一个持久的 Liftgate 配置目录，其 `models.json` 把网关模型写成 OpenAI Responses 条目；会话记录、skills 与 plugins 仍与你自己的 WorkBuddy 目录共享。Liftgate 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`，也绝不读取 CodeBuddy 凭据。详见[零副作用临时启动](#零副作用临时启动lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb)。若要把 WorkBuddy 订阅作为 Provider 使用，见 [CodeBuddy](providers.zh-CN.md#codebuddyworkbuddy-套餐)。
+`lg wb`（`liftgate workbuddy`）让 WorkBuddy 桌面端走网关启动，`lg wba`（`lg workbuddy-ai`、`lg wb --build ai`）对应 WorkBuddy AI。每次启动使用一个持久的 Liftgate 配置目录，其 `models.json` 把网关模型写成 OpenAI Responses 条目；会话记录、skills 与 plugins 仍与你自己的 WorkBuddy 目录共享。`lg wb` 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`，Liftgate 也绝不读取 CodeBuddy 凭据。详见[零副作用临时启动](#零副作用临时启动lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb)。若要把 WorkBuddy 订阅作为 Provider 使用，见 [CodeBuddy](providers.zh-CN.md#codebuddyworkbuddy-套餐)。
+
+若想让自行启动的 WorkBuddy 也走网关，请在 WorkBuddy 关闭时执行 `lg config workbuddy`（WorkBuddy AI 用 `lg config workbuddy-ai` 或 `lg config wba`）。它把同样的 OpenAI Responses 条目写进原生目录（依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy` 或 `~/.workbuddy-ai`）的 `models.json`，指向 `/l/workbuddy/config/v1/responses`，并保留你自己的条目和你对 Liftgate 条目的修改。`--print` 只预览不写入，`-m <model>` 指定默认模型，`--uninstall` 移除 Liftgate 写入的条目。该命令需要网关在运行（不支持 `--offline`）且 WorkBuddy 目录已存在；不带目标的 `lg config -g` 不会改动 WorkBuddy。
+
+WorkBuddy 条目（或任何 Responses 客户端）发送的 `max_output_tokens` 会作为输出上限转发给 HTTP Provider；目录里登记了模型自身上限时取两者中较小的值。
 
 ## 其它客户端
 

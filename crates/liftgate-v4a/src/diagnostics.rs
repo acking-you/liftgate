@@ -204,28 +204,3 @@ fn locate_failed_hunk(
     }
     found.map(|(index, overall)| (index, local, overall, global))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hunk_ordinal_requires_an_unambiguous_old_side_in_the_reported_file() {
-        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-same\n+x\n*** Update File: dir/b.rs\n@@\n-old\n+y\n@@\n-same\n+z\n*** End Patch";
-        assert_eq!(
-            locate_failed_hunk(patch, r"C:\src\dir\b.rs", "same"),
-            Some((2, 2, 3, 3))
-        );
-        assert_eq!(locate_failed_hunk(patch, "other/b.rs", "same"), None);
-        assert_eq!(
-            locate_failed_hunk(&patch.replace("-old", "-same"), "dir/b.rs", "same"),
-            None
-        );
-    }
-
-    #[test]
-    fn normalization_preserves_native_anchors_and_disambiguating_context() {
-        let patch = "*** Begin Patch\n*** Update File: src/f.rs\n@@ impl Handler\n unique prefix\n repeated one\n repeated two\n repeated three\n-old\n+new\n repeated one\n repeated two\n repeated three\n unique suffix\n@@ impl Handler\n-other\n+changed\n*** End Patch";
-        assert_eq!(crate::normalize_apply_patch_text(patch).trim_end(), patch);
-    }
-}

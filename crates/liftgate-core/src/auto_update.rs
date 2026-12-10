@@ -1079,6 +1079,3 @@ fn spawn_detached_daemon_respawn(
     })?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests;

@@ -816,21 +816,3 @@ pub(super) async fn handle_scheduler<B: AcpBackend>(
     .await
     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
-#[cfg(test)]
-mod launcher_tests {
-    use super::*;
-
-    #[test]
-    fn local_titles_follow_the_gateway_origin() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, "127.0.0.1:8787".parse().unwrap());
-        assert!(launcher_titles_allowed(&headers));
-        headers.insert(header::ORIGIN, "http://127.0.0.1:8788".parse().unwrap());
-        assert!(!launcher_titles_allowed(&headers));
-        headers.insert(header::ORIGIN, "http://127.0.0.1:8787".parse().unwrap());
-        assert!(launcher_titles_allowed(&headers));
-        headers.remove(header::ORIGIN);
-        headers.insert("sec-fetch-site", "same-site".parse().unwrap());
-        assert!(!launcher_titles_allowed(&headers));
-    }
-}

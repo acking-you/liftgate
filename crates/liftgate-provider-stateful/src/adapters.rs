@@ -247,16 +247,6 @@ fn grok_hosted_web_activity(upd: &Value) -> Option<HostedWebActivity> {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_codex_hosted_web_activity(item: &Value) -> Option<HostedWebActivity> {
-    openai_hosted_web_activity(item)
-}
-
-#[cfg(test)]
-pub(crate) fn test_grok_hosted_web_activity(upd: &Value) -> Option<HostedWebActivity> {
-    grok_hosted_web_activity(upd)
-}
-
 /// The `codex` features `args` turn off, in order: `--disable <feature>` and
 /// `-c features.<feature>=false`.
 #[must_use]

@@ -437,24 +437,6 @@ impl QuotaCache {
         }
     }
 
-    #[cfg(test)]
-    async fn read_with<F, Fut>(
-        &self,
-        provider_id: &str,
-        fingerprint: u64,
-        force: bool,
-        deadline: Instant,
-        fetch: F,
-    ) -> QuotaReading
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output: Into<Fetched>> + Send + 'static,
-    {
-        self.begin_with(provider_id, fingerprint, force, deadline, fetch)
-            .wait()
-            .await
-    }
-
     /// Queues a read on the cache's own task.
     fn start<Fut>(
         &self,
@@ -690,6 +672,3 @@ fn unix_ms_at(instant: Instant) -> u64 {
     let ago = u64::try_from(instant.elapsed().as_millis()).unwrap_or(u64::MAX);
     unix_now_ms().saturating_sub(ago)
 }
-
-#[cfg(test)]
-mod tests;

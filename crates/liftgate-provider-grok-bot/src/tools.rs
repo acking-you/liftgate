@@ -303,24 +303,3 @@ pub(crate) fn hosted_web_from_row(call: &ToolCallEntry) -> Option<HostedWebActiv
     }
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn anthropic_ids_are_valid_and_injective() {
-        let a = anthropic_grok_bot_tool_id("call|1/+x");
-        let b = anthropic_grok_bot_tool_id(&a);
-        assert!(a.starts_with("toolu_lg_gb_v1_"));
-        assert!(
-            a.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
-        );
-        assert_ne!(a, b);
-        assert_ne!(
-            anthropic_grok_bot_tool_id("x"),
-            anthropic_grok_bot_tool_id("y")
-        );
-    }
-}

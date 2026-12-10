@@ -395,7 +395,7 @@ fn find_running_desktop_pids_linux(
     matches
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 #[must_use]
 pub(super) fn is_linux_electron_or_appimage_main(
     kind: DesktopKind,

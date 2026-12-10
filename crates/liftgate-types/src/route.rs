@@ -118,28 +118,3 @@ impl From<RouteId> for String {
         value.0.to_string()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn route_ids_are_lowercase_slugs_with_an_optional_prefix() {
-        assert_eq!(RouteId::try_new(" Coding ").unwrap().as_str(), "coding");
-        assert_eq!(RouteId::try_new(""), Err(RouteIdError::Empty));
-        assert_eq!(
-            RouteId::try_new("a b"),
-            Err(RouteIdError::InvalidCharacters)
-        );
-        assert_eq!(RouteId::strip_prefix("ROUTE:coding"), Some("coding"));
-        assert_eq!(
-            RouteId::parse_prefixed("route:coding").map(|r| r.to_prefixed()),
-            Some("route:coding".to_owned())
-        );
-        assert_eq!(RouteId::parse_prefixed("route: coding"), None);
-        assert_eq!(RouteId::default_route().as_str(), "default");
-        let json = serde_json::to_string(&RouteId::try_new("x").unwrap()).unwrap();
-        assert_eq!(json, "\"x\"");
-        assert!(serde_json::from_str::<RouteId>("\"Bad Id\"").is_err());
-    }
-}

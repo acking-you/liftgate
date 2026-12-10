@@ -276,9 +276,6 @@ pub struct TaskSnapshot {
     pub cost_usd: Option<f64>,
 }
 
-#[cfg(test)]
-mod tests;
-
 mod cache;
 pub use cache::*;
 

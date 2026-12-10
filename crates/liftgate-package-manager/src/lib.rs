@@ -6,9 +6,6 @@
 mod shim;
 mod tool_lookup;
 
-#[cfg(test)]
-mod tests;
-
 use std::path::{Path, PathBuf};
 
 use liftgate_executable_path::canonicalize_clean;

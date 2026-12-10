@@ -203,26 +203,3 @@ fn platform_default_candidates() -> Vec<PathBuf> {
 pub fn canonicalize_clean(path: &Path) -> PathBuf {
     dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rejects_missing_explicit_binary() {
-        let missing = std::env::temp_dir().join("nonexistent-agy-binary-xyz-999");
-        assert!(resolve_agy_binary(Some(missing)).is_none());
-    }
-
-    #[test]
-    fn expands_percent_env_tokens_safely() {
-        let path_val = std::env::var("PATH").unwrap_or_default();
-        let expanded = expand_percent_env_vars(
-            "100% %PATH%/bin/%DEFINITELY_MISSING_VAR_XYZ_999%/%%tail%unclosed",
-        );
-        assert_eq!(
-            expanded,
-            format!("100% {path_val}/bin/%DEFINITELY_MISSING_VAR_XYZ_999%/%%tail%unclosed")
-        );
-    }
-}

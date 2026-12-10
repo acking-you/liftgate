@@ -981,8 +981,5 @@ pub fn user_home_dir() -> Result<PathBuf, CliError> {
     Err(CliError::NoHomeDirectory)
 }
 
-#[cfg(test)]
-mod tests;
-
 mod private_files;
 pub use private_files::*;

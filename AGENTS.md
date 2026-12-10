@@ -4,9 +4,17 @@ Rules for changing this repository. Design background: [docs/architecture.md](do
 
 ## Rust standard (mandatory)
 
-Read [`docs/2026-11-09-RUST.md`](docs/2026-11-09-RUST.md) before touching any Rust code; every Rust change must follow it. Two rules come up most:
+Read [`docs/2026-11-09-RUST.md`](docs/2026-11-09-RUST.md) before touching any Rust code; every Rust change must follow it. Three rules come up most:
 
 - **Crates first.** Put a new subsystem, coordinator, adapter or TUI screen in its own workspace crate instead of a `mod` in an existing one (`liftgate-core`, `liftgate-server`, `liftgate`). Fall back to a `mod` only when the code is too trivial to justify a crate. This keeps `rustc` pipelining, parallel builds and incremental compiles fast.
+- **Few, core tests.** Tests stay minimal, in Rust and in `web/`: keep only tests that guard one of these:
+  1. wire translation at the gateway edge: a Responses and a Messages turn, with tools and the MCP bridge;
+  2. routing and failover: a request lands where its scope or route graph says, and fails over only before the first byte;
+  3. one end-to-end turn per provider driver family, against a fake peer;
+  4. secrets and auth: keys never on `argv` or returned, auth enforced, credential stores kept apart;
+  5. writers to user-owned files: they keep the user's content and uninstall cleanly;
+  6. download integrity: checksums are checked.
+  Nothing else gets a test: no tests of help text, output formatting, UI layout, parsing details or one test per fixed bug. Extend an existing core test before adding one, and delete a test helper once no test uses it.
 - **Never introduce** `unwrap()`/`expect()` on fallible paths, raw slice indexing in long-running server code, `#[async_trait]`, bare `#[allow]`, unbounded external buffers, or non-cancel-safe `tokio::select!` arms.
 
 ## Legitimacy & security boundary
@@ -32,7 +40,7 @@ Workspace settings: `resolver = "3"`, `edition = "2024"`, `rust-version = "1.100
 - `liftgate-package-manager` → `liftgate-executable-path`, `liftgate-types`: ownership-verified Homebrew (`brew` Formulae and Casks across Apple Silicon, Intel macOS, custom prefixes and Linuxbrew) and Node (`npm`, `pnpm`, `bun`, including plain-text `cmd-shim` unwrapping and `pnpm` v5 virtual stores) fallback chains for coding harnesses. No async runtime or HTTP.
 - `liftgate-harness` → `liftgate-codex-home`: synchronous per-harness adapters (`claude/`, `codex/`, `opencode/`, `omp/`, `pi/`, `dsh/`), structure-preserving YAML/TOML/JSON editors, displaced-config ledgers and executable/shim discovery. No async runtime, HTTP or server dependencies.
 - `liftgate-codex-home` → `liftgate-state-file`: the private `CODEX_HOME` `lg cx` runs Codex in (`<state root>/codex-cli/<id>`, one per native home and endpoint): the native `config.toml` and `-p` profile with every endpoint and login key removed, the gateway's API-key `auth.json`, project trust Codex recorded there, and links to the native history, skills and instructions (directory junctions on Windows). Also which `-c` keys belong to the gateway. No async runtime or HTTP.
-- `liftgate-workbuddy-home` → `liftgate-state-file`: the persistent `WORKBUDDY_CONFIG_DIR` `lg wb`/`lg wba` start WorkBuddy with (`<state root>/workbuddy/<id>`, one per build, native home and endpoint): links to the native history, plans, skills, agents and instructions (directory junctions on Windows), its own settings, MCP config and approvals, and the merge that keeps the gateway's entries in its `models.json` (the user's entries and edits survive). Never reads CodeBuddy credentials. No async runtime or HTTP.
+- `liftgate-workbuddy-home` → `liftgate-state-file`: the persistent `WORKBUDDY_CONFIG_DIR` `lg wb`/`lg wba` start WorkBuddy with (`<state root>/workbuddy/<id>`, one per build, native home and endpoint): links to the native history, plans, skills, agents and instructions (directory junctions on Windows), its own settings, MCP config and approvals, and the merge that keeps the gateway's entries in its `models.json` (the user's entries and edits survive), which `lg config workbuddy[-ai]` also applies to the native home's `models.json` (refused while WorkBuddy runs; `--uninstall` removes only Liftgate's entries). Never reads CodeBuddy credentials. No async runtime or HTTP.
 - `liftgate-server` → the provider, catalog and telemetry crates below: HTTP/SSE ingress, provider-aware turn runners (`provider_runtime.rs`: stateless HTTP 0-RTT loop and stateful dialect dispatch), ACP transport, the session pool, provider-hosted web activity (no local URL fetch/search) and telemetry.
   - `liftgate-agy-instances`: per-instance `agy acp` backend pool (`AgyBackendPool`, `ManagedAgyBackend`), revisioned backend caching, cancel-safe pending-spawn invalidation fencing, and supervised backend lifecycle.
   - `liftgate-provider-instances` → `liftgate-agy-home`: shared instance defaults, how each Antigravity instance signs in (`AgySignIn`), scoped Antigravity arguments and managed directory helpers for the CLI, registry and server. No HTTP or async runtime.

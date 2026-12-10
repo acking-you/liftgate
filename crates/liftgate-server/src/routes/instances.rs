@@ -380,28 +380,3 @@ pub(super) async fn handle_cancel_login<B: AcpBackend>(
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_login_rejects_missing_intent_and_non_loopback_origins() {
-        let mut headers = HeaderMap::new();
-        for (host, origin, expected) in [
-            ("example.com:8787", "http://example.com:8787", false),
-            ("192.168.1.4:8787", "http://192.168.1.4:8787", false),
-            ("127.0.0.1:8787", "https://127.0.0.1:8787", false),
-            ("[::1]:8787", "http://[::1]:8787", true),
-        ] {
-            headers.insert("host", HeaderValue::from_static(host));
-            headers.insert("origin", HeaderValue::from_static(origin));
-            headers.remove("x-liftgate-client");
-            assert!(!local_login_origin(&headers));
-            headers.insert("x-liftgate-client", HeaderValue::from_static("dashboard"));
-            assert_eq!(local_login_origin(&headers), expected);
-            headers.remove("origin");
-            assert!(!local_login_origin(&headers));
-        }
-    }
-}

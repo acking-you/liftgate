@@ -418,6 +418,3 @@ fn call(id: Value, params: &Value) -> Outcome {
         resource: None,
     })
 }
-
-#[cfg(test)]
-mod tests;

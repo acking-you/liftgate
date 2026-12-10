@@ -1008,6 +1008,3 @@ pub fn declared_web_tools(tools: &[CanonicalToolSpec]) -> (bool, bool) {
     }
     (search, fetch)
 }
-
-#[cfg(test)]
-mod tests;

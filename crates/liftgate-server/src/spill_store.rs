@@ -871,6 +871,3 @@ fn prune_excess_spill_files(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

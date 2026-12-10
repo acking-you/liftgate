@@ -111,7 +111,7 @@ pub(crate) fn resolve_harness_command(
     })
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn resolve_windows_in_env(
     path_dirs: &[PathBuf],
     spec: &HarnessLookupSpec<'_>,
@@ -190,7 +190,7 @@ fn unix_extra_bin_candidates(bin_name: &str) -> Vec<PathBuf> {
     out
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn resolve_windows_npm_script(
     path_dirs: &[PathBuf],
     rel_segments: &[&str],
@@ -221,7 +221,7 @@ fn resolve_windows_npm_script(
     None
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn resolve_windows_node_exe(
     preferred_dir: Option<&Path>,
     path_dirs: &[PathBuf],
@@ -252,88 +252,4 @@ fn resolve_windows_node_exe(
         }
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use uuid::Uuid;
-
-    use super::*;
-
-    fn touch_executable(path: &Path) {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-    }
-
-    #[test]
-    fn shared_resolver_enforces_explicit_path_and_windows_shim_precedence() {
-        let tmp = std::env::temp_dir().join(format!("lg-resolve-test-{}", Uuid::new_v4()));
-        fs::create_dir_all(&tmp).unwrap();
-
-        let spec = HarnessLookupSpec {
-            tool: "omp",
-            explicit_invalid_hint: "explicit `--omp-bin` path does not exist or is not executable",
-            missing_install_hint: "install Oh My Pi",
-            unix_bin_name: "omp",
-            unix_home_rel_paths: &[&[".omp", "bin", "omp"]],
-            windows_exe_name: "omp.exe",
-            windows_extra_exe_candidates: Vec::new(),
-            windows_npm_script_rel: None,
-            windows_cmd_shims: &["omp.cmd", "omp.bat"],
-            windows_ps1_shims: &["omp.ps1"],
-        };
-
-        // 1. Missing explicit path fails immediately without scanning PATH.
-        let missing = tmp.join("missing-omp");
-        assert!(matches!(
-            resolve_harness_command(Some(&missing), &spec),
-            Err(HarnessError::HarnessNotFound { tool: "omp", .. })
-        ));
-
-        // 2. `.ps1` fallback builds PowerShell invocation.
-        let ps1 = tmp.join("omp.ps1");
-        touch_executable(&ps1);
-        let comspec = PathBuf::from("C:\\Windows\\System32\\cmd.exe");
-        let resolved_ps1 =
-            resolve_windows_in_env(std::slice::from_ref(&tmp), &spec, &comspec).unwrap();
-        assert_eq!(resolved_ps1.program, PathBuf::from("powershell.exe"));
-        assert_eq!(
-            resolved_ps1.prefix_args.last(),
-            Some(&canonicalize_clean(&ps1))
-        );
-
-        // 3. `.cmd` takes priority over `.ps1`.
-        let cmd_shim = tmp.join("omp.cmd");
-        touch_executable(&cmd_shim);
-        let resolved_cmd =
-            resolve_windows_in_env(std::slice::from_ref(&tmp), &spec, &comspec).unwrap();
-        assert_eq!(resolved_cmd.program, comspec);
-        assert_eq!(
-            resolved_cmd.prefix_args,
-            vec![
-                PathBuf::from("/d"),
-                PathBuf::from("/c"),
-                canonicalize_clean(&cmd_shim)
-            ]
-        );
-
-        // 4. Native `.exe` takes priority over `.cmd` and `.ps1`.
-        let exe = tmp.join("omp.exe");
-        touch_executable(&exe);
-        let resolved_exe =
-            resolve_windows_in_env(std::slice::from_ref(&tmp), &spec, &comspec).unwrap();
-        assert_eq!(resolved_exe.program, canonicalize_clean(&exe));
-        assert!(resolved_exe.prefix_args.is_empty());
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
 }
