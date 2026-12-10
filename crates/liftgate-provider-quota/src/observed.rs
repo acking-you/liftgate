@@ -11,10 +11,11 @@ use liftgate_types::quota::{
 };
 
 /// The plan quota a refusal describes: its `quota` and `quotaExceed` as meters, and `blocked`
-/// when it says the quota is used up.
+/// when it says the whole account's quota is used up. A `quota` that names its models is a group
+/// with those models, and alone it never blocks the instance.
 #[must_use]
 pub fn snapshot_from_refusal(refusal: &QuotaRefusal) -> QuotaSnapshot {
-    let used_up = refusal.kind() == UpstreamFailure::QuotaExhausted;
+    let used_up = refusal.kind() == UpstreamFailure::QuotaExhausted && !model_scoped(refusal);
     let mut groups = Vec::new();
     if let Some(quota) = &refusal.quota {
         let models = if quota.shared_models.is_empty() {
@@ -109,6 +110,33 @@ pub fn snapshot_from_refusal(refusal: &QuotaRefusal) -> QuotaSnapshot {
     }
 }
 
+/// Whether a refusal speaks only for some models: its `quota` names a model or shared models,
+/// and no plan cycle (`quotaExceed`) is used up.
+fn model_scoped(refusal: &QuotaRefusal) -> bool {
+    refusal.exceeded.is_none()
+        && refusal
+            .quota
+            .as_ref()
+            .is_some_and(|q| q.model.is_some() || !q.shared_models.is_empty())
+}
+
+/// What of an observed snapshot speaks for the whole instance, for routing: its groups that name
+/// no models. `None` when every group is scoped to models, so one model's refusal neither ranks
+/// the instance nor sets a cooldown for its other models.
+#[must_use]
+pub fn account_wide(snapshot: &QuotaSnapshot) -> Option<QuotaSnapshot> {
+    let groups: Vec<QuotaGroup> = snapshot
+        .groups
+        .iter()
+        .filter(|g| g.models.is_none())
+        .cloned()
+        .collect();
+    (!groups.is_empty()).then(|| QuotaSnapshot {
+        groups,
+        ..snapshot.clone()
+    })
+}
+
 /// The length of a plan cycle in whole minutes, when both ends are known.
 fn cycle_minutes(start: Option<u64>, end: Option<u64>) -> Option<u32> {
     let span = end?.checked_sub(start?)?;
@@ -124,4 +152,55 @@ pub fn refusal_ends_at(snapshot: &QuotaSnapshot) -> Option<u64> {
         .flat_map(|g| &g.meters)
         .filter_map(|m| m.resets_at_unix_ms)
         .max()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::QuotaCache;
+    use liftgate_provider_stateful::codebuddy::{QuotaExceeded, RefusedQuota};
+
+    /// Routing: one model's used-up quota leaves the instance's other models alone, while a used-up
+    /// plan cycle blocks the whole instance.
+    #[test]
+    fn a_model_scoped_refusal_does_not_rank_or_block_the_instance() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let reset = now + 3_600_000;
+        let cache = QuotaCache::default();
+
+        // `glm-5` is used up; `kimi-k2` on the same instance must not see it.
+        let glm = QuotaRefusal {
+            resets_at_unix_ms: Some(reset),
+            quota: Some(RefusedQuota {
+                model: Some("glm-5".to_owned()),
+                status: Some("exhausted".to_owned()),
+                used_percent: Some(100.0),
+                resets_at_unix_ms: Some(reset),
+                shared_models: Vec::new(),
+            }),
+            ..QuotaRefusal::default()
+        };
+        let shown = snapshot_from_refusal(&glm);
+        assert!(!shown.blocked);
+        assert_eq!(shown.groups[0].models.as_deref(), Some("glm-5"));
+        assert_eq!(shown.groups[0].meters[0].status, MeterStatus::Exhausted);
+        cache.observe("codebuddy", shown, now);
+        assert!(cache.latest("codebuddy").is_none());
+        assert!(cache.observed("codebuddy").is_some());
+
+        // A used-up cycle speaks for every model.
+        let cycle = QuotaRefusal {
+            exceeded: Some(QuotaExceeded {
+                cycle_end_unix_ms: Some(reset),
+                ..QuotaExceeded::default()
+            }),
+            ..glm
+        };
+        cache.observe("codebuddy", snapshot_from_refusal(&cycle), now);
+        let routed = cache.latest("codebuddy").expect("account-wide quota");
+        assert!(routed.snapshot.blocked);
+        assert!(routed.snapshot.groups.iter().all(|g| g.models.is_none()));
+    }
 }
