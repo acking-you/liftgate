@@ -1497,23 +1497,6 @@ function demoQuota(now: number, refresh: boolean): QuotaReport {
           ],
         },
       },
-      {
-        provider_id: "grok-bot",
-        display_name: "Grok Bot (Cursor RPC)",
-        driver: "grok_bot",
-        fetched_at_unix_ms: fetched,
-        cached: !refresh,
-        snapshot: {
-          plan: "Cursor Pro",
-          groups: [
-            {
-              id: "grok-bot",
-              label: "Grok Bot",
-              meters: [{ id: "period", window_mins: 43_200, remaining: 0.72, resets_at_unix_ms: now + 240 * HOUR, status: "active" }],
-            },
-          ],
-        },
-      },
     ],
   };
 }
@@ -2402,7 +2385,7 @@ export function createDemoClient(): GatewayClient {
   };
 
   const wait = <T,>(value: T, ms = 120): Promise<T> =>
-    new Promise((resolve) => globalThis.setTimeout(() => resolve(value), ms));
+    new Promise((resolve) => window.setTimeout(() => resolve(value), ms));
 
   return {
     demo: true,
@@ -2540,9 +2523,7 @@ export function createDemoClient(): GatewayClient {
       });
     },
     providerTemplates() {
-      const builtins = DEMO_PROVIDERS.filter((p) =>
-        ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot"].includes(p.id),
-      );
+      const builtins = DEMO_PROVIDERS.filter((p) => ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot"].includes(p.id));
       const suggest = (base: string): string => {
         let n = 2;
         while (DEMO_PROVIDERS.some((x) => x.id === `${base}-${n}`)) n++;
@@ -2561,13 +2542,7 @@ export function createDemoClient(): GatewayClient {
             display_name: p.display_name,
             enabled: true,
             endpoint: p.endpoint ?? null,
-            auth:
-              p.driver === "openai_responses" ||
-              p.driver === "anthropic_messages" ||
-              p.driver === "google_gemini" ||
-              p.driver === "grok_bot"
-                ? { kind: "stored" as const }
-                : { kind: "none" as const },
+            auth: { kind: "none" as const },
             force_direct_proxy: false,
             default_model: p.default_model,
           },
@@ -2636,13 +2611,7 @@ export function createDemoClient(): GatewayClient {
         id: profile.id,
         display_name: profile.display_name || profile.id,
         driver: profile.driver,
-        family:
-          profile.driver === "agy_acp" ||
-          profile.driver === "codex_app_server" ||
-          profile.driver === "grok_acp" ||
-          profile.driver === "grok_bot"
-            ? "stateful_session"
-            : "stateless_http",
+        family: profile.driver === "agy_acp" || profile.driver === "codex_app_server" || profile.driver === "grok_acp" || profile.driver === "grok_bot" ? "stateful_session" : "stateless_http",
         wire_protocol: profile.driver,
         tool_wire_mode: "native_api_tools",
         enabled: profile.enabled,
@@ -2907,20 +2876,24 @@ export function createDemoClient(): GatewayClient {
       if (!p) return Promise.reject(new ApiError(404, `unknown provider \`${providerId}\``));
       if (!p.enabled) return Promise.reject(new ApiError(403, `provider \`${providerId}\` is disabled`));
       const window = (id: string): number => (id.startsWith("claude") ? 200_000 : id.startsWith("gpt-oss") ? 128_000 : 1_048_576);
+      if (p.driver === "grok_bot") {
+        return wait(
+          [
+            { id: "grok-bot-auto", name: "Grok Bot Auto", contextWindow: 256_000, maxOutputTokens: 65_536 },
+            { id: "grok-bot-chat", name: "Grok Bot Chat", contextWindow: 256_000, maxOutputTokens: 65_536 },
+          ],
+          260,
+        );
+      }
       const cards =
         p.driver === "agy_acp"
           ? MODELS.map((model) => ({ id: model.modelId, name: model.name, contextWindow: window(model.modelId), maxOutputTokens: 65_536 }))
-          : p.driver === "grok_bot"
-            ? [
-                { id: "grok-bot-auto", name: "Grok Bot Auto", contextWindow: 256_000, maxOutputTokens: 65_536 },
-                { id: "grok-bot-chat", name: "Grok Bot Chat", contextWindow: 256_000, maxOutputTokens: 65_536 },
-              ]
-            : [...new Set([p.default_model, p.fast_model, p.title_model].filter((id): id is string => !!id))].map((id) => ({
-                id,
-                name: "",
-                contextWindow: 400_000,
-                maxOutputTokens: 128_000,
-              }));
+          : [...new Set([p.default_model, p.fast_model, p.title_model].filter((id): id is string => !!id))].map((id) => ({
+              id,
+              name: "",
+              contextWindow: 400_000,
+              maxOutputTokens: 128_000,
+            }));
       return wait(cards, 260);
     },
 
