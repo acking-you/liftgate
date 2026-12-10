@@ -392,13 +392,17 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
     use liftgate_harness::ResolvedCommand;
 
     let fake_tool = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
-    let no_npm_root = |_: &std::path::Path| None;
-    let linux_npm_root =
-        |_: &std::path::Path| Some(PathBuf::from("/home/user/.local/lib/node_modules"));
-    let win_npm_root = |_: &std::path::Path| {
-        Some(PathBuf::from(
-            r"C:\Users\dev\AppData\Roaming\npm\node_modules",
-        ))
+    let no_global_root = |_: &str, _: &std::path::Path| None;
+    let linux_roots = |manager: &str, _: &std::path::Path| match manager {
+        "npm" => Some(PathBuf::from("/home/user/.local/lib/node_modules")),
+        "pnpm" => Some(PathBuf::from(
+            "/home/user/.local/share/pnpm/global/5/node_modules",
+        )),
+        "bun" => Some(PathBuf::from("/home/user/.bun/install/global/node_modules")),
+        _ => None,
+    };
+    let win_npm_root = |manager: &str, _: &std::path::Path| {
+        (manager == "npm").then(|| PathBuf::from(r"C:\Users\dev\AppData\Roaming\npm\node_modules"))
     };
 
     // npm global install (same-root positive control)
@@ -412,7 +416,7 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
         AutoUpdateTarget::Claude,
         &npm_claude,
         fake_tool,
-        linux_npm_root,
+        linux_roots,
     );
     assert_eq!(
         res,
@@ -426,7 +430,7 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
         ))
     );
 
-    // pnpm global install
+    // pnpm global install (same-root positive control)
     let pnpm_claude = ResolvedCommand {
         program: PathBuf::from(
             "/home/user/.local/share/pnpm/global/5/node_modules/@anthropic-ai/claude-code/cli.js",
@@ -437,7 +441,7 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
         AutoUpdateTarget::Claude,
         &pnpm_claude,
         fake_tool,
-        no_npm_root,
+        linux_roots,
     );
     assert_eq!(
         res,
@@ -451,7 +455,7 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
         ))
     );
 
-    // bun global install
+    // bun global install (same-root positive control)
     let bun_claude = ResolvedCommand {
         program: PathBuf::from(
             "/home/user/.bun/install/global/node_modules/@anthropic-ai/claude-code/cli.js",
@@ -462,7 +466,7 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
         AutoUpdateTarget::Claude,
         &bun_claude,
         fake_tool,
-        no_npm_root,
+        linux_roots,
     );
     assert_eq!(
         res,
@@ -510,7 +514,7 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
         AutoUpdateTarget::Claude,
         &native_claude,
         fake_tool,
-        linux_npm_root,
+        linux_roots,
     );
     assert_eq!(res, None);
 
@@ -523,7 +527,7 @@ fn claude_package_manager_fallback_handles_npm_pnpm_bun_and_skips_native_install
         AutoUpdateTarget::Claude,
         &brew_claude,
         fake_tool,
-        no_npm_root,
+        no_global_root,
     );
     assert_eq!(
         res,
@@ -542,8 +546,14 @@ fn claude_package_manager_fallback_returns_none_when_owning_manager_is_missing()
     let without = |missing: &'static str| {
         move |name: &str| (name != missing).then(|| PathBuf::from(format!("/usr/bin/{name}")))
     };
-    let linux_npm_root =
-        |_: &std::path::Path| Some(PathBuf::from("/home/user/.local/lib/node_modules"));
+    let linux_roots = |manager: &str, _: &std::path::Path| match manager {
+        "npm" => Some(PathBuf::from("/home/user/.local/lib/node_modules")),
+        "pnpm" => Some(PathBuf::from(
+            "/home/user/.local/share/pnpm/global/5/node_modules",
+        )),
+        "bun" => Some(PathBuf::from("/home/user/.bun/install/global/node_modules")),
+        _ => None,
+    };
 
     // pnpm-owned Claude must not fall through to npm or bun when pnpm is missing
     let pnpm_claude = ResolvedCommand {
@@ -557,7 +567,7 @@ fn claude_package_manager_fallback_returns_none_when_owning_manager_is_missing()
             AutoUpdateTarget::Claude,
             &pnpm_claude,
             without("pnpm"),
-            linux_npm_root,
+            linux_roots,
         ),
         None
     );
@@ -574,7 +584,7 @@ fn claude_package_manager_fallback_returns_none_when_owning_manager_is_missing()
             AutoUpdateTarget::Claude,
             &bun_claude,
             without("bun"),
-            linux_npm_root,
+            linux_roots,
         ),
         None
     );
@@ -591,7 +601,7 @@ fn claude_package_manager_fallback_returns_none_when_owning_manager_is_missing()
             AutoUpdateTarget::Claude,
             &npm_claude,
             without("npm"),
-            linux_npm_root,
+            linux_roots,
         ),
         None
     );
@@ -606,7 +616,7 @@ fn claude_package_manager_fallback_returns_none_when_owning_manager_is_missing()
             AutoUpdateTarget::Claude,
             &brew_claude,
             without("brew"),
-            linux_npm_root,
+            linux_roots,
         ),
         None
     );
@@ -630,7 +640,7 @@ fn claude_npm_fallback_requires_matching_global_root() {
         AutoUpdateTarget::Claude,
         &prefix_a_claude,
         fake_tool,
-        |_| {
+        |_, _| {
             Some(PathBuf::from(
                 "/home/user/.nvm/versions/node/v20/lib/node_modules",
             ))
@@ -653,7 +663,7 @@ fn claude_npm_fallback_requires_matching_global_root() {
         AutoUpdateTarget::Claude,
         &prefix_a_claude,
         fake_tool,
-        |_| {
+        |_, _| {
             Some(PathBuf::from(
                 "/home/user/.nvm/versions/node/v22/lib/node_modules",
             ))
@@ -672,7 +682,7 @@ fn claude_npm_fallback_requires_matching_global_root() {
         AutoUpdateTarget::Claude,
         &project_local_claude,
         fake_tool,
-        |_| Some(PathBuf::from("/home/user/.local/lib/node_modules")),
+        |_, _| Some(PathBuf::from("/home/user/.local/lib/node_modules")),
     );
     assert_eq!(res, None);
 
@@ -681,7 +691,7 @@ fn claude_npm_fallback_requires_matching_global_root() {
         AutoUpdateTarget::Claude,
         &prefix_a_claude,
         fake_tool,
-        |_| None,
+        |_, _| None,
     );
     assert_eq!(res, None);
 
@@ -696,11 +706,128 @@ fn claude_npm_fallback_requires_matching_global_root() {
         AutoUpdateTarget::Claude,
         &win_local_claude,
         fake_tool,
-        |_| {
+        |_, _| {
             Some(PathBuf::from(
                 r"C:\Users\dev\AppData\Roaming\npm\node_modules",
             ))
         },
     );
     assert_eq!(res, None);
+}
+
+#[test]
+fn claude_pnpm_and_bun_fallbacks_require_verified_global_ownership() {
+    use crate::harness_runner::detect_package_manager_fallback_with;
+    use liftgate_harness::ResolvedCommand;
+
+    let fake_tool = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
+    let global_roots = |manager: &str, _: &std::path::Path| match manager {
+        "pnpm" => Some(PathBuf::from(
+            "/home/user/.local/share/pnpm/global/5/node_modules",
+        )),
+        "bun" => Some(PathBuf::from("/home/user/.bun/install/global/node_modules")),
+        _ => None,
+    };
+
+    // Verified global pnpm store path (canonicalized symlink target inside pnpm global root)
+    let global_pnpm_store_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/home/user/.local/share/pnpm/global/5/node_modules/.pnpm/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &global_pnpm_store_claude,
+            fake_tool,
+            global_roots,
+        ),
+        Some((
+            PathBuf::from("/usr/bin/pnpm"),
+            vec![
+                "add".to_owned(),
+                "-g".to_owned(),
+                "@anthropic-ai/claude-code@latest".to_owned(),
+            ],
+        ))
+    );
+
+    // Verified global Bun isolated store path inside Bun's global root
+    let global_bun_store_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/home/user/.bun/install/global/node_modules/.bun/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &global_bun_store_claude,
+            fake_tool,
+            global_roots,
+        ),
+        Some((
+            PathBuf::from("/usr/bin/bun"),
+            vec![
+                "install".to_owned(),
+                "-g".to_owned(),
+                "@anthropic-ai/claude-code@latest".to_owned(),
+            ],
+        ))
+    );
+
+    // Project-local pnpm install must NOT trigger a global pnpm update
+    let local_pnpm_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/home/user/workspace/project/node_modules/.pnpm/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &local_pnpm_claude,
+            fake_tool,
+            global_roots,
+        ),
+        None
+    );
+
+    // Project-local isolated Bun install must NOT trigger a global Bun update
+    let local_bun_claude = ResolvedCommand {
+        program: PathBuf::from(
+            "/home/user/workspace/project/node_modules/.bun/@anthropic-ai+claude-code@2.1.334/node_modules/@anthropic-ai/claude-code/cli.js",
+        ),
+        prefix_args: Vec::new(),
+    };
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &local_bun_claude,
+            fake_tool,
+            global_roots,
+        ),
+        None
+    );
+
+    // Unresolvable pnpm/bun global root must skip fallback
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &global_pnpm_store_claude,
+            fake_tool,
+            |_, _| None,
+        ),
+        None
+    );
+    assert_eq!(
+        detect_package_manager_fallback_with(
+            AutoUpdateTarget::Claude,
+            &global_bun_store_claude,
+            fake_tool,
+            |_, _| None,
+        ),
+        None
+    );
 }
