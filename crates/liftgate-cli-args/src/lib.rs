@@ -339,8 +339,8 @@ pub struct ServeArgs {
     #[arg(long, env = "AGY_UI_DIR")]
     pub ui_dir: Option<PathBuf>,
 
-    /// Outbound proxy URL forced into `agy` (`http://...`, `socks5://...`, port `7890`, or `off`).
-    /// Defaults to `~/.liftgate/settings.json` (`none` / direct connection by default).
+    /// Default outbound proxy for this run in place of the saved one (`http://...`,
+    /// `socks5://...`, port `7890`, a saved proxy's ID, or `off`).
     #[arg(long, env = "AGY_PROXY")]
     pub agy_proxy: Option<String>,
 

@@ -114,6 +114,14 @@ export interface ProviderTelemetrySummary {
   shares_sign_in_with?: string[];
   /** The gateway can open this instance's official CLI sign-in in a terminal on its host. */
   native_login?: boolean;
+  /** The saved proxy it uses (`proxies.json`). */
+  proxy_id?: string | null;
+  /** A proxy URL of its own, masked. */
+  configured_proxy?: string | null;
+  /** It uses no proxy, even when a default is set. */
+  force_direct_proxy?: boolean;
+  /** The proxy its requests go through now, masked; null when direct. */
+  effective_proxy?: string | null;
 }
 
 /** What removing an instance did with the directory it kept its sign-in in. */
@@ -163,6 +171,7 @@ export interface ProviderProfile {
   /** Signs in with the CLI's default state, like the built-in instance (set on its forks). */
   cli_default_state?: boolean;
   auth: ProviderAuth;
+  proxy_id?: string | null;
   proxy?: string | null;
   force_direct_proxy: boolean;
   default_model: string;
@@ -179,6 +188,7 @@ export interface ProviderDetail {
   builtin: boolean;
   has_stored_key: boolean;
   status: ProviderReadiness | null;
+  effective_proxy?: string | null;
   resolved_data_dir?: string | null;
   isolated_state?: boolean;
   catalog: ProviderModelEntry[];
@@ -1353,4 +1363,38 @@ export interface ProviderModelCard {
   name: string;
   contextWindow: number | null;
   maxOutputTokens: number | null;
+}
+
+/** A saved outbound proxy (`proxies.json`); the password in `url` is masked. */
+export interface ProxyView {
+  id: string;
+  name: string;
+  url: string;
+  has_credentials: boolean;
+  is_default: boolean;
+}
+
+/** `GET /api/proxies`. */
+export interface ProxyOverview {
+  default_proxy_id: string | null;
+  /** The default the gateway was started with (`--agy-proxy`), until one is chosen here. */
+  startup_proxy?: string | null;
+  /** The host's system proxy, masked, to offer saving it. */
+  system_proxy?: string | null;
+  proxies: ProxyView[];
+}
+
+/** How an instance reaches its upstream (`PUT /api/proxies/providers/{id}`). */
+export type InstanceProxy =
+  | { mode: "default" }
+  | { mode: "direct" }
+  | { mode: "saved"; proxy_id: string }
+  | { mode: "url"; url: string };
+
+/** `POST /api/proxies/test`. */
+export interface ProxyTestResult {
+  ok: boolean;
+  status: number | null;
+  latency_ms: number;
+  error: "timeout" | "unreachable" | "upstream_error" | null;
 }

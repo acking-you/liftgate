@@ -17,6 +17,7 @@ import { useI18n } from "@/lib/i18n";
 import { PROVIDER_ID_PATTERN, loginCommand } from "@/lib/provider";
 import type {
   OptimizationPolicy,
+  ProxyView,
   ProviderDriverKind,
   ProviderModelEntry,
   ProviderProbeFailure,
@@ -31,7 +32,6 @@ export type EditorTarget =
   | { kind: "edit"; id: string };
 
 type AuthKind = "none" | "env" | "stored";
-type ProxyMode = "inherit" | "direct" | "custom";
 type OptChoice = "inherit" | "optimized" | "passthrough";
 type EditorTab = "connection" | "models" | "advanced";
 
@@ -49,7 +49,8 @@ interface Draft {
   defaultModel: string;
   fastModel: string;
   titleModel: string;
-  proxyMode: ProxyMode;
+  /** `default`, `direct`, `url` or `saved:<id>`. */
+  proxy: string;
   proxyUrl: string;
   opt: OptChoice;
   nativeSearch: boolean | undefined;
@@ -113,7 +114,13 @@ function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
     defaultModel: profile.default_model,
     fastModel: profile.fast_model ?? "",
     titleModel: profile.title_model ?? "",
-    proxyMode: profile.force_direct_proxy ? "direct" : profile.proxy ? "custom" : "inherit",
+    proxy: profile.force_direct_proxy
+      ? "direct"
+      : profile.proxy_id
+        ? `saved:${profile.proxy_id}`
+        : profile.proxy
+          ? "url"
+          : "default",
     proxyUrl: profile.proxy ?? "",
     opt: optChoice(profile.optimization),
     nativeSearch: boolExtra("supports_native_web_search"),
@@ -139,8 +146,9 @@ function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
         : d.authKind === "stored"
           ? { kind: "stored" }
           : { kind: "none" },
-    proxy: d.proxyMode === "custom" ? d.proxyUrl.trim() || null : null,
-    force_direct_proxy: d.proxyMode === "direct",
+    proxy_id: d.proxy.startsWith("saved:") ? d.proxy.slice("saved:".length) : null,
+    proxy: d.proxy === "url" ? d.proxyUrl.trim() || null : null,
+    force_direct_proxy: d.proxy === "direct",
     default_model: d.defaultModel.trim(),
     fast_model: d.fastModel.trim() || null,
     title_model: d.titleModel.trim() || null,
@@ -206,6 +214,7 @@ export function ProviderEditor({
   const [resolvedDataDir, setResolvedDataDir] = useState<string | null>(null);
   const [idTouched, setIdTouched] = useState(false);
   const [nameTouched, setNameTouched] = useState(false);
+  const [savedProxies, setSavedProxies] = useState<ProxyView[]>([]);
   const isNew = target?.kind === "new";
   const custom = target?.kind === "new" && target.customEndpoint === true;
 
@@ -219,6 +228,11 @@ export function ProviderEditor({
     setIdTouched(false);
     setNameTouched(false);
     setTab("connection");
+    // A gateway without saved proxies offers the rest.
+    client
+      .proxies()
+      .then((overview) => !cancelled && setSavedProxies(overview.proxies))
+      .catch(() => !cancelled && setSavedProxies([]));
     const load = async (): Promise<void> => {
       try {
         if (target.kind === "edit") {
@@ -605,17 +619,22 @@ export function ProviderEditor({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-2">
               <span className="lg-label">{t.proxy}</span>
-              <Segmented<ProxyMode>
+              <Select
                 ariaLabel={t.proxy}
-                value={draft.proxyMode}
-                onChange={(proxyMode) => patch({ proxyMode })}
+                value={draft.proxy}
+                onChange={(proxy) => patch({ proxy })}
                 options={[
-                  { value: "inherit", label: t.proxyInherit },
+                  { value: "default", label: t.proxyInherit },
                   { value: "direct", label: t.proxyDirect },
-                  { value: "custom", label: t.proxyCustom },
+                  ...savedProxies.map((px) => ({ value: `saved:${px.id}`, label: px.name })),
+                  ...(draft.proxy.startsWith("saved:") &&
+                  !savedProxies.some((px) => `saved:${px.id}` === draft.proxy)
+                    ? [{ value: draft.proxy, label: draft.proxy.slice("saved:".length) }]
+                    : []),
+                  { value: "url", label: t.proxyCustom },
                 ]}
               />
-              {draft.proxyMode === "custom" && (
+              {draft.proxy === "url" && (
                 <input
                   className="lg-input lg-num w-full"
                   value={draft.proxyUrl}

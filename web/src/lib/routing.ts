@@ -86,14 +86,6 @@ export class RoutingApi {
     return this.send("/api/settings/default-model", { method: "PUT", body: { model, force } }) as Promise<{ default_model: string }>;
   }
 
-  proxy(): Promise<{ proxy: string | null }> {
-    return this.get("/api/settings/proxy");
-  }
-
-  setProxy(proxy: string | null): Promise<{ proxy: string | null }> {
-    return this.send("/api/settings/proxy", { method: "PUT", body: { proxy } }) as Promise<{ proxy: string | null }>;
-  }
-
   settings(): Promise<RoutingSettings> {
     return this.get("/api/routing/settings");
   }

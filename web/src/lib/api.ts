@@ -34,6 +34,9 @@ import type {
   UsageSeriesResponse,
   UsageSummary,
   QuotaEstimateReport,
+  InstanceProxy,
+  ProxyOverview,
+  ProxyTestResult,
 } from "@/types/telemetry";
 import type { AgentGuide } from "@/types/guide";
 import { MAX_SSE_PENDING_CHARS, probeEvents, splitSseFrames } from "@/lib/probe-sse";
@@ -161,6 +164,20 @@ export interface GatewayClient {
    */
   removeProvider(providerId: string, purge?: boolean): Promise<RemoveProviderResult>;
   setProviderEnabled(providerId: string, enabled: boolean): Promise<{ ok: boolean }>;
+
+  /** Saved outbound proxies (`GET /api/proxies`). */
+  proxies(): Promise<ProxyOverview>;
+  /** Saves a proxy; its ID is made from the name. */
+  createProxy(proxy: { name: string; url: string }): Promise<ProxyOverview>;
+  /** Renames a saved proxy or changes its address (its masked address keeps the password). */
+  updateProxy(id: string, edit: { name: string; url: string }): Promise<ProxyOverview>;
+  /** Deletes a saved proxy; instances using it move to the default proxy. */
+  deleteProxy(id: string): Promise<ProxyOverview>;
+  /** Makes a saved proxy the default, or `null` for none. */
+  setDefaultProxy(id: string | null): Promise<ProxyOverview>;
+  /** Whether a request through the proxy reaches the internet. */
+  testProxy(target: { proxy_id?: string; url?: string }): Promise<ProxyTestResult>;
+  setInstanceProxy(providerId: string, proxy: InstanceProxy): Promise<ProxyOverview>;
 
   /** Calls changed after `since` (every retained call when omitted). */
   toolCalls(since?: number): Promise<ToolCallsResponse>;
@@ -578,6 +595,37 @@ export class HttpGatewayClient implements GatewayClient {
     return this.request("/api/telemetry/providers/enabled", {
       method: "POST",
       body: { provider_id: providerId, enabled },
+    });
+  }
+
+  proxies(): Promise<ProxyOverview> {
+    return this.request("/api/proxies");
+  }
+
+  createProxy(proxy: { name: string; url: string }): Promise<ProxyOverview> {
+    return this.request("/api/proxies", { method: "POST", body: proxy });
+  }
+
+  updateProxy(id: string, edit: { name: string; url: string }): Promise<ProxyOverview> {
+    return this.request(`/api/proxies/${encodeURIComponent(id)}`, { method: "PUT", body: edit });
+  }
+
+  deleteProxy(id: string): Promise<ProxyOverview> {
+    return this.request(`/api/proxies/${encodeURIComponent(id)}?force=true`, { method: "DELETE" });
+  }
+
+  setDefaultProxy(id: string | null): Promise<ProxyOverview> {
+    return this.request("/api/proxies/default", { method: "PUT", body: { proxy_id: id } });
+  }
+
+  testProxy(target: { proxy_id?: string; url?: string }): Promise<ProxyTestResult> {
+    return this.request("/api/proxies/test", { method: "POST", body: target });
+  }
+
+  setInstanceProxy(providerId: string, proxy: InstanceProxy): Promise<ProxyOverview> {
+    return this.request(`/api/proxies/providers/${encodeURIComponent(providerId)}`, {
+      method: "PUT",
+      body: proxy,
     });
   }
 

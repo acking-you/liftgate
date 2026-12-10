@@ -2,15 +2,16 @@ use super::*;
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct ProxyArgs {
-    /// Proxy URL (`http://127.0.0.1:7890`, `socks5://127.0.0.1:1080`), port shorthand (`7890`),
-    /// `status` (show without saving), `system` (import OS/env proxy), or `off` / `clear` / `none` (disable proxy).
+    /// The default proxy: a saved proxy's ID, a URL (`http://127.0.0.1:7890`,
+    /// `socks5://127.0.0.1:1080`) or port (`7890`) saved as a new one, `system` (the OS/env proxy),
+    /// `off` / `clear` / `none` (no default), or `status` (show without saving).
     pub target: Option<String>,
 
-    /// Clear the configured proxy so `agy` connects directly (default behavior).
+    /// Leave no default proxy, so instances that follow it connect directly.
     #[arg(long, visible_aliases = ["clear", "unset", "disable"])]
     pub off: bool,
 
-    /// Detect and save the current system or shell proxy for `agy`.
+    /// Save the current system or shell proxy and make it the default.
     #[arg(long)]
     pub from_system: bool,
 
@@ -519,7 +520,8 @@ pub struct ProviderAddArgs {
     #[arg(long, conflicts_with_all = ["api_key_env", "api_key_stdin"])]
     pub clear_auth: bool,
 
-    /// Outbound proxy for this provider (`http://…`, `socks5://…`, a port such as `7890`, `direct`, or `inherit`).
+    /// Outbound proxy for this provider: a saved proxy's ID, a URL (`http://…`, `socks5://…`) or
+    /// port (`7890`) of its own, `direct`, or `inherit` (the default proxy).
     #[arg(long)]
     pub proxy: Option<String>,
 

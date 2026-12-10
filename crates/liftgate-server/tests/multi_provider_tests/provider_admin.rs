@@ -286,3 +286,142 @@ async fn model_listings_report_public_windows_and_500k_harness_windows_with_over
     assert_eq!(carbon["auto_compact_token_limit"], 425_000);
     assert_eq!(entry("gemini-4-argon")["context_window"], 700_000);
 }
+
+#[tokio::test]
+async fn proxy_endpoints_keep_passwords_to_themselves_and_guard_writes() {
+    let root = std::env::temp_dir().join(format!("lg-srv-proxies-{}", uuid::Uuid::new_v4()));
+    let registry = ProviderRuntimeRegistry::load_from_dir(
+        &root,
+        &liftgate_types::config::ModelId::fallback_primary(),
+        None,
+    )
+    .unwrap();
+    let (router, telemetry) = build_test_router(registry, None);
+    let send = |method: &str, uri: &str, origin: &str, body: Option<Value>| {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "127.0.0.1:8787")
+            .header("origin", origin)
+            .header("content-type", "application/json")
+            .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+            .unwrap();
+        let (router, call) = (router.clone(), format!("{method} {uri}"));
+        async move {
+            let resp = router.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            assert!(!text.contains("s3cret"), "{call} leaked a password: {text}");
+            (
+                status,
+                serde_json::from_str::<Value>(&text).unwrap_or(Value::Null),
+            )
+        }
+    };
+    let own = "http://127.0.0.1:8787";
+    let hk = json!({ "name": "HK Edge", "url": "http://alice:s3cret@10.0.0.2:8080" });
+
+    // Another site's page can neither change nor read the proxies.
+    assert_eq!(
+        send(
+            "POST",
+            "/api/proxies",
+            "https://evil.example",
+            Some(hk.clone())
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        send("GET", "/api/proxies", "https://evil.example", None)
+            .await
+            .0,
+        StatusCode::FORBIDDEN
+    );
+
+    let (status, body) = send("POST", "/api/proxies", own, Some(hk.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["proxies"][0]["id"], "hk-edge");
+    assert_eq!(body["proxies"][0]["url"], "http://alice:***@10.0.0.2:8080");
+    let (status, body) = send(
+        "POST",
+        "/api/proxies",
+        own,
+        Some(json!({ "id": "hk-edge", "url": "7890" })),
+    )
+    .await;
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("proxy_exists"))
+    );
+    // A bad address is refused without being repeated.
+    let (status, _) = send(
+        "POST",
+        "/api/proxies",
+        own,
+        Some(json!({ "url": "http://alice:s3cret@ bad" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The masked address sent back keeps the password.
+    let edit = json!({ "name": "HK", "url": "http://alice:***@10.0.0.2:8080" });
+    assert_eq!(
+        send("PUT", "/api/proxies/hk-edge", own, Some(edit)).await.0,
+        StatusCode::OK
+    );
+    // A masked password never follows the address to another endpoint.
+    let elsewhere = json!({ "url": "http://alice:***@10.0.0.3:8080" });
+    let (status, body) = send("PUT", "/api/proxies/hk-edge", own, Some(elsewhere)).await;
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (StatusCode::BAD_REQUEST, &json!("proxy_password_masked"))
+    );
+    let id = liftgate_types::config::ProxyId::try_new("hk-edge").unwrap();
+    let stored = telemetry.provider_registry().proxy_url(&id).unwrap();
+    assert_eq!(stored.as_str(), "http://alice:s3cret@10.0.0.2:8080");
+
+    // A string names a saved proxy; only `null` leaves no default.
+    let set_default = |id: Value| {
+        send(
+            "PUT",
+            "/api/proxies/default",
+            own,
+            Some(json!({ "proxy_id": id })),
+        )
+    };
+    assert_eq!(
+        set_default(json!("hk-edge")).await.1["default_proxy_id"],
+        "hk-edge"
+    );
+    assert_eq!(set_default(json!("off")).await.0, StatusCode::BAD_REQUEST);
+    assert!(set_default(Value::Null).await.1["default_proxy_id"].is_null());
+
+    let saved = json!({ "mode": "saved", "proxy_id": "hk-edge" });
+    assert_eq!(
+        send("PUT", "/api/proxies/providers/openai", own, Some(saved))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (_, detail) = send("GET", "/api/telemetry/providers/openai", own, None).await;
+    assert_eq!(detail["effective_proxy"], "http://alice:***@10.0.0.2:8080");
+
+    // In use: refused, unless forced, which moves `openai` to the default (none here).
+    let (status, body) = send("DELETE", "/api/proxies/hk-edge", own, None).await;
+    assert_eq!(
+        (status, &body["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("proxy_in_use"))
+    );
+    assert_eq!(
+        send("DELETE", "/api/proxies/hk-edge?force=true", own, None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let (_, detail) = send("GET", "/api/telemetry/providers/openai", own, None).await;
+    assert!(detail["effective_proxy"].is_null(), "{detail}");
+    let _ = std::fs::remove_dir_all(&root);
+}

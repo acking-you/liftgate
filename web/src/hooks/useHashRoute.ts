@@ -11,6 +11,7 @@ export const VIEW_IDS = [
   "sessions",
   "models",
   "providers",
+  "proxies",
   "routing",
   "agents",
   "optimization",

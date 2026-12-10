@@ -22,6 +22,7 @@ import {
   Settings2,
   Sparkles,
   Terminal,
+  Waypoints,
   Wrench,
 } from "lucide-react";
 import { LiftgateMark } from "@/components/Brand";
@@ -46,6 +47,7 @@ import { RoutingView } from "@/views/Routing";
 import { OptimizationView } from "@/views/Optimization";
 import { LaunchersView } from "@/views/Launchers";
 import { ProvidersView } from "@/views/Providers";
+import { ProxiesView } from "@/views/Proxies";
 import { SessionsView } from "@/views/Sessions";
 import { ToolCallsView } from "@/views/ToolCalls";
 import { SchedulerView } from "@/views/Scheduler";
@@ -75,6 +77,7 @@ const NAV: ReadonlyArray<{ group: "observe" | "infra"; items: ReadonlyArray<NavI
     group: "infra",
     items: [
       { id: "providers", icon: Network },
+      { id: "proxies", icon: Waypoints },
       { id: "routing", icon: Route },
       { id: "agents", icon: Bot },
       { id: "optimization", icon: SlidersHorizontal },
@@ -306,6 +309,7 @@ export function App(): React.JSX.Element {
           {view === "sessions" && <SessionsView arg={arg} navigate={navigate} />}
           {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
           {view === "launchers" && <LaunchersView />}
+          {view === "proxies" && <ProxiesView />}
           {view === "routing" && <RoutingView />}
           {view === "agents" && <AgentsView arg={arg} navigate={navigate} />}
           {view === "optimization" && <OptimizationView />}

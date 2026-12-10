@@ -11,7 +11,6 @@ use liftgate_server::{
     error::AcpError,
     job::install_panic_cleanup_hook as install_server_panic_hook,
     platform::{prepare_isolated_session_cwd, wait_for_shutdown_signal},
-    provider_runtime::ProviderRuntimeRegistry,
     routes::{
         AdminShutdownHandle, AppState, EmbeddedUiAsset, build_router_with_launchers, serve_router,
     },
@@ -33,7 +32,7 @@ use crate::daemon::{
 use crate::error::CliError;
 use crate::state::{
     DaemonPhase, StatePaths, format_connect_url, resolve_effective_agy_auto_update,
-    resolve_effective_agy_bin, resolve_effective_agy_proxy, resolve_effective_capture_full_context,
+    resolve_effective_agy_bin, resolve_effective_capture_full_context,
     resolve_effective_lg_auto_update, resolve_effective_low_cache_capture_payload,
     resolve_effective_low_cache_threshold_bps, resolve_effective_max_context_capture_mib,
     resolve_effective_max_context_captures, resolve_effective_max_low_cache_records,
@@ -188,7 +187,6 @@ async fn serve(
     )?;
 
     let settings = state_paths.read_settings()?;
-    let agy_proxy = resolve_effective_agy_proxy(args.agy_proxy.as_deref(), &settings)?;
     let lg_auto_update_enabled =
         resolve_effective_lg_auto_update(args.lg_auto_update, args.no_lg_auto_update, &settings);
     let auto_update_enabled =
@@ -216,14 +214,19 @@ async fn serve(
     let max_context_capture_mib =
         resolve_effective_max_context_capture_mib(args.max_context_capture_mib, &settings)?;
     let context_capture_dir = state_paths.ensure_context_capture_dir()?;
-    let provider_registry = Arc::new(
-        ProviderRuntimeRegistry::load_from_dir(
-            state_paths.root(),
-            &default_model,
-            agy_proxy.clone(),
-        )
-        .map_err(|source| CliError::ProviderRegistry { source })?,
-    );
+    let provider_registry = Arc::new(crate::provider_cmd::load_registry_with_proxy(
+        state_paths,
+        &default_model,
+        args.agy_proxy.as_deref(),
+    )?);
+    let agy_proxy = provider_registry.default_proxy();
+    // The default backend is the built-in `agy` instance, with its own proxy choice.
+    let builtin_agy_proxy = provider_registry
+        .profile(&liftgate_types::provider::ProviderId::agy())
+        .map_or_else(
+            || agy_proxy.clone(),
+            |p| provider_registry.effective_proxy_for(&p),
+        );
     let allow_missing_agy = provider_registry.config_snapshot().active_provider.as_str() != "agy"
         || std::env::var(ENV_ALLOW_NO_AGY).as_deref() == Ok("1");
     let maybe_binary_path = if managed.is_some() {
@@ -300,7 +303,7 @@ async fn serve(
                 session_cwd,
                 spill_dir: Some(spill_dir.clone()),
                 limits,
-                agy_proxy: agy_proxy.clone(),
+                agy_proxy: builtin_agy_proxy.clone(),
                 auto_update_enabled,
                 home: None,
             })
@@ -434,7 +437,7 @@ async fn serve(
         });
     let agy_backends = Arc::new(
         AgyBackendPool::with_factory(Arc::clone(&backend), live_factory)
-            .with_default_proxy(agy_proxy.clone()),
+            .with_default_proxy(builtin_agy_proxy),
     );
 
     let app_state = AppState {
@@ -475,13 +478,20 @@ async fn serve(
     let login_root = state_paths.root().to_path_buf();
     // The sign-in runs the `agy` binary and the proxy this gateway runs the instance with.
     let login_agy_bin = maybe_binary_path;
-    let login_proxy = agy_proxy
-        .as_ref()
-        .map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned());
+    let login_registry = Arc::clone(&provider_registry);
     let router = liftgate_server::routes::DashboardLogin::install(router, move |launch| {
         let Some(exe) = login_exe.clone() else {
             return false;
         };
+        // The sign-in reads the saved proxies itself; only a start-up override is handed over.
+        let env_set = login_registry
+            .startup_proxy()
+            .map(|proxy| {
+                let value = proxy.map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned());
+                ("LIFTGATE_GATEWAY_PROXY".to_owned(), value)
+            })
+            .into_iter()
+            .collect();
         let mut args: Vec<std::ffi::OsString> = vec![
             "--state-dir".into(),
             login_root.clone().into_os_string(),
@@ -506,7 +516,7 @@ async fn serve(
             program: exe,
             args,
             cwd: Some(login_cwd.clone()),
-            env_set: vec![("LIFTGATE_GATEWAY_PROXY".to_owned(), login_proxy.clone())],
+            env_set,
             env_remove: Vec::new(),
             cleanup_files: Vec::new(),
             hold_open_on_exit: true,

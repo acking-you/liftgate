@@ -40,6 +40,14 @@ pub enum PersistError {
         #[source]
         source: std::io::Error,
     },
+
+    /// The lock every process takes for its changes could not be taken: nothing was saved.
+    #[error("failed to lock `{}`", path.display())]
+    Lock {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Reads a cache-like JSON file, treating a missing or unparsable file as absent.

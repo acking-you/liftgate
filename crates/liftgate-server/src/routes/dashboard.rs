@@ -170,6 +170,7 @@ pub(super) async fn no_store_for_private_dashboard_reads(req: Request, next: Nex
         "/api/traces",
         "/api/changesets",
         "/api/routing",
+        "/api/proxies",
     ]
     .iter()
     .any(|prefix| path.starts_with(prefix));

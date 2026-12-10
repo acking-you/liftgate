@@ -332,6 +332,63 @@ pub(crate) fn proxy_body() -> Value {
     })
 }
 
+pub(crate) fn proxy_create_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["url"],
+        "properties": {
+            "name": { "type": "string", "description": "Display name." },
+            "url": { "type": "string", "description": "`http://host:port`, `socks5://host:port`, `host:port` or a port (`7890`)." },
+            "id": { "type": "string", "description": "Lowercase slug; made from `name` when absent." }
+        }
+    })
+}
+
+pub(crate) fn proxy_edit_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string" },
+            "url": { "type": "string", "description": "New address. The masked address sent back unchanged keeps the stored credentials." }
+        }
+    })
+}
+
+pub(crate) fn proxy_default_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "proxy_id": { "type": ["string", "null"], "description": "A saved proxy's id, or null for no default." }
+        }
+    })
+}
+
+pub(crate) fn proxy_test_body() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "proxy_id": { "type": "string", "description": "A saved proxy." },
+            "url": { "type": "string", "description": "An address to test instead; with `proxy_id`, its masked address keeps the stored credentials." }
+        }
+    })
+}
+
+pub(crate) fn provider_proxy_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["mode"],
+        "properties": {
+            "mode": {
+                "type": "string",
+                "enum": ["default", "direct", "saved", "url"],
+                "description": "`default` follows the default proxy, `direct` uses none, `saved` uses `proxy_id`, `url` uses `url`."
+            },
+            "proxy_id": { "type": "string" },
+            "url": { "type": "string" }
+        }
+    })
+}
+
 pub(crate) fn save_as_body() -> Value {
     json!({
         "type": "object",

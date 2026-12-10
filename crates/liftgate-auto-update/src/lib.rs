@@ -32,7 +32,7 @@ pub use ledger::{
     read_ledger_file, write_ledger_file_atomic,
 };
 use liftgate_types::{
-    config::AutoUpdateTarget,
+    config::{AutoUpdateTarget, ProxyUrl},
     telemetry::{AutoUpdateLastOutcome, AutoUpdateTargetTelemetry, AutoUpdateTelemetrySummary},
 };
 pub use report::{SweepReport, SweepStatus, TargetOutcome, TargetReport};
@@ -332,6 +332,9 @@ pub fn update_probed_version(
 ) {
     if let Some(slot) = probed.get_mut(target_slot_index(target)) {
         slot.installed_version = Some(new_version);
+        if let Some(resolved) = resolve_harness_for_target(target) {
+            slot.binary_path = Some(resolved.program.display().to_string());
+        }
     }
 }
 
@@ -389,6 +392,11 @@ pub trait FleetUpdateBackend: Send + Sync {
 
     /// OS process-group / Win32 Job Object supervisor for third-party harness subprocesses.
     fn child_supervisor(&self) -> &dyn ChildGroupSupervisor;
+
+    /// The gateway's default outbound proxy, which harness updaters download through.
+    fn default_proxy(&self) -> Option<ProxyUrl> {
+        None
+    }
 
     /// Probes `lg` and `agy` binary paths and installed versions.
     fn probe_lg_and_agy(
@@ -544,6 +552,7 @@ impl Fleet {
             );
 
             let now_ms = current_unix_ms();
+            let proxy = backend.default_proxy();
             let (result, respawn_exe) = match target {
                 AutoUpdateTarget::Liftgate => backend.run_idle_lg_pass(opts, &stop_rx).await,
                 AutoUpdateTarget::Agy => (backend.run_idle_agy_pass(opts).await, None),
@@ -556,8 +565,11 @@ impl Fleet {
                     harness_runner::gated_pass(
                         target,
                         false,
-                        backend.child_supervisor(),
-                        &stop_rx,
+                        harness_runner::ChildEnv {
+                            supervisor: backend.child_supervisor(),
+                            stop_rx: &stop_rx,
+                            proxy: proxy.as_ref(),
+                        },
                         || backend.evaluate_idle_gate(opts).is_idle(),
                     )
                     .await,

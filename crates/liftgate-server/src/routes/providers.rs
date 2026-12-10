@@ -373,12 +373,21 @@ pub(super) async fn handle_get_provider_detail<B: AcpBackend>(
         }
         .into_openai_response();
     };
+    let effective_proxy = registry
+        .effective_proxy_for(&profile)
+        .map(|p| p.redacted_display().into_owned());
+    // The editor sends the masked address back unchanged, which keeps the stored one.
+    let mut shown = json!(profile);
+    if let (Some(url), Some(fields)) = (&profile.proxy, shown.as_object_mut()) {
+        fields.insert("proxy".to_owned(), json!(url.redacted_display()));
+    }
     let resolved_data_dir = registry.resolved_data_dir(&profile);
     Json(json!({
-        "profile": profile,
+        "profile": shown,
         "builtin": liftgate_types::provider::ProviderId::is_builtin_id_or_alias(id.as_str()),
         "has_stored_key": registry.has_stored_key(&id),
         "status": registry.readiness(&id),
+        "effective_proxy": effective_proxy,
         "resolved_data_dir": resolved_data_dir.as_ref().map(|p| p.display().to_string()),
         "isolated_state": resolved_data_dir.is_some(),
         "catalog": registry.catalog_for(&id).unwrap_or_default(),
@@ -668,7 +677,7 @@ pub(super) fn registry_error_response(
     GatewayError::from(err).into_openai_response()
 }
 
-fn builtin_agy_revision(
+pub(super) fn builtin_agy_revision(
     registry: &crate::provider_runtime::ProviderRuntimeRegistry,
 ) -> Option<String> {
     let agy_id = liftgate_types::provider::ProviderId::agy();
@@ -680,7 +689,7 @@ fn builtin_agy_revision(
     ))
 }
 
-fn evict_stale_provider_runtimes<B: AcpBackend>(
+pub(super) fn evict_stale_provider_runtimes<B: AcpBackend>(
     state: &AppState<B>,
     registry: &crate::provider_runtime::ProviderRuntimeRegistry,
     profiles: &[(

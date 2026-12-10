@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use liftgate_harness::HarnessError;
+use liftgate_proxy_registry::ProxyRegistryError;
 use liftgate_server::provider_runtime::{ProviderProbeError, ProviderRegistryError};
 use liftgate_server::{error::AcpError, platform::SessionCwdError};
 use liftgate_types::config::AutoUpdateTarget;
@@ -848,6 +849,21 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             ProviderRegistryError::UnknownProvider { .. }
             | ProviderRegistryError::InvalidRouteSpec { .. } => format!(
                 "Run `{bin} provider` to list providers, or `{bin} provider add <id> --driver ...` to register one."
+            ),
+            ProviderRegistryError::Proxy(ProxyRegistryError::StateFile(_)) => {
+                "Fix `~/.liftgate/proxies.json` by hand, or move it away to start over.".to_owned()
+            }
+            ProviderRegistryError::Proxy(ProxyRegistryError::MaskedPassword(_)) => {
+                "Type the proxy's password again: a masked one is kept only for the same address."
+                    .to_owned()
+            }
+            ProviderRegistryError::Proxy(
+                ProxyRegistryError::Unknown { .. }
+                | ProxyRegistryError::Exists { .. }
+                | ProxyRegistryError::InUse { .. }
+                | ProxyRegistryError::Full,
+            ) => format!(
+                "Run `{bin} proxy` for the default proxy; the dashboard's Proxies page manages saved ones."
             ),
             ProviderRegistryError::ProviderDisabled { provider_id } => {
                 format!("Enable it first: `{bin} provider enable {provider_id}`.")

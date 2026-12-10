@@ -1,3 +1,5 @@
+use crate::state::{ProxyArg, parse_proxy_arg};
+
 use super::*;
 
 // ============================================================================
@@ -34,36 +36,35 @@ pub async fn execute_proxy(
     args: &ProxyArgs,
 ) -> Result<ProxyOutcome, CliError> {
     let mut settings = state_paths.read_settings()?;
-    let previous_proxy = settings.agy_proxy.clone();
-    let mut mutated = false;
-
-    if args.off {
-        settings.agy_proxy = None;
-        mutated = true;
-    } else if args.from_system {
-        let detected = detect_system_proxy_url().ok_or(CliError::NoSystemProxyDetected)?;
-        settings.agy_proxy = Some(ProxyUrl::try_new(detected)?);
-        mutated = true;
-    } else if let Some(raw_target) = args
+    // Through the registry: it saves under the lock the gateway holds for its own changes.
+    let registry = crate::provider_cmd::load_local_registry(state_paths)?;
+    let previous_proxy = registry.saved_default_proxy();
+    let target = args
         .target
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("status"))
-    {
-        if is_proxy_disable_keyword(raw_target) {
-            settings.agy_proxy = None;
-            mutated = true;
-        } else if raw_target.eq_ignore_ascii_case("system") {
-            let detected = detect_system_proxy_url().ok_or(CliError::NoSystemProxyDetected)?;
-            settings.agy_proxy = Some(ProxyUrl::try_new(detected)?);
-            mutated = true;
-        } else {
-            settings.agy_proxy = Some(ProxyUrl::try_new(raw_target)?);
-            mutated = true;
+        .filter(|t| !t.is_empty() && !t.eq_ignore_ascii_case("status"));
+    let system = args.from_system || target.is_some_and(|t| t.eq_ignore_ascii_case("system"));
+    let mutated = args.off || system || target.is_some();
+    if args.off || target.is_some_and(is_proxy_disable_keyword) {
+        registry.set_default_proxy_id(None)
+    } else if system {
+        let detected = detect_system_proxy_url().ok_or(CliError::NoSystemProxyDetected)?;
+        registry.set_default_proxy_url(Some(ProxyUrl::try_new(detected)?))
+    } else if let Some(raw) = target {
+        // A saved proxy's ID, or an address (saved when new).
+        match parse_proxy_arg(raw, |id| Ok(registry.proxy_url(id).map(|_| id.clone())))? {
+            ProxyArg::Saved(id) => registry.set_default_proxy_id(Some(&id)),
+            ProxyArg::Address(url) => registry.set_default_proxy_url(Some(url)),
         }
+    } else {
+        Ok(())
     }
+    .map_err(|source| CliError::ProviderRegistry { source })?;
+    let saved_default = registry.saved_default_proxy();
 
     if mutated {
+        settings.agy_proxy = saved_default.clone();
         state_paths.write_settings(&settings)?;
         crate::auto_update::sync_daemon_state_toggles(state_paths, &settings);
     }
@@ -72,12 +73,13 @@ pub async fn execute_proxy(
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let effective_proxy = resolve_effective_agy_proxy(env_override_raw.as_deref(), &settings)?;
+    let effective_proxy =
+        state_paths.resolve_effective_default_proxy(env_override_raw.as_deref(), &settings)?;
 
     let mut daemon_restarted = false;
     if mutated
         && !args.no_restart
-        && previous_proxy != settings.agy_proxy
+        && previous_proxy != saved_default
         && let Some(d) = state_paths.read_daemon()?
         && daemon::is_pid_alive(d.pid)
     {
@@ -110,7 +112,7 @@ pub async fn execute_proxy(
 
     Ok(ProxyOutcome {
         updated: mutated,
-        configured_proxy: settings.agy_proxy,
+        configured_proxy: saved_default,
         env_override: env_override_raw,
         effective_proxy,
         ambient_system_proxy: detect_system_proxy_url(),

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use liftgate_proxy_registry::ProxyRegistryError;
 use thiserror::Error;
 
 use crate::persist::PersistError;
@@ -25,6 +26,9 @@ pub enum ProviderRegistryError {
 
     #[error("provider `{provider_id}` is the active default and cannot be disabled")]
     ActiveProviderCannotBeDisabled { provider_id: String },
+
+    #[error(transparent)]
+    Proxy(#[from] ProxyRegistryError),
 
     #[error("previous response `{response_id}` was not found")]
     PreviousResponseNotFound { response_id: String },
