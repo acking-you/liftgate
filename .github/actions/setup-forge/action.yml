@@ -1,0 +1,70 @@
+name: Set up pinned Forge
+description: Install the verified Forge archive matching the runner and Rust toolchain
+runs:
+  using: composite
+  steps:
+    - name: Install Forge v0.1.10
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        # Keep the backend ABI and the runner's rustc in sync. The workflows
+        # install that Rust version (and any components or target stdlibs).
+        toolchain=1.100.1
+        version=v0.1.10
+        rustup run "$toolchain" rustc --version
+
+        case "$RUNNER_OS/$RUNNER_ARCH" in
+          Linux/X64)
+            host=x86_64-unknown-linux-gnu
+            sha256=f60adb6b3b7697d621ac3382e4b6426c4827ce35602b68d8bfb3b8d735cdbf9d
+            ;;
+          Linux/ARM64)
+            host=aarch64-unknown-linux-gnu
+            sha256=4a73ff791cccd591cb50ab8eb2d0b92fd28044d4b4fd47aba71c6658e140a4b4
+            ;;
+          macOS/ARM64)
+            host=aarch64-apple-darwin
+            sha256=774fa31a2d416062dbde959a3955ac2f0f8f0c26a86d2223d6ab2049286ba825
+            ;;
+          Windows/X64)
+            host=x86_64-pc-windows-msvc
+            sha256=aefe120cc727f285b3da885840199aafe3754218ae8b72f526f7e038d5001e2a
+            ;;
+          *)
+            echo "::error::No pinned Forge archive for $RUNNER_OS/$RUNNER_ARCH"
+            exit 1
+            ;;
+        esac
+
+        temp_root="$RUNNER_TEMP"
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          temp_root="$(cygpath -u "$temp_root")"
+        fi
+        forge_dir="$(mktemp -d "$temp_root/forge.XXXXXX")"
+        archive="forge-$version-$host.tar.gz"
+        curl --fail --silent --show-error --location --retry 3 \
+          --output "$forge_dir/$archive" \
+          "https://github.com/0xtlt/forge/releases/download/$version/$archive"
+        (
+          cd "$forge_dir"
+          if command -v sha256sum >/dev/null 2>&1; then
+            printf '%s  %s\n' "$sha256" "$archive" | sha256sum -c -
+          else
+            printf '%s  %s\n' "$sha256" "$archive" | shasum -a 256 -c -
+          fi
+          tar -xzf "$archive"
+          rm "$archive"
+        )
+
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          "$forge_dir/bin/forge.exe" --version
+          forge_dir="$(cygpath -am "$forge_dir")"
+          echo "FORGE_EXPERIMENTAL_WINDOWS=1" >> "$GITHUB_ENV"
+        else
+          "$forge_dir/bin/forge" --version
+        fi
+
+        echo "$forge_dir/bin" >> "$GITHUB_PATH"
+        echo "FORGE_HOME=$forge_dir" >> "$GITHUB_ENV"
+        echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
