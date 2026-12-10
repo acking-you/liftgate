@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.filter.outputs.rust }}
+      packages: ${{ steps.scope.outputs.packages }}
       web: ${{ steps.filter.outputs.web }}
       release_scripts: ${{ steps.filter.outputs.release_scripts }}
     steps:
@@ -58,33 +59,36 @@ jobs:
             exit 0
           fi
 
-          changed="$(git diff --name-only "$base" HEAD)"
-          echo "Changed files:"
-          echo "$changed"
+          changed="$(mktemp)"
+          trap 'rm -f "$changed"' EXIT
+          git diff --no-renames --name-only -z "$base" HEAD > "$changed"
 
           rust=false
           web=false
           release_scripts=false
-          while IFS= read -r file; do
-            [ -z "$file" ] && continue
+          while IFS= read -r -d '' file; do
+            printf 'Changed: %q\n' "$file"
             case "$file" in
-              crates/*|Cargo.toml|Cargo.lock|rust-toolchain.toml|Cross.toml|rustfmt.toml|clippy.toml|*/Cargo.toml|scripts/ci/*)
+              crates/*|*.rs|Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml|Cross.toml|rustfmt.toml|.rustfmt.toml|clippy.toml|.clippy.toml|.cargo/*|*/Cargo.toml)
+                rust=true
+                ;;
+              scripts/ci/*)
                 rust=true
                 release_scripts=true
                 ;;
               web/*)
                 web=true
                 ;;
-              scripts/install.sh|scripts/install.ps1|scripts/release/*|packaging/*|.github/workflows/release*.yml|README.md|README.zh-CN.md)
+              scripts/install.sh|scripts/install.ps1|scripts/release/*|packaging/*|README.md|README.zh-CN.md)
                 release_scripts=true
                 ;;
-              .github/workflows/syntax-check.yml|.github/actions/setup-forge/*)
+              .github/workflows/syntax-check.yml|.github/workflows/release*.yml|.github/actions/setup-forge/*)
                 rust=true
                 web=true
                 release_scripts=true
                 ;;
             esac
-          done <<< "$changed"
+          done < "$changed"
 
           echo "rust=$rust"
           echo "web=$web"
@@ -92,6 +96,19 @@ jobs:
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "web=$web" >> "$GITHUB_OUTPUT"
           echo "release_scripts=$release_scripts" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - name: Find affected Rust crates
+        id: scope
+        if: steps.filter.outputs.rust == 'true' && steps.filter.outputs.base != ''
+        env:
+          BASE_SHA: ${{ steps.filter.outputs.base }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          packages="$(python3 scripts/ci/affected_rust_packages.py "$BASE_SHA")"
+          echo "Rust package scope: $packages"
+          echo "packages=$packages" >> "$GITHUB_OUTPUT"
 
   # Keep the existing check names (including branch protection), but share setup
   # across real Linux, Windows and macOS hosts so they run the same test suite.
@@ -112,6 +129,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       CARGO_INCREMENTAL: 0
+      AFFECTED_RUST_PACKAGES: ${{ needs.changes.outputs.packages || 'all' }}
       # CI runs the tests, but does not need debugger data in the test binaries.
       CARGO_PROFILE_TEST_DEBUG: "0"
       FORGE_STORE: ${{ github.workspace }}/.ci-forge/store
@@ -141,19 +159,23 @@ jobs:
 
       - name: Check Rust formatting
         if: runner.os == 'Linux'
-        run: forge fmt --all -- --check
+        shell: bash
+        run: bash scripts/ci/check-rust.sh fmt
 
       - name: Run Clippy
-        run: forge clippy --workspace --all-targets --all-features --locked -- -D warnings
+        shell: bash
+        run: bash scripts/ci/check-rust.sh clippy
 
       - name: Run tests
-        run: forge test --fast --workspace --all-features --locked
+        shell: bash
+        run: bash scripts/ci/check-rust.sh test
 
       - name: Build docs
         if: runner.os == 'Linux'
         env:
           RUSTDOCFLAGS: -D warnings
-        run: forge doc --workspace --no-deps --locked
+        shell: bash
+        run: bash scripts/ci/check-rust.sh doc
 
       # PRs can restore the reusable default-branch cache without uploading a
       # large archive that only reruns of that PR can reuse.
@@ -216,6 +238,10 @@ jobs:
           sh -n scripts/install.sh
           sh -n scripts/ci/install-cargo-fork.sh
           bash -n scripts/ci/setup-release-toolchain.sh
+          bash -n scripts/ci/check-rust.sh
+
+      - name: Test Rust package selection
+        run: python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
 
       - name: Run release installer unit tests
         run: python3 -m unittest discover -s scripts/release -p 'test_*.py' -v
