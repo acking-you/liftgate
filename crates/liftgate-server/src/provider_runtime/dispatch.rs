@@ -311,10 +311,6 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 )
             }
             ProviderDriverKind::GrokBot => {
-                let mut conversation_keys = self.client_keys.clone();
-                if let Some(anchor) = first_message_anchor(req.detected_harness, &req.messages) {
-                    conversation_keys.push(anchor);
-                }
                 execute_grok_bot_turn(
                     self.telemetry,
                     self.cfg,
@@ -322,7 +318,6 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                     self.protocol,
                     req,
                     response_id,
-                    &conversation_keys,
                 )
                 .await
             }

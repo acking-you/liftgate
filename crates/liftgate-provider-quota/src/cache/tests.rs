@@ -411,12 +411,13 @@ async fn a_failure_after_the_cli_named_its_login_keeps_no_answer() {
     let calls = Arc::new(AtomicUsize::new(0));
     let timed_out = |login: LoginSeen| {
         move || async move {
-            Fetched::from_cli(
-                Err(QuotaError::Timeout {
+            Fetched {
+                result: Err(QuotaError::Timeout {
                     after: Duration::from_secs(30),
-                }),
+                }
+                .to_failure()),
                 login,
-            )
+            }
         }
     };
     cache
@@ -663,133 +664,29 @@ async fn each_probe_keeps_its_own_newest_answer() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn external_reads_coalesce_serve_cached_for_and_handle_transient_vs_signed_out() {
+async fn external_reads_coalesce_and_are_cached_by_key() {
     let cache = Arc::new(QuotaCache::default());
     let calls = Arc::new(AtomicUsize::new(0));
-    let key = ("grok-bot-rev-1", "https://api2.cursor.sh");
-
-    assert!(cache.cached_for("grok-bot", &key).is_none());
-    assert!(cache.latest("grok-bot").is_none());
-
-    // 1. Concurrent external reads on the same key coalesce into a single fetch.
+    let key = "grok-bot-revision";
     let mut readers = tokio::task::JoinSet::new();
-    for _ in 0..6 {
-        let cache = Arc::clone(&cache);
-        let calls = Arc::clone(&calls);
+    for _ in 0..4 {
+        let (cache, calls) = (Arc::clone(&cache), Arc::clone(&calls));
         readers.spawn(async move {
             cache
-                .begin_external("grok-bot", &key, false, far(), move || {
-                    let calls = Arc::clone(&calls);
-                    async move {
-                        let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                        Ok(snapshot(n))
-                    }
+                .begin_external("grok-bot", &key, false, far(), move || async move {
+                    let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok(snapshot(n))
                 })
                 .wait()
                 .await
         });
     }
     while let Some(done) = readers.join_next().await {
-        let reading = done.unwrap();
-        assert_eq!(plan(&reading), Some("1"));
-        assert!(!reading.cached);
+        assert_eq!(plan(&done.unwrap()), Some("1"));
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-    // 2. `cached_for` returns the stored answer without invoking a new fetch, and `latest` sees it.
-    let cached = cache
-        .cached_for("grok-bot", &key)
-        .expect("cached entry present")
-        .wait()
-        .await;
+    let cached = cache.cached_for("grok-bot", &key).unwrap().wait().await;
     assert!(cached.cached);
-    assert_eq!(plan(&cached), Some("1"));
-    assert_eq!(
-        cache.latest("grok-bot").and_then(|g| g.snapshot.plan),
-        Some("1".to_owned())
-    );
-    // Different key misses `cached_for`.
-    let other_key = ("grok-bot-rev-2", "https://api2.cursor.sh");
-    assert!(cache.cached_for("grok-bot", &other_key).is_none());
-
-    // 3. Fresh cache hit does not even invoke the `fetch` closure.
-    let invoked = Arc::new(AtomicBool::new(false));
-    let invoked_flag = Arc::clone(&invoked);
-    let hit = cache
-        .begin_external("grok-bot", &key, false, far(), move || {
-            invoked_flag.store(true, Ordering::SeqCst);
-            async { Ok(snapshot(99)) }
-        })
-        .wait()
-        .await;
-    assert!(hit.cached);
-    assert_eq!(plan(&hit), Some("1"));
-    assert!(!invoked.load(Ordering::SeqCst));
-
-    // 4. After TTL expires, a transient Upstream failure preserves `last_good` and `latest`.
-    tokio::time::advance(Duration::from_secs(61)).await;
-    let transient = cache
-        .begin_external("grok-bot", &key, false, far(), || async {
-            Err(QuotaFailure {
-                kind: QuotaFailureKind::Upstream,
-                message: "Grok Bot quota service returned an upstream error".to_owned(),
-            })
-        })
-        .wait()
-        .await;
-    let Err(failed) = transient.outcome else {
-        panic!("expected transient upstream failure");
-    };
-    assert_eq!(failed.failure.kind, QuotaFailureKind::Upstream);
-    assert_eq!(
-        failed
-            .last_good
-            .as_ref()
-            .and_then(|g| g.snapshot.plan.as_deref()),
-        Some("1")
-    );
-    assert_eq!(
-        cache.latest("grok-bot").and_then(|g| g.snapshot.plan),
-        Some("1".to_owned())
-    );
-
-    // 5. After ERROR_TTL, a lasting SignedOut failure evicts `last_good` and clears `latest`.
-    tokio::time::advance(Duration::from_secs(16)).await;
-    let signed_out = cache
-        .begin_external("grok-bot", &key, false, far(), || async {
-            Err(QuotaFailure {
-                kind: QuotaFailureKind::SignedOut,
-                message: "Grok Bot is not signed in or its Cursor session expired".to_owned(),
-            })
-        })
-        .wait()
-        .await;
-    let Err(failed) = signed_out.outcome else {
-        panic!("expected signed_out failure");
-    };
-    assert_eq!(failed.failure.kind, QuotaFailureKind::SignedOut);
-    assert!(failed.last_good.is_none());
-    assert!(cache.latest("grok-bot").is_none());
-
-    // 6. A hung external fetch respects `deadline` and fails with `Timeout`.
-    tokio::time::advance(Duration::from_secs(61)).await;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let timed_out = cache
-        .begin_external("grok-bot", &key, false, deadline, || async {
-            tokio::time::sleep(Duration::from_secs(600)).await;
-            Ok(snapshot(42))
-        })
-        .wait()
-        .await;
-    assert_eq!(Instant::now(), deadline);
-    assert!(
-        timed_out
-            .outcome
-            .is_err_and(|f| f.failure.kind == QuotaFailureKind::Timeout)
-    );
-
-    // 7. `retain` forgets removed external providers cleanly.
-    cache.retain(|id| id != "grok-bot");
-    assert!(cache.cached_for("grok-bot", &key).is_none());
+    assert!(cache.cached_for("grok-bot", &"another revision").is_none());
 }

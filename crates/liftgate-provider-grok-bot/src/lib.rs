@@ -31,6 +31,7 @@ pub use config::GrokBotInstanceConfig;
 pub use error::{GrokBotRuntimeError, RefusalKind};
 pub use pool::GrokBotInstancePool;
 pub use probe::GrokBotProbeReport;
+pub use liftgate_grok_bot_proto::desktop_mcp::MCP_SERVER_ID;
 pub use tools::anthropic_grok_bot_tool_id;
 
 /// One turn to run.

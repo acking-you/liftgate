@@ -139,6 +139,7 @@ pub(super) async fn execute_grok_bot_turn(
     let is_passthrough = matches!(opt_mode, OptimizationMode::Passthrough);
     if !native_chat && !is_passthrough && req.auxiliary_task.is_none() {
         let rules = build_grok_bot_bridge_rules(
+            liftgate_provider_grok_bot::MCP_SERVER_ID,
             catalog.as_ref().and_then(McpSessionCatalog::orchestrator_contract),
             catalog.as_ref().map_or(&[], |c| c.virtualized_hubs.as_slice()),
             catalog.as_ref().is_some_and(|c| c.has_virtualized_dispatch),
@@ -161,7 +162,7 @@ pub(super) async fn execute_grok_bot_turn(
     if task_guard.captures_context() {
         let forwarded = match &catalog {
             Some(cat) => forwarded_tools_from_description(&cat.routing_table.describe(cat)),
-            None => plain_forwarded_tools(&client_tools),
+            None => plain_forwarded_tools(&grok_bot_wire_tools(&client_tools)),
         };
         task_guard.record_forwarded_context(forwarded, injected());
         // Set now so a turn that fails before it completes keeps it too.
@@ -237,14 +238,7 @@ pub(super) async fn execute_grok_bot_turn(
         let mut seen_web = std::collections::HashSet::new();
         let mut web_seq = 0u64;
         let resp_stem = response_id_stem(&response_id_for_task).to_owned();
-        let fail = |err: AcpError| {
-            task_guard.fail_with_context(
-                err.to_string(),
-                Some(TurnCompletionDiagnostics::for_failure(&req, None)),
-            );
-            TurnEvent::Failed(Arc::new(err))
-        };
-        let stop_reason = loop {
+        let outcome = loop {
             let event = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return,
@@ -326,19 +320,25 @@ pub(super) async fn execute_grok_bot_turn(
                     }
                     LocalReplyKind::SpillRead => {}
                 },
-                Some(Ok(GrokBotStreamEvent::Completed { stop_reason })) => break stop_reason,
+                Some(Ok(GrokBotStreamEvent::Completed { stop_reason })) => break Ok(stop_reason),
                 Some(Err(err)) => {
-                    let event = fail(grok_bot_acp_error(&err, model_for_task.as_str(), timeout_secs));
-                    let _ = events_tx.send(event).await;
-                    return;
+                    break Err(grok_bot_acp_error(&err, model_for_task.as_str(), timeout_secs));
                 }
-                None => {
-                    let _ = events_tx.send(fail(AcpError::TransportClosed)).await;
-                    return;
-                }
+                None => break Err(AcpError::TransportClosed),
             }
         };
 
+        let stop_reason = match outcome {
+            Ok(stop_reason) => stop_reason,
+            Err(err) => {
+                task_guard.fail_with_context(
+                    err.to_string(),
+                    Some(TurnCompletionDiagnostics::for_failure(&req, None)),
+                );
+                let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
+                return;
+            }
+        };
         if req.auxiliary_task.is_none() && req.retain_response_history {
             let mut messages = req.messages.clone();
             let mut parts = Vec::with_capacity(calls.len().saturating_add(1));
@@ -409,4 +409,27 @@ pub(super) async fn execute_grok_bot_turn(
         turn_cancel.drop_guard(),
         worker,
     ))
+}
+
+/// The harness tools as the bot is offered them, for full-context captures.
+fn grok_bot_wire_tools(tools: &[CanonicalToolSpec]) -> Vec<NativeWireTool> {
+    tools
+        .iter()
+        .map(|spec| NativeWireTool {
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            input_schema: match &spec.kind {
+                CanonicalToolKind::Function { parameters_json } => {
+                    normalize_mcp_object_schema(parameters_json)
+                }
+                CanonicalToolKind::Custom { .. } => json!({
+                    "type": "object",
+                    "properties": { "input": { "type": "string", "description": "Raw freeform tool input text." } },
+                    "required": ["input"]
+                }),
+            },
+            is_custom_freeform: false,
+            custom_format: None,
+        })
+        .collect()
 }

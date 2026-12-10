@@ -664,7 +664,7 @@ async fn serve_inner(
     for extra_backend in agy_backends.drain_all() {
         liftgate_server::agy_instances::ManagedAgyBackend::shutdown(&*extra_backend).await;
     }
-    provider_registry.grok_bot_pool().shutdown_all().await;
+    provider_registry.grok_bot_pool().shutdown().await;
     pool.clear_for_shutdown();
     pool.flush_resumable_sessions().await;
     drop(app_state);

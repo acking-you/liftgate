@@ -96,41 +96,32 @@ impl Entry {
     }
 }
 
-/// Failure returned by either a local CLI [`QuotaSource`] or an external fetcher
-/// ([`QuotaCache::begin_external`]).
-enum FetchFailure {
-    Cli(QuotaError),
-    External(QuotaFailure),
-}
-
 /// What one read produced: its answer, and what its CLI said about the login on the way.
 struct Fetched {
-    result: Result<QuotaSnapshot, FetchFailure>,
+    result: Result<QuotaSnapshot, QuotaFailure>,
     login: LoginSeen,
 }
 
-impl Fetched {
-    fn from_cli(result: Result<QuotaSnapshot, QuotaError>, login: LoginSeen) -> Self {
+impl From<Result<QuotaSnapshot, QuotaFailure>> for Fetched {
+    fn from(result: Result<QuotaSnapshot, QuotaFailure>) -> Self {
         Self {
-            result: result.map_err(FetchFailure::Cli),
-            login,
+            result,
+            login: LoginSeen::Unseen,
         }
     }
 }
 
 impl From<Result<QuotaSnapshot, QuotaError>> for Fetched {
     fn from(result: Result<QuotaSnapshot, QuotaError>) -> Self {
-        Self::from_cli(result, LoginSeen::Unseen)
+        result.map_err(cli_failure).into()
     }
 }
 
-impl From<Result<QuotaSnapshot, QuotaFailure>> for Fetched {
-    fn from(result: Result<QuotaSnapshot, QuotaFailure>) -> Self {
-        Self {
-            result: result.map_err(FetchFailure::External),
-            login: LoginSeen::Unseen,
-        }
-    }
+/// What the dashboard shows of a CLI read's error; the cause goes to the log.
+fn cli_failure(err: QuotaError) -> QuotaFailure {
+    let failure = err.to_failure();
+    tracing::warn!(kind = ?failure.kind, error = ?err, "provider quota read failed");
+    failure
 }
 
 /// A read queued or in progress, shared by the callers of its probe.
@@ -319,8 +310,10 @@ impl QuotaCache {
             deadline,
             move || async move {
                 let mut login = LoginSeen::Unseen;
-                let result = read_quota_until(&source, &probe, deadline, &mut login).await;
-                Fetched::from_cli(result, login)
+                let result = read_quota_until(&source, &probe, deadline, &mut login)
+                    .await
+                    .map_err(cli_failure);
+                Fetched { result, login }
             },
         )
     }
@@ -345,21 +338,14 @@ impl QuotaCache {
         F: FnOnce() -> Fut,
         Fut: Future<Output = Result<QuotaSnapshot, QuotaFailure>> + Send + 'static,
     {
-        let fingerprint = fingerprint_key(key);
         let queued_at = Instant::now();
-        self.begin_with(provider_id, fingerprint, force, deadline, move || {
+        self.begin_with(provider_id, fingerprint_key(key), force, deadline, move || {
             let fut = fetch();
             async move {
-                if Instant::now() >= deadline {
-                    return Fetched::from(Err(QuotaError::Timeout {
-                        after: deadline.saturating_duration_since(queued_at),
-                    }));
-                }
+                let after = || deadline.saturating_duration_since(queued_at);
                 match timeout_at(deadline, fut).await {
-                    Ok(res) => Fetched::from(res),
-                    Err(_elapsed) => Fetched::from(Err(QuotaError::Timeout {
-                        after: deadline.saturating_duration_since(queued_at),
-                    })),
+                    Ok(result) => Fetched::from(result),
+                    Err(_elapsed) => Fetched::from(Err(QuotaError::Timeout { after: after() })),
                 }
             }
         })
@@ -486,26 +472,7 @@ impl QuotaCache {
                     )
                 }
             };
-            let result = fetched.result.map_err(|err| match err {
-                FetchFailure::Cli(err) => {
-                    let failure = err.to_failure();
-                    tracing::warn!(
-                        provider = %finish.provider_id,
-                        kind = ?failure.kind,
-                        error = ?err,
-                        "provider quota read failed"
-                    );
-                    failure
-                }
-                FetchFailure::External(failure) => {
-                    tracing::warn!(
-                        provider = %finish.provider_id,
-                        kind = ?failure.kind,
-                        "provider quota read failed"
-                    );
-                    failure
-                }
-            });
+            let result = fetched.result;
             // Stored before callers wake, so one that refreshes right away finds it.
             tx.send_replace(Some(finish.store(result, fetched.login, started)));
         });

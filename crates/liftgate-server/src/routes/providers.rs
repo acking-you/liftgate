@@ -489,9 +489,6 @@ pub(super) async fn handle_remove_provider<B: AcpBackend>(
                     .evict_provider_sessions(id.as_str(), &*state.backend);
                 None
             };
-            registry
-                .evict_grok_bot_provider_and_shutdown(id.as_str())
-                .await;
             registry.evict_stateful_provider(id.as_str());
             registry.forget_removed_quota(&profiles);
             state.telemetry.notify_change();
@@ -611,9 +608,7 @@ pub(super) async fn handle_set_provider_enabled<B: AcpBackend>(
     .await
     {
         Ok(()) => {
-            if !payload.enabled {
-                registry.evict_stateful_provider(id.as_str());
-            }
+            registry.retain_live_grok_bot_runtimes(&registry.profiles_with_effective_proxy());
             state.telemetry.notify_change();
             Json(json!({ "ok": true, "provider_id": id.as_str(), "enabled": payload.enabled }))
                 .into_response()
