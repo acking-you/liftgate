@@ -7,10 +7,10 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
-use liftgate_grok_bot_auth::{GrokBotAuthCache, GrokBotAuthError, GrokBotAuthSource};
+use liftgate_grok_bot_auth::GrokBotAuthCache;
 use liftgate_provider_grok_bot::{
     GrokBotInstanceConfig, GrokBotInstancePool, GrokBotRuntimeError, GrokBotStreamEvent,
-    GrokBotToolHandler, GrokBotTurnRequest,
+    GrokBotTurnRequest,
 };
 use liftgate_provider_http::{
     DefaultHttpTransport, DiscoveredHttpModel, NativeDriverInput, NativeStreamEvent,
@@ -106,9 +106,8 @@ pub use liftgate_login_sessions as login;
 /// Dereferences to [`ProviderRegistry`] so control-plane calls read the same either way.
 pub struct ProviderRuntimeRegistry {
     pub(crate) scheduler: std::sync::OnceLock<crate::scheduler::Service>,
-    core: ProviderRegistry,
+    core: Arc<ProviderRegistry>,
     stateful_pool: StatefulSessionPool,
-    grok_bot_auth: Arc<GrokBotAuthCache>,
     grok_bot_pool: GrokBotInstancePool,
     quota_cache: liftgate_provider_quota::QuotaCache,
     grounding_redirects: Arc<liftgate_grounding_redirect::GroundingRedirectResolver>,
@@ -197,37 +196,25 @@ pub enum ProviderProbeError {
 }
 
 fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
-    if matches!(source, GrokBotRuntimeError::MissingEndpoint { .. }) {
-        return "missing_endpoint";
-    }
-    if matches!(
-        source,
-        GrokBotRuntimeError::Auth {
-            source: GrokBotAuthError::MissingCredentials { .. }
-                | GrokBotAuthError::DesktopSignInNotFound { .. }
+    match source {
+        GrokBotRuntimeError::Auth { source } if source.is_missing_credentials() => {
+            "missing_credentials"
         }
-    ) {
-        return "missing_credentials";
-    }
-    if matches!(
-        source,
-        GrokBotRuntimeError::Auth {
-            source: GrokBotAuthError::InvalidUrl { .. } | GrokBotAuthError::UnsupportedUrl { .. }
-        }
-    ) {
-        return "invalid_endpoint";
-    }
-    match source.error_class() {
-        ErrorClass::AuthFailed => "authentication_failed",
-        ErrorClass::RateLimited => "rate_limited",
-        ErrorClass::QuotaExhausted => "quota_exhausted",
-        ErrorClass::Timeout | ErrorClass::SlowStart => "timeout",
-        ErrorClass::ModelUnavailable => "not_found",
-        ErrorClass::InvalidRequest => "invalid_request",
-        ErrorClass::ContextOverflow => "context_length_exceeded",
-        ErrorClass::UpstreamUnavailable | ErrorClass::Any | ErrorClass::Unknown => "upstream_error",
-        ErrorClass::Connection => "unreachable",
-        ErrorClass::Protocol => "protocol_error",
+        GrokBotRuntimeError::InvalidEndpoint { .. } => "invalid_endpoint",
+        _ => match source.error_class() {
+            ErrorClass::AuthFailed => "authentication_failed",
+            ErrorClass::RateLimited => "rate_limited",
+            ErrorClass::QuotaExhausted => "quota_exhausted",
+            ErrorClass::Timeout | ErrorClass::SlowStart => "timeout",
+            ErrorClass::ModelUnavailable => "not_found",
+            ErrorClass::InvalidRequest => "invalid_request",
+            ErrorClass::ContextOverflow => "context_length_exceeded",
+            ErrorClass::UpstreamUnavailable | ErrorClass::Any | ErrorClass::Unknown => {
+                "upstream_error"
+            }
+            ErrorClass::Connection => "unreachable",
+            ErrorClass::Protocol => "protocol_error",
+        },
     }
 }
 
@@ -283,6 +270,7 @@ impl ProviderRuntimeRegistry {
 
     #[must_use]
     pub fn from_registry(core: ProviderRegistry) -> Self {
+        let core = Arc::new(core);
         let routing = liftgate_routing::Routing::open(
             core.state_root().as_deref(),
             &GatewayDirectory::new(&core, None, None),
@@ -298,8 +286,24 @@ impl ProviderRuntimeRegistry {
         routing.set_event_listener(Arc::new(move |event| {
             let _ = sender.send(Arc::new(event.clone()));
         }));
-        let grok_bot_auth = Arc::new(GrokBotAuthCache::new());
-        let grok_bot_pool = GrokBotInstancePool::with_auth_cache(Arc::clone(&grok_bot_auth));
+        // A refreshed Cursor sign-in goes back to the vault, so a restart keeps it.
+        let vault = Arc::downgrade(&core);
+        let on_refresh: liftgate_grok_bot_auth::VaultRefreshHook =
+            Arc::new(move |id: &str, old: &str, new: String| {
+                let (Some(core), Ok(id)) = (vault.upgrade(), ProviderId::try_new(id)) else {
+                    return;
+                };
+                let old = old.to_owned();
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn_blocking(move || {
+                        if let Err(err) = core.replace_stored_secret(&id, &old, new) {
+                            tracing::warn!(provider = %id, error = %err, "saving a refreshed Grok Bot sign-in failed");
+                        }
+                    });
+                }
+            });
+        let grok_bot_pool =
+            GrokBotInstancePool::new(Arc::new(GrokBotAuthCache::new(Some(on_refresh))));
         Self {
             routing,
             traces,
@@ -307,7 +311,6 @@ impl ProviderRuntimeRegistry {
             core,
             scheduler: Default::default(),
             stateful_pool: StatefulSessionPool::default(),
-            grok_bot_auth,
             grok_bot_pool,
             quota_cache: liftgate_provider_quota::QuotaCache::default(),
             grounding_redirects: Arc::new(
@@ -399,181 +402,59 @@ impl ProviderRuntimeRegistry {
         &self.stateful_pool
     }
 
-    /// Shared authentication cache for Grok Bot Connect RPC instances.
-    #[must_use]
-    pub const fn grok_bot_auth(&self) -> &Arc<GrokBotAuthCache> {
-        &self.grok_bot_auth
-    }
-
-    /// Multiplexed per-instance Connect RPC runtime pool for Grok Bot profiles.
+    /// The runtime of every Grok Bot instance.
     #[must_use]
     pub const fn grok_bot_pool(&self) -> &GrokBotInstancePool {
         &self.grok_bot_pool
     }
 
-    /// Resolves a `GrokBot` [`ProviderProfileConfig`] (together with its resolved secret and
-    /// effective proxy) into `(GrokBotInstanceConfig, GrokBotAuthSource)`.
-    ///
-    /// - `ApiKeySource::None` maps to `GrokBotAuthSource::Desktop` using `self.resolved_data_dir(profile)`.
-    /// - `ApiKeySource::Stored` / `ApiKeySource::Env` map to `GrokBotAuthSource::Vault` using the
-    ///   resolved credential string from `ProviderRegistry`.
+    /// A Grok Bot profile's runtime configuration, from its resolved credential and proxy.
     pub fn grok_bot_instance_config(
         &self,
         profile: &ProviderProfileConfig,
-        resolved_credential: Option<&str>,
-        effective_proxy: Option<ProxyUrl>,
-    ) -> Result<(GrokBotInstanceConfig, GrokBotAuthSource), GrokBotRuntimeError> {
-        let mut cfg =
-            GrokBotInstanceConfig::from_profile(profile, resolved_credential, effective_proxy)?;
-        if matches!(profile.auth, ApiKeySource::None) {
-            cfg.auth_source = GrokBotAuthSource::Desktop {
-                user_data_dir: self.core.resolved_data_dir(profile),
-            };
-        }
-        let auth_source = cfg.auth_source.clone();
-        Ok((cfg, auth_source))
+        credential: Option<&str>,
+        proxy: Option<ProxyUrl>,
+    ) -> Result<GrokBotInstanceConfig, GrokBotRuntimeError> {
+        GrokBotInstanceConfig::from_profile(
+            profile,
+            credential,
+            proxy,
+            self.core.resolved_data_dir(profile),
+        )
     }
 
-    /// Evicts any cached Grok Bot worker and auth slot for `provider_id`, shutting down its
-    /// background multiplexers asynchronously when inside a Tokio runtime.
-    pub fn evict_grok_bot_provider(&self, provider_id: &str) -> bool {
-        self.grok_bot_auth.invalidate(provider_id);
-        if let Some(worker) = self.grok_bot_pool.evict(provider_id) {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    worker.shutdown().await;
-                });
-            }
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Evicts `provider_id` from the Grok Bot pool and auth cache, awaiting graceful shutdown.
-    pub async fn evict_grok_bot_provider_and_shutdown(&self, provider_id: &str) -> bool {
-        self.grok_bot_auth.invalidate(provider_id);
-        self.grok_bot_pool.evict_and_shutdown(provider_id).await
-    }
-
-    /// Evicts stale, disabled, or removed Grok Bot workers and auth entries against `profiles`.
+    /// Keeps the Grok Bot runtimes of enabled instances whose configuration is unchanged; the
+    /// rest finish their running turns and stop.
     pub fn retain_live_grok_bot_runtimes(
         &self,
         profiles: &[(ProviderProfileConfig, Option<ProxyUrl>)],
     ) {
-        let mut live_revisions: HashMap<String, String> = HashMap::new();
-        for (profile, proxy) in profiles {
-            if !profile.enabled || profile.driver != ProviderDriverKind::GrokBot {
-                continue;
-            }
-            let api_key = self
-                .core
-                .probe_target(&profile.id)
-                .ok()
-                .and_then(|(_, key, _)| key);
-            if let Ok((cfg, _)) =
-                self.grok_bot_instance_config(profile, api_key.as_deref(), proxy.clone())
-            {
-                live_revisions.insert(profile.id.as_str().to_owned(), cfg.revision());
-            }
-        }
-        self.grok_bot_auth
-            .retain(|id| live_revisions.contains_key(id));
-        let evicted = self.grok_bot_pool.retain_matching(&live_revisions);
-        for (id, worker) in evicted {
-            self.grok_bot_auth.invalidate(&id);
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    worker.shutdown().await;
-                });
-            }
-        }
+        let live = profiles
+            .iter()
+            .filter(|(profile, _)| profile.enabled && profile.driver == ProviderDriverKind::GrokBot)
+            .filter_map(|(profile, proxy)| {
+                let credential = self
+                    .core
+                    .probe_target(&profile.id)
+                    .ok()
+                    .and_then(|(_, key, _)| key);
+                let cfg = self
+                    .grok_bot_instance_config(profile, credential.as_deref(), proxy.clone())
+                    .ok()?;
+                Some((profile.id.as_str().to_owned(), cfg.revision()))
+            })
+            .collect();
+        self.grok_bot_pool.retain(&live);
     }
 
-    /// Evicts all pooled stateful sessions and Grok Bot workers for `provider_id`.
+    /// Evicts all pooled stateful sessions for `provider_id`.
     pub fn evict_stateful_provider(&self, provider_id: &str) -> usize {
-        let removed_stdio = self.stateful_pool.evict_provider(provider_id);
-        let removed_grok_bot = usize::from(self.evict_grok_bot_provider(provider_id));
-        removed_stdio.saturating_add(removed_grok_bot)
+        self.stateful_pool.evict_provider(provider_id)
     }
 
-    /// Evicts all pooled stateful sessions and Grok Bot workers across every provider.
+    /// Evicts all pooled stateful sessions across every provider.
     pub fn evict_all_stateful_providers(&self) -> usize {
-        let removed_stdio = self.stateful_pool.evict_all();
-        self.grok_bot_auth.retain(|_| false);
-        let drained = self.grok_bot_pool.drain_all();
-        let removed_grok_bot = drained.len();
-        if !drained.is_empty()
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            for worker in drained {
-                handle.spawn(async move {
-                    worker.shutdown().await;
-                });
-            }
-        }
-        removed_stdio.saturating_add(removed_grok_bot)
-    }
-
-    /// Upserts a provider profile and optional credential, immediately invalidating any cached
-    /// Grok Bot worker and auth session for that instance.
-    pub fn upsert_provider(
-        &self,
-        profile: ProviderProfileConfig,
-        secret: Option<String>,
-    ) -> Result<(), ProviderRegistryError> {
-        let id = profile.id.clone();
-        self.core.upsert_provider(profile, secret)?;
-        self.evict_grok_bot_provider(id.as_str());
-        Ok(())
-    }
-
-    /// Creates a new provider profile and optional credential, invalidating any stale auth slot.
-    pub fn create_provider(
-        &self,
-        profile: ProviderProfileConfig,
-        secret: Option<String>,
-    ) -> Result<bool, ProviderRegistryError> {
-        let id = profile.id.clone();
-        let created = self.core.create_provider(profile, secret)?;
-        if created {
-            self.evict_grok_bot_provider(id.as_str());
-        }
-        Ok(created)
-    }
-
-    /// Removes a provider profile and credential, immediately stopping its Grok Bot worker and
-    /// clearing cached auth tokens.
-    pub fn remove_provider(&self, id: &ProviderId) -> Result<bool, ProviderRegistryError> {
-        let removed = self.core.remove_provider(id)?;
-        self.evict_grok_bot_provider(id.as_str());
-        Ok(removed)
-    }
-
-    /// Enables or disables a provider profile; disabling immediately stops its Grok Bot worker
-    /// and clears cached auth tokens.
-    pub fn set_provider_enabled(
-        &self,
-        id: &ProviderId,
-        enabled: bool,
-    ) -> Result<(), ProviderRegistryError> {
-        self.core.set_provider_enabled(id, enabled)?;
-        if !enabled {
-            self.evict_grok_bot_provider(id.as_str());
-        }
-        Ok(())
-    }
-
-    /// Reloads `providers.json` / `credentials.json` from disk and evicts stale Grok Bot workers
-    /// and cached auth tokens.
-    pub fn reload_from_disk(&self) -> Result<bool, ProviderRegistryError> {
-        let reloaded = self.core.reload_from_disk()?;
-        if reloaded {
-            self.grok_bot_auth.retain(|_| false);
-            let profiles = self.core.profiles_with_effective_proxy();
-            self.retain_live_grok_bot_runtimes(&profiles);
-        }
-        Ok(reloaded)
+        self.stateful_pool.evict_all()
     }
 
     /// Live connectivity check behind `POST /api/telemetry/providers/test` and `lg provider test`.
@@ -622,20 +503,14 @@ impl ProviderRuntimeRegistry {
                 report.binary = Some(found.display().to_string());
             }
             ProviderDriverKind::GrokBot => {
-                let (cfg, _) = self
-                    .grok_bot_instance_config(&profile, api_key.as_deref(), proxy)
-                    .map_err(|source| ProviderProbeError::GrokBot {
-                        provider_id: profile.id.as_str().to_owned(),
-                        source,
-                    })?;
-                let probed = self
-                    .grok_bot_pool
-                    .probe_instance(&cfg)
-                    .await
-                    .map_err(|source| ProviderProbeError::GrokBot {
-                        provider_id: profile.id.as_str().to_owned(),
-                        source,
-                    })?;
+                let probed = match self.grok_bot_instance_config(&profile, api_key.as_deref(), proxy) {
+                    Ok(cfg) => self.grok_bot_pool.probe(&cfg).await,
+                    Err(err) => Err(err),
+                }
+                .map_err(|source| ProviderProbeError::GrokBot {
+                    provider_id: profile.id.as_str().to_owned(),
+                    source,
+                })?;
                 report.endpoint = Some(probed.endpoint);
                 report.models_discovered = Some(probed.models.len());
                 self.core.set_discovered_models(&profile.id, probed.models);
