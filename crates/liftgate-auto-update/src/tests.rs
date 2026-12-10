@@ -29,6 +29,18 @@ impl Drop for TempDir {
     }
 }
 
+#[cfg(unix)]
+fn child_env<'a>(
+    stop_rx: &'a watch::Receiver<bool>,
+    proxy: Option<&'a liftgate_types::config::ProxyUrl>,
+) -> crate::harness_runner::ChildEnv<'a> {
+    crate::harness_runner::ChildEnv {
+        supervisor: &DefaultChildSupervisor,
+        stop_rx,
+        proxy,
+    }
+}
+
 #[test]
 fn default_switches_enable_lg_and_agy_while_harnesses_remain_disabled() {
     let switches = FleetSwitchSnapshot::default();
@@ -391,7 +403,7 @@ fn rows_call_a_target_missing_only_after_it_was_probed() {
 async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upgrade() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    use crate::harness_runner::{ChildEnv, execute_resolved_target_pass};
+    use crate::harness_runner::execute_resolved_target_pass;
     use liftgate_harness::ResolvedCommand;
     use liftgate_package_manager::PackageManagerStep;
     use uuid::Uuid;
@@ -448,11 +460,7 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
         &resolved,
         Some(&chain),
         false,
-        ChildEnv {
-            supervisor: &DefaultChildSupervisor,
-            stop_rx: &stop_rx,
-            proxy: None,
-        },
+        child_env(&stop_rx, None),
         || None,
         || true,
     )
@@ -540,11 +548,7 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
         },
         None,
         false,
-        ChildEnv {
-            supervisor: &DefaultChildSupervisor,
-            stop_rx: &stop_rx,
-            proxy: None,
-        },
+        child_env(&stop_rx, None),
         || None,
         || true,
     )
@@ -594,11 +598,7 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
             ],
         }]),
         false,
-        ChildEnv {
-            supervisor: &DefaultChildSupervisor,
-            stop_rx: &stop_rx,
-            proxy: None,
-        },
+        child_env(&stop_rx, None),
         || None,
         || true,
     )
@@ -616,7 +616,7 @@ async fn cask_upgrade_downloads_through_the_proxy_and_probes_the_moved_binary() 
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
 
-    use crate::harness_runner::{ChildEnv, execute_resolved_target_pass};
+    use crate::harness_runner::execute_resolved_target_pass;
     use liftgate_harness::ResolvedCommand;
     use liftgate_package_manager::PackageManagerStep;
     use liftgate_types::config::ProxyUrl;
@@ -666,11 +666,7 @@ async fn cask_upgrade_downloads_through_the_proxy_and_probes_the_moved_binary() 
             ],
         }]),
         false,
-        ChildEnv {
-            supervisor: &DefaultChildSupervisor,
-            stop_rx: &stop_rx,
-            proxy: Some(&proxy),
-        },
+        child_env(&stop_rx, Some(&proxy)),
         || {
             Some(ResolvedCommand {
                 program: new.clone(),
