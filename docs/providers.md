@@ -92,9 +92,9 @@ its cloud model itself, so an instance offers two models: `grok-bot-auto` for
 coding harnesses, and `grok-bot-chat` for plain chat with Grok Bot's own web
 and X search and none of the harness's tools or instructions (the instance
 option `extra.native_chat: true`, a toggle in the dashboard editor, does the
-same for every model). The built-in `grok-bot` instance uses the desktop app's
-sign-in (`sand-secrets.json`; the gateway reads it on demand, which may show a
-keychain prompt, and never refreshes it). Any other instance signs in with
+same for every model). The built-in `grok-bot` instance and its forks use the
+desktop app's sign-in (`sand-secrets.json`; the gateway reads it on demand, which
+may show a keychain prompt, and never refreshes it). Any other instance signs in with
 Cursor's browser login: `lg provider login grok-bot-2 --driver grok_bot` (or
 **Sign in** in the dashboard) stores the credential in `credentials.json` and
 refreshes it there. Each session runs on a hidden bot of its own, kept while the

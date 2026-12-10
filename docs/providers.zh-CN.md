@@ -61,7 +61,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 桌面应用一样，通过 `https://api2.cursor.sh` 上的 `aiserver.v1.GrokBotService` Connect RPC 接入。Grok Bot
 自己选择云端模型，所以每个实例提供两个模型：给编码 Harness 用的 `grok-bot-auto`，以及纯对话用的
 `grok-bot-chat`（保留 Grok Bot 自带的 Web 与 X 搜索，不注入 Harness 的工具和指令；在实例上设置
-`extra.native_chat: true`，或在面板编辑框里勾选，可让所有模型都走纯对话）。内置的 `grok-bot` 实例使用桌面应用的
+`extra.native_chat: true`，或在面板编辑框里勾选，可让所有模型都走纯对话）。内置的 `grok-bot` 实例及其分叉使用桌面应用的
 登录（`sand-secrets.json`；网关按需读取，可能弹出系统钥匙串提示，且从不刷新它）。其他实例通过 Cursor 的浏览器登录：
 `lg provider login grok-bot-2 --driver grok_bot`（或在面板点 **登录**）把凭据存入 `credentials.json` 并在那里续期。
 每个会话使用一个专属的隐藏 Bot，对话继续时复用，结束后删除。Harness 工具以名为 `lg` 的桌面 MCP 服务提供给 Bot
