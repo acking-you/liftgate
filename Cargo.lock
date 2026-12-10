@@ -1439,7 +1439,6 @@ name = "liftgate-server"
 version = "0.3.25"
 dependencies = [
  "axum",
- "base64",
  "bytes",
  "http-body-util",
  "libc",
@@ -1450,7 +1449,6 @@ dependencies = [
  "liftgate-desktop-catalog",
  "liftgate-executable-path",
  "liftgate-grok-bot-auth",
- "liftgate-grok-bot-proto",
  "liftgate-grounding-redirect",
  "liftgate-launcher-history",
  "liftgate-login-sessions",

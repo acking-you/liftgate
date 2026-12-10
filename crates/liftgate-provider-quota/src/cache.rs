@@ -339,16 +339,22 @@ impl QuotaCache {
         Fut: Future<Output = Result<QuotaSnapshot, QuotaFailure>> + Send + 'static,
     {
         let queued_at = Instant::now();
-        self.begin_with(provider_id, fingerprint_key(key), force, deadline, move || {
-            let fut = fetch();
-            async move {
-                let after = || deadline.saturating_duration_since(queued_at);
-                match timeout_at(deadline, fut).await {
-                    Ok(result) => Fetched::from(result),
-                    Err(_elapsed) => Fetched::from(Err(QuotaError::Timeout { after: after() })),
+        self.begin_with(
+            provider_id,
+            fingerprint_key(key),
+            force,
+            deadline,
+            move || {
+                let fut = fetch();
+                async move {
+                    let after = || deadline.saturating_duration_since(queued_at);
+                    match timeout_at(deadline, fut).await {
+                        Ok(result) => Fetched::from(result),
+                        Err(_elapsed) => Fetched::from(Err(QuotaError::Timeout { after: after() })),
+                    }
                 }
-            }
-        })
+            },
+        )
     }
 
     fn begin_with<F, Fut>(
