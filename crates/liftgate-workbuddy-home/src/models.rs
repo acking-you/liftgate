@@ -4,7 +4,9 @@
 //! sends its requests to `{url}/responses` through the OpenAI Agents SDK. Only Liftgate's own
 //! entries are changed: those with `vendor: "liftgate"`, and those WorkBuddy saved again as
 //! `vendor: "Custom"` after the user edited one, recognised by the launch scope in their `url`
-//! (`/l/workbuddy/`) or by the gateway key. Every other entry, and every key Liftgate does not
+//! (`/l/workbuddy/`). A `Custom` entry with no `url` is Liftgate's only when Liftgate recorded
+//! writing its id and it holds the gateway key: the key alone is no mark, since a keyless
+//! gateway's placeholder can sit on any other endpoint's entry. Every other entry, and every key Liftgate does not
 //! set, is kept as it was. On Liftgate's entries, the user's own choices survive a sync: a
 //! disabled flag (any key Liftgate does not set), a typed output limit (`maxOutputTokens`) and a
 //! default effort (`reasoning.defaultEffort`). A value counts as the user's when it differs from
@@ -171,7 +173,7 @@ pub(crate) fn merge_models(
         Some(_) => return Err(InvalidShape),
     };
 
-    let ours = |entry: &Value| is_ours(entry, sync.api_key);
+    let ours = |entry: &Value| is_ours(entry, sync.api_key, last);
     // An id another entry already uses is left to it: two entries would share one picker row.
     let foreign: HashSet<&str> = entries
         .iter()
@@ -267,21 +269,28 @@ fn is_custom(fields: &Map<String, Value>) -> bool {
 }
 
 /// Liftgate's own entry: `vendor: "liftgate"`, or WorkBuddy's `Custom` copy of one, which keeps
-/// the launch-scoped `url` (or, until WorkBuddy encrypts it, the gateway key).
-fn is_ours(entry: &Value, api_key: &str) -> bool {
+/// the launch-scoped `url`. A copy with no `url` counts only when Liftgate recorded writing its
+/// id and it still holds the gateway key. An entry pointed anywhere else is never Liftgate's,
+/// whatever key it holds: a keyless gateway's placeholder is shared with other endpoints.
+fn is_ours(entry: &Value, api_key: &str, last: &Written) -> bool {
     let Value::Object(fields) = entry else {
         return false;
     };
     match fields.get("vendor").and_then(Value::as_str) {
         Some(VENDOR) => true,
         Some(_) if is_custom(fields) => {
-            let marker = format!("/l/{LAUNCH_HARNESS}/");
-            fields
+            match fields
                 .get("url")
                 .and_then(Value::as_str)
-                .is_some_and(|url| url.contains(&marker))
-                || (!api_key.is_empty()
-                    && fields.get("apiKey").and_then(Value::as_str) == Some(api_key))
+                .filter(|url| !url.trim().is_empty())
+            {
+                Some(url) => url.contains(&format!("/l/{LAUNCH_HARNESS}/")),
+                None => {
+                    !api_key.is_empty()
+                        && fields.get("apiKey").and_then(Value::as_str) == Some(api_key)
+                        && entry_id(entry).is_some_and(|id| last.models.contains_key(id))
+                }
+            }
         }
         _ => false,
     }

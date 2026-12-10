@@ -881,6 +881,14 @@ pub(super) fn execute_stateful_dialect_turn(
             }
         }
 
+        // Credits the upstream reported are charged whether or not the turn then completes.
+        let credits_milli = credits_by_request
+            .values()
+            .fold(credits_unkeyed, |sum, c| sum.saturating_add(*c));
+        if credits_milli > 0 {
+            task_guard.set_credits_milli(credits_milli);
+        }
+
         if let Some(err) = rpc_err {
             for _ in 0..dyn_searches.load(Ordering::Relaxed) {
                 task_guard.record_zero_rtt_search();
@@ -1082,12 +1090,6 @@ pub(super) fn execute_stateful_dialect_turn(
             distill_harness: req.distillation_harness(),
             developer_slots: &req.developer_slots,
         };
-        let credits_milli = credits_by_request
-            .values()
-            .fold(credits_unkeyed, |sum, c| sum.saturating_add(*c));
-        if credits_milli > 0 {
-            task_guard.set_credits_milli(credits_milli);
-        }
         task_guard.complete_with_diagnostics(stop_reason.clone(), usage, Some(diag));
         let _ = events_tx
             .send(TurnEvent::Completed { usage, stop_reason })

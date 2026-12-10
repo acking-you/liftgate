@@ -69,7 +69,8 @@ pub fn snapshot_from_refusal(refusal: &QuotaRefusal) -> QuotaSnapshot {
                     exceeded.cycle_end_unix_ms,
                 ),
                 remaining,
-                resets_at_unix_ms: exceeded.cycle_end_unix_ms,
+                // A cycle with no end named still ends when the refusal says it resets.
+                resets_at_unix_ms: exceeded.cycle_end_unix_ms.or(refusal.resets_at_unix_ms),
                 status: MeterStatus::Exhausted,
                 note,
             }],
@@ -127,7 +128,9 @@ pub fn refusal_ends_at(snapshot: &QuotaSnapshot) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use liftgate_provider_stateful::codebuddy::{QuotaExceeded, QuotaRefusal, RefusedQuota};
+    use liftgate_provider_stateful::codebuddy::{
+        QuotaExceeded, QuotaRefusal, RefusedQuota, classify_codebuddy_error,
+    };
     use liftgate_types::quota::MeterStatus;
 
     use super::{refusal_ends_at, snapshot_from_refusal};
@@ -185,6 +188,28 @@ mod tests {
         assert_eq!(meter.note.as_deref(), Some("300 of 300 used"));
         assert!(meter.remaining.is_some_and(|r| r.get() == 0.0));
         assert_eq!(refusal_ends_at(&snapshot), Some(9_000_000));
+    }
+
+    #[test]
+    fn an_exceeded_cycle_with_no_end_blocks_until_the_reset() {
+        // `quotaExceed` naming no `cycleEnd`, beside a top-level `resetAt` (in seconds).
+        let error = serde_json::json!({
+            "code": 6004,
+            "message": "quota exceeded",
+            "data": {"quotaExceed": {"consumed": 300, "limit": 300}, "resetAt": 1_790_000_000u64}
+        });
+        let Some((_, Some(refusal))) = classify_codebuddy_error(6004, error.get("data"), &error)
+        else {
+            panic!("a quota refusal: {error}")
+        };
+        let snapshot = snapshot_from_refusal(&refusal);
+        assert!(snapshot.blocked);
+        let [group] = snapshot.groups.as_slice() else {
+            panic!("one group: {snapshot:?}")
+        };
+        assert_eq!(group.id, "cycle");
+        assert_eq!(group.meters[0].resets_at_unix_ms, Some(1_790_000_000_000));
+        assert_eq!(refusal_ends_at(&snapshot), Some(1_790_000_000_000));
     }
 
     #[test]

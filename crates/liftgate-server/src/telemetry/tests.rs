@@ -1073,3 +1073,47 @@ fn quota_samples_and_priced_usage_estimate_each_window_in_usd() {
     let report = hub.quota_estimates(std::slice::from_ref(&id), t0 + bucket, 7 * 24 * 60 * MINUTE);
     assert!(report.instances.is_empty());
 }
+
+#[test]
+fn credits_reported_before_a_failure_reach_the_usage_ledger() {
+    let hub = Arc::new(TelemetryHub::with_telemetry_config(
+        TelemetryConfig::default(),
+    ));
+    let messages = vec![CanonicalMessage {
+        role: CanonicalRole::User,
+        parts: vec![CanonicalPart::Text("hi".to_owned())],
+    }];
+
+    // The first model call reported its credits; a later continuation failed.
+    let failed = hub.begin_task(
+        "task_credits_failed".to_owned(),
+        TaskProtocol::OpenaiResponses,
+        false,
+        "codebuddy-default".to_owned(),
+        None,
+        &messages,
+    );
+    failed.bind_session("sess_credits", false, "codebuddy-default");
+    failed.set_credits_milli(2_500);
+    failed.fail_with_context("upstream refused".to_owned(), None);
+
+    // A failure with nothing reported adds no row.
+    let bare = hub.begin_task(
+        "task_bare_failed".to_owned(),
+        TaskProtocol::OpenaiResponses,
+        false,
+        "other-model".to_owned(),
+        None,
+        &messages,
+    );
+    bare.bind_session("sess_bare", false, "other-model");
+    bare.fail_with_context("upstream refused".to_owned(), None);
+
+    let report = hub.usage_report(None);
+    let rows: Vec<_> = report
+        .models
+        .iter()
+        .map(|row| (row.model_id.as_str(), row.calls, row.tokens.credits_milli))
+        .collect();
+    assert_eq!(rows, [("codebuddy-default", 1, 2_500)], "{report:?}");
+}

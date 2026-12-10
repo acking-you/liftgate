@@ -407,7 +407,7 @@ fn workbuddys_custom_resave_is_recognised_and_keeps_the_users_values() {
             "apiKey": "enc:AAAA", "maxOutputTokens": 4_000,
             "reasoning": { "defaultEffort": "low" }
         },
-        { "id": "by-key", "vendor": "Custom", "url": "http://elsewhere/v1", "apiKey": "gateway-key" }
+        { "id": "elsewhere", "vendor": "Custom", "url": "http://elsewhere/v1", "apiKey": "gateway-key" }
     ]);
     let models = [model("gpt-5")];
     let (file, _) = merge(
@@ -416,9 +416,10 @@ fn workbuddys_custom_resave_is_recognised_and_keeps_the_users_values() {
         &Written::default(),
     );
     let list = entries(&file);
-    // One entry for `gpt-5`, the stale key-matched one gone.
-    assert_eq!(list.len(), 1, "{file}");
-    let entry = &list[0];
+    // One entry for `gpt-5`; the entry on another endpoint stays, though it holds the key.
+    assert_eq!(list.len(), 2, "{file}");
+    assert_eq!(find(&file, "elsewhere")["url"], "http://elsewhere/v1");
+    let entry = find(&file, "gpt-5");
     assert_eq!(entry["vendor"], "Custom");
     assert_eq!(entry["name"], "gpt-5 name");
     assert_eq!(entry["apiKey"], "gateway-key");
@@ -426,6 +427,49 @@ fn workbuddys_custom_resave_is_recognised_and_keeps_the_users_values() {
     assert_eq!(entry["url"], NEXT_URL);
     assert_eq!(entry["maxOutputTokens"], 4_000);
     assert_eq!(entry["reasoning"]["defaultEffort"], "low");
+}
+
+#[test]
+fn a_foreign_endpoint_sharing_the_keyless_placeholder_survives_relaunches() {
+    // A keyless gateway's placeholder is shared: another local endpoint may use it too.
+    let keyless = |url, models| ModelsSync {
+        url,
+        api_key: "local-agy",
+        models,
+    };
+    let theirs = json!({
+        "id": "gpt-5", "name": "My vLLM", "vendor": "Custom",
+        "url": "http://127.0.0.1:8000/v1", "apiKey": "local-agy", "maxOutputTokens": 9_000
+    });
+    let unlisted = json!({
+        "id": "qwen-local", "vendor": "Custom",
+        "url": "http://127.0.0.1:8000/v1", "apiKey": "local-agy"
+    });
+    let models = [model("gpt-5"), model("o4")];
+    let start = json!({ "models": [theirs.clone(), unlisted.clone()] });
+    let (first, written) = merge(Some(&start), &keyless(URL, &models), &Written::default());
+    // Relaunch on another launch scope, with what the first sync recorded.
+    let (second, _) = merge(Some(&first), &keyless(NEXT_URL, &models), &written);
+    for file in [&first, &second] {
+        assert_eq!(find(file, "gpt-5"), &theirs, "{file}");
+        assert_eq!(find(file, "qwen-local"), &unlisted, "{file}");
+        // Liftgate lists only the id the other endpoint does not hold.
+        assert_eq!(find(file, "o4")["vendor"], "liftgate");
+        assert_eq!(entries(file).len(), 3, "{file}");
+    }
+
+    // A `Custom` copy WorkBuddy saved with no url is Liftgate's only by its recorded id.
+    let stripped = json!({ "models": [
+        { "id": "o4", "vendor": "Custom", "apiKey": "local-agy", "maxOutputTokens": 4_000 },
+        { "id": "never-written", "vendor": "Custom", "apiKey": "local-agy" }
+    ]});
+    let (file, _) = merge(Some(&stripped), &keyless(NEXT_URL, &models), &written);
+    assert_eq!(find(&file, "o4")["url"], NEXT_URL);
+    assert_eq!(find(&file, "o4")["maxOutputTokens"], 4_000);
+    assert_eq!(
+        find(&file, "never-written"),
+        &json!({ "id": "never-written", "vendor": "Custom", "apiKey": "local-agy" })
+    );
 }
 
 #[test]

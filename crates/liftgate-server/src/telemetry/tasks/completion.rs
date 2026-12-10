@@ -604,12 +604,30 @@ impl ActiveTaskGuard {
         capture: Option<PendingContextCapture>,
     ) {
         self.armed = false;
+        let credits_milli = self
+            .credits_milli
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let mut usage_prepared = None;
         {
             let mut guard = match self.hub.inner.lock() {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
             if let Some(mut task) = guard.take_owned_task(&self.task_id, self.owner) {
+                // Credits the provider reported before the failure were still charged.
+                if credits_milli > 0 {
+                    guard.usage.record_with_provider(
+                        &task.provider_id,
+                        &task.resolved_model,
+                        task.auxiliary_task.is_some(),
+                        UsageTokens {
+                            credits_milli,
+                            ..UsageTokens::default()
+                        },
+                        now_ms,
+                    );
+                    usage_prepared = guard.usage.prepare_persist();
+                }
                 task.phase = TaskPhase::Failed;
                 task.finished_at_unix_ms = Some(now_ms);
                 task.elapsed_ms = now_ms.saturating_sub(task.started_at_unix_ms);
@@ -619,6 +637,7 @@ impl ActiveTaskGuard {
             guard.metrics.active_requests = guard.active_tasks.len();
             guard.metrics.failed_requests += 1;
         }
+        self.hub.persist_usage(usage_prepared);
         if let Some(capture) = capture {
             self.hub.persist_context_capture(capture);
         }
