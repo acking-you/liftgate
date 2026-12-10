@@ -4,6 +4,52 @@
 
 启动 Liftgate，然后把 Codex CLI、Claude Code、OpenCode、Oh My Pi、Pi、DeepSeek Harness 或任意 OpenAI / Anthropic 客户端指向它。下文地址均以默认的 `http://127.0.0.1:8787` 为例；若要在远端服务器运行网关并从本机连接 `cx`、`omp`、`pi`、`dsh`、`cc` 或 `oc`（支持 `lg remote` 一键接入或纯手动复制配置），详见[远端网关部署与客户端接入指南](remote.zh-CN.md)。
 
+## 常用命令速查
+
+日常命令一览，每条在下文都有详细说明。
+
+```bash
+lg agy install                   # 首次：安装官方 Antigravity CLI（SHA-512 校验）
+lg agy login                     # 首次：登录 Antigravity
+lg proxy 7890                    # 可选：让 agy 走代理（默认直连，lg proxy off 恢复）
+
+lg                               # 快捷控制中心
+lg cx                            # 在当前目录启动 Codex CLI（lg cxa：Codex App）
+lg cc                            # Claude Code（lg cd：Claude Desktop）
+lg oc                            # OpenCode
+lg omp                           # Oh My Pi
+lg pi                            # Pi（QuickJS codemode）
+lg dsh                           # DeepSeek Harness（默认 web Profile + PTC run_code）
+lg wb                            # 让 WorkBuddy 桌面端走网关（lg wba：WorkBuddy AI）
+lg cx resume                     # 恢复会话（另有 lg cc -r、lg oc -c、lg omp -c、lg pi -c）
+
+lg provider                      # Provider、就绪状态与默认项（★）
+lg cc -P grok                    # 本次 Claude Code 会话使用你的 Grok 订阅（grok 即 grok-acp）
+lg provider login openai         # 隐藏输入保存 API 密钥并测试
+lg provider login codebuddy      # 登录你的 WorkBuddy / CodeBuddy 订阅（codebuddy CLI 的 /login）
+lg cx -P openai@passthrough      # Codex 走 OpenAI，上下文原样转发
+lg provider use anthropic        # 新会话的默认 Provider；运行中的会话不变
+
+lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
+lg route bind codex coding --commit   # Codex 会话使用该路由图，其它 Harness 仍用默认
+lg route show coding             # 以树形查看路由图、它提供的模型与绑定
+lg trace --follow                # 每个请求去了哪里、为什么
+lg session list                  # 活跃会话及其路由图与实例
+lg cx --mcp                      # 让 Codex 通过 MCP 读取并调整自己的路由
+
+lg top                           # 终端监控面板：轮次、会话、模型、日志
+lg ui                            # Web 监控面板
+lg st                            # 网关健康、会话池、Token 统计
+lg m -i                          # 选择默认的 Antigravity 模型
+lg agy                           # agy 版本、登录、代理与空闲自动更新
+lg remote 10.0.0.8:8787          # 使用远端网关（lg remote local 切回本地）
+lg cfg -g                        # 写入持久的 Harness 配置（--uninstall 移除）
+lg upgrade                       # 升级 lg 与 liftgate
+lg down                          # 停止后台网关
+```
+
+启动器会在需要时拉起后台网关，会话结束后配置保持原样。在源码仓库中，`./run-gateway.{sh,cmd}` 会构建并启动网关。
+
 ## 准备工作
 
 - **全局安装 `lg` / `liftgate`**：
@@ -426,6 +472,10 @@ providers:
 执行 `lg config dsh --global` 会将 Liftgate provider 加入 `$DSH_HOME/cordis.patch.yml`，并将对应凭据写入仅当前用户可读的 `$DSH_HOME/.credentials.yaml`。在项目目录执行 `lg config dsh` 会生成 `.dsh/liftgate.patch.yml`。运行 `dsh --profile web --patch .dsh/liftgate.patch.yml` 前，请在启动环境中将 `LIFTGATE_DSH_API_KEY` 设为网关密钥。无密钥网关使用 `local-agy`。用 `lg config dsh --uninstall` 卸载项目配置，全局卸载时加 `--global`。 所选 DSH profile 需要包含 `llm-pi-ai` 适配器。补丁生效期间 Cordis 使用 Liftgate 的路由表，移除补丁后恢复原有路由。
 
 - **PTC TypeScript `run_code` 与 V4A `apply_patch` 自愈**：`DshToolProfile` 将 `run_code`（`{ code, description }`，`inspect(...values)`）固定在 Tier 0 且不改写 TypeScript 类型语法，对 `dsh` 的 `apply_patch`（`input` 字段）执行 0-RTT V4A 校验与尾行补全自愈，并将内置插件族（`terminal_*`、`schedule_*`、`team_task_*`、`stagehand_*`、`im_*`、`document_*`、`job_*`、`session_*`、`goals`）与 `mcp__*` 服务折叠进语义化 `ns__*` 中心。
+
+## WorkBuddy（`wb`）
+
+`lg wb`（`liftgate workbuddy`）让 WorkBuddy 桌面端走网关启动，`lg wba`（`lg workbuddy-ai`、`lg wb --build ai`）对应 WorkBuddy AI。每次启动使用一个持久的 Liftgate 配置目录，其 `models.json` 把网关模型写成 OpenAI Responses 条目；会话记录、skills 与 plugins 仍与你自己的 WorkBuddy 目录共享。Liftgate 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`，也绝不读取 CodeBuddy 凭据。详见[零副作用临时启动](#零副作用临时启动lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb)。若要把 WorkBuddy 订阅作为 Provider 使用，见 [CodeBuddy](providers.zh-CN.md#codebuddyworkbuddy-套餐)。
 
 ## 其它客户端
 

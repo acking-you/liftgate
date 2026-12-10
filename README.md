@@ -16,78 +16,87 @@
   <a href="https://github.com/acking-you/liftgate/actions/workflows/syntax-check.yml"><img alt="CI" src="https://github.com/acking-you/liftgate/actions/workflows/syntax-check.yml/badge.svg"></a>
   <a href="https://www.rust-lang.org"><img alt="rust 1.100.0" src="https://img.shields.io/badge/rust-1.100.0-355ACF.svg"></a>
   <a href="#license"><img alt="license" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-355ACF.svg"></a>
-</p>
-
-<p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">中文</a>
+  <br><strong>English</strong> · <a href="README.zh-CN.md">中文</a>
 </p>
 
 > [!WARNING]
-> Liftgate is pre-1.0: flags, endpoints and defaults can change without
-> notice. Bug reports and feedback are welcome.
+> Pre-1.0: flags, endpoints and defaults can change without notice. Bug reports and feedback are welcome.
 
 Liftgate is a local gateway between coding agents (harnesses) and the models
-behind them. Codex CLI and App, Claude Code and Desktop, OpenCode, Oh My Pi
-(`omp`), Pi (`pi`), DeepSeek Harness (`dsh`) and SDK code keep speaking OpenAI
-Responses or Anthropic Messages, and Liftgate runs each turn on the provider
-you choose. You drive it with `lg`
-(the same program as `liftgate`), which bundles a CLI, a terminal dashboard
-and a web dashboard.
+behind them. The harness keeps speaking OpenAI Responses or Anthropic Messages;
+Liftgate runs each turn on the provider you pick. One program, `lg` (=
+`liftgate`), bundles the CLI, a terminal dashboard and a web dashboard.
+
+## Harnesses
+
+`lg <launcher>` starts the gateway if needed, wires the harness for that session
+only and leaves your config as it was. Every harness below gets a distilled
+system prompt, its tool catalog folded into searchable hubs, and steering plus
+script and patch repair for its Code Mode tool
+([optimization modes](docs/providers.md#optimization-modes)).
+
+| | Harness | Launch | Tuned for |
+| :-: | --- | --- | --- |
+| <img src="assets/readme/codex.svg" width="18" alt=""> | [Codex CLI · App](docs/usage.md#codex-cli) | `lg cx` · `lg cxa` | Code Mode `exec`, V4A `apply_patch` |
+| <img src="assets/readme/claude.svg" width="18" alt=""> | [Claude Code · Desktop](docs/usage.md#claude-code) | `lg cc` · `lg cd` | Bash-first orchestration, `REPL` |
+| <img src="assets/readme/opencode.svg" width="18" alt=""> | [OpenCode](docs/usage.md#opencode) | `lg oc` | Code Mode `execute` |
+| <img src="assets/readme/omp.svg" width="18" alt=""> | [Oh My Pi](docs/usage.md#oh-my-pi-omp) | `lg omp` | Code Mode `eval` |
+| | [Pi](docs/usage.md#pi-pi) | `lg pi` | QuickJS `codemode` |
+| | [DeepSeek Harness](docs/usage.md#deepseek-harness-dsh) | `lg dsh` | PTC `run_code`, V4A `apply_patch` |
+| | [WorkBuddy · WorkBuddy AI](docs/usage.md#workbuddy-wb) | `lg wb` · `lg wba` | OpenAI Responses `models.json`, shared history |
+| <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> | [SDKs, other clients](docs/api.md) | `/v1/responses` · `/v1/messages` | generic tool hubs |
+
+## Providers
+
+| | Provider | `-P` | Access |
+| :-: | --- | --- | --- |
+| <img src="assets/readme/antigravity.svg" width="18" alt=""> | **Antigravity** (default) | `agy` | your plan, via the official `agy acp` |
+| <img src="assets/readme/codex.svg" width="18" alt=""> | **Codex** | `codex` | your ChatGPT plan, via the official `codex app-server` |
+| <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Build** | `grok` | your Grok plan, via the official `grok agent stdio` |
+| <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Bot** | `grok-bot` | the Grok Bot app's or Cursor's sign-in ([details](docs/providers.md#built-in-providers)) |
+| | **CodeBuddy** | `codebuddy` | your WorkBuddy / CodeBuddy plan, via the official `codebuddy --acp` |
+| <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> <img src="assets/readme/gemini.svg" width="18" alt=""> | **OpenAI · Anthropic · Gemini** | `openai` · `anthropic` · `gemini` | your API key |
+| | **Compatible** (vLLM, LM Studio, proxies) | your id | `lg provider add <id> --driver openai --endpoint …` |
+
+`-P <id>[@passthrough]` applies to one session (`codex` and `grok` are short for
+`codex-app-server` and `grok-acp`); `lg provider use <id>` sets the default.
+Route graphs pool instances and fall back between them
+([providers guide](docs/providers.md)).
 
 ## Why Liftgate
 
-1. **Your subscription becomes a safe API.** Liftgate drives the official
-   agent CLI of your Antigravity, Codex, Grok Build or WorkBuddy plan the way an
-   editor does (`agy acp`, `codex app-server`, `grok agent stdio`, `codebuddy --acp`), and your harness
-   sees a standard API. The plan's credentials stay inside the CLI, the CLI
-   runs in an empty directory instead of your project, and tool calls run in
-   your harness under its own permissions. Nothing is reverse-engineered
-   ([why ACP](docs/architecture.md#why-acp)).
-2. **Every model at its best in every harness.** Liftgate distills bulky
-   system prompts, folds oversized tool catalogs into searchable namespace
-   hubs, steers each harness's Code Mode (Codex `exec`, OpenCode `execute`,
-   Oh My Pi `eval`, Pi `codemode`, DeepSeek Harness `run_code`) and repairs
-   broken scripts and patches before the harness
-   runs them. It also handles each provider's specifics, such as Anthropic
-   cache breakpoints, Gemini thought signatures and `previous_response_id`
-   history. `passthrough` mode forwards the context verbatim so you can
-   compare ([optimization modes](docs/providers.md#optimization-modes)).
-3. **Full traces keep it improving.** Every tool call is recorded with its
-   input, output and errors, failed turns and turns with a failed tool call
-   keep their full request, and full-context capture can save every turn as
-   the harness sent it, as Liftgate rewrote it and as the provider received
-   it. These records, the failures above all, are what point 2 is refined
-   from, and each refinement produces the records for the next: a continuous
-   recursive self-improvement (RSI) loop ([dashboard](docs/usage.md#dashboard)).
-4. **Routing you decide and can read back.** Route graphs pool instances side
-   by side (plans, keys or accounts, by weight, in order, by load or by
-   remaining quota) and chain fallbacks that take a request on an error class
-   you name, such as `quota_exhausted`. Bind a graph to a harness or name one
-   per launch. Each session keeps the instance it got, changes wait in a draft
-   until you commit them, and every request leaves a trace of where it went and
-   why. Without a fallback you set up, a `429` comes back on the model you
-   asked for instead of being retried elsewhere. Agents can read and tune their
-   own session's routing over REST or MCP
-   ([route graphs](docs/providers.md#route-graphs), [routing API](docs/api.md#routing-api)).
+- **Your subscription becomes a safe API.** Liftgate drives your Antigravity,
+  Codex or Grok Build plan's official agent CLI the way an editor does. The
+  credentials stay in the CLI, the CLI runs in an empty directory, tool calls
+  run in your harness under its own permissions, and nothing is
+  reverse-engineered ([why ACP](docs/architecture.md#why-acp)).
+- **Every model at its best in every harness.** Distilled prompts, tool hubs,
+  Code Mode steering and repair, plus each provider's specifics (Anthropic cache
+  breakpoints, Gemini thought signatures, `previous_response_id`). `@passthrough`
+  forwards the context verbatim so you can compare.
+- **Full traces keep it improving.** Every tool call, every failed turn and,
+  on request, every turn as sent, as rewritten and as received is recorded;
+  those records, failures above all, drive the next refinement
+  ([dashboard](docs/usage.md#dashboard)).
+- **Routing you decide and can read back.** Pool plans, keys or accounts by
+  weight, order, load or quota, fall back on the error classes you name (say
+  `quota_exhausted`), bind a graph per harness, commit drafts explicitly and
+  trace every request. Without a fallback, a `429` comes back as is. Agents can
+  tune their own routing over REST or MCP ([routing API](docs/api.md#routing-api)).
 
 ## See it in action
-
-The harness sessions and `lg top` are real recordings: each harness was
-started with `lg` in a small demo repository, given one task and routed to
-Grok 4.7 (`-P grok-acp`); sped-up stretches carry a speed badge in the
-top-right corner. The command center, `lg route` and Routing clips run on a
-gateway built from this repository, with API instances pointed at a local
-stand-in upstream and scripted clients sending the traffic. The other dashboard clips play the dashboard's built-in demo data.
-[`scripts/readme-demo`](scripts/readme-demo) records them all again.
-
-### `lg` in the terminal
 
 <p align="center">
   <img src="assets/readme/demo/lg-menu.gif" width="100%" alt="Running lg opens the command center menu; lg m -i filters the models every instance serves, and lg session list shows live sessions with their harness, route graph and instance.">
 </p>
 
 <details>
-<summary>More clips: Codex CLI, Claude Code, OpenCode and Oh My Pi sessions, and <code>lg top</code></summary>
+<summary>More clips: harness sessions, <code>lg top</code>, routing and the web dashboard</summary>
+
+Harness sessions and `lg top` are real recordings routed to Grok 4.7
+(`-P grok-acp`); the routing clips run against a local stand-in upstream, and
+the other dashboard clips play its built-in demo data.
+[`scripts/readme-demo`](scripts/readme-demo) records them all again.
 
 <table>
   <tr>
@@ -98,247 +107,96 @@ stand-in upstream and scripted clients sending the traffic. The other dashboard 
     <td width="50%"><img src="assets/readme/demo/lg-oc.gif" width="100%" alt="lg oc -P grok-acp starts OpenCode, which adds a command-line argument to fib.py and runs it with 15."><br><sub><b>OpenCode</b> · <code>lg oc -P grok-acp</code></sub></td>
     <td width="50%"><img src="assets/readme/demo/lg-omp.gif" width="100%" alt="lg omp -P grok-acp starts Oh My Pi, which adds type hints and a docstring to fib() and shows git diff."><br><sub><b>Oh My Pi</b> · <code>lg omp -P grok-acp</code></sub></td>
   </tr>
-</table>
-
-`lg top` follows the same traffic in the terminal: running and recent turns
-with their cache hit rate, a per-turn inspector and the model catalog.
-
-<p align="center">
-  <img src="assets/readme/demo/lg-top.gif" width="100%" alt="lg top lists turns from Codex, Claude Code, OpenCode and Oh My Pi with hit rate, tokens and latency, opens a turn inspector, and switches to the models tab.">
-</p>
-
-</details>
-
-### Route graphs: where each request goes, and why
-
-Pool instances, chain a fallback, bind the graph to a harness, then follow each
-request from the CLI or the dashboard's **Routing** view. Here the `coding`
-graph gets a fallback stage, a simulated quota error shows where a request
-would go, the change is committed, and a live request that `openai-team`
-refused for quota is traced to the instance that served it.
-
-<p align="center">
-  <img src="assets/readme/demo/web-routing.gif" width="100%" alt="The Routing view wires Codex, Claude Code and OpenCode through the gateway to their instances; the coding graph gets an openai-backup fallback stage, a simulation with openai and openai-team out of quota ends on openai-backup, the change is committed, and a trace shows a request moved from openai-team to openai after a quota error.">
-</p>
-
-<details>
-<summary>The same from the terminal: <code>lg route</code> and <code>lg trace</code></summary>
-
-<p align="center">
-  <img src="assets/readme/demo/lg-route.gif" width="100%" alt="lg provider lists the instances; lg route add creates a coding graph with openai and openai-team at 70/30 and an openai-backup fallback, lg route bind binds it to Codex, lg route show draws it as a tree with the models it serves, and lg trace lists its requests and shows one that moved from openai-team to openai after a quota error.">
-</p>
-
-</details>
-
-### Web dashboard: context and traces
-
-The dashboard (`lg ui`, `http://127.0.0.1:8787/`) shows what each harness
-sent, what Liftgate changed and what reached the provider. **Overview**
-streams turns from every harness as they run, charts cache hit rate and tool
-activity, and opens any turn's latency, token mix and tool calls.
-
-<p align="center">
-  <img src="assets/readme/demo/web-overview.gif" width="100%" alt="The Overview view shows running turns from four harnesses, the per-turn cache hit-rate chart and tool pulse, harness filter chips, and a turn detail sheet.">
-</p>
-
-<details>
-<summary>More clips: Full context trace, Tool calls, Cache and usage, Providers, Scheduler</summary>
-
-**Full context** traces a turn through three stages: the raw harness input,
-Liftgate's optimization and the final upstream request. It shows the message
-timeline, where the tokens go, and a diff of every rewrite (**lg rewrites**).
-
-<p align="center">
-  <img src="assets/readme/demo/web-context.gif" width="100%" alt="A captured Oh My Pi turn: the three-stage pipeline shows the harness's 23 tools going upstream as 9; the timeline, the request structure with its tool definitions, lg rewrites (7 rewrites, 71.4 KB sent as 15.5 KB) and model output tabs follow.">
-</p>
-
-**Tool calls** lists every call from every harness with its route (client
-round trip or answered by the gateway), duration, input and output. Patches
-render as diffs and Code Mode scripts with syntax highlighting.
-
-<p align="center">
-  <img src="assets/readme/demo/web-tools.gif" width="100%" alt="The Tool calls view: per-harness scorecards, the I/O skyline, the call stream filtered to patches and then CodeMode, and an inspector showing an apply_patch the gateway's preflight rejected, with its diff, and a Codex exec script that batches shell commands and a patch.">
-</p>
-
-**Cache and usage** keeps low-hit turns with the reason the cache missed and
-breaks usage and cost down by day, model and provider.
-
-<p align="center">
-  <img src="assets/readme/demo/web-cache-usage.gif" width="100%" alt="The Cache view filters low-hit records by cause and opens one with its routing and context composition; the Usage view shows daily cost, tokens and cache hits, the token mix, and per-provider and per-model totals.">
-</p>
-
-**Providers** wires each provider's instances from the gateway with their live
-requests: sign-in, forks that share an account, plan quota, every model with
-its price and a test that streams the answer, and the default provider.
-
-<p align="center">
-  <img src="assets/readme/demo/web-providers.gif" width="100%" alt="The Providers view: three Antigravity instances wired from the gateway, Codex with its plan quota, Anthropic with its API key, an instance's models with a test answer streaming in, and the Add provider dialog.">
-</p>
-
-**Scheduler** runs the background jobs on one timing wheel (quota warming,
-idle-session cleanup, auto-update) and shows each job's next run, last result
-and why a run failed.
-
-<p align="center">
-  <img src="assets/readme/demo/web-scheduler.gif" width="100%" alt="The Scheduler view: a 3D timing wheel with jobs standing on their slots, a quota job and the auto-update job opened with their schedule and results, the failures list, and the wheel settings.">
-</p>
-
-</details>
-
-## Works with
-
-<table>
   <tr>
-    <td align="center" width="25%"><a href="docs/usage.md#codex-cli"><img src="assets/readme/openai.svg" width="36" alt=""><br><b>Codex CLI &amp; App</b></a><br><sub>OpenAI Responses</sub></td>
-    <td align="center" width="25%"><a href="docs/usage.md#claude-code"><img src="assets/readme/claude.svg" width="36" alt=""><br><b>Claude Code &amp; Desktop</b></a><br><sub>Anthropic Messages</sub></td>
-    <td align="center" width="25%"><a href="docs/usage.md#opencode"><img src="assets/readme/opencode.svg" width="36" alt=""><br><b>OpenCode</b></a><br><sub><code>lg oc</code> · Code Mode</sub></td>
-    <td align="center" width="25%"><a href="docs/usage.md#oh-my-pi-omp"><img src="assets/readme/omp.svg" width="36" alt=""><br><b>Oh My Pi</b></a><br><sub><code>lg omp</code> · Code Mode</sub></td>
+    <td width="50%"><img src="assets/readme/demo/lg-top.gif" width="100%" alt="lg top lists turns from Codex, Claude Code, OpenCode and Oh My Pi with hit rate, tokens and latency, opens a turn inspector, and switches to the models tab."><br><sub><b><code>lg top</code></b> · turns, cache hit rate, inspector</sub></td>
+    <td width="50%"><img src="assets/readme/demo/lg-route.gif" width="100%" alt="lg provider lists the instances; lg route add creates a coding graph with openai and openai-team at 70/30 and an openai-backup fallback, lg route bind binds it to Codex, lg route show draws it as a tree with the models it serves, and lg trace lists its requests and shows one that moved from openai-team to openai after a quota error."><br><sub><b><code>lg route</code> · <code>lg trace</code></b> · pool, fall back, bind, trace</sub></td>
   </tr>
   <tr>
-    <td align="center" width="25%"><a href="docs/usage.md#pi-pi"><b>Pi</b></a><br><sub><code>lg pi</code> · QuickJS <code>codemode</code></sub></td>
-    <td align="center" width="25%"><a href="docs/usage.md#deepseek-harness-dsh"><b>DeepSeek Harness</b></a><br><sub><code>lg dsh</code> · PTC <code>run_code</code></sub></td>
-    <td align="center" width="25%"><a href="docs/api.md#openai-responses"><img src="assets/readme/openai.svg" width="36" alt=""><br><b>OpenAI SDKs</b></a><br><sub><code>/v1/responses</code></sub></td>
-    <td align="center" width="25%"><a href="docs/api.md#anthropic-messages"><img src="assets/readme/anthropic.svg" width="36" alt=""><br><b>Anthropic SDKs</b></a><br><sub><code>/v1/messages</code></sub></td>
+    <td width="50%"><img src="assets/readme/demo/web-routing.gif" width="100%" alt="The Routing view wires Codex, Claude Code and OpenCode through the gateway to their instances; the coding graph gets an openai-backup fallback stage, a simulation with openai and openai-team out of quota ends on openai-backup, the change is committed, and a trace shows a request moved from openai-team to openai after a quota error."><br><sub><b>Routing</b> · simulate, commit, trace a fallback</sub></td>
+    <td width="50%"><img src="assets/readme/demo/web-overview.gif" width="100%" alt="The Overview view shows running turns from four harnesses, the per-turn cache hit-rate chart and tool pulse, harness filter chips, and a turn detail sheet."><br><sub><b>Overview</b> · live turns, cache hit rate, tool activity</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/readme/demo/web-context.gif" width="100%" alt="A captured Oh My Pi turn: the three-stage pipeline shows the harness's 23 tools going upstream as 9; the timeline, the request structure with its tool definitions, lg rewrites (7 rewrites, 71.4 KB sent as 15.5 KB) and model output tabs follow."><br><sub><b>Full context</b> · harness input → rewrites → upstream</sub></td>
+    <td width="50%"><img src="assets/readme/demo/web-tools.gif" width="100%" alt="The Tool calls view: per-harness scorecards, the I/O skyline, the call stream filtered to patches and then CodeMode, and an inspector showing an apply_patch the gateway's preflight rejected, with its diff, and a Codex exec script that batches shell commands and a patch."><br><sub><b>Tool calls</b> · patches as diffs, Code Mode scripts</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/readme/demo/web-cache-usage.gif" width="100%" alt="The Cache view filters low-hit records by cause and opens one with its routing and context composition; the Usage view shows daily cost, tokens and cache hits, the token mix, and per-provider and per-model totals."><br><sub><b>Cache · Usage</b> · miss causes, cost by day, model, provider</sub></td>
+    <td width="50%"><img src="assets/readme/demo/web-providers.gif" width="100%" alt="The Providers view: three Antigravity instances wired from the gateway, Codex with its plan quota, Anthropic with its API key, an instance's models with a test answer streaming in, and the Add provider dialog."><br><sub><b>Providers</b> · sign-in, forks, quota, model tests</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="assets/readme/demo/web-scheduler.gif" width="100%" alt="The Scheduler view: a 3D timing wheel with jobs standing on their slots, a quota job and the auto-update job opened with their schedule and results, the failures list, and the wheel settings."><br><sub><b>Scheduler</b> · quota warming, cleanup, auto-update</sub></td>
+    <td width="50%"></td>
   </tr>
 </table>
 
-Any other harness that speaks either API connects the same way
-([API](docs/api.md)).
-
-## Runs on
-
-| Provider | How Liftgate reaches it | Pick it with |
-| --- | --- | --- |
-| **Google Antigravity** (default) | your plan, through the official `agy acp` | `lg agy login` |
-| **Codex** | your ChatGPT plan, through the official `codex app-server` | `-P codex-app-server` |
-| **Grok Build** | your Grok plan, through the official `grok agent stdio` | `-P grok-acp` |
-| **CodeBuddy / WorkBuddy** | your WorkBuddy or CodeBuddy plan, through the official `codebuddy --acp` | `-P codebuddy` |
-| **OpenAI**, **Anthropic**, **Gemini** APIs | your API key | `-P openai`, `-P anthropic`, `-P gemini` |
-| **Anything compatible** (vLLM, LM Studio, proxies) | your endpoint and key | `lg provider add my-llm --driver openai --endpoint …` |
-
-`-P` applies to one session and changes nothing global; `lg provider use <id>`
-sets the default for new sessions ([providers guide](docs/providers.md)).
+</details>
 
 ## Install
 
-The install scripts download prebuilt `lg` and `liftgate` binaries (web
-dashboard included) and verify them against `SHA256SUMS`:
-
-**macOS / Linux / FreeBSD**
+macOS / Linux / FreeBSD:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/acking-you/liftgate/main/scripts/install.sh | sh
 ```
 
-**Windows (PowerShell)**
+Windows (PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/acking-you/liftgate/main/scripts/install.ps1 | iex
 ```
 
-`LIFTGATE_VERSION=v0.3.6` pins a tag, `LIFTGATE_BIN_DIR` sets the install
-directory and `LIFTGATE_NO_MODIFY_PATH=1` leaves `PATH` alone. `lg upgrade`
-updates in place.
-
-<details>
-<summary>Other CLI install methods (<code>cargo binstall</code>, GitHub Releases, source build)</summary>
-
-```bash
-# Prebuilt archive via cargo-binstall
-cargo binstall liftgate
-
-# Build from a local checkout (Rust 1.100.0; embeds Web UI automatically when Bun is installed)
-cargo install --path crates/liftgate --locked
-```
-
-Prebuilt 17-target archives (static `musl` Linux, `glibc` Linux, macOS
-ARM64/Intel, Windows x64/ARM64/x86, FreeBSD) are also available directly on the
-[latest CLI release](https://github.com/acking-you/liftgate/releases/latest).
-
-</details>
+The scripts verify the binaries against `SHA256SUMS`. `LIFTGATE_VERSION=v0.3.6`
+pins a tag, `LIFTGATE_BIN_DIR` sets the directory, `LIFTGATE_NO_MODIFY_PATH=1`
+leaves `PATH` alone, and `lg upgrade` updates in place. Also:
+`cargo binstall liftgate`, `cargo install --path crates/liftgate --locked`
+(Rust 1.100.0; embeds the web UI when Bun is installed) or the 17-target
+archives on the [latest release](https://github.com/acking-you/liftgate/releases/latest).
 
 ## Quick start
 
 ```bash
-lg agy install                   # once: the official Antigravity CLI, SHA-512 verified
-lg agy login                     # once: sign in to Antigravity
-lg proxy 7890                    # optional: route agy through a proxy (lg proxy off: direct, the default)
-
+lg agy install && lg agy login   # once: official Antigravity CLI (SHA-512 verified) and sign-in
 lg                               # command center
-lg cx                            # Codex CLI in this directory (lg cxa: Codex App)
-lg cc                            # Claude Code (lg cd: Claude Desktop)
-lg oc                            # OpenCode
-lg omp                           # Oh My Pi
-lg pi                            # Pi (QuickJS codemode)
-lg dsh                           # DeepSeek Harness (web profile + PTC run_code)
-lg wb                            # WorkBuddy desktop app (lg wba: WorkBuddy AI)
-lg cx resume                     # resume a session (also lg cc -r, lg oc -c, lg omp -c, lg pi -c)
-```
-
-Launchers start the background gateway if needed and leave your configs as
-they were when the session ends. Other providers and everyday commands:
-
-```bash
-lg provider                      # providers, readiness and the default (★)
-lg cc -P grok-acp                # this Claude Code session on your Grok plan
+lg cx                            # Codex CLI here; likewise cc, oc, omp, pi, dsh, cxa, cd
+lg cc -P grok                    # this session on your Grok plan
 lg provider login openai         # store an API key (hidden prompt) and test it
-lg cx -P openai@passthrough      # Codex on OpenAI, context forwarded verbatim
-lg provider use anthropic        # default for new sessions; running ones stay put
-
-lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
-lg route bind codex coding --commit   # Codex sessions use the graph; others keep the default
-lg route show coding             # the graph as a tree, its models and bindings
-lg trace --follow                # where each request went, and why
-lg session list                  # live sessions, their graph and instance
-lg cx --mcp                      # Codex can read and tune its own routing over MCP
-
-lg top                           # terminal dashboard: turns, sessions, models, logs
-lg ui                            # web dashboard
-lg st                            # gateway health, session pool, token totals
-lg m -i                          # pick the default Antigravity model
-lg agy                           # agy version, sign-in, proxy, idle auto-update
-lg remote 10.0.0.8:8787          # use a remote gateway (lg remote local to undo)
-lg cfg -g                        # write persistent harness configs (--uninstall removes them)
-lg upgrade                       # update lg and liftgate
-lg down                          # stop the background gateway
+lg ui                            # web dashboard (lg top: terminal dashboard)
 ```
 
-Full command reference and SDK examples: [usage guide](docs/usage.md). In a
-source checkout, `./run-gateway.{sh,cmd}` builds and starts the gateway.
+Routing, sessions, traces, remote gateways and the rest:
+[command cheat sheet](docs/usage.md#cheat-sheet) and [usage guide](docs/usage.md).
 
 ## How it works
+
+Each request is routed by a route graph (explicit target, then the session's
+graph, its harness's graph, then the default graph that pools every instance)
+and its context is adapted to the instance it lands on. CLI providers reuse a
+warm session and get only the new turn; HTTP APIs get the state they need
+replayed. Events stream back as OpenAI or Anthropic events
+([architecture](docs/architecture.md)).
+
+<details>
+<summary>Diagram</summary>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/readme/how-it-works-dark.svg">
   <img src="assets/readme/how-it-works-light.svg" width="100%" alt="Codex CLI, Claude Code and SDKs send stateless HTTP requests to Liftgate, which translates them, reuses a warm session, and streams events back; it talks JSON-RPC over stdio to one agy acp process per session, and only agy holds the credentials for Google Antigravity.">
 </picture>
 
-Standard LLM APIs are stateless: every request carries the whole
-conversation. Liftgate routes each request by a route graph (an explicit
-target first, then the session's own graph, the graph its harness is bound to,
-and the default graph, which pools every instance you set up) and adapts the
-context to the instance it picks. On a CLI
-provider (`agy acp`, `codex app-server`, `grok`) it reuses a warm session and
-sends only the new turn; on an HTTP API it replays the state the API needs,
-such as response history and thought signatures. Upstream events stream back
-as OpenAI or Anthropic events. See [architecture](docs/architecture.md).
+</details>
 
-## Documentation
+## Docs
 
-| | |
-| --- | --- |
-| **Use** | [Usage guide](docs/usage.md) · [Providers](docs/providers.md) · [Remote gateway](docs/remote.md) · [Dashboard](docs/usage.md#dashboard) · [Flags](docs/usage.md#flags-and-environment) |
-| **Reference** | [API](docs/api.md) · [Architecture](docs/architecture.md) · [All pages](docs/README.md) |
-| **Project** | [Changelog](CHANGELOG.md) · [Rust standard](docs/2026-11-09-RUST.md) · [AGENTS.md](AGENTS.md) |
-
-## Contributing
-
-[AGENTS.md](AGENTS.md) has the build, lint and test commands, the architecture
-rules and the Rust standard every change follows. Note user-visible changes in
-[CHANGELOG.md](CHANGELOG.md).
+[Usage](docs/usage.md) · [Providers](docs/providers.md) ·
+[Remote gateway](docs/remote.md) · [API](docs/api.md) ·
+[Architecture](docs/architecture.md) · [All pages](docs/README.md) ·
+[Changelog](CHANGELOG.md). Contributing: [AGENTS.md](AGENTS.md) has the build,
+lint and test commands and the [Rust standard](docs/2026-11-09-RUST.md); note
+user-visible changes in the changelog.
 
 ## License
 
 Either [Apache License 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your
-option. The client marks in `assets/readme/` come from Simple Icons (CC0) and
-belong to their owners ([notice](assets/readme/NOTICE.txt)).
+option. The marks in `assets/readme/` come from Simple Icons (CC0), lobe-icons
+(MIT) and the OpenCode and Oh My Pi projects (MIT), and belong to their owners
+([notice](assets/readme/NOTICE.txt)).

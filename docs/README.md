@@ -16,7 +16,7 @@ must keep. Start with the [usage guide](usage.md); contributor rules are in
 | Page | Covers |
 | --- | --- |
 | [Usage guide](usage.md) · [中文](usage.zh-CN.md) | running the gateway, launchers, per-harness setup (Codex CLI, Claude Code, OpenCode, Oh My Pi, Pi, DeepSeek Harness), dashboard, flags, troubleshooting |
-| [Providers](providers.md) · [中文](providers.zh-CN.md) | running any harness on Antigravity, OpenAI, Anthropic, Gemini, Codex app-server, Grok or a compatible endpoint: routing, `lg provider`, credentials, optimization modes |
+| [Providers](providers.md) · [中文](providers.zh-CN.md) | running any harness on Antigravity, OpenAI, Anthropic, Gemini, Codex app-server, Grok, Grok Bot or a compatible endpoint: routing, `lg provider`, credentials, optimization modes |
 | [Remote gateway](remote.md) · [中文](remote.zh-CN.md) | running Liftgate on a remote server and connecting local `cx`, `omp`, `pi`, `dsh`, `cc`, and `oc` via `lg remote` or copy-paste manual configs |
 | [API](api.md) | routes, provider selection (`/p/<spec>`, headers), authentication, OpenAI Responses and Anthropic Messages support, models |
 

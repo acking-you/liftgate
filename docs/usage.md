@@ -9,6 +9,54 @@ machine and connect local `cx`, `omp`, `pi`, `dsh`, `cc`, or `oc` clients
 (either via `lg remote` or copy-paste manual configs), see the
 [Remote gateway guide](remote.md).
 
+## Cheat sheet
+
+Everyday commands at a glance; each is covered in detail further down.
+
+```bash
+lg agy install                   # once: the official Antigravity CLI, SHA-512 verified
+lg agy login                     # once: sign in to Antigravity
+lg proxy 7890                    # optional: route agy through a proxy (lg proxy off: direct, the default)
+
+lg                               # command center
+lg cx                            # Codex CLI in this directory (lg cxa: Codex App)
+lg cc                            # Claude Code (lg cd: Claude Desktop)
+lg oc                            # OpenCode
+lg omp                           # Oh My Pi
+lg pi                            # Pi (QuickJS codemode)
+lg dsh                           # DeepSeek Harness (web profile + PTC run_code)
+lg wb                            # WorkBuddy desktop on the gateway (lg wba: WorkBuddy AI)
+lg cx resume                     # resume a session (also lg cc -r, lg oc -c, lg omp -c, lg pi -c)
+
+lg provider                      # providers, readiness and the default (★)
+lg cc -P grok                    # this Claude Code session on your Grok plan (grok = grok-acp)
+lg provider login openai         # store an API key (hidden prompt) and test it
+lg provider login codebuddy      # sign in to your WorkBuddy / CodeBuddy plan (codebuddy CLI /login)
+lg cx -P openai@passthrough      # Codex on OpenAI, context forwarded verbatim
+lg provider use anthropic        # default for new sessions; running ones stay put
+
+lg route add coding --member agy=70 --member codex-app-server=30 --fallback anthropic --commit
+lg route bind codex coding --commit   # Codex sessions use the graph; others keep the default
+lg route show coding             # the graph as a tree, its models and bindings
+lg trace --follow                # where each request went, and why
+lg session list                  # live sessions, their graph and instance
+lg cx --mcp                      # Codex can read and tune its own routing over MCP
+
+lg top                           # terminal dashboard: turns, sessions, models, logs
+lg ui                            # web dashboard
+lg st                            # gateway health, session pool, token totals
+lg m -i                          # pick the default Antigravity model
+lg agy                           # agy version, sign-in, proxy, idle auto-update
+lg remote 10.0.0.8:8787          # use a remote gateway (lg remote local to undo)
+lg cfg -g                        # write persistent harness configs (--uninstall removes them)
+lg upgrade                       # update lg and liftgate
+lg down                          # stop the background gateway
+```
+
+Launchers start the background gateway if needed and leave your configs as they
+were when the session ends. In a source checkout, `./run-gateway.{sh,cmd}`
+builds and starts the gateway.
+
 ## Before you start
 
 - **Liftgate (`lg` / `liftgate`)**, installed in one command:
@@ -669,6 +717,18 @@ Prefer `lg dsh` (`liftgate dsh`, alias `lg deepseek-harness`) for zero-side-effe
 Run `lg config dsh --global` to add the Liftgate provider to `$DSH_HOME/cordis.patch.yml` and its credential reference to the owner-only `$DSH_HOME/.credentials.yaml`. In a project, `lg config dsh` generates `.dsh/liftgate.patch.yml`. Set `LIFTGATE_DSH_API_KEY` to the gateway key (`local-agy` for a keyless gateway) in the environment you use to run `dsh --profile web --patch .dsh/liftgate.patch.yml`. Uninstall in the same scope with `lg config dsh --uninstall` (add `--global` for a global installation). The selected DSH profile must include the `llm-pi-ai` adapter. Cordis uses the Liftgate route table while its patch is active and restores the underlying routes when the patch is removed.
 
 - **PTC TypeScript `run_code` & V4A `apply_patch`**: `DshToolProfile` pins `run_code` (`{ code, description }`, `inspect(...values)`) at Tier 0 without rewriting TypeScript syntax, applies 0-RTT V4A preflight validation and auto-repair to `dsh`'s `apply_patch` (`input` field), and groups built-in plugin families (`terminal_*`, `schedule_*`, `team_task_*`, `stagehand_*`, `im_*`, `document_*`, `job_*`, `session_*`, `goals`) plus `mcp__*` servers into semantic `ns__*` hubs.
+
+## WorkBuddy (`wb`)
+
+`lg wb` (`liftgate workbuddy`) starts the WorkBuddy desktop app on the gateway, and
+`lg wba` (`lg workbuddy-ai`, `lg wb --build ai`) does the same for WorkBuddy AI.
+Each launch gets a persistent Liftgate config home whose `models.json` lists the
+gateway's models as OpenAI Responses entries, while your history, skills and plugins
+stay shared with your own WorkBuddy home. Liftgate never writes `~/.workbuddy` or
+`~/.workbuddy-ai` and never reads CodeBuddy credentials. Details are under
+[Zero-side-effect launch](#zero-side-effect-launch-lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb).
+To use your WorkBuddy plan as a provider instead, see
+[CodeBuddy](providers.md#codebuddy-workbuddy-plans).
 
 ## Other clients
 
