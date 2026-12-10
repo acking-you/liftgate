@@ -61,7 +61,7 @@ interface Draft {
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
 /** Drivers that run a local CLI: an executable `command` and a `data_dir` instead of an endpoint. */
-const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp"]);
+const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp", "pi_rpc"]);
 const DRIVER_ORDER = [
   "openai_responses",
   "anthropic_messages",
@@ -70,6 +70,7 @@ const DRIVER_ORDER = [
   "grok_acp",
   "codebuddy_acp",
   "grok_bot",
+  "pi_rpc",
   "agy_acp",
 ] as const;
 
@@ -488,9 +489,11 @@ export function ProviderEditor({
                       ? "grok"
                       : draft.driver === "codebuddy_acp"
                         ? "codebuddy"
-                        : draft.driver === "agy_acp"
-                          ? "agy"
-                          : "codex"
+                        : draft.driver === "pi_rpc"
+                          ? "pi"
+                          : draft.driver === "agy_acp"
+                            ? "agy"
+                            : "codex"
                   }
                   autoComplete="off"
                   onChange={(ev) => patch({ command: ev.target.value })}

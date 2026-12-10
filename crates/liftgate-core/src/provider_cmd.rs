@@ -518,5 +518,7 @@ use mutations::*;
 mod login;
 use login::*;
 
+pub(crate) mod web_login;
+
 mod diagnostics;
 use diagnostics::*;

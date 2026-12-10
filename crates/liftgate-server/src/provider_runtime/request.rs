@@ -64,9 +64,11 @@ pub(super) fn resolve_non_agy_model_and_effort(
             ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => {
                 is_claude || is_gemini || is_openai
             }
-            // CodeBuddy serves several vendors' models; an id its CLI does not list falls back to
-            // the session's own model in the dialect.
-            ProviderDriverKind::AgyAcp | ProviderDriverKind::CodeBuddyAcp => false,
+            // CodeBuddy and Pi serve several vendors' models; an id their CLI does not list
+            // falls back to the session's own model in the dialect.
+            ProviderDriverKind::AgyAcp
+            | ProviderDriverKind::CodeBuddyAcp
+            | ProviderDriverKind::PiRpc => false,
         };
         if foreign_slug {
             return (profile.default_model.clone(), effective_effort);

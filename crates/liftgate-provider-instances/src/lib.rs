@@ -22,7 +22,8 @@ pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
-        | ProviderDriverKind::CodeBuddyAcp => ApiKeySource::None,
+        | ProviderDriverKind::CodeBuddyAcp
+        | ProviderDriverKind::PiRpc => ApiKeySource::None,
         ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -122,7 +123,8 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         }
         ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
-        | ProviderDriverKind::CodeBuddyAcp => p.auth == ApiKeySource::None,
+        | ProviderDriverKind::CodeBuddyAcp
+        | ProviderDriverKind::PiRpc => p.auth == ApiKeySource::None,
         ProviderDriverKind::GrokBot => !matches!(p.auth, ApiKeySource::Env { .. }),
         ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -134,6 +136,27 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         && p.endpoint.as_deref().is_none_or(|endpoint| {
             Some(endpoint.trim().trim_end_matches('/')) == p.driver.default_endpoint()
         })
+}
+
+/// Whether the Web UI can sign `p` in interactively without opening any host terminal: either
+/// through [`supports_native_login`] (a managed headless CLI login) or by storing/verifying an
+/// API key in the gateway's owner-only vault.
+#[must_use]
+pub fn supports_web_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
+    match p.driver.family() {
+        ProviderFamily::StatelessHttp => true,
+        ProviderFamily::StatefulSession => {
+            if matches!(
+                p.driver,
+                ProviderDriverKind::AgyAcp | ProviderDriverKind::GrokBot
+            ) {
+                supports_native_login(p, state_root)
+            } else {
+                // Headless CLI sign-in or vault API-key sign-in for installation-launched CLIs.
+                uses_installation_launch(p, state_root) && p.endpoint.is_none()
+            }
+        }
+    }
 }
 
 enum DirArg<'a> {
@@ -213,12 +236,14 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
 /// The variables that point a CLI at an instance's state directory: `CODEX_HOME` for Codex;
 /// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it;
 /// `CODEBUDDY_CONFIG_DIR` for CodeBuddy Code, which keeps its settings, sessions and sign-in there.
+/// `PI_CODING_AGENT_DIR` for Pi.
 #[must_use]
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
         ProviderDriverKind::CodexAppServer => &["CODEX_HOME"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
         ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR"],
+        ProviderDriverKind::PiRpc => &["PI_CODING_AGENT_DIR"],
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses

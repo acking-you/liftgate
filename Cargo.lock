@@ -1160,6 +1160,7 @@ dependencies = [
  "dunce",
  "flate2",
  "libc",
+ "liftgate-agy-home",
  "liftgate-auto-update",
  "liftgate-cli-args",
  "liftgate-codex-home",
@@ -1168,8 +1169,11 @@ dependencies = [
  "liftgate-executable-path",
  "liftgate-grok-bot-auth",
  "liftgate-harness",
+ "liftgate-headless-pty",
  "liftgate-home-links",
  "liftgate-launcher-history",
+ "liftgate-login-runner",
+ "liftgate-pi-catalog",
  "liftgate-provider-instances",
  "liftgate-provider-quota",
  "liftgate-proxy-env",
@@ -1278,6 +1282,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-headless-pty"
+version = "0.3.26"
+dependencies = [
+ "libc",
+ "thiserror",
+ "tokio",
+ "windows-sys",
+]
+
+[[package]]
 name = "liftgate-home-links"
 version = "0.3.26"
 dependencies = [
@@ -1313,6 +1327,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-login-runner"
+version = "0.3.26"
+dependencies = [
+ "liftgate-headless-pty",
+ "liftgate-login-sessions",
+ "liftgate-types",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-login-sessions"
 version = "0.3.26"
 dependencies = [
@@ -1320,6 +1346,7 @@ dependencies = [
  "liftgate-types",
  "serde",
  "serde_json",
+ "url",
  "uuid",
 ]
 
@@ -1345,6 +1372,13 @@ dependencies = [
  "liftgate-executable-path",
  "liftgate-types",
  "uuid",
+]
+
+[[package]]
+name = "liftgate-pi-catalog"
+version = "0.3.26"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -1442,6 +1476,8 @@ name = "liftgate-provider-stateful"
 version = "0.3.26"
 dependencies = [
  "bytes",
+ "libc",
+ "liftgate-pi-catalog",
  "liftgate-process-group",
  "liftgate-types",
  "serde",
@@ -1585,9 +1621,11 @@ dependencies = [
  "liftgate-grok-bot-auth",
  "liftgate-grounding-redirect",
  "liftgate-launcher-history",
+ "liftgate-login-runner",
  "liftgate-login-sessions",
  "liftgate-mcp-gateway",
  "liftgate-media-retention",
+ "liftgate-pi-catalog",
  "liftgate-provider-grok-bot",
  "liftgate-provider-http",
  "liftgate-provider-instances",

@@ -1440,6 +1440,7 @@ impl ProviderRegistry {
             | ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp
+            | ProviderDriverKind::PiRpc
             | ProviderDriverKind::GrokBot => (profile.default_model.clone(), catalog()),
         }
     }
@@ -1523,6 +1524,10 @@ impl ProviderRegistry {
                     data_dir: data_dir.map(|path| path.display().to_string()),
                     managed_state,
                     native_login: liftgate_provider_instances::supports_native_login(
+                        p,
+                        state_root.as_deref(),
+                    ),
+                    web_login: liftgate_provider_instances::supports_web_login(
                         p,
                         state_root.as_deref(),
                     ),

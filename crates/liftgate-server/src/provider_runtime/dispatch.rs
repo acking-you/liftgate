@@ -327,7 +327,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             }
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::CodeBuddyAcp => execute_stateful_dialect_turn(
+            | ProviderDriverKind::CodeBuddyAcp
+            | ProviderDriverKind::PiRpc => execute_stateful_dialect_turn(
                 self.telemetry,
                 self.cfg,
                 resolved,
@@ -372,6 +373,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
                 | ProviderDriverKind::CodeBuddyAcp
+                | ProviderDriverKind::PiRpc
                 | ProviderDriverKind::GrokBot,
             ) => Ok(fallback),
         }
@@ -941,26 +943,31 @@ pub(super) fn stateful_command(
     dialect: StatefulDialect,
     effective_native_web_search: bool,
 ) -> (PathBuf, Vec<String>) {
-    let program = resolved
-        .profile
-        .command
-        .clone()
-        .or_else(|| {
-            resolved
-                .profile
-                .driver
-                .default_binary_name()
-                .and_then(which_in_path)
-        })
-        .unwrap_or_else(|| {
-            PathBuf::from(
+    let program = if matches!(dialect, StatefulDialect::PiRpc) {
+        resolve_pi_executable(resolved.profile.command.as_deref())
+            .unwrap_or_else(|| PathBuf::from("pi"))
+    } else {
+        resolved
+            .profile
+            .command
+            .clone()
+            .or_else(|| {
                 resolved
                     .profile
                     .driver
                     .default_binary_name()
-                    .unwrap_or("codex"),
-            )
-        });
+                    .and_then(which_in_path)
+            })
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    resolved
+                        .profile
+                        .driver
+                        .default_binary_name()
+                        .unwrap_or("codex"),
+                )
+            })
+    };
     let mut args = if resolved.profile.command_args.is_empty() {
         dialect.default_args_for_program(&program, effective_native_web_search)
     } else {
@@ -980,4 +987,54 @@ pub(super) fn stateful_command(
     }
 
     (program, args)
+}
+
+/// Resolves the Pi CLI executable across PATH and standard per-user installation directories
+/// (including ~/.pi/agent/bin/pi so background daemons with minimal PATHs find it reliably).
+#[must_use]
+pub fn resolve_pi_executable(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(custom) = explicit {
+        if liftgate_executable_path::is_executable_file(custom) {
+            return Some(custom.to_path_buf());
+        }
+        if let Some(s) = custom.to_str()
+            && let Some(found) = which_in_path(s)
+        {
+            return Some(found);
+        }
+        return None;
+    }
+    if let Some(found) = which_in_path("pi") {
+        return Some(found);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    let rels: &[&[&str]] = if cfg!(windows) {
+        &[
+            &[".pi", "agent", "bin", "pi.exe"],
+            &[".pi", "agent", "bin", "pi.cmd"],
+            &[".bun", "bin", "pi.exe"],
+            &[".local", "bin", "pi.exe"],
+        ]
+    } else {
+        &[
+            &[".pi", "agent", "bin", "pi"],
+            &[".local", "bin", "pi"],
+            &[".bun", "bin", "pi"],
+            &[".npm-global", "bin", "pi"],
+            &[".local", "share", "pnpm", "pi"],
+            &["Library", "pnpm", "pi"],
+        ]
+    };
+    for parts in rels {
+        let mut candidate = home.clone();
+        for p in *parts {
+            candidate.push(p);
+        }
+        if liftgate_executable_path::is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
 }

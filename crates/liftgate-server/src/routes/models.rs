@@ -133,7 +133,8 @@ impl CatalogEntry {
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini
-            | ProviderDriverKind::CodexAppServer => true,
+            | ProviderDriverKind::CodexAppServer
+            | ProviderDriverKind::PiRpc => true,
             ProviderDriverKind::AgyAcp
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp

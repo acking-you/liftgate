@@ -1,6 +1,6 @@
 import type * as React from "react";
 import { useEffect, useRef, useState } from "react";
-import { CircleAlert, GitFork, Link2, LogIn, Trash2 } from "lucide-react";
+import { CircleAlert, GitFork, KeyRound, Link2, LogIn, Trash2 } from "lucide-react";
 import { ProviderLogo } from "@/components/Brand";
 import { CopyButton } from "@/components/CopyButton";
 import { Button, Field, Note } from "@/components/ui";
@@ -8,18 +8,25 @@ import { Modal } from "@/components/ui/dialog";
 import { useGateway } from "@/hooks/gateway";
 import { ApiError, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, driverLabel } from "@/lib/provider";
-import type { ProviderDriverKind, ProviderTelemetrySummary, RemovedStateDir } from "@/types/telemetry";
+import { PROVIDER_ID_PATTERN, driverLabel, loginCommand } from "@/lib/provider";
+import { cn } from "@/lib/utils";
+import type {
+  LoginMethodKind,
+  PiAuthProviderEntry,
+  ProviderDriverKind,
+  ProviderTelemetrySummary,
+  RemovedStateDir,
+} from "@/types/telemetry";
+import { FALLBACK_PI_PROVIDERS, PiProviderPicker } from "./PiProviderPicker";
 import { removalPlan } from "./model";
 import { SignInProgress, isFinalLogin, useLoginStatus } from "./SignInProgress";
 
+export type SignInDialogTarget =
+  | { kind: "new"; driver: ProviderDriverKind }
+  | { kind: "existing"; provider: ProviderTelemetrySummary; initialUpstream?: string };
+
 type Step = { kind: "form" } | { kind: "session"; session: string } | { kind: "host"; command: string };
 
-/**
- * One request at a time from a dialog: `busy` while it runs, and its `error`. Each opening and
- * closing (`openKey`) starts a new round; a request from an earlier one reports nothing and hands
- * its result to `stale` instead. `failed` may take an error on itself.
- */
 function useDialogRequest(openKey: unknown) {
   const round = useRef(0);
   const [busy, setBusy] = useState(false);
@@ -50,80 +57,169 @@ function useDialogRequest(openKey: unknown) {
   return { busy, error, setError, run };
 }
 
+function defaultEnvForDriver(driver: ProviderDriverKind): string {
+  switch (driver) {
+    case "openai_responses":
+    case "codex_app_server":
+      return "OPENAI_API_KEY";
+    case "anthropic_messages":
+      return "ANTHROPIC_API_KEY";
+    case "google_gemini":
+      return "GEMINI_API_KEY";
+    case "grok_acp":
+      return "XAI_API_KEY";
+    default:
+      return "";
+  }
+}
+
 /**
- * Signs in a new instance of a CLI driver: the gateway opens `lg provider login` in a terminal,
- * which creates the instance only once its own sign-in succeeds, then tests it and disables it
- * when the test fails. The dialog follows that run; without a terminal it shows the command to
- * run on the gateway host.
+ * Zero-terminal Web UI sign-in modal for both creating a new instance and signing in / updating
+ * credentials on an existing instance across every provider driver (including Pi's 44+ login methods).
  */
-export function NewInstanceDialog({
-  driver,
+export function WebSignInDialog({
+  target,
   onClose,
-  onCreated,
+  onCompleted,
 }: {
-  driver: ProviderDriverKind | null;
+  target: SignInDialogTarget | null;
   onClose: () => void;
-  onCreated: (id: string) => void;
+  onCompleted: (id: string) => void;
 }): React.JSX.Element {
   const { client } = useGateway();
   const { m } = useI18n();
   const t = m.providers;
+  const driver: ProviderDriverKind | null = target
+    ? target.kind === "new"
+      ? target.driver
+      : target.provider.driver
+    : null;
+  const isNew = target?.kind === "new";
+  const existingId = target?.kind === "existing" ? target.provider.id : null;
+  const openKey = target ? (target.kind === "new" ? `new:${target.driver}` : `ex:${target.provider.id}`) : null;
+
   const [id, setId] = useState("");
   const [suggested, setSuggested] = useState("");
   const touched = useRef(false);
-  const { busy, error, setError, run } = useDialogRequest(driver);
+  const { busy, error, setError, run } = useDialogRequest(openKey);
   const [step, setStep] = useState<Step>({ kind: "form" });
   const status = useLoginStatus(step.kind === "session" ? step.session : null);
   const announced = useRef<string | null>(null);
 
+  const [method, setMethod] = useState<LoginMethodKind>("cli_oauth");
+  const [upstreamProvider, setUpstreamProvider] = useState<string>("google-ai-ultra");
+  const [apiKey, setApiKey] = useState("");
+  const [envVar, setEnvVar] = useState("");
+
+  const [piProviders, setPiProviders] = useState<readonly PiAuthProviderEntry[]>(FALLBACK_PI_PROVIDERS);
+  const [piConnected, setPiConnected] = useState<readonly string[]>([]);
+  const [piInstalled, setPiInstalled] = useState(true);
+
   useEffect(() => {
-    if (!driver) return;
+    if (!target || !driver) return;
     let cancelled = false;
     touched.current = false;
     announced.current = null;
-    setId("");
-    setSuggested("");
     setStep({ kind: "form" });
-    client
-      .providerTemplates()
-      .then(({ templates }) => {
-        const next = templates.find((x) => x.driver === driver)?.suggested_id ?? "";
-        if (cancelled) return;
-        setSuggested(next);
-        if (!touched.current && next) setId(next);
-      })
-      .catch(() => {});
+    setApiKey("");
+    setEnvVar(defaultEnvForDriver(driver));
+
+    const isHttp =
+      driver === "openai_responses" || driver === "anthropic_messages" || driver === "google_gemini";
+    if (isHttp) {
+      setMethod("api_key");
+      setUpstreamProvider("");
+    } else if (driver === "pi_rpc") {
+      setMethod("cli_oauth");
+      setUpstreamProvider(
+        target.kind === "existing" && target.initialUpstream ? target.initialUpstream : "google-ai-ultra",
+      );
+      client
+        .piCatalog(existingId ?? undefined)
+        .then((res) => {
+          if (cancelled) return;
+          if (res.providers.length > 0) setPiProviders(res.providers);
+          setPiConnected(res.connected_providers);
+          setPiInstalled(res.pi_installed);
+        })
+        .catch(() => {});
+    } else if (driver === "grok_acp") {
+      const usesKey = target.kind === "existing" && target.provider.auth_source !== "cli/none";
+      setMethod(usesKey ? "api_key" : "cli_oauth");
+      setUpstreamProvider("grok");
+    } else if (driver === "codex_app_server") {
+      const usesKey = target.kind === "existing" && target.provider.auth_source !== "cli/none";
+      setMethod(usesKey ? "api_key" : "cli_oauth");
+      setUpstreamProvider("");
+    } else {
+      setMethod("cli_oauth");
+      setUpstreamProvider("");
+    }
+
+    if (target.kind === "new") {
+      setId("");
+      setSuggested("");
+      client
+        .providerTemplates()
+        .then(({ templates }) => {
+          const next = templates.find((x) => x.driver === driver)?.suggested_id ?? "";
+          if (cancelled) return;
+          setSuggested(next);
+          if (!touched.current && next) setId(next);
+        })
+        .catch(() => {});
+    } else {
+      setId(target.provider.id);
+      setSuggested(target.provider.id);
+    }
+
     return () => {
       cancelled = true;
     };
-  }, [driver, client]);
+  }, [openKey, driver, existingId, client]);
 
-  // The instance exists once its sign-in succeeds, whether or not its test then passes.
   useEffect(() => {
     if (!status || announced.current === status.provider_id) return;
     if (status.state === "ready" || status.state === "saved_unverified" || status.state === "disabled") {
       announced.current = status.provider_id;
-      onCreated(status.provider_id);
+      onCompleted(status.provider_id);
     }
-  }, [status, onCreated]);
+  }, [status, onCompleted]);
 
   const submit = async (): Promise<void> => {
-    if (!driver || busy) return;
-    const wanted = id.trim();
-    if (wanted && !PROVIDER_ID_PATTERN.test(wanted)) {
+    if (!driver || !target || busy) return;
+    const wanted = isNew ? id.trim() : target.provider.id;
+    if (isNew && wanted && !PROVIDER_ID_PATTERN.test(wanted)) {
       setError(t.editor.invalidId);
       return;
     }
+    if (method === "env_var" && !envVar.trim()) {
+      setError(t.editor.needKey);
+      return;
+    }
     await run(
-      () => client.startLogin({ driver, provider_id: wanted || undefined }),
+      () =>
+        client.startLogin({
+          driver: isNew ? driver : undefined,
+          provider_id: wanted || undefined,
+          method,
+          upstream_provider:
+            driver === "pi_rpc" || (driver === "grok_acp" && method === "cli_oauth")
+              ? upstreamProvider || undefined
+              : undefined,
+          api_key: method === "api_key" && apiKey.trim() ? apiKey.trim() : undefined,
+          env_var: method === "env_var" && envVar.trim() ? envVar.trim() : undefined,
+        }),
       (started) => setStep({ kind: "session", session: started.session }),
       {
-        // Closed meanwhile: nothing would follow this sign-in, so it does not go on.
         stale: (started) => void client.cancelLogin(started.session).catch(() => {}),
-        // Without a terminal on the gateway host, the command to run there.
         failed: (e) => {
           if (!(e instanceof ApiError && e.status === 422)) return false;
-          setStep({ kind: "host", command: `lg provider login ${wanted || suggested || "<id>"} --driver ${driver}` });
+          const fallbackId = wanted || suggested || "<id>";
+          const cmd = isNew
+            ? `lg provider login ${fallbackId} --driver ${driver}${driver === "pi_rpc" ? ` --pi-provider ${upstreamProvider}` : ""}`
+            : loginCommand(fallbackId, driver, method !== "api_key");
+          setStep({ kind: "host", command: cmd });
           return true;
         },
       },
@@ -135,16 +231,25 @@ export function NewInstanceDialog({
     if (step.kind === "session" && running) void client.cancelLogin(step.session).catch(() => {});
     onClose();
   };
+
+  const isHttp =
+    driver === "openai_responses" || driver === "anthropic_messages" || driver === "google_gemini";
+  const title = !target || !driver
+    ? ""
+    : target.kind === "new"
+      ? t.addInstance.title(driverLabel(driver))
+      : t.addInstance.signInTitle(target.provider.id);
+
   return (
     <Modal
-      open={driver !== null}
+      open={target !== null}
       onOpenChange={(open) => !open && cancel()}
-      title={driver ? t.addInstance.title(driverLabel(driver)) : ""}
-      className="max-w-[520px]"
+      title={title}
+      className={driver === "pi_rpc" ? "max-w-[680px]" : "max-w-[540px]"}
     >
       {driver && step.kind === "session" && (
         <div className="mt-4 flex flex-col gap-4">
-          <SignInProgress status={status} />
+          <SignInProgress status={status} session={step.session} />
           <div className="flex justify-end gap-2">
             {running ? (
               <Button variant="ghost" onClick={cancel}>
@@ -158,6 +263,7 @@ export function NewInstanceDialog({
           </div>
         </div>
       )}
+
       {driver && step.kind === "host" && (
         <div className="mt-4 flex flex-col gap-3">
           <p className="lg-hint m-0">{t.addInstance.runOnHost}</p>
@@ -172,6 +278,7 @@ export function NewInstanceDialog({
           </div>
         </div>
       )}
+
       {driver && step.kind === "form" && (
         <form
           className="mt-4 flex flex-col gap-4"
@@ -181,42 +288,244 @@ export function NewInstanceDialog({
           }}
         >
           <div className="flex items-start gap-3 rounded-lg bg-sunken p-3">
-            <ProviderLogo provider={{ id: driver, driver }} size={24} />
+            <ProviderLogo provider={{ id: existingId ?? driver, driver }} size={24} />
             <p className="m-0 text-[12.5px] text-fg-2">{t.addInstance.body}</p>
           </div>
-          <Field label={t.addInstance.id} htmlFor="lg-new-instance-id" hint={t.editor.idHint}>
-            <input
-              id="lg-new-instance-id"
-              className="lg-input lg-num w-full"
-              value={id}
-              autoComplete="off"
-              onChange={(ev) => {
-                touched.current = true;
-                setId(ev.target.value.toLowerCase());
+
+          {isNew && (
+            <Field label={t.addInstance.id} htmlFor="lg-new-instance-id" hint={t.editor.idHint}>
+              <input
+                id="lg-new-instance-id"
+                className="lg-input lg-num w-full"
+                value={id}
+                autoComplete="off"
+                onChange={(ev) => {
+                  touched.current = true;
+                  setId(ev.target.value.toLowerCase());
+                }}
+              />
+            </Field>
+          )}
+
+          {/* Pi 44+ Auth Provider & Subscription Picker */}
+          {driver === "pi_rpc" && (
+            <PiProviderPicker
+              providers={piProviders}
+              connectedProviders={piConnected}
+              piInstalled={piInstalled}
+              selectedId={upstreamProvider}
+              method={method}
+              onSelectProvider={(nextId, defaultMethod) => {
+                setUpstreamProvider(nextId);
+                setMethod(defaultMethod);
               }}
+              onChangeMethod={setMethod}
             />
-          </Field>
-          <p className="lg-hint m-0 flex items-center gap-1.5">
-            <GitFork className="size-3.5 shrink-0" aria-hidden="true" />
-            {t.addInstance.forkTip}
-          </p>
+          )}
+
+          {/* Codex Method Selector */}
+          {driver === "codex_app_server" && (
+            <Field label={t.addInstance.methodLabel} htmlFor="lg-method-codex">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {(
+                  [
+                    ["cli_oauth", t.addInstance.methods.cli_oauth],
+                    ["cli_device_code", t.addInstance.methods.cli_device_code],
+                    ...(!isNew
+                      ? ([
+                          ["api_key", t.addInstance.methods.api_key],
+                          ["env_var", t.addInstance.methods.env_var],
+                        ] as const)
+                      : []),
+                  ] as const
+                ).map(([mk, label]) => (
+                  <button
+                    key={mk}
+                    type="button"
+                    onClick={() => setMethod(mk)}
+                    className={cn(
+                      "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
+                      method === mk
+                        ? "border-accent-solid bg-accent-soft text-accent"
+                        : "border-line bg-surface text-fg-2 hover:border-line-strong",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Field>
+          )}
+
+          {/* Grok Method Selector */}
+          {driver === "grok_acp" && (
+            <Field label={t.addInstance.methodLabel} htmlFor="lg-method-grok">
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMethod("cli_oauth");
+                    setUpstreamProvider("grok");
+                  }}
+                  className={cn(
+                    "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
+                    method === "cli_oauth" && upstreamProvider === "grok"
+                      ? "border-accent-solid bg-accent-soft text-accent"
+                      : "border-line bg-surface text-fg-2 hover:border-line-strong",
+                  )}
+                >
+                  {t.addInstance.methods.grok_account}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMethod("cli_oauth");
+                    setUpstreamProvider("cursor");
+                  }}
+                  className={cn(
+                    "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
+                    method === "cli_oauth" && upstreamProvider === "cursor"
+                      ? "border-accent-solid bg-accent-soft text-accent"
+                      : "border-line bg-surface text-fg-2 hover:border-line-strong",
+                  )}
+                >
+                  {t.addInstance.methods.cursor_account}
+                </button>
+                {!isNew && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setMethod("api_key")}
+                      className={cn(
+                        "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
+                        method === "api_key"
+                          ? "border-accent-solid bg-accent-soft text-accent"
+                          : "border-line bg-surface text-fg-2 hover:border-line-strong",
+                      )}
+                    >
+                      {t.addInstance.methods.api_key}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMethod("env_var")}
+                      className={cn(
+                        "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
+                        method === "env_var"
+                          ? "border-accent-solid bg-accent-soft text-accent"
+                          : "border-line bg-surface text-fg-2 hover:border-line-strong",
+                      )}
+                    >
+                      {t.addInstance.methods.env_var}
+                    </button>
+                  </>
+                )}
+              </div>
+            </Field>
+          )}
+
+          {/* HTTP API Method Selector */}
+          {isHttp && (
+            <Field label={t.addInstance.methodLabel} htmlFor="lg-method-http">
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    ["api_key", t.addInstance.methods.api_key],
+                    ["env_var", t.addInstance.methods.env_var],
+                  ] as const
+                ).map(([mk, label]) => (
+                  <button
+                    key={mk}
+                    type="button"
+                    onClick={() => setMethod(mk)}
+                    className={cn(
+                      "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
+                      method === mk
+                        ? "border-accent-solid bg-accent-soft text-accent"
+                        : "border-line bg-surface text-fg-2 hover:border-line-strong",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </Field>
+          )}
+
+          {method === "api_key" && (
+            <Field label={t.addInstance.apiKeyLabel} htmlFor="lg-signin-apikey">
+              <div className="relative">
+                <KeyRound className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-4" />
+                <input
+                  id="lg-signin-apikey"
+                  type="password"
+                  value={apiKey}
+                  autoComplete="off"
+                  placeholder={t.addInstance.apiKeyPlaceholder}
+                  onChange={(ev) => setApiKey(ev.target.value)}
+                  className="lg-input lg-num w-full pl-8"
+                />
+              </div>
+            </Field>
+          )}
+
+          {method === "env_var" && (
+            <Field label={t.addInstance.envVarLabel} htmlFor="lg-signin-envvar">
+              <input
+                id="lg-signin-envvar"
+                type="text"
+                value={envVar}
+                autoComplete="off"
+                placeholder="OPENAI_API_KEY"
+                onChange={(ev) => setEnvVar(ev.target.value)}
+                className="lg-input lg-num w-full"
+              />
+            </Field>
+          )}
+
+          {isNew && (
+            <p className="lg-hint m-0 flex items-center gap-1.5">
+              <GitFork className="size-3.5 shrink-0" aria-hidden="true" />
+              {t.addInstance.forkTip}
+            </p>
+          )}
+
           {error && (
             <Note tone="err" icon={<CircleAlert />}>
               {error}
             </Note>
           )}
+
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t.editor.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy}>
               <LogIn />
-              {t.addInstance.create}
+              {isNew ? t.addInstance.create : t.addInstance.startSignIn}
             </Button>
           </div>
         </form>
       )}
     </Modal>
+  );
+}
+
+/** Backwards-compatible wrapper for creating a new CLI instance. */
+export function NewInstanceDialog({
+  driver,
+  onClose,
+  onCreated,
+}: {
+  driver: ProviderDriverKind | null;
+  onClose: () => void;
+  onCreated: (id: string) => void;
+}): React.JSX.Element {
+  return (
+    <WebSignInDialog
+      target={driver ? { kind: "new", driver } : null}
+      onClose={onClose}
+      onCompleted={onCreated}
+    />
   );
 }
 
@@ -250,7 +559,6 @@ export function ForkDialog({
       setError(t.editor.invalidId);
       return;
     }
-    // Without an ID the gateway picks the first free `<source>-fork`, `<source>-fork-2`, …
     const fork: { new_id?: string; display_name?: string } = {};
     if (wanted) fork.new_id = wanted;
     if (name.trim()) fork.display_name = name.trim();
@@ -325,8 +633,7 @@ export function ForkDialog({
 
 /**
  * Asks before deleting an instance, listing what goes with it (its own sign-in directory, its
- * stored key) and what stays (instances on the same account, the local CLI's own sign-in). The
- * gateway deletes only the instance's own directory, once its backend has stopped.
+ * stored key) and what stays (instances on the same account, the local CLI's own sign-in).
  */
 export function DeleteInstanceDialog({
   target,
@@ -335,7 +642,6 @@ export function DeleteInstanceDialog({
 }: {
   target: ProviderTelemetrySummary | null;
   onClose: () => void;
-  /** `dir`: what the gateway did with the directory it signed in with. */
   onDeleted: (p: ProviderTelemetrySummary, dir: RemovedStateDir | null | undefined) => void;
 }): React.JSX.Element {
   const { client } = useGateway();

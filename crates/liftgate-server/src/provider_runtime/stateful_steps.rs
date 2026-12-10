@@ -486,7 +486,9 @@ where
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
         let handle = match dialect {
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
-            StatefulDialect::CodexAppServer | StatefulDialect::CodeBuddyAcp => {
+            StatefulDialect::CodexAppServer
+            | StatefulDialect::CodeBuddyAcp
+            | StatefulDialect::PiRpc => {
                 mcp_srv.register_session(cat)
             }
         };
@@ -513,17 +515,29 @@ where
         dynamic_tools: dynamic_tools.to_vec(),
     };
 
-    let peer = StdioRpcPeer::spawn(spawn_cfg)?;
-    let codex_api_key = spawn_cfg
-        .env
-        .iter()
-        .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()));
+    let mut effective_spawn = spawn_cfg.clone();
+    let pi_sync_token = if matches!(dialect, StatefulDialect::PiRpc) {
+        let tok = uuid::Uuid::new_v4().simple().to_string();
+        effective_spawn
+            .env
+            .push(("LIFTGATE_PI_SYNC_TOKEN".to_owned(), tok.clone()));
+        Some(tok)
+    } else {
+        None
+    };
+    let peer = StdioRpcPeer::spawn(&effective_spawn)?;
+    let auth_or_sync = pi_sync_token.as_deref().or_else(|| {
+        effective_spawn
+            .env
+            .iter()
+            .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()))
+    });
     let mut handle = start_dialect_session_with_auth(
         &peer,
         &turn_input,
         enable_native_web_search,
         is_grok_native,
-        codex_api_key,
+        auth_or_sync,
     )
     .await?;
     let outcome = execute_session_turn_step(

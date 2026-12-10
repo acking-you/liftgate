@@ -312,7 +312,66 @@ impl StdioRpcPeer {
                         if trimmed.is_empty() {
                             continue;
                         }
-                        let Ok(frame) = serde_json::from_str::<RawRpcFrame>(trimmed) else {
+                        let Ok(raw_val) = serde_json::from_str::<Value>(trimmed) else {
+                            continue;
+                        };
+                        if let Some(record_type) = raw_val.get("type").and_then(Value::as_str) {
+                            match record_type {
+                                "response" => {
+                                    let id_num = raw_val.get("id").and_then(|v| {
+                                        v.as_u64()
+                                            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+                                    });
+                                    if let Some(id_num) = id_num {
+                                        let tx_opt = match pending_reader.lock() {
+                                            Ok(mut map) => map.remove(&id_num),
+                                            Err(poisoned) => poisoned.into_inner().remove(&id_num),
+                                        };
+                                        if let Some(waiter) = tx_opt {
+                                            let ok = raw_val
+                                                .get("success")
+                                                .and_then(Value::as_bool)
+                                                .unwrap_or(false);
+                                            let outcome = if ok {
+                                                Ok(raw_val
+                                                    .get("data")
+                                                    .cloned()
+                                                    .unwrap_or(Value::Null))
+                                            } else {
+                                                let err_msg = raw_val
+                                                    .get("error")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("pi RPC command failed");
+                                                Err(classify_pi_error_text(err_msg))
+                                            };
+                                            let _ = waiter.send(outcome);
+                                        }
+                                    }
+                                }
+                                "extension_ui_request" => {
+                                    let msg = RpcInboundMessage {
+                                        id: raw_val.get("id").cloned(),
+                                        method: "extension_ui_request".to_owned(),
+                                        params: raw_val,
+                                    };
+                                    if inbound_tx.send(msg).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                other_type => {
+                                    let msg = RpcInboundMessage {
+                                        id: None,
+                                        method: other_type.to_owned(),
+                                        params: raw_val,
+                                    };
+                                    if inbound_tx.send(msg).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        let Ok(frame) = serde_json::from_value::<RawRpcFrame>(raw_val) else {
                             continue;
                         };
                         if let Some(method) = frame.method {
@@ -469,5 +528,148 @@ impl StdioRpcPeer {
     pub async fn try_next_inbound(&self) -> Option<RpcInboundMessage> {
         let mut guard = self.inbound_rx.lock().await;
         guard.try_recv().ok()
+    }
+
+    /// Sends a Pi `--mode rpc` JSONL command (`{"id": "<n>", "type": command_type, ...fields}`)
+    /// and awaits its matching `"response"` record.
+    pub async fn pi_command(
+        &self,
+        command_type: &str,
+        fields: &Value,
+    ) -> Result<Value, StatefulRpcError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        match self.pending.lock() {
+            Ok(mut map) => {
+                map.insert(id, tx);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().insert(id, tx);
+            }
+        }
+
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".to_owned(), Value::String(id.to_string()));
+        obj.insert("type".to_owned(), Value::String(command_type.to_owned()));
+        if let Some(extra) = fields.as_object() {
+            for (k, v) in extra {
+                if k != "id" && k != "type" {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+
+        let mut encoded = serde_json::to_vec(&Value::Object(obj))?;
+        encoded.push(b'\n');
+        if self.tx.send(Bytes::from(encoded)).await.is_err() {
+            match self.pending.lock() {
+                Ok(mut map) => {
+                    map.remove(&id);
+                }
+                Err(poisoned) => {
+                    poisoned.into_inner().remove(&id);
+                }
+            }
+            return Err(StatefulRpcError::ChannelClosed);
+        }
+        rx.await.map_err(|_| StatefulRpcError::ChannelClosed)?
+    }
+
+    /// Sends a Pi `--mode rpc` `extension_ui_response` record for an open dialog / tool-bridge request.
+    pub async fn send_pi_ui_response(
+        &self,
+        ui_req_id: &str,
+        value: Option<&str>,
+        cancelled: bool,
+    ) -> Result<(), StatefulRpcError> {
+        let payload = if cancelled {
+            serde_json::json!({
+                "type": "extension_ui_response",
+                "id": ui_req_id,
+                "cancelled": true,
+            })
+        } else {
+            serde_json::json!({
+                "type": "extension_ui_response",
+                "id": ui_req_id,
+                "value": value.unwrap_or(""),
+            })
+        };
+        let mut encoded = serde_json::to_vec(&payload)?;
+        encoded.push(b'\n');
+        self.tx
+            .send(Bytes::from(encoded))
+            .await
+            .map_err(|_| StatefulRpcError::ChannelClosed)
+    }
+}
+
+/// Maps a Pi provider / command error message into a typed [`StatefulRpcError`].
+#[must_use]
+pub fn classify_pi_error_text(raw: &str) -> StatefulRpcError {
+    let message = raw.trim().to_owned();
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("context_length_exceeded")
+        || lower.contains("prompt is too long")
+        || lower.contains("maximum context length")
+        || lower.contains("context window")
+        || lower.contains("token limit exceeded")
+    {
+        return StatefulRpcError::Upstream {
+            kind: UpstreamFailure::ContextOverflow,
+            message,
+            refusal: None,
+        };
+    }
+    if lower.contains("monthly allowance")
+        || lower.contains("quota exceeded")
+        || lower.contains("billing")
+        || lower.contains("insufficient_quota")
+    {
+        return StatefulRpcError::Upstream {
+            kind: UpstreamFailure::QuotaExhausted,
+            message,
+            refusal: None,
+        };
+    }
+    if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("resource_exhausted")
+        || lower.contains("too many requests")
+    {
+        return StatefulRpcError::RateLimited { code: 429, message };
+    }
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("no longer valid")
+        || lower.contains("run /login")
+        || lower.contains("invalid_grant")
+        || lower.contains("unauthorized")
+        || lower.contains("authentication")
+        || lower.contains("no api key")
+        || lower.contains("credentials")
+    {
+        return StatefulRpcError::Upstream {
+            kind: UpstreamFailure::AuthRequired,
+            message,
+            refusal: None,
+        };
+    }
+    if lower.contains("overloaded")
+        || lower.contains("502")
+        || lower.contains("503")
+        || lower.contains("504")
+        || lower.contains("service unavailable")
+    {
+        return StatefulRpcError::Upstream {
+            kind: UpstreamFailure::Unavailable,
+            message,
+            refusal: None,
+        };
+    }
+    StatefulRpcError::Rpc {
+        code: -32000,
+        message,
     }
 }

@@ -2187,6 +2187,26 @@ export function createDemoClient(): GatewayClient {
       spill_enabled: false,
     },
     {
+      id: "pi",
+      display_name: "Pi Coding Agent (pi --mode rpc)",
+      driver: "pi_rpc",
+      family: "stateful_session",
+      wire_protocol: "pi_rpc_session",
+      tool_wire_mode: "native_api_tools",
+      enabled: true,
+      active: false,
+      status: "ready",
+      auth_configured: true,
+      auth_source: "cli/none",
+      endpoint: null,
+      default_model: "gemini-4-carbon",
+      fast_model: "gemini-3.5-flash-lite",
+      title_model: "gemini-3.5-flash-lite",
+      spill_enabled: false,
+      native_login: true,
+      web_login: true,
+    },
+    {
       id: "my-vllm",
       display_name: "Local vLLM (OpenAI-compatible)",
       driver: "openai_responses",
@@ -2599,11 +2619,70 @@ export function createDemoClient(): GatewayClient {
       }
       return wait({ provider_id: run.provider_id, driver: run.driver, new_instance: run.new_instance, state, updated_at_unix_ms: Date.now() });
     },
+    submitLoginInput() {
+      return wait({ ok: true });
+    },
     cancelLogin(session) {
       const run = demoLogins.get(session);
       if (!run) return Promise.reject(new Error("HTTP 404"));
       run.cancelled = true;
       return wait({ provider_id: run.provider_id, driver: run.driver, new_instance: run.new_instance, state: "cancelled" as const, message: "cancelled from the dashboard", updated_at_unix_ms: Date.now() });
+    },
+    loginMetrics() {
+      return wait({
+        total_attempts: 4,
+        ready_count: 3,
+        disabled_count: 0,
+        failed_count: 1,
+        cancelled_count: 0,
+        success_rate_bps: 7500,
+        median_duration_ms: 4200,
+        p95_duration_ms: 8100,
+        avg_challenge_ready_ms: 340,
+        avg_verification_ms: 610,
+        by_driver: [
+          { driver: "pi_rpc", total: 2, ready: 2, disabled: 0, failed: 0, cancelled: 0 },
+          { driver: "agy_acp", total: 2, ready: 1, disabled: 0, failed: 1, cancelled: 0 },
+        ],
+        by_upstream_provider: [{ upstream_provider: "google-ai-ultra", total: 2, ready: 2, failed: 0 }],
+        by_failure_stage: [{ key: "token_exchange", count: 1 }],
+        by_failure_kind: [{ key: "oauth_state_mismatch", count: 1 }],
+        recent: [],
+      });
+    },
+    piCatalog() {
+      return wait({
+        pi_installed: true,
+        providers: [
+          {
+            id: "google-ai-ultra",
+            name: "Google AI Ultra plan",
+            category: "subscription" as const,
+            featured: true,
+            supports_oauth: true,
+            supports_headless_code: false,
+            supports_api_key: false,
+            login_label: "Sign in with Google (AI Ultra)",
+            hint: "Google OAuth PKCE + DPoP subscription access to Gemini 4 Carbon, Neon, Hydrogen and Gemini 3.5 Flash-Lite.",
+            sample_models: ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+          },
+          {
+            id: "openai-codex",
+            name: "OpenAI Codex (ChatGPT Plus / Pro)",
+            category: "subscription" as const,
+            featured: true,
+            supports_oauth: true,
+            supports_headless_code: true,
+            supports_api_key: false,
+            login_label: "Sign in with ChatGPT (Codex)",
+            sample_models: ["gpt-6.2-astra", "gpt-6-luna"],
+          },
+        ],
+        connected_providers: ["google-ai-ultra"],
+      });
+    },
+    piLogout() {
+      return wait({ ok: true, connected_providers: [] });
     },
     upsertProvider(profile) {
       const existing = DEMO_PROVIDERS.findIndex((x) => x.id === profile.id);
@@ -2616,6 +2695,7 @@ export function createDemoClient(): GatewayClient {
           profile.driver === "codex_app_server" ||
           profile.driver === "grok_acp" ||
           profile.driver === "codebuddy_acp" ||
+          profile.driver === "pi_rpc" ||
           profile.driver === "grok_bot"
             ? "stateful_session"
             : "stateless_http",

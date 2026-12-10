@@ -366,7 +366,7 @@ impl LoginRun<'_> {
         secret: &SecretInput,
     ) -> Result<LoginMode, CliError> {
         match profile.driver {
-            ProviderDriverKind::AgyAcp => Ok(LoginMode::Cli),
+            ProviderDriverKind::AgyAcp | ProviderDriverKind::PiRpc => Ok(LoginMode::Cli),
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => {
@@ -618,6 +618,65 @@ impl LoginRun<'_> {
                 }
                 Ok(true)
             }
+            ProviderDriverKind::PiRpc => {
+                let pi = crate::harness::resolve_pi_command(profile.command.as_deref())?;
+                let upstream = self
+                    .args
+                    .pi_provider
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(liftgate_pi_catalog::GOOGLE_AI_ULTRA_PROVIDER_ID);
+                if !liftgate_pi_catalog::is_valid_pi_provider_slug(upstream) {
+                    return Err(failed(2));
+                }
+                let env = CliEnv::of(profile, dir, proxy.as_ref());
+                let spawn_failed = |source| CliError::HarnessSpawn {
+                    tool: "pi",
+                    path: pi.program.clone(),
+                    source,
+                };
+                let mut login = tokio::process::Command::new(&pi.program);
+                login
+                    .args(&pi.prefix_args)
+                    .args(["auth", "login", upstream]);
+                if self.args.pi_api_key {
+                    login.arg("--api-key");
+                } else if self.args.no_browser {
+                    login.arg("--no-browser");
+                }
+                login.kill_on_drop(true);
+                env.apply(&mut login);
+                let mut child = login.spawn().map_err(spawn_failed)?;
+                let stopped = || self.session.cancelled();
+                let status = crate::agy_manager::wait_or_stop(&mut child, stopped)
+                    .await
+                    .map_err(spawn_failed)?;
+                let Some(status) = status else {
+                    return Err(CliError::LoginCancelled { id });
+                };
+                if !status.success() {
+                    return Err(failed(status.code().unwrap_or(1)));
+                }
+                let mut check_cmd = tokio::process::Command::new(&pi.program);
+                check_cmd
+                    .args(&pi.prefix_args)
+                    .args([
+                        "auth",
+                        "check",
+                        "--provider",
+                        upstream,
+                        "--json",
+                        "--no-refresh",
+                    ])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .kill_on_drop(true);
+                env.apply(&mut check_cmd);
+                let out = check_cmd.output().await.map_err(spawn_failed)?;
+                Ok(out.status.success())
+            }
             ProviderDriverKind::GrokBot
             | ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
@@ -673,13 +732,17 @@ impl LoginRun<'_> {
 }
 
 /// The environment a CLI runs with for an instance: its state directory and its proxy.
-struct CliEnv {
-    set: Vec<(String, String)>,
-    remove: Vec<String>,
+pub(super) struct CliEnv {
+    pub(super) set: Vec<(String, String)>,
+    pub(super) remove: Vec<String>,
 }
 
 impl CliEnv {
-    fn of(profile: &ProviderProfileConfig, dir: Option<&Path>, proxy: Option<&ProxyUrl>) -> Self {
+    pub(super) fn of(
+        profile: &ProviderProfileConfig,
+        dir: Option<&Path>,
+        proxy: Option<&ProxyUrl>,
+    ) -> Self {
         let mut set = Vec::new();
         let mut remove = Vec::new();
         if let Some(dir) = dir {
@@ -705,7 +768,7 @@ impl CliEnv {
         Self { set, remove }
     }
 
-    fn apply(&self, cmd: &mut tokio::process::Command) {
+    pub(super) fn apply(&self, cmd: &mut tokio::process::Command) {
         for key in &self.remove {
             cmd.env_remove(key);
         }

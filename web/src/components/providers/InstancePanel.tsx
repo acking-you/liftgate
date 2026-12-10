@@ -6,12 +6,16 @@ import {
   CircleAlert,
   CircleCheck,
   GitFork,
+  KeyRound,
   Link2,
   LogIn,
   Pencil,
   Play,
+  Plus,
+  Sparkles,
   Star,
   Trash2,
+  Unplug,
 } from "lucide-react";
 import { HarnessLogo, ProviderLogo } from "@/components/Brand";
 import { CopyButton, CopyRows } from "@/components/CopyButton";
@@ -30,14 +34,19 @@ import {
   isBuiltinProvider,
   isLoopbackPage,
   isStatefulProvider,
-  opensLoginTerminal,
   providerLoginCommand,
   providerReadiness,
   signInKind,
+  supportsWebSignIn,
 } from "@/lib/provider";
-import type { ProviderProbeFailure, ProviderProbeReport, ProviderTelemetrySummary, ProviderUsage } from "@/types/telemetry";
+import type {
+  PiAuthProviderEntry,
+  ProviderProbeFailure,
+  ProviderProbeReport,
+  ProviderTelemetrySummary,
+  ProviderUsage,
+} from "@/types/telemetry";
 import { CredentialLabel, READINESS_TONE, titleOf } from "./parts";
-import { SignInProgress, isFinalLogin, useLoginStatus } from "./SignInProgress";
 
 function Section({ title, children }: { title: string; children: React.ReactNode }): React.JSX.Element {
   return (
@@ -49,35 +58,130 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 /**
- * How the instance signs in: its CLI's login, opened from here in a terminal on the gateway host
- * (a loopback page) and followed until its test passes or disables it, or the command to run.
+ * Connected upstream subscriptions & providers on a `pi_rpc` instance (e.g. `google-ai-ultra`,
+ * `openai-codex`, `github-copilot`), allowing multi-subscription aggregation and one-click logout.
  */
-function SignIn({ p, origin }: { p: ProviderTelemetrySummary; origin: string }): React.JSX.Element | null {
+function PiAccountsCard({
+  p,
+  canWebSignIn,
+  onConnect,
+}: {
+  p: ProviderTelemetrySummary;
+  canWebSignIn: boolean;
+  onConnect: (initialUpstream?: string) => void;
+}): React.JSX.Element {
   const { client, refresh } = useGateway();
   const { m } = useI18n();
-  const t = m.providers;
-  const [session, setSession] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const status = useLoginStatus(session);
-  const finished = status !== null && isFinalLogin(status.state);
+  const t = m.providers.piAccounts;
+  const [catalog, setCatalog] = useState<readonly PiAuthProviderEntry[]>([]);
+  const [connected, setConnected] = useState<readonly string[]>([]);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
   useEffect(() => {
-    if (finished) void refresh();
-  }, [finished, refresh]);
+    let cancelled = false;
+    client
+      .piCatalog(p.id)
+      .then((res) => {
+        if (cancelled) return;
+        setCatalog(res.providers);
+        setConnected(res.connected_providers);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [p.id, p.launch_revision, p.status, client]);
+
+  const disconnect = async (upstream: string): Promise<void> => {
+    if (removing) return;
+    setRemoving(upstream);
+    setErr(null);
+    try {
+      const res = await client.piLogout(p.id, upstream);
+      setConnected(res.connected_providers);
+      void refresh();
+    } catch (e) {
+      setErr(errorMessage(e));
+    } finally {
+      setRemoving(null);
+    }
+  };
+
+  const nameOf = (id: string): string => catalog.find((c) => c.id === id)?.name ?? id;
+
+  return (
+    <Section title={t.title}>
+      <div className="flex flex-col gap-2.5 rounded-lg border border-line p-3">
+        <p className="lg-hint m-0">{t.sub}</p>
+        {connected.length === 0 ? (
+          <p className="m-0 text-[12px] text-fg-3">{t.empty}</p>
+        ) : (
+          <div className="flex flex-col gap-1.5">
+            {connected.map((up) => (
+              <div
+                key={up}
+                className="flex items-center justify-between gap-2 rounded-lg border border-line bg-sunken/40 px-2.5 py-1.5 text-[12.5px]"
+              >
+                <span className="flex min-w-0 items-center gap-2">
+                  <Sparkles className="size-3.5 shrink-0 text-accent" />
+                  <span className="truncate font-medium text-fg">{nameOf(up)}</span>
+                  <code className="lg-num rounded bg-surface px-1.5 py-0.5 text-[11px] text-fg-3">{up}</code>
+                </span>
+                {canWebSignIn && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={removing !== null}
+                    onClick={() => void disconnect(up)}
+                  >
+                    <Unplug className="size-3.5" />
+                    {removing === up ? t.disconnecting : t.disconnect}
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        {canWebSignIn && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="primary" onClick={() => onConnect("google-ai-ultra")}>
+              <Plus />
+              {t.connectMore}
+            </Button>
+          </div>
+        )}
+        {err && <p className="m-0 text-[12px] text-err">{err}</p>}
+      </div>
+    </Section>
+  );
+}
+
+/**
+ * Zero-terminal Web UI Sign-In section for any instance (CLI OAuth, Device Code, Pi multi-auth, or
+ * write-only vault API key).
+ */
+function SignIn({
+  p,
+  origin,
+  onOpenSignIn,
+}: {
+  p: ProviderTelemetrySummary;
+  origin: string;
+  onOpenSignIn: (initialUpstream?: string) => void;
+}): React.JSX.Element | null {
+  const { m } = useI18n();
+  const t = m.providers;
   const kind = signInKind(p);
   if (kind === null) return null;
   const shares = p.shares_sign_in_with ?? [];
   const command = providerLoginCommand(p);
-  // Older gateways do not say; then the instance's kind decides and the gateway still checks.
-  const terminal = (p.native_login ?? opensLoginTerminal(p)) && isLoopbackPage(origin);
-  const running = session !== null && !finished;
-  const start = async (): Promise<void> => {
-    setError(null);
-    try {
-      setSession((await client.startLogin({ provider_id: p.id })).session);
-    } catch (e) {
-      setError(`${errorMessage(e)} · ${t.loginHelp}`);
-    }
-  };
+  const webCapable = supportsWebSignIn(p) && isLoopbackPage(origin);
+
+  if (p.driver === "pi_rpc") {
+    return <PiAccountsCard p={p} canWebSignIn={webCapable} onConnect={onOpenSignIn} />;
+  }
+
   return (
     <Section title={t.sheet.login}>
       <div className="flex flex-col gap-2.5 rounded-lg border border-line p-3">
@@ -88,31 +192,23 @@ function SignIn({ p, origin }: { p: ProviderTelemetrySummary; origin: string }):
             {t.panel.sharesWith(shares.join(", "))}
           </p>
         )}
-        <div className="flex min-w-0 items-center gap-2">
-          {terminal && kind !== "key" && (
-            <Button size="sm" disabled={running} onClick={() => void start()}>
-              <LogIn />
-              {t.login}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {webCapable && (
+            <Button size="sm" variant="primary" onClick={() => onOpenSignIn()}>
+              {kind === "key" ? <KeyRound /> : <LogIn />}
+              {kind === "key" ? t.panel.updateKey : t.login}
             </Button>
           )}
-          <code className="lg-num min-w-0 flex-1 truncate text-[12px]">{command}</code>
-          <CopyButton value={command} title={command} />
+          <details className="min-w-0 text-[11.5px] text-fg-3">
+            <summary className="cursor-pointer select-none hover:text-fg-2">
+              {t.panel.cliFallbackLabel}
+            </summary>
+            <div className="mt-1.5 flex min-w-0 items-center gap-2 rounded-md border border-line bg-sunken/40 px-2 py-1">
+              <code className="lg-num min-w-0 flex-1 truncate text-[11.5px]">{command}</code>
+              <CopyButton value={command} title={command} />
+            </div>
+          </details>
         </div>
-        {session !== null && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <SignInProgress status={status} />
-            {running && (
-              <Button size="sm" variant="ghost" onClick={() => void client.cancelLogin(session).catch(() => {})}>
-                {t.signIn.cancel}
-              </Button>
-            )}
-          </div>
-        )}
-        {error && (
-          <p className="lg-hint m-0" role="alert">
-            {error}
-          </p>
-        )}
       </div>
     </Section>
   );
@@ -129,6 +225,7 @@ export function InstancePanel({
   usage,
   clients,
   onMakeDefault,
+  onSignIn,
   onEdit,
   onFork,
   onDelete,
@@ -141,12 +238,11 @@ export function InstancePanel({
   usage: ProviderUsage | undefined;
   clients: readonly { id: string; count: number }[];
   onMakeDefault: () => void;
+  onSignIn: (initialUpstream?: string) => void;
   onEdit: () => void;
   onFork: () => void;
-  /** Asks before deleting the instance; built-in instances are reset in the editor instead. */
   onDelete: () => void;
   onToggle: (enabled: boolean) => void;
-  /** Opens a model test's gateway task in the Overview. */
   onOpenTask: (taskId: string) => void;
 }): React.JSX.Element {
   const { client } = useGateway();
@@ -155,7 +251,6 @@ export function InstancePanel({
   const readiness = providerReadiness(p);
   const blocked = readiness === "missing_credentials" || readiness === "disabled" ? readiness : null;
   const [probe, setProbe] = useState<ProviderProbeReport | ProviderProbeFailure | "running">();
-  // A test answers for the launch it ran with: an edit to that launch clears its result.
   const revision = p.launch_revision ?? "";
   const [tested, setTested] = useState(revision);
   if (tested !== revision) {
@@ -186,7 +281,6 @@ export function InstancePanel({
     [t.credentials, <CredentialLabel source={p.auth_source} />],
     [
       t.proxyFact,
-      // Where its requests go, and why: a saved proxy's ID, or the default it follows.
       <a href="#/proxies" className="lg-link">
         <span className="lg-num">{p.effective_proxy ?? t.proxyDirect}</span>
         {(p.proxy_id ?? (!p.force_direct_proxy && !p.configured_proxy)) && (
@@ -214,7 +308,8 @@ export function InstancePanel({
             <Pill tone={READINESS_TONE[readiness]}>{t.status[readiness]}</Pill>
           </div>
           <div className="mt-0.5 truncate text-[12px] text-fg-3">
-            <code className="lg-num">{p.id}</code> · {driverLabel(p.driver)} · {isStatefulProvider(p) ? t.kind.stateful : t.kind.http}
+            <code className="lg-num">{p.id}</code> · {driverLabel(p.driver)} ·{" "}
+            {isStatefulProvider(p) ? t.kind.stateful : t.kind.http}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -257,7 +352,12 @@ export function InstancePanel({
           )}
           <span className="ml-1 inline-flex items-center gap-2 text-[12px] text-fg-2">
             {t.enabledLabel}
-            <Switch checked={p.enabled} disabled={busy || (p.active && p.enabled)} label={t.enabledLabel} onChange={onToggle} />
+            <Switch
+              checked={p.enabled}
+              disabled={busy || (p.active && p.enabled)}
+              label={t.enabledLabel}
+              onChange={onToggle}
+            />
           </span>
         </div>
       </header>
@@ -269,7 +369,9 @@ export function InstancePanel({
               {probe.ok ? (
                 <>
                   <CircleCheck className="size-3.5 shrink-0 text-ok" />
-                  <span className="text-ok">{t.testOk(Math.round(probe.latency_ms), probe.models_discovered ?? null)}</span>
+                  <span className="text-ok">
+                    {t.testOk(Math.round(probe.latency_ms), probe.models_discovered ?? null)}
+                  </span>
                 </>
               ) : (
                 <>
@@ -282,9 +384,11 @@ export function InstancePanel({
             </p>
           )}
           {readiness === "disabled" && (
-            <p className="lg-hint m-0 [overflow-wrap:anywhere]">{t.enableHint(<code>lg provider enable {p.id}</code>)}</p>
+            <p className="lg-hint m-0 [overflow-wrap:anywhere]">
+              {t.enableHint(<code>lg provider enable {p.id}</code>)}
+            </p>
           )}
-          <SignIn p={p} origin={origin} />
+          <SignIn p={p} origin={origin} onOpenSignIn={onSignIn} />
           <Section title={t.sheet.connect}>
             <CopyRows
               rows={[
@@ -336,7 +440,10 @@ export function InstancePanel({
             <Section title={t.sheet.clients}>
               <ul className="m-0 flex list-none flex-wrap gap-2 p-0">
                 {clients.map((c) => (
-                  <li key={c.id} className="inline-flex items-center gap-1.5 rounded-full border border-line py-1 pr-2.5 pl-1.5 text-[12px] text-fg-2">
+                  <li
+                    key={c.id}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-line py-1 pr-2.5 pl-1.5 text-[12px] text-fg-2"
+                  >
                     <HarnessLogo id={c.id} size={16} />
                     {t.sheet.clientCount(harnessMeta(c.id).label, c.count)}
                   </li>
@@ -345,7 +452,7 @@ export function InstancePanel({
             </Section>
           )}
 
-          {isStatefulProvider(p) && (
+          {isStatefulProvider(p) && p.driver !== "pi_rpc" && (
             <Section title={t.sheet.quota}>
               <InstanceQuota provider={p} />
             </Section>
@@ -364,7 +471,6 @@ export function InstancePanel({
         }
         description={`${titleOf(p)} · ${driverLabel(p.driver)}`}
       >
-        {/* Edge to edge, like a table in a card. */}
         <div className="-mx-5 -mt-4">
           <InstanceModels
             provider={p}
