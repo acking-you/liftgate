@@ -15,7 +15,7 @@ use liftgate_cli_args::{
     AgyArgs, AgyCommand, AgyInstallArgs, AgyLoginArgs, AgyStatusArgs, AutoUpdateArgs, ClaudeArgs,
     ClaudeDesktopArgs, Cli, CodexAppArgs, CodexArgs, Commands, ConfigArgs, DoctorArgs, DshArgs,
     ModelsArgs, OmpArgs, OpencodeArgs, PiArgs, RestartArgs, ServeArgs, StartArgs, TopArgs, UiArgs,
-    UpgradeArgs, invoked_bin_name, normalize_harness_args, write_completions,
+    UpgradeArgs, WorkBuddyBuild, invoked_bin_name, normalize_harness_args, write_completions,
 };
 use liftgate_core::{
     agy_manager, auto_update, daemon, desktop,
@@ -162,6 +162,12 @@ async fn dispatch(
         }
         Some(Commands::Codex(args)) => render::run_codex_cli(&state_paths, args).await,
         Some(Commands::CodexApp(args)) => render::run_codex_app_cli(&state_paths, args).await,
+        Some(Commands::WorkBuddy(args)) => {
+            render::run_workbuddy_cli(&state_paths, args, WorkBuddyBuild::Cn).await
+        }
+        Some(Commands::WorkBuddyAi(args)) => {
+            render::run_workbuddy_cli(&state_paths, args, WorkBuddyBuild::Ai).await
+        }
         Some(Commands::Opencode(args)) => render::run_opencode_cli(&state_paths, args).await,
         Some(Commands::Omp(args)) => render::run_omp_cli(&state_paths, args).await,
         Some(Commands::Pi(args)) => render::run_pi_cli(&state_paths, args).await,

@@ -380,7 +380,7 @@ pub async fn launch_claude_desktop(
     .await
 }
 
-fn desktop_no_proxy(base_url: &str) -> [(String, String); 2] {
+pub(super) fn desktop_no_proxy(base_url: &str) -> [(String, String); 2] {
     let value = merge_endpoint_no_proxy(
         std::env::var("NO_PROXY")
             .or_else(|_| std::env::var("no_proxy"))

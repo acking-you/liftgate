@@ -125,7 +125,8 @@ pub fn normalize_harness_args(raw_args: impl IntoIterator<Item = OsString>) -> V
             HarnessSubcommand::Pi => rewrite_pi_session_aliases(&mut child_args),
             HarnessSubcommand::Dsh
             | HarnessSubcommand::ClaudeDesktop
-            | HarnessSubcommand::CodexApp => {}
+            | HarnessSubcommand::CodexApp
+            | HarnessSubcommand::WorkBuddy => {}
         }
     }
 
@@ -151,6 +152,7 @@ enum HarnessSubcommand {
     Omp,
     Pi,
     Dsh,
+    WorkBuddy,
 }
 
 impl HarnessSubcommand {
@@ -164,6 +166,7 @@ impl HarnessSubcommand {
             "omp" | "oh-my-pi" => Some(Self::Omp),
             "pi" | "pi-agent" => Some(Self::Pi),
             "dsh" | "deepseek-harness" => Some(Self::Dsh),
+            "workbuddy" | "wb" | "workbuddy-ai" | "wba" => Some(Self::WorkBuddy),
             _ => None,
         }
     }
@@ -171,7 +174,9 @@ impl HarnessSubcommand {
 
 fn detect_desktop_mode(kind: HarnessSubcommand, pre_dd: &[OsString]) -> bool {
     match kind {
-        HarnessSubcommand::ClaudeDesktop | HarnessSubcommand::CodexApp => true,
+        HarnessSubcommand::ClaudeDesktop
+        | HarnessSubcommand::CodexApp
+        | HarnessSubcommand::WorkBuddy => true,
         HarnessSubcommand::Opencode
         | HarnessSubcommand::Omp
         | HarnessSubcommand::Pi
@@ -309,6 +314,17 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
             "--fast-model",
             "--dsh-bin",
         ],
+        HarnessSubcommand::WorkBuddy => &[
+            "--state-dir",
+            "--listen",
+            "--remote",
+            "--api-key",
+            "-P",
+            "--provider",
+            "--opt",
+            "--build",
+            "--workbuddy-bin",
+        ],
     }
 }
 
@@ -363,6 +379,7 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
             }
         }
         HarnessSubcommand::ClaudeDesktop => &["--restart-app", "--restore", "-w", "--wait"],
+        HarnessSubcommand::WorkBuddy => &["--restart", "--restart-app"],
         HarnessSubcommand::Opencode => &[
             "--no-bypass",
             "--full-code-mode",
@@ -525,7 +542,9 @@ fn native_single_value_flags(kind: HarnessSubcommand) -> &'static [&'static str]
             "--export",
         ],
         HarnessSubcommand::Dsh => &["--profile", "--from-default-profile", "--patch"],
-        HarnessSubcommand::ClaudeDesktop | HarnessSubcommand::CodexApp => &[],
+        HarnessSubcommand::ClaudeDesktop
+        | HarnessSubcommand::CodexApp
+        | HarnessSubcommand::WorkBuddy => &[],
     }
 }
 

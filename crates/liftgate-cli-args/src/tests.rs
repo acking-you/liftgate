@@ -323,6 +323,53 @@ fn short_subcommand_aliases_and_new_commands_parse_cleanly() {
         Some(Commands::ClaudeDesktop(c)) if c.restart_app && c.wait
     ));
 
+    let wb = parse_strs(&["lg", "wb", "-P", "openai", "--restart", "--build", "ai"]);
+    match wb.command {
+        Some(Commands::WorkBuddy(w)) => {
+            assert_eq!(w.provider.as_deref(), Some("openai"));
+            assert!(w.restart);
+            assert_eq!(w.build, Some(WorkBuddyBuild::Ai));
+            assert!(w.passthrough_args.is_empty());
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    let wba = parse_strs(&[
+        "lg",
+        "wba",
+        "--restart-app",
+        "--opt",
+        "passthrough",
+        "--",
+        "--x",
+    ]);
+    match wba.command {
+        Some(Commands::WorkBuddyAi(w)) => {
+            assert!(w.restart);
+            assert_eq!(w.opt.as_deref(), Some("passthrough"));
+            assert_eq!(w.build, None);
+            assert_eq!(w.passthrough_args, vec!["--x"]);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+    // App arguments need no `--`: they go to WorkBuddy.
+    let wb_app = parse_strs(&[
+        "lg",
+        "workbuddy",
+        "--build",
+        "china",
+        "--inspect",
+        "-P",
+        "agy",
+    ]);
+    match wb_app.command {
+        Some(Commands::WorkBuddy(w)) => {
+            assert_eq!(w.build, Some(WorkBuddyBuild::Cn));
+            assert_eq!(w.provider.as_deref(), Some("agy"));
+            assert_eq!(w.passthrough_args, vec!["--inspect"]);
+        }
+        other => panic!("unexpected command: {other:?}"),
+    }
+
     let cx_app = parse_strs(&["lg", "cx", "--app", "--ephemeral"]);
     assert!(matches!(
         cx_app.command,
@@ -1037,4 +1084,25 @@ fn provider_opt_spill_accepts_auto_true_and_false() {
             "flag={flag}"
         );
     }
+}
+
+#[test]
+fn completions_offer_the_workbuddy_launchers() {
+    let zsh = render_completions(Shell::Zsh, "lg");
+    for word in [
+        "workbuddy",
+        "wb",
+        "workbuddy-ai",
+        "wba",
+        "--build",
+        "--restart",
+        "--workbuddy-bin",
+    ] {
+        assert!(zsh.contains(word), "{word} missing from zsh completions");
+    }
+    let bash = render_completions(Shell::Bash, "lg");
+    assert!(
+        bash.contains("cn ai"),
+        "build values missing from bash completions"
+    );
 }

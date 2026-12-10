@@ -59,7 +59,7 @@ mod normalize;
 pub use harness_args::*;
 use help::{
     AFTER_HELP_TEXT, CLAUDE_AFTER_HELP, CODEX_AFTER_HELP, DSH_AFTER_HELP, OMP_AFTER_HELP,
-    OPENCODE_AFTER_HELP, PI_AFTER_HELP,
+    OPENCODE_AFTER_HELP, PI_AFTER_HELP, WORKBUDDY_AFTER_HELP,
 };
 pub use normalize::normalize_harness_args;
 
@@ -155,6 +155,14 @@ pub enum Commands {
     /// Launch Codex App GUI routed through Liftgate with a persistent, isolated `CODEX_HOME`.
     #[command(visible_aliases = ["cxa", "codex-desktop"])]
     CodexApp(CodexAppArgs),
+
+    /// Launch WorkBuddy GUI routed through Liftgate with a persistent config home of its own.
+    #[command(name = "workbuddy", visible_alias = "wb", after_help = WORKBUDDY_AFTER_HELP)]
+    WorkBuddy(WorkBuddyArgs),
+
+    /// Launch WorkBuddy AI (the international build) like `lg wb --build ai`.
+    #[command(name = "workbuddy-ai", visible_alias = "wba", after_help = WORKBUDDY_AFTER_HELP)]
+    WorkBuddyAi(WorkBuddyArgs),
 
     /// Launch OpenCode in the current directory via Liftgate with zero project/global file side effects.
     #[command(visible_alias = "oc", after_help = OPENCODE_AFTER_HELP)]

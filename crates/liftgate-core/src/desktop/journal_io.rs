@@ -85,7 +85,9 @@ pub(super) fn lock_profile_journal(
     kind: DesktopKind,
 ) -> Result<File, CliError> {
     let path = match kind {
-        DesktopKind::CodexApp => journal_path.with_extension("lock"),
+        DesktopKind::CodexApp | DesktopKind::WorkBuddy | DesktopKind::WorkBuddyAi => {
+            journal_path.with_extension("lock")
+        }
         DesktopKind::ClaudeDesktop => journal_path.with_file_name("claude-desktop.lock"),
     };
     let open_locked = || {

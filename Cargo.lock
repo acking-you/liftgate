@@ -1048,6 +1048,7 @@ dependencies = [
  "liftgate-server",
  "liftgate-transfer-progress",
  "liftgate-types",
+ "liftgate-workbuddy-home",
  "serde",
  "serde_json",
  "sha2",
@@ -1548,6 +1549,20 @@ version = "0.3.25"
 dependencies = [
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "liftgate-workbuddy-home"
+version = "0.3.25"
+dependencies = [
+ "dunce",
+ "junction",
+ "liftgate-state-file",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

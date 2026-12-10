@@ -266,6 +266,108 @@ pub fn resolve_claude_desktop(explicit: Option<&Path>) -> Result<DesktopAppBinar
     })
 }
 
+/// The WorkBuddy build's application: an explicit path, else its macOS bundle (by name in
+/// `/Applications` or `~/Applications`), else its Windows install, else `workbuddy` on `PATH`.
+pub fn resolve_workbuddy(
+    build: liftgate_workbuddy_home::Build,
+    explicit: Option<&Path>,
+) -> Result<DesktopAppBinary, CliError> {
+    use liftgate_workbuddy_home::Build;
+
+    let kind = workbuddy_kind(build);
+    if let Some(path) = explicit {
+        return resolve_explicit_desktop_binary(kind, path);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let (bundle_name, exe_names): (&str, &[&str]) = match build {
+            Build::China => ("WorkBuddy.app", &["WorkBuddy"]),
+            Build::International => ("WorkBuddy AI.app", &["WorkBuddy AI", "WorkBuddy"]),
+        };
+        for bundle in macos_bundle_candidates(bundle_name) {
+            if let Some(exe) = resolve_macos_app_bundle(&bundle, exe_names) {
+                return Ok(DesktopAppBinary::Direct {
+                    display_label: format!("{} ({})", bundle.display(), exe.display()),
+                    executable: exe,
+                });
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        for candidate in windows_workbuddy_candidates(build) {
+            if is_executable_file(&candidate) {
+                let clean = canonicalize_clean(&candidate);
+                return Ok(DesktopAppBinary::Direct {
+                    display_label: clean.display().to_string(),
+                    executable: clean,
+                });
+            }
+        }
+    }
+
+    let bin_names: &[&str] = match build {
+        Build::China => &["workbuddy"],
+        Build::International => &["workbuddy-ai"],
+    };
+    let mut candidates = Vec::new();
+    for dir in split_expanded_path_var() {
+        for name in bin_names {
+            if cfg!(windows) {
+                candidates.push(dir.join(format!("{name}.exe")));
+            }
+            candidates.push(dir.join(name));
+        }
+    }
+    for candidate in candidates {
+        if is_usable_direct_desktop_binary(&candidate) {
+            let clean = canonicalize_clean(&candidate);
+            return Ok(DesktopAppBinary::Direct {
+                display_label: clean.display().to_string(),
+                executable: clean,
+            });
+        }
+    }
+
+    Err(CliError::DesktopAppNotFound {
+        app: build.display_name(),
+        hint: match build {
+            Build::China => {
+                "install WorkBuddy or pass `--workbuddy-bin <PATH>` (or set `WORKBUDDY_BIN`)"
+            }
+            Build::International => {
+                "install WorkBuddy AI or pass `--workbuddy-bin <PATH>` (or set `WORKBUDDY_BIN`)"
+            }
+        },
+    })
+}
+
+/// Where the Windows installer puts each build: `Program Files` for every user, `Programs` in
+/// the user's local app data for one. The international build's folder is assumed to follow
+/// the China build's.
+#[cfg(windows)]
+fn windows_workbuddy_candidates(build: liftgate_workbuddy_home::Build) -> Vec<PathBuf> {
+    use liftgate_workbuddy_home::Build;
+
+    let (dir, exe) = match build {
+        Build::China => ("WorkBuddy", "WorkBuddy.exe"),
+        Build::International => ("WorkBuddy AI", "WorkBuddy AI.exe"),
+    };
+    let mut out = Vec::new();
+    for var in ["ProgramFiles", "ProgramW6432"] {
+        if let Some(pf) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            out.push(PathBuf::from(pf).join(dir).join(exe));
+        }
+    }
+    out.push(PathBuf::from("C:\\Program Files").join(dir).join(exe));
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        out.push(PathBuf::from(local).join("Programs").join(dir).join(exe));
+    }
+    out
+}
+
 fn resolve_explicit_desktop_binary(
     kind: DesktopKind,
     explicit: &Path,
@@ -273,6 +375,8 @@ fn resolve_explicit_desktop_binary(
     let preferred_names: &[&str] = match kind {
         DesktopKind::CodexApp => &["Codex", "ChatGPT", "codex-desktop", "codex-app"],
         DesktopKind::ClaudeDesktop => &["Claude", "claude-desktop"],
+        DesktopKind::WorkBuddy => &["WorkBuddy"],
+        DesktopKind::WorkBuddyAi => &["WorkBuddy AI", "WorkBuddy"],
     };
     if explicit.is_dir()
         && explicit
@@ -291,8 +395,8 @@ fn resolve_explicit_desktop_binary(
     {
         let path_lower = explicit.to_string_lossy().to_ascii_lowercase();
         if path_lower.contains("\\windowsapps\\") {
-            let (pkg_name, ids, rels): (&str, &[&str], &[&str]) = match kind {
-                DesktopKind::CodexApp => (
+            let package: Option<(&str, &[&str], &[&str])> = match kind {
+                DesktopKind::CodexApp => Some((
                     "OpenAI.Codex",
                     &["App"],
                     &[
@@ -301,14 +405,18 @@ fn resolve_explicit_desktop_binary(
                         "Codex.exe",
                         "ChatGPT.exe",
                     ],
-                ),
-                DesktopKind::ClaudeDesktop => (
+                )),
+                DesktopKind::ClaudeDesktop => Some((
                     "Claude",
                     &["Claude", "App"],
                     &["app\\Claude.exe", "Claude.exe"],
-                ),
+                )),
+                // Not packaged as MSIX: the explicit path is checked below.
+                DesktopKind::WorkBuddy | DesktopKind::WorkBuddyAi => None,
             };
-            if let Some(msix) = resolve_windows_msix_app(pkg_name, ids, rels) {
+            if let Some((pkg_name, ids, rels)) = package
+                && let Some(msix) = resolve_windows_msix_app(pkg_name, ids, rels)
+            {
                 return Ok(msix);
             }
         }
@@ -330,6 +438,10 @@ fn resolve_explicit_desktop_binary(
         DesktopKind::ClaudeDesktop => (
             "Claude Desktop",
             "explicit `--claude-desktop-bin` path does not exist or is not an executable / `.app` bundle",
+        ),
+        DesktopKind::WorkBuddy | DesktopKind::WorkBuddyAi => (
+            kind.display_name(),
+            "explicit `--workbuddy-bin` path does not exist or is not an executable / `.app` bundle",
         ),
     };
     Err(CliError::DesktopAppNotFound { app, hint })

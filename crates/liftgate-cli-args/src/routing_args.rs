@@ -298,7 +298,7 @@ pub struct RouteEditArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct RouteBindArgs {
-    /// Harness: `codex`, `claude-code`, `claude-desktop`, `opencode`, `omp`, `pi`, `dsh` or `other`.
+    /// Harness: `codex`, `claude-code`, `claude-desktop`, `opencode`, `omp`, `pi`, `dsh`, `workbuddy` or `other`.
     pub harness: String,
 
     /// Route id, or `default` to follow the default graph.

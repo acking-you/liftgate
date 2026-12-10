@@ -747,3 +747,82 @@ fn codex_catalog_takes_descriptions_visibility_and_efforts_from_each_entry() {
     // Entries keep the order they are given: the Anthropic one before the agy ones.
     assert_eq!(catalog.models[0].slug, "claude-opus-5-5@anthropic");
 }
+
+/// WorkBuddy's CodeBuddy Code runtime speaks the OpenAI Agents SDK's Responses dialect: the
+/// SDK sends fields Liftgate does not use (`conversation`, `truncation`,
+/// `prompt_cache_retention`) next to the ones it does, and none of them may fail the turn.
+#[test]
+fn agents_sdk_responses_bodies_are_accepted() -> Result<(), Box<dyn std::error::Error>> {
+    let req: CreateResponseRequest = serde_json::from_value(json!({
+        "model": "gemini-4-carbon-high",
+        "instructions": "You are WorkBuddy.",
+        "previous_response_id": "resp_123",
+        "conversation": { "id": "conv_abc" },
+        "store": false,
+        "include": ["reasoning.encrypted_content"],
+        "truncation": "auto",
+        "prompt_cache_retention": "24h",
+        "max_output_tokens": 32768,
+        "reasoning": { "effort": "high", "summary": "auto" },
+        "parallel_tool_calls": true,
+        "tool_choice": "auto",
+        "stream": true,
+        "tools": [{
+            "type": "function",
+            "name": "read_file",
+            "description": "Read a file",
+            "parameters": {
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"],
+                "additionalProperties": false
+            },
+            "strict": true
+        }],
+        "input": [
+            {
+                "role": "user",
+                "content": [
+                    { "type": "input_text", "text": "What is in this picture?" },
+                    { "type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo=", "detail": "auto" }
+                ]
+            },
+            {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "read_file",
+                "arguments": "{\"path\":\"a.txt\"}"
+            },
+            { "type": "function_call_output", "call_id": "call_1", "output": "hello" }
+        ]
+    }))?;
+    assert_eq!(req.max_output_tokens, Some(32_768));
+
+    let norm = normalize_responses_request(&req)?;
+    assert_eq!(norm.previous_response_id.as_deref(), Some("resp_123"));
+    assert!(!norm.retain_response_history);
+    assert!(norm.include_encrypted_reasoning);
+    assert!(norm.stream);
+    assert_eq!(norm.reasoning_effort, Some(ReasoningEffort::High));
+    assert!(
+        norm.client_tools
+            .iter()
+            .any(|tool| tool.name == "read_file")
+    );
+    let parts = || {
+        norm.messages
+            .iter()
+            .flat_map(|message| message.parts.iter())
+    };
+    assert!(parts().any(|part| matches!(
+        part,
+        CanonicalPart::ImageBase64 { media_type, data }
+            if media_type == "image/png" && data == "iVBORw0KGgo="
+    )));
+    assert!(parts().any(|part| matches!(
+        part,
+        CanonicalPart::ToolResult { call_id, output, .. }
+            if call_id == "call_1" && output == "hello"
+    )));
+    Ok(())
+}

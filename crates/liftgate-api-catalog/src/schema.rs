@@ -188,7 +188,7 @@ fn op_item() -> Value {
             "at": { "type": "string", "description": "(paste) Node to paste beside (horizontal), below (vertical) or into (inside)." },
             "axis": { "type": "string", "enum": ["horizontal", "vertical", "inside"] },
             "document": { "$ref": "#/$defs/graph" },
-            "harness": { "type": "string", "description": "codex, claude-code, claude-desktop, opencode, omp, pi, dsh or other." },
+            "harness": { "type": "string", "description": "codex, claude-code, claude-desktop, opencode, omp, pi, dsh, workbuddy or other." },
             "instance": { "type": ["string", "null"] }
         }
     })

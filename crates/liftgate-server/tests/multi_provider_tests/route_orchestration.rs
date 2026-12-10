@@ -811,6 +811,73 @@ async fn a_session_change_waits_for_its_commit() {
     assert!(body.contains("from agy"), "{body}");
 }
 
+/// `lg wb` points WorkBuddy at `/l/workbuddy/<launch>/v1/responses`; its CodeBuddy Code runtime
+/// keys each conversation with `X-Conversation-ID`, so one conversation is one session.
+#[tokio::test]
+async fn workbuddy_conversations_are_sessions_of_the_workbuddy_harness() {
+    let (router, _telemetry, agy_calls, _backup_calls) = build_two_instance_router(
+        MockPromptBehavior::Succeed("from agy".to_owned()),
+        MockPromptBehavior::Succeed("from backup".to_owned()),
+    );
+    commit_ops(
+        &router,
+        json!([
+            {"op": "create_route", "id": "wb", "root": {"kind": "pool", "id": "root", "members": [
+                {"kind": "instance", "id": "root.agy", "instance": "agy"}
+            ]}},
+            {"op": "bind_harness", "harness": "workbuddy", "route": "wb"}
+        ]),
+    )
+    .await;
+
+    let send = |conversation: &'static str, input: &'static str| {
+        let router = router.clone();
+        async move {
+            let resp = router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/l/workbuddy/l_wb1/v1/responses")
+                        .header("content-type", "application/json")
+                        .header("x-conversation-id", conversation)
+                        .body(Body::from(
+                            json!({
+                                "model": "gemini-4-carbon-high",
+                                "input": input,
+                                "store": false,
+                                "truncation": "auto",
+                                "include": ["reasoning.encrypted_content"]
+                            })
+                            .to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = resp.status();
+            let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            (status, String::from_utf8(body.to_vec()).unwrap())
+        }
+    };
+    for (conversation, input) in [("conv-a", "hi"), ("conv-a", "again"), ("conv-b", "hello")] {
+        let (status, body) = send(conversation, input).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("from agy"), "{body}");
+    }
+    assert_eq!(agy_calls.load(Ordering::SeqCst), 3);
+
+    let launch = [("x-liftgate-launch", "workbuddy/l_wb1")];
+    let own = api_with(&router, "GET", "/api/sessions/self", &launch, None)
+        .await
+        .2;
+    let sessions = own["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2, "{own}");
+    for session in sessions {
+        assert_eq!(session["harness"], "workbuddy", "{own}");
+        assert_eq!(session["graph"]["id"], "wb", "{own}");
+    }
+}
+
 #[tokio::test]
 async fn mcp_tools_run_the_gateway_operations() {
     let (router, _telemetry, _p, _f) = build_two_instance_router(

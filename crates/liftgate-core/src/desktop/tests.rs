@@ -478,3 +478,118 @@ async fn interrupted_legacy_home_can_be_reopened_without_a_late_watcher_erasing_
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn workbuddy_builds_are_told_apart_by_bundle_and_executable() {
+    let cn = "/Applications/WorkBuddy.app/Contents/MacOS/WorkBuddy";
+    let ai = "/Applications/WorkBuddy AI.app/Contents/MacOS/WorkBuddy AI";
+    assert!(is_matching_desktop_exe_path(
+        DesktopKind::WorkBuddy,
+        cn,
+        None
+    ));
+    assert!(!is_matching_desktop_exe_path(
+        DesktopKind::WorkBuddyAi,
+        cn,
+        None
+    ));
+    assert!(is_matching_desktop_exe_path(
+        DesktopKind::WorkBuddyAi,
+        ai,
+        None
+    ));
+    assert!(!is_matching_desktop_exe_path(
+        DesktopKind::WorkBuddy,
+        ai,
+        None
+    ));
+    let windows = r"C:\Program Files\WorkBuddy\WorkBuddy.exe";
+    assert!(is_matching_desktop_exe_path(
+        DesktopKind::WorkBuddy,
+        windows,
+        None
+    ));
+    assert!(!is_matching_desktop_exe_path(
+        DesktopKind::WorkBuddyAi,
+        windows,
+        None
+    ));
+    assert!(is_matching_desktop_exe_path(
+        DesktopKind::WorkBuddyAi,
+        r"C:\Program Files\WorkBuddy AI\WorkBuddy AI.exe",
+        None,
+    ));
+    // Helpers and the bundled CodeBuddy CLI are not the app.
+    for not_app in [
+        "/Applications/WorkBuddy.app/Contents/Frameworks/WorkBuddy Helper (Renderer).app/Contents/MacOS/WorkBuddy Helper (Renderer)",
+        "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/bin/workbuddy",
+        "/usr/local/bin/codebuddy",
+    ] {
+        assert!(
+            !is_matching_desktop_exe_path(DesktopKind::WorkBuddy, not_app, None),
+            "{not_app}"
+        );
+    }
+    assert_eq!(
+        workbuddy_build(None, crate::cli::WorkBuddyBuild::Cn),
+        liftgate_workbuddy_home::Build::China
+    );
+    assert_eq!(
+        workbuddy_build(
+            Some(crate::cli::WorkBuddyBuild::Ai),
+            crate::cli::WorkBuddyBuild::Cn
+        ),
+        liftgate_workbuddy_home::Build::International
+    );
+    assert_eq!(
+        workbuddy_kind(liftgate_workbuddy_home::Build::International),
+        DesktopKind::WorkBuddyAi
+    );
+}
+
+#[test]
+fn workbuddy_entries_take_limits_and_efforts_from_the_gateway_catalog() {
+    let discovered = [
+        DiscoveredModel {
+            id: "gpt-5@team".to_owned(),
+            display_name: "GPT-5 · team".to_owned(),
+            context_window: 400_000,
+            auto_compact_token_limit: 272_000,
+            max_output_tokens: 128_000,
+            ..Default::default()
+        },
+        DiscoveredModel {
+            id: "gemini-4-carbon-high".to_owned(),
+            context_window: 1_048_576,
+            harness_context_window: 524_288,
+            harness_auto_compact_token_limit: 400_000,
+            ..Default::default()
+        },
+    ];
+    let catalog = json!({"models": [{
+        "slug": "gpt-5@team",
+        "default_reasoning_level": "medium",
+        "supported_reasoning_levels": [
+            {"effort": "low"}, {"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}
+        ]
+    }]});
+    let efforts = catalog_efforts(catalog.to_string().as_bytes());
+    let models = catalog_models(&discovered, &efforts);
+    assert_eq!(models.len(), 2);
+    let gpt = &models[0];
+    assert_eq!(gpt.id, "gpt-5@team");
+    assert_eq!(gpt.name, "GPT-5 · team");
+    assert_eq!(gpt.max_output_tokens, 128_000);
+    assert_eq!(gpt.efforts, ["low", "medium", "high", "xhigh"]);
+    assert_eq!(gpt.default_effort.as_deref(), Some("medium"));
+    assert!(gpt.supports_images);
+    let gemini = &models[1];
+    assert_eq!(gemini.name, "gemini-4-carbon-high");
+    assert_eq!(gemini.context_window, 1_048_576);
+    assert_eq!(gemini.default_context, 524_288);
+    // Not in the catalog, and no limit reported: the fallbacks.
+    assert_eq!(gemini.max_output_tokens, 32_768);
+    assert_eq!(gemini.efforts, ["low", "medium", "high"]);
+    assert_eq!(gemini.default_effort.as_deref(), Some("medium"));
+    assert!(catalog_efforts(b"not json").is_empty());
+}

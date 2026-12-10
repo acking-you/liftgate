@@ -44,6 +44,9 @@ pub struct DiscoveredModel {
     pub harness_context_window: u64,
     #[serde(default)]
     pub harness_auto_compact_token_limit: u64,
+    /// Longest reply the model writes; `0` on servers that predate it.
+    #[serde(default)]
+    pub max_output_tokens: u64,
 }
 
 impl DiscoveredModel {

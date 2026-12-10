@@ -280,6 +280,7 @@ fn launchers_of(harness: &str) -> Vec<String> {
         "omp" => &["lg omp"],
         "pi" => &["lg pi"],
         "dsh" => &["lg dsh"],
+        "workbuddy" => &["lg wb", "lg wba"],
         _ => &[],
     };
     names.iter().map(|n| (*n).to_owned()).collect()

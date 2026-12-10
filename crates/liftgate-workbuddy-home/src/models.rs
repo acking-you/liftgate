@@ -1,0 +1,406 @@
+//! The managed home's `models.json`: the gateway's models as WorkBuddy custom models.
+//!
+//! Every entry Liftgate writes is a Responses-API model (`"api": "openai-responses"`): WorkBuddy
+//! sends its requests to `{url}/responses` through the OpenAI Agents SDK. Only Liftgate's own
+//! entries are changed: those with `vendor: "liftgate"`, and those WorkBuddy saved again as
+//! `vendor: "Custom"` after the user edited one, recognised by the launch scope in their `url`
+//! (`/l/workbuddy/`) or by the gateway key. Every other entry, and every key Liftgate does not
+//! set, is kept as it was. On Liftgate's entries, the user's own choices survive a sync: a
+//! disabled flag (any key Liftgate does not set), a typed output limit (`maxOutputTokens`) and a
+//! default effort (`reasoning.defaultEffort`). A value counts as the user's when it differs from
+//! the one Liftgate wrote last (recorded beside the file), or, on an entry with no record, when
+//! WorkBuddy saved it as `Custom`.
+//!
+//! The file is replaced atomically (a private temporary file renamed over it), and only when its
+//! content changes. WorkBuddy 5.6 watches the file itself, not its directory, so a rename while it
+//! runs goes unseen; `lg wb` therefore writes only while no WorkBuddy runs (it stops one first
+//! when asked to restart it), and the app reads the file afresh when it starts. A few seconds
+//! after it starts, WorkBuddy rewrites the file itself (it may encrypt `apiKey` and reformat
+//! it); the next sync recognises its entries by `url` and writes them again.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
+
+use liftgate_state_file::{read_json_lenient, write_json_private};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::{LAUNCH_HARNESS, WorkBuddyHomeError, io_error};
+
+pub(crate) const MODELS_FILE: &str = "models.json";
+/// What Liftgate wrote last on its own entries, so the user's later edits can be told apart.
+const WRITTEN_FILE: &str = "liftgate-models.json";
+const MAX_MODELS_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The vendor of the entries Liftgate writes.
+pub const VENDOR: &str = "liftgate";
+/// The vendor WorkBuddy saves an entry under after the user edits it.
+const CUSTOM_VENDOR: &str = "Custom";
+const RESPONSES_API: &str = "openai-responses";
+/// Used when the catalog reports no window at all.
+const FALLBACK_CONTEXT_WINDOW: u64 = 128_000;
+
+/// One model of the gateway's catalog, as `lg wb` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogModel {
+    /// The id requests use: plain, or `model@instance` where the catalog lists it so.
+    pub id: String,
+    pub name: String,
+    /// The provider's whole window: `maxInputTokens` and the largest context size.
+    pub context_window: u64,
+    /// The window a session starts with (`contextWindow.defaultLength`); `0` for the whole one.
+    pub default_context: u64,
+    pub max_output_tokens: u64,
+    pub supports_images: bool,
+    /// The efforts the model takes, lowest first; empty when it takes none.
+    pub efforts: Vec<String>,
+    /// One of [`Self::efforts`].
+    pub default_effort: Option<String>,
+}
+
+/// What [`sync_models`] writes.
+#[derive(Debug, Clone, Copy)]
+pub struct ModelsSync<'a> {
+    /// The launch-scoped Responses base URL, `<gateway>/l/workbuddy/<launch>[/p/<spec>]/v1`.
+    pub url: &'a str,
+    /// The gateway key, or the placeholder a keyless gateway accepts.
+    pub api_key: &'a str,
+    pub models: &'a [CatalogModel],
+}
+
+/// What [`sync_models`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncOutcome {
+    pub path: PathBuf,
+    /// `false` when the file already held exactly these entries.
+    pub written: bool,
+    /// Liftgate's entries in the file.
+    pub listed: usize,
+}
+
+/// The values Liftgate last wrote on its own entries, by model id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Written {
+    #[serde(default)]
+    pub(crate) models: BTreeMap<String, WrittenModel>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WrittenModel {
+    #[serde(default)]
+    max_output_tokens: Option<u64>,
+    #[serde(default)]
+    default_effort: Option<String>,
+}
+
+/// Writes the gateway's models into `home`'s `models.json`, keeping every entry that is not
+/// Liftgate's and the user's edits of Liftgate's own.
+pub fn sync_models(home: &Path, sync: &ModelsSync<'_>) -> Result<SyncOutcome, WorkBuddyHomeError> {
+    let path = home.join(MODELS_FILE);
+    let written_path = home.join(WRITTEN_FILE);
+    let existing = read_models(&path)?;
+    let last: Written = read_json_lenient(&written_path).unwrap_or_default();
+    let (merged, now_written) = merge_models(existing.as_ref(), sync, &last)
+        .map_err(|InvalidShape| WorkBuddyHomeError::InvalidModels { path: path.clone() })?;
+    let listed = now_written.models.len();
+    let written = existing.as_ref() != Some(&merged);
+    if written {
+        write_json_private(&path, &merged)?;
+    }
+    if now_written != last {
+        write_json_private(&written_path, &now_written)?;
+    }
+    Ok(SyncOutcome {
+        path,
+        written,
+        listed,
+    })
+}
+
+/// `Ok(None)` when the file does not exist or is empty.
+fn read_models(path: &Path) -> Result<Option<Value>, WorkBuddyHomeError> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(io_error(path, source)),
+    };
+    let mut raw = Vec::new();
+    file.take(MAX_MODELS_BYTES.saturating_add(1))
+        .read_to_end(&mut raw)
+        .map_err(|source| io_error(path, source))?;
+    if u64::try_from(raw.len()).map_or(true, |len| len > MAX_MODELS_BYTES) {
+        return Err(WorkBuddyHomeError::ModelsTooLarge {
+            path: path.to_owned(),
+            limit: MAX_MODELS_BYTES,
+        });
+    }
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Ok(None);
+    }
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|_| WorkBuddyHomeError::InvalidModels {
+            path: path.to_owned(),
+        })
+}
+
+/// The file is neither a list nor an object with a `models` list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct InvalidShape;
+
+/// `existing` (the file's content, a bare list or `{"models": […], "availableModels": […]}`)
+/// with Liftgate's entries replaced by `sync`'s, and what Liftgate wrote on them. `last` is what
+/// it wrote the time before. A new file is written as `{"models": […]}`.
+pub(crate) fn merge_models(
+    existing: Option<&Value>,
+    sync: &ModelsSync<'_>,
+    last: &Written,
+) -> Result<(Value, Written), InvalidShape> {
+    let empty = Vec::new();
+    let (entries, object) = match existing {
+        None => (&empty, None),
+        Some(Value::Array(entries)) => (entries, None),
+        Some(Value::Object(object)) => match object.get("models") {
+            None => (&empty, Some(object)),
+            Some(Value::Array(entries)) => (entries, Some(object)),
+            Some(_) => return Err(InvalidShape),
+        },
+        Some(_) => return Err(InvalidShape),
+    };
+
+    let ours = |entry: &Value| is_ours(entry, sync.api_key);
+    // An id another entry already uses is left to it: two entries would share one picker row.
+    let foreign: HashSet<&str> = entries
+        .iter()
+        .filter(|entry| !ours(entry))
+        .filter_map(entry_id)
+        .collect();
+    let mut wanted: Vec<&CatalogModel> = Vec::with_capacity(sync.models.len());
+    let mut wanted_ids = HashSet::new();
+    for model in sync.models {
+        let id = model.id.as_str();
+        if !id.is_empty() && !foreign.contains(id) && wanted_ids.insert(id) {
+            wanted.push(model);
+        }
+    }
+
+    // Each of Liftgate's ids once; WorkBuddy's `Custom` copy holds the user's edits.
+    let mut previous: HashMap<&str, &Map<String, Value>> = HashMap::new();
+    for entry in entries.iter().filter(|entry| ours(entry)) {
+        let (Some(id), Value::Object(fields)) = (entry_id(entry), entry) else {
+            continue;
+        };
+        match previous.get(id) {
+            Some(kept) if is_custom(kept) || !is_custom(fields) => {}
+            _ => {
+                previous.insert(id, fields);
+            }
+        }
+    }
+
+    let by_id: HashMap<&str, &CatalogModel> = wanted.iter().map(|m| (m.id.as_str(), *m)).collect();
+    let mut written = Written::default();
+    let mut out = Vec::with_capacity(entries.len() + wanted.len());
+    let mut emit = |model: &CatalogModel, out: &mut Vec<Value>| {
+        let previous = previous.get(model.id.as_str()).copied();
+        let (entry, record) = build_entry(model, sync, previous, last.models.get(&model.id));
+        written.models.insert(model.id.clone(), record);
+        out.push(entry);
+    };
+    let mut emitted = HashSet::new();
+    for entry in entries {
+        if !ours(entry) {
+            out.push(entry.clone());
+            continue;
+        }
+        // A model the catalog no longer lists, or a second copy, is dropped.
+        if let Some(model) = entry_id(entry).and_then(|id| by_id.get(id))
+            && emitted.insert(model.id.as_str())
+        {
+            emit(model, &mut out);
+        }
+    }
+    for model in &wanted {
+        if emitted.insert(model.id.as_str()) {
+            emit(model, &mut out);
+        }
+    }
+
+    let Some(object) = object else {
+        return Ok(match existing {
+            Some(_) => (Value::Array(out), written),
+            None => (json!({ "models": out }), written),
+        });
+    };
+    let mut object = object.clone();
+    object.insert("models".to_owned(), Value::Array(out));
+    // Where the user narrowed the picker, Liftgate's models stay in it and its old ones leave.
+    if let Some(Value::Array(available)) = object.get_mut("availableModels") {
+        available.retain(|id| {
+            id.as_str()
+                .is_none_or(|id| wanted_ids.contains(id) || !previous.contains_key(id))
+        });
+        for model in &wanted {
+            if !available.iter().any(|id| id.as_str() == Some(&model.id)) {
+                available.push(Value::String(model.id.clone()));
+            }
+        }
+    }
+    Ok((Value::Object(object), written))
+}
+
+fn entry_id(entry: &Value) -> Option<&str> {
+    entry
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+fn is_custom(fields: &Map<String, Value>) -> bool {
+    fields
+        .get("vendor")
+        .and_then(Value::as_str)
+        .is_some_and(|vendor| vendor.eq_ignore_ascii_case(CUSTOM_VENDOR))
+}
+
+/// Liftgate's own entry: `vendor: "liftgate"`, or WorkBuddy's `Custom` copy of one, which keeps
+/// the launch-scoped `url` (or, until WorkBuddy encrypts it, the gateway key).
+fn is_ours(entry: &Value, api_key: &str) -> bool {
+    let Value::Object(fields) = entry else {
+        return false;
+    };
+    match fields.get("vendor").and_then(Value::as_str) {
+        Some(VENDOR) => true,
+        Some(_) if is_custom(fields) => {
+            let marker = format!("/l/{LAUNCH_HARNESS}/");
+            fields
+                .get("url")
+                .and_then(Value::as_str)
+                .is_some_and(|url| url.contains(&marker))
+                || (!api_key.is_empty()
+                    && fields.get("apiKey").and_then(Value::as_str) == Some(api_key))
+        }
+        _ => false,
+    }
+}
+
+/// `(supportedLengths, defaultLength)`: WorkBuddy shows its context menu only with two sizes or
+/// more.
+fn context_lengths(model: &CatalogModel) -> (Vec<u64>, u64) {
+    let window = match model.context_window.max(model.default_context) {
+        0 => FALLBACK_CONTEXT_WINDOW,
+        window => window,
+    };
+    let default = match model.default_context {
+        0 => window,
+        default => default,
+    };
+    let mut sizes = vec![default, window];
+    if default == window {
+        sizes.push(window / 2);
+    }
+    sizes.retain(|size| *size > 0);
+    sizes.sort_unstable();
+    sizes.dedup();
+    (sizes, default)
+}
+
+/// The entry for `model`, on top of `previous` (Liftgate's entry the file held, keys and all).
+fn build_entry(
+    model: &CatalogModel,
+    sync: &ModelsSync<'_>,
+    previous: Option<&Map<String, Value>>,
+    last: Option<&WrittenModel>,
+) -> (Value, WrittenModel) {
+    let custom = previous.is_some_and(is_custom);
+    // The user's when it is not what Liftgate wrote last; with no record, when WorkBuddy saved
+    // the entry as the user's.
+    let users = |value: &Value, last: Option<Value>| match last {
+        Some(last) => *value != last,
+        None => custom,
+    };
+
+    let max_output = previous
+        .and_then(|fields| fields.get("maxOutputTokens"))
+        .filter(|value| value.as_u64().is_some_and(|tokens| tokens > 0))
+        .filter(|value| {
+            users(
+                value,
+                last.and_then(|l| l.max_output_tokens).map(Value::from),
+            )
+        })
+        .cloned()
+        .unwrap_or_else(|| Value::from(model.max_output_tokens));
+
+    let previous_reasoning = previous
+        .and_then(|fields| fields.get("reasoning"))
+        .and_then(Value::as_object);
+    let default_effort = previous_reasoning
+        .and_then(|reasoning| reasoning.get("defaultEffort"))
+        .filter(|value| {
+            value
+                .as_str()
+                .is_some_and(|effort| model.efforts.iter().any(|e| e == effort))
+        })
+        .filter(|value| {
+            users(
+                value,
+                last.and_then(|l| l.default_effort.clone()).map(Value::from),
+            )
+        })
+        .cloned()
+        .or_else(|| model.default_effort.clone().map(Value::from));
+
+    let mut entry = previous.cloned().unwrap_or_default();
+    let vendor = if custom { CUSTOM_VENDOR } else { VENDOR };
+    let (lengths, default_length) = context_lengths(model);
+    let mut context = entry
+        .get("contextWindow")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    context.insert("supportedLengths".to_owned(), json!(lengths));
+    context.insert("defaultLength".to_owned(), json!(default_length));
+    let reasons = !model.efforts.is_empty();
+    for (key, value) in [
+        ("id", json!(model.id)),
+        ("name", json!(model.name)),
+        ("vendor", json!(vendor)),
+        ("api", json!(RESPONSES_API)),
+        ("url", json!(sync.url)),
+        ("apiKey", json!(sync.api_key)),
+        (
+            "maxInputTokens",
+            json!(model.context_window.max(default_length)),
+        ),
+        ("maxOutputTokens", max_output),
+        ("contextWindow", Value::Object(context)),
+        ("supportsToolCall", json!(true)),
+        ("supportsImages", json!(model.supports_images)),
+        ("supportsReasoning", json!(reasons)),
+    ] {
+        entry.insert(key.to_owned(), value);
+    }
+    // A request that bypasses `{url}/responses` would miss the gateway's Responses ingress.
+    entry.remove("useCustomProtocol");
+    if reasons {
+        let mut reasoning = previous_reasoning.cloned().unwrap_or_default();
+        reasoning.insert("supportedEfforts".to_owned(), json!(model.efforts));
+        reasoning.insert("canDisableThinking".to_owned(), json!(false));
+        match &default_effort {
+            Some(effort) => reasoning.insert("defaultEffort".to_owned(), effort.clone()),
+            None => reasoning.remove("defaultEffort"),
+        };
+        entry.insert("reasoning".to_owned(), Value::Object(reasoning));
+    } else {
+        entry.remove("reasoning");
+    }
+    let record = WrittenModel {
+        max_output_tokens: Some(model.max_output_tokens),
+        default_effort: model.default_effort.clone(),
+    };
+    (Value::Object(entry), record)
+}
