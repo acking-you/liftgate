@@ -60,8 +60,8 @@ interface Draft {
 }
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
-/** Local stdio binary CLIs that take an executable `command` and isolated `data_dir`. */
-const CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp"]);
+/** Drivers that run a local CLI: an executable `command` and a `data_dir` instead of an endpoint. */
+const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp"]);
 const DRIVER_ORDER = [
   "openai_responses",
   "anthropic_messages",
@@ -99,7 +99,7 @@ function optChoice(policy: OptimizationPolicy | null | undefined): OptChoice {
   return policy.prompt_distillation ? "optimized" : "passthrough";
 }
 
-export function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
+function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
   const auth = profile.auth;
   const boolExtra = (key: string): boolean | undefined =>
     typeof profile[key] === "boolean" ? (profile[key] as boolean) : undefined;
@@ -129,13 +129,13 @@ export function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
     opt: optChoice(profile.optimization),
     nativeSearch: boolExtra("supports_native_web_search"),
     freeform: boolExtra("supports_custom_freeform_tools"),
-    nativeChat: boolExtra("native_chat") === true || boolExtra("chat_only") === true,
+    nativeChat: boolExtra("native_chat") === true,
     enabled: profile.enabled,
   };
 }
 
-export function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
-  const isCli = CLI_DRIVERS.has(d.driver);
+function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
+  const isCli = LOCAL_CLI_DRIVERS.has(d.driver);
   const out: ProviderProfile = {
     ...base,
     id: d.id.trim(),
@@ -164,12 +164,8 @@ export function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
   delete out.gateway_web_search; // Retire the legacy local-search opt-in when saving.
   if (d.freeform === undefined) delete out.supports_custom_freeform_tools;
   else out.supports_custom_freeform_tools = d.freeform;
-  if (d.driver === "grok_bot" && d.nativeChat) {
-    out.native_chat = true;
-  } else {
-    delete out.native_chat;
-    delete out.chat_only;
-  }
+  if (d.driver === "grok_bot" && d.nativeChat) out.native_chat = true;
+  else delete out.native_chat;
   return out;
 }
 
@@ -272,7 +268,7 @@ export function ProviderEditor({
               id: fresh ? "" : (first.suggested_id ?? first.profile.id),
               displayName: fresh ? "" : (first.suggested_display_name ?? first.profile.display_name),
               ...(fresh ? { endpoint: "" } : {}),
-              authKind: !CLI_DRIVERS.has(first.driver) ? "stored" : "none",
+              authKind: HTTP_DRIVERS.has(first.driver) ? "stored" : "none",
             });
           }
           setHasStoredKey(false);
@@ -302,7 +298,7 @@ export function ProviderEditor({
       displayName: nameTouched || custom ? draft.displayName : (tpl.suggested_display_name ?? tpl.profile.display_name),
       // A custom URL keeps the one typed; only the API it speaks changes.
       ...(custom ? { endpoint: draft.endpoint } : {}),
-      authKind: !CLI_DRIVERS.has(tpl.driver) ? "stored" : "none",
+      authKind: HTTP_DRIVERS.has(tpl.driver) ? "stored" : "none",
     });
   };
 
@@ -383,7 +379,7 @@ export function ProviderEditor({
     }
   };
 
-  const isCli = draft ? CLI_DRIVERS.has(draft.driver) : false;
+  const isCli = draft ? LOCAL_CLI_DRIVERS.has(draft.driver) : false;
   const isHttp = draft ? HTTP_DRIVERS.has(draft.driver) : true;
   const activeTemplate = draft ? templates.find((x) => x.driver === draft.driver) : undefined;
   const modelListId = "lg-provider-models";

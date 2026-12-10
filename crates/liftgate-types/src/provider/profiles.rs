@@ -314,25 +314,15 @@ impl ProviderProfileConfig {
     }
 }
 
-/// Returns `true` when a `GrokBot` turn should run in 100% Native Pure-Chat Mode:
-/// zero client tool injection, zero `<api_gateway_bridge_rules>`, no coding-harness bot
-/// description/skill/plugin overrides, and `IncrementalToolParser` disabled so Grok Bot's
-/// native output and built-in cloud tools (web search, X search, etc.) pass through untouched.
-///
-/// Activated whenever `resolved_model` (stripped of `@<instance>` and effort suffix,
-/// case-insensitive) is `"grok-bot-chat"` / `"grok-bot-native"`, OR when the profile sets
-/// `extra.native_chat == true` (or its `extra.chat_only == true` alias).
+/// `true` when a Grok Bot turn runs as native chat (no caller tools or bridge rules, Grok Bot's
+/// own tools only): the model is [`crate::model::GROK_BOT_CHAT_MODEL_ID`] or the instance sets
+/// `extra.native_chat`.
 #[must_use]
 pub fn is_grok_bot_native_chat_mode(profile: &ProviderProfileConfig, resolved_model: &str) -> bool {
     crate::model::is_grok_bot_chat_model(resolved_model)
         || profile
             .extra
             .get("native_chat")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false)
-        || profile
-            .extra
-            .get("chat_only")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
 }
@@ -410,29 +400,6 @@ impl ProviderRegistryConfig {
                 });
                 if replace_title && let Ok(tm) = ModelId::try_new("grok-4.7-build-fast") {
                     profile.title_model = Some(tm);
-                }
-            }
-            if profile.driver == ProviderDriverKind::GrokBot
-                && let Ok(auto_model) = ModelId::try_new(crate::model::GROK_BOT_AUTO_MODEL_ID)
-            {
-                // Migrate the pre-release `grok-4.5` placeholder default to `grok-bot-auto` so
-                // persisted profiles stop colliding with `grok-acp`'s `grok-4.5`.
-                if profile.default_model.as_str() == "grok-4.5" {
-                    profile.default_model = auto_model.clone();
-                }
-                if profile
-                    .fast_model
-                    .as_ref()
-                    .is_some_and(|m| m.as_str() == "grok-4.5")
-                {
-                    profile.fast_model = Some(auto_model.clone());
-                }
-                if profile
-                    .title_model
-                    .as_ref()
-                    .is_some_and(|m| m.as_str() == "grok-4.5")
-                {
-                    profile.title_model = Some(auto_model);
                 }
             }
         }

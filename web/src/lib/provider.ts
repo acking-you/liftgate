@@ -154,26 +154,28 @@ export function isStatefulProvider(p: ProviderTelemetrySummary): boolean {
 export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
 /**
- * The terminal command that signs an instance in: the CLI's own login for agy, for Codex/Grok
- * without a key, and browser PKCE for Grok Bot unless bound to an env var; otherwise a hidden key
- * prompt.
+ * The terminal command that signs an instance in: the CLI's own login for agy and for Codex
+ * without a key, Grok Bot's Cursor sign-in unless it reads a variable, otherwise a hidden key
+ * prompt. Codex `--cli` opts out of API-key auth and can clear a stored key, so only CLI logins
+ * get it.
  */
 export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" | "id" | "auth_source">): string {
-  const withoutKey = p.driver === "grok_bot" ? !p.auth_source.startsWith("env:") : p.auth_source === "cli/none";
-  return loginCommand(p.id, p.driver, withoutKey);
+  return loginCommand(p.id, p.driver, opensLoginTerminal(p));
 }
 
-/** `lg provider login <id>`, with `--cli` for a Codex, Grok, or Grok Bot account sign-in. */
+/** `lg provider login <id>`, with `--cli` for a Codex, Grok or Grok Bot instance that signs in without a key. */
 export function loginCommand(id: string, driver: ProviderDriverKind, withoutKey: boolean): string {
   const cliLogin = (driver === "codex_app_server" || driver === "grok_acp" || driver === "grok_bot") && withoutKey;
   return `lg provider login ${id}${cliLogin ? " --cli" : ""}`;
 }
 
-/** Whether this kind of instance signs in through a CLI or PKCE flow that the gateway can open in a terminal. */
+/**
+ * Whether this kind of instance signs in through its CLI's login (Grok Bot: its Cursor sign-in),
+ * which the gateway can open in a terminal.
+ */
 export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source">): boolean {
-  if (p.driver === "agy_acp") return true;
   if (p.driver === "grok_bot") return !p.auth_source.startsWith("env:");
-  return (p.driver === "codex_app_server" || p.driver === "grok_acp") && p.auth_source === "cli/none";
+  return p.driver === "agy_acp" || ((p.driver === "codex_app_server" || p.driver === "grok_acp") && p.auth_source === "cli/none");
 }
 
 /** How an instance signs in: its CLI's own login, a key, or nothing at all (a keyless endpoint). */

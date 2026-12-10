@@ -15,14 +15,12 @@ pub(super) fn resolve_non_agy_model_and_effort(
             return (fm.clone(), req.reasoning_effort);
         }
     }
-    if let Some(raw_req_input) = req
+    if let Some(raw_req) = req
         .requested_model
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        let normalized_alias = liftgate_types::model::normalize_grok_bot_model_alias(raw_req_input);
-        let raw_req = normalized_alias.as_ref();
         let (clean_base, suffix_effort) = strip_model_effort_and_window_tags(raw_req);
         let effective_effort = req.reasoning_effort.or(suffix_effort);
         let catalog: Vec<AvailableModel> = live_catalog
