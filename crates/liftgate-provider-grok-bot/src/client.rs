@@ -160,6 +160,11 @@ impl RpcClient {
                 rpc,
                 bytes: stream,
                 decoder: FrameDecoder::new(MAX_FRAME_BYTES),
+                rejected: Rejected {
+                    auth: Arc::clone(&self.auth),
+                    instance_id: cfg.instance_id.as_str().to_owned(),
+                    access_token: session.access_token,
+                },
                 _message: PhantomData,
             });
         }
@@ -282,7 +287,15 @@ pub(crate) struct ServerStream<Resp> {
     rpc: &'static str,
     bytes: HttpByteStream,
     decoder: FrameDecoder,
+    rejected: Rejected,
     _message: PhantomData<fn() -> Resp>,
+}
+
+/// Where a stream reports that upstream ended it for its token, so the reconnect renews it.
+struct Rejected {
+    auth: Arc<GrokBotAuthCache>,
+    instance_id: String,
+    access_token: String,
 }
 
 impl<Resp: Message + Default> ServerStream<Resp> {
@@ -303,6 +316,14 @@ impl<Resp: Message + Default> ServerStream<Resp> {
                 }
                 Some(Frame::End(None)) => return Ok(None),
                 Some(Frame::End(Some(source))) => {
+                    if is_unauthenticated(&source) {
+                        let Rejected {
+                            auth,
+                            instance_id,
+                            access_token,
+                        } = &self.rejected;
+                        auth.note_unauthenticated(instance_id, access_token);
+                    }
                     return Err(GrokBotRuntimeError::Rpc { rpc, source });
                 }
                 None => {}

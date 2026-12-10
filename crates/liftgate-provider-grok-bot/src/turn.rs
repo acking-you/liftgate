@@ -34,13 +34,18 @@ use crate::{
         hosted_web_from_activity, hosted_web_from_row,
     },
     warm::{Previews, SuspendedCall, WarmSession},
-    worker::{AgentLease, Worker, suspended_call},
+    worker::{AgentLease, NotSent, Registration, Worker, suspended_call},
 };
 
 /// Parallel tool calls arrive together; the turn suspends this long after the first.
 const TOOL_CALL_SETTLE: Duration = Duration::from_millis(15);
-/// After the bot settles, how long trailing rows may take to arrive.
+/// How long a suspending turn waits for a poll in flight, which may bring more of its calls.
+const POLL_SETTLE: Duration = Duration::from_secs(2);
+/// After the bot settles, how long the turn waits without news before it ends: rows of its
+/// last message can arrive after the settlement.
 const SETTLE_GRACE: Duration = Duration::from_millis(250);
+/// How long a message still being written may keep a settled turn open.
+const SETTLE_MAX: Duration = Duration::from_secs(3);
 /// Rounds of XML tool calls answered locally before the turn returns.
 const MAX_LOCAL_ROUNDS: u8 = 8;
 
@@ -80,7 +85,7 @@ pub(crate) async fn drive(
     worker: Arc<Worker>,
     turn: Turn,
     (history, anthropic_ids): (Vec<CanonicalMessage>, bool),
-    route: Arc<Route>,
+    registration: Registration,
     rx: mpsc::Receiver<RouteEvent>,
     lease: AgentLease,
     events: Events,
@@ -95,7 +100,8 @@ pub(crate) async fn drive(
         turn,
         history,
         anthropic_ids,
-        route,
+        route: Arc::clone(&registration.route),
+        _registration: registration,
         rx,
         lease,
         events,
@@ -109,30 +115,28 @@ pub(crate) async fn drive(
         local_results: Vec::new(),
         local_rounds: 0,
         busy: false,
-        idle_after_busy: false,
-        final_row: false,
-        settled: false,
+        replied: false,
+        streaming: false,
+        settled: None,
         coalesce: None,
         grace: None,
         started: Instant::now(),
     };
     let outcome = driver.run().await;
     driver.worker.unregister(&driver.route);
-    match outcome {
+    let last = match outcome {
         Ok(reason) => {
             driver.commit();
-            let _ = driver
-                .events
-                .send(Ok(GrokBotStreamEvent::Completed {
-                    stop_reason: reason,
-                }))
-                .await;
+            Ok(GrokBotStreamEvent::Completed {
+                stop_reason: reason,
+            })
         }
         Err(End::Client) => {
             driver
                 .worker
                 .interrupt(&driver.turn.agent_id, "user_interrupt")
-                .await
+                .await;
+            return;
         }
         Err(End::Failed(err, running)) => {
             if running {
@@ -141,7 +145,16 @@ pub(crate) async fn drive(
                     .interrupt(&driver.turn.agent_id, "error")
                     .await;
             }
-            let _ = driver.events.send(Err(err)).await;
+            Err(err)
+        }
+    };
+    // A client that stopped reading must not hold the turn, or a shutdown, forever.
+    if let Err(mpsc::error::TrySendError::Full(last)) = driver.events.try_send(last) {
+        tokio::select! {
+            biased;
+            () = driver.cancel.cancelled() => {}
+            () = driver.worker.stop.cancelled() => {}
+            _ = driver.events.send(last) => {}
         }
     }
 }
@@ -152,6 +165,8 @@ struct Driver {
     history: Vec<CanonicalMessage>,
     anthropic_ids: bool,
     route: Arc<Route>,
+    /// Takes the route out if the turn's task is dropped.
+    _registration: Registration,
     rx: mpsc::Receiver<RouteEvent>,
     lease: AgentLease,
     events: Events,
@@ -165,11 +180,16 @@ struct Driver {
     parsed: Vec<ParsedStreamItem>,
     local_results: Vec<(String, String, bool)>,
     local_rounds: u8,
+    /// The bot ran during this turn.
     busy: bool,
-    idle_after_busy: bool,
-    final_row: bool,
-    settled: bool,
+    /// A message was finished since the bot last ran.
+    replied: bool,
+    /// A message is still being written.
+    streaming: bool,
+    /// When the run of this turn's message settled.
+    settled: Option<Instant>,
     coalesce: Option<Instant>,
+    /// When the settled turn ends, unless more arrives first.
     grace: Option<Instant>,
     started: Instant,
 }
@@ -192,7 +212,7 @@ impl Driver {
                 () = tokio::time::sleep_until(self.turn.deadline) => return Err(self.timed_out()),
                 () = until(self.coalesce) => return self.suspend().await,
                 () = until(self.grace) => {
-                    if let Some(reason) = self.finish().await? {
+                    if let Some(reason) = self.settle().await? {
                         return Ok(reason);
                     }
                     continue;
@@ -202,11 +222,7 @@ impl Driver {
             let Some(event) = event else {
                 return Err(End::Failed(GrokBotRuntimeError::TranscriptLost, true));
             };
-            if self.handle(event).await?
-                && let Some(reason) = self.finish().await?
-            {
-                return Ok(reason);
-            }
+            self.handle(event).await?;
         }
     }
 
@@ -257,8 +273,7 @@ impl Driver {
         }
     }
 
-    /// Handles one event; `true` when the turn may be over.
-    async fn handle(&mut self, event: RouteEvent) -> Result<bool, End> {
+    async fn handle(&mut self, event: RouteEvent) -> Result<(), End> {
         match event {
             RouteEvent::Preview(preview) => {
                 if let Some(delta) = self.turn.previews.preview(
@@ -267,9 +282,10 @@ impl Driver {
                     &preview.text,
                     preview.withdrawn,
                 ) {
+                    self.quiet();
                     self.text_delta(delta).await?;
                 }
-                Ok(false)
+                Ok(())
             }
             RouteEvent::Rows(rows) => self.rows(rows).await,
             RouteEvent::Live(live) => self.live(&live).await,
@@ -281,36 +297,44 @@ impl Driver {
                 false,
             )),
             RouteEvent::ToolCall { request_id, call } => {
+                // The bot waits on the call: the turn suspends, it does not settle.
                 self.grace = None;
                 self.suspended
                     .push(suspended_call(request_id, call.call_id.clone()));
                 self.coalesce
                     .get_or_insert_with(|| Instant::now() + TOOL_CALL_SETTLE);
-                self.client_call(call).await?;
-                Ok(false)
+                self.client_call(call).await
             }
             RouteEvent::LocalTool(kind) => {
-                self.grace = None;
+                self.quiet();
                 self.emit(GrokBotStreamEvent::ZeroRttLocalTool { kind })
-                    .await?;
-                Ok(false)
+                    .await
             }
             RouteEvent::Cancelled { request_id } => {
                 self.suspended.retain(|call| call.request_id != request_id);
                 if self.suspended.is_empty() {
                     self.coalesce = None;
+                    // A settlement that came while the call waited still ends the turn.
+                    self.quiet();
                 }
-                Ok(false)
+                Ok(())
             }
         }
     }
 
-    async fn rows(&mut self, rows: TranscriptRows) -> Result<bool, End> {
-        let mut done = false;
+    /// News after the settlement: the turn waits for a quiet moment again.
+    fn quiet(&mut self) {
+        if self.settled.is_some() && self.suspended.is_empty() {
+            self.grace = Some(Instant::now() + SETTLE_GRACE);
+        }
+    }
+
+    async fn rows(&mut self, rows: TranscriptRows) -> Result<(), End> {
         for entry in &rows.entries {
             if entry.seq <= self.turn.baseline_seq {
                 continue;
             }
+            self.quiet();
             self.highest_seq = self.highest_seq.max(entry.updated_seq.max(entry.seq));
             let body = self.guarded(self.body(&rows, entry)).await?;
             let body = match body {
@@ -336,10 +360,8 @@ impl Driver {
                     {
                         self.text_delta(delta).await?;
                     }
-                    if !message.streaming {
-                        self.final_row = true;
-                        done |= self.settled || self.idle_after_busy;
-                    }
+                    self.streaming = message.streaming;
+                    self.replied |= !message.streaming;
                 }
                 TranscriptBody::ToolCall(call) => {
                     if let Some(web) = hosted_web_from_row(&call) {
@@ -349,7 +371,7 @@ impl Driver {
                 TranscriptBody::Other => {}
             }
         }
-        Ok(done)
+        Ok(())
     }
 
     /// An entry's JSON body: inline, fetched by sequence when omitted, or from blob storage.
@@ -430,35 +452,37 @@ impl Driver {
         client.get_presigned(&cfg, &url).await.map(Some)
     }
 
-    async fn live(&mut self, live: &AgentLiveState) -> Result<bool, End> {
+    async fn live(&mut self, live: &AgentLiveState) -> Result<(), End> {
         if let Some(web) = live.activity.as_ref().and_then(hosted_web_from_activity) {
             self.hosted_web(web).await?;
         }
         if live.is_running || live.is_composing_message || live.is_retrying {
             self.busy = true;
-            self.idle_after_busy = false;
-            self.settled = false;
+            self.replied = false;
+            self.settled = None;
             self.grace = None;
-            return Ok(false);
+            return Ok(());
         }
-        self.idle_after_busy = self.busy;
-        // The settlement names the message that started the run; without a nonce, only a
-        // run this turn saw counts.
-        let ours = live.last_turn_settlement.as_ref().is_some_and(|s| {
-            if s.client_nonce.is_empty() {
-                self.busy || self.final_row
-            } else {
-                s.client_nonce == self.turn.message_id
-            }
-        });
-        if ours && self.suspended.is_empty() {
-            self.settled = true;
-            if !self.final_row {
-                self.grace
-                    .get_or_insert_with(|| Instant::now() + SETTLE_GRACE);
-            }
+        // The settlement names the message whose run ended. Without that nonce, a run this
+        // turn saw going idle counts.
+        let ours = match live.last_turn_settlement.as_ref() {
+            Some(s) if !s.client_nonce.is_empty() => s.client_nonce == self.turn.message_id,
+            Some(_) | None => self.busy || self.replied,
+        };
+        if ours && self.settled.is_none() {
+            self.settled = Some(Instant::now());
+            self.quiet();
         }
-        Ok(self.final_row && (self.settled || self.idle_after_busy))
+        Ok(())
+    }
+
+    /// The settled turn has been quiet: it ends, unless a message is still being written.
+    async fn settle(&mut self) -> Result<Option<GrokBotStopReason>, End> {
+        if self.streaming && self.settled.is_some_and(|at| at.elapsed() < SETTLE_MAX) {
+            self.grace = Some(Instant::now() + SETTLE_GRACE);
+            return Ok(None);
+        }
+        self.finish().await
     }
 
     async fn hosted_web(&mut self, web: HostedWebActivity) -> Result<(), End> {
@@ -529,8 +553,8 @@ impl Driver {
         .await
     }
 
-    /// The bot settled. Answers XML tool calls answered locally with another message, else
-    /// ends the turn.
+    /// The bot settled. Answers XML tool calls served here with another message, else ends
+    /// the turn. With client calls too, those answers wait for the client's (see `commit`).
     async fn finish(&mut self) -> Result<Option<GrokBotStopReason>, End> {
         self.grace = None;
         if let Some(parser) = self.xml.as_mut() {
@@ -545,12 +569,7 @@ impl Driver {
             return Ok(Some(self.stop_reason()));
         }
         self.local_rounds = self.local_rounds.saturating_add(1);
-        let mut text = String::new();
-        for (call_id, output, is_error) in std::mem::take(&mut self.local_results) {
-            text.push_str("<user>\n");
-            text.push_str(&prompt::tool_result(&call_id, is_error, &output));
-            text.push_str("</user>\n");
-        }
+        let text = prompt::local_answers(&std::mem::take(&mut self.local_results));
         let ctx = crate::worker::TurnCtx {
             fingerprint: self.turn.fingerprint,
             native_chat: self.turn.native_chat,
@@ -558,24 +577,20 @@ impl Driver {
             deadline: self.turn.deadline,
         };
         let sent = self
-            .guarded(self.worker.send(
-                &self.turn.agent_id,
-                &self.turn.session_id,
-                text,
-                &[],
-                &ctx,
-                false,
-            ))
+            .guarded(
+                self.worker
+                    .send(&self.turn.agent_id, &self.turn.session_id, text, &[], &ctx),
+            )
             .await?;
-        self.turn.message_id = sent.map_err(|err| End::Failed(err, false))?;
+        self.turn.message_id = sent.map_err(|NotSent { error, .. }| End::Failed(error, false))?;
         self.xml = Some(IncrementalToolParser::new(
             &prompt::xml_nonce(&self.turn.session_id),
             true,
         ));
         self.busy = false;
-        self.idle_after_busy = false;
-        self.final_row = false;
-        self.settled = false;
+        self.replied = false;
+        self.streaming = false;
+        self.settled = None;
         Ok(None)
     }
 
@@ -590,6 +605,15 @@ impl Driver {
     /// The bot waits on tool calls: stop routing, take the calls already queued, and keep
     /// the bot for the turn that brings their results.
     async fn suspend(&mut self) -> Result<GrokBotStopReason, End> {
+        // Calls the bot made together can come in the poll after the first one; a poll that
+        // hangs holds the turn only so long.
+        let mut polling = self.worker.polling.subscribe();
+        let polled = async move {
+            let _ = polling.wait_for(|busy| !*busy).await;
+        };
+        let _ = self
+            .guarded(tokio::time::timeout(POLL_SETTLE, polled))
+            .await?;
         self.worker.unregister(&self.route);
         self.rx.close();
         while let Some(event) = self.rx.recv().await {
@@ -643,6 +667,7 @@ impl Driver {
             self.turn.message_id.clone(),
             self.highest_seq,
             std::mem::take(&mut self.suspended),
+            prompt::local_answers(&self.local_results),
             std::mem::take(&mut self.turn.previews),
             self.turn.turns.saturating_add(1),
         );

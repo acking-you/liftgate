@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use liftgate_grok_bot_auth::GrokBotAuthCache;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::{
@@ -22,6 +23,8 @@ pub struct GrokBotInstancePool {
     workers: Mutex<HashMap<String, Arc<Worker>>>,
     /// Workers retiring in the background; shutdown waits for them.
     retiring: TaskTracker,
+    /// Stops every worker, retiring ones included.
+    stop: CancellationToken,
 }
 
 impl GrokBotInstancePool {
@@ -31,6 +34,7 @@ impl GrokBotInstancePool {
             client: RpcClient::new(auth),
             workers: Mutex::new(HashMap::new()),
             retiring: TaskTracker::new(),
+            stop: CancellationToken::new(),
         }
     }
 
@@ -43,7 +47,7 @@ impl GrokBotInstancePool {
             worker.take_newer(cfg);
             return Arc::clone(worker);
         }
-        let worker = Worker::new(cfg.clone(), self.client.clone());
+        let worker = Worker::new(cfg.clone(), self.client.clone(), self.stop.child_token());
         if let Some(old) = workers.insert(cfg.instance_id.as_str().to_owned(), Arc::clone(&worker))
         {
             self.retiring.spawn(old.retire());
@@ -103,10 +107,8 @@ impl GrokBotInstancePool {
 
     /// Stops every worker now, waiting a bounded time for their cleanup.
     pub async fn shutdown(&self) {
+        self.stop.cancel();
         let workers: Vec<_> = lock(&self.workers).drain().map(|(_, w)| w).collect();
-        for worker in &workers {
-            worker.stop.cancel();
-        }
         for worker in workers {
             worker.shutdown().await;
         }

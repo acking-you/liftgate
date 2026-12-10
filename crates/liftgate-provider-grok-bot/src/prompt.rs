@@ -114,6 +114,20 @@ pub(crate) fn tool_result(call_id: &str, is_error: bool, output: &str) -> String
     )
 }
 
+/// Answers to tool calls served here (`call_id`, output, error), as the user turns the bot
+/// reads them in.
+pub(crate) fn local_answers(answers: &[(String, String, bool)]) -> String {
+    answers
+        .iter()
+        .map(|(call_id, output, is_error)| {
+            format!(
+                "<user>\n{}</user>\n",
+                tool_result(call_id, *is_error, output)
+            )
+        })
+        .collect()
+}
+
 /// The note that the tool list changed, with the new list when tools travel as XML.
 pub(crate) fn tools_changed(xml_catalog: Option<&str>) -> String {
     match xml_catalog {

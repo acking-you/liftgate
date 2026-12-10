@@ -2,7 +2,7 @@
 //! session keeps its bot for its next turn ([`WarmCache`]), and a bot nobody will use again is
 //! deleted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash as _, Hasher as _};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -55,6 +55,8 @@ const MAX_SUSPENSION: Duration = Duration::from_secs(10 * 60);
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
 /// The bound on best-effort cleanup calls.
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// Deleted bots remembered, so their late transcript frames do not bring them back.
+const DELETED_BOTS: usize = 256;
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -75,10 +77,12 @@ pub(crate) struct Worker {
     plugins_unsupported: AtomicBool,
     warm: Mutex<WarmCache>,
     routes: Mutex<HashMap<String, Arc<Route>>>,
-    cursors: Mutex<HashMap<(String, String), (u32, u64)>>,
+    cursors: Mutex<Cursors>,
     credential: Mutex<Option<String>>,
     pub(crate) transcript_ready: watch::Sender<bool>,
     pub(crate) computer_ready: watch::Sender<bool>,
+    /// Whether queued desktop MCP requests are being polled.
+    pub(crate) polling: watch::Sender<bool>,
     started: AtomicBool,
     /// Running turns; awaited when the worker retires.
     turns: TaskTracker,
@@ -89,7 +93,12 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    pub(crate) fn new(cfg: GrokBotInstanceConfig, client: RpcClient) -> Arc<Self> {
+    /// A worker that stops when `stop` (the pool's, for shutdown) is cancelled.
+    pub(crate) fn new(
+        cfg: GrokBotInstanceConfig,
+        client: RpcClient,
+        stop: CancellationToken,
+    ) -> Arc<Self> {
         Arc::new(Self {
             revision: cfg.revision(),
             cfg: Mutex::new(Arc::new(cfg)),
@@ -101,14 +110,15 @@ impl Worker {
             plugins_unsupported: AtomicBool::new(false),
             warm: Mutex::new(WarmCache::default()),
             routes: Mutex::new(HashMap::new()),
-            cursors: Mutex::new(HashMap::new()),
+            cursors: Mutex::new(Cursors::default()),
             credential: Mutex::new(None),
             transcript_ready: watch::Sender::new(false),
             computer_ready: watch::Sender::new(false),
+            polling: watch::Sender::new(false),
             started: AtomicBool::new(false),
             turns: TaskTracker::new(),
             background: TaskTracker::new(),
-            stop: CancellationToken::new(),
+            stop,
             retiring: AtomicBool::new(false),
         })
     }
@@ -179,7 +189,8 @@ impl Worker {
     }
 
     /// A turn on the session's existing bot: answers its waiting tool calls, or sends the new
-    /// messages. A bot that may have lost part of the conversation is replaced.
+    /// messages. A bot that may have lost part of the conversation is replaced; one that
+    /// nothing reached stays cached.
     async fn continue_session(
         self: &Arc<Self>,
         req: &GrokBotTurnRequest,
@@ -195,39 +206,35 @@ impl Worker {
             session.session_id.clone(),
             Arc::clone(&ctx.tools),
         );
-        if let Err(err) = self.register(&route, ctx).await {
-            return Continued::Failed(err);
-        }
-        let tools_changed = session.tools_fingerprint != ctx.tools.fingerprint();
+        let registration = match self.register(route, session.native_mcp).await {
+            Ok(registration) => registration,
+            Err(err) => {
+                self.keep_session(session, &mut lease);
+                return Continued::Failed(err);
+            }
+        };
         let message_id = if session.suspended.is_empty() {
             let (mut text, images) = prompt::render(delta);
-            if tools_changed && !ctx.tools.is_empty() {
+            if session.tools_fingerprint != ctx.tools.fingerprint() && !ctx.tools.is_empty() {
                 let catalog = (!session.native_mcp).then(|| {
                     prompt::xml_catalog(&ctx.tools.listed, &prompt::xml_nonce(&session.session_id))
                 });
                 text = format!("{}\n\n{text}", prompt::tools_changed(catalog.as_deref()));
             }
+            if !session.unsent.is_empty() {
+                text = format!("{}{text}", session.unsent);
+            }
             match self
-                .send(
-                    &session.agent_id,
-                    &session.session_id,
-                    text,
-                    &images,
-                    ctx,
-                    session.native_mcp,
-                )
+                .send(&session.agent_id, &session.session_id, text, &images, ctx)
                 .await
             {
                 Ok(id) => id,
-                Err(err) => {
-                    self.unregister(&route);
-                    if matches!(err, GrokBotRuntimeError::Refused { .. }) && images.is_empty() {
-                        // Refused before anything reached the bot: it stays usable.
-                        lease.keep();
-                        let evicted = lock(&self.warm).put(session);
-                        self.retire_sessions(evicted);
+                Err(NotSent { error, untouched }) => {
+                    drop(registration);
+                    if untouched {
+                        self.keep_session(session, &mut lease);
                     }
-                    return Continued::Failed(err);
+                    return Continued::Failed(error);
                 }
             }
         } else {
@@ -242,27 +249,17 @@ impl Worker {
             if !resumed {
                 // The bot holds an unanswered or half-answered tool round: start over on a
                 // new bot, which gets the calls and their results in the history.
-                self.unregister(&route);
                 return Continued::Restart;
             }
             let (notes, images) = trailing_user_input(delta);
             match notes {
                 Some(text) => match self
-                    .send(
-                        &session.agent_id,
-                        &session.session_id,
-                        text,
-                        &images,
-                        ctx,
-                        session.native_mcp,
-                    )
+                    .send(&session.agent_id, &session.session_id, text, &images, ctx)
                     .await
                 {
                     Ok(id) => id,
-                    Err(err) => {
-                        self.unregister(&route);
-                        return Continued::Failed(err);
-                    }
+                    // The bot has its tool answers but not the notes: it cannot continue.
+                    Err(NotSent { error, .. }) => return Continued::Failed(error),
                 },
                 None => session.message_id.clone(),
             }
@@ -281,9 +278,15 @@ impl Worker {
             ephemeral: false,
             deadline: ctx.deadline,
         };
-        Continued::Started(Box::new(
-            self.spawn_turn(turn, req, route, rx, lease, true, start),
-        ))
+        Continued::Started(Box::new(self.spawn_turn(
+            turn,
+            req,
+            registration,
+            rx,
+            lease,
+            true,
+            start,
+        )))
     }
 
     /// A turn on a new bot, with the whole history.
@@ -299,7 +302,9 @@ impl Worker {
             .await?;
         let agent_id = lease.agent_id().to_owned();
         let (route, rx) = Route::new(agent_id.clone(), session_id.clone(), Arc::clone(&ctx.tools));
-        self.register(&route, ctx).await?;
+        let registration = self.register(route, native_mcp).await?;
+        // Rows from before this turn's message are not its reply.
+        let baseline_seq = lock(&self.cursors).newest(&agent_id);
         let (mut text, images) = prompt::cold(req.system_instructions.as_deref(), req.outbound());
         if has_tools && !native_mcp {
             let catalog = prompt::xml_catalog(&ctx.tools.listed, &prompt::xml_nonce(&session_id));
@@ -309,19 +314,10 @@ impl Worker {
                 format!("{catalog}\n\n{text}")
             };
         }
-        let message_id = match self
-            .send(&agent_id, &session_id, text, &images, ctx, native_mcp)
+        let message_id = self
+            .send(&agent_id, &session_id, text, &images, ctx)
             .await
-        {
-            Ok(id) => id,
-            Err(err) => {
-                self.unregister(&route);
-                return Err(err);
-            }
-        };
-        let baseline_seq = lock(&self.cursors)
-            .get(&(agent_id.clone(), String::new()))
-            .map_or(0, |&(_, seq)| seq);
+            .map_err(|not_sent| not_sent.error)?;
         let turn = Turn {
             agent_id,
             session_id,
@@ -336,7 +332,7 @@ impl Worker {
             ephemeral: req.ephemeral,
             deadline: ctx.deadline,
         };
-        Ok(self.spawn_turn(turn, req, route, rx, lease, false, 0))
+        Ok(self.spawn_turn(turn, req, registration, rx, lease, false, 0))
     }
 
     #[expect(
@@ -347,7 +343,7 @@ impl Worker {
         self: &Arc<Self>,
         turn: Turn,
         req: &GrokBotTurnRequest,
-        route: Arc<Route>,
+        registration: Registration,
         rx: tokio::sync::mpsc::Receiver<crate::route::RouteEvent>,
         lease: AgentLease,
         reused: bool,
@@ -362,7 +358,7 @@ impl Worker {
             Arc::clone(self),
             turn,
             history,
-            route,
+            registration,
             rx,
             lease,
             events_tx,
@@ -387,10 +383,15 @@ impl Worker {
         }
     }
 
-    /// Routes the bot's frames to the turn, once the streams it needs are up.
-    async fn register(&self, route: &Arc<Route>, ctx: &TurnCtx) -> Result<(), GrokBotRuntimeError> {
+    /// Routes the bot's frames to the turn once the streams it needs are up: the desktop MCP
+    /// channel only for a bot that calls tools through it.
+    async fn register(
+        self: &Arc<Self>,
+        route: Arc<Route>,
+        native_mcp: bool,
+    ) -> Result<Registration, GrokBotRuntimeError> {
         let mut waits = vec![self.transcript_ready.subscribe()];
-        if !ctx.tools.is_empty() {
+        if native_mcp {
             waits.push(self.computer_ready.subscribe());
         }
         let until = Instant::now() + READY_TIMEOUT;
@@ -408,8 +409,11 @@ impl Worker {
                 }
             }
         }
-        lock(&self.routes).insert(route.agent_id.clone(), Arc::clone(route));
-        Ok(())
+        lock(&self.routes).insert(route.agent_id.clone(), Arc::clone(&route));
+        Ok(Registration {
+            worker: Arc::downgrade(self),
+            route,
+        })
     }
 
     pub(crate) fn unregister(&self, route: &Arc<Route>) {
@@ -445,6 +449,7 @@ impl Worker {
 
     pub(crate) fn cursors(&self) -> Vec<TranscriptCursor> {
         lock(&self.cursors)
+            .positions
             .iter()
             .map(
                 |((agent_id, session_id), &(generation, after))| TranscriptCursor {
@@ -465,7 +470,11 @@ impl Worker {
         seq: u64,
     ) {
         let mut cursors = lock(&self.cursors);
+        if cursors.deleted(agent_id) {
+            return;
+        }
         let slot = cursors
+            .positions
             .entry((agent_id.to_owned(), session_id.to_owned()))
             .or_insert((generation, 0));
         if generation > slot.0 {
@@ -476,10 +485,13 @@ impl Worker {
     }
 
     pub(crate) fn reset_cursor(&self, agent_id: &str, session_id: &str, generation: u32) {
-        lock(&self.cursors).insert(
-            (agent_id.to_owned(), session_id.to_owned()),
-            (generation, 0),
-        );
+        let mut cursors = lock(&self.cursors);
+        if !cursors.deleted(agent_id) {
+            cursors.positions.insert(
+                (agent_id.to_owned(), session_id.to_owned()),
+                (generation, 0),
+            );
+        }
     }
 
     /// The bot's conversation was cleared upstream: its sessions can no longer continue.
@@ -513,7 +525,7 @@ impl Worker {
 
     /// Deletes a bot in the background; shutdown waits for it.
     pub(crate) fn delete_bot(&self, agent_id: String) {
-        lock(&self.cursors).retain(|(agent, _), _| *agent != agent_id);
+        lock(&self.cursors).forget(&agent_id);
         let client = self.client.clone();
         let cfg = self.cfg();
         self.background.spawn(async move {
@@ -715,9 +727,7 @@ impl Worker {
         mut text: String,
         images: &[Image],
         ctx: &TurnCtx,
-        native_mcp: bool,
-    ) -> Result<String, GrokBotRuntimeError> {
-        let _ = native_mcp;
+    ) -> Result<String, NotSent> {
         let mut paths = Vec::with_capacity(images.len());
         let mut names = Vec::with_capacity(images.len());
         for (index, image) in images.iter().enumerate() {
@@ -729,7 +739,11 @@ impl Worker {
                 index,
                 image,
             )
-            .await?;
+            .await
+            .map_err(|error| NotSent {
+                error,
+                untouched: true,
+            })?;
             paths.push(path);
             names.push(name);
         }
@@ -760,16 +774,23 @@ impl Worker {
                 &send,
                 UNARY_TIMEOUT,
             )
-            .await?;
+            .await
+            .map_err(|error| NotSent {
+                untouched: error.turned_away(),
+                error,
+            })?;
         if resp.delivery() == UserMessageDelivery::Refused {
             let failure_code = resp
                 .refusal
                 .map(|r| r.failure_code)
                 .filter(|code| !code.trim().is_empty())
                 .unwrap_or_else(|| "REFUSED".to_owned());
-            return Err(GrokBotRuntimeError::Refused {
-                kind: RefusalKind::from_code(&failure_code),
-                failure_code,
+            return Err(NotSent {
+                error: GrokBotRuntimeError::Refused {
+                    kind: RefusalKind::from_code(&failure_code),
+                    failure_code,
+                },
+                untouched: true,
             });
         }
         Ok(message_id)
@@ -863,7 +884,8 @@ impl Worker {
         self.retiring.store(true, Ordering::Release);
         self.stop.cancel();
         self.turns.close();
-        self.turns.wait().await;
+        // Stopped turns end at once; the bound only guards against one that does not.
+        let _ = tokio::time::timeout(CLEANUP_TIMEOUT * 2, self.turns.wait()).await;
         let sessions = lock(&self.warm).drain();
         self.retire_sessions(sessions);
         if let Some(credential) = lock(&self.credential).take() {
@@ -903,6 +925,59 @@ enum Continued {
     Failed(GrokBotRuntimeError),
     /// The bot cannot continue; start a new one.
     Restart,
+}
+
+/// A message that did not go out, and whether its bot is as it was (nothing reached it).
+pub(crate) struct NotSent {
+    pub(crate) error: GrokBotRuntimeError,
+    pub(crate) untouched: bool,
+}
+
+/// A turn's place in the worker's routing; dropping it (say, with a cancelled start) takes the
+/// route out.
+pub(crate) struct Registration {
+    worker: Weak<Worker>,
+    pub(crate) route: Arc<Route>,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.upgrade() {
+            worker.unregister(&self.route);
+        }
+    }
+}
+
+/// Transcript positions by bot and session, and the bots deleted since, whose late frames
+/// must not bring their positions back.
+#[derive(Default)]
+struct Cursors {
+    positions: HashMap<(String, String), (u32, u64)>,
+    deleted: VecDeque<String>,
+}
+
+impl Cursors {
+    fn deleted(&self, agent_id: &str) -> bool {
+        self.deleted.iter().any(|id| id == agent_id)
+    }
+
+    fn forget(&mut self, agent_id: &str) {
+        self.positions.retain(|(agent, _), _| agent != agent_id);
+        if self.deleted.len() >= DELETED_BOTS {
+            self.deleted.pop_front();
+        }
+        self.deleted.push_back(agent_id.to_owned());
+    }
+
+    /// The newest row seen of any of the bot's sessions.
+    fn newest(&self, agent_id: &str) -> u64 {
+        self.positions
+            .iter()
+            .filter(|((agent, _), _)| agent == agent_id)
+            .map(|(_, &(_, seq))| seq)
+            .max()
+            .unwrap_or(0)
+    }
 }
 
 /// A session bot that is deleted when dropped, unless the warm cache keeps it.

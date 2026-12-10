@@ -31,6 +31,9 @@ pub(crate) struct WarmSession {
     pub(crate) transcript_seq: u64,
     /// Tool calls the bot is still waiting on, in the order it made them.
     pub(crate) suspended: Vec<SuspendedCall>,
+    /// Answers to tool calls served here that the bot has yet to see, sent ahead of the next
+    /// message.
+    pub(crate) unsent: String,
     pub(crate) previews: Previews,
     pub(crate) turns: u64,
     last_active: Instant,
@@ -51,6 +54,7 @@ impl WarmSession {
         message_id: String,
         transcript_seq: u64,
         suspended: Vec<SuspendedCall>,
+        unsent: String,
         previews: Previews,
         turns: u64,
     ) -> Self {
@@ -65,6 +69,7 @@ impl WarmSession {
             message_id,
             transcript_seq,
             suspended,
+            unsent,
             previews,
             turns,
             last_active: Instant::now(),
@@ -172,12 +177,22 @@ impl WarmCache {
 /// is not sent twice.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Previews {
-    /// Entries still being written: the last preview sequence and the text sent.
-    open: HashMap<String, (u32, String)>,
+    /// Entries still being written, oldest first.
+    open: VecDeque<OpenEntry>,
     /// Entries whose final row was sent; late previews of them are ignored.
     closed: VecDeque<String>,
 }
 
+/// An entry still being written: the last preview sequence and the text sent.
+#[derive(Clone, Debug, Default)]
+struct OpenEntry {
+    id: String,
+    seq: u32,
+    sent: String,
+}
+
+/// Entries kept: a withdrawn or unfinished entry is forgotten once this many are newer.
+const MAX_OPEN_ENTRIES: usize = 16;
 const MAX_CLOSED_ENTRIES: usize = 32;
 
 impl Previews {
@@ -192,15 +207,15 @@ impl Previews {
         if self.closed.iter().any(|id| id == entry_id) {
             return None;
         }
-        let (last_seq, sent) = self.open.entry(entry_id.to_owned()).or_default();
-        if !sent.is_empty() && seq <= *last_seq {
+        let entry = self.open_entry(entry_id)?;
+        if !entry.sent.is_empty() && seq <= entry.seq {
             return None;
         }
-        *last_seq = seq;
+        entry.seq = seq;
         if withdrawn {
             return None;
         }
-        advance(sent, text)
+        advance(&mut entry.sent, text)
     }
 
     /// The rest of an entry's text from its transcript row; a final row closes the entry.
@@ -209,27 +224,38 @@ impl Previews {
             return None;
         }
         // A preview without an entry id belongs to the row that continues its text.
-        if !self.open.contains_key(entry_id)
-            && self
-                .open
-                .get("")
-                .is_some_and(|(_, sent)| !sent.is_empty() && text.starts_with(sent.as_str()))
-            && let Some(unnamed) = self.open.remove("")
+        if !self.open.iter().any(|e| e.id == entry_id)
+            && let Some(at) = self.open.iter().position(|e| {
+                e.id.is_empty() && !e.sent.is_empty() && text.starts_with(e.sent.as_str())
+            })
+            && let Some(mut unnamed) = self.open.remove(at)
         {
-            self.open.insert(entry_id.to_owned(), unnamed);
+            entry_id.clone_into(&mut unnamed.id);
+            self.open.push_back(unnamed);
         }
-        let delta = {
-            let (_, sent) = self.open.entry(entry_id.to_owned()).or_default();
-            advance(sent, text)
-        };
+        let delta = advance(&mut self.open_entry(entry_id)?.sent, text);
         if last {
-            self.open.remove(entry_id);
+            self.open.retain(|e| e.id != entry_id);
             if self.closed.len() >= MAX_CLOSED_ENTRIES {
                 self.closed.pop_front();
             }
             self.closed.push_back(entry_id.to_owned());
         }
         delta
+    }
+
+    /// `entry_id`'s open entry, made (forgetting the oldest when full) if new.
+    fn open_entry(&mut self, entry_id: &str) -> Option<&mut OpenEntry> {
+        if !self.open.iter().any(|e| e.id == entry_id) {
+            if self.open.len() >= MAX_OPEN_ENTRIES {
+                self.open.pop_front();
+            }
+            self.open.push_back(OpenEntry {
+                id: entry_id.to_owned(),
+                ..OpenEntry::default()
+            });
+        }
+        self.open.iter_mut().rev().find(|e| e.id == entry_id)
     }
 }
 
@@ -276,6 +302,7 @@ mod tests {
             "m".into(),
             3,
             Vec::new(),
+            String::new(),
             Previews::default(),
             1,
         );

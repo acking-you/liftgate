@@ -58,8 +58,8 @@ async fn backoff(worker: &Worker, attempt: u32, error: Option<&GrokBotRuntimeErr
 }
 
 /// Watches every bot's transcript until the worker stops. A reconnect resumes from the
-/// cursors, so running turns continue; they fail only when the stream stays down longer than
-/// [`TRANSCRIPT_OUTAGE`].
+/// cursors (and the server sends a live-state snapshot), so running turns continue; they fail
+/// only when no frame arrives for longer than [`TRANSCRIPT_OUTAGE`].
 pub(crate) async fn run_transcripts(worker: Arc<Worker>) {
     let mut attempt = 0u32;
     let mut down_since: Option<Instant> = None;
@@ -78,8 +78,6 @@ pub(crate) async fn run_transcripts(worker: Arc<Worker>) {
         };
         let error = match opened {
             Ok(mut stream) => {
-                down_since = None;
-                worker.transcript_ready.send_replace(true);
                 let ended = loop {
                     let next = tokio::select! {
                         biased;
@@ -88,7 +86,12 @@ pub(crate) async fn run_transcripts(worker: Arc<Worker>) {
                     };
                     match next {
                         Ok(Some(frame)) => {
+                            // Up once the server answers: a stream can open and fail at once.
                             attempt = 0;
+                            down_since = None;
+                            worker
+                                .transcript_ready
+                                .send_if_modified(|up| !std::mem::replace(up, true));
                             if let Some(payload) = frame.frame {
                                 on_transcript(&worker, payload);
                             }
@@ -230,7 +233,6 @@ async fn serve_user_computer(
         Ok(stream) => stream,
         Err(err) => return err,
     };
-    worker.computer_ready.send_replace(true);
     loop {
         let event = match stream.next().await {
             Ok(Some(event)) => event,
@@ -242,6 +244,9 @@ async fn serve_user_computer(
             Err(err) => return err,
         };
         *attempt = 0;
+        worker
+            .computer_ready
+            .send_if_modified(|up| !std::mem::replace(up, true));
         let poll = match event.event {
             Some(UserComputerEventPayload::Connected(_) | UserComputerEventPayload::Notify(_)) => {
                 true
@@ -254,6 +259,15 @@ async fn serve_user_computer(
         if poll && let Err(err) = poller.drain(worker, &credential).await {
             return err;
         }
+    }
+}
+
+/// Marks the end of a drain, however it ends.
+struct Polling<'a>(&'a tokio::sync::watch::Sender<bool>);
+
+impl Drop for Polling<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
     }
 }
 
@@ -271,6 +285,8 @@ impl Poller {
         worker: &Worker,
         credential: &str,
     ) -> Result<(), GrokBotRuntimeError> {
+        worker.polling.send_replace(true);
+        let _polling = Polling(&worker.polling);
         loop {
             let ack_ids = std::mem::take(&mut self.acks);
             let req = PollUserComputerRequest {

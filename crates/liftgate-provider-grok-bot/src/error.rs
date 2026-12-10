@@ -205,6 +205,19 @@ impl GrokBotRuntimeError {
         }
     }
 
+    /// Whether upstream turned the request away without acting on it (a refusal, a rate or
+    /// quota limit, a rejected sign-in), so the bot it was for is as it was.
+    pub(crate) fn turned_away(&self) -> bool {
+        match self {
+            Self::Refused { .. } | Self::Auth { .. } | Self::AccessDenied { .. } => true,
+            Self::Rpc { .. } => matches!(
+                self.error_class(),
+                ErrorClass::RateLimited | ErrorClass::QuotaExhausted | ErrorClass::AuthFailed
+            ),
+            _ => false,
+        }
+    }
+
     /// How long upstream asked us to wait, from an HTTP `Retry-After` only.
     #[must_use]
     pub fn retry_after_ms(&self) -> Option<u64> {
