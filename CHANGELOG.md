@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.26] - 2026-12-10
+
 ### Added
 
 - Grok Bot provider (`grok-bot`, driver `grok_bot`), reached the way the Grok Bot desktop app reaches it: Cursor's `aiserver.v1.GrokBotService` over Connect RPC on `api2.cursor.sh`. The built-in instance and its forks use the desktop app's sign-in, which liftgate reads but never refreshes; `lg provider login <id>` signs other instances in through Cursor's browser login and stores the credential in `credentials.json`, refreshing it there. Two models: `grok-bot-auto` for coding harnesses, whose tools the bot calls through a reverse desktop MCP server (no shell, files or messages), and `grok-bot-chat` (or the instance option `extra.native_chat`) for plain chat with Grok Bot's own web and X search. Each session runs on a hidden bot of its own, reused while the conversation continues. `lg provider test` checks access, the dashboard shows plan quota, and route graphs fail over on its typed errors.
@@ -16,6 +18,10 @@ All notable changes to this project will be documented in this file.
 - Stateless HTTP providers (OpenAI, Anthropic, Gemini and compatible endpoints) no longer spill large tool output by default: it is forwarded whole, without `read_context_spill` or extra round trips, unless the policy turns spill on (`lg provider opt --spill true` or **Spill: Always** in the dashboard, which spills above 16 KiB). `lg provider opt --spill auto` returns a provider to its default.
 - `agy` 1.5.28+ sessions that list the `lg` MCP server under `Lazy:` work: the bridge rules and the server's `initialize` instructions explain `call_mcp_tool` with `ServerName: "lg"`, and the gateway tracks those calls like `mcp_lg_*` ones (reading the server from both `rawInput` and `args` before the tool). The bridge rules also forbid `agy` 1.5.28's `update_steps`, `list_resources` and `read_resource` and set aside its `~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>` and `sidecar://` / `conversation://` URIs.
 - Code Mode guidance and heal hints for all six harnesses cover bounded output slices, chaining lock-sharing builds (`cargo`) with `&&`, single-quoted `<<'EOF'` heredocs for Markdown, and scripts that call nested tools by their `mcp_lg_` wire names (`wire_prefix_in_codemode`).
+
+### Build
+
+- Release builds use Forge where supported and retain LLVM for the other targets. All 17 release archives are still built and checksum-verified. For ordinary PRs and pushes to `main`, Rust CI checks changed workspace crates and their dependents.
 
 ## [0.3.25] - 2026-12-10
 
