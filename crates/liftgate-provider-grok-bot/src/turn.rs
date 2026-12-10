@@ -595,6 +595,12 @@ impl Driver {
         while let Some(event) = self.rx.recv().await {
             self.handle(event).await?;
         }
+        // Text the XML parser still holds back belongs to this turn too.
+        if let Some(parser) = self.xml.as_mut() {
+            self.parsed.clear();
+            parser.finish(&mut self.parsed);
+            self.flush_parsed().await?;
+        }
         Ok(GrokBotStopReason::ToolUse)
     }
 
