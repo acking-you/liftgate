@@ -1,36 +1,125 @@
-//! Connect RPC runtime, per-instance multiplexed transcript and Desktop MCP worker pool,
-//! warm session continuations, connectivity probe, model discovery, and plan-quota reader
-//! for Grok Bot (`com.anysphere.sand` on `api2.cursor.sh`).
+//! The Grok Bot runtime: turns over Cursor's `aiserver.v1.GrokBotService` Connect RPC, each
+//! session on a hidden bot of its own, with the harness's tools served to the bot through a
+//! reverse desktop MCP channel; plus the connection test and plan quota.
 
 #![forbid(unsafe_code)]
 
-pub mod client;
-pub mod error;
-pub mod pool;
-pub mod probe;
-pub mod quota;
-pub mod worker;
+mod client;
+mod config;
+mod error;
+mod mux;
+mod pool;
+mod probe;
+mod prompt;
+mod quota;
+mod route;
+mod tools;
+mod turn;
+mod upload;
+mod warm;
+mod worker;
 
-pub use client::{
-    ConnectServerStream, DEFAULT_CONNECT_TIMEOUT, DEFAULT_UNARY_RPC_TIMEOUT,
-    DEFAULT_WATCH_STREAM_TIMEOUT, GrokBotInstanceConfig, GrokBotRpcClient,
-    MAX_CONNECT_STREAM_FRAME_BYTES, UnaryCallOptions,
-};
-pub use error::GrokBotRuntimeError;
-pub use liftgate_provider_stateful::adapters::{DynamicToolDisposition, HostedWebActivity};
-pub use liftgate_tool_virtualizer::LocalReplyKind;
+use std::time::Duration;
+
+use liftgate_provider_stateful::adapters::HostedWebActivity;
+use liftgate_tool_virtualizer::{LocalReplyKind, McpSessionCatalog};
+use liftgate_types::canonical::{CanonicalMessage, CanonicalToolSpec};
+use tokio::sync::mpsc;
+use tokio_util::sync::DropGuard;
+
+pub use config::GrokBotInstanceConfig;
+pub use error::{GrokBotRuntimeError, RefusalKind};
 pub use pool::GrokBotInstancePool;
-pub use probe::{
-    GrokBotProbeReport, discover_models, map_available_models_response, probe_instance,
-    validate_sand_access_status,
-};
-pub use quota::{
-    ProviderQuotaSnapshot, build_plan_quota_snapshot, format_usd_cents, read_plan_quota,
-};
-pub use worker::{
-    DEFAULT_MAX_MCP_SUSPENSION_AGE, DEFAULT_MAX_WARM_SESSIONS_PER_INSTANCE,
-    DEFAULT_MUX_READY_TIMEOUT, DEFAULT_TURN_STEP_TIMEOUT, DEFAULT_WARM_SESSION_IDLE_TTL,
-    GrokBotImageAttachment, GrokBotInstanceWorker, GrokBotPoolOptions, GrokBotStreamEvent,
-    GrokBotToolHandler, GrokBotToolResult, GrokBotTurnRequest, GrokBotTurnStream,
-    PARALLEL_TOOL_CALL_SETTLE_WINDOW, anthropic_grok_bot_tool_id,
-};
+pub use probe::GrokBotProbeReport;
+pub use tools::anthropic_grok_bot_tool_id;
+
+/// One turn to run.
+pub struct GrokBotTurnRequest {
+    /// `grok-bot-auto` or `grok-bot-chat` (native chat).
+    pub model: String,
+    pub system_instructions: Option<String>,
+    /// The conversation before media retention, which decides whether a session's bot is
+    /// reused.
+    pub messages: Vec<CanonicalMessage>,
+    /// The copy to send when media retention changed it, aligned with `messages`.
+    pub outbound_messages: Option<Vec<CanonicalMessage>>,
+    /// Tool-call ids go to the client as [`anthropic_grok_bot_tool_id`]s.
+    pub anthropic_tool_ids: bool,
+    pub client_tools: Vec<CanonicalToolSpec>,
+    pub virtualized_catalog: Option<McpSessionCatalog>,
+    /// Plain chat with Grok Bot's own tools: no harness tools, instructions or plugins.
+    pub native_chat: bool,
+    /// An auxiliary turn (a title): its bot is deleted afterwards and no session is kept.
+    pub ephemeral: bool,
+    pub timeout: Duration,
+}
+
+impl GrokBotTurnRequest {
+    fn outbound(&self) -> &[CanonicalMessage] {
+        self.outbound_messages.as_deref().unwrap_or(&self.messages)
+    }
+}
+
+/// Why a turn ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrokBotStopReason {
+    EndTurn,
+    /// The turn ends on client tool calls.
+    ToolUse,
+}
+
+impl GrokBotStopReason {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::EndTurn => "end_turn",
+            Self::ToolUse => "tool_use",
+        }
+    }
+}
+
+/// What a running turn produces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrokBotStreamEvent {
+    TextDelta(String),
+    /// A harness tool call, with the bot's id for it.
+    ToolCall {
+        id: String,
+        name: String,
+        arguments_json: String,
+        is_custom: bool,
+        patch_repaired: bool,
+    },
+    /// The bot's own web search or fetch.
+    HostedWeb(HostedWebActivity),
+    /// A tool call answered locally (tool search, a disabled tool).
+    ZeroRttLocalTool {
+        kind: LocalReplyKind,
+    },
+    Completed {
+        stop_reason: GrokBotStopReason,
+    },
+}
+
+/// A running turn's events. Dropping it interrupts the turn.
+pub struct GrokBotTurnStream {
+    pub events_rx: mpsc::Receiver<Result<GrokBotStreamEvent, GrokBotRuntimeError>>,
+    /// liftgate's id for the session.
+    pub session_id: String,
+    pub reused_warm_session: bool,
+    /// The session's turn number, from 1.
+    pub turn_index: u64,
+    /// Where the messages new to the bot start.
+    pub delta_start_index: usize,
+    _cancel: DropGuard,
+}
+
+impl std::fmt::Debug for GrokBotTurnStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GrokBotTurnStream")
+            .field("session_id", &self.session_id)
+            .field("reused_warm_session", &self.reused_warm_session)
+            .field("turn_index", &self.turn_index)
+            .finish_non_exhaustive()
+    }
+}

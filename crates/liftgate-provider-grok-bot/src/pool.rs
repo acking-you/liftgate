@@ -1,276 +1,105 @@
-//! Revisioned per-instance worker cache (`GrokBotInstancePool`) coordinating lifecycle,
-//! reconfiguration invalidation, graceful `WithdrawGrokBotUserComputerPresence` teardown,
-//! turn execution, probes, model discovery, and plan-quota reads.
+//! One worker per instance, replaced when the instance's revision changes.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use liftgate_grok_bot_auth::GrokBotAuthCache;
-use liftgate_http_transport::{DefaultHttpTransport, HttpBinaryTransport, HttpSseTransport};
-use liftgate_types::provider::ProviderModelEntry;
+use tokio_util::task::TaskTracker;
 
 use crate::{
-    client::{GrokBotInstanceConfig, GrokBotRpcClient},
+    GrokBotTurnRequest, GrokBotTurnStream,
+    client::RpcClient,
+    config::GrokBotInstanceConfig,
     error::GrokBotRuntimeError,
-    probe::{GrokBotProbeReport, discover_models, probe_instance},
-    quota::{ProviderQuotaSnapshot, read_plan_quota},
-    worker::{GrokBotInstanceWorker, GrokBotPoolOptions, GrokBotTurnRequest, GrokBotTurnStream},
+    probe::{self, GrokBotProbeReport},
+    quota,
+    worker::{Worker, lock},
 };
 
-struct CachedWorker<T: HttpBinaryTransport + HttpSseTransport + Clone> {
-    revision: String,
-    worker: Arc<GrokBotInstanceWorker<T>>,
+/// The Grok Bot runtime of every configured instance.
+pub struct GrokBotInstancePool {
+    client: RpcClient,
+    workers: Mutex<HashMap<String, Arc<Worker>>>,
+    /// Workers retiring in the background; shutdown waits for them.
+    retiring: TaskTracker,
 }
 
-fn lock_pool<V>(m: &Mutex<V>) -> MutexGuard<'_, V> {
-    m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn spawn_background_shutdown<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static>(
-    worker: Arc<GrokBotInstanceWorker<T>>,
-) {
-    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        handle.spawn(async move {
-            worker.shutdown().await;
-        });
-    }
-}
-
-/// Revisioned pool of live [`GrokBotInstanceWorker`] multiplexers keyed by `ProviderId` and
-/// [`GrokBotInstanceConfig::revision`].
-pub struct GrokBotInstancePool<
-    T: HttpBinaryTransport + HttpSseTransport + Clone = DefaultHttpTransport,
-> {
-    client: Arc<GrokBotRpcClient<T>>,
-    options: GrokBotPoolOptions,
-    workers: Mutex<HashMap<String, CachedWorker<T>>>,
-}
-
-impl<T: HttpBinaryTransport + HttpSseTransport + Clone> std::fmt::Debug for GrokBotInstancePool<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = lock_pool(&self.workers).len();
-        f.debug_struct("GrokBotInstancePool")
-            .field("cached_workers", &count)
-            .field("options", &self.options)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Default for GrokBotInstancePool<DefaultHttpTransport> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl GrokBotInstancePool<DefaultHttpTransport> {
-    /// Creates a production [`GrokBotInstancePool`] backed by [`DefaultHttpTransport`].
+impl GrokBotInstancePool {
     #[must_use]
-    pub fn new() -> Self {
-        Self::with_client(Arc::new(GrokBotRpcClient::new()))
-    }
-
-    /// Creates a production [`GrokBotInstancePool`] sharing an existing [`GrokBotAuthCache`].
-    #[must_use]
-    pub fn with_auth_cache(auth_cache: Arc<GrokBotAuthCache<DefaultHttpTransport>>) -> Self {
-        Self::with_client(Arc::new(GrokBotRpcClient::with_auth_cache(auth_cache)))
-    }
-}
-
-impl<T: HttpBinaryTransport + HttpSseTransport + Clone + 'static> GrokBotInstancePool<T> {
-    /// Creates a [`GrokBotInstancePool`] backed by a custom [`GrokBotRpcClient`].
-    #[must_use]
-    pub fn with_client(client: Arc<GrokBotRpcClient<T>>) -> Self {
+    pub fn new(auth: Arc<GrokBotAuthCache>) -> Self {
         Self {
-            client,
-            options: GrokBotPoolOptions::default(),
+            client: RpcClient::new(auth),
             workers: Mutex::new(HashMap::new()),
+            retiring: TaskTracker::new(),
         }
     }
 
-    /// Creates a [`GrokBotInstancePool`] with a custom transport and default options.
-    #[must_use]
-    pub fn with_transport(transport: T) -> Self {
-        Self::with_client(Arc::new(GrokBotRpcClient::with_transport(transport)))
-    }
-
-    /// Replaces the pool tuning options (`GrokBotPoolOptions`) applied to newly created workers.
-    #[must_use]
-    pub fn with_options(mut self, options: GrokBotPoolOptions) -> Self {
-        self.options = options;
-        self
-    }
-
-    #[must_use]
-    pub fn client(&self) -> &Arc<GrokBotRpcClient<T>> {
-        &self.client
-    }
-
-    #[must_use]
-    pub fn auth_cache(&self) -> &Arc<GrokBotAuthCache<T>> {
-        self.client.auth_cache()
-    }
-
-    #[must_use]
-    pub fn options(&self) -> &GrokBotPoolOptions {
-        &self.options
-    }
-
-    /// Returns the currently cached worker for `instance_id`, if any.
-    #[must_use]
-    pub fn cached_worker(&self, instance_id: &str) -> Option<Arc<GrokBotInstanceWorker<T>>> {
-        lock_pool(&self.workers)
-            .get(instance_id)
-            .map(|c| Arc::clone(&c.worker))
-    }
-
-    /// Resolves the live [`GrokBotInstanceWorker`] for `config`, atomically replacing and
-    /// shutting down any older worker if `config.revision()` changed.
-    #[must_use]
-    pub fn resolve_worker(&self, config: &GrokBotInstanceConfig) -> Arc<GrokBotInstanceWorker<T>> {
-        let rev = config.revision();
-        let key = config.instance_id.as_str();
-
-        let (worker, replaced) = {
-            let mut guard = lock_pool(&self.workers);
-            if let Some(existing) = guard.get(key)
-                && existing.revision == rev
-            {
-                return Arc::clone(&existing.worker);
-            }
-            let fresh = GrokBotInstanceWorker::new(
-                Arc::clone(&self.client),
-                config.clone(),
-                self.options.clone(),
-            );
-            let old = guard.insert(
-                key.to_owned(),
-                CachedWorker {
-                    revision: rev,
-                    worker: Arc::clone(&fresh),
-                },
-            );
-            (fresh, old.map(|c| c.worker))
-        };
-
-        if let Some(old_worker) = replaced {
-            spawn_background_shutdown(old_worker);
+    fn worker(&self, cfg: &GrokBotInstanceConfig) -> Arc<Worker> {
+        let revision = cfg.revision();
+        let mut workers = lock(&self.workers);
+        if let Some(worker) = workers.get(cfg.instance_id.as_str())
+            && worker.revision == revision
+        {
+            return Arc::clone(worker);
         }
-
+        let worker = Worker::new(cfg.clone(), self.client.clone());
+        if let Some(old) = workers.insert(cfg.instance_id.as_str().to_owned(), Arc::clone(&worker))
+        {
+            self.retiring.spawn(old.retire());
+        }
         worker
     }
 
-    /// Executes a turn step on `config`'s multiplexed instance worker.
+    /// Starts a turn on the instance.
     pub async fn execute_turn(
         &self,
-        config: &GrokBotInstanceConfig,
+        cfg: &GrokBotInstanceConfig,
         turn: GrokBotTurnRequest,
     ) -> Result<GrokBotTurnStream, GrokBotRuntimeError> {
-        let worker = self.resolve_worker(config);
-        worker.execute_turn(turn).await
+        self.worker(cfg).execute_turn(turn).await
     }
 
-    /// Resets a conversation (`StartFreshGrokBotConversation`) on `config`'s Bridge Agent.
-    pub async fn start_fresh_conversation(
+    /// The connection test behind `lg provider test`.
+    pub async fn probe(
         &self,
-        config: &GrokBotInstanceConfig,
-        conversation_or_session_key: Option<&str>,
-    ) -> Result<(), GrokBotRuntimeError> {
-        let worker = self.resolve_worker(config);
-        worker
-            .start_fresh_conversation(conversation_or_session_key)
-            .await
-    }
-
-    /// Runs a live connectivity probe (`GetSandAccessStatus` + `AvailableModels`) for `config`.
-    pub async fn probe_instance(
-        &self,
-        config: &GrokBotInstanceConfig,
+        cfg: &GrokBotInstanceConfig,
     ) -> Result<GrokBotProbeReport, GrokBotRuntimeError> {
-        probe_instance(&self.client, config).await
+        probe::probe(&self.client, cfg).await
     }
 
-    /// Discovers available models (`AiService/AvailableModels`) for `config`.
-    pub async fn discover_models(
-        &self,
-        config: &GrokBotInstanceConfig,
-    ) -> Result<Vec<ProviderModelEntry>, GrokBotRuntimeError> {
-        discover_models(&self.client, config).await
-    }
-
-    /// Reads plan quota (`DashboardService/GetSandUsageStatus` + `GetCurrentPeriodUsage`) for `config`.
+    /// The instance's plan quota.
     pub async fn read_plan_quota(
         &self,
-        config: &GrokBotInstanceConfig,
-    ) -> Result<ProviderQuotaSnapshot, GrokBotRuntimeError> {
-        read_plan_quota(&self.client, config).await
+        cfg: &GrokBotInstanceConfig,
+    ) -> Result<liftgate_types::quota::QuotaSnapshot, GrokBotRuntimeError> {
+        quota::read(&self.client, cfg).await
     }
 
-    /// Removes and returns the cached worker for `instance_id` (also invalidating its cached auth slot).
-    pub fn evict(&self, instance_id: &str) -> Option<Arc<GrokBotInstanceWorker<T>>> {
-        self.client.auth_cache().invalidate(instance_id);
-        lock_pool(&self.workers)
-            .remove(instance_id)
-            .map(|c| c.worker)
-    }
-
-    /// Evicts `instance_id` and awaits graceful worker shutdown (`WithdrawGrokBotUserComputerPresence`).
-    pub async fn evict_and_shutdown(&self, instance_id: &str) -> bool {
-        if let Some(worker) = self.evict(instance_id) {
-            worker.shutdown().await;
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Retains only cached workers whose `(instance_id, revision)` matches `live_revisions`,
-    /// returning all evicted workers for caller shutdown.
-    pub fn retain_matching(
-        &self,
-        live_revisions: &HashMap<String, String>,
-    ) -> Vec<(String, Arc<GrokBotInstanceWorker<T>>)> {
-        self.client
-            .auth_cache()
-            .retain(|id| live_revisions.contains_key(id));
-        let mut guard = lock_pool(&self.workers);
-        let stale_ids: Vec<String> = guard
-            .iter()
-            .filter(|(id, entry)| live_revisions.get(id.as_str()) != Some(&entry.revision))
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut evicted = Vec::with_capacity(stale_ids.len());
-        for id in stale_ids {
-            if let Some(removed) = guard.remove(&id) {
-                evicted.push((id, removed.worker));
+    /// Keeps the workers whose instance is in `live` at the same revision; the rest finish
+    /// their running turns and stop in the background. Forgets sign-ins of other instances.
+    pub fn retain(&self, live: &HashMap<String, String>) {
+        let mut workers = lock(&self.workers);
+        workers.retain(|id, worker| {
+            let keep = live.get(id) == Some(&worker.revision);
+            if !keep {
+                self.retiring.spawn(Arc::clone(worker).retire());
             }
-        }
-        evicted
+            keep
+        });
+        drop(workers);
+        self.client.auth().retain(|id| live.contains_key(id));
     }
 
-    /// Retains only matching `(instance_id, revision)` workers and awaits graceful shutdown on evicted ones.
-    pub async fn retain_and_shutdown(&self, live_revisions: &HashMap<String, String>) -> usize {
-        let evicted = self.retain_matching(live_revisions);
-        let count = evicted.len();
-        for (_, worker) in evicted {
+    /// Stops every worker now, waiting a bounded time for their cleanup.
+    pub async fn shutdown(&self) {
+        let workers: Vec<_> = lock(&self.workers).drain().map(|(_, w)| w).collect();
+        for worker in &workers {
+            worker.stop.cancel();
+        }
+        for worker in workers {
             worker.shutdown().await;
         }
-        count
-    }
-
-    /// Drains all cached workers from the pool.
-    pub fn drain_all(&self) -> Vec<Arc<GrokBotInstanceWorker<T>>> {
-        self.client.auth_cache().retain(|_| false);
-        lock_pool(&self.workers)
-            .drain()
-            .map(|(_, c)| c.worker)
-            .collect()
-    }
-
-    /// Drains all cached workers and awaits graceful shutdown on each.
-    pub async fn shutdown_all(&self) {
-        let drained = self.drain_all();
-        for worker in drained {
-            worker.shutdown().await;
-        }
+        self.retiring.close();
+        self.retiring.wait().await;
     }
 }

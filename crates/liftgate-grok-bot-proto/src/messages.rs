@@ -1,439 +1,1127 @@
-//! Protobuf v3 message and enum codecs for `aiserver.v1.{GrokBotService, AiService, DashboardService}`,
-//! cross-checked against `Grok Bot.app` v1.9.0 (`dist/electron-main/proto.cjs`).
+//! The `aiserver.v1` messages liftgate sends or reads, with the field tags of `Grok Bot.app`'s
+//! `proto.cjs`. Only fields liftgate sets or reads are declared: decoding skips the rest, and an
+//! unset field encodes to nothing, so the wire bytes match a full definition.
 
-mod ai;
-mod common;
-mod dashboard;
-mod grok_bot_agents;
-mod grok_bot_streams;
+use std::collections::BTreeMap;
 
-pub use ai::*;
-pub use common::*;
-pub use dashboard::*;
-pub use grok_bot_agents::*;
-pub use grok_bot_streams::*;
+use bytes::Bytes;
+use prost::{Enumeration, Message, Oneof};
 
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-
-    use bytes::Bytes;
-
-    use crate::{
-        desktop_mcp::{
-            DEFAULT_VIRTUAL_MCP_CONFIG_JSON, DesktopMcpContentBlock, DesktopMcpOp, DesktopMcpResult,
-        },
-        transcript::TranscriptEntryBody,
-    };
-
-    use super::*;
-
-    #[test]
-    fn optional_messages_merge_duplicate_subfields_and_empty_messages_validate_unknown_fields() {
-        // Two occurrences of current_period_start merge the seconds and nanos fields.
-        let bytes = [0x0a, 0x02, 0x08, 0x01, 0x0a, 0x02, 0x10, 0x02];
-        let decoded = GetSandUsageStatusResponse::decode(&bytes).expect("timestamp");
-        assert_eq!(
-            decoded.current_period_start,
-            Some(ProtoTimestamp {
-                seconds: 1,
-                nanos: 2
-            })
-        );
-        assert!(GetSandUsageStatusRequest::encode(&GetSandUsageStatusRequest).is_empty());
-        assert_eq!(
-            GetSandUsageStatusRequest::decode(&[0x08, 0x01]),
-            Ok(GetSandUsageStatusRequest)
-        );
-        assert!(GetSandUsageStatusRequest::decode(&[0x08]).is_err());
+/// RPC paths (`/aiserver.v1.<Service>/<Method>`).
+pub mod rpc {
+    macro_rules! paths {
+        ($($name:ident = $service:literal / $method:literal;)*) => {
+            $(pub const $name: &str = concat!("/aiserver.v1.", $service, "/", $method);)*
+        };
     }
 
-    #[test]
-    fn grok_bot_agent_creation_and_send_message_roundtrip_exact_field_tags() {
-        let caps = GetGrokBotRuntimeCapabilitiesResponse {
-            capabilities: Some(GrokBotRuntimeCapabilities {
-                durable_identity_enabled: true,
-                durable_identity_writes_enabled: false,
-                temporal_creation_enabled: true,
-                agent_messaging_enabled: true,
-                server_rooms_enabled: false,
-                helper_and_dev_creation_enabled: true,
-                room_member_registration_enabled: false,
-            }),
-        };
-        assert_eq!(
-            GetGrokBotRuntimeCapabilitiesResponse::decode(&caps.encode()).expect("decode caps"),
-            caps
-        );
-
-        let create_req = CreateGrokBotAgentRequest {
-            name: "Liftgate Bridge".to_owned(),
-            agent_id: "agent-uuid-1".to_owned(),
-            harness: GrokBotAgentHarnessKind::Temporal,
-            kickstart_requested: Some(false),
-            introduction_suppressed: Some(true),
-            create_intent: GrokBotAgentCreateIntent::Fresh,
-            create_caller: GrokBotAgentCreateCaller::ProductCreate,
-            visibility: Some(GrokBotAgentVisibility::Owner),
-            ..CreateGrokBotAgentRequest::default()
-        };
-        let encoded_create = create_req.encode();
-        // `kickstart_requested: Some(false)` (tag 10, wire varint = 0x50, val 0x00) must be explicitly present!
-        assert!(encoded_create.windows(2).any(|w| w == [0x50, 0x00]));
-        assert_eq!(
-            CreateGrokBotAgentRequest::decode(&encoded_create).expect("decode create"),
-            create_req
-        );
-
-        let hide_req = SetGrokBotAgentClientStateRequest {
-            agent_id: "agent-uuid-1".to_owned(),
-            notifications_enabled: Some(false),
-            hidden_from_sidebar: Some(true),
-            ..SetGrokBotAgentClientStateRequest::default()
-        };
-        assert_eq!(
-            SetGrokBotAgentClientStateRequest::decode(&hide_req.encode()).expect("decode hide"),
-            hide_req
-        );
-
-        let send_req = SendGrokBotUserMessageRequest {
-            agent_id: "agent-uuid-1".to_owned(),
-            message_id: "msg-uuid-1".to_owned(),
-            text: "Fix compiler warning".to_owned(),
-            sent_at_ms: 1_765_000_000_000,
-            attachment_paths: vec!["store://att/1.png".to_owned()],
-            attachment_names: vec!["1.png".to_owned()],
-            source: GrokBotClientSurface::Desktop,
-            mcp_config_json: Some(DEFAULT_VIRTUAL_MCP_CONFIG_JSON.to_owned()),
-            session_id: "sess-uuid-99".to_owned(),
-            machine_id: Some("machine-abc".to_owned()),
-            initiator: GrokBotUserMessageInitiator::User,
-            send_source: GrokBotSendSource::Chat,
-            reply_quote: Some("earlier line".to_owned()),
-            developer_mode: Some(true),
-            ..SendGrokBotUserMessageRequest::default()
-        };
-        assert_eq!(
-            SendGrokBotUserMessageRequest::decode(&send_req.encode()).expect("decode send_req"),
-            send_req
-        );
-
-        let send_resp = SendGrokBotUserMessageResponse {
-            dispatched: false,
-            mode: GrokBotTemporalHarnessMode::Live,
-            workflow_id: None,
-            delivery: GrokBotUserMessageDelivery::Refused,
-            refusal: Some(GrokBotHarnessRefusal {
-                failure_code: "FREE_TIER_BUSY".to_owned(),
-                message: "Capacity temporarily full".to_owned(),
-            }),
-            task_id: None,
-        };
-        assert_eq!(
-            SendGrokBotUserMessageResponse::decode(&send_resp.encode()).expect("decode send_resp"),
-            send_resp
-        );
-        let del_req = DeleteGrokBotAgentRequest {
-            id: "agent-uuid-1".to_owned(),
-        };
-        assert_eq!(
-            DeleteGrokBotAgentRequest::decode(&del_req.encode()).expect("decode delete"),
-            del_req
-        );
-
-        let plugins_req = SetGrokBotAgentPluginsRequest {
-            agent_id: "agent-uuid-1".to_owned(),
-            plugins: vec![
-                GrokBotAgentPluginEntry {
-                    source: Some(GrokBotAgentPluginSource::Inline(GrokBotAgentInlinePlugin {
-                        name: "lg".to_owned(),
-                        display_name: "Liftgate".to_owned(),
-                        description: "Liftgate client tool bridge".to_owned(),
-                        mcp_config_json: DEFAULT_VIRTUAL_MCP_CONFIG_JSON.to_owned(),
-                    })),
-                },
-                GrokBotAgentPluginEntry {
-                    source: Some(GrokBotAgentPluginSource::PluginId(42)),
-                },
-                GrokBotAgentPluginEntry {
-                    source: Some(GrokBotAgentPluginSource::ConfigUpdate(
-                        GrokBotAgentPluginConfigUpdate {
-                            plugin_id: 99,
-                            mcp_config_json: "{}".to_owned(),
-                        },
-                    )),
-                },
-            ],
-        };
-        assert_eq!(
-            SetGrokBotAgentPluginsRequest::decode(&plugins_req.encode()).expect("decode plugins"),
-            plugins_req
-        );
-
-        let skill_req = AddGrokBotAgentSkillRequest {
-            agent_id: "agent-uuid-1".to_owned(),
-            name: Some("coding-engine".to_owned()),
-            description: Some("Strict coding harness contract".to_owned()),
-            content: "Follow <developer_instructions> strictly.".to_owned(),
-        };
-        assert_eq!(
-            AddGrokBotAgentSkillRequest::decode(&skill_req.encode()).expect("decode skill"),
-            skill_req
-        );
+    paths! {
+        GET_SAND_ACCESS_STATUS = "DashboardService" / "GetSandAccessStatus";
+        GET_SAND_USAGE_STATUS = "DashboardService" / "GetSandUsageStatus";
+        GET_RUNTIME_CAPABILITIES = "GrokBotService" / "GetGrokBotRuntimeCapabilities";
+        CREATE_TEMPORAL_AGENT = "GrokBotService" / "CreateGrokBotTemporalAgent";
+        CREATE_AGENT = "GrokBotService" / "CreateGrokBotAgent";
+        ENSURE_DEFAULT_MAIN_AGENT = "GrokBotService" / "EnsureGrokBotDefaultMainAgent";
+        DELETE_AGENT = "GrokBotService" / "DeleteGrokBotAgent";
+        SET_AGENT_CLIENT_STATE = "GrokBotService" / "SetGrokBotAgentClientState";
+        ADD_AGENT_SKILL = "GrokBotService" / "AddGrokBotAgentSkill";
+        SET_AGENT_PLUGINS = "GrokBotService" / "SetGrokBotAgentPlugins";
+        SEND_USER_MESSAGE = "GrokBotService" / "SendGrokBotUserMessage";
+        INTERRUPT_AGENT_RUN = "GrokBotService" / "InterruptGrokBotAgentRun";
+        WATCH_TRANSCRIPTS = "GrokBotService" / "WatchGrokBotTranscripts";
+        LIST_TRANSCRIPT_ENTRIES = "GrokBotService" / "ListGrokBotTranscriptEntries";
+        PRESIGN_BOX_STORE_READS = "GrokBotService" / "PresignSandBoxStoreReads";
+        BEGIN_ATTACHMENT_UPLOAD = "GrokBotService" / "BeginGrokBotAttachmentUpload";
+        PRESIGN_ATTACHMENT_UPLOAD_PARTS = "GrokBotService" / "PresignGrokBotAttachmentUploadParts";
+        COMPLETE_ATTACHMENT_UPLOAD = "GrokBotService" / "CompleteGrokBotAttachmentUpload";
+        UPLOAD_ATTACHMENT_CHUNK = "GrokBotService" / "UploadGrokBotAgentAttachmentChunk";
+        ISSUE_USER_COMPUTER_CREDENTIAL = "GrokBotService" / "IssueGrokBotUserComputerCredential";
+        WATCH_USER_COMPUTER_REQUESTS = "GrokBotService" / "WatchGrokBotUserComputerRequests";
+        POLL_USER_COMPUTER_REQUESTS = "GrokBotService" / "PollGrokBotUserComputerRequests";
+        SUBMIT_USER_COMPUTER_RESPONSES = "GrokBotService" / "SubmitGrokBotUserComputerResponses";
+        WITHDRAW_USER_COMPUTER_PRESENCE = "GrokBotService" / "WithdrawGrokBotUserComputerPresence";
     }
+}
 
-    #[test]
-    fn transcript_watch_frames_and_user_computer_mcp_tunnel_roundtrip() {
-        // WatchGrokBotTranscripts frames: connected (1), rows (2), agent_state (6), turn_failed (9), reply_preview (14)
-        let preview_frame = GrokBotTranscriptWatchFrame {
-            frame: Some(GrokBotTranscriptWatchPayload::ReplyPreview(
-                GrokBotTranscriptWatchReplyPreview {
-                    agent_id: "agent-1".to_owned(),
-                    session_id: "sess-1".to_owned(),
-                    entry_id: "entry-7".to_owned(),
-                    seq: 12,
-                    text: "Streaming prefix...".to_owned(),
-                    withdrawn: false,
-                    timestamp_ms: 100,
-                    expires_at_ms: 200,
-                },
-            )),
-        };
-        // Tag 14 LengthDelimited = (14 << 3) | 2 = 114 = 0x72
-        let preview_bytes = preview_frame.encode();
-        assert_eq!(preview_bytes.first().copied(), Some(0x72));
-        assert_eq!(
-            GrokBotTranscriptWatchFrame::decode(&preview_bytes).expect("decode preview"),
-            preview_frame
-        );
+/// A request or response with no field liftgate uses.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct Empty {}
 
-        let rows_frame = GrokBotTranscriptWatchFrame {
-            frame: Some(GrokBotTranscriptWatchPayload::Rows(
-                GrokBotTranscriptWatchRows {
-                    agent_id: "agent-1".to_owned(),
-                    generation: 1,
-                    entries: vec![GrokBotTranscriptEntry {
-                        seq: 42,
-                        entry_kind: "send-message".to_owned(),
-                        body: Some(Bytes::from_static(
-                            br#"{"id":"entry-7","kind":"send-message","streaming":false,"message":{"type":"text","content":"Done."}}"#,
-                        )),
-                        blob_hash: None,
-                        updated_seq: 43,
-                        entry_id: Some("entry-7".to_owned()),
-                        body_omitted: false,
-                        task_numbers: vec![1, 2],
-                    }],
-                    deletes: Vec::new(),
-                    replay: false,
-                    session_id: "sess-1".to_owned(),
-                },
-            )),
-        };
-        let decoded_rows =
-            GrokBotTranscriptWatchFrame::decode(&rows_frame.encode()).expect("decode rows");
-        assert_eq!(decoded_rows, rows_frame);
-        if let Some(GrokBotTranscriptWatchPayload::Rows(r)) = decoded_rows.frame {
-            let parsed_body = r.entries[0]
-                .decode_body()
-                .expect("valid json")
-                .expect("present");
-            assert!(matches!(parsed_body, TranscriptEntryBody::SendMessage(_)));
-            assert_eq!(parsed_body.assistant_text(), Some("Done."));
-        } else {
-            panic!("expected Rows frame");
+// ---------------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------------
+
+/// `aiserver.v1.ErrorDetails`, attached to Connect errors and `turn_failed` frames.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ErrorDetails {
+    #[prost(enumeration = "ErrorDetailsCode", tag = "1")]
+    pub error: i32,
+    #[prost(message, optional, tag = "2")]
+    pub details: Option<CustomErrorDetails>,
+}
+
+/// `aiserver.v1.CustomErrorDetails`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct CustomErrorDetails {
+    #[prost(string, tag = "1")]
+    pub title: String,
+    #[prost(string, tag = "2")]
+    pub detail: String,
+}
+
+/// `aiserver.v1.ErrorDetails.Error`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum ErrorDetailsCode {
+    Unspecified = 0,
+    BadApiKey = 1,
+    NotLoggedIn = 2,
+    InvalidAuthId = 3,
+    NotHighEnoughPermissions = 4,
+    BadModelName = 5,
+    UserNotFound = 6,
+    FreeUserRateLimitExceeded = 7,
+    ProUserRateLimitExceeded = 8,
+    FreeUserUsageLimit = 9,
+    ProUserUsageLimit = 10,
+    AuthTokenNotFound = 11,
+    AuthTokenExpired = 12,
+    OpenAi = 13,
+    OpenAiRateLimitExceeded = 14,
+    AgentRequiresLogin = 18,
+    MaxTokens = 20,
+    UserAbortedRequest = 21,
+    GenericRateLimitExceeded = 22,
+    ProUserOnly = 23,
+    Timeout = 25,
+    Gpt4VisionPreviewRateLimit = 28,
+    CustomMessage = 29,
+    OutdatedClient = 30,
+    ClaudeImageTooLarge = 31,
+    FileNotFound = 33,
+    ApiKeyRateLimit = 34,
+    Debounced = 35,
+    BadRequest = 36,
+    RepositoryIsNotInitialized = 37,
+    Unauthorized = 38,
+    NotFound = 39,
+    Deprecated = 40,
+    ResourceExhausted = 41,
+    BadUserApiKey = 42,
+    ConversationTooLong = 43,
+    UsagePricingRequired = 44,
+    UsagePricingRequiredChangeable = 45,
+    GithubNoUserCredentials = 46,
+    GithubUserNoAccess = 47,
+    GithubAppNoAccess = 48,
+    GithubMultipleOwners = 49,
+    RateLimited = 50,
+    RateLimitedChangeable = 51,
+    Custom = 52,
+    HooksBlocked = 53,
+    SuspiciousUsageBlocked = 54,
+    ExtensionHostTimeout = 55,
+    NetworkError = 56,
+    ProviderError = 57,
+    ModelBlocked = 58,
+    Internal = 59,
+    MaxModeRequired = 60,
+    ModelNoLongerSupported = 61,
+    PricingWarning = 62,
+    SlowPool = 63,
+    UnsupportedRegion = 64,
+    AccountClosed = 65,
+    TenantRestrictionViolation = 66,
+    FreeTierUpgradeRequired = 67,
+    RunLimitReached = 68,
+}
+
+// ---------------------------------------------------------------------------------------------
+// DashboardService
+// ---------------------------------------------------------------------------------------------
+
+/// `GetSandAccessStatusResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct GetSandAccessStatusResponse {
+    #[prost(enumeration = "SandAccessState", tag = "1")]
+    pub state: i32,
+    #[prost(enumeration = "SandAccessBlockReason", tag = "3")]
+    pub block_reason: i32,
+    #[prost(message, optional, tag = "15")]
+    pub unified_access_paywall: Option<SandUnifiedAccessPaywall>,
+}
+
+/// `SandUnifiedAccessPaywall`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct SandUnifiedAccessPaywall {
+    #[prost(string, tag = "1")]
+    pub title: String,
+    #[prost(string, tag = "2")]
+    pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum SandAccessState {
+    Unspecified = 0,
+    Granted = 1,
+    Unavailable = 2,
+    PaymentRequired = 3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum SandAccessBlockReason {
+    Unspecified = 0,
+    None = 1,
+    TeamPrivacyMode = 2,
+    TeamSetupRequired = 3,
+    TeamAccessRequired = 4,
+    NotOffered = 5,
+    FreeTrialAvailable = 6,
+    PaywallIndividual = 7,
+    PaywallTeamMember = 8,
+    PaywallTeamAdmin = 9,
+    UnderMinimumAge = 10,
+    FreeTierTrainingRequired = 11,
+}
+
+/// `GetSandUsageStatusResponse`.
+#[derive(Clone, PartialEq, Message)]
+pub struct GetSandUsageStatusResponse {
+    #[prost(message, optional, tag = "1")]
+    pub current_period_start: Option<Timestamp>,
+    #[prost(message, optional, tag = "2")]
+    pub next_reset_timestamp_utc: Option<Timestamp>,
+    #[prost(double, optional, tag = "3")]
+    pub usage_percent: Option<f64>,
+    #[prost(int64, tag = "5")]
+    pub available_banked_reset_count: i64,
+    #[prost(bool, tag = "7")]
+    pub has_available_usage: bool,
+    #[prost(bool, tag = "8")]
+    pub has_non_zero_included_limit: bool,
+    #[prost(string, optional, tag = "14")]
+    pub included_usage_super_grok_plan: Option<String>,
+    #[prost(string, optional, tag = "15")]
+    pub grok_plan_label: Option<String>,
+    #[prost(string, tag = "17")]
+    pub cursor_plan_name: String,
+    #[prost(bool, tag = "24")]
+    pub account_merge_pausing_bots: bool,
+    #[prost(int64, optional, tag = "28")]
+    pub prepaid_available_cents: Option<i64>,
+    #[prost(bool, tag = "29")]
+    pub prepaid_balance_unknown: bool,
+    #[prost(bool, optional, tag = "32")]
+    pub would_refuse_send: Option<bool>,
+    #[prost(message, optional, tag = "33")]
+    pub sand_trial_credits: Option<SandTrialCredits>,
+    #[prost(message, optional, tag = "40")]
+    pub additional_usage_limit: Option<SandAdditionalUsageLimit>,
+}
+
+/// `google.protobuf.Timestamp`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct Timestamp {
+    #[prost(int64, tag = "1")]
+    pub seconds: i64,
+    #[prost(int32, tag = "2")]
+    pub nanos: i32,
+}
+
+impl Timestamp {
+    /// Milliseconds since the Unix epoch, or `None` for an unset (zero or negative) time.
+    #[must_use]
+    pub fn unix_ms(self) -> Option<u64> {
+        let ms = self
+            .seconds
+            .saturating_mul(1_000)
+            .saturating_add(i64::from(self.nanos / 1_000_000));
+        u64::try_from(ms).ok().filter(|&ms| ms > 0)
+    }
+}
+
+/// `SandTrialCredits`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct SandTrialCredits {
+    #[prost(int64, tag = "1")]
+    pub remaining_cents: i64,
+}
+
+/// `SandAdditionalUsageLimit`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct SandAdditionalUsageLimit {
+    #[prost(enumeration = "SandAdditionalUsageLimitState", tag = "1")]
+    pub state: i32,
+    #[prost(int64, optional, tag = "2")]
+    pub limit_cents: Option<i64>,
+    #[prost(int64, optional, tag = "3")]
+    pub spent_cents: Option<i64>,
+    #[prost(message, optional, tag = "4")]
+    pub resets_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum SandAdditionalUsageLimitState {
+    Unspecified = 0,
+    None = 1,
+    Off = 2,
+    Limited = 3,
+}
+
+// ---------------------------------------------------------------------------------------------
+// GrokBotService: agents
+// ---------------------------------------------------------------------------------------------
+
+/// `GetGrokBotRuntimeCapabilitiesResponse`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct GetRuntimeCapabilitiesResponse {
+    #[prost(message, optional, tag = "1")]
+    pub capabilities: Option<RuntimeCapabilities>,
+}
+
+/// `GrokBotRuntimeCapabilities`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct RuntimeCapabilities {
+    #[prost(bool, tag = "3")]
+    pub temporal_creation_enabled: bool,
+}
+
+/// `CreateGrokBotAgentRequest` (also the `CreateGrokBotTemporalAgent` request).
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct CreateAgentRequest {
+    #[prost(string, tag = "2")]
+    pub name: String,
+    #[prost(string, tag = "3")]
+    pub description: String,
+    #[prost(string, tag = "5")]
+    pub avatar_shape: String,
+    #[prost(string, tag = "6")]
+    pub avatar_color: String,
+    #[prost(string, tag = "8")]
+    pub agent_id: String,
+    #[prost(enumeration = "AgentHarnessKind", tag = "9")]
+    pub harness: i32,
+    #[prost(bool, optional, tag = "10")]
+    pub kickstart_requested: Option<bool>,
+    #[prost(bool, optional, tag = "11")]
+    pub introduction_suppressed: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum AgentHarnessKind {
+    Unspecified = 0,
+    Box = 1,
+    Temporal = 2,
+}
+
+/// `CreateGrokBotAgentResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct CreateAgentResponse {
+    #[prost(message, optional, tag = "1")]
+    pub agent: Option<Agent>,
+}
+
+/// `GrokBotAgent`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct Agent {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(string, tag = "12")]
+    pub agent_id: String,
+}
+
+/// `EnsureGrokBotDefaultMainAgentResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct EnsureDefaultMainAgentResponse {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(enumeration = "EnsureDefaultMainAgentOutcome", tag = "2")]
+    pub outcome: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum EnsureDefaultMainAgentOutcome {
+    Unspecified = 0,
+    Created = 1,
+    Present = 2,
+    HasMainAgent = 3,
+    Tombstoned = 4,
+    PinnedFull = 5,
+    Busy = 6,
+    Unavailable = 7,
+}
+
+/// `DeleteGrokBotAgentRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct DeleteAgentRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+}
+
+/// `SetGrokBotAgentClientStateRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct SetAgentClientStateRequest {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(bool, optional, tag = "4")]
+    pub notifications_enabled: Option<bool>,
+    #[prost(bool, optional, tag = "5")]
+    pub notify_on_updates_enabled: Option<bool>,
+    #[prost(bool, optional, tag = "6")]
+    pub hidden_from_sidebar: Option<bool>,
+}
+
+/// `AddGrokBotAgentSkillRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct AddAgentSkillRequest {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(string, optional, tag = "2")]
+    pub name: Option<String>,
+    #[prost(string, optional, tag = "3")]
+    pub description: Option<String>,
+    #[prost(string, tag = "4")]
+    pub content: String,
+}
+
+/// `SetGrokBotAgentPluginsRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct SetAgentPluginsRequest {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(message, repeated, tag = "2")]
+    pub plugins: Vec<AgentPluginEntry>,
+}
+
+/// `GrokBotAgentPluginEntry` (liftgate only sends the `inline` case of its `source` oneof).
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct AgentPluginEntry {
+    #[prost(message, optional, tag = "2")]
+    pub inline: Option<AgentInlinePlugin>,
+}
+
+/// `GrokBotAgentInlinePlugin`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct AgentInlinePlugin {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(string, tag = "2")]
+    pub display_name: String,
+    #[prost(string, tag = "3")]
+    pub description: String,
+    #[prost(string, tag = "4")]
+    pub mcp_config_json: String,
+}
+
+/// `InterruptGrokBotAgentRunRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct InterruptAgentRunRequest {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(string, tag = "2")]
+    pub reason: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// GrokBotService: messages and attachments
+// ---------------------------------------------------------------------------------------------
+
+/// `SendGrokBotUserMessageRequest`. Owner conversations keep the wire `session_id` (15) empty.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct SendUserMessageRequest {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(string, tag = "2")]
+    pub message_id: String,
+    #[prost(string, tag = "3")]
+    pub text: String,
+    #[prost(int64, tag = "4")]
+    pub sent_at_ms: i64,
+    #[prost(string, repeated, tag = "8")]
+    pub attachment_paths: Vec<String>,
+    #[prost(string, repeated, tag = "9")]
+    pub attachment_names: Vec<String>,
+    #[prost(enumeration = "ClientSurface", tag = "13")]
+    pub source: i32,
+    #[prost(string, optional, tag = "14")]
+    pub mcp_config_json: Option<String>,
+    #[prost(string, optional, tag = "16")]
+    pub machine_id: Option<String>,
+    #[prost(enumeration = "UserMessageInitiator", tag = "18")]
+    pub initiator: i32,
+    #[prost(enumeration = "SendSource", tag = "21")]
+    pub send_source: i32,
+    #[prost(bool, optional, tag = "29")]
+    pub developer_mode: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum ClientSurface {
+    Unspecified = 0,
+    Desktop = 1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum UserMessageInitiator {
+    Unspecified = 0,
+    User = 1,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum SendSource {
+    Unspecified = 0,
+    Chat = 1,
+}
+
+/// `SendGrokBotUserMessageResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct SendUserMessageResponse {
+    #[prost(enumeration = "UserMessageDelivery", tag = "4")]
+    pub delivery: i32,
+    #[prost(message, optional, tag = "5")]
+    pub refusal: Option<HarnessRefusal>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum UserMessageDelivery {
+    Unspecified = 0,
+    AcceptedBox = 1,
+    AcceptedTemporal = 2,
+    Duplicate = 3,
+    Refused = 4,
+}
+
+/// `GrokBotHarnessRefusal`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct HarnessRefusal {
+    #[prost(string, tag = "1")]
+    pub failure_code: String,
+    #[prost(string, tag = "2")]
+    pub message: String,
+}
+
+/// `BeginGrokBotAttachmentUploadRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct BeginAttachmentUploadRequest {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(string, tag = "3")]
+    pub file_name: String,
+    #[prost(int64, tag = "4")]
+    pub size_bytes: i64,
+    #[prost(bool, tag = "5")]
+    pub supports_store_attachment_refs: bool,
+    #[prost(bool, tag = "6")]
+    pub supports_multipart: bool,
+    #[prost(string, optional, tag = "7")]
+    pub sha256_hex: Option<String>,
+    #[prost(bool, tag = "8")]
+    pub supports_server_write: bool,
+}
+
+/// `BeginGrokBotAttachmentUploadResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct BeginAttachmentUploadResponse {
+    #[prost(enumeration = "AttachmentUploadMode", tag = "1")]
+    pub mode: i32,
+    #[prost(enumeration = "AttachmentUploadRefusal", tag = "3")]
+    pub refusal: i32,
+    #[prost(int64, tag = "4")]
+    pub limit_bytes: i64,
+    #[prost(string, tag = "5")]
+    pub upload_token: String,
+    #[prost(message, optional, tag = "7")]
+    pub put: Option<UploadTarget>,
+    #[prost(int64, tag = "8")]
+    pub part_size_bytes: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum AttachmentUploadMode {
+    Unspecified = 0,
+    UseBox = 1,
+    SinglePut = 2,
+    Multipart = 3,
+    Refused = 4,
+    ServerWrite = 5,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum AttachmentUploadRefusal {
+    Unspecified = 0,
+    TooLarge = 1,
+    AgentFull = 2,
+    Expired = 3,
+    Incomplete = 4,
+    SizeMismatch = 5,
+    NotAnImage = 6,
+    TargetChanged = 7,
+    UnsupportedType = 8,
+}
+
+/// `GrokBotAttachmentUploadRequestTarget`: a presigned `PUT`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UploadTarget {
+    #[prost(string, tag = "1")]
+    pub url: String,
+    #[prost(btree_map = "string, string", tag = "2")]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// `PresignGrokBotAttachmentUploadPartsRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct PresignUploadPartsRequest {
+    #[prost(string, tag = "1")]
+    pub upload_token: String,
+    #[prost(message, repeated, tag = "2")]
+    pub parts: Vec<UploadPartChecksum>,
+}
+
+/// `GrokBotAttachmentUploadPartChecksum`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UploadPartChecksum {
+    #[prost(uint32, tag = "1")]
+    pub part_number: u32,
+    #[prost(bytes = "bytes", tag = "2")]
+    pub checksum_sha256: Bytes,
+}
+
+/// `PresignGrokBotAttachmentUploadPartsResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct PresignUploadPartsResponse {
+    #[prost(enumeration = "AttachmentUploadRefusal", tag = "1")]
+    pub refusal: i32,
+    #[prost(message, repeated, tag = "2")]
+    pub parts: Vec<UploadPart>,
+}
+
+/// `GrokBotAttachmentUploadPart`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UploadPart {
+    #[prost(uint32, tag = "1")]
+    pub part_number: u32,
+    #[prost(message, optional, tag = "4")]
+    pub target: Option<UploadTarget>,
+}
+
+/// `CompleteGrokBotAttachmentUploadRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct CompleteAttachmentUploadRequest {
+    #[prost(string, tag = "1")]
+    pub upload_token: String,
+}
+
+/// `CompleteGrokBotAttachmentUploadResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct CompleteAttachmentUploadResponse {
+    #[prost(enumeration = "AttachmentUploadRefusal", tag = "1")]
+    pub refusal: i32,
+    #[prost(int64, tag = "2")]
+    pub limit_bytes: i64,
+    #[prost(string, tag = "3")]
+    pub alias: String,
+}
+
+/// `UploadGrokBotAgentAttachmentChunkRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UploadAttachmentChunkRequest {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(string, tag = "2")]
+    pub upload_id: String,
+    #[prost(string, tag = "3")]
+    pub file_name: String,
+    #[prost(int64, tag = "4")]
+    pub offset: i64,
+    #[prost(int64, tag = "5")]
+    pub total_size: i64,
+    #[prost(bytes = "bytes", tag = "6")]
+    pub data: Bytes,
+    #[prost(string, optional, tag = "7")]
+    pub sha256_hex: Option<String>,
+    #[prost(string, optional, tag = "8")]
+    pub session_id: Option<String>,
+}
+
+/// `UploadGrokBotAgentAttachmentChunkResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UploadAttachmentChunkResponse {
+    #[prost(string, optional, tag = "2")]
+    pub path: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// GrokBotService: transcripts
+// ---------------------------------------------------------------------------------------------
+
+/// `WatchGrokBotTranscriptsRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct WatchTranscriptsRequest {
+    #[prost(message, repeated, tag = "1")]
+    pub cursors: Vec<TranscriptCursor>,
+    #[prost(bool, optional, tag = "2")]
+    pub include_unlisted_agents: Option<bool>,
+    #[prost(uint32, tag = "3")]
+    pub inline_body_max_bytes: u32,
+    #[prost(bool, optional, tag = "4")]
+    pub accept_reply_previews: Option<bool>,
+}
+
+/// `GrokBotTranscriptCursor`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct TranscriptCursor {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(uint32, tag = "2")]
+    pub generation: u32,
+    #[prost(uint64, tag = "3")]
+    pub after_updated_seq: u64,
+    #[prost(string, tag = "4")]
+    pub session_id: String,
+}
+
+/// `GrokBotTranscriptWatchFrame`. Frames of kinds liftgate does not use decode to `None`.
+#[derive(Clone, PartialEq, Message)]
+pub struct TranscriptWatchFrame {
+    #[prost(oneof = "TranscriptWatchPayload", tags = "1, 2, 3, 4, 6, 9, 14")]
+    pub frame: Option<TranscriptWatchPayload>,
+}
+
+/// The `frame` oneof of [`TranscriptWatchFrame`].
+#[derive(Clone, PartialEq, Oneof)]
+pub enum TranscriptWatchPayload {
+    #[prost(message, tag = "1")]
+    Connected(Empty),
+    #[prost(message, tag = "2")]
+    Rows(TranscriptRows),
+    #[prost(message, tag = "3")]
+    Cleared(TranscriptCleared),
+    #[prost(message, tag = "4")]
+    CursorTooOld(TranscriptCursorTooOld),
+    #[prost(message, tag = "6")]
+    AgentState(AgentStateFrame),
+    #[prost(message, tag = "9")]
+    TurnFailed(TurnFailed),
+    #[prost(message, tag = "14")]
+    ReplyPreview(ReplyPreview),
+}
+
+/// `GrokBotTranscriptWatchRows`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct TranscriptRows {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(uint32, tag = "2")]
+    pub generation: u32,
+    #[prost(message, repeated, tag = "3")]
+    pub entries: Vec<TranscriptEntry>,
+    #[prost(bool, tag = "5")]
+    pub replay: bool,
+    #[prost(string, tag = "6")]
+    pub session_id: String,
+}
+
+/// `GrokBotTranscriptEntry`: the JSON body inline, as a blob, or omitted.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct TranscriptEntry {
+    #[prost(uint64, tag = "1")]
+    pub seq: u64,
+    #[prost(bytes = "bytes", optional, tag = "3")]
+    pub body: Option<Bytes>,
+    #[prost(string, optional, tag = "4")]
+    pub blob_hash: Option<String>,
+    #[prost(uint64, tag = "5")]
+    pub updated_seq: u64,
+    #[prost(string, optional, tag = "6")]
+    pub entry_id: Option<String>,
+    #[prost(bool, tag = "7")]
+    pub body_omitted: bool,
+}
+
+/// `GrokBotTranscriptWatchCleared`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct TranscriptCleared {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(uint32, tag = "2")]
+    pub new_generation: u32,
+    #[prost(string, tag = "3")]
+    pub session_id: String,
+}
+
+/// `GrokBotTranscriptWatchCursorTooOld`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct TranscriptCursorTooOld {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(uint32, tag = "2")]
+    pub generation: u32,
+    #[prost(string, tag = "3")]
+    pub session_id: String,
+}
+
+/// `GrokBotTranscriptWatchAgentState`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct AgentStateFrame {
+    #[prost(message, repeated, tag = "1")]
+    pub live: Vec<AgentLiveState>,
+}
+
+/// `GrokBotAgentLiveState`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct AgentLiveState {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(bool, tag = "2")]
+    pub is_running: bool,
+    #[prost(bool, tag = "3")]
+    pub is_composing_message: bool,
+    #[prost(bool, tag = "4")]
+    pub is_retrying: bool,
+    #[prost(message, optional, tag = "5")]
+    pub activity: Option<AgentLiveActivity>,
+    #[prost(string, tag = "11")]
+    pub session_id: String,
+    #[prost(message, optional, tag = "16")]
+    pub last_turn_settlement: Option<TurnSettlement>,
+}
+
+/// `GrokBotAgentLiveActivity`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct AgentLiveActivity {
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    #[prost(string, tag = "2")]
+    pub tool: String,
+    #[prost(string, tag = "3")]
+    pub detail: String,
+    #[prost(string, tag = "4")]
+    pub target: String,
+    #[prost(string, tag = "5")]
+    pub call_id: String,
+}
+
+/// `GrokBotTurnSettlement`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct TurnSettlement {
+    #[prost(string, tag = "4")]
+    pub client_nonce: String,
+}
+
+/// `GrokBotTranscriptWatchTurnFailed`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct TurnFailed {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(string, tag = "2")]
+    pub session_id: String,
+    #[prost(enumeration = "TurnFailureCode", tag = "4")]
+    pub code: i32,
+    #[prost(string, tag = "5")]
+    pub summary: String,
+    #[prost(message, optional, tag = "7")]
+    pub error_details: Option<ErrorDetails>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Enumeration)]
+#[repr(i32)]
+pub enum TurnFailureCode {
+    Unspecified = 0,
+    Internal = 1,
+    Timeout = 2,
+    UsageLimit = 3,
+    RateLimit = 4,
+    TeamPolicyUnavailable = 5,
+    UnpaidInvoice = 6,
+    ProviderContentBlocked = 7,
+    BoxUpdating = 8,
+    TailnetBoxRefused = 9,
+    TailnetViewerBoxRefused = 10,
+    FreeTierBusy = 13,
+    FreeTierModelRefused = 14,
+    FreeTierUpgradeRequired = 15,
+}
+
+/// `GrokBotTranscriptWatchReplyPreview`: the cumulative text of a reply still being written.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ReplyPreview {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(string, tag = "2")]
+    pub session_id: String,
+    #[prost(string, tag = "3")]
+    pub entry_id: String,
+    #[prost(uint32, tag = "4")]
+    pub seq: u32,
+    #[prost(string, tag = "5")]
+    pub text: String,
+    #[prost(bool, tag = "6")]
+    pub withdrawn: bool,
+}
+
+/// `ListGrokBotTranscriptEntriesRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ListTranscriptEntriesRequest {
+    #[prost(string, tag = "1")]
+    pub agent_id: String,
+    #[prost(uint32, optional, tag = "2")]
+    pub generation: Option<u32>,
+    #[prost(uint64, optional, tag = "3")]
+    pub before_seq: Option<u64>,
+    #[prost(uint32, tag = "4")]
+    pub limit: u32,
+    #[prost(string, tag = "5")]
+    pub session_id: String,
+}
+
+/// `ListGrokBotTranscriptEntriesResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct ListTranscriptEntriesResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub entries: Vec<TranscriptEntry>,
+    #[prost(uint32, tag = "2")]
+    pub generation: u32,
+}
+
+/// `PresignSandBoxStoreReadsRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct PresignBoxStoreReadsRequest {
+    #[prost(string, repeated, tag = "1")]
+    pub rel_paths: Vec<String>,
+}
+
+/// `PresignSandBoxStoreReadsResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct PresignBoxStoreReadsResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub instructions: Vec<BoxStoreRead>,
+}
+
+/// `SandBoxStoreReadInstruction`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct BoxStoreRead {
+    #[prost(string, tag = "1")]
+    pub rel_path: String,
+    #[prost(string, tag = "2")]
+    pub url: String,
+}
+
+// ---------------------------------------------------------------------------------------------
+// GrokBotService: the user computer (reverse MCP)
+// ---------------------------------------------------------------------------------------------
+
+/// `IssueGrokBotUserComputerCredentialRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct IssueCredentialRequest {
+    #[prost(string, tag = "1")]
+    pub machine_id: String,
+}
+
+/// `IssueGrokBotUserComputerCredentialResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct IssueCredentialResponse {
+    #[prost(string, tag = "1")]
+    pub credential: String,
+}
+
+/// `WatchGrokBotUserComputerRequestsRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct WatchUserComputerRequest {
+    #[prost(string, tag = "1")]
+    pub machine_id: String,
+    #[prost(string, tag = "2")]
+    pub credential: String,
+    #[prost(message, optional, tag = "3")]
+    pub hello: Option<UserComputerHello>,
+    #[prost(string, tag = "4")]
+    pub presence_token: String,
+}
+
+/// `GrokBotUserComputerHello`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UserComputerHello {
+    #[prost(string, tag = "1")]
+    pub label: String,
+    #[prost(bool, tag = "5")]
+    pub supervised: bool,
+    #[prost(bool, tag = "7")]
+    pub server_authoritative: bool,
+    #[prost(message, optional, tag = "8")]
+    pub capabilities: Option<UserComputerCapabilities>,
+}
+
+/// `GrokBotUserComputerCapabilities`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct UserComputerCapabilities {
+    #[prost(bool, optional, tag = "1")]
+    pub messages_op: Option<bool>,
+    #[prost(bool, optional, tag = "3")]
+    pub local_standing_grants: Option<bool>,
+    #[prost(bool, optional, tag = "4")]
+    pub ai_tool_setup: Option<bool>,
+    #[prost(bool, optional, tag = "6")]
+    pub shell: Option<bool>,
+    #[prost(bool, optional, tag = "8")]
+    pub local_tool_app_consent: Option<bool>,
+    #[prost(bool, optional, tag = "9")]
+    pub local_tool_grant_seen: Option<bool>,
+    #[prost(bool, optional, tag = "11")]
+    pub url_file_transfer: Option<bool>,
+    #[prost(bool, optional, tag = "12")]
+    pub local_tool_image_uploads: Option<bool>,
+    #[prost(bool, optional, tag = "13")]
+    pub desktop_mcp: Option<bool>,
+}
+
+impl UserComputerCapabilities {
+    /// Every capability explicitly off except desktop MCP: no shell, files, messages or URLs.
+    #[must_use]
+    pub const fn desktop_mcp_only() -> Self {
+        Self {
+            messages_op: Some(false),
+            local_standing_grants: Some(false),
+            ai_tool_setup: Some(false),
+            shell: Some(false),
+            local_tool_app_consent: Some(false),
+            local_tool_grant_seen: Some(false),
+            url_file_transfer: Some(false),
+            local_tool_image_uploads: Some(false),
+            desktop_mcp: Some(true),
         }
-
-        let failed_frame = GrokBotTranscriptWatchFrame {
-            frame: Some(GrokBotTranscriptWatchPayload::TurnFailed(
-                GrokBotTranscriptWatchTurnFailed {
-                    agent_id: "agent-1".to_owned(),
-                    session_id: "sess-1".to_owned(),
-                    turn_id: "turn-1".to_owned(),
-                    code: GrokBotTurnFailureCode::FreeTierUpgradeRequired,
-                    summary: "Upgrade required".to_owned(),
-                    failed_at_ms: 999,
-                    error_details: Some(ErrorDetails {
-                        error: ErrorDetailsCode::FreeTierUpgradeRequired,
-                        details: Some(CustomErrorDetails {
-                            title: "Limit".to_owned(),
-                            detail: "Free tier limit reached".to_owned(),
-                            is_retryable: Some(false),
-                            ..CustomErrorDetails::default()
-                        }),
-                        is_expected: Some(true),
-                    }),
-                    account: GrokBotTurnFailureAccount::ActingUser,
-                },
-            )),
-        };
-        assert_eq!(
-            GrokBotTranscriptWatchFrame::decode(&failed_frame.encode()).expect("decode failed"),
-            failed_frame
-        );
-
-        // User-computer capabilities: verify `desktop_mcp_only()` sets tag 13 = true and tag 6 (shell) = false
-        let hello = GrokBotUserComputerHello {
-            label: "liftgate".to_owned(),
-            supervised: true,
-            server_authoritative: true,
-            capabilities: Some(GrokBotUserComputerCapabilities::desktop_mcp_only()),
-            ..GrokBotUserComputerHello::default()
-        };
-        let decoded_hello =
-            GrokBotUserComputerHello::decode(&hello.encode()).expect("decode hello");
-        let caps_back = decoded_hello.capabilities.expect("caps");
-        assert_eq!(caps_back.desktop_mcp, Some(true));
-        assert_eq!(caps_back.shell, Some(false));
-        assert_eq!(caps_back.messages_op, Some(false));
-        assert_eq!(caps_back.url_file_transfer, Some(false));
-
-        // PollGrokBotUserComputerRequests -> desktop_mcp_op (tag 15)
-        let poll_resp = PollGrokBotUserComputerRequestsResponse {
-            requests: vec![GrokBotUserComputerQueuedRequest {
-                id: "q-1".to_owned(),
-                enqueued_at_ms: 5000,
-                frame: Some(GrokBotUserComputerRequestFrame {
-                    request_id: "req-mcp-1".to_owned(),
-                    frame: Some(GrokBotUserComputerRequestPayload::DesktopMcpOp(
-                        GrokBotUserComputerDesktopMcpOp {
-                            op_json: r#"{"kind":"call_tool","serverIdentifier":"lg","server":{"command":"liftgate"},"toolName":"read_file","args":{"path":"Cargo.toml"}}"#.to_owned(),
-                            approval_id: None,
-                            authorized_by_standing: true,
-                            authorized_by_approval: false,
-                        },
-                    )),
-                }),
-            }],
-        };
-        let decoded_poll =
-            PollGrokBotUserComputerRequestsResponse::decode(&poll_resp.encode()).expect("poll");
-        assert_eq!(decoded_poll, poll_resp);
-        if let Some(GrokBotUserComputerRequestPayload::DesktopMcpOp(mcp_op)) = decoded_poll.requests
-            [0]
-        .frame
-        .as_ref()
-        .and_then(|f| f.frame.as_ref())
-        {
-            let parsed_op = mcp_op.decode_op().expect("decode_op");
-            assert!(matches!(
-                parsed_op,
-                DesktopMcpOp::CallTool { ref tool_name, .. } if tool_name == "read_file"
-            ));
-        } else {
-            panic!("expected DesktopMcpOp");
-        }
-
-        // SubmitGrokBotUserComputerResponses -> desktop_mcp_result (tag 14)
-        let submit_req = SubmitGrokBotUserComputerResponsesRequest {
-            machine_id: "mach-1".to_owned(),
-            credential: "cred-1".to_owned(),
-            frames: vec![
-                GrokBotUserComputerResponseFrame::desktop_mcp(
-                    "req-mcp-1",
-                    &DesktopMcpResult::ToolSuccess {
-                        content: vec![DesktopMcpContentBlock::Text {
-                            text: "[workspace]".to_owned(),
-                        }],
-                        is_error: None,
-                        structured_content: None,
-                    },
-                )
-                .expect("build response frame"),
-            ],
-        };
-        assert_eq!(
-            SubmitGrokBotUserComputerResponsesRequest::decode(&submit_req.encode())
-                .expect("decode submit"),
-            submit_req
-        );
     }
+}
 
-    #[test]
-    fn ai_service_and_dashboard_service_messages_roundtrip() {
-        let mut sub_configs = BTreeMap::new();
-        sub_configs.insert(
-            "fast".to_owned(),
-            FeatureModelConfig {
-                default_model: "grok-4.5".to_owned(),
-                fallback_models: vec!["grok-4.6".to_owned()],
-                best_of_n_default_models: Vec::new(),
-            },
-        );
-        let models_resp = AvailableModelsResponse {
-            model_names: vec!["grok-4.5".to_owned(), "grok-4.6".to_owned()],
-            models: vec![AvailableModel {
-                name: "grok-4.5".to_owned(),
-                default_on: true,
-                supports_agent: Some(true),
-                supports_thinking: Some(true),
-                supports_images: Some(true),
-                context_token_limit: Some(256_000),
-                client_display_name: Some("Grok 4.5".to_owned()),
-                vendor: Some(ModelVendor {
-                    id: ModelVendorId::Xai,
-                    display_name: "xAI".to_owned(),
-                }),
-                cloud_agent_effort_modes: vec![
-                    CloudAgentEffortMode::Standard,
-                    CloudAgentEffortMode::Grind,
-                ],
-                ..AvailableModel::default()
-            }],
-            use_model_parameters: true,
-            subagent_model_configs: sub_configs,
-            experimental_model_id: Some("grok-4.6".to_owned()),
-            ..AvailableModelsResponse::default()
-        };
-        assert_eq!(
-            AvailableModelsResponse::decode(&models_resp.encode()).expect("decode models"),
-            models_resp
-        );
+/// `WatchGrokBotUserComputerRequestsEvent`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct UserComputerEvent {
+    #[prost(oneof = "UserComputerEventPayload", tags = "1, 2, 3")]
+    pub event: Option<UserComputerEventPayload>,
+}
 
-        let usage_resp = GetSandUsageStatusResponse {
-            current_period_start: Some(ProtoTimestamp::from_unix_ms(1_760_000_000_000)),
-            next_reset_timestamp_utc: Some(ProtoTimestamp::from_unix_ms(1_762_592_000_000)),
-            usage_percent: Some(37.5),
-            has_available_usage: true,
-            has_non_zero_included_limit: true,
-            grok_plan_label: Some("SuperGrok".to_owned()),
-            cursor_plan_name: "Pro".to_owned(),
-            is_unified: true,
-            billing_brand: SandBillingBrand::Grok,
-            prepaid_available_cents: Some(2_500),
-            would_refuse_send: Some(false),
-            ..GetSandUsageStatusResponse::default()
-        };
-        assert_eq!(
-            GetSandUsageStatusResponse::decode(&usage_resp.encode()).expect("decode usage"),
-            usage_resp
-        );
+/// The `event` oneof of [`UserComputerEvent`].
+#[derive(Clone, Copy, PartialEq, Eq, Oneof)]
+pub enum UserComputerEventPayload {
+    #[prost(message, tag = "1")]
+    Connected(PendingRequests),
+    #[prost(message, tag = "2")]
+    Notify(Empty),
+    #[prost(message, tag = "3")]
+    Heartbeat(PendingRequests),
+}
 
-        let access_resp = GetSandAccessStatusResponse {
-            state: SandAccessState::Granted,
-            purchase_channel: SandPurchaseChannel::ManageOnWeb,
-            block_reason: SandAccessBlockReason::None,
-            can_skip_onboarding: true,
-            is_unified: true,
-            billing_brand: SandBillingBrand::Grok,
-            ..GetSandAccessStatusResponse::default()
-        };
-        assert_eq!(
-            GetSandAccessStatusResponse::decode(&access_resp.encode()).expect("decode access"),
-            access_resp
-        );
+/// `WatchGrokBotUserComputerConnected` / `WatchGrokBotUserComputerHeartbeat`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct PendingRequests {
+    #[prost(uint32, tag = "1")]
+    pub pending_request_count: u32,
+}
 
-        let me_resp = GetMeResponse {
-            auth_id: "google-oauth2|123".to_owned(),
-            user_id: 77,
-            email: Some("dev@example.com".to_owned()),
-            team_id: Some(12),
-            membership_type: Some("pro".to_owned()),
-            ..GetMeResponse::default()
-        };
-        assert_eq!(
-            GetMeResponse::decode(&me_resp.encode()).expect("decode me"),
-            me_resp
-        );
-    }
+/// `PollGrokBotUserComputerRequestsRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct PollUserComputerRequest {
+    #[prost(string, tag = "1")]
+    pub machine_id: String,
+    #[prost(string, tag = "2")]
+    pub credential: String,
+    #[prost(string, repeated, tag = "3")]
+    pub ack_ids: Vec<String>,
+    #[prost(uint32, tag = "4")]
+    pub limit: u32,
+}
+
+/// `PollGrokBotUserComputerRequestsResponse`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct PollUserComputerResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub requests: Vec<QueuedUserComputerRequest>,
+}
+
+/// `GrokBotUserComputerQueuedRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct QueuedUserComputerRequest {
+    #[prost(string, tag = "1")]
+    pub id: String,
+    #[prost(message, optional, tag = "2")]
+    pub frame: Option<UserComputerRequestFrame>,
+}
+
+/// `GrokBotUserComputerRequestFrame`. Request kinds liftgate refuses decode to `None`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UserComputerRequestFrame {
+    #[prost(string, tag = "1")]
+    pub request_id: String,
+    #[prost(oneof = "UserComputerRequestPayload", tags = "6, 15")]
+    pub frame: Option<UserComputerRequestPayload>,
+}
+
+/// The `frame` oneof of [`UserComputerRequestFrame`].
+#[derive(Clone, PartialEq, Eq, Oneof)]
+pub enum UserComputerRequestPayload {
+    #[prost(message, tag = "6")]
+    Cancel(Empty),
+    #[prost(message, tag = "15")]
+    DesktopMcpOp(DesktopMcpOpFrame),
+}
+
+/// `GrokBotUserComputerDesktopMcpOp`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct DesktopMcpOpFrame {
+    #[prost(string, tag = "1")]
+    pub op_json: String,
+}
+
+/// `SubmitGrokBotUserComputerResponsesRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct SubmitUserComputerResponsesRequest {
+    #[prost(string, tag = "1")]
+    pub machine_id: String,
+    #[prost(string, tag = "2")]
+    pub credential: String,
+    #[prost(message, repeated, tag = "3")]
+    pub frames: Vec<UserComputerResponseFrame>,
+}
+
+/// `GrokBotUserComputerResponseFrame` carrying a `desktop_mcp_result` (14).
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct UserComputerResponseFrame {
+    #[prost(string, tag = "1")]
+    pub request_id: String,
+    #[prost(message, optional, tag = "14")]
+    pub desktop_mcp_result: Option<DesktopMcpResultFrame>,
+}
+
+/// `GrokBotUserComputerDesktopMcpResult`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct DesktopMcpResultFrame {
+    #[prost(string, tag = "1")]
+    pub result_json: String,
+}
+
+/// `SubmitGrokBotUserComputerResponsesResponse`.
+#[derive(Clone, Copy, PartialEq, Eq, Message)]
+pub struct SubmitUserComputerResponsesResponse {
+    #[prost(uint32, tag = "1")]
+    pub accepted_count: u32,
+}
+
+/// `WithdrawGrokBotUserComputerPresenceRequest`.
+#[derive(Clone, PartialEq, Eq, Message)]
+pub struct WithdrawPresenceRequest {
+    #[prost(string, tag = "1")]
+    pub machine_id: String,
+    #[prost(string, tag = "2")]
+    pub credential: String,
+    #[prost(string, tag = "3")]
+    pub presence_token: String,
 }

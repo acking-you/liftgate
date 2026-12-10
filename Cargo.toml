@@ -141,6 +141,7 @@ comfy-table = { version = "8.0.1", default-features = false, features = ["tty"] 
 crossterm = { version = "0.29.0", default-features = false, features = ["events", "windows"] }
 dunce = { version = "1.0.5", default-features = false }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+prost = { version = "0.14.4", default-features = false, features = ["std", "derive"] }
 http-body-util = { version = "0.1.5", default-features = false }
 junction = { version = "2.1.0", default-features = false }
 libc = { version = "0.2.191", default-features = false }
