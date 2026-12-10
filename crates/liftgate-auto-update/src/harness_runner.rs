@@ -13,7 +13,11 @@ use liftgate_package_manager::{
     CommandInvocation, FallbackPlan, NodePackageManager, PackageManagerStep,
     augmented_command_path_env, find_package_manager_tools, plan_fallback,
 };
-use liftgate_types::{config::AutoUpdateTarget, telemetry::AutoUpdateLastOutcome};
+use liftgate_proxy_env::{OUTBOUND_PROXY_ENV_KEYS, merge_loopback_no_proxy};
+use liftgate_types::{
+    config::{AutoUpdateTarget, ProxyUrl},
+    telemetry::AutoUpdateLastOutcome,
+};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::{Child, Command};
 use tokio::sync::watch;
@@ -86,12 +90,24 @@ pub async fn run_harness_target_pass(
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
 ) -> SingleTargetRunResult {
-    gated_pass(target, check_only, supervisor, stop_rx, || true).await
+    run_harness_target_pass_with_proxy(target, check_only, None, supervisor, stop_rx).await
+}
+
+/// Executes a single non-interactive check or upgrade pass for a coding harness with an optional outbound proxy.
+pub async fn run_harness_target_pass_with_proxy(
+    target: AutoUpdateTarget,
+    check_only: bool,
+    proxy: Option<&ProxyUrl>,
+    supervisor: &dyn ChildGroupSupervisor,
+    stop_rx: &watch::Receiver<bool>,
+) -> SingleTargetRunResult {
+    gated_pass(target, check_only, proxy, supervisor, stop_rx, || true).await
 }
 
 pub(crate) async fn gated_pass(
     target: AutoUpdateTarget,
     check_only: bool,
+    proxy: Option<&ProxyUrl>,
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
     idle: impl Fn() -> bool + Send,
@@ -106,16 +122,55 @@ pub(crate) async fn gated_pass(
             note: "not installed in PATH".to_owned(),
         };
     };
-    execute_resolved_target_pass(
-        target, &resolved, None, check_only, supervisor, stop_rx, idle,
+    let re_resolve = || resolve_harness_for_target(target);
+    execute_resolved_target_pass_with_options(
+        target,
+        &resolved,
+        None,
+        proxy,
+        Some(&re_resolve),
+        check_only,
+        supervisor,
+        stop_rx,
+        idle,
     )
     .await
 }
 
+#[cfg(test)]
 pub(crate) async fn execute_resolved_target_pass(
     target: AutoUpdateTarget,
     resolved: &ResolvedCommand,
     fallback_override: Option<&[PackageManagerStep]>,
+    check_only: bool,
+    supervisor: &dyn ChildGroupSupervisor,
+    stop_rx: &watch::Receiver<bool>,
+    idle: impl Fn() -> bool + Send,
+) -> SingleTargetRunResult {
+    execute_resolved_target_pass_with_options(
+        target,
+        resolved,
+        fallback_override,
+        None,
+        None,
+        check_only,
+        supervisor,
+        stop_rx,
+        idle,
+    )
+    .await
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal updater engine threads optional proxy, post-upgrade re-resolver, fallback steps, and idle gate"
+)]
+pub(crate) async fn execute_resolved_target_pass_with_options(
+    target: AutoUpdateTarget,
+    resolved: &ResolvedCommand,
+    fallback_override: Option<&[PackageManagerStep]>,
+    proxy: Option<&ProxyUrl>,
+    re_resolve: Option<&(dyn Fn() -> Option<ResolvedCommand> + Send + Sync)>,
     check_only: bool,
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
@@ -187,6 +242,7 @@ pub(crate) async fn execute_resolved_target_pass(
                 args,
                 &context_paths,
                 false,
+                proxy,
                 HARNESS_UPDATE_TIMEOUT,
                 supervisor,
                 stop_rx,
@@ -218,6 +274,7 @@ pub(crate) async fn execute_resolved_target_pass(
                 &fb_refs,
                 &context_paths,
                 true,
+                proxy,
                 HARNESS_UPDATE_TIMEOUT,
                 supervisor,
                 stop_rx,
@@ -231,7 +288,13 @@ pub(crate) async fn execute_resolved_target_pass(
 
     match exec_res {
         Ok(output) => {
-            let after_version = probe_resolved_command_version(resolved, supervisor)
+            // Re-resolve the executable path after an upgrade so Homebrew Cask / Cellar keg swaps
+            // (which delete the old versioned directory) and versioned-symlink updaters (`claude`)
+            // probe the newly linked binary rather than the retired path.
+            let post_resolved = re_resolve
+                .and_then(|f| f())
+                .unwrap_or_else(|| resolved.clone());
+            let after_version = probe_resolved_command_version(&post_resolved, supervisor)
                 .await
                 .or_else(|| before_version.clone());
             if check_only && target == AutoUpdateTarget::Omp {
@@ -346,6 +409,7 @@ async fn probe_node_global_root(
         context_paths,
         true,
         false,
+        None,
         VERSION_PROBE_TIMEOUT,
         supervisor,
         stop_rx,
@@ -372,6 +436,7 @@ pub async fn run_supervised_resolved_command(
         extra_args,
         &context_paths,
         false,
+        None,
         max_duration,
         supervisor,
         stop_rx,
@@ -379,11 +444,16 @@ pub async fn run_supervised_resolved_command(
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal wrapper forwarding path priority and optional proxy into process spawner"
+)]
 async fn run_supervised_command_with_path(
     resolved: &ResolvedCommand,
     extra_args: &[&str],
     context_paths: &[PathBuf],
     prioritize_program_dir: bool,
+    proxy: Option<&ProxyUrl>,
     max_duration: Duration,
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
@@ -394,6 +464,7 @@ async fn run_supervised_command_with_path(
         context_paths,
         prioritize_program_dir,
         true,
+        proxy,
         max_duration,
         supervisor,
         stop_rx,
@@ -412,6 +483,7 @@ async fn spawn_and_capture(
     context_paths: &[PathBuf],
     prioritize_program_dir: bool,
     capture_stderr: bool,
+    proxy: Option<&ProxyUrl>,
     max_duration: Duration,
     supervisor: &dyn ChildGroupSupervisor,
     stop_rx: &watch::Receiver<bool>,
@@ -430,9 +502,23 @@ async fn spawn_and_capture(
         .env("NONINTERACTIVE", "1")
         .env("NPM_CONFIG_YES", "true")
         .env("HOMEBREW_NO_AUTO_UPDATE", "1")
+        .env("HOMEBREW_FORCE_API_AUTO_UPDATE", "1")
         .env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
         .env("HOMEBREW_NO_ASK", "1")
         .env("NO_COLOR", "1");
+    if let Some(px) = proxy {
+        let merged_no_proxy = merge_loopback_no_proxy(
+            std::env::var("NO_PROXY")
+                .ok()
+                .or_else(|| std::env::var("no_proxy").ok())
+                .as_deref(),
+        );
+        cmd.env("NO_PROXY", &merged_no_proxy)
+            .env("no_proxy", &merged_no_proxy);
+        for &key in OUTBOUND_PROXY_ENV_KEYS {
+            cmd.env(key, px.as_str());
+        }
+    }
     if let Some(path_env) =
         augmented_command_path_env(&resolved.program, context_paths, prioritize_program_dir)
     {

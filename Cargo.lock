@@ -945,6 +945,7 @@ version = "0.3.25"
 dependencies = [
  "liftgate-harness",
  "liftgate-package-manager",
+ "liftgate-proxy-env",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -1042,6 +1043,7 @@ dependencies = [
  "liftgate-provider-instances",
  "liftgate-provider-quota",
  "liftgate-proxy-env",
+ "liftgate-proxy-registry",
  "liftgate-resumable-sessions",
  "liftgate-server",
  "liftgate-transfer-progress",
@@ -1222,6 +1224,8 @@ version = "0.3.25"
 dependencies = [
  "dunce",
  "liftgate-provider-instances",
+ "liftgate-proxy-registry",
+ "liftgate-state-file",
  "liftgate-types",
  "serde",
  "serde_json",
@@ -1247,6 +1251,18 @@ dependencies = [
 [[package]]
 name = "liftgate-proxy-env"
 version = "0.3.25"
+
+[[package]]
+name = "liftgate-proxy-registry"
+version = "0.3.25"
+dependencies = [
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
+]
 
 [[package]]
 name = "liftgate-quota-ledger"

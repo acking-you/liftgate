@@ -24,7 +24,8 @@ pub async fn inspect_agy_status(
 ) -> Result<AgyStatusReport, CliError> {
     let settings = state_paths.read_settings()?;
     let env_proxy = std::env::var("AGY_PROXY").ok();
-    let effective_proxy = resolve_effective_agy_proxy(env_proxy.as_deref(), &settings)?;
+    let effective_proxy =
+        state_paths.resolve_effective_default_proxy(env_proxy.as_deref(), &settings)?;
     let resolved_bin = resolve_effective_agy_bin(explicit_agy_bin, &settings);
 
     let installed_version = match &resolved_bin {
@@ -126,7 +127,8 @@ pub async fn execute_agy_install_with_progress(
         .proxy
         .clone()
         .or_else(|| std::env::var("AGY_PROXY").ok());
-    let effective_proxy = resolve_effective_agy_proxy(cli_proxy.as_deref(), &settings)?;
+    let effective_proxy =
+        state_paths.resolve_effective_default_proxy(cli_proxy.as_deref(), &settings)?;
     let platform_slug = detect_agy_platform_slug()?;
 
     let target_dir = match &args.dir {
@@ -337,7 +339,8 @@ pub async fn execute_agy_update_with_progress(
         .proxy
         .clone()
         .or_else(|| std::env::var("AGY_PROXY").ok());
-    let effective_proxy = resolve_effective_agy_proxy(cli_proxy.as_deref(), &settings)?;
+    let effective_proxy =
+        state_paths.resolve_effective_default_proxy(cli_proxy.as_deref(), &settings)?;
 
     let Some(target_bin) = resolve_effective_agy_bin(explicit_agy_bin, &settings) else {
         if args.check {

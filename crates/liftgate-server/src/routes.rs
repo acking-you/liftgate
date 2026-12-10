@@ -427,6 +427,23 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             "/api/settings/proxy",
             get(handle_get_proxy::<B>).put(handle_set_proxy::<B>),
         )
+        .route(
+            "/api/proxies",
+            get(handle_get_proxies::<B>).post(handle_upsert_proxy::<B>),
+        )
+        .route(
+            "/api/proxies/default",
+            axum::routing::put(handle_set_default_proxy::<B>),
+        )
+        .route("/api/proxies/test", post(handle_test_proxy::<B>))
+        .route(
+            "/api/proxies/{proxy_id}",
+            axum::routing::delete(handle_delete_proxy::<B>),
+        )
+        .route(
+            "/api/proxies/providers/{provider_id}",
+            axum::routing::put(handle_set_provider_proxy::<B>),
+        )
         .route("/api/fragments", get(handle_list_fragments::<B>))
         .route(
             "/api/fragments/{name}",
@@ -681,6 +698,9 @@ use agent_api::*;
 
 mod settings_api;
 use settings_api::*;
+
+mod proxies_api;
+use proxies_api::*;
 
 mod messages_stream;
 use messages_stream::*;

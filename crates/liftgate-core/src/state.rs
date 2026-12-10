@@ -9,12 +9,13 @@ pub use liftgate_auto_update::{
 };
 use liftgate_auto_update::{LedgerError, read_ledger_file, write_ledger_file_atomic};
 use liftgate_executable_path::{canonicalize_clean, is_executable_file, resolve_agy_binary};
+use liftgate_proxy_registry::{PROXIES_FILE, ProxyRegistryConfig};
 use liftgate_types::config::{
     AutoUpdateIntervalMins, AutoUpdateTarget, CacheHitThresholdBps, ContextCaptureDiskMib,
     ContextCaptureRecordLimit, DEFAULT_CHANNEL_CAPACITY, DEFAULT_MAX_BODY_BYTES,
     DEFAULT_MAX_IDLE_SESSIONS, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_STORED_RESPONSES,
-    DEFAULT_TURN_TIMEOUT_SECS, GatewayEndpoint, GatewayTargetMode, LowCacheRecordLimit, ProxyUrl,
-    is_endpoint_local_keyword, is_proxy_disable_keyword,
+    DEFAULT_TURN_TIMEOUT_SECS, GatewayEndpoint, GatewayTargetMode, LowCacheRecordLimit, ProxyId,
+    ProxyUrl, is_endpoint_local_keyword, is_proxy_disable_keyword,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -131,6 +132,43 @@ impl StatePaths {
     #[must_use]
     pub fn credentials_file(&self) -> PathBuf {
         self.root.join("credentials.json")
+    }
+
+    /// Owner-only (`0600`) named outbound proxy registry (`~/.liftgate/proxies.json`).
+    #[must_use]
+    pub fn proxies_file(&self) -> PathBuf {
+        self.root.join(PROXIES_FILE)
+    }
+
+    /// Reads `~/.liftgate/proxies.json`, seeding from `settings.agy_proxy` when absent.
+    #[must_use]
+    pub fn read_proxy_registry(&self, settings: &LiftgateSettings) -> ProxyRegistryConfig {
+        ProxyRegistryConfig::load_lenient_or_legacy(
+            &self.proxies_file(),
+            settings.agy_proxy.clone(),
+        )
+    }
+
+    /// Resolves the effective default outbound proxy (`CLI/env override` -> `proxies.json` -> `settings.json` -> `None`),
+    /// allowing `cli_override` to name either a saved [`ProxyId`], a proxy URL/port, or `off`.
+    pub fn resolve_effective_default_proxy(
+        &self,
+        cli_override: Option<&str>,
+        settings: &LiftgateSettings,
+    ) -> Result<Option<ProxyUrl>, CliError> {
+        let proxies = self.read_proxy_registry(settings);
+        if let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) {
+            if is_proxy_disable_keyword(raw) {
+                return Ok(None);
+            }
+            if let Ok(pid) = ProxyId::try_new(raw)
+                && let Some(entry) = proxies.get(&pid)
+            {
+                return Ok(Some(entry.url.clone()));
+            }
+            return Ok(Some(ProxyUrl::try_new(raw)?));
+        }
+        Ok(proxies.default_url())
     }
 
     /// Reads `~/.liftgate/providers.json`, falling back to normalized built-in defaults when absent.

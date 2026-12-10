@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{GatewayEndpointError, ProxyUrlError, ValidationError};
+use crate::error::{GatewayEndpointError, ProxyIdError, ProxyUrlError, ValidationError};
+use crate::provider::{SlugFault, check_id_slug};
 
 pub use liftgate_config_defaults::*;
 
@@ -151,6 +152,75 @@ pub fn is_proxy_disable_keyword(raw: &str) -> bool {
     )
 }
 
+/// Maximum length in ASCII bytes of a validated [`ProxyId`].
+pub const MAX_PROXY_ID_BYTES: usize = 64;
+
+/// Returns `true` when `raw` is reserved as a proxy mode or CLI subcommand keyword.
+#[must_use]
+pub fn is_reserved_proxy_keyword(raw: &str) -> bool {
+    let lower = raw.trim().to_ascii_lowercase();
+    is_proxy_disable_keyword(&lower)
+        || matches!(lower.as_str(), "system" | "status" | "inherit" | "custom")
+}
+
+/// Validated lowercase ASCII identifier for a named proxy entry (`^[a-z0-9][a-z0-9_-]{0,63}$`,
+/// non-numeric and not a reserved mode keyword).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ProxyId(Arc<str>);
+
+impl ProxyId {
+    /// Default slug seeded when migrating a single legacy `agy_proxy` setting.
+    pub const DEFAULT_SLUG: &'static str = "default";
+
+    pub fn try_new(raw: impl AsRef<str>) -> Result<Self, ProxyIdError> {
+        let trimmed = raw.as_ref().trim().to_ascii_lowercase();
+        check_id_slug(&trimmed).map_err(|fault| match fault {
+            SlugFault::Empty => ProxyIdError::Empty,
+            SlugFault::TooLong => ProxyIdError::TooLong,
+            SlugFault::InvalidCharacters => ProxyIdError::InvalidCharacters,
+        })?;
+        if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ProxyIdError::NumericPortCollision);
+        }
+        if is_reserved_proxy_keyword(&trimmed) {
+            return Err(ProxyIdError::ReservedKeyword);
+        }
+        Ok(Self(Arc::from(trimmed)))
+    }
+
+    /// Returns the built-in `"default"` proxy identifier.
+    #[must_use]
+    pub fn default_id() -> Self {
+        Self(Arc::from(Self::DEFAULT_SLUG))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ProxyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for ProxyId {
+    type Error = ValidationError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(&value).map_err(|source| ValidationError::InvalidProxyId { value, source })
+    }
+}
+
+impl From<ProxyId> for String {
+    fn from(value: ProxyId) -> Self {
+        value.0.to_string()
+    }
+}
+
 /// Validated outbound proxy URL (`http://`, `https://`, `socks5://`, or `socks5h://`)
 /// injected into `agy` subprocesses when explicitly configured.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -229,6 +299,14 @@ impl ProxyUrl {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Returns `true` when this proxy URL embeds `userinfo@` authentication credentials.
+    #[must_use]
+    pub fn has_credentials(&self) -> bool {
+        self.as_str()
+            .split_once("://")
+            .is_some_and(|(_, after_scheme)| after_scheme.contains('@'))
     }
 
     /// Formats the proxy URL for logs, UI, and telemetry while masking any embedded `user:pass@` password.

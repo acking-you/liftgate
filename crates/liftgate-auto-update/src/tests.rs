@@ -597,3 +597,109 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn codex_cask_upgrade_injects_default_proxy_homebrew_api_refresh_and_reresolves_replaced_binary()
+ {
+    use crate::harness_runner::execute_resolved_target_pass_with_options;
+    use liftgate_harness::ResolvedCommand;
+    use liftgate_package_manager::PackageManagerStep;
+    use liftgate_types::config::ProxyUrl;
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+    let tmp = TempDir::new().unwrap();
+    let cask_old_dir = tmp.path().join("Caskroom/codex/0.173.0/bin");
+    let cask_new_dir = tmp.path().join("Caskroom/codex/0.175.0/bin");
+    let homebrew_bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&cask_old_dir).unwrap();
+    std::fs::create_dir_all(&homebrew_bin).unwrap();
+
+    let old_codex = cask_old_dir.join("codex");
+    std::fs::write(
+        &old_codex,
+        "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.173.0'; exit 0; fi\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&old_codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let codex_link = homebrew_bin.join("codex");
+    symlink(&old_codex, &codex_link).unwrap();
+
+    let new_codex = cask_new_dir.join("codex");
+    let fake_brew = homebrew_bin.join("brew");
+    std::fs::write(
+        &fake_brew,
+        format!(
+            concat!(
+                "#!/bin/sh\n",
+                "if [ \"$HTTPS_PROXY\" != \"http://127.0.0.1:7890\" ] || [ \"$https_proxy\" != \"http://127.0.0.1:7890\" ]; then\n",
+                "  echo \"missing proxy env: HTTPS_PROXY=$HTTPS_PROXY\" >&2; exit 2\n",
+                "fi\n",
+                "if [ \"$HOMEBREW_NO_AUTO_UPDATE\" != \"1\" ] || [ \"$HOMEBREW_FORCE_API_AUTO_UPDATE\" != \"1\" ]; then\n",
+                "  echo \"missing homebrew api refresh env\" >&2; exit 3\n",
+                "fi\n",
+                "case \"$NO_PROXY\" in *127.0.0.1*) ;; *) echo \"missing loopback NO_PROXY\" >&2; exit 4 ;; esac\n",
+                "rm -rf '{old_root}'\n",
+                "mkdir -p '{new_dir}'\n",
+                "printf '#!/bin/sh\\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.175.0\"; exit 0; fi\\nexit 1\\n' > '{new_bin}'\n",
+                "chmod 755 '{new_bin}'\n",
+                "ln -sf '{new_bin}' '{link}'\n",
+                "exit 0\n"
+            ),
+            old_root = tmp.path().join("Caskroom/codex/0.173.0").display(),
+            new_dir = cask_new_dir.display(),
+            new_bin = new_codex.display(),
+            link = codex_link.display(),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake_brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Pre-upgrade resolution canonicalizes through `/bin/codex` into `Caskroom/codex/0.173.0/bin/codex`,
+    // which `brew upgrade --cask codex` removes when linking `0.175.0`.
+    let initial_resolved = ResolvedCommand {
+        program: std::fs::canonicalize(&codex_link).unwrap(),
+        prefix_args: Vec::new(),
+    };
+    let proxy = ProxyUrl::try_new("http://127.0.0.1:7890").unwrap();
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let link_for_re_resolve = codex_link.clone();
+    let re_resolve = move || {
+        std::fs::canonicalize(&link_for_re_resolve)
+            .ok()
+            .map(|program| ResolvedCommand {
+                program,
+                prefix_args: Vec::new(),
+            })
+    };
+
+    let outcome = execute_resolved_target_pass_with_options(
+        AutoUpdateTarget::Codex,
+        &initial_resolved,
+        Some(&[PackageManagerStep {
+            program: fake_brew,
+            args: vec![
+                "upgrade".to_owned(),
+                "--cask".to_owned(),
+                "codex".to_owned(),
+            ],
+        }]),
+        Some(&proxy),
+        Some(&re_resolve),
+        false,
+        &DefaultChildSupervisor,
+        &stop_rx,
+        || true,
+    )
+    .await;
+
+    assert_eq!(
+        outcome.status,
+        AutoUpdateLastOutcome::Updated,
+        "{}",
+        outcome.note
+    );
+    assert_eq!(outcome.previous_version.as_deref(), Some("0.173.0"));
+    assert_eq!(outcome.current_version.as_deref(), Some("0.175.0"));
+}

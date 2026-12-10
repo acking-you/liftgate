@@ -39,6 +39,13 @@ import type {
   ModelPrice,
   ModelPricingEntry,
   ModelUsage,
+  ProxyOverview,
+  ProxyProbeTarget,
+  ProxyTestPayload,
+  ProxyTestResult,
+  ProxyUpsertPayload,
+  SetProviderProxyPayload,
+  SetProviderProxyResult,
   PricingResponse,
   ProbeEvent,
   ProbeSpec,
@@ -2179,6 +2186,44 @@ export function createDemoClient(): GatewayClient {
     },
   ];
 
+  interface DemoProxyEntry {
+    id: string;
+    name: string;
+    url: string;
+    has_credentials: boolean;
+    note?: string | null;
+  }
+  let demoDefaultProxyId: string | null = "local-clash";
+  const demoProxies: DemoProxyEntry[] = [
+    { id: "local-clash", name: "Clash Verge", url: "http://127.0.0.1:7890", has_credentials: false, note: "Local Clash HTTP/SOCKS" },
+    { id: "hk-socks", name: "HK SOCKS5", url: "socks5://127.0.0.1:1080", has_credentials: false, note: null },
+  ];
+  const resolveDemoEffectiveProxy = (p: ProviderTelemetrySummary): string | null => {
+    if (p.force_direct_proxy) return null;
+    if (p.proxy_id) {
+      const found = demoProxies.find((x) => x.id === p.proxy_id);
+      if (found) return found.url;
+    }
+    if (p.configured_proxy) return p.configured_proxy;
+    const def = demoDefaultProxyId ? demoProxies.find((x) => x.id === demoDefaultProxyId) : undefined;
+    return def?.url ?? null;
+  };
+  const buildDemoProxyOverview = (): ProxyOverview => {
+    const def = demoDefaultProxyId ? demoProxies.find((x) => x.id === demoDefaultProxyId) : undefined;
+    const inheritedAll = DEMO_PROVIDERS.filter((p) => !p.force_direct_proxy && !p.proxy_id && !p.configured_proxy).map((p) => p.id);
+    return {
+      default_proxy_id: def?.id ?? null,
+      default_proxy: def?.url ?? null,
+      ambient_system_proxy: "http://127.0.0.1:7890",
+      proxies: demoProxies.map((entry) => ({
+        ...entry,
+        is_default: entry.id === def?.id,
+        bound_providers: DEMO_PROVIDERS.filter((p) => !p.force_direct_proxy && p.proxy_id === entry.id).map((p) => p.id),
+        inherited_providers: entry.id === def?.id ? inheritedAll : [],
+      })),
+    };
+  };
+
   const snapshot = (): GatewayTelemetrySnapshot => {
     const all = [...details.values()];
     const live = (t: TaskSnapshot) => ({ ...t, elapsed_ms: t.finished_at_unix_ms === null ? Date.now() - t.started_at_unix_ms : t.elapsed_ms });
@@ -2190,7 +2235,11 @@ export function createDemoClient(): GatewayClient {
       active_provider: activeProvider,
       optimization_mode: optMode,
       optimization_policy: { ...optPolicy },
-      providers: DEMO_PROVIDERS.map((p) => ({ ...p, active: p.id === activeProvider })),
+      providers: DEMO_PROVIDERS.map((p) => ({
+        ...p,
+        active: p.id === activeProvider,
+        effective_proxy: resolveDemoEffectiveProxy(p),
+      })),
       auto_update: fleetCopy(),
       vision_offload_enabled: visionOffload,
       mcp_tool_bridge_enabled: mcpBridge,
@@ -2440,7 +2489,9 @@ export function createDemoClient(): GatewayClient {
             : p.auth_source === "stored:vault"
               ? { kind: "stored" as const }
               : { kind: "none" as const },
-          force_direct_proxy: false,
+          proxy_id: p.proxy_id ?? null,
+          proxy: p.configured_proxy ?? null,
+          force_direct_proxy: Boolean(p.force_direct_proxy),
           default_model: p.default_model,
           fast_model: p.fast_model ?? null,
           title_model: p.title_model ?? null,
@@ -2448,6 +2499,7 @@ export function createDemoClient(): GatewayClient {
         builtin: ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp"].includes(p.id),
         has_stored_key: p.auth_source === "stored:vault",
         status: p.status ?? null,
+        effective_proxy: resolveDemoEffectiveProxy(p),
         catalog: demoModelCatalog(p.default_model, true),
         default_catalog: demoModelCatalog(p.default_model, false),
       });
@@ -2552,6 +2604,9 @@ export function createDemoClient(): GatewayClient {
         fast_model: profile.fast_model ?? null,
         title_model: profile.title_model ?? null,
         spill_enabled: false,
+        proxy_id: profile.force_direct_proxy ? null : (profile.proxy_id ?? null),
+        configured_proxy: profile.force_direct_proxy || profile.proxy_id ? null : (profile.proxy ?? null),
+        force_direct_proxy: Boolean(profile.force_direct_proxy),
       };
       const before = DEMO_PROVIDERS[existing];
       if (before) {
@@ -2587,6 +2642,104 @@ export function createDemoClient(): GatewayClient {
         p.status = enabled ? "ready" : "disabled";
       }
       return wait({ ok: true });
+    },
+    proxies() {
+      return wait(buildDemoProxyOverview(), 80);
+    },
+    upsertProxy(payload: ProxyUpsertPayload) {
+      const idx = demoProxies.findIndex((x) => x.id === payload.id);
+      if (payload.create && idx >= 0) {
+        return Promise.reject(new ApiError(409, `proxy ID \`${payload.id}\` already exists`, "proxy_exists"));
+      }
+      const prev = idx >= 0 ? demoProxies[idx] : undefined;
+      const rawUrl = payload.url?.trim() || prev?.url || "http://127.0.0.1:7890";
+      const normalizedUrl = /^\d+$/.test(rawUrl)
+        ? `http://127.0.0.1:${rawUrl}`
+        : rawUrl.includes("://")
+          ? rawUrl
+          : `http://${rawUrl}`;
+      const entry: DemoProxyEntry = {
+        id: payload.id,
+        name: payload.name?.trim() || prev?.name || payload.id,
+        url: normalizedUrl,
+        has_credentials: normalizedUrl.includes("@"),
+        note: payload.note !== undefined ? payload.note.trim() || null : (prev?.note ?? null),
+      };
+      if (idx >= 0) demoProxies[idx] = entry;
+      else demoProxies.push(entry);
+      if (payload.set_default === true) demoDefaultProxyId = entry.id;
+      else if (payload.set_default === false && demoDefaultProxyId === entry.id) demoDefaultProxyId = null;
+      return wait(buildDemoProxyOverview(), 90);
+    },
+    setDefaultProxyId(proxyId: string | null) {
+      if (proxyId && !demoProxies.some((x) => x.id === proxyId)) {
+        return Promise.reject(new ApiError(404, `unknown proxy \`${proxyId}\``));
+      }
+      demoDefaultProxyId = proxyId;
+      return wait(buildDemoProxyOverview(), 80);
+    },
+    deleteProxy(proxyId: string, force = false) {
+      const bound = DEMO_PROVIDERS.filter((p) => !p.force_direct_proxy && p.proxy_id === proxyId).map((p) => p.id);
+      if (bound.length > 0 && !force) {
+        return Promise.reject(new ApiError(409, `proxy \`${proxyId}\` is bound to ${bound.join(", ")}`, "proxy_in_use", { providers: bound }));
+      }
+      if (force) {
+        for (const p of DEMO_PROVIDERS) {
+          if (p.proxy_id === proxyId) p.proxy_id = null;
+        }
+      }
+      const idx = demoProxies.findIndex((x) => x.id === proxyId);
+      if (idx < 0) return Promise.reject(new ApiError(404, `unknown proxy \`${proxyId}\``));
+      demoProxies.splice(idx, 1);
+      if (demoDefaultProxyId === proxyId) demoDefaultProxyId = null;
+      return wait(buildDemoProxyOverview(), 90);
+    },
+    testProxy(payload: ProxyTestPayload): Promise<ProxyTestResult> {
+      const target: ProxyProbeTarget = payload.target ?? "gstatic";
+      const entry = payload.proxy_id ? demoProxies.find((x) => x.id === payload.proxy_id) : undefined;
+      const proxyUrl = payload.url?.trim() || entry?.url || (demoDefaultProxyId ? demoProxies.find((x) => x.id === demoDefaultProxyId)?.url : null) || "http://127.0.0.1:7890";
+      return wait(
+        {
+          ok: true,
+          target,
+          target_url: "https://www.gstatic.com/generate_204",
+          proxy: proxyUrl,
+          http_status: 204,
+          latency_ms: 42,
+          error: null,
+        },
+        220,
+      );
+    },
+    setProviderProxy(providerId: string, payload: SetProviderProxyPayload): Promise<SetProviderProxyResult> {
+      const p = DEMO_PROVIDERS.find((x) => x.id === providerId);
+      if (!p) return Promise.reject(new ApiError(404, `unknown provider \`${providerId}\``));
+      if (payload.mode === "default") {
+        p.proxy_id = null;
+        p.configured_proxy = null;
+        p.force_direct_proxy = false;
+      } else if (payload.mode === "direct") {
+        p.proxy_id = null;
+        p.configured_proxy = null;
+        p.force_direct_proxy = true;
+      } else if (payload.mode === "named") {
+        p.proxy_id = payload.proxy_id ?? null;
+        p.configured_proxy = null;
+        p.force_direct_proxy = false;
+      } else {
+        p.proxy_id = null;
+        p.configured_proxy = payload.url ?? null;
+        p.force_direct_proxy = false;
+      }
+      return wait(
+        {
+          ok: true,
+          provider_id: p.id,
+          effective_proxy: resolveDemoEffectiveProxy(p),
+          overview: buildDemoProxyOverview(),
+        },
+        80,
+      );
     },
     testProvider(providerId: string) {
       if (providerId === "gemini") {

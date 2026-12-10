@@ -28,10 +28,15 @@ pub use continuation::{
 };
 pub use conversation::ConversationTurn;
 pub use error::ProviderRegistryError;
+pub use liftgate_proxy_registry::{
+    MAX_PROXIES, MAX_PROXY_NAME_CHARS, MAX_PROXY_NOTE_CHARS, PROXIES_FILE, ProxyEntry,
+    ProxyEntryView, ProxyRegistryConfig, ProxyRegistryError, ProxyUpsertInput,
+};
 pub use persist::PersistError;
 pub use registry::{
-    ProviderRegistry, ProviderSnapshot, RemovedStateDir, ResolvedProvider, launch_revision,
-    provider_instance_dir, resolve_api_key, resolve_data_dir_against, which_in_path,
+    InstanceProxyAssignment, ProviderRegistry, ProviderSnapshot, ProxyOverview, ProxyUsageView,
+    RemovedStateDir, ResolvedProvider, launch_revision, provider_instance_dir, resolve_api_key,
+    resolve_data_dir_against, which_in_path,
 };
 
 /// File names inside the Liftgate state directory (`~/.liftgate`).
@@ -40,6 +45,8 @@ pub mod files {
     pub const PROVIDERS: &str = "providers.json";
     /// Owner-only (`0600`) API secrets keyed by provider id.
     pub const CREDENTIALS: &str = "credentials.json";
+    /// Owner-only (`0600`) named outbound proxy registry and default proxy binding.
+    pub const PROXIES: &str = liftgate_proxy_registry::PROXIES_FILE;
     /// Bounded `previous_response_id` continuation history for native providers.
     pub const CONTINUATIONS: &str = "continuations.json";
     /// Sessions and their places in route graphs (written by `liftgate-routing`).

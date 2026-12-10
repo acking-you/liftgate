@@ -286,3 +286,219 @@ async fn model_listings_report_public_windows_and_500k_harness_windows_with_over
     assert_eq!(carbon["auto_compact_token_limit"], 425_000);
     assert_eq!(entry("gemini-4-argon")["context_window"], 700_000);
 }
+
+#[tokio::test]
+async fn proxy_management_endpoints_redact_credentials_enforce_in_use_and_bind_instances() {
+    let root = std::env::temp_dir().join(format!("lg-srv-proxies-{}", uuid::Uuid::new_v4()));
+    let registry = ProviderRuntimeRegistry::load_from_dir(
+        &root,
+        &liftgate_types::config::ModelId::fallback_primary(),
+        None,
+    )
+    .unwrap();
+    let (router, telemetry) = build_test_router(registry, None);
+
+    let call = |method: &str, uri: &str, origin: Option<&str>, body: Option<Value>| {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "127.0.0.1:8787");
+        if let Some(o) = origin {
+            req = req.header("origin", o);
+        }
+        let payload = match body {
+            Some(b) => {
+                req = req.header("content-type", "application/json");
+                Body::from(b.to_string())
+            }
+            None => Body::empty(),
+        };
+        req.body(payload).unwrap()
+    };
+    let send = |method: &str, uri: &str, origin: Option<&str>, body: Option<Value>| {
+        let router = router.clone();
+        let req = call(method, uri, origin, body);
+        async move {
+            let resp = router.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let cache_control = resp
+                .headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned();
+            let bytes = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+            let json_val = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
+            (status, cache_control, json_val)
+        }
+    };
+
+    // 1. Cross-origin browser writes are rejected with 403.
+    let (status, _, _) = send(
+        "POST",
+        "/api/proxies",
+        Some("https://evil.example"),
+        Some(json!({ "id": "corp", "url": "http://127.0.0.1:7890", "create": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // 2. Create two named proxies (one carrying credentials, marked as default).
+    let same_origin = Some("http://127.0.0.1:8787");
+    let (status, cc, body) = send(
+        "POST",
+        "/api/proxies",
+        same_origin,
+        Some(json!({
+            "id": "corp",
+            "name": "Corp Gateway",
+            "url": "http://alice:supersecret@10.10.0.1:8080",
+            "note": "main proxy",
+            "create": true,
+            "set_default": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(cc, "no-store");
+    assert_eq!(body["default_proxy_id"], "corp");
+    assert_eq!(body["default_proxy"], "http://alice:***@10.10.0.1:8080");
+    assert!(!body.to_string().contains("supersecret"));
+
+    // Duplicate create is refused with 409.
+    let (status, _, dup) = send(
+        "POST",
+        "/api/proxies",
+        same_origin,
+        Some(json!({ "id": "corp", "url": "http://127.0.0.1:7890", "create": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{dup}");
+    assert_eq!(dup["error"]["code"], "proxy_exists");
+
+    // Update using the redacted URL preserves stored credentials.
+    let (status, _, _) = send(
+        "POST",
+        "/api/proxies",
+        same_origin,
+        Some(json!({
+            "id": "corp",
+            "name": "Corp Gateway Renamed",
+            "url": "http://alice:***@10.10.0.1:8080"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let stored_corp = telemetry
+        .provider_registry()
+        .proxy_url_by_id(&liftgate_types::config::ProxyId::try_new("corp").unwrap())
+        .unwrap();
+    assert_eq!(
+        stored_corp.as_str(),
+        "http://alice:supersecret@10.10.0.1:8080"
+    );
+
+    // Add a second proxy without making it default.
+    let (status, _, _) = send(
+        "POST",
+        "/api/proxies",
+        same_origin,
+        Some(json!({
+            "id": "backup",
+            "name": "Backup SOCKS",
+            "url": "socks5://127.0.0.1:1080",
+            "create": true,
+            "set_default": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 3. Assign per-instance proxies: `openai` -> `backup`, `anthropic` -> `direct`, `gemini` -> custom credentialed URL.
+    let (status, _, assigned) = send(
+        "PUT",
+        "/api/proxies/providers/openai",
+        same_origin,
+        Some(json!({ "mode": "named", "proxy_id": "backup" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{assigned}");
+    assert_eq!(assigned["effective_proxy"], "socks5://127.0.0.1:1080");
+
+    let (status, _, direct_res) = send(
+        "PUT",
+        "/api/proxies/providers/anthropic",
+        same_origin,
+        Some(json!({ "mode": "direct" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{direct_res}");
+    assert!(direct_res["effective_proxy"].is_null());
+
+    let (status, _, custom_res) = send(
+        "PUT",
+        "/api/proxies/providers/gemini",
+        same_origin,
+        Some(json!({ "mode": "custom", "url": "http://bob:custompass@127.0.0.1:9090" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{custom_res}");
+    assert_eq!(
+        custom_res["effective_proxy"],
+        "http://bob:***@127.0.0.1:9090"
+    );
+    assert!(!custom_res.to_string().contains("custompass"));
+
+    // Provider detail also redacts inline `profile.proxy` credentials.
+    let (status, _, gem_detail) = send("GET", "/api/telemetry/providers/gemini", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!gem_detail.to_string().contains("custompass"));
+    assert_eq!(
+        gem_detail["profile"]["proxy"],
+        "http://bob:***@127.0.0.1:9090"
+    );
+    assert_eq!(
+        gem_detail["effective_proxy"],
+        "http://bob:***@127.0.0.1:9090"
+    );
+
+    // 4. Deleting `backup` without `force=true` fails with 409 `proxy_in_use` naming `openai`.
+    let (status, _, conflict) = send("DELETE", "/api/proxies/backup", same_origin, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    assert_eq!(conflict["error"]["code"], "proxy_in_use");
+    assert_eq!(conflict["error"]["providers"], json!(["openai"]));
+
+    // Deleting `backup?force=true` unbinds `openai` back to inheriting the default `corp` proxy.
+    let (status, _, after_del) = send(
+        "DELETE",
+        "/api/proxies/backup?force=true",
+        same_origin,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{after_del}");
+    let (_, _, openai_detail) = send("GET", "/api/telemetry/providers/openai", None, None).await;
+    assert!(openai_detail["profile"]["proxy_id"].is_null());
+    assert_eq!(
+        openai_detail["effective_proxy"],
+        "http://alice:***@10.10.0.1:8080"
+    );
+
+    // 5. Turning off default proxy keeps `corp` saved while unconfigured instances revert to direct.
+    let (status, _, cleared) = send(
+        "PUT",
+        "/api/proxies/default",
+        same_origin,
+        Some(json!({ "proxy_id": null })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert!(cleared["default_proxy_id"].is_null());
+    assert!(cleared["default_proxy"].is_null());
+    assert_eq!(cleared["proxies"].as_array().map(Vec::len), Some(1));
+    let (_, _, openai_after_clear) =
+        send("GET", "/api/telemetry/providers/openai", None, None).await;
+    assert!(openai_after_clear["effective_proxy"].is_null());
+
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -13,7 +13,10 @@ use liftgate_types::config::{ModelId, ProxyUrl, is_proxy_disable_keyword};
 use super::*;
 
 /// Writes `fields` into `settings.json` off the async workers.
-async fn persist<B: AcpBackend>(state: &AppState<B>, fields: Vec<(&'static str, Value)>) {
+pub(super) async fn persist_settings_fields<B: AcpBackend>(
+    state: &AppState<B>,
+    fields: Vec<(&'static str, Value)>,
+) {
     let Some(path) = state.config.settings_path.clone() else {
         return;
     };
@@ -74,7 +77,7 @@ pub(super) async fn handle_set_default_model<B: AcpBackend>(
         }
     }
     state.config.default_model.set(model.clone());
-    persist(&state, vec![("default_model", json!(model.as_str()))]).await;
+    persist_settings_fields(&state, vec![("default_model", json!(model.as_str()))]).await;
     state.telemetry.notify_change();
     Ok(Json(json!({ "default_model": model })).into_response())
 }
@@ -130,12 +133,11 @@ pub(super) async fn handle_set_proxy<B: AcpBackend>(
         })?),
     };
     let registry = state.telemetry.provider_registry();
-    registry.set_default_proxy(next.clone());
-    persist(
-        &state,
-        vec![("agy_proxy", json!(next.as_ref().map(ProxyUrl::as_str)))],
-    )
-    .await;
-    state.telemetry.notify_change();
-    Ok(Json(proxy_view(next.as_ref())).into_response())
+    let prev = snapshot_provider_revisions(&registry);
+    let effective = write_off_workers(Arc::clone(&registry), move |r| {
+        r.set_default_proxy_url(next)
+    })
+    .await?;
+    reconcile_runtimes_after_proxy_mutation(&state, prev).await;
+    Ok(Json(proxy_view(effective.as_ref())).into_response())
 }

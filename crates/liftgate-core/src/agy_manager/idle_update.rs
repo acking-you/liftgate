@@ -91,7 +91,10 @@ pub(crate) async fn run_idle_agy_auto_updater_with_options(
             return;
         }
 
-        let proxy = live_client.agy_proxy().cloned();
+        let proxy = telemetry
+            .provider_registry()
+            .default_proxy()
+            .or_else(|| live_client.agy_proxy().cloned());
         let bin_path = live_client.binary_path().to_path_buf();
 
         let manifest_opt = if let Some(cached) = pending_manifest.clone() {
@@ -232,12 +235,17 @@ async fn apply_idle_agy_hot_update(
     let pool_ref = Arc::clone(pool);
     let telemetry_ref = Arc::clone(telemetry);
     let opts_ref = opts.clone();
+    let proxy = telemetry
+        .provider_registry()
+        .default_proxy()
+        .or_else(|| live_client.agy_proxy().cloned());
     apply_idle_agy_hot_update_if_idle(
         state_paths,
         live_client,
         pool,
         previous_version,
         manifest,
+        proxy.as_ref(),
         move || is_gateway_idle_for_update(&client_ref, &pool_ref, &telemetry_ref, &opts_ref),
     )
     .await
@@ -249,15 +257,17 @@ pub(crate) async fn apply_idle_agy_hot_update_if_idle<F>(
     pool: &Arc<SessionPool>,
     previous_version: &str,
     manifest: &AgyManifest,
+    download_proxy: Option<&ProxyUrl>,
     is_idle: F,
 ) -> Result<bool, CliError>
 where
     F: Fn() -> bool,
 {
     let stage = StageDirGuard::create(state_paths, "agy-auto-stage")?;
-    let proxy = live_client.agy_proxy().cloned();
+    let fallback_proxy = live_client.agy_proxy().cloned();
+    let effective_proxy = download_proxy.or(fallback_proxy.as_ref());
     let staged_bin =
-        download_and_verify_agy_staged(manifest, &stage.path, proxy.as_ref(), None).await?;
+        download_and_verify_agy_staged(manifest, &stage.path, effective_proxy, None).await?;
 
     let auto_update_record = Some((
         previous_version.to_owned(),
@@ -351,7 +361,8 @@ pub async fn quick_local_agy_summary(
 ) -> LocalAgySummary {
     let settings = state_paths.read_settings().unwrap_or_default();
     let env_proxy = std::env::var("AGY_PROXY").ok();
-    let proxy = resolve_effective_agy_proxy(env_proxy.as_deref(), &settings)
+    let proxy = state_paths
+        .resolve_effective_default_proxy(env_proxy.as_deref(), &settings)
         .ok()
         .flatten();
     let binary_path = resolve_effective_agy_bin(explicit_agy_bin, &settings);

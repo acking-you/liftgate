@@ -75,19 +75,38 @@ fn readiness_hint(
     }
 }
 
-fn apply_proxy_flag(profile: &mut ProviderProfileConfig, raw: &str) -> Result<(), CliError> {
+fn apply_proxy_flag(
+    reg: &ProviderRuntimeRegistry,
+    profile: &mut ProviderProfileConfig,
+    raw: &str,
+) -> Result<(), CliError> {
     match raw.to_ascii_lowercase().as_str() {
         "off" | "none" | "direct" => {
+            profile.proxy_id = None;
             profile.proxy = None;
             profile.force_direct_proxy = true;
         }
         "inherit" => {
+            profile.proxy_id = None;
             profile.proxy = None;
             profile.force_direct_proxy = false;
         }
         _ => {
-            profile.proxy = Some(ProxyUrl::try_new(raw)?);
-            profile.force_direct_proxy = false;
+            if let Ok(pid) = ProxyId::try_new(raw)
+                && reg.proxy_url_by_id(&pid).is_some()
+            {
+                profile.proxy_id = Some(pid);
+                profile.proxy = None;
+                profile.force_direct_proxy = false;
+            } else if raw.eq_ignore_ascii_case("default") {
+                profile.proxy_id = None;
+                profile.proxy = None;
+                profile.force_direct_proxy = false;
+            } else {
+                profile.proxy_id = None;
+                profile.proxy = Some(ProxyUrl::try_new(raw)?);
+                profile.force_direct_proxy = false;
+            }
         }
     }
     Ok(())
@@ -214,7 +233,7 @@ pub(super) async fn add_provider(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        apply_proxy_flag(&mut profile, raw)?;
+        apply_proxy_flag(&reg, &mut profile, raw)?;
     }
     if let Some(raw) = args.opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         profile.optimization = if matches!(raw.to_ascii_lowercase().as_str(), "inherit" | "clear") {

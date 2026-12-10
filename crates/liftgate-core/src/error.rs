@@ -849,6 +849,13 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             | ProviderRegistryError::InvalidRouteSpec { .. } => format!(
                 "Run `{bin} provider` to list providers, or `{bin} provider add <id> --driver ...` to register one."
             ),
+            ProviderRegistryError::UnknownProxy { .. }
+            | ProviderRegistryError::ProxyInUse { .. }
+            | ProviderRegistryError::ProxyLimit { .. }
+            | ProviderRegistryError::MissingProxyUrl { .. }
+            | ProviderRegistryError::InvalidProxyUrl { .. } => {
+                format!("Run `{bin} proxy` or open the Proxies page in the dashboard to manage configured proxies.")
+            }
             ProviderRegistryError::ProviderDisabled { provider_id } => {
                 format!("Enable it first: `{bin} provider enable {provider_id}`.")
             }

@@ -48,9 +48,7 @@ use crate::cli::{
 use crate::client::GatewayClient;
 use crate::daemon;
 use crate::error::{ArchiveError, CliError};
-use crate::state::{
-    StatePaths, now_unix_ms, resolve_effective_agy_bin, resolve_effective_agy_proxy, user_home_dir,
-};
+use crate::state::{StatePaths, now_unix_ms, resolve_effective_agy_bin, user_home_dir};
 use crate::terminal::{TerminalLaunchSpec, spawn_in_system_terminal};
 use crate::upgrade::{
     DownloadProgressContext, SemVer, TransferProgress, TransferStage,

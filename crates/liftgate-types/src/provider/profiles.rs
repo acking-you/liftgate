@@ -23,6 +23,10 @@ pub struct ProviderProfileConfig {
     pub command_args: Vec<String>,
     #[serde(default)]
     pub auth: ApiKeySource,
+    /// Optional binding to a named proxy entry in `proxies.json`. When unset (and neither `proxy`
+    /// nor `force_direct_proxy` is set), the instance follows the gateway's default proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_id: Option<ProxyId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<ProxyUrl>,
     #[serde(default)]
@@ -70,6 +74,7 @@ impl ProviderProfileConfig {
             cli_default_state: false,
             command_args: Vec::new(),
             auth,
+            proxy_id: None,
             proxy: None,
             force_direct_proxy: false,
             default_model,
