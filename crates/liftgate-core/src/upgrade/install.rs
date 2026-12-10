@@ -151,12 +151,16 @@ where
         .filter(|s| !s.is_empty())
         .unwrap_or(COMPILE_TARGET);
     validate_target_triple(desired_target)?;
+    let effective_proxy = resolve_upgrade_proxy(state_paths, args.proxy.as_deref())?;
+    let proxy_str = effective_proxy
+        .as_ref()
+        .map(liftgate_types::config::ProxyUrl::as_str);
 
     let plan = resolve_release_plan(
         &args.repo,
         None,
         desired_target,
-        args.proxy.as_deref(),
+        proxy_str,
         args.base_url.as_deref(),
     )
     .await?;
@@ -192,7 +196,7 @@ where
         &plan.checksums_url,
         MAX_METADATA_BYTES,
         FETCH_METADATA_TIMEOUT,
-        args.proxy.as_deref(),
+        proxy_str,
         false,
     )
     .await?;
@@ -223,7 +227,7 @@ where
         &archive_path,
         MAX_ARCHIVE_BYTES,
         FETCH_ARCHIVE_TIMEOUT,
-        args.proxy.as_deref(),
+        proxy_str,
         None,
     )
     .await?;
@@ -308,6 +312,10 @@ pub async fn execute_upgrade_with_progress(
         .filter(|s| !s.is_empty())
         .unwrap_or(COMPILE_TARGET);
     validate_target_triple(desired_target)?;
+    let effective_proxy = resolve_upgrade_proxy(state_paths, args.proxy.as_deref())?;
+    let proxy_str = effective_proxy
+        .as_ref()
+        .map(liftgate_types::config::ProxyUrl::as_str);
 
     if !args.check
         && let Some(bundle_kind) = detect_packaged_bundle_kind(current_exe)
@@ -331,7 +339,7 @@ pub async fn execute_upgrade_with_progress(
         &args.repo,
         requested_tag.as_deref(),
         desired_target,
-        args.proxy.as_deref(),
+        proxy_str,
         args.base_url.as_deref(),
     )
     .await?;
@@ -447,7 +455,7 @@ pub async fn execute_upgrade_with_progress(
                 &plan.checksums_url,
                 MAX_METADATA_BYTES,
                 FETCH_METADATA_TIMEOUT,
-                args.proxy.as_deref(),
+                proxy_str,
                 false,
             )
             .await?;
@@ -483,7 +491,7 @@ pub async fn execute_upgrade_with_progress(
                 &archive_path,
                 MAX_ARCHIVE_BYTES,
                 FETCH_ARCHIVE_TIMEOUT,
-                args.proxy.as_deref(),
+                proxy_str,
                 dl_ctx.as_ref(),
             )
             .await?;
@@ -648,4 +656,14 @@ async fn restart_legacy_binary(
         .await
         .map_err(|source| CliError::DaemonSpawn { source })?;
     Ok(status.success())
+}
+
+/// `--proxy`, else `AGY_PROXY`, else the default proxy.
+fn resolve_upgrade_proxy(
+    state_paths: &StatePaths,
+    cli_proxy: Option<&str>,
+) -> Result<Option<liftgate_types::config::ProxyUrl>, CliError> {
+    let settings = state_paths.read_settings()?;
+    let env_proxy = std::env::var("AGY_PROXY").ok();
+    state_paths.resolve_effective_default_proxy(cli_proxy.or(env_proxy.as_deref()), &settings)
 }

@@ -188,7 +188,11 @@ async fn sign_in(
     link.require_local()?;
     let id = parse_provider_id(&args.id)?;
     // A dashboard sign-in runs with the proxy the gateway runs its instances with.
-    let reg = load_local_registry_with_proxy(state_paths, args.gateway_proxy.as_deref())?;
+    let reg = load_registry_with_proxy(
+        state_paths,
+        &ModelId::fallback_primary(),
+        args.gateway_proxy.as_deref(),
+    )?;
     let wanted = args
         .driver
         .as_deref()

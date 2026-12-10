@@ -1,0 +1,21 @@
+[package]
+name = "liftgate-proxy-registry"
+description = "Named outbound proxy registry, default proxy resolution, and owner-only persistence for Liftgate"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-state-file = { workspace = true }
+liftgate-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }

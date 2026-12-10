@@ -13,6 +13,7 @@ default = []
 [dependencies]
 liftgate-harness = { workspace = true }
 liftgate-package-manager = { workspace = true }
+liftgate-proxy-env = { workspace = true }
 liftgate-types = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

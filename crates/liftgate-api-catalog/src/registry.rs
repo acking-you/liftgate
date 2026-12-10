@@ -262,6 +262,7 @@ const SESSION_ID: Param = path(
 );
 const LIMIT: Param = query("limit", ParamType::Integer, "At most this many entries.");
 const PROVIDER_ID: Param = path("provider_id", "Instance (provider) id.");
+const PROXY_ID: Param = path("proxy_id", "A saved proxy's id.");
 const FRAGMENT_NAME: Param = path(
     "name",
     "Fragment name: a letter or digit, then letters, digits, `_`, `-` or `.`.",
@@ -910,7 +911,7 @@ static OPERATIONS: &[Operation] = &[
         "The outbound proxy",
         "The proxy instances without one of their own use, with any credentials in it hidden; null connects directly.",
     ),
-    with_body(
+    no_tool(with_body(
         op(
             "settings_proxy_set",
             Put,
@@ -918,10 +919,106 @@ static OPERATIONS: &[Operation] = &[
             Tag::Settings,
             Immediate,
             "Change the outbound proxy",
-            "Takes effect at once and is kept in settings.json: an `agy` instance whose proxy changed starts a new process at its next request; turns already running finish as they started.",
+            "Saves the address in proxies.json (or picks the saved proxy with it) and makes it the default, at once: an `agy` instance whose proxy changed starts a new process at its next request.",
         ),
         Body::Fields(schema::proxy_body),
+    )),
+    op(
+        "proxies_list",
+        Get,
+        "/api/proxies",
+        Tag::Settings,
+        Read,
+        "Saved outbound proxies",
+        "Every saved proxy (passwords masked), the default one, any proxy the gateway was started with and the host's system proxy. Each instance's own choice is in the provider list.",
     ),
+    // People change proxies (the dashboard, `lg proxy`), agents never: a proxy sees where every
+    // request goes, and a test connects to any address given.
+    no_tool(with_body(
+        op(
+            "proxy_create",
+            Post,
+            "/api/proxies",
+            Tag::Settings,
+            Immediate,
+            "Save an outbound proxy",
+            "Its id is made from `name` unless given; 409 `proxy_exists` when taken.",
+        ),
+        Body::Fields(schema::proxy_create_body),
+    )),
+    no_tool(with_body(
+        with_params(
+            op(
+                "proxy_update",
+                Put,
+                "/api/proxies/{proxy_id}",
+                Tag::Settings,
+                Immediate,
+                "Rename a saved proxy or change its address",
+                "Instances using it restart with the new address at their next request.",
+            ),
+            &[PROXY_ID],
+        ),
+        Body::Fields(schema::proxy_edit_body),
+    )),
+    no_tool(with_body(
+        op(
+            "proxy_default_set",
+            Put,
+            "/api/proxies/default",
+            Tag::Settings,
+            Immediate,
+            "Choose the default outbound proxy",
+            "Instances without a proxy of their own, and component updates, use it; null leaves none.",
+        ),
+        Body::Fields(schema::proxy_default_body),
+    )),
+    no_tool(destructive(with_params(
+        op(
+            "proxy_delete",
+            Delete,
+            "/api/proxies/{proxy_id}",
+            Tag::Settings,
+            Immediate,
+            "Delete a saved proxy",
+            "409 `proxy_in_use` while instances use it, unless `force` moves them to the default proxy.",
+        ),
+        &[
+            PROXY_ID,
+            query(
+                "force",
+                ParamType::Boolean,
+                "Move the instances that use it to the default proxy.",
+            ),
+        ],
+    ))),
+    no_tool(with_body(
+        op(
+            "proxy_test",
+            Post,
+            "/api/proxies/test",
+            Tag::Settings,
+            Read,
+            "Test a proxy",
+            "Sends one HEAD request through it to a connectivity-check endpoint. `error` is `timeout`, `unreachable` or `upstream_error`.",
+        ),
+        Body::Fields(schema::proxy_test_body),
+    )),
+    no_tool(with_body(
+        with_params(
+            op(
+                "provider_proxy_set",
+                Put,
+                "/api/proxies/providers/{provider_id}",
+                Tag::Settings,
+                Immediate,
+                "Choose an instance's outbound proxy",
+                "The default proxy, none, a saved proxy, or a URL of its own. It restarts with it at its next request.",
+            ),
+            &[PROVIDER_ID],
+        ),
+        Body::Fields(schema::provider_proxy_body),
+    )),
     op(
         "instances_list",
         Get,

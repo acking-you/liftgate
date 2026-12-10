@@ -9,12 +9,13 @@ pub use liftgate_auto_update::{
 };
 use liftgate_auto_update::{LedgerError, read_ledger_file, write_ledger_file_atomic};
 use liftgate_executable_path::{canonicalize_clean, is_executable_file, resolve_agy_binary};
+use liftgate_proxy_registry::{PROXIES_FILE, ProxyRegistryConfig, ProxyRegistryError};
 use liftgate_types::config::{
     AutoUpdateIntervalMins, AutoUpdateTarget, CacheHitThresholdBps, ContextCaptureDiskMib,
     ContextCaptureRecordLimit, DEFAULT_CHANNEL_CAPACITY, DEFAULT_MAX_BODY_BYTES,
     DEFAULT_MAX_IDLE_SESSIONS, DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_STORED_RESPONSES,
-    DEFAULT_TURN_TIMEOUT_SECS, GatewayEndpoint, GatewayTargetMode, LowCacheRecordLimit, ProxyUrl,
-    is_endpoint_local_keyword, is_proxy_disable_keyword,
+    DEFAULT_TURN_TIMEOUT_SECS, GatewayEndpoint, GatewayTargetMode, LowCacheRecordLimit, ProxyId,
+    ProxyUrl, is_endpoint_local_keyword, is_proxy_disable_keyword,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -131,6 +132,41 @@ impl StatePaths {
     #[must_use]
     pub fn credentials_file(&self) -> PathBuf {
         self.root.join("credentials.json")
+    }
+
+    /// Owner-only (`0600`) saved outbound proxies (`~/.liftgate/proxies.json`).
+    #[must_use]
+    pub fn proxies_file(&self) -> PathBuf {
+        self.root.join(PROXIES_FILE)
+    }
+
+    /// The saved proxies; until `proxies.json` exists, `settings.json`'s `agy_proxy` seeds them.
+    pub fn read_proxies(
+        &self,
+        settings: &LiftgateSettings,
+    ) -> Result<ProxyRegistryConfig, CliError> {
+        ProxyRegistryConfig::load(&self.proxies_file(), settings.agy_proxy.clone())
+            .map_err(|err| CliError::ProviderRegistry { source: err.into() })
+    }
+
+    /// The default outbound proxy: `cli_override` (`--agy-proxy`, `AGY_PROXY`: a URL, a port, a
+    /// saved proxy's ID or `off`) when given, else the saved default.
+    pub fn resolve_effective_default_proxy(
+        &self,
+        cli_override: Option<&str>,
+        settings: &LiftgateSettings,
+    ) -> Result<Option<ProxyUrl>, CliError> {
+        let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(self.read_proxies(settings)?.default_url().cloned());
+        };
+        if is_proxy_disable_keyword(raw) {
+            return Ok(None);
+        }
+        // `proxies.json` is read only to look up an ID: an address works even when it is broken.
+        let saved = |id: &ProxyId| Ok(self.read_proxies(settings)?.get(id).map(|p| p.url.clone()));
+        match parse_proxy_arg(raw, saved)? {
+            ProxyArg::Saved(url) | ProxyArg::Address(url) => Ok(Some(url)),
+        }
     }
 
     /// Reads `~/.liftgate/providers.json`, falling back to normalized built-in defaults when absent.
@@ -637,18 +673,31 @@ pub fn ambient_gateway_api_key() -> Option<String> {
     )
 }
 
-/// Resolves the effective outbound `agy` proxy (`CLI/env override` -> `settings.json` -> `None`).
-pub fn resolve_effective_agy_proxy(
-    cli_override: Option<&str>,
-    settings: &LiftgateSettings,
-) -> Result<Option<ProxyUrl>, CliError> {
-    if let Some(raw) = cli_override.map(str::trim).filter(|s| !s.is_empty()) {
-        if is_proxy_disable_keyword(raw) {
-            return Ok(None);
-        }
-        return Ok(Some(ProxyUrl::try_new(raw)?));
+/// A proxy named on the command line (`--agy-proxy`, `lg proxy`, `--proxy`).
+pub(crate) enum ProxyArg<T> {
+    /// What `lookup` found for a saved proxy's ID.
+    Saved(T),
+    Address(ProxyUrl),
+}
+
+/// `raw` as an address or a saved proxy's ID (found by `lookup`). A port, or anything with `.`,
+/// `:` or `/`, is an address; any other word names a saved proxy, so a mistyped or reserved one
+/// is an error, never a host name.
+pub(crate) fn parse_proxy_arg<T>(
+    raw: &str,
+    lookup: impl FnOnce(&ProxyId) -> Result<Option<T>, CliError>,
+) -> Result<ProxyArg<T>, CliError> {
+    let raw = raw.trim();
+    if raw.bytes().all(|b| b.is_ascii_digit()) || raw.contains(['.', ':', '/']) {
+        return Ok(ProxyArg::Address(ProxyUrl::try_new(raw)?));
     }
-    Ok(settings.agy_proxy.clone())
+    let id = ProxyId::try_from(raw.to_owned())?;
+    match lookup(&id)? {
+        Some(found) => Ok(ProxyArg::Saved(found)),
+        None => Err(CliError::ProviderRegistry {
+            source: ProxyRegistryError::Unknown { id }.into(),
+        }),
+    }
 }
 
 /// Resolves the effective background idle `agy` auto-update toggle (`true` by default).

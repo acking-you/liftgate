@@ -576,14 +576,6 @@ impl ProviderRuntimeRegistry {
         Ok(reloaded)
     }
 
-    /// Updates the gateway-wide default outbound proxy and recycles Grok Bot workers whose
-    /// effective proxy changed.
-    pub fn set_default_proxy(&self, proxy: Option<ProxyUrl>) {
-        self.core.set_default_proxy(proxy);
-        let profiles = self.core.profiles_with_effective_proxy();
-        self.retain_live_grok_bot_runtimes(&profiles);
-    }
-
     /// Live connectivity check behind `POST /api/telemetry/providers/test` and `lg provider test`.
     pub async fn probe_provider<B: AcpBackend>(
         &self,

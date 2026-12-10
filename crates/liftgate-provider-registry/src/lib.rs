@@ -29,10 +29,12 @@ pub use continuation::{
 };
 pub use conversation::ConversationTurn;
 pub use error::ProviderRegistryError;
+pub use liftgate_proxy_registry::{ProxyRegistryError, ProxyView};
 pub use persist::PersistError;
 pub use registry::{
-    ProviderRegistry, ProviderSnapshot, RemovedStateDir, ResolvedProvider, launch_revision,
-    provider_instance_dir, resolve_api_key, resolve_data_dir_against, which_in_path,
+    ProviderRegistry, ProviderSnapshot, ProxyOverview, RemovedStateDir, ResolvedProvider,
+    launch_revision, provider_instance_dir, resolve_api_key, resolve_data_dir_against,
+    which_in_path,
 };
 
 /// File names inside the Liftgate state directory (`~/.liftgate`).
@@ -41,6 +43,11 @@ pub mod files {
     pub const PROVIDERS: &str = "providers.json";
     /// Owner-only (`0600`) API secrets keyed by provider id.
     pub const CREDENTIALS: &str = "credentials.json";
+    /// Owner-only (`0600`) saved outbound proxies and which one is the default.
+    pub const PROXIES: &str = liftgate_proxy_registry::PROXIES_FILE;
+    /// Advisory lock every process (the gateway, `lg` commands) holds while it changes the
+    /// files above, so that one never saves over what another just saved.
+    pub const LOCK: &str = "registry.lock";
     /// Bounded `previous_response_id` continuation history for native providers.
     pub const CONTINUATIONS: &str = "continuations.json";
     /// Sessions and their places in route graphs (written by `liftgate-routing`).

@@ -434,28 +434,19 @@ function SettingsCard({ api, revisions }: { api: RoutingApi; revisions: Settings
   const { m } = useI18n();
   const t = m.routing.overview;
   // Settings and fragments are read again when a routing event says they changed; the default
-  // model and the proxy once, and after their own saves.
+  // model once, and after its own saves.
   const settings = useRevisionResource(() => api.settings(), api, revisions.settings);
   const fragments = useRevisionResource(() => api.fragments(), api, revisions.fragments);
   const [error, setError] = useState<string | null>(null);
   const review = settings.data?.agent_commits === "review";
   const model = useResource(() => api.defaultModel(), api);
-  const proxy = useResource(() => api.proxy(), api);
   const [modelInput, setModelInput] = useState<string | null>(null);
-  const [proxyInput, setProxyInput] = useState<string | null>(null);
   const [savedNote, setSavedNote] = useState<string | null>(null);
   const saveModel = (): void => {
     const next = (modelInput ?? model.data?.default_model ?? "").trim();
     if (!next) return;
     api.setDefaultModel(next).then(
       () => (setSavedNote(t.saved), setModelInput(null), model.reload()),
-      (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
-    );
-  };
-  const saveProxy = (): void => {
-    const next = (proxyInput ?? "").trim();
-    api.setProxy(next === "" ? null : next).then(
-      () => (setSavedNote(t.saved), setProxyInput(null), proxy.reload()),
       (err: unknown) => setError(err instanceof Error ? err.message : String(err)),
     );
   };
@@ -472,8 +463,8 @@ function SettingsCard({ api, revisions }: { api: RoutingApi; revisions: Settings
         </label>
         <p className="m-0 text-[12px] text-fg-3">{t.reviewHint}</p>
         {error && <Note tone="err">{error}</Note>}
-        <div className="grid gap-3 border-t border-line pt-3 sm:grid-cols-2">
-          <label className="flex flex-col gap-1">
+        <div className="border-t border-line pt-3">
+          <label className="flex max-w-md flex-col gap-1">
             <span className="lg-label" title={t.defaultModelHint}>{t.defaultModel}</span>
             <span className="flex gap-2">
               <input
@@ -486,21 +477,6 @@ function SettingsCard({ api, revisions }: { api: RoutingApi; revisions: Settings
               </button>
             </span>
             <span className="lg-hint">{t.defaultModelHint}</span>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="lg-label" title={t.proxyHint}>{t.proxy}</span>
-            <span className="flex gap-2">
-              <input
-                className="lg-input lg-num min-w-0 flex-1"
-                value={proxyInput ?? proxy.data?.proxy ?? ""}
-                placeholder="http://127.0.0.1:7890"
-                onChange={(e) => setProxyInput(e.target.value)}
-              />
-              <button type="button" className="lg-btn" data-size="sm" disabled={proxyInput === null} onClick={saveProxy}>
-                {m.routing.node.save}
-              </button>
-            </span>
-            <span className="lg-hint">{t.proxyHint}</span>
           </label>
         </div>
         {savedNote && <p className="m-0 text-[12.5px] text-ok" role="status">{savedNote}</p>}

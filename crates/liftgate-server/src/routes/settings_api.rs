@@ -1,6 +1,6 @@
 //! `/api/settings/default-model` and `/api/settings/proxy`: the gateway's default model and the
 //! outbound proxy instances without one of their own use. Both change at once, while the
-//! gateway runs, and are kept in `settings.json` (and the managed gateway's `daemon.json`).
+//! gateway runs; the model is kept in `settings.json`, the proxy in `proxies.json`.
 //! Reads need the gateway key when it has one; writes also keep the same-origin guard.
 #![expect(
     clippy::result_large_err,
@@ -13,7 +13,10 @@ use liftgate_types::config::{ModelId, ProxyUrl, is_proxy_disable_keyword};
 use super::*;
 
 /// Writes `fields` into `settings.json` off the async workers.
-async fn persist<B: AcpBackend>(state: &AppState<B>, fields: Vec<(&'static str, Value)>) {
+pub(super) async fn persist_settings_fields<B: AcpBackend>(
+    state: &AppState<B>,
+    fields: Vec<(&'static str, Value)>,
+) {
     let Some(path) = state.config.settings_path.clone() else {
         return;
     };
@@ -74,7 +77,7 @@ pub(super) async fn handle_set_default_model<B: AcpBackend>(
         }
     }
     state.config.default_model.set(model.clone());
-    persist(&state, vec![("default_model", json!(model.as_str()))]).await;
+    persist_settings_fields(&state, vec![("default_model", json!(model.as_str()))]).await;
     state.telemetry.notify_change();
     Ok(Json(json!({ "default_model": model })).into_response())
 }
@@ -102,9 +105,9 @@ struct ProxyBody {
     proxy: Option<String>,
 }
 
-/// Changes the outbound proxy. Requests from now on use it: an `agy` instance whose proxy
-/// changed starts a new process at its next request, and turns already running finish as they
-/// started.
+/// Makes the saved proxy with this address the default (saving it first when new), or leaves no
+/// default. Requests from now on use it: an `agy` instance whose proxy changed starts a new
+/// process at its next request.
 pub(super) async fn handle_set_proxy<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
@@ -129,13 +132,7 @@ pub(super) async fn handle_set_proxy<B: AcpBackend>(
             )
         })?),
     };
-    let registry = state.telemetry.provider_registry();
-    registry.set_default_proxy(next.clone());
-    persist(
-        &state,
-        vec![("agy_proxy", json!(next.as_ref().map(ProxyUrl::as_str)))],
-    )
-    .await;
-    state.telemetry.notify_change();
-    Ok(Json(proxy_view(next.as_ref())).into_response())
+    change_proxies(&state, move |r| r.set_default_proxy_url(next)).await?;
+    let default = state.telemetry.provider_registry().default_proxy();
+    Ok(Json(proxy_view(default.as_ref())).into_response())
 }

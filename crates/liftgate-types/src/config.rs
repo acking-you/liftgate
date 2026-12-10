@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::error::{GatewayEndpointError, ProxyUrlError, ValidationError};
+use crate::error::{
+    GatewayEndpointError, MaskedPassword, ProxyIdError, ProxyUrlError, ValidationError,
+};
+use crate::provider::{SlugFault, check_id_slug};
 
 pub use liftgate_config_defaults::*;
 
@@ -151,6 +154,66 @@ pub fn is_proxy_disable_keyword(raw: &str) -> bool {
     )
 }
 
+/// Words that already mean something where a saved proxy's ID goes: turning the proxy off,
+/// following the default, a subcommand (`lg proxy status`), or a fixed path segment
+/// (`/api/proxies/default`, `/api/proxies/test`).
+fn is_reserved_proxy_keyword(lower: &str) -> bool {
+    is_proxy_disable_keyword(lower)
+        || matches!(
+            lower,
+            "default" | "inherit" | "system" | "status" | "test" | "providers"
+        )
+}
+
+/// ID of a saved proxy in `proxies.json`: a lowercase slug (`^[a-z0-9][a-z0-9_-]{0,63}$`) that is
+/// neither all digits (a port) nor a reserved keyword.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ProxyId(Arc<str>);
+
+impl ProxyId {
+    pub fn try_new(raw: impl AsRef<str>) -> Result<Self, ProxyIdError> {
+        let trimmed = raw.as_ref().trim().to_ascii_lowercase();
+        check_id_slug(&trimmed).map_err(|fault| match fault {
+            SlugFault::Empty => ProxyIdError::Empty,
+            SlugFault::TooLong => ProxyIdError::TooLong,
+            SlugFault::InvalidCharacters => ProxyIdError::InvalidCharacters,
+        })?;
+        if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(ProxyIdError::NumericPortCollision);
+        }
+        if is_reserved_proxy_keyword(&trimmed) {
+            return Err(ProxyIdError::ReservedKeyword);
+        }
+        Ok(Self(Arc::from(trimmed)))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ProxyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl TryFrom<String> for ProxyId {
+    type Error = ValidationError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::try_new(&value).map_err(|source| ValidationError::InvalidProxyId { value, source })
+    }
+}
+
+impl From<ProxyId> for String {
+    fn from(value: ProxyId) -> Self {
+        value.0.to_string()
+    }
+}
+
 /// Validated outbound proxy URL (`http://`, `https://`, `socks5://`, or `socks5h://`)
 /// injected into `agy` subprocesses when explicitly configured.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -165,19 +228,20 @@ impl ProxyUrl {
     /// - Host:port shorthand (`"127.0.0.1:7890"`, `"[::1]:1080"`) -> `"http://<host>:<port>"`
     /// - Explicit URL (`http://`, `https://`, `socks5://`, `socks5h://`)
     pub fn try_new(raw: impl AsRef<str>) -> Result<Self, ValidationError> {
-        let raw_ref = raw.as_ref();
-        let trimmed = raw_ref.trim();
+        let trimmed = raw.as_ref().trim();
+        Self::parse(trimmed).map_err(|source| ValidationError::InvalidProxyUrl {
+            // Errors reach logs and API responses: never with a password in them.
+            value: masked_userinfo(trimmed).into_owned(),
+            source,
+        })
+    }
+
+    fn parse(trimmed: &str) -> Result<Self, ProxyUrlError> {
         if trimmed.is_empty() {
-            return Err(ValidationError::InvalidProxyUrl {
-                value: raw_ref.to_owned(),
-                source: ProxyUrlError::Empty,
-            });
+            return Err(ProxyUrlError::Empty);
         }
         if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-            return Err(ValidationError::InvalidProxyUrl {
-                value: trimmed.to_owned(),
-                source: ProxyUrlError::WhitespaceOrControl,
-            });
+            return Err(ProxyUrlError::WhitespaceOrControl);
         }
 
         // 1. Pure port shorthand: e.g. `7890` -> `http://127.0.0.1:7890`.
@@ -186,10 +250,7 @@ impl ProxyUrl {
                 .parse::<u16>()
                 .ok()
                 .filter(|&p| p > 0)
-                .ok_or_else(|| ValidationError::InvalidProxyUrl {
-                    value: trimmed.to_owned(),
-                    source: ProxyUrlError::InvalidPort,
-                })?;
+                .ok_or(ProxyUrlError::InvalidPort)?;
             return Ok(Self(Arc::from(format!("http://127.0.0.1:{port}"))));
         }
 
@@ -197,29 +258,20 @@ impl ProxyUrl {
         let normalized = if let Some((scheme_raw, rest_raw)) = trimmed.split_once("://") {
             let scheme = scheme_raw.to_ascii_lowercase();
             if !matches!(scheme.as_str(), "http" | "https" | "socks5" | "socks5h") {
-                return Err(ValidationError::InvalidProxyUrl {
-                    value: trimmed.to_owned(),
-                    source: ProxyUrlError::UnsupportedScheme,
-                });
+                return Err(ProxyUrlError::UnsupportedScheme);
             }
             let rest = rest_raw.strip_suffix('/').unwrap_or(rest_raw);
             if rest.contains('/') {
-                return Err(ValidationError::InvalidProxyUrl {
-                    value: trimmed.to_owned(),
-                    source: ProxyUrlError::ContainsPath,
-                });
+                return Err(ProxyUrlError::ContainsPath);
             }
-            validate_proxy_authority(rest, trimmed)?;
+            validate_proxy_authority(rest)?;
             format!("{scheme}://{rest}")
         } else {
             let rest = trimmed.strip_suffix('/').unwrap_or(trimmed);
             if rest.contains('/') {
-                return Err(ValidationError::InvalidProxyUrl {
-                    value: trimmed.to_owned(),
-                    source: ProxyUrlError::MissingScheme,
-                });
+                return Err(ProxyUrlError::MissingScheme);
             }
-            validate_proxy_authority(rest, trimmed)?;
+            validate_proxy_authority(rest)?;
             format!("http://{rest}")
         };
 
@@ -231,32 +283,75 @@ impl ProxyUrl {
         &self.0
     }
 
+    /// Returns `true` when this proxy URL embeds `userinfo@` authentication credentials.
+    #[must_use]
+    pub fn has_credentials(&self) -> bool {
+        self.as_str()
+            .split_once("://")
+            .is_some_and(|(_, after_scheme)| after_scheme.contains('@'))
+    }
+
+    /// The address after an edit to `edited`. Forms only ever see this address masked
+    /// ([`Self::redacted_display`]): a password left masked (`user:***@`, or `***@` for a
+    /// user-only token) keeps the stored one while the endpoint (scheme, host and port) stays.
+    /// Pointing a masked password elsewhere is refused: a stored password never follows an
+    /// edit to another host.
+    pub fn edited_to(&self, edited: Self) -> Result<Self, MaskedPassword> {
+        let (Some((stored_scheme, stored, stored_host)), Some((scheme, kept, host))) = (
+            split_userinfo(self.as_str()),
+            split_userinfo(edited.as_str()),
+        ) else {
+            return Ok(edited);
+        };
+        let userinfo = match (kept.split_once(':'), stored.split_once(':')) {
+            (Some((user, MASK)), Some((_, password))) => format!("{user}:{password}"),
+            (None, _) if kept == MASK => stored.to_owned(),
+            _ => return Ok(edited),
+        };
+        if (stored_scheme, stored_host) != (scheme, host) {
+            return Err(MaskedPassword);
+        }
+        Ok(Self(Arc::from(format!("{scheme}://{userinfo}@{host}"))))
+    }
+
     /// Formats the proxy URL for logs, UI, and telemetry while masking any embedded `user:pass@` password.
     #[must_use]
     pub fn redacted_display(&self) -> Cow<'_, str> {
-        let raw = self.as_str();
-        let Some((scheme, after_scheme)) = raw.split_once("://") else {
-            return Cow::Borrowed(raw);
-        };
-        let Some((userinfo, host_part)) = after_scheme.rsplit_once('@') else {
-            return Cow::Borrowed(raw);
-        };
-        if let Some((user, _secret)) = userinfo.split_once(':') {
-            Cow::Owned(format!("{scheme}://{user}:***@{host_part}"))
-        } else {
-            Cow::Owned(format!("{scheme}://***@{host_part}"))
-        }
+        masked_userinfo(self.as_str())
     }
 }
 
-fn validate_proxy_authority(authority: &str, original: &str) -> Result<(), ValidationError> {
+/// What a masked password reads as.
+const MASK: &str = "***";
+
+/// `(scheme, userinfo, host)` of `scheme://userinfo@host`.
+fn split_userinfo(url: &str) -> Option<(&str, &str, &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (userinfo, host) = rest.rsplit_once('@')?;
+    Some((scheme, userinfo, host))
+}
+
+/// `raw` with the password in `[scheme://]user:password@host` masked, or all of a user-only
+/// token (`***@host`). Text that is not a URL passes through.
+fn masked_userinfo(raw: &str) -> Cow<'_, str> {
+    let (prefix, rest) = match raw.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), raw),
+    };
+    let Some((userinfo, host)) = rest.rsplit_once('@') else {
+        return Cow::Borrowed(raw);
+    };
+    Cow::Owned(match userinfo.split_once(':') {
+        Some((user, _)) => format!("{prefix}{user}:{MASK}@{host}"),
+        None => format!("{prefix}{MASK}@{host}"),
+    })
+}
+
+fn validate_proxy_authority(authority: &str) -> Result<(), ProxyUrlError> {
     let host_port = match authority.rsplit_once('@') {
         Some((userinfo, hp)) => {
             if userinfo.is_empty() {
-                return Err(ValidationError::InvalidProxyUrl {
-                    value: original.to_owned(),
-                    source: ProxyUrlError::EmptyCredentials,
-                });
+                return Err(ProxyUrlError::EmptyCredentials);
             }
             hp
         }
@@ -264,42 +359,27 @@ fn validate_proxy_authority(authority: &str, original: &str) -> Result<(), Valid
     };
 
     if host_port.is_empty() {
-        return Err(ValidationError::InvalidProxyUrl {
-            value: original.to_owned(),
-            source: ProxyUrlError::EmptyHost,
-        });
+        return Err(ProxyUrlError::EmptyHost);
     }
 
     let (host, port_opt) = if let Some(after_bracket) = host_port.strip_prefix('[') {
         let Some((ipv6_host, tail)) = after_bracket.split_once(']') else {
-            return Err(ValidationError::InvalidProxyUrl {
-                value: original.to_owned(),
-                source: ProxyUrlError::UnclosedIpv6Bracket,
-            });
+            return Err(ProxyUrlError::UnclosedIpv6Bracket);
         };
         if ipv6_host.is_empty() {
-            return Err(ValidationError::InvalidProxyUrl {
-                value: original.to_owned(),
-                source: ProxyUrlError::EmptyIpv6Host,
-            });
+            return Err(ProxyUrlError::EmptyIpv6Host);
         }
         let port_str = if tail.is_empty() {
             None
         } else if let Some(p) = tail.strip_prefix(':') {
             Some(p)
         } else {
-            return Err(ValidationError::InvalidProxyUrl {
-                value: original.to_owned(),
-                source: ProxyUrlError::UnexpectedAfterIpv6Bracket,
-            });
+            return Err(ProxyUrlError::UnexpectedAfterIpv6Bracket);
         };
         (ipv6_host, port_str)
     } else if let Some((h, p)) = host_port.rsplit_once(':') {
         if h.contains(':') {
-            return Err(ValidationError::InvalidProxyUrl {
-                value: original.to_owned(),
-                source: ProxyUrlError::UnbracketedIpv6Host,
-            });
+            return Err(ProxyUrlError::UnbracketedIpv6Host);
         }
         (h, Some(p))
     } else {
@@ -307,18 +387,12 @@ fn validate_proxy_authority(authority: &str, original: &str) -> Result<(), Valid
     };
 
     if host.is_empty() {
-        return Err(ValidationError::InvalidProxyUrl {
-            value: original.to_owned(),
-            source: ProxyUrlError::EmptyHost,
-        });
+        return Err(ProxyUrlError::EmptyHost);
     }
     if let Some(p_str) = port_opt {
         let valid_port = p_str.parse::<u16>().ok().is_some_and(|p| p > 0);
         if !valid_port {
-            return Err(ValidationError::InvalidProxyUrl {
-                value: original.to_owned(),
-                source: ProxyUrlError::InvalidPort,
-            });
+            return Err(ProxyUrlError::InvalidPort);
         }
     }
     Ok(())

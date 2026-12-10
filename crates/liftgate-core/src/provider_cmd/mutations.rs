@@ -120,21 +120,24 @@ fn readiness_hint(
     }
 }
 
-fn apply_proxy_flag(profile: &mut ProviderProfileConfig, raw: &str) -> Result<(), CliError> {
-    match raw.to_ascii_lowercase().as_str() {
-        "off" | "none" | "direct" => {
-            profile.proxy = None;
-            profile.force_direct_proxy = true;
+/// `--proxy`: `off` (or `none`, `direct`), `inherit` (or `default`), a saved proxy's ID, or a
+/// URL of the instance's own.
+fn apply_proxy_flag(
+    reg: &ProviderRuntimeRegistry,
+    profile: &mut ProviderProfileConfig,
+    raw: &str,
+) -> Result<(), CliError> {
+    let choice = if is_proxy_disable_keyword(raw) {
+        ProxyChoice::Direct
+    } else if raw.eq_ignore_ascii_case("inherit") || raw.eq_ignore_ascii_case("default") {
+        ProxyChoice::Default
+    } else {
+        match parse_proxy_arg(raw, |id| Ok(reg.proxy_url(id).map(|_| id.clone())))? {
+            ProxyArg::Saved(id) => ProxyChoice::Saved(id),
+            ProxyArg::Address(url) => ProxyChoice::Url(url),
         }
-        "inherit" => {
-            profile.proxy = None;
-            profile.force_direct_proxy = false;
-        }
-        _ => {
-            profile.proxy = Some(ProxyUrl::try_new(raw)?);
-            profile.force_direct_proxy = false;
-        }
-    }
+    };
+    profile.set_proxy_choice(choice);
     Ok(())
 }
 
@@ -259,7 +262,7 @@ pub(super) async fn add_provider(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        apply_proxy_flag(&mut profile, raw)?;
+        apply_proxy_flag(&reg, &mut profile, raw)?;
     }
     if let Some(raw) = args.opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         profile.optimization = if matches!(raw.to_ascii_lowercase().as_str(), "inherit" | "clear") {

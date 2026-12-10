@@ -29,6 +29,18 @@ impl Drop for TempDir {
     }
 }
 
+#[cfg(unix)]
+fn child_env<'a>(
+    stop_rx: &'a watch::Receiver<bool>,
+    proxy: Option<&'a liftgate_types::config::ProxyUrl>,
+) -> crate::harness_runner::ChildEnv<'a> {
+    crate::harness_runner::ChildEnv {
+        supervisor: &DefaultChildSupervisor,
+        stop_rx,
+        proxy,
+    }
+}
+
 #[test]
 fn default_switches_enable_lg_and_agy_while_harnesses_remain_disabled() {
     let switches = FleetSwitchSnapshot::default();
@@ -448,8 +460,8 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
         &resolved,
         Some(&chain),
         false,
-        &DefaultChildSupervisor,
-        &stop_rx,
+        child_env(&stop_rx, None),
+        || None,
         || true,
     )
     .await;
@@ -536,8 +548,8 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
         },
         None,
         false,
-        &DefaultChildSupervisor,
-        &stop_rx,
+        child_env(&stop_rx, None),
+        || None,
         || true,
     )
     .await;
@@ -586,8 +598,8 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
             ],
         }]),
         false,
-        &DefaultChildSupervisor,
-        &stop_rx,
+        child_env(&stop_rx, None),
+        || None,
         || true,
     )
     .await;
@@ -596,4 +608,80 @@ async fn failed_builtin_self_updater_runs_fallback_chain_and_records_version_upg
     assert_eq!(dsh_outcome.current_version.as_deref(), Some("0.4.0"));
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cask_upgrade_downloads_through_the_proxy_and_probes_the_moved_binary() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    use crate::harness_runner::execute_resolved_target_pass;
+    use liftgate_harness::ResolvedCommand;
+    use liftgate_package_manager::PackageManagerStep;
+    use liftgate_types::config::ProxyUrl;
+
+    let tmp = TempDir::new().unwrap();
+    let script = |path: &Path, body: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let codex =
+        |v: &str| format!("[ \"$1\" = --version ] && echo 'codex-cli {v}' && exit 0\nexit 1\n");
+    let old = tmp.path().join("Caskroom/codex/0.173.0/codex");
+    let new = tmp.path().join("Caskroom/codex/0.175.0/codex");
+    let shipped = tmp.path().join("download/codex");
+    script(&old, &codex("0.173.0"));
+    script(&shipped, &codex("0.175.0"));
+    // `brew upgrade --cask` needs the proxy and a fresh index, and deletes the old version.
+    let brew = tmp.path().join("brew");
+    script(
+        &brew,
+        &format!(
+            "[ \"$HTTPS_PROXY\" = http://127.0.0.1:7890 ] || exit 2\n\
+             [ \"$HOMEBREW_FORCE_API_AUTO_UPDATE\" = 1 ] || exit 3\n\
+             case \"$NO_PROXY\" in *127.0.0.1*) ;; *) exit 4 ;; esac\n\
+             rm -rf '{old}' && mkdir -p '{new}' && cp '{shipped}' '{new}/codex'\n",
+            old = old.parent().unwrap().display(),
+            new = new.parent().unwrap().display(),
+            shipped = shipped.display(),
+        ),
+    );
+
+    let proxy = ProxyUrl::try_new("7890").unwrap();
+    let (_stop_tx, stop_rx) = watch::channel(false);
+    let outcome = execute_resolved_target_pass(
+        AutoUpdateTarget::Codex,
+        &ResolvedCommand {
+            program: old.clone(),
+            prefix_args: Vec::new(),
+        },
+        Some(&[PackageManagerStep {
+            program: brew,
+            args: vec![
+                "upgrade".to_owned(),
+                "--cask".to_owned(),
+                "codex".to_owned(),
+            ],
+        }]),
+        false,
+        child_env(&stop_rx, Some(&proxy)),
+        || {
+            Some(ResolvedCommand {
+                program: new.clone(),
+                prefix_args: Vec::new(),
+            })
+        },
+        || true,
+    )
+    .await;
+    assert_eq!(
+        outcome.status,
+        AutoUpdateLastOutcome::Updated,
+        "{}",
+        outcome.note
+    );
+    assert_eq!(outcome.previous_version.as_deref(), Some("0.173.0"));
+    assert_eq!(outcome.current_version.as_deref(), Some("0.175.0"));
 }

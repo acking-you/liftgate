@@ -160,22 +160,25 @@ async fn download_https_via_system_tool(
     .stderr(Stdio::piped())
     .kill_on_drop(true);
 
-    if let Some(p) = proxy.map(str::trim).filter(|s| !s.is_empty()) {
-        cmd.arg("--proxy").arg(p);
-    } else if force_direct_when_no_proxy {
-        cmd.arg("--noproxy").arg("*");
-    }
     suppress_windows_console(&mut cmd);
 
     let mut curl_cfg = String::from("user-agent = \"Liftgate-CLI-Updater\"\n");
+    match proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(proxy) => curl_cfg.push_str(&curl_proxy_config(proxy)),
+        None if force_direct_when_no_proxy => curl_cfg.push_str("noproxy = \"*\"\n"),
+        None => {}
+    }
     if accept_github_json {
         curl_cfg.push_str("header = \"Accept: application/vnd.github+json\"\n");
     }
     if is_official_github_host(url)
         && let Some(tok) = github_auth_token()
     {
-        let escaped = tok.replace('\\', "\\\\").replace('"', "\\\"");
-        let _ = writeln!(curl_cfg, "header = \"Authorization: Bearer {escaped}\"");
+        let _ = writeln!(
+            curl_cfg,
+            "header = \"Authorization: Bearer {}\"",
+            curl_config_escape(&tok)
+        );
     }
 
     match cmd.spawn() {
@@ -645,4 +648,15 @@ async fn download_https_fallback(
             source: TransferError::NoHttpsDownloadTool,
         })
     }
+}
+
+/// A value quoted for a curl `--config` file.
+fn curl_config_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// The `proxy` line of a curl config read from stdin: a proxy may hold a password, which must
+/// never show on the command line.
+pub(super) fn curl_proxy_config(proxy: &str) -> String {
+    format!("proxy = \"{}\"\n", curl_config_escape(proxy))
 }

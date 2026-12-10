@@ -2,6 +2,12 @@ use std::fmt::Write as _;
 
 use thiserror::Error;
 
+/// An edited proxy address kept its password masked but points to another endpoint: a stored
+/// password goes only where it went before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[error("the proxy password is masked: type it again for a new address")]
+pub struct MaskedPassword;
+
 /// Specific syntax or range failure when parsing a [`crate::config::ProxyUrl`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum ProxyUrlError {
@@ -40,6 +46,27 @@ pub enum ProxyUrlError {
 
     #[error("IPv6 proxy host must be enclosed in brackets (e.g. [::1]:7890)")]
     UnbracketedIpv6Host,
+}
+
+/// Syntax failure when parsing or constructing a [`crate::config::ProxyId`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum ProxyIdError {
+    #[error("proxy identifier must not be empty")]
+    Empty,
+
+    #[error("proxy identifier exceeds maximum length of 64 characters")]
+    TooLong,
+
+    #[error(
+        "proxy identifier must start with [a-z0-9] and contain only lowercase ASCII letters, digits, '-' or '_'"
+    )]
+    InvalidCharacters,
+
+    #[error("proxy identifier cannot be a pure port number")]
+    NumericPortCollision,
+
+    #[error("proxy identifier uses a reserved proxy mode keyword")]
+    ReservedKeyword,
 }
 
 /// Specific syntax or range failure when parsing a [`crate::config::GatewayEndpoint`].
@@ -121,6 +148,13 @@ pub enum ValidationError {
         value: String,
         #[source]
         source: ProxyUrlError,
+    },
+
+    #[error("invalid proxy identifier `{value}`")]
+    InvalidProxyId {
+        value: String,
+        #[source]
+        source: ProxyIdError,
     },
 
     #[error("invalid gateway endpoint `{value}`")]

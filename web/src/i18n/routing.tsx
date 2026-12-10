@@ -163,8 +163,6 @@ const zh = {
     noFragments: "还没有片段。",
     defaultModel: "默认模型",
     defaultModelHint: "没有指定模型的请求用它；立即生效。",
-    proxy: "出站代理",
-    proxyHint: "没有自己代理的实例用它；agy 在下一个请求换用新代理，进行中的请求不受影响。留空即直连。",
     saved: "已保存",
   },
   graph: {
@@ -606,8 +604,6 @@ const en: RoutingMessages = {
     noFragments: "No fragment yet.",
     defaultModel: "Default model",
     defaultModelHint: "Requests that name no model get it; takes effect at once.",
-    proxy: "Outbound proxy",
-    proxyHint: "Instances without a proxy of their own use it; agy picks it up at its next request, turns already running are untouched. Empty connects directly.",
     saved: "Saved",
   },
   graph: {
