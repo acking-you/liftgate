@@ -165,6 +165,7 @@ const zh = {
     defaultModelHint: "没有指定模型的请求用它；立即生效。",
     proxy: "出站代理",
     proxyHint: "没有自己代理的实例用它；agy 在下一个请求换用新代理，进行中的请求不受影响。留空即直连。",
+    manageProxies: "管理多代理",
     saved: "已保存",
   },
   graph: {
@@ -608,6 +609,7 @@ const en: RoutingMessages = {
     defaultModelHint: "Requests that name no model get it; takes effect at once.",
     proxy: "Outbound proxy",
     proxyHint: "Instances without a proxy of their own use it; agy picks it up at its next request, turns already running are untouched. Empty connects directly.",
+    manageProxies: "Manage proxies",
     saved: "Saved",
   },
   graph: {

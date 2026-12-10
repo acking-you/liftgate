@@ -12,11 +12,12 @@ import {
   type LimitDrafts,
 } from "@/components/ProviderModelLimits";
 import { useGateway } from "@/hooks/gateway";
-import { errorMessage } from "@/lib/api";
+import { errorMessage, isUnsupported } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { PROVIDER_ID_PATTERN, loginCommand } from "@/lib/provider";
 import type {
   OptimizationPolicy,
+  ProxyOverview,
   ProviderDriverKind,
   ProviderModelEntry,
   ProviderProbeFailure,
@@ -31,7 +32,7 @@ export type EditorTarget =
   | { kind: "edit"; id: string };
 
 type AuthKind = "none" | "env" | "stored";
-type ProxyMode = "inherit" | "direct" | "custom";
+type ProxyMode = "inherit" | "direct" | "named" | "custom";
 type OptChoice = "inherit" | "optimized" | "passthrough";
 type EditorTab = "connection" | "models" | "advanced";
 
@@ -50,6 +51,7 @@ interface Draft {
   fastModel: string;
   titleModel: string;
   proxyMode: ProxyMode;
+  proxyId: string;
   proxyUrl: string;
   opt: OptChoice;
   nativeSearch: boolean | undefined;
@@ -113,7 +115,14 @@ function toDraft(profile: ProviderProfile, isNew: boolean): Draft {
     defaultModel: profile.default_model,
     fastModel: profile.fast_model ?? "",
     titleModel: profile.title_model ?? "",
-    proxyMode: profile.force_direct_proxy ? "direct" : profile.proxy ? "custom" : "inherit",
+    proxyMode: profile.force_direct_proxy
+      ? "direct"
+      : profile.proxy_id
+        ? "named"
+        : profile.proxy
+          ? "custom"
+          : "inherit",
+    proxyId: profile.proxy_id ?? "",
     proxyUrl: profile.proxy ?? "",
     opt: optChoice(profile.optimization),
     nativeSearch: boolExtra("supports_native_web_search"),
@@ -139,6 +148,7 @@ function fromDraft(base: ProviderProfile, d: Draft): ProviderProfile {
         : d.authKind === "stored"
           ? { kind: "stored" }
           : { kind: "none" },
+    proxy_id: d.proxyMode === "named" ? d.proxyId.trim() || null : null,
     proxy: d.proxyMode === "custom" ? d.proxyUrl.trim() || null : null,
     force_direct_proxy: d.proxyMode === "direct",
     default_model: d.defaultModel.trim(),
@@ -206,6 +216,7 @@ export function ProviderEditor({
   const [resolvedDataDir, setResolvedDataDir] = useState<string | null>(null);
   const [idTouched, setIdTouched] = useState(false);
   const [nameTouched, setNameTouched] = useState(false);
+  const [proxyOverview, setProxyOverview] = useState<ProxyOverview | null>(null);
   const isNew = target?.kind === "new";
   const custom = target?.kind === "new" && target.customEndpoint === true;
 
@@ -219,6 +230,14 @@ export function ProviderEditor({
     setIdTouched(false);
     setNameTouched(false);
     setTab("connection");
+    client
+      .proxies()
+      .then((px) => {
+        if (!cancelled) setProxyOverview(px);
+      })
+      .catch((err) => {
+        if (!cancelled && isUnsupported(err)) setProxyOverview(null);
+      });
     const load = async (): Promise<void> => {
       try {
         if (target.kind === "edit") {
@@ -604,17 +623,61 @@ export function ProviderEditor({
           <>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="flex flex-col gap-2">
-              <span className="lg-label">{t.proxy}</span>
-              <Segmented<ProxyMode>
-                ariaLabel={t.proxy}
-                value={draft.proxyMode}
-                onChange={(proxyMode) => patch({ proxyMode })}
-                options={[
-                  { value: "inherit", label: t.proxyInherit },
-                  { value: "direct", label: t.proxyDirect },
-                  { value: "custom", label: t.proxyCustom },
-                ]}
-              />
+              <div className="flex items-center justify-between gap-2">
+                <span className="lg-label m-0">{t.proxy}</span>
+                <a
+                  href="#/proxies"
+                  onClick={onClose}
+                  className="text-[12px] text-accent hover:underline"
+                >
+                  {t.proxyManage}
+                </a>
+              </div>
+              {proxyOverview && (proxyOverview.proxies.length > 0 || draft.proxyMode === "named") ? (
+                <Select
+                  ariaLabel={t.proxy}
+                  value={
+                    draft.proxyMode === "named" && draft.proxyId
+                      ? `named:${draft.proxyId}`
+                      : draft.proxyMode
+                  }
+                  onChange={(val) => {
+                    if (val.startsWith("named:")) {
+                      patch({ proxyMode: "named", proxyId: val.slice("named:".length) });
+                    } else if (val === "direct" || val === "custom" || val === "inherit") {
+                      patch({ proxyMode: val, proxyId: "" });
+                    }
+                  }}
+                  options={[
+                    {
+                      value: "inherit",
+                      label: t.proxyInheritWithUrl(proxyOverview.default_proxy),
+                    },
+                    ...proxyOverview.proxies.map((px) => ({
+                      value: `named:${px.id}`,
+                      label: `${px.name} (${px.id}) · ${px.url}`,
+                    })),
+                    ...(draft.proxyMode === "named" &&
+                    draft.proxyId &&
+                    !proxyOverview.proxies.some((px) => px.id === draft.proxyId)
+                      ? [{ value: `named:${draft.proxyId}`, label: draft.proxyId }]
+                      : []),
+                    { value: "direct", label: t.proxyDirect },
+                    { value: "custom", label: t.proxyCustom },
+                  ]}
+                />
+              ) : (
+                <Segmented<"inherit" | "direct" | "custom">
+                  ariaLabel={t.proxy}
+                  value={draft.proxyMode === "named" ? "inherit" : draft.proxyMode}
+                  onChange={(proxyMode) => patch({ proxyMode, proxyId: "" })}
+                  options={[
+                    { value: "inherit", label: t.proxyInherit },
+                    { value: "direct", label: t.proxyDirect },
+                    { value: "custom", label: t.proxyCustom },
+                  ]}
+                />
+              )}
               {draft.proxyMode === "custom" && (
                 <input
                   className="lg-input lg-num w-full"

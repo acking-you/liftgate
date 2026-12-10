@@ -33,7 +33,7 @@ use crate::daemon::{
 use crate::error::CliError;
 use crate::state::{
     DaemonPhase, StatePaths, format_connect_url, resolve_effective_agy_auto_update,
-    resolve_effective_agy_bin, resolve_effective_agy_proxy, resolve_effective_capture_full_context,
+    resolve_effective_agy_bin, resolve_effective_capture_full_context,
     resolve_effective_lg_auto_update, resolve_effective_low_cache_capture_payload,
     resolve_effective_low_cache_threshold_bps, resolve_effective_max_context_capture_mib,
     resolve_effective_max_context_captures, resolve_effective_max_low_cache_records,
@@ -188,7 +188,15 @@ async fn serve(
     )?;
 
     let settings = state_paths.read_settings()?;
-    let agy_proxy = resolve_effective_agy_proxy(args.agy_proxy.as_deref(), &settings)?;
+    let runtime_proxy_override = match args
+        .agy_proxy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(raw) => Some(state_paths.resolve_effective_default_proxy(Some(raw), &settings)?),
+        None => None,
+    };
     let lg_auto_update_enabled =
         resolve_effective_lg_auto_update(args.lg_auto_update, args.no_lg_auto_update, &settings);
     let auto_update_enabled =
@@ -217,13 +225,21 @@ async fn serve(
         resolve_effective_max_context_capture_mib(args.max_context_capture_mib, &settings)?;
     let context_capture_dir = state_paths.ensure_context_capture_dir()?;
     let provider_registry = Arc::new(
-        ProviderRuntimeRegistry::load_from_dir(
+        ProviderRuntimeRegistry::load_from_dir_with_override(
             state_paths.root(),
             &default_model,
-            agy_proxy.clone(),
+            settings.agy_proxy.clone(),
+            runtime_proxy_override,
         )
         .map_err(|source| CliError::ProviderRegistry { source })?,
     );
+    let agy_proxy = provider_registry.default_proxy();
+    let builtin_agy_proxy = provider_registry
+        .profile(&liftgate_types::provider::ProviderId::agy())
+        .map_or_else(
+            || agy_proxy.clone(),
+            |p| provider_registry.effective_proxy_for(&p),
+        );
     let allow_missing_agy = provider_registry.config_snapshot().active_provider.as_str() != "agy"
         || std::env::var(ENV_ALLOW_NO_AGY).as_deref() == Ok("1");
     let maybe_binary_path = if managed.is_some() {
@@ -300,7 +316,7 @@ async fn serve(
                 session_cwd,
                 spill_dir: Some(spill_dir.clone()),
                 limits,
-                agy_proxy: agy_proxy.clone(),
+                agy_proxy: builtin_agy_proxy.clone(),
                 auto_update_enabled,
                 home: None,
             })
@@ -434,7 +450,7 @@ async fn serve(
         });
     let agy_backends = Arc::new(
         AgyBackendPool::with_factory(Arc::clone(&backend), live_factory)
-            .with_default_proxy(agy_proxy.clone()),
+            .with_default_proxy(builtin_agy_proxy),
     );
 
     let app_state = AppState {
@@ -475,13 +491,14 @@ async fn serve(
     let login_root = state_paths.root().to_path_buf();
     // The sign-in runs the `agy` binary and the proxy this gateway runs the instance with.
     let login_agy_bin = maybe_binary_path;
-    let login_proxy = agy_proxy
-        .as_ref()
-        .map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned());
+    let login_registry = Arc::clone(&provider_registry);
     let router = liftgate_server::routes::DashboardLogin::install(router, move |launch| {
         let Some(exe) = login_exe.clone() else {
             return false;
         };
+        let login_proxy = login_registry
+            .default_proxy()
+            .map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned());
         let mut args: Vec<std::ffi::OsString> = vec![
             "--state-dir".into(),
             login_root.clone().into_os_string(),

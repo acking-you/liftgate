@@ -487,10 +487,18 @@ function SettingsCard({ api, revisions }: { api: RoutingApi; revisions: Settings
             </span>
             <span className="lg-hint">{t.defaultModelHint}</span>
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="lg-label" title={t.proxyHint}>{t.proxy}</span>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="lg-routing-proxy" className="lg-label m-0" title={t.proxyHint}>
+                {t.proxy}
+              </label>
+              <a href="#/proxies" className="text-[12px] text-accent hover:underline">
+                {t.manageProxies}
+              </a>
+            </div>
             <span className="flex gap-2">
               <input
+                id="lg-routing-proxy"
                 className="lg-input lg-num min-w-0 flex-1"
                 value={proxyInput ?? proxy.data?.proxy ?? ""}
                 placeholder="http://127.0.0.1:7890"
@@ -501,7 +509,7 @@ function SettingsCard({ api, revisions }: { api: RoutingApi; revisions: Settings
               </button>
             </span>
             <span className="lg-hint">{t.proxyHint}</span>
-          </label>
+          </div>
         </div>
         {savedNote && <p className="m-0 text-[12.5px] text-ok" role="status">{savedNote}</p>}
         <div className="border-t border-line pt-3">

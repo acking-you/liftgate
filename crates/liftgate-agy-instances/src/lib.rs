@@ -223,8 +223,6 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
             && data_dir.is_none()
             && profile.command.is_none()
             && profile.command_args.is_empty()
-            && profile.proxy.is_none()
-            && !profile.force_direct_proxy
             && proxy == self.default_proxy.as_ref()
         {
             return Ok(Arc::clone(&self.default_backend));

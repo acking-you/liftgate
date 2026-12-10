@@ -16,7 +16,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::config::{ModelId, ProxyUrl};
+use crate::config::{ModelId, ProxyId, ProxyUrl};
 use crate::session_key::{
     DSH_PTC_RUNTIME_GUIDANCE, MAX_ACP_PROMPT_TEXT_BYTES, McpOrchestratorContract,
 };

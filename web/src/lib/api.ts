@@ -34,6 +34,12 @@ import type {
   UsageSeriesResponse,
   UsageSummary,
   QuotaEstimateReport,
+  ProxyOverview,
+  ProxyTestPayload,
+  ProxyTestResult,
+  ProxyUpsertPayload,
+  SetProviderProxyPayload,
+  SetProviderProxyResult,
 } from "@/types/telemetry";
 import type { AgentGuide } from "@/types/guide";
 import { MAX_SSE_PENDING_CHARS, probeEvents, splitSseFrames } from "@/lib/probe-sse";
@@ -44,11 +50,15 @@ export type StreamConnectionState = "connecting" | "live" | "reconnecting";
 
 export class ApiError extends Error {
   readonly status: number;
+  readonly code?: string;
+  readonly extra?: Record<string, unknown>;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string, extra?: Record<string, unknown>) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
+    this.extra = extra;
   }
 }
 
@@ -161,6 +171,19 @@ export interface GatewayClient {
    */
   removeProvider(providerId: string, purge?: boolean): Promise<RemoveProviderResult>;
   setProviderEnabled(providerId: string, enabled: boolean): Promise<{ ok: boolean }>;
+
+  /** Multi-proxy overview (`GET /api/proxies`). */
+  proxies(): Promise<ProxyOverview>;
+  /** Creates or updates a named proxy (`POST /api/proxies`). */
+  upsertProxy(payload: ProxyUpsertPayload): Promise<ProxyOverview>;
+  /** Selects a saved proxy ID as the default outbound proxy, or `null` for direct (`PUT /api/proxies/default`). */
+  setDefaultProxyId(proxyId: string | null): Promise<ProxyOverview>;
+  /** Deletes a named proxy (`DELETE /api/proxies/{id}`). */
+  deleteProxy(proxyId: string, force?: boolean): Promise<ProxyOverview>;
+  /** Tests HTTPS reachability through a proxy (`POST /api/proxies/test`). */
+  testProxy(payload: ProxyTestPayload): Promise<ProxyTestResult>;
+  /** Assigns a provider instance's outbound proxy (`PUT /api/proxies/providers/{id}`). */
+  setProviderProxy(providerId: string, payload: SetProviderProxyPayload): Promise<SetProviderProxyResult>;
 
   /** Calls changed after `since` (every retained call when omitted). */
   toolCalls(since?: number): Promise<ToolCallsResponse>;
@@ -581,6 +604,39 @@ export class HttpGatewayClient implements GatewayClient {
     });
   }
 
+  proxies(): Promise<ProxyOverview> {
+    return this.request("/api/proxies");
+  }
+
+  upsertProxy(payload: ProxyUpsertPayload): Promise<ProxyOverview> {
+    return this.request("/api/proxies", { method: "POST", body: payload });
+  }
+
+  setDefaultProxyId(proxyId: string | null): Promise<ProxyOverview> {
+    return this.request("/api/proxies/default", {
+      method: "PUT",
+      body: { proxy_id: proxyId },
+    });
+  }
+
+  deleteProxy(proxyId: string, force = false): Promise<ProxyOverview> {
+    return this.request(
+      `/api/proxies/${encodeURIComponent(proxyId)}${force ? "?force=true" : ""}`,
+      { method: "DELETE" },
+    );
+  }
+
+  testProxy(payload: ProxyTestPayload): Promise<ProxyTestResult> {
+    return this.request("/api/proxies/test", { method: "POST", body: payload });
+  }
+
+  setProviderProxy(providerId: string, payload: SetProviderProxyPayload): Promise<SetProviderProxyResult> {
+    return this.request(`/api/proxies/providers/${encodeURIComponent(providerId)}`, {
+      method: "PUT",
+      body: payload,
+    });
+  }
+
   async testProvider(providerId: string): Promise<ProviderProbeReport | ProviderProbeFailure> {
     const resp = await fetch(`${this.base}/api/telemetry/providers/test`, {
       method: "POST",
@@ -653,11 +709,19 @@ export class HttpGatewayClient implements GatewayClient {
 /** The gateway's error message for a failed response, or its status line. */
 async function failureOf(resp: Response): Promise<ApiError> {
   let detail = `HTTP ${resp.status}`;
+  let code: string | undefined;
+  let extra: Record<string, unknown> | undefined;
   try {
-    const body = (await resp.json()) as { error?: { message?: string } };
-    if (body.error?.message) detail = body.error.message;
+    const body = (await resp.json()) as { error?: Record<string, unknown> };
+    const err = body.error;
+    if (err) {
+      if (typeof err.message === "string") detail = err.message;
+      if (typeof err.code === "string") code = err.code;
+      const { message: _m, code: _c, type: _t, ...rest } = err;
+      extra = rest;
+    }
   } catch {
     // Non-JSON error body: the status line is all we have.
   }
-  return new ApiError(resp.status, detail);
+  return new ApiError(resp.status, detail, code, extra);
 }

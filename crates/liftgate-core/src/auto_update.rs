@@ -13,7 +13,7 @@ pub use liftgate_auto_update::{
 use liftgate_auto_update::{
     ChildGroupSupervisor, Fleet, FleetSwitchSnapshot, FleetUpdateBackend, ProbedTargetInfo,
     SweepStatus, TargetSelectionError, build_target_telemetry_rows, persist_target_result_file,
-    probe_all_targets_concurrently, run_harness_target_pass,
+    probe_all_targets_concurrently, run_harness_target_pass_with_proxy,
 };
 use liftgate_executable_path::canonicalize_clean;
 use liftgate_server::{
@@ -40,10 +40,7 @@ use crate::cli::{
 use crate::daemon;
 use crate::desktop;
 use crate::error::CliError;
-use crate::state::{
-    LiftgateSettings, StatePaths, now_unix_ms, resolve_effective_agy_bin,
-    resolve_effective_agy_proxy,
-};
+use crate::state::{LiftgateSettings, StatePaths, now_unix_ms, resolve_effective_agy_bin};
 use crate::upgrade::{self, IdleSelfUpgradeOutcome, SemVer};
 
 const DAEMON_RESPAWN_WAIT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -242,7 +239,7 @@ pub async fn inspect_auto_update_status_cached(
     };
 
     let probed = cache
-        .get_or_probe_with(force_reprobe, || probe_host_targets(&settings))
+        .get_or_probe_with(force_reprobe, || probe_host_targets(state_paths, &settings))
         .await;
     let targets = build_target_telemetry_rows(
         settings.auto_update_switches(),
@@ -293,11 +290,15 @@ pub async fn execute_manual_auto_update_run(
 /// Runs a manual check or update for a single `target` and persists its outcome in `auto-update-state.json`.
 pub async fn run_manual_single_target(
     state_paths: &StatePaths,
-    _settings: &LiftgateSettings,
+    settings: &LiftgateSettings,
     target: AutoUpdateTarget,
     check_only: bool,
 ) -> SingleTargetRunResult {
     let now = now_unix_ms();
+    let default_proxy = state_paths
+        .resolve_effective_default_proxy(None, settings)
+        .ok()
+        .flatten();
     let res = match target {
         AutoUpdateTarget::Liftgate => run_manual_lg_target(state_paths, check_only).await,
         AutoUpdateTarget::Agy => run_manual_agy_target(state_paths, check_only).await,
@@ -308,8 +309,14 @@ pub async fn run_manual_single_target(
         | AutoUpdateTarget::Pi
         | AutoUpdateTarget::Dsh => {
             let (_stop_tx, stop_rx) = watch::channel(false);
-            run_harness_target_pass(target, check_only, &ServerProcessGroupSupervisor, &stop_rx)
-                .await
+            run_harness_target_pass_with_proxy(
+                target,
+                check_only,
+                default_proxy.as_ref(),
+                &ServerProcessGroupSupervisor,
+                &stop_rx,
+            )
+            .await
         }
     };
 
@@ -503,12 +510,25 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
         &self.supervisor
     }
 
+    fn default_proxy(&self) -> Option<liftgate_types::config::ProxyUrl> {
+        self.telemetry
+            .provider_registry()
+            .default_proxy()
+            .or_else(|| {
+                let settings = self.state_paths.read_settings().unwrap_or_default();
+                self.state_paths
+                    .resolve_effective_default_proxy(None, &settings)
+                    .ok()
+                    .flatten()
+            })
+    }
+
     async fn probe_lg_and_agy(
         &self,
         _switches: FleetSwitchSnapshot,
     ) -> (ProbedTargetInfo, ProbedTargetInfo) {
         let settings = self.state_paths.read_settings().unwrap_or_default();
-        probe_lg_and_agy_infos(&settings).await
+        probe_lg_and_agy_infos(&self.state_paths, &settings).await
     }
 
     async fn run_idle_lg_pass(
@@ -556,6 +576,7 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
 }
 
 async fn probe_lg_and_agy_infos(
+    state_paths: &StatePaths,
     settings: &LiftgateSettings,
 ) -> (ProbedTargetInfo, ProbedTargetInfo) {
     let lg_info = ProbedTargetInfo {
@@ -564,7 +585,10 @@ async fn probe_lg_and_agy_infos(
             .map(|p| canonicalize_clean(&p).display().to_string()),
         installed_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
     };
-    let proxy = resolve_effective_agy_proxy(None, settings).ok().flatten();
+    let proxy = state_paths
+        .resolve_effective_default_proxy(None, settings)
+        .ok()
+        .flatten();
     let agy_info = match resolve_effective_agy_bin(None, settings) {
         Some(bin) => {
             let ver = probe_agy_version(&bin, proxy.as_ref()).await;
@@ -579,6 +603,7 @@ async fn probe_lg_and_agy_infos(
 }
 
 async fn probe_host_targets(
+    state_paths: &StatePaths,
     settings: &LiftgateSettings,
 ) -> [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] {
     let lg_info = ProbedTargetInfo {
@@ -587,7 +612,10 @@ async fn probe_host_targets(
             .map(|p| canonicalize_clean(&p).display().to_string()),
         installed_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
     };
-    let proxy = resolve_effective_agy_proxy(None, settings).ok().flatten();
+    let proxy = state_paths
+        .resolve_effective_default_proxy(None, settings)
+        .ok()
+        .flatten();
     let agy_bin = resolve_effective_agy_bin(None, settings);
     let agy_fut = async move {
         match agy_bin {
@@ -759,8 +787,14 @@ async fn execute_idle_lg_pass(
     };
 
     let mut upg_args = UpgradeArgs::default();
+    let effective_proxy = telemetry.provider_registry().default_proxy().or_else(|| {
+        state_paths
+            .resolve_effective_default_proxy(None, settings)
+            .ok()
+            .flatten()
+    });
     if upg_args.proxy.is_none()
-        && let Some(px) = &settings.agy_proxy
+        && let Some(px) = &effective_proxy
     {
         upg_args.proxy = Some(px.as_str().to_owned());
     }
@@ -914,7 +948,17 @@ async fn execute_idle_agy_pass(
         };
     };
 
-    let proxy = live_client.agy_proxy().cloned();
+    let proxy = telemetry
+        .provider_registry()
+        .default_proxy()
+        .or_else(|| {
+            let settings = state_paths.read_settings().unwrap_or_default();
+            state_paths
+                .resolve_effective_default_proxy(None, &settings)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| live_client.agy_proxy().cloned());
     let bin_path = live_client.binary_path().to_path_buf();
     let manifest = match fetch_agy_manifest(
         opts.agy_manifest_base_url.as_deref(),
@@ -979,6 +1023,7 @@ async fn execute_idle_agy_pass(
         pool,
         &prev_str,
         &manifest,
+        proxy.as_ref(),
         move || {
             evaluate_idle_gate(
                 &paths_ref,

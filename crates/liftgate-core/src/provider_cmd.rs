@@ -14,7 +14,7 @@ use liftgate_server::provider_runtime::{
     ProviderProbeReport, ProviderRegistryError, ProviderRuntimeRegistry, ProviderSnapshot,
     RemovedStateDir,
 };
-use liftgate_types::config::{ModelId, ProxyUrl};
+use liftgate_types::config::{ModelId, ProxyId, ProxyUrl};
 use liftgate_types::provider::{
     ApiKeySource, OptimizationMode, OptimizationPolicy, ProviderCapabilities, ProviderDriverKind,
     ProviderId, ProviderProfileConfig, context_limits_for_driver,
@@ -32,8 +32,7 @@ use crate::client::GatewayClient;
 use crate::daemon::{is_pid_alive, resolve_client_api_key};
 use crate::error::{CliError, GatewayTransportError};
 use crate::state::{
-    EffectiveTargetMode, StatePaths, resolve_effective_agy_bin, resolve_effective_agy_proxy,
-    resolve_effective_target_mode,
+    EffectiveTargetMode, StatePaths, resolve_effective_agy_bin, resolve_effective_target_mode,
 };
 
 const MAX_STDIN_SECRET_BYTES: u64 = 16 * 1024;
@@ -339,11 +338,15 @@ fn load_local_registry_with_proxy(
     proxy: Option<&str>,
 ) -> Result<ProviderRuntimeRegistry, CliError> {
     let settings = state_paths.read_settings()?;
-    let default_proxy = resolve_effective_agy_proxy(proxy, &settings)?;
-    ProviderRuntimeRegistry::load_from_dir(
+    let runtime_override = match proxy.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => Some(state_paths.resolve_effective_default_proxy(Some(raw), &settings)?),
+        None => None,
+    };
+    ProviderRuntimeRegistry::load_from_dir_with_override(
         state_paths.root(),
         &ModelId::fallback_primary(),
-        default_proxy,
+        settings.agy_proxy,
+        runtime_override,
     )
     .map_err(registry_error)
 }

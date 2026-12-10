@@ -184,6 +184,28 @@ export function InstancePanel({
     ],
     [t.endpoint, p.endpoint ?? t.localCli, p.endpoint ?? undefined],
     [t.credentials, <CredentialLabel source={p.auth_source} />],
+    [
+      t.proxyFact,
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <span>
+          {p.force_direct_proxy ? (
+            t.proxyDirectLabel
+          ) : p.proxy_id ? (
+            <>
+              <code className="lg-num">{p.proxy_id}</code>
+              {p.effective_proxy && <span className="text-fg-3"> · {p.effective_proxy}</span>}
+            </>
+          ) : p.configured_proxy ? (
+            <code className="lg-num">{p.configured_proxy}</code>
+          ) : (
+            t.proxyFollowDefault(p.effective_proxy ?? null)
+          )}
+        </span>
+        <a href="#/proxies" className="text-[12px] text-accent hover:underline">
+          {t.proxyManageLink}
+        </a>
+      </span>,
+    ],
   ];
   if (p.data_dir) facts.push([t.profileDir, p.data_dir, p.data_dir]);
 

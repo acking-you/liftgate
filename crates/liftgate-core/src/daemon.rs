@@ -33,7 +33,7 @@ use crate::harness::{
 use crate::serve::{ENV_ALLOW_NO_AGY, ENV_SHUTDOWN_TOKEN, active_embedded_ui};
 use crate::state::{
     DaemonPhase, DaemonState, EffectiveTargetMode, StatePaths, format_connect_url, now_unix_ms,
-    resolve_effective_agy_auto_update, resolve_effective_agy_bin, resolve_effective_agy_proxy,
+    resolve_effective_agy_auto_update, resolve_effective_agy_bin,
     resolve_effective_capture_full_context, resolve_effective_lg_auto_update,
     resolve_effective_low_cache_capture_payload, resolve_effective_low_cache_threshold_bps,
     resolve_effective_max_context_capture_mib, resolve_effective_max_context_captures,
@@ -189,7 +189,8 @@ pub(crate) async fn start_locked(
     control: File,
 ) -> Result<DaemonStartOutcome, CliError> {
     let settings = state_paths.read_settings()?;
-    let effective_proxy = resolve_effective_agy_proxy(serve.agy_proxy.as_deref(), &settings)?;
+    let effective_proxy =
+        state_paths.resolve_effective_default_proxy(serve.agy_proxy.as_deref(), &settings)?;
     let effective_auto_update = resolve_effective_agy_auto_update(
         serve.agy_auto_update,
         serve.no_agy_auto_update,

@@ -183,6 +183,18 @@ pub struct ProviderTelemetrySummary {
     /// variable or stored key. Only which instances match is reported, never the credential.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares_sign_in_with: Vec<String>,
+    /// Named proxy entry ID bound to this instance (`None` when inheriting default, custom URL, or direct).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_id: Option<String>,
+    /// Redacted custom inline proxy URL configured directly on this instance, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configured_proxy: Option<String>,
+    /// Whether this instance explicitly bypasses any default proxy to connect directly.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force_direct_proxy: bool,
+    /// Redacted effective proxy URL currently active for this instance (`None` = direct connection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_proxy: Option<String>,
 }
 
 /// Request-time readiness of a configured provider, shared by `lg provider`, `lg top` and the dashboard.

@@ -1,3 +1,6 @@
+use liftgate_proxy_registry::ProxyRegistryConfig;
+use liftgate_types::config::ProxyId;
+
 use super::*;
 
 // ============================================================================
@@ -34,15 +37,22 @@ pub async fn execute_proxy(
     args: &ProxyArgs,
 ) -> Result<ProxyOutcome, CliError> {
     let mut settings = state_paths.read_settings()?;
-    let previous_proxy = settings.agy_proxy.clone();
+    let mut proxy_reg = ProxyRegistryConfig::load_from_path_or_legacy(
+        &state_paths.proxies_file(),
+        settings.agy_proxy.clone(),
+    )
+    .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
+    let previous_proxy = proxy_reg.default_url();
     let mut mutated = false;
 
     if args.off {
-        settings.agy_proxy = None;
+        let _ = proxy_reg.set_default_url(None);
         mutated = true;
     } else if args.from_system {
         let detected = detect_system_proxy_url().ok_or(CliError::NoSystemProxyDetected)?;
-        settings.agy_proxy = Some(ProxyUrl::try_new(detected)?);
+        proxy_reg
+            .set_default_url(Some(ProxyUrl::try_new(detected)?))
+            .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
         mutated = true;
     } else if let Some(raw_target) = args
         .target
@@ -51,19 +61,34 @@ pub async fn execute_proxy(
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("status"))
     {
         if is_proxy_disable_keyword(raw_target) {
-            settings.agy_proxy = None;
+            let _ = proxy_reg.set_default_url(None);
             mutated = true;
         } else if raw_target.eq_ignore_ascii_case("system") {
             let detected = detect_system_proxy_url().ok_or(CliError::NoSystemProxyDetected)?;
-            settings.agy_proxy = Some(ProxyUrl::try_new(detected)?);
+            proxy_reg
+                .set_default_url(Some(ProxyUrl::try_new(detected)?))
+                .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
+            mutated = true;
+        } else if let Ok(pid) = ProxyId::try_new(raw_target)
+            && proxy_reg.get(&pid).is_some()
+        {
+            proxy_reg
+                .set_default_id(Some(&pid))
+                .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
             mutated = true;
         } else {
-            settings.agy_proxy = Some(ProxyUrl::try_new(raw_target)?);
+            proxy_reg
+                .set_default_url(Some(ProxyUrl::try_new(raw_target)?))
+                .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
             mutated = true;
         }
     }
 
     if mutated {
+        settings.agy_proxy = proxy_reg.default_url();
+        proxy_reg
+            .save_to_path(&state_paths.proxies_file())
+            .map_err(|err| CliError::ProviderRegistry { source: err.into() })?;
         state_paths.write_settings(&settings)?;
         crate::auto_update::sync_daemon_state_toggles(state_paths, &settings);
     }
@@ -72,12 +97,13 @@ pub async fn execute_proxy(
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
-    let effective_proxy = resolve_effective_agy_proxy(env_override_raw.as_deref(), &settings)?;
+    let effective_proxy =
+        state_paths.resolve_effective_default_proxy(env_override_raw.as_deref(), &settings)?;
 
     let mut daemon_restarted = false;
     if mutated
         && !args.no_restart
-        && previous_proxy != settings.agy_proxy
+        && previous_proxy != proxy_reg.default_url()
         && let Some(d) = state_paths.read_daemon()?
         && daemon::is_pid_alive(d.pid)
     {
@@ -110,7 +136,7 @@ pub async fn execute_proxy(
 
     Ok(ProxyOutcome {
         updated: mutated,
-        configured_proxy: settings.agy_proxy,
+        configured_proxy: proxy_reg.default_url(),
         env_override: env_override_raw,
         effective_proxy,
         ambient_system_proxy: detect_system_proxy_url(),
