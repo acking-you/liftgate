@@ -13,10 +13,11 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::OwnedMutexGuard;
 use tokio::task::JoinError;
 use tokio::time::Instant;
+use tokio_util::task::TaskTracker;
 
 use crate::desktop::{self, DesktopSignIn, SealedSignIn};
 use crate::error::GrokBotAuthError;
-use crate::oauth::{self, RefreshFailure, jitter};
+use crate::oauth::{self, RefreshFailure, Renewed, jitter};
 use crate::safe_storage::{self, OpenError, SafeStorageKey};
 use crate::vault::{StoredGrokBotCredentials, claims};
 
@@ -33,6 +34,10 @@ const KEY_BACKOFF: (Duration, Duration) = (Duration::from_secs(60), Duration::fr
 const KEY_RELOAD: Duration = Duration::from_secs(60);
 /// Vault values one stored sign-in is known by: the one read and those its refreshes wrote.
 const LINEAGE: usize = 4;
+/// Access tokens remembered as rejected, per instance.
+const REJECTED_TOKENS: usize = 4;
+/// Refresh tokens whose outcome is kept for the other instances holding a copy of them.
+const SPENT_TOKENS: usize = 64;
 
 /// Called after a refresh of a stored sign-in with the instance ID, the vault value the caller was
 /// last known to store for it and the new vault JSON. The caller stores the new value only while
@@ -98,21 +103,25 @@ impl fmt::Debug for GrokBotAuthSession {
     }
 }
 
-/// Grok Bot sessions by instance. Each instance renews at most once at a time; a renewal runs
-/// in a task of its own that owns the instance's state, so a caller that goes away loses
-/// neither a rotated refresh token nor a keychain answer.
+/// Grok Bot sessions by instance. Each instance renews at most once at a time, and instances
+/// holding a copy of one stored sign-in (forks) send each refresh token once. A renewal runs in
+/// a task of its own that owns the instance's state, so a caller that goes away loses neither
+/// a rotated refresh token nor a keychain answer.
 pub struct GrokBotAuthCache {
     slots: Mutex<HashMap<String, Arc<Slot>>>,
     keys: Arc<KeyStore>,
+    spent: Arc<Spent>,
+    /// Renewals in flight, which shutdown waits for (see [`Self::finish_renewals`]).
+    renewals: TaskTracker,
     on_refresh: Option<VaultRefreshHook>,
 }
 
 /// One instance's sign-in.
 struct Slot {
     state: Arc<tokio::sync::Mutex<State>>,
-    /// The last access token a request found rejected. Kept apart from `state`, so a renewal
-    /// that started before the rejection cannot clear it.
-    rejected: Mutex<Option<Digest>>,
+    /// The access tokens requests found rejected, newest last. Kept apart from `state`, so a
+    /// renewal that started before a rejection cannot clear it.
+    rejected: Mutex<VecDeque<Digest>>,
 }
 
 type Digest = [u8; 32];
@@ -172,6 +181,8 @@ impl GrokBotAuthCache {
         Self {
             slots: Mutex::default(),
             keys: Arc::default(),
+            spent: Arc::default(),
+            renewals: TaskTracker::new(),
             on_refresh,
         }
     }
@@ -186,11 +197,12 @@ impl GrokBotAuthCache {
     ) -> Result<GrokBotAuthSession, GrokBotAuthError> {
         let slot = self.slot(&req.instance_id);
         let mut state = Arc::clone(&slot.state).lock_owned().await;
-        let plan = plan(&mut state, req, slot.rejected(), now_ms(), Instant::now())?;
+        let plan = plan(&mut state, req, &slot.rejected(), now_ms(), Instant::now())?;
         let renewal = |state| Renewal {
             state,
             slot,
             keys: Arc::clone(&self.keys),
+            spent: Arc::clone(&self.spent),
             on_refresh: self.on_refresh.clone(),
             req: req.clone(),
         };
@@ -198,24 +210,40 @@ impl GrokBotAuthCache {
             Plan::Serve(session) => return Ok(session),
             Plan::ReadDesktop { source_dir } => {
                 let renewal = renewal(state);
-                tokio::spawn(async move { renewal.read_desktop(source_dir).await })
+                self.renewals
+                    .spawn(async move { renewal.read_desktop(source_dir).await })
             }
             Plan::Refresh {
                 vault,
                 refresh_token,
             } => {
                 let renewal = renewal(state);
-                tokio::spawn(async move { renewal.refresh(*vault, refresh_token).await })
+                self.renewals
+                    .spawn(async move { renewal.refresh(*vault, refresh_token).await })
             }
         };
         renew.await.unwrap_or_else(|join| Err(joined(join)))
+    }
+
+    /// Waits up to `within` for the renewals in flight, so a rotated refresh token reaches the
+    /// hook before the runtime stops.
+    pub async fn finish_renewals(&self, within: Duration) {
+        self.renewals.close();
+        let _ = tokio::time::timeout(within, self.renewals.wait()).await;
     }
 
     /// Records that requests with `rejected_access_token` were refused (HTTP 401, Connect
     /// `unauthenticated`), so `instance_id`'s next resolve renews instead of serving it.
     pub fn note_unauthenticated(&self, instance_id: &str, rejected_access_token: &str) {
         if let Some(slot) = self.slots().get(instance_id) {
-            *lock(&slot.rejected) = Some(digest(rejected_access_token));
+            let token = digest(rejected_access_token);
+            let mut rejected = lock(&slot.rejected);
+            if !rejected.contains(&token) {
+                if rejected.len() >= REJECTED_TOKENS {
+                    rejected.pop_front();
+                }
+                rejected.push_back(token);
+            }
         }
     }
 
@@ -260,8 +288,41 @@ impl GrokBotAuthCache {
 }
 
 impl Slot {
-    fn rejected(&self) -> Option<Digest> {
-        *lock(&self.rejected)
+    fn rejected(&self) -> Vec<Digest> {
+        lock(&self.rejected).iter().copied().collect()
+    }
+}
+
+/// What sending one refresh token got.
+#[derive(Clone)]
+enum Spend {
+    Renewed(Renewed),
+    Refused(GrokBotAuthError),
+}
+
+/// What sending one refresh token got, once it was sent; held while it is being sent.
+type SpendCell = Arc<tokio::sync::Mutex<Option<Spend>>>;
+
+/// Recent refresh tokens and what sending them got, for every instance holding a copy.
+#[derive(Default)]
+struct Spent {
+    tokens: Mutex<VecDeque<(Digest, SpendCell)>>,
+}
+
+impl Spent {
+    /// `refresh_token`'s outcome, made empty if new (the oldest forgotten when full).
+    fn cell(&self, refresh_token: &str) -> SpendCell {
+        let key = digest(refresh_token);
+        let mut tokens = lock(&self.tokens);
+        if let Some((_, cell)) = tokens.iter().find(|(known, _)| *known == key) {
+            return Arc::clone(cell);
+        }
+        if tokens.len() >= SPENT_TOKENS {
+            tokens.pop_front();
+        }
+        let cell = Arc::default();
+        tokens.push_back((key, Arc::clone(&cell)));
+        cell
     }
 }
 
@@ -269,7 +330,7 @@ impl Slot {
 fn plan(
     state: &mut State,
     req: &GrokBotAuthRequest,
-    rejected: Option<Digest>,
+    rejected: &[Digest],
     now_ms: u64,
     now: Instant,
 ) -> Result<Plan, GrokBotAuthError> {
@@ -360,32 +421,36 @@ struct Renewal {
     state: OwnedMutexGuard<State>,
     slot: Arc<Slot>,
     keys: Arc<KeyStore>,
+    spent: Arc<Spent>,
     on_refresh: Option<VaultRefreshHook>,
     req: GrokBotAuthRequest,
 }
 
 impl Renewal {
     /// Reads Grok Bot.app's sign-in again; an expired or rejected token is the app's to renew.
+    /// A read that fails (say, while the app rewrites the file) keeps a token that is still good.
     async fn read_desktop(
         mut self,
         source_dir: Option<PathBuf>,
     ) -> Result<GrokBotAuthSession, GrokBotAuthError> {
-        let wanted = source_dir.clone();
-        let (dir, sealed) = desktop::off_worker(move || {
-            let dir = desktop::user_data_dir(wanted.as_deref()).ok_or_else(|| {
-                GrokBotAuthError::DesktopSignedOut {
-                    path: PathBuf::from(desktop::SECRETS_FILE),
-                }
-            })?;
-            let sealed = desktop::read_sealed(&dir)?;
-            Ok::<_, GrokBotAuthError>((dir, sealed))
-        })
-        .await??;
         let DesktopSignIn {
             session,
             expires_at_ms,
-        } = self.keys.open(&dir, &sealed).await?;
-        let valid = usable(&session, expires_at_ms, self.slot.rejected(), now_ms());
+        } = match self.read_sign_in(source_dir.clone()).await {
+            Ok(read) => read,
+            Err(err) => {
+                let rejected = self.slot.rejected();
+                if let State::Desktop(cached) = &mut *self.state
+                    && cached.source_dir == source_dir
+                    && usable(&cached.session, cached.expires_at_ms, &rejected, now_ms())
+                {
+                    cached.read_at = Instant::now();
+                    return Ok(cached.session.clone());
+                }
+                return Err(err);
+            }
+        };
+        let valid = usable(&session, expires_at_ms, &self.slot.rejected(), now_ms());
         *self.state = State::Desktop(DesktopState {
             source_dir,
             session: session.clone(),
@@ -399,21 +464,61 @@ impl Renewal {
         }
     }
 
+    /// Grok Bot.app's sign-in, read from its file and opened with the OS key.
+    async fn read_sign_in(
+        &self,
+        source_dir: Option<PathBuf>,
+    ) -> Result<DesktopSignIn, GrokBotAuthError> {
+        let (dir, sealed) = desktop::off_worker(move || {
+            let dir = desktop::user_data_dir(source_dir.as_deref()).ok_or_else(|| {
+                GrokBotAuthError::DesktopSignedOut {
+                    path: PathBuf::from(desktop::SECRETS_FILE),
+                }
+            })?;
+            let sealed = desktop::read_sealed(&dir)?;
+            Ok::<_, GrokBotAuthError>((dir, sealed))
+        })
+        .await??;
+        self.keys.open(&dir, &sealed).await
+    }
+
     /// Sends the refresh grant and keeps what it answered: new tokens (reported to the hook),
-    /// a refusal, or a backoff.
+    /// a refusal, or a backoff. Another instance holding a copy of this sign-in may have sent
+    /// the refresh token already: its newer tokens, or Cursor's refusal, are taken as they are.
     async fn refresh(
         mut self,
         mut vault: VaultState,
         refresh_token: String,
     ) -> Result<GrokBotAuthSession, GrokBotAuthError> {
         let req = &self.req;
-        let outcome = oauth::refresh(
-            &req.api_url,
-            &refresh_token,
-            req.proxy.clone(),
-            req.force_direct_proxy,
-        )
-        .await;
+        let cell = self.spent.cell(&refresh_token);
+        let mut spend = cell.lock().await;
+        let rejected = self.slot.rejected();
+        let newer = |renewed: &Renewed| {
+            renewed.access_token != vault.creds.access_token
+                && !rejected.contains(&digest(&renewed.access_token))
+                && !renew_due(claims(&renewed.access_token).expires_at_ms, now_ms())
+        };
+        let outcome = match spend.as_ref() {
+            Some(Spend::Renewed(renewed)) if newer(renewed) => Ok(renewed.clone()),
+            Some(Spend::Refused(error)) => Err(RefreshFailure::Refused(error.clone())),
+            Some(Spend::Renewed(_)) | None => {
+                let outcome = oauth::refresh(
+                    &req.api_url,
+                    &refresh_token,
+                    req.proxy.clone(),
+                    req.force_direct_proxy,
+                )
+                .await;
+                *spend = match &outcome {
+                    Ok(renewed) => Some(Spend::Renewed(renewed.clone())),
+                    Err(RefreshFailure::Refused(error)) => Some(Spend::Refused(error.clone())),
+                    Err(RefreshFailure::Transient(_)) => None,
+                };
+                outcome
+            }
+        };
+        drop(spend);
         let failures = vault.blocked.as_ref().map_or(0, |blocked| blocked.failures);
         let answer = match outcome {
             Ok(renewed) => {
@@ -458,7 +563,7 @@ impl Renewal {
                 if usable(
                     &session,
                     vault.expires_at_ms,
-                    self.slot.rejected(),
+                    &self.slot.rejected(),
                     now_ms(),
                 ) {
                     Ok(session)
@@ -562,10 +667,11 @@ impl KeyStore {
 fn usable(
     session: &GrokBotAuthSession,
     expires_at_ms: Option<u64>,
-    rejected: Option<Digest>,
+    rejected: &[Digest],
     now_ms: u64,
 ) -> bool {
-    rejected != Some(digest(&session.access_token)) && expires_at_ms.is_none_or(|exp| exp > now_ms)
+    !rejected.contains(&digest(&session.access_token))
+        && expires_at_ms.is_none_or(|exp| exp > now_ms)
 }
 
 fn renew_due(expires_at_ms: Option<u64>, now_ms: u64) -> bool {

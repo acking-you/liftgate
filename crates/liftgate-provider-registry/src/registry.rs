@@ -1143,10 +1143,42 @@ impl ProviderRegistry {
         self.write_profile(profile, secret, Write::CreateSignedIn)
     }
 
+    /// Signs the existing instance `id` in: sets its key source to `auth` and, as in
+    /// [`Self::upsert_provider`], its stored secret. The rest of the profile stays as it is now,
+    /// so edits made while the sign-in ran are kept; an instance removed meanwhile is an error.
+    pub fn set_sign_in(
+        &self,
+        id: &ProviderId,
+        auth: ApiKeySource,
+        secret: Option<String>,
+    ) -> Result<(), ProviderRegistryError> {
+        self.commit(|next| {
+            let mut profile = next
+                .config
+                .get(id)
+                .cloned()
+                .ok_or_else(|| unknown_provider(id))?;
+            profile.auth = auth;
+            next.config.upsert(profile);
+            match secret.as_deref().map(str::trim) {
+                Some("") => {
+                    next.credentials.keys.remove(id.as_str());
+                }
+                Some(trimmed) => {
+                    next.credentials
+                        .keys
+                        .insert(id.as_str().to_owned(), trimmed.to_owned());
+                }
+                None => {}
+            }
+            Ok(())
+        })
+    }
+
     /// Replaces `id`'s stored secret with `new` (its sign-in, renewed) only while `id` still signs
     /// in with the stored secret `expected_old`: a sign-in, logout or removal since then wins.
     /// Instances sharing that sign-in (forks holding a copy of it) get `new` too. Whether `id`'s
-    /// secret was replaced.
+    /// secret is `new` now.
     pub fn replace_stored_secret(
         &self,
         id: &ProviderId,
@@ -1158,14 +1190,19 @@ impl ProviderRegistry {
             return Ok(false);
         }
         self.commit(|next| {
-            let holds_old = |p: &ProviderProfileConfig| {
+            let holds = |p: &ProviderProfileConfig, value: &str| {
                 p.auth == ApiKeySource::Stored
                     && next
                         .credentials
                         .keys
                         .get(p.id.as_str())
-                        .is_some_and(|key| key.trim() == expected_old)
+                        .is_some_and(|key| key.trim() == value)
             };
+            // A fork holding a copy of the sign-in may have stored this renewal already.
+            if next.config.get(id).is_some_and(|p| holds(p, new)) {
+                return Ok(true);
+            }
+            let holds_old = |p: &ProviderProfileConfig| holds(p, expected_old);
             if !next.config.get(id).is_some_and(holds_old) {
                 return Ok(false);
             }

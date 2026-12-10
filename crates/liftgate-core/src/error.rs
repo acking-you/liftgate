@@ -963,6 +963,9 @@ fn grok_bot_hint(err: &liftgate_grok_bot_auth::GrokBotAuthError, id: &str, bin: 
         E::TokenExpired | E::SessionRevoked { .. } | E::PkceTimedOut { .. } => {
             format!("Run `{bin} provider login {id}` and finish signing in in the browser.")
         }
+        E::InvalidEndpoint => format!(
+            "Set an http(s) endpoint, such as `{bin} provider add {id} --endpoint https://api2.cursor.sh`, or remove it to use Cursor's."
+        ),
         E::UpstreamHttp { .. } | E::OAuthMalformed { .. } | E::Transport { .. } | E::Stopped => {
             format!(
                 "Check the network and the proxy (`{bin} proxy`), then run `{bin} provider login {id}` again."

@@ -114,5 +114,10 @@ impl GrokBotInstancePool {
         }
         self.retiring.close();
         self.retiring.wait().await;
+        // A refresh token rotated during cleanup is stored before the runtime stops.
+        self.client
+            .auth()
+            .finish_renewals(std::time::Duration::from_secs(5))
+            .await;
     }
 }

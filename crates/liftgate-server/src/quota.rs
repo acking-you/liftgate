@@ -178,14 +178,13 @@ impl PlannedQuotaProbe {
 }
 
 /// Plans the quota read of an enabled instance: its CLI, or Grok Bot's RPC. Grok Bot.app's
-/// sign-in is read (which may show a keychain prompt) only for the active instance, one that
-/// passed a test, or when the read asked for this instance alone (`explicit`).
+/// sign-in is read (which may show a keychain prompt) only for the active instance or one that
+/// passed a test.
 pub(crate) fn plan_quota_probe(
     registry: &ProviderRuntimeRegistry,
     ctx: &QuotaContext,
     profile: &ProviderProfileConfig,
     proxy: Option<&ProxyUrl>,
-    explicit: bool,
 ) -> Option<PlannedQuotaProbe> {
     if !profile.enabled {
         return None;
@@ -203,7 +202,7 @@ pub(crate) fn plan_quota_probe(
     }
     let desktop = profile.auth == ApiKeySource::None;
     let chosen = registry.active_provider() == profile.id || profile.verified_ms.is_some();
-    if desktop && !(explicit || chosen) {
+    if desktop && !chosen {
         return None;
     }
     let credential = registry
@@ -279,14 +278,11 @@ pub async fn read_quota_report(
     // Every read is registered with the cache before anything awaits, so a provider removed
     // meanwhile is forgotten below together with its reads.
     let mut pending = Vec::new();
-    let explicit_only = only.is_some();
     for (profile, proxy) in profiles {
         if !profile.enabled || only.as_ref().is_some_and(|id| *id != profile.id) {
             continue;
         }
-        let Some(planned) =
-            plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref(), explicit_only)
-        else {
+        let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
             continue;
         };
         let revision = launch_revision(&profile, proxy.as_ref());

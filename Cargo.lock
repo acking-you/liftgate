@@ -1231,6 +1231,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tokio",
+ "tokio-util",
  "uuid",
  "windows-sys",
 ]

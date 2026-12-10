@@ -153,6 +153,10 @@ pub async fn poll_pkce_login(
                 }
                 status => return Err(upstream(POLL, &resp, status)),
             },
+            // The URL would show the verifier.
+            Err(PlatformApiError::InvalidUrl { .. }) => {
+                return Err(GrokBotAuthError::InvalidEndpoint);
+            }
             Err(source) => {
                 let transient =
                     source.is_retryable() || matches!(source, PlatformApiError::Timeout { .. });
@@ -196,6 +200,7 @@ fn delivered(body: &str) -> Result<StoredGrokBotCredentials, GrokBotAuthError> {
 }
 
 /// Tokens a refresh grant issued. Cursor may keep the refresh token, or rotate it.
+#[derive(Clone)]
 pub(crate) struct Renewed {
     pub(crate) access_token: String,
     pub(crate) refresh_token: Option<String>,
@@ -250,8 +255,9 @@ pub(crate) async fn refresh(
                 status,
             }));
         }
+        // A proxy or a challenge page answers 403 too: tried again after a backoff.
         403 => {
-            return Err(RefreshFailure::Refused(GrokBotAuthError::PolicyRefused {
+            return Err(RefreshFailure::Transient(GrokBotAuthError::PolicyRefused {
                 status: 403,
             }));
         }

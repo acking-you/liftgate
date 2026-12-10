@@ -21,6 +21,8 @@ struct Session {
     opened: Option<(LoginSessionId, LoginStatus)>,
     /// Set once the instance exists: from then on a cancel no longer stops the sign-in.
     committed: std::sync::atomic::AtomicBool,
+    /// Set once the run recorded how it ended; an interrupt after that changes nothing.
+    concluded: std::sync::atomic::AtomicBool,
 }
 
 impl Session {
@@ -33,17 +35,26 @@ impl Session {
             root,
             opened,
             committed: std::sync::atomic::AtomicBool::new(false),
+            concluded: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     /// Records `state`; a cancelled sign-in reports nothing but that.
     fn record(&self, state: LoginState, message: Option<String>) {
+        if state.is_final() {
+            self.concluded
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         let Some((id, base)) = &self.opened else {
             return;
         };
         if state == LoginState::Cancelled || !self.cancelled() {
             let _ = login::save(&self.root, id, &base.clone().at(state, message));
         }
+    }
+
+    fn concluded(&self) -> bool {
+        self.concluded.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether the dashboard has cancelled the sign-in while it can still stop.
@@ -89,7 +100,9 @@ pub(super) async fn login_provider(
 ) -> Result<ProviderLoginReport, CliError> {
     let session = Session::open(state_paths, args.session.as_deref());
     let outcome = sign_in(state_paths, link, &args, secret, &session, on_browser_login).await;
-    if let Err(err) = &outcome {
+    if let Err(err) = &outcome
+        && !session.concluded()
+    {
         let state = match err {
             CliError::LoginCancelled { .. } => LoginState::Cancelled,
             CliError::LoginNotVerified { .. } => LoginState::SavedUnverified,
@@ -302,8 +315,10 @@ impl LoginRun<'_> {
                 return Err(CliError::LoginCancelled { id: id.to_string() });
             }
         } else if mode != LoginMode::Cli {
+            // Only the sign-in changes: edits made while it ran stay, and an instance removed
+            // meanwhile stays removed.
             self.reg
-                .upsert_provider(profile.clone(), secret_to_store)
+                .set_sign_in(&id, profile.auth.clone(), secret_to_store)
                 .map_err(registry_error)?;
         }
         let _ = liftgate_resumable_sessions::forget_provider_in_file(
@@ -321,11 +336,12 @@ impl LoginRun<'_> {
             self.session.record(LoginState::Testing, None);
             let row = probe_one(self.link, Some(self.reg), self.state_paths, &id).await;
             let (state, message) = self.settle(&id, &row)?;
-            sync = self.link.sync_local_change().await;
             if state == LoginState::Failed {
                 note.clone_from(&message);
             }
+            // The verdict stands even if the reload below is interrupted.
             self.session.record(state, message);
+            sync = self.link.sync_local_change().await;
             Some(row)
         };
         Ok(ProviderLoginReport {
@@ -382,6 +398,14 @@ impl LoginRun<'_> {
     /// instance's endpoint. The vault value it signed in with.
     async fn browser_sign_in(&self, profile: &ProviderProfileConfig) -> Result<String, CliError> {
         let id = profile.id.as_str();
+        // Checked before the browser opens: the sign-in could not finish anyway.
+        let api_url = profile.effective_endpoint().unwrap_or_default().trim();
+        if !(api_url.starts_with("https://") || api_url.starts_with("http://")) {
+            return Err(CliError::GrokBotAuth {
+                id: id.to_owned(),
+                source: liftgate_grok_bot_auth::GrokBotAuthError::InvalidEndpoint,
+            });
+        }
         let login = liftgate_grok_bot_auth::prepare_pkce_login();
         let browser_opened = !cfg!(test) && crate::daemon::open_browser(&login.login_url).is_ok();
         if let Some(hook) = self.on_browser_login {
@@ -396,7 +420,6 @@ impl LoginRun<'_> {
             force_direct_proxy: profile.force_direct_proxy,
             ..liftgate_grok_bot_auth::PkcePollOptions::default()
         };
-        let api_url = profile.effective_endpoint().unwrap_or_default();
         let poll = liftgate_grok_bot_auth::poll_pkce_login(api_url, &login, &options);
         tokio::pin!(poll);
         loop {

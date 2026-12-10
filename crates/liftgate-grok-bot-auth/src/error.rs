@@ -89,6 +89,11 @@ pub enum GrokBotAuthError {
     #[error("the browser sign-in did not finish within {secs} s")]
     PkceTimedOut { secs: u64 },
 
+    /// The instance's endpoint is not an `http(s)://` URL. The URL is left out: the browser
+    /// sign-in's would hold its verifier.
+    #[error("the Grok Bot endpoint is not an http(s) URL")]
+    InvalidEndpoint,
+
     /// The runtime stopped while the sign-in was being resolved.
     #[error("the gateway stopped while resolving the Grok Bot sign-in")]
     Stopped,
@@ -99,10 +104,14 @@ impl GrokBotAuthError {
     #[must_use]
     pub fn error_class(&self) -> ErrorClass {
         match self {
+            // Only Grok Bot.app renews its token, out of sight here: a short cooldown, not one
+            // that waits for a sign-in through liftgate. A failed read is usually the app
+            // rewriting the file.
+            Self::DesktopSessionExpired | Self::DesktopFile { .. } => {
+                ErrorClass::UpstreamUnavailable
+            }
             Self::MissingCredentials { .. }
             | Self::DesktopSignedOut { .. }
-            | Self::DesktopSessionExpired
-            | Self::DesktopFile { .. }
             | Self::DesktopSecretsMalformed { .. }
             | Self::VaultMalformed { .. }
             | Self::TokenExpired
@@ -122,6 +131,7 @@ impl GrokBotAuthError {
                 _ => ErrorClass::InvalidRequest,
             },
             Self::OAuthMalformed { .. } => ErrorClass::Protocol,
+            Self::InvalidEndpoint => ErrorClass::InvalidRequest,
             Self::Transport { source, .. } => transport_failure(source).0,
             Self::PkceTimedOut { .. } => ErrorClass::Timeout,
             Self::Stopped => ErrorClass::Connection,
@@ -146,6 +156,7 @@ impl GrokBotAuthError {
             | Self::PolicyRefused { .. }
             | Self::OAuthMalformed { .. }
             | Self::PkceTimedOut { .. }
+            | Self::InvalidEndpoint
             | Self::Stopped => None,
         }
     }
@@ -168,6 +179,7 @@ impl GrokBotAuthError {
             | Self::OAuthMalformed { .. }
             | Self::Transport { .. }
             | Self::PkceTimedOut { .. }
+            | Self::InvalidEndpoint
             | Self::Stopped => false,
         }
     }
