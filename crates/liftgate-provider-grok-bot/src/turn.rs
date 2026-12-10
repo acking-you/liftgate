@@ -212,7 +212,10 @@ impl Driver {
                 () = tokio::time::sleep_until(self.turn.deadline) => return Err(self.timed_out()),
                 () = until(self.coalesce) => return self.suspend().await,
                 () = until(self.grace) => {
-                    if let Some(reason) = self.settle().await? {
+                    // News queued while the timer ran is read first: it may not be quiet yet.
+                    if !self.handle_queued().await?
+                        && let Some(reason) = self.settle().await?
+                    {
                         return Ok(reason);
                     }
                     continue;
@@ -224,6 +227,16 @@ impl Driver {
             };
             self.handle(event).await?;
         }
+    }
+
+    /// Handles the events already queued; whether there were any.
+    async fn handle_queued(&mut self) -> Result<bool, End> {
+        let mut any = false;
+        while let Ok(event) = self.rx.try_recv() {
+            any = true;
+            self.handle(event).await?;
+        }
+        Ok(any)
     }
 
     fn stopped(&self) -> End {
