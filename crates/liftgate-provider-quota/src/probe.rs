@@ -342,7 +342,9 @@ pub enum QuotaDriver {
 }
 
 impl QuotaDriver {
-    /// `None` for metered HTTP APIs, which have no plan allowance to read.
+    /// `None` for metered HTTP APIs, which have no plan allowance to read, and for CodeBuddy,
+    /// whose CLI has no interface that reads the account's balance: its quota is only what it
+    /// reports on a refusal (see [`crate::observed`]).
     #[must_use]
     pub const fn for_driver(kind: ProviderDriverKind) -> Option<Self> {
         match kind {
@@ -351,7 +353,8 @@ impl QuotaDriver {
             ProviderDriverKind::GrokAcp => Some(Self::Grok(GrokUsage)),
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
-            | ProviderDriverKind::GoogleGemini => None,
+            | ProviderDriverKind::GoogleGemini
+            | ProviderDriverKind::CodeBuddyAcp => None,
         }
     }
 }

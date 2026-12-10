@@ -29,7 +29,7 @@ Liftgate 是运行在本机的网关，位于编码智能体（Harness）与其�
 
 ## 为什么用 Liftgate
 
-1. **订阅变成安全的 API。** Liftgate 像编辑器一样驱动 Antigravity、Codex 或 Grok Build 订阅的官方智能体 CLI（`agy acp`、`codex app-server`、`grok agent stdio`），Harness 看到的就是一个标准 API。订阅凭据始终留在 CLI 内部，CLI 运行在空目录而不是你的项目里，工具调用都在 Harness 中按其自身权限执行，全程不做任何逆向（[为什么是 ACP](docs/architecture.md#why-acp)）。
+1. **订阅变成安全的 API。** Liftgate 像编辑器一样驱动 Antigravity、Codex、Grok Build 或 WorkBuddy 订阅的官方智能体 CLI（`agy acp`、`codex app-server`、`grok agent stdio`、`codebuddy --acp`），Harness 看到的就是一个标准 API。订阅凭据始终留在 CLI 内部，CLI 运行在空目录而不是你的项目里，工具调用都在 Harness 中按其自身权限执行，全程不做任何逆向（[为什么是 ACP](docs/architecture.md#why-acp)）。
 2. **每个模型在每个 Harness 中都以最佳状态运行。** Liftgate 精简臃肿的系统提示词，把超大工具目录折叠为可检索的命名空间入口，引导各 Harness 的 Code Mode（Codex `exec`、OpenCode `execute`、Oh My Pi `eval`、Pi `codemode`、DeepSeek Harness `run_code`），并在 Harness 执行前修复出错的脚本与补丁。各 Provider 的特殊要求也一并处理，例如 Anthropic 缓存断点、Gemini 思考签名和 `previous_response_id` 历史。`passthrough` 模式原样转发上下文，方便对比（[优化模式](docs/providers.zh-CN.md#优化模式)）。
 3. **全链路追踪驱动持续进化。** 每次工具调用都连同输入、输出和错误一起记录；失败的轮次以及含失败工具调用的轮次会保留完整请求；开启完整上下文捕获后，每一轮都按 Harness 原始输入、Liftgate 改写后、Provider 实际收到的三种形态保存。第 2 点的优化正是依据这些记录（尤其是失败记录）打磨的，每次改进又会产生下一轮的记录，形成持续的递归自我改进（RSI）循环（[监控面板](docs/usage.zh-CN.md#监控面板)）。
 4. **路由由你决定，也看得见。** 路由图把多个实例并列成池（多个订阅、密钥或账号，按权重、按顺序、按负载或按剩余额度分配），并串起兜底层，在你指定的错误类别（例如 `quota_exhausted`）出现时接手请求。路由图可以绑定到某个 Harness，也可以在启动时单独指定。每个会话留在它分到的实例上，改动先放在草稿里、提交后才生效，每个请求都留下去了哪里、为什么去的轨迹。没有你设置的兜底时，`429` 直接在你请求的模型上返回，不会换到别处重试。智能体也能通过 REST 或 MCP 读取并调整自己会话的路由（[路由图](docs/providers.zh-CN.md#路由图)、[路由 API](docs/api.md#routing-api)）。
@@ -152,6 +152,7 @@ Liftgate 是运行在本机的网关，位于编码智能体（Harness）与其�
 | **Google Antigravity**（默认） | 你的订阅，经官方 `agy acp` | `lg agy login` |
 | **Codex** | 你的 ChatGPT 订阅，经官方 `codex app-server` | `-P codex-app-server` |
 | **Grok Build** | 你的 Grok 订阅，经官方 `grok agent stdio` | `-P grok-acp` |
+| **CodeBuddy / WorkBuddy** | 你的 WorkBuddy 或 CodeBuddy 套餐，经官方 `codebuddy --acp` | `-P codebuddy` |
 | **OpenAI**、**Anthropic**、**Gemini** API | 你的 API 密钥 | `-P openai`、`-P anthropic`、`-P gemini` |
 | **任意兼容端点**（vLLM、LM Studio、代理） | 你的端点与密钥 | `lg provider add my-llm --driver openai --endpoint …` |
 

@@ -47,7 +47,8 @@ use liftgate_types::{
     provider::{
         ApiKeySource, OptimizationMode, OptimizationPolicy, PromptCacheSemantics,
         ProviderDriverKind, ProviderFamily, ProviderId, ProviderModelEntry, ProviderProfileConfig,
-        ProviderRegistryConfig, build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
+        ProviderRegistryConfig, build_codebuddy_acp_bridge_rules,
+        build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
         build_native_api_bridge_rules, context_limits_for_driver,
     },
     session_key::{
@@ -386,7 +387,9 @@ impl ProviderRuntimeRegistry {
                 let _ = agy_backend.close_session(&session.session_id).await;
                 report.models_discovered = Some(agy_backend.available_models().len());
             }
-            ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
+            ProviderDriverKind::CodexAppServer
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => {
                 let binary = profile
                     .command
                     .as_ref()

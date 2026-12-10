@@ -65,6 +65,7 @@ const DRIVER_ORDER = [
   "google_gemini",
   "codex_app_server",
   "grok_acp",
+  "codebuddy_acp",
   "agy_acp",
 ] as const;
 
@@ -474,7 +475,15 @@ export function ProviderEditor({
                   id="pe-command"
                   className="lg-input lg-num w-full"
                   value={draft.command}
-                  placeholder={draft.driver === "grok_acp" ? "grok" : draft.driver === "agy_acp" ? "agy" : "codex"}
+                  placeholder={
+                    draft.driver === "grok_acp"
+                      ? "grok"
+                      : draft.driver === "codebuddy_acp"
+                        ? "codebuddy"
+                        : draft.driver === "agy_acp"
+                          ? "agy"
+                          : "codex"
+                  }
                   autoComplete="off"
                   onChange={(ev) => patch({ command: ev.target.value })}
                 />

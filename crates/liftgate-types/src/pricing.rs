@@ -105,6 +105,15 @@ pub struct UsageTokens {
     /// Thinking share of `output`.
     #[serde(default)]
     pub thought: u64,
+    /// Provider credits the requests spent, in thousandths (CodeBuddy's per-request `credit`).
+    /// Not tokens: never part of [`Self::total`] or a price.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub credits_milli: u64,
+}
+
+/// `skip_serializing_if` for a zero count (serde passes a reference).
+const fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl UsageTokens {
@@ -121,6 +130,7 @@ impl UsageTokens {
             } else {
                 usage.output_tokens
             },
+            credits_milli: 0,
         }
     }
 
@@ -141,6 +151,7 @@ impl UsageTokens {
             cache_write: self.cache_write.saturating_add(rhs.cache_write),
             output: self.output.saturating_add(rhs.output),
             thought: self.thought.saturating_add(rhs.thought),
+            credits_milli: self.credits_milli.saturating_add(rhs.credits_milli),
         }
     }
 }
@@ -844,8 +855,13 @@ mod tests {
         assert!((gpt5_mini.input - 0.25).abs() < 1e-9 && (gpt5_mini.output - 2.00).abs() < 1e-9);
         assert!((o4_mini.input - 1.10).abs() < 1e-9 && (o4_mini.output - 4.40).abs() < 1e-9);
 
-        // Every built-in provider's default primary and fast model has a shipped price.
+        // Every built-in provider's default primary and fast model has a shipped price, except
+        // CodeBuddy's stand-in id, which names no model (the CLI keeps its own selection).
         for drv in crate::provider::ProviderDriverKind::ALL {
+            if drv == crate::provider::ProviderDriverKind::CodeBuddyAcp {
+                assert!(family_for_model(drv.default_primary_model()).is_none());
+                continue;
+            }
             let primary = drv.default_primary_model();
             let fast = drv.default_fast_model();
             assert!(

@@ -402,7 +402,7 @@ echo '{"status":"ok","plan":"SuperGrok","period":"weekly","usedPercent":25,"rese
         .collect();
     assert_eq!(
         ids,
-        ["agy", "codex-app-server", "grok-acp"],
+        ["agy", "codex-app-server", "grok-acp", "codebuddy"],
         "HTTP providers are skipped"
     );
 
@@ -445,6 +445,31 @@ echo '{"status":"ok","plan":"SuperGrok","period":"weekly","usedPercent":25,"rese
         10080
     );
     assert_eq!(grok["cached"], false);
+
+    // CodeBuddy Code cannot read its balance: no CLI starts, and only a refusal tells.
+    let codebuddy = &providers[3];
+    assert!(codebuddy.get("snapshot").is_none(), "{codebuddy}");
+    assert_eq!(codebuddy["error"]["kind"], "unsupported");
+    let registry = state.telemetry.provider_registry();
+    liftgate_server::quota::observe_refusal(
+        &state.telemetry,
+        &registry,
+        "codebuddy",
+        &liftgate_provider_stateful::codebuddy::QuotaRefusal {
+            resets_at_unix_ms: Some(u64::MAX / 2),
+            exceeded: Some(liftgate_provider_stateful::codebuddy::QuotaExceeded {
+                consumed: Some(10.0),
+                limit: Some(10.0),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    let (_, seen) = get("/api/telemetry/quota?provider=codebuddy&cache_only=1").await;
+    let seen = &seen["providers"][0];
+    assert_eq!(seen["snapshot"]["blocked"], true, "{seen}");
+    assert_eq!(seen["error"]["kind"], "unsupported");
+    assert!(registry.quota_cache().latest("codebuddy").is_some());
 
     let (_, again) = get("/api/telemetry/quota?provider=grok-acp").await;
     let only = again["providers"].as_array().unwrap();

@@ -93,7 +93,7 @@ export function links(tasks: readonly Routed[]): Link[] {
 }
 
 /** Drivers whose instances sign in through their own CLI: a new instance logs in to an account. */
-export const CLI_DRIVERS: readonly ProviderDriverKind[] = ["agy_acp", "codex_app_server", "grok_acp"];
+export const CLI_DRIVERS: readonly ProviderDriverKind[] = ["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp"];
 /** Drivers of the vendors' own APIs: a new instance gets its own key. */
 export const API_DRIVERS: readonly ProviderDriverKind[] = ["openai_responses", "anthropic_messages", "google_gemini"];
 
@@ -155,7 +155,12 @@ export function leadInstance<P extends LaneSubject & Pick<ProviderTelemetrySumma
 }
 
 /** The command of each local CLI, whose own sign-in an instance never touches. */
-const CLI_COMMANDS: Readonly<Record<string, string>> = { agy_acp: "agy", codex_app_server: "codex", grok_acp: "grok" };
+const CLI_COMMANDS: Readonly<Record<string, string>> = {
+  agy_acp: "agy",
+  codex_app_server: "codex",
+  grok_acp: "grok",
+  codebuddy_acp: "codebuddy",
+};
 
 /** What deleting an instance takes with it and what it leaves; the gateway decides the same way. */
 export interface RemovalPlan {

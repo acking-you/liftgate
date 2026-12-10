@@ -11,6 +11,7 @@ fn tokens(input: u64, cached: u64, output: u64) -> UsageTokens {
         cache_write: 0,
         output,
         thought: 0,
+        credits_milli: 0,
     }
 }
 
@@ -507,6 +508,16 @@ fn ledger_file_round_trips_and_tolerates_layout_changes() {
     let mut ledger = UsageLedger::load(Some(path.clone()), 7);
     ledger.record("gemini-4-neon-high", true, tokens(10, 20, 30), 5 * DAY);
     ledger.record("gpt-oss-120b", false, tokens(1, 2, 3), 6 * DAY);
+    // CodeBuddy's credits ride in the ninth field.
+    ledger.record(
+        "glm-5",
+        true,
+        UsageTokens {
+            credits_milli: 1_250,
+            ..tokens(4, 0, 2)
+        },
+        6 * DAY,
+    );
     let prepared = ledger.prepare_persist().unwrap_or_else(|| panic!("path"));
     let bytes = prepared
         .to_bytes()
@@ -519,14 +530,15 @@ fn ledger_file_round_trips_and_tolerates_layout_changes() {
     before.summary.revision = 0;
     after.summary.revision = 0;
     assert_eq!(after, before);
+    assert_eq!(after.summary.tokens.credits_milli, 1_250);
     let bounds = [4 * DAY, 5 * DAY, 6 * DAY, 7 * DAY];
     assert_eq!(
         restored.series(&prices, &bounds).intervals,
         ledger.series(&prices, &bounds).intervals
     );
 
-    // Short buckets read missing fields as zero, extra fields are ignored, and duplicate
-    // slots merge.
+    // Short buckets read missing fields as zero (an eight-field bucket from before credits has
+    // none), extra fields are ignored, and duplicate slots merge.
     fs::write(
         &path,
         br#"{"version":1,"since_unix_ms":3,"history":{"gemini-4-neon-high":[[10,1,0,5],[10,2,1,1,2,3,4,5,99,98],[9,1]]}}"#,
@@ -537,10 +549,13 @@ fn ledger_file_round_trips_and_tolerates_layout_changes() {
     let calls: Vec<u64> = days.intervals.iter().map(|d| d.calls).collect();
     assert_eq!(calls, [1, 3]);
     assert_eq!(
-        days.intervals
-            .last()
-            .map(|d| (d.auxiliary_calls, d.tokens.input, d.tokens.thought)),
-        Some((1, 6, 5))
+        days.intervals.last().map(|d| (
+            d.auxiliary_calls,
+            d.tokens.input,
+            d.tokens.thought,
+            d.tokens.credits_milli
+        )),
+        Some((1, 6, 5, 99))
     );
 
     fs::write(&path, b"{not json").unwrap_or_else(|err| panic!("write: {err}"));
@@ -564,6 +579,7 @@ fn reconcile_scopes_adjustments_to_target_provider_rows_and_history() {
         cache_write: 0,
         output: 50,
         thought: 0,
+        credits_milli: 0,
     };
     let agy_est = UsageTokens {
         input: 300,
@@ -571,6 +587,7 @@ fn reconcile_scopes_adjustments_to_target_provider_rows_and_history() {
         cache_write: 0,
         output: 20,
         thought: 0,
+        credits_milli: 0,
     };
     ledger.record_with_provider("gemini", "gemini-3-pro", false, native_tok, now);
     ledger.record_with_provider("agy", "gemini-3-pro", false, agy_est, now + 10);
@@ -582,6 +599,7 @@ fn reconcile_scopes_adjustments_to_target_provider_rows_and_history() {
         cache_write: 0,
         output: 10,
         thought: 0,
+        credits_milli: 0,
     };
     ledger.reconcile("gemini-3-pro", epoch, agy_est, agy_auth, now + 20);
 

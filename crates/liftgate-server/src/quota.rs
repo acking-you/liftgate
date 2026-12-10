@@ -13,8 +13,8 @@ use liftgate_provider_quota::{
 use liftgate_provider_registry::launch_revision;
 use liftgate_types::{
     config::ProxyUrl,
-    provider::{ApiKeySource, ProviderId, ProviderProfileConfig},
-    quota::{ProviderQuota, QuotaReport, QuotaSnapshot},
+    provider::{ApiKeySource, ProviderDriverKind, ProviderId, ProviderProfileConfig},
+    quota::{ProviderQuota, QuotaFailure, QuotaFailureKind, QuotaReport, QuotaSnapshot},
 };
 use tokio::time::Instant;
 
@@ -58,6 +58,21 @@ pub fn record_quota_samples<'a>(
         .map(|p| p.id.as_str().to_owned())
         .collect();
     telemetry.record_quota_samples(answers, |id| configured.contains(id));
+}
+
+/// Keeps the quota a refused CodeBuddy request reported: as `provider_id`'s last quota seen
+/// (served by `GET /api/telemetry/quota` and used by routing until the refusal ends) and as a
+/// quota sample.
+pub fn observe_refusal(
+    telemetry: &TelemetryHub,
+    registry: &ProviderRuntimeRegistry,
+    provider_id: &str,
+    refusal: &liftgate_provider_stateful::codebuddy::QuotaRefusal,
+) {
+    let snapshot = liftgate_provider_quota::observed::snapshot_from_refusal(refusal);
+    let now = crate::telemetry::unix_timestamp_ms();
+    record_quota_samples(telemetry, registry, [(provider_id, &snapshot, now)]);
+    registry.quota_cache().observe(provider_id, snapshot, now);
 }
 
 /// What a quota read needs from the running gateway besides the registry.
@@ -180,6 +195,16 @@ pub async fn read_quota_report(
         if !profile.enabled || only.as_ref().is_some_and(|id| *id != profile.id) {
             continue;
         }
+        if profile.driver == ProviderDriverKind::CodeBuddyAcp {
+            let revision = launch_revision(&profile, proxy.as_ref());
+            let seen = registry.quota_cache().observed(profile.id.as_str());
+            // Nothing cached: a cache-only request lists only what is known.
+            if mode == QuotaRead::CacheOnly && seen.is_none() {
+                continue;
+            }
+            pending.push(Pending::Ready(observed_quota(&profile, revision, seen)));
+            continue;
+        }
         let Some((driver, probe)) = plan_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
             continue;
         };
@@ -212,22 +237,67 @@ pub async fn read_quota_report(
                 deadline,
             ),
         };
-        pending.push((profile, revision, background, read));
+        pending.push(Pending::Read(Box::new(profile), revision, background, read));
     }
     // A removal that raced the registration above drops those reads' slots too.
     registry.forget_removed_quota(&registry.profiles_with_effective_proxy());
 
     // The reads already run on the cache's tasks: awaiting them in order costs no time.
     let mut providers = Vec::with_capacity(pending.len());
-    for (profile, revision, background, read) in pending {
-        providers.push(provider_quota(
-            &profile,
-            revision,
-            background,
-            read.wait().await,
-        ));
+    for entry in pending {
+        providers.push(match entry {
+            Pending::Read(profile, revision, background, read) => {
+                provider_quota(&profile, revision, background, read.wait().await)
+            }
+            Pending::Ready(quota) => quota,
+        });
     }
     QuotaReport { providers }
+}
+
+/// One provider of a quota report: a read under way, or an answer already known.
+enum Pending {
+    Read(
+        Box<ProviderProfileConfig>,
+        String,
+        Option<bool>,
+        liftgate_provider_quota::PendingQuota,
+    ),
+    Ready(ProviderQuota),
+}
+
+/// A CodeBuddy instance's quota: its balance can't be read (`unsupported`), and the last quota
+/// a refused request reported, when one did, is the snapshot, dated when it came.
+fn observed_quota(
+    profile: &ProviderProfileConfig,
+    launch_revision: String,
+    seen: Option<LastGood>,
+) -> ProviderQuota {
+    let (snapshot, fetched_at_unix_ms) = match seen {
+        Some(LastGood {
+            snapshot,
+            fetched_at_unix_ms,
+        }) => (Some(snapshot), fetched_at_unix_ms),
+        None => (None, crate::telemetry::unix_timestamp_ms()),
+    };
+    ProviderQuota {
+        provider_id: profile.id.as_str().to_owned(),
+        display_name: if profile.display_name.trim().is_empty() {
+            profile.driver.display_name().to_owned()
+        } else {
+            profile.display_name.clone()
+        },
+        driver: profile.driver,
+        launch_revision: Some(launch_revision),
+        fetched_at_unix_ms,
+        cached: true,
+        background_refresh: None,
+        snapshot,
+        error: Some(QuotaFailure {
+            kind: QuotaFailureKind::Unsupported,
+            message: "CodeBuddy Code cannot read the remaining balance; only a refused request reports its quota".to_owned(),
+        }),
+    }
 }
 
 fn provider_quota(

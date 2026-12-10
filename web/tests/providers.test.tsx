@@ -62,7 +62,7 @@ test("the flow groups its tabs by sign-in and shows one lane's instances, the li
     </I18nProvider>,
   );
   // A tab for every kind, grouped by how it signs in; Antigravity is selected and counts its three instances.
-  expect(html.match(/role="tab"/g)).toHaveLength(7);
+  expect(html.match(/role="tab"/g)).toHaveLength(8);
   for (const group of ["Sign in", "Official API key", "Custom"]) expect(html).toContain(`>${group}</span>`);
   expect(html).toMatch(/aria-selected="true"[^>]*>[^]*?Antigravity[^]*?>3</);
   // The self-hosted endpoint is a custom URL, not an OpenAI instance.
@@ -86,7 +86,7 @@ test("lanes split API instances by endpoint, open on the default and forks get a
     profile("agy", "agy_acp", { active: true }),
   ];
   expect(laneGroups(providers)).toEqual([
-    { group: "login", lanes: ["agy_acp", "codex_app_server", "grok_acp"] },
+    { group: "login", lanes: ["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp"] },
     { group: "official", lanes: ["openai_responses", "anthropic_messages", "google_gemini"] },
     { group: "custom", lanes: ["custom"] },
   ]);

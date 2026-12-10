@@ -179,7 +179,8 @@ impl ProviderProfileConfig {
                 }
                 ProviderDriverKind::AgyAcp
                 | ProviderDriverKind::CodexAppServer
-                | ProviderDriverKind::GrokAcp => {}
+                | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::CodeBuddyAcp => {}
             }
         }
         if let Some(v) = self
@@ -323,6 +324,7 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
             ProviderDriverKind::CodexAppServer,
         ),
         ProviderProfileConfig::builtin(ProviderId::grok_acp(), ProviderDriverKind::GrokAcp),
+        ProviderProfileConfig::builtin(ProviderId::codebuddy(), ProviderDriverKind::CodeBuddyAcp),
     ]
 }
 

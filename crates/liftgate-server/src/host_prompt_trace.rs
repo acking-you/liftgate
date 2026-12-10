@@ -140,6 +140,59 @@ pub(crate) fn codex_trace(turn: CodexTurn<'_>) -> ProviderHostPromptTrace {
     }
 }
 
+/// One `codebuddy --acp` turn, as [`codebuddy_trace`] describes it.
+#[derive(Clone, Copy)]
+pub(crate) struct CodeBuddyTurn<'a> {
+    pub(crate) args: &'a [String],
+    pub(crate) loopback_mcp: bool,
+    pub(crate) session_reused: bool,
+    pub(crate) has_session_prompt: bool,
+}
+
+/// CodeBuddy Code keeps its own host prompt; its built-in tools are turned off on its command
+/// line and the session prompt goes into the first prompt.
+pub(crate) fn codebuddy_trace(turn: CodeBuddyTurn<'_>) -> ProviderHostPromptTrace {
+    let mut host_components = vec!["Base instructions of CodeBuddy Code".to_owned()];
+    if turn.loopback_mcp {
+        host_components.push(
+            "Loopback MCP server `lg` in `session/new.mcpServers` with its `initialize` instructions"
+                .to_owned(),
+        );
+    }
+    let mut suppressed_or_neutralized = Vec::new();
+    let tools_off = turn
+        .args
+        .windows(2)
+        .any(|pair| pair[0] == "--tools" && pair[1].is_empty());
+    if tools_off {
+        suppressed_or_neutralized.push("Built-in tools off (`--tools \"\"`)".to_owned());
+    }
+    if turn.args.iter().any(|a| a == "--strict-mcp-config") {
+        suppressed_or_neutralized.push(
+            "MCP servers from the user's settings ignored (`--strict-mcp-config`)".to_owned(),
+        );
+    }
+    suppressed_or_neutralized
+        .push("Permission prompts answered by the gateway: MCP tools only".to_owned());
+    ProviderHostPromptTrace {
+        driver: ProviderDriverKind::CodeBuddyAcp,
+        agent_name: Some("codebuddy".to_owned()),
+        agent_version: None,
+        disposition: HostSystemPromptDisposition::RetainedUnmodified,
+        session_reused: turn.session_reused,
+        session_wire_field: if turn.has_session_prompt {
+            "first session/prompt → <developer_instructions> block"
+        } else {
+            "session/new (default ACP host prompt)"
+        }
+        .to_owned(),
+        host_components,
+        suppressed_or_neutralized,
+        effective_system_prompt: None,
+        effective_system_bytes: 0,
+    }
+}
+
 /// One `grok agent stdio` (or other ACP CLI) turn, as [`grok_trace`] describes it.
 #[derive(Clone, Copy)]
 pub(crate) struct GrokTurn {

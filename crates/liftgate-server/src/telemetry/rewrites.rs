@@ -299,6 +299,8 @@ pub struct ActiveTaskGuard {
     pub(super) armed: bool,
     pub(super) tool_ctx: Mutex<ToolCallTaskContext>,
     pub(super) next_tool_step: AtomicU32,
+    /// Provider credits this turn spent, in thousandths (CodeBuddy), recorded with its usage.
+    pub(super) credits_milli: std::sync::atomic::AtomicU64,
     pub(super) text_capture: Option<Mutex<TurnTextCapture>>,
     pub(super) upstream_wire: Mutex<Option<UpstreamWireSummary>>,
 }

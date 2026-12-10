@@ -486,7 +486,9 @@ where
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
         let handle = match dialect {
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
-            StatefulDialect::CodexAppServer => mcp_srv.register_session(cat),
+            StatefulDialect::CodexAppServer | StatefulDialect::CodeBuddyAcp => {
+                mcp_srv.register_session(cat)
+            }
         };
         if let Some(rules) = bridge_rules_for_mcp {
             handle.record_bridge_rules(rules);

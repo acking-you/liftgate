@@ -147,7 +147,12 @@ impl ActiveTaskGuard {
                     &task.provider_id,
                     &task.resolved_model,
                     task.auxiliary_task.is_some(),
-                    UsageTokens::from_acp(&usage),
+                    UsageTokens {
+                        credits_milli: self
+                            .credits_milli
+                            .load(std::sync::atomic::Ordering::Relaxed),
+                        ..UsageTokens::from_acp(&usage)
+                    },
                     now_ms,
                 );
                 usage_prepared = guard.usage.prepare_persist();

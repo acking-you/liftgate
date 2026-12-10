@@ -14,6 +14,7 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
   google_gemini: "Google Gemini",
   codex_app_server: "Codex App-Server",
   grok_acp: "Grok ACP",
+  codebuddy_acp: "CodeBuddy Code ACP",
 };
 
 const CANONICAL_DRIVER_ORDER: readonly string[] = [
@@ -23,6 +24,7 @@ const CANONICAL_DRIVER_ORDER: readonly string[] = [
   "google_gemini",
   "codex_app_server",
   "grok_acp",
+  "codebuddy_acp",
 ];
 
 const BUILTIN_IDS: ReadonlySet<string> = new Set([
@@ -158,15 +160,18 @@ export function providerLoginCommand(p: Pick<ProviderTelemetrySummary, "driver" 
   return loginCommand(p.id, p.driver, p.auth_source === "cli/none");
 }
 
-/** `lg provider login <id>`, with `--cli` for a Codex or Grok instance that signs in without a key. */
+/** Drivers that sign in through their CLI when no key is given. */
+const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "grok_acp", "codebuddy_acp"]);
+
+/** `lg provider login <id>`, with `--cli` for a Codex, Grok or CodeBuddy instance that signs in without a key. */
 export function loginCommand(id: string, driver: ProviderDriverKind, withoutKey: boolean): string {
-  const cliLogin = (driver === "codex_app_server" || driver === "grok_acp") && withoutKey;
+  const cliLogin = CLI_LOGIN_DRIVERS.has(driver) && withoutKey;
   return `lg provider login ${id}${cliLogin ? " --cli" : ""}`;
 }
 
 /** Whether this kind of instance signs in through its CLI's login, which the gateway can open in a terminal. */
 export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source">): boolean {
-  return p.driver === "agy_acp" || ((p.driver === "codex_app_server" || p.driver === "grok_acp") && p.auth_source === "cli/none");
+  return p.driver === "agy_acp" || (CLI_LOGIN_DRIVERS.has(p.driver) && p.auth_source === "cli/none");
 }
 
 /** How an instance signs in: its CLI's own login, a key, or nothing at all (a keyless endpoint). */

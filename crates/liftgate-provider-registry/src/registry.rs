@@ -1353,7 +1353,8 @@ impl ProviderRegistry {
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini
             | ProviderDriverKind::CodexAppServer
-            | ProviderDriverKind::GrokAcp => (profile.default_model.clone(), catalog()),
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => (profile.default_model.clone(), catalog()),
         }
     }
 

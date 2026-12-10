@@ -456,6 +456,7 @@ impl TelemetryHub {
                 turn_index: 0,
             }),
             next_tool_step: AtomicU32::new(0),
+            credits_milli: std::sync::atomic::AtomicU64::new(0),
             text_capture: capturing.then(|| Mutex::new(TurnTextCapture::default())),
             upstream_wire: Mutex::new(None),
             task_id,

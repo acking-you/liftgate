@@ -792,6 +792,7 @@ fn codex_error_info_maps_by_tag_and_http_status() {
     assert_eq!(kind(json!("sandboxError")), None);
 }
 
+mod codebuddy;
 mod continuations;
 
 #[test]

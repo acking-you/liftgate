@@ -188,7 +188,9 @@ impl LoginRun<'_> {
             }
             if matches!(
                 profile.driver,
-                ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp
+                ProviderDriverKind::CodexAppServer
+                    | ProviderDriverKind::GrokAcp
+                    | ProviderDriverKind::CodeBuddyAcp
             ) && !self.new_instance
             {
                 select_cli_auth(self.reg, profile.clone())?;
@@ -283,7 +285,9 @@ impl LoginRun<'_> {
     fn uses_cli_login(&self, profile: &ProviderProfileConfig) -> Result<bool, CliError> {
         match profile.driver {
             ProviderDriverKind::AgyAcp => Ok(true),
-            ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
+            ProviderDriverKind::CodexAppServer
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => {
                 Ok(self.args.cli || (self.new_instance && self.args.env.is_none()))
             }
             ProviderDriverKind::OpenAiResponses
@@ -302,6 +306,9 @@ impl LoginRun<'_> {
 
     /// Runs the CLI's own sign-in in this terminal, then asks the CLI whether it is signed in:
     /// `codex login status`, `grok whoami`, or for agy, which has no such command, `agy usage`.
+    /// CodeBuddy Code has neither a `login` subcommand nor a status command: it opens its own
+    /// interactive session, where the user signs in with `/login` and quits, and the test that
+    /// follows (an ACP session) is what confirms the sign-in.
     async fn cli_sign_in(
         &self,
         profile: &ProviderProfileConfig,
@@ -434,6 +441,43 @@ impl LoginRun<'_> {
                 };
                 let checked = liftgate_provider_quota::check_sign_in(driver, &probe).await;
                 Ok(matches!(checked, Some(Ok(true))))
+            }
+            ProviderDriverKind::CodeBuddyAcp => {
+                let program = profile
+                    .command
+                    .clone()
+                    .unwrap_or_else(|| "codebuddy".into());
+                let env = CliEnv::of(profile, dir, proxy.as_ref());
+                let spawn_failed = |source| CliError::HarnessSpawn {
+                    tool: "codebuddy",
+                    path: program.clone(),
+                    source,
+                };
+                // CodeBuddy Code has no sign-in command of its own to run, so the terminal and the
+                // dashboard both say what to do in the session that opens.
+                let hint = "Sign in with /login in the CodeBuddy session that opens, then quit it with /exit.";
+                eprintln!("{hint}");
+                self.session
+                    .record(LoginState::SigningIn, Some(hint.to_owned()));
+                let mut login = tokio::process::Command::new(&program);
+                // In a scratch directory, so the session that signs in sees no project of the
+                // user's.
+                login
+                    .current_dir(crate::agy_manager::session_cwd())
+                    .kill_on_drop(true);
+                env.apply(&mut login);
+                let mut child = login.spawn().map_err(spawn_failed)?;
+                let stopped = || self.session.cancelled();
+                let status = crate::agy_manager::wait_or_stop(&mut child, stopped)
+                    .await
+                    .map_err(spawn_failed)?;
+                let Some(status) = status else {
+                    return Err(CliError::LoginCancelled { id });
+                };
+                if !status.success() {
+                    return Err(failed(status.code().unwrap_or(1)));
+                }
+                Ok(true)
             }
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages

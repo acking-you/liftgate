@@ -300,16 +300,16 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 )
                 .await
             }
-            ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
-                execute_stateful_dialect_turn(
-                    self.telemetry,
-                    self.cfg,
-                    resolved,
-                    self.protocol,
-                    req,
-                    response_id,
-                )
-            }
+            ProviderDriverKind::CodexAppServer
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => execute_stateful_dialect_turn(
+                self.telemetry,
+                self.cfg,
+                resolved,
+                self.protocol,
+                req,
+                response_id,
+            ),
         }
     }
 
@@ -334,7 +334,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 | ProviderDriverKind::AnthropicMessages
                 | ProviderDriverKind::GoogleGemini
                 | ProviderDriverKind::CodexAppServer
-                | ProviderDriverKind::GrokAcp,
+                | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::CodeBuddyAcp,
             ) => Ok(fallback),
         }
     }

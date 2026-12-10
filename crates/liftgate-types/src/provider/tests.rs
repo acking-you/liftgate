@@ -570,3 +570,27 @@ fn backward_compatible_deserialization_without_multi_instance_fields() {
     assert!(!summary.isolated_state);
     assert_eq!(summary.data_dir, None);
 }
+
+#[test]
+fn codebuddy_driver_slugs_caps_and_bridge_rules() {
+    let driver = ProviderDriverKind::CodeBuddyAcp;
+    assert_eq!(
+        serde_json::to_value(driver).unwrap(),
+        serde_json::json!("codebuddy_acp")
+    );
+    for slug in ["codebuddy", "CodeBuddy-ACP", "workbuddy", "codebuddy_acp"] {
+        assert_eq!(ProviderDriverKind::from_slug(slug), Some(driver), "{slug}");
+    }
+    assert_eq!(driver.default_binary_name(), Some("codebuddy"));
+    assert_eq!(driver.child_api_key_envs(), ["CODEBUDDY_API_KEY"]);
+    assert_eq!(driver.default_primary_model(), CODEBUDDY_DEFAULT_MODEL);
+    assert!(driver.uses_isolated_state_dir());
+    let caps = ProviderCapabilities::for_driver(driver);
+    assert!(!caps.supports_native_web_search);
+
+    let rules = build_codebuddy_acp_bridge_rules("lg", &caps, None, &[], false);
+    assert!(rules.starts_with("<api_gateway_bridge_rules>\n"), "{rules}");
+    assert!(rules.ends_with("</api_gateway_bridge_rules>"), "{rules}");
+    assert!(rules.contains("your built-in tools are off"));
+    assert!(rules.contains("`mcp__lg__<tool>`"));
+}

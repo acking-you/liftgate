@@ -2585,7 +2585,11 @@ export function createDemoClient(): GatewayClient {
         id: profile.id,
         display_name: profile.display_name || profile.id,
         driver: profile.driver,
-        family: profile.driver === "agy_acp" || profile.driver === "codex_app_server" || profile.driver === "grok_acp" ? "stateful_session" : "stateless_http",
+        family: profile.driver === "agy_acp" ||
+        profile.driver === "codex_app_server" ||
+        profile.driver === "grok_acp" ||
+        profile.driver === "codebuddy_acp"
+          ? "stateful_session" : "stateless_http",
         wire_protocol: profile.driver,
         tool_wire_mode: "native_api_tools",
         enabled: profile.enabled,

@@ -87,7 +87,7 @@ pub fn uses_installation_launch(p: &ProviderProfileConfig, state_root: Option<&P
 }
 
 /// Dashboard login starts only the installation's own CLI sign-in (`agy acp --login`, or
-/// `codex login` / `grok login` for an instance without an API key) in the instance's managed
+/// `codex login` / `grok login` / an interactive `codebuddy` for an instance without an API key) in the instance's managed
 /// state location. Custom launch profiles sign in through the interactive CLI.
 #[must_use]
 pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
@@ -99,9 +99,9 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
                 || p.is_builtin_default()
                 || (p.explicit_data_dir().is_none() && !p.uses_default_isolated_dir())
         }
-        ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
-            p.auth == ApiKeySource::None
-        }
+        ProviderDriverKind::CodexAppServer
+        | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp => p.auth == ApiKeySource::None,
         ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
@@ -187,12 +187,14 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
 }
 
 /// The variables that point a CLI at an instance's state directory: `CODEX_HOME` for Codex;
-/// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it.
+/// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it;
+/// `CODEBUDDY_CONFIG_DIR` for CodeBuddy Code, which keeps its settings, sessions and sign-in there.
 #[must_use]
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
         ProviderDriverKind::CodexAppServer => &["CODEX_HOME"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
+        ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR"],
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages

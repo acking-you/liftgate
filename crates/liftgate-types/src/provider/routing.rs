@@ -475,6 +475,32 @@ pub fn build_grok_acp_bridge_rules(
     out
 }
 
+/// Builds `<api_gateway_bridge_rules>` for CodeBuddy Code over ACP: its built-in tools are off
+/// and the caller's tools are its MCP tools `mcp__<server>__<tool>`, so the native rules apply
+/// with that prefix.
+#[must_use]
+pub fn build_codebuddy_acp_bridge_rules(
+    mcp_server_name: &str,
+    capabilities: &ProviderCapabilities,
+    orchestrator: Option<McpOrchestratorContract<'_>>,
+    virtualized_hubs: &[(String, String, usize)],
+    has_virtualized_dispatch: bool,
+) -> String {
+    const OPEN: &str = "<api_gateway_bridge_rules>\n";
+    let contract = format!(
+        "- External coding harness ACP gateway contract: your built-in tools are off. The caller's tools are on MCP server `{mcp_server_name}`: call a tool these rules name `<tool>` as `mcp__{mcp_server_name}__<tool>`.\n"
+    );
+    match build_native_api_bridge_rules(
+        capabilities,
+        orchestrator,
+        virtualized_hubs,
+        has_virtualized_dispatch,
+    ) {
+        Some(rules) => rules.replacen(OPEN, &format!("{OPEN}{contract}"), 1),
+        None => format!("{OPEN}{contract}</api_gateway_bridge_rules>"),
+    }
+}
+
 fn collapse_underscore_runs(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut prev_underscore = false;

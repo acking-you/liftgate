@@ -572,7 +572,7 @@ pub struct ProviderLoginArgs {
     #[arg(long, value_name = "VAR")]
     pub env: Option<String>,
 
-    /// Run the CLI's own interactive sign-in (`agy acp --login`, `codex login` or `grok login`) instead of storing an API key.
+    /// Run the CLI's own interactive sign-in (`agy acp --login`, `codex login`, `grok login`, or `/login` in a `codebuddy` session) instead of storing an API key.
     #[arg(long)]
     pub cli: bool,
 

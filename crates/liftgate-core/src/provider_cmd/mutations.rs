@@ -13,6 +13,7 @@ fn driver_for(id: &ProviderId, explicit: Option<&str>) -> Result<ProviderDriverK
         ProviderId::GEMINI => Ok(ProviderDriverKind::GoogleGemini),
         ProviderId::CODEX_APP_SERVER => Ok(ProviderDriverKind::CodexAppServer),
         ProviderId::GROK_ACP => Ok(ProviderDriverKind::GrokAcp),
+        ProviderId::CODEBUDDY => Ok(ProviderDriverKind::CodeBuddyAcp),
         other => Err(CliError::CustomProviderNeedsDriver {
             id: other.to_owned(),
         }),

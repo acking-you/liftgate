@@ -95,10 +95,10 @@ pub struct LedgerRow {
 }
 
 /// One quarter hour of one model's usage, persisted as `[slot, calls, auxiliary_calls, input,
-/// cached_input, cache_write, output, thought]` to keep the ledger file compact. Missing trailing
-/// fields read as zero and extra ones are ignored, so the layout can grow.
+/// cached_input, cache_write, output, thought, credits_milli]` to keep the ledger file compact.
+/// Missing trailing fields read as zero and extra ones are ignored, so the layout can grow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(from = "Vec<u64>", into = "[u64; 8]")]
+#[serde(from = "Vec<u64>", into = "[u64; 9]")]
 struct Bucket {
     /// `start_unix_ms / HISTORY_BUCKET_MS`.
     slot: u64,
@@ -122,12 +122,13 @@ impl From<Vec<u64>> for Bucket {
                 cache_write: next(),
                 output: next(),
                 thought: next(),
+                credits_milli: next(),
             },
         }
     }
 }
 
-impl From<Bucket> for [u64; 8] {
+impl From<Bucket> for [u64; 9] {
     fn from(b: Bucket) -> Self {
         [
             b.slot,
@@ -138,6 +139,7 @@ impl From<Bucket> for [u64; 8] {
             b.tokens.cache_write,
             b.tokens.output,
             b.tokens.thought,
+            b.tokens.credits_milli,
         ]
     }
 }

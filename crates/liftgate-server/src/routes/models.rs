@@ -134,7 +134,9 @@ impl CatalogEntry {
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini
             | ProviderDriverKind::CodexAppServer => true,
-            ProviderDriverKind::AgyAcp | ProviderDriverKind::GrokAcp => false,
+            ProviderDriverKind::AgyAcp
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => false,
         }
     }
 }

@@ -3,7 +3,7 @@
 Liftgate started as a way to put Google Antigravity behind standard APIs. Since
 0.3.0 the same gateway can route any harness to **any provider**: Antigravity,
 the OpenAI, Anthropic and Gemini platform APIs, local CLI agents (`codex
-app-server`, `grok`), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
+app-server`, `grok`, `codebuddy`), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
 (vLLM, LM Studio, a company proxy). The harness keeps speaking OpenAI Responses
 or Anthropic Messages to Liftgate; Liftgate translates, optimizes, and forwards.
 
@@ -22,7 +22,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, CodeBuddy), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -82,6 +82,37 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `gemini` | HTTP API | Gemini `streamGenerateContent` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` or `lg provider login gemini` |
 | `codex-app-server` | local CLI session | `codex app-server` (stdio JSON-RPC) | the Codex CLI's own login, or a stored OpenAI key |
 | `grok-acp` | local CLI session | `grok agent stdio` (ACP) | the `grok` CLI's own login, or a stored / exported `XAI_API_KEY` |
+| `codebuddy` | local CLI session | `codebuddy --acp` (CodeBuddy Code, ACP) | the `codebuddy` CLI's own login (a WorkBuddy / CodeBuddy plan), or a stored `CODEBUDDY_API_KEY` |
+
+### CodeBuddy (WorkBuddy plans)
+
+The `codebuddy` instance serves a WorkBuddy or CodeBuddy plan through the official
+[CodeBuddy Code](https://www.codebuddy.ai/docs/cli/overview) CLI in its ACP mode
+(`codebuddy --acp --tools "" --strict-mcp-config`). Install `codebuddy` on the gateway
+host, then:
+
+```bash
+lg provider login codebuddy --cli   # runs `codebuddy`; type /login, sign in, then /exit
+lg cx -P codebuddy                  # Codex on the model the CLI has selected
+```
+
+- **Sign-in.** CodeBuddy Code has no login command: the sign-in is `/login` in the
+  interactive session the command opens, in the instance's own `CODEBUDDY_CONFIG_DIR`
+  (a new instance never shares the built-in one's account). The test after it sends a
+  short turn. `CODEBUDDY_API_KEY` (from `lg provider login codebuddy`) works too.
+- **Models.** `codebuddy-default` keeps whichever model the CLI has selected; the
+  models the CLI lists when a session opens are added to the instance's catalog.
+- **Tools.** The CLI's own tools are off; the harness's tools reach the model through
+  the gateway's loopback MCP server, and permission prompts are allowed for MCP tools
+  only.
+- **Limits and quota.** A refusal is typed: `6004` is a rate limit (`rate_limited`
+  until its `resetAt`), or `quota_exhausted` when its quota says it is used up;
+  `quotaExceed` is `quota_exhausted` until the cycle ends; `11140` (a restricted
+  account) and `-32000` are `auth_failed`. CodeBuddy Code cannot read the remaining
+  balance, so **Plan quota** shows the last quota a refusal reported and says the
+  balance is not available.
+- **Credits.** The credits each request spent (`usage_update`) are recorded beside the
+  tokens and shown on the **Usage** page; they are not priced.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard
@@ -290,7 +321,8 @@ credits. The gateway reads it through each CLI's own official interface and
 login: `agy usage --json` (no model turn; signed out it fails instead of opening a sign-in, and an
 isolated instance reads it in its own home),
 `codex app-server` `account/rateLimits/read`, and `grok usage --json` (Grok Build 2,
-read with the instance's own `GROK_HOME`). On-demand answers are cached for a minute. API-key logins have no plan
+read with the instance's own `GROK_HOME`). On-demand answers are cached for a minute. CodeBuddy has no such
+interface: it shows the last quota a refused request reported. API-key logins have no plan
 quota and are not shown. The data is also available from
 `GET /api/telemetry/quota` (see the [API reference](api.md)).
 
@@ -369,11 +401,11 @@ header). Changes never affect sessions already running.
 
 ## How providers differ under the hood
 
-| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
+| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
 | Process | one supervised child per session (process group / Job Object), in an isolated empty directory | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy`/`grok`: loopback MCP (`mcp_lg_*`); `codex`: dynamic tools | native API tools, unprefixed |
+| Tools | `agy`/`grok`/`codebuddy`: loopback MCP (`mcp_lg_*`, CodeBuddy `mcp__lg__*`); `codex`: dynamic tools | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |

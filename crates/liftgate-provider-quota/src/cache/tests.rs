@@ -661,3 +661,43 @@ async fn each_probe_keeps_its_own_newest_answer() {
     assert_eq!(plan(&cached), Some("3"));
     assert_eq!(plan(&other.await.unwrap()), Some("4"));
 }
+
+#[test]
+fn a_reported_quota_counts_until_its_refusal_ends() {
+    use liftgate_provider_stateful::codebuddy::QuotaRefusal;
+
+    let now = unix_now_ms();
+    let ending = |end: Option<u64>| {
+        crate::observed::snapshot_from_refusal(&QuotaRefusal {
+            resets_at_unix_ms: end,
+            ..QuotaRefusal::default()
+        })
+    };
+    let cache = QuotaCache::default();
+    assert!(cache.latest("cb").is_none());
+
+    cache.observe("cb", ending(Some(now + 60_000)), now);
+    assert!(cache.latest("cb").is_some());
+
+    // Over: still shown as the last quota seen, no longer counted for routing.
+    cache.observe("cb", ending(Some(now - 1)), now - 60_000);
+    assert!(cache.latest("cb").is_none());
+    assert!(cache.observed("cb").is_some());
+
+    // No end named: it counts for a while after it came.
+    cache.observe("cb", ending(None), now);
+    assert!(cache.latest("cb").is_some());
+    cache.observe("cb", ending(None), now - OBSERVED_UNTIMED_MS - 1);
+    assert!(cache.latest("cb").is_none());
+
+    // With no probe answer beside it, the report stands.
+    cache.observe("cb", ending(Some(now + 60_000)), now - 10);
+    lock(&cache.slots).entry("cb".to_owned()).or_default();
+    assert_eq!(
+        cache.latest("cb").map(|good| good.fetched_at_unix_ms),
+        Some(now - 10)
+    );
+
+    cache.retain(|_| false);
+    assert!(cache.observed("cb").is_none());
+}

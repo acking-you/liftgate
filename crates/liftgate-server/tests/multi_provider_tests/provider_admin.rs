@@ -210,7 +210,7 @@ async fn provider_crud_endpoints_validate_hide_secrets_and_reject_cross_origin_w
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(templates["templates"].as_array().map(Vec::len), Some(6));
+    assert_eq!(templates["templates"].as_array().map(Vec::len), Some(7));
 }
 
 #[tokio::test]

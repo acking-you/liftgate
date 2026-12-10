@@ -2,7 +2,7 @@
 //!
 //! This module contains zero async runtime, HTTP, or filesystem dependencies. It models both:
 //! - **Camp A (`ProviderFamily::StatefulSession`)**: Stateful JSON-RPC `stdio` session protocols
-//!   such as `agy acp`, `codex app-server`, and `grok acp`.
+//!   such as `agy acp`, `codex app-server`, `grok acp` and `codebuddy --acp`.
 //! - **Camp B (`ProviderFamily::StatelessHttp`)**: Official stateless Platform HTTP/SSE APIs
 //!   such as OpenAI Responses (`/v1/responses`), Anthropic Messages (`/v1/messages`), and
 //!   Google Gemini (`streamGenerateContent`), as well as compatible custom endpoints.
@@ -38,6 +38,11 @@ pub const AGY_ACP_EAGER_TOOL_BUDGET_BYTES: usize = 34 * 1024;
 /// Default eager wire tool budget (`96 KiB`) for native Platform HTTP APIs before engaging
 /// unprefixed 3-tier tool virtualization on massive MCP plugin sessions.
 pub const NATIVE_API_EAGER_TOOL_BUDGET_BYTES: usize = 96 * 1024;
+
+/// Model id a `codebuddy` instance's built-in catalog offers: the model the CodeBuddy Code CLI
+/// itself has selected for the session. Any model id the CLI lists in `session/new` is routable
+/// as well; this one stands in for whichever the account defaults to.
+pub const CODEBUDDY_DEFAULT_MODEL: &str = "codebuddy-default";
 
 const _: () = assert!(
     NATIVE_API_EAGER_TOOL_BUDGET_BYTES > AGY_ACP_EAGER_TOOL_BUDGET_BYTES,
@@ -104,6 +109,7 @@ impl ProviderId {
     pub const GEMINI: &'static str = "gemini";
     pub const CODEX_APP_SERVER: &'static str = "codex-app-server";
     pub const GROK_ACP: &'static str = "grok-acp";
+    pub const CODEBUDDY: &'static str = "codebuddy";
 
     /// Normalizes common human aliases and validates slug syntax.
     pub fn try_new(raw: impl AsRef<str>) -> Result<Self, ProviderIdError> {
@@ -126,6 +132,7 @@ impl ProviderId {
             "google" | "google-gemini" | "gemini-api" => Self::GEMINI.to_owned(),
             "codex" | "codex-acp" | "codex_app_server" => Self::CODEX_APP_SERVER.to_owned(),
             "grok" | "grok_acp" => Self::GROK_ACP.to_owned(),
+            "codebuddy-acp" | "codebuddy_acp" | "codebuddy-code" => Self::CODEBUDDY.to_owned(),
             _ => lower,
         }
     }
@@ -155,6 +162,10 @@ impl ProviderId {
                 | "grok-acp"
                 | "grok"
                 | "grok_acp"
+                | "codebuddy"
+                | "codebuddy-acp"
+                | "codebuddy_acp"
+                | "codebuddy-code"
         )
     }
 
@@ -186,6 +197,11 @@ impl ProviderId {
     #[must_use]
     pub fn grok_acp() -> Self {
         Self(Arc::from(Self::GROK_ACP))
+    }
+
+    #[must_use]
+    pub fn codebuddy() -> Self {
+        Self(Arc::from(Self::CODEBUDDY))
     }
 
     #[must_use]
@@ -307,6 +323,9 @@ pub enum ProviderDriverKind {
     AgyAcp,
     CodexAppServer,
     GrokAcp,
+    /// The official CodeBuddy Code CLI (`codebuddy --acp`), serving a WorkBuddy / CodeBuddy plan.
+    #[serde(rename = "codebuddy_acp")]
+    CodeBuddyAcp,
     #[serde(rename = "openai_responses", alias = "open_ai_responses")]
     OpenAiResponses,
     AnthropicMessages,
@@ -314,13 +333,14 @@ pub enum ProviderDriverKind {
 }
 
 impl ProviderDriverKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::AgyAcp,
         Self::OpenAiResponses,
         Self::AnthropicMessages,
         Self::GoogleGemini,
         Self::CodexAppServer,
         Self::GrokAcp,
+        Self::CodeBuddyAcp,
     ];
 
     #[must_use]
@@ -329,6 +349,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "agy_acp",
             Self::CodexAppServer => "codex_app_server",
             Self::GrokAcp => "grok_acp",
+            Self::CodeBuddyAcp => "codebuddy_acp",
             Self::OpenAiResponses => "openai_responses",
             Self::AnthropicMessages => "anthropic_messages",
             Self::GoogleGemini => "google_gemini",
@@ -343,6 +364,9 @@ impl ProviderDriverKind {
                 Some(Self::CodexAppServer)
             }
             "grok" | "grok_acp" | "grok-acp" => Some(Self::GrokAcp),
+            "codebuddy" | "codebuddy_acp" | "codebuddy-acp" | "codebuddy-code" | "workbuddy" => {
+                Some(Self::CodeBuddyAcp)
+            }
             "openai" | "openai_responses" | "openai-responses" => Some(Self::OpenAiResponses),
             "anthropic" | "anthropic_messages" | "anthropic-messages" | "claude" => {
                 Some(Self::AnthropicMessages)
@@ -358,6 +382,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "Google Antigravity (agy acp)",
             Self::CodexAppServer => "OpenAI Codex App-Server (stdio)",
             Self::GrokAcp => "Grok ACP (stdio)",
+            Self::CodeBuddyAcp => "CodeBuddy Code ACP (stdio)",
             Self::OpenAiResponses => "OpenAI Platform (/v1/responses)",
             Self::AnthropicMessages => "Anthropic Platform (/v1/messages)",
             Self::GoogleGemini => "Google Gemini API (streamGenerateContent)",
@@ -367,7 +392,9 @@ impl ProviderDriverKind {
     #[must_use]
     pub const fn family(self) -> ProviderFamily {
         match self {
-            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp => ProviderFamily::StatefulSession,
+            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp | Self::CodeBuddyAcp => {
+                ProviderFamily::StatefulSession
+            }
             Self::OpenAiResponses | Self::AnthropicMessages | Self::GoogleGemini => {
                 ProviderFamily::StatelessHttp
             }
@@ -377,7 +404,7 @@ impl ProviderDriverKind {
     #[must_use]
     pub const fn wire_protocol(self) -> UpstreamWireProtocol {
         match self {
-            Self::AgyAcp | Self::GrokAcp => UpstreamWireProtocol::AcpSession,
+            Self::AgyAcp | Self::GrokAcp | Self::CodeBuddyAcp => UpstreamWireProtocol::AcpSession,
             Self::CodexAppServer => UpstreamWireProtocol::AppServerSession,
             Self::OpenAiResponses => UpstreamWireProtocol::OpenAiResponses,
             Self::AnthropicMessages => UpstreamWireProtocol::AnthropicMessages,
@@ -388,7 +415,7 @@ impl ProviderDriverKind {
     #[must_use]
     pub const fn default_endpoint(self) -> Option<&'static str> {
         match self {
-            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp => None,
+            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp | Self::CodeBuddyAcp => None,
             Self::OpenAiResponses => Some("https://api.openai.com/v1"),
             Self::AnthropicMessages => Some("https://api.anthropic.com"),
             Self::GoogleGemini => Some("https://generativelanguage.googleapis.com"),
@@ -396,11 +423,11 @@ impl ProviderDriverKind {
     }
 
     /// Environment variable a built-in profile reads its API key from. Stdio agents (`agy`,
-    /// `codex`, `grok`) default to their CLI's own login instead.
+    /// `codex`, `grok`, `codebuddy`) default to their CLI's own login instead.
     #[must_use]
     pub const fn default_api_key_env(self) -> Option<&'static str> {
         match self {
-            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp => None,
+            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp | Self::CodeBuddyAcp => None,
             Self::OpenAiResponses => Some("OPENAI_API_KEY"),
             Self::AnthropicMessages => Some("ANTHROPIC_API_KEY"),
             Self::GoogleGemini => Some("GEMINI_API_KEY"),
@@ -413,6 +440,7 @@ impl ProviderDriverKind {
         match self {
             Self::CodexAppServer => &["OPENAI_API_KEY", "CODEX_API_KEY"],
             Self::GrokAcp => &["XAI_API_KEY"],
+            Self::CodeBuddyAcp => &["CODEBUDDY_API_KEY"],
             Self::AgyAcp | Self::OpenAiResponses | Self::AnthropicMessages | Self::GoogleGemini => {
                 &[]
             }
@@ -425,6 +453,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => Some("agy"),
             Self::CodexAppServer => Some("codex"),
             Self::GrokAcp => Some("grok"),
+            Self::CodeBuddyAcp => Some("codebuddy"),
             Self::OpenAiResponses | Self::AnthropicMessages | Self::GoogleGemini => None,
         }
     }
@@ -435,6 +464,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "gemini-4-carbon-high",
             Self::CodexAppServer => "gpt-6.2-astra",
             Self::GrokAcp => "grok-4.7",
+            Self::CodeBuddyAcp => CODEBUDDY_DEFAULT_MODEL,
             Self::OpenAiResponses => "gpt-6.2-astra",
             Self::AnthropicMessages => "claude-opus-5-5",
             Self::GoogleGemini => "gemini-4-carbon",
@@ -447,6 +477,7 @@ impl ProviderDriverKind {
             Self::AgyAcp => "gemini-4-hydrogen-low",
             Self::CodexAppServer => "gpt-6-luna",
             Self::GrokAcp => "grok-4.7-build-fast",
+            Self::CodeBuddyAcp => CODEBUDDY_DEFAULT_MODEL,
             Self::OpenAiResponses => "gpt-6-luna",
             Self::AnthropicMessages => "claude-haiku-5-5",
             Self::GoogleGemini => "gemini-3.5-flash-lite",
@@ -467,12 +498,16 @@ impl ProviderDriverKind {
             Self::GoogleGemini => ProviderId::GEMINI,
             Self::CodexAppServer => ProviderId::CODEX_APP_SERVER,
             Self::GrokAcp => ProviderId::GROK_ACP,
+            Self::CodeBuddyAcp => ProviderId::CODEBUDDY,
         }
     }
 
     #[must_use]
     pub const fn uses_isolated_state_dir(self) -> bool {
-        matches!(self, Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp)
+        matches!(
+            self,
+            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp | Self::CodeBuddyAcp
+        )
     }
 
     #[must_use]
@@ -562,6 +597,22 @@ impl ProviderCapabilities {
                 supports_native_web_search: true,
                 supports_vision_inline: true,
                 default_context_window_tokens: 500_000,
+            },
+            ProviderDriverKind::CodeBuddyAcp => Self {
+                family: ProviderFamily::StatefulSession,
+                wire_protocol: UpstreamWireProtocol::AcpSession,
+                tool_wire_mode: ToolWireMode::AcpLoopbackMcp,
+                tool_dispatch: ToolDispatchStyle::NativeParallel,
+                cache_semantics: PromptCacheSemantics::ImplicitPrefix,
+                single_turn_input_limit_bytes: None,
+                tool_result_spill_limit_bytes: None,
+                eager_tool_wire_budget_bytes: NonZeroUsize::new(NATIVE_API_EAGER_TOOL_BUDGET_BYTES),
+                supports_custom_freeform_tools: false,
+                // `codebuddy --acp` runs with its built-in tools (WebSearch / WebFetch included)
+                // turned off: the caller harness owns the workspace and its web tools.
+                supports_native_web_search: false,
+                supports_vision_inline: true,
+                default_context_window_tokens: 200_000,
             },
             ProviderDriverKind::OpenAiResponses => Self {
                 family: ProviderFamily::StatelessHttp,

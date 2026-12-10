@@ -52,11 +52,13 @@ pub enum StatefulRpcError {
     Rpc { code: i64, message: String },
 
     /// The upstream failed the turn and said why in a typed field (Codex `codexErrorInfo`, the
-    /// ACP `auth_required` error code).
+    /// ACP `auth_required` error code, a CodeBuddy quota refusal).
     #[error("upstream failed the turn ({kind:?}): {message}")]
     Upstream {
         kind: UpstreamFailure,
         message: String,
+        /// What a CodeBuddy quota refusal said about the quota and when it resets.
+        refusal: Option<Box<crate::codebuddy::QuotaRefusal>>,
     },
 
     #[error("stateful provider turn timed out after {elapsed_ms} ms")]
@@ -167,13 +169,37 @@ struct RawRpcFrame {
     #[serde(default)]
     result: Option<Value>,
     #[serde(default)]
-    error: Option<RawRpcError>,
+    error: Option<Value>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RawRpcError {
-    code: i64,
-    message: String,
+/// The typed error of a JSON-RPC error object.
+fn rpc_error(error: &Value) -> StatefulRpcError {
+    let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if let Some((kind, refusal)) =
+        crate::codebuddy::classify_codebuddy_error(code, error.get("data"), error)
+    {
+        return StatefulRpcError::Upstream {
+            kind,
+            message,
+            refusal: refusal.map(Box::new),
+        };
+    }
+    let lower = message.to_ascii_lowercase();
+    if code == 429
+        || code == -32029
+        || lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("quota")
+    {
+        StatefulRpcError::RateLimited { code, message }
+    } else {
+        StatefulRpcError::Rpc { code, message }
+    }
 }
 
 /// Incoming server-initiated notification or request observed on stdout.
@@ -302,23 +328,7 @@ impl StdioRpcPeer {
                             };
                             if let Some(waiter) = tx_opt {
                                 let outcome = if let Some(err) = frame.error {
-                                    let lower = err.message.to_ascii_lowercase();
-                                    if err.code == 429
-                                        || err.code == -32029
-                                        || lower.contains("429")
-                                        || lower.contains("rate limit")
-                                        || lower.contains("quota")
-                                    {
-                                        Err(StatefulRpcError::RateLimited {
-                                            code: err.code,
-                                            message: err.message,
-                                        })
-                                    } else {
-                                        Err(StatefulRpcError::Rpc {
-                                            code: err.code,
-                                            message: err.message,
-                                        })
-                                    }
+                                    Err(rpc_error(&err))
                                 } else {
                                     Ok(frame.result.unwrap_or(Value::Null))
                                 };

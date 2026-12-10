@@ -9,6 +9,7 @@
 //! | `agy_acp` | [`AgyUsage`] | `agy usage --json` (no model turn; signed out it fails instead of starting a sign-in), under an isolated instance's own `HOME` |
 //! | `codex_app_server` | [`CodexRateLimits`] | `codex app-server` JSON-RPC `account/read` + `account/rateLimits/read` |
 //! | `grok_acp` | [`GrokUsage`] | `grok usage --json` (Grok Build 2) |
+//! | `codebuddy_acp` | [`observed`] | none: the last quota a refused request reported (CodeBuddy Code cannot read the balance) |
 //!
 //! [`QuotaSource`] is the shared contract. Each source is a zero-sized type, and the
 //! one-byte [`QuotaDriver`] enum dispatches to them with a `match` (no vtables, no boxing);
@@ -23,6 +24,7 @@ mod cache;
 mod codex;
 mod error;
 mod grok;
+pub mod observed;
 mod probe;
 mod rfc3339;
 mod transport;

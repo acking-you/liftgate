@@ -572,5 +572,16 @@ pub fn builtin_models_for_driver(driver: ProviderDriverKind) -> Vec<ProviderMode
                 harness_auto_compact_token_limit: None,
             },
         ],
+        ProviderDriverKind::CodeBuddyAcp => vec![ProviderModelEntry {
+            id: CODEBUDDY_DEFAULT_MODEL.to_owned(),
+            display_name: "CodeBuddy default model (ACP)".to_owned(),
+            context_window_tokens: 200_000,
+            auto_compact_token_limit: 170_000,
+            max_output_tokens: 32_768,
+            supports_reasoning: true,
+            supports_vision: true,
+            harness_context_window_tokens: None,
+            harness_auto_compact_token_limit: None,
+        }],
     }
 }

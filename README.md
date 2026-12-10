@@ -37,8 +37,8 @@ and a web dashboard.
 ## Why Liftgate
 
 1. **Your subscription becomes a safe API.** Liftgate drives the official
-   agent CLI of your Antigravity, Codex or Grok Build plan the way an editor
-   does (`agy acp`, `codex app-server`, `grok agent stdio`), and your harness
+   agent CLI of your Antigravity, Codex, Grok Build or WorkBuddy plan the way an
+   editor does (`agy acp`, `codex app-server`, `grok agent stdio`, `codebuddy --acp`), and your harness
    sees a standard API. The plan's credentials stay inside the CLI, the CLI
    runs in an empty directory instead of your project, and tool calls run in
    your harness under its own permissions. Nothing is reverse-engineered
@@ -212,6 +212,7 @@ Any other harness that speaks either API connects the same way
 | **Google Antigravity** (default) | your plan, through the official `agy acp` | `lg agy login` |
 | **Codex** | your ChatGPT plan, through the official `codex app-server` | `-P codex-app-server` |
 | **Grok Build** | your Grok plan, through the official `grok agent stdio` | `-P grok-acp` |
+| **CodeBuddy / WorkBuddy** | your WorkBuddy or CodeBuddy plan, through the official `codebuddy --acp` | `-P codebuddy` |
 | **OpenAI**, **Anthropic**, **Gemini** APIs | your API key | `-P openai`, `-P anthropic`, `-P gemini` |
 | **Anything compatible** (vLLM, LM Studio, proxies) | your endpoint and key | `lg provider add my-llm --driver openai --endpoint …` |
 
