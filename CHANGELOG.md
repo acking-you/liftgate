@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Build
+
+- CI and release builds pin Forge v0.2.0 (was v0.1.10), with the SHA-256 of each runner archive checked as before. Windows CI test units, which unwind, now compile with Forge's MSVC unwinding instead of falling back to LLVM, and the build store keeps dependencies fresh across `clippy`, `test` and `doc`. The release cache key moves to the new version, so the first build after this change starts cold.
+
 ## [0.3.27] - 2026-12-11
 
 ### Added
