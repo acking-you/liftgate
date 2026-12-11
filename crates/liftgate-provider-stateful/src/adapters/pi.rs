@@ -46,8 +46,28 @@ pub(super) struct OpenedSession {
     pub(super) session_id: String,
 }
 
+/// The listed model `requested` names, `None` for a bare id that is not listed: a harness's own
+/// default, which the session's model answers. A name with a `/` that is not listed (a
+/// `<provider>/<id>`, an aggregator's `<vendor>/<model>`) came from the instance's catalog and
+/// names an upstream the CLI is no longer signed in to: the turn fails, never answered by another
+/// account's model under that name.
+fn listed_model<'a>(
+    requested: &str,
+    available: &'a [PiRpcModelDescriptor],
+    cli: &str,
+) -> Result<Option<&'a PiRpcModelDescriptor>, StatefulRpcError> {
+    match select_pi_rpc_model(requested, available) {
+        None if requested.contains('/') => Err(StatefulRpcError::Upstream {
+            kind: UpstreamFailure::ModelUnavailable,
+            message: format!("{cli} lists no model `{requested}`"),
+            refusal: None,
+        }),
+        listed => Ok(listed),
+    }
+}
+
 /// Lists a newly started `cli --mode rpc`'s models (ranked by `routable`) and selects one: the
-/// requested one, else the one the CLI has selected, else the first listed.
+/// requested one, else (see [`listed_model`]) the one the CLI has selected, else the first listed.
 pub(super) async fn open_session(
     peer: &StdioRpcPeer,
     input: &StatefulTurnInput,
@@ -67,20 +87,22 @@ pub(super) async fn open_session(
     let current = state
         .get("model")
         .and_then(|m| Some((m.get("provider")?.as_str()?, m.get("id")?.as_str()?)));
-    let selected = select_pi_rpc_model(&input.model, &available)
+    let first = available
+        .first()
+        .ok_or_else(|| StatefulRpcError::Upstream {
+            kind: UpstreamFailure::AuthRequired,
+            message: format!("{cli} is signed in to no provider"),
+            refusal: None,
+        })?;
+    let selected = listed_model(&input.model, &available, cli)?
         .or_else(|| {
             let (provider, id) = current?;
             available
                 .iter()
                 .find(|m| m.provider == provider && m.id == id)
         })
-        .or_else(|| available.first())
-        .cloned()
-        .ok_or_else(|| StatefulRpcError::Upstream {
-            kind: UpstreamFailure::AuthRequired,
-            message: format!("{cli} is signed in to no provider"),
-            refusal: None,
-        })?;
+        .unwrap_or(first)
+        .clone();
 
     peer.pi_command(
         "set_model",
@@ -145,16 +167,17 @@ pub(super) fn session_system_prompt(input: &StatefulTurnInput) -> &str {
         .unwrap_or_default()
 }
 
-/// Switches the session to the listed model `model` names, when it is another one. An id the
-/// session's providers do not list keeps the session's model.
+/// Switches the session to the listed model `model` names, when it is another one. A bare id
+/// the session's providers do not list keeps the session's model (see [`listed_model`]).
 pub(super) async fn switch_model(
     peer: &StdioRpcPeer,
     model: &str,
     available: &[PiRpcModelDescriptor],
+    cli: &str,
     active_provider: &mut String,
     active_model: &mut String,
 ) -> Result<(), StatefulRpcError> {
-    if let Some(target) = select_pi_rpc_model(model, available)
+    if let Some(target) = listed_model(model, available, cli)?
         && (target.provider != *active_provider || target.id != *active_model)
     {
         peer.pi_command(
@@ -215,7 +238,15 @@ where
     else {
         return Err(pi_protocol_error("not a pi session"));
     };
-    switch_model(peer, model, available_models, active_provider, active_model).await?;
+    switch_model(
+        peer,
+        model,
+        available_models,
+        "pi",
+        active_provider,
+        active_model,
+    )
+    .await?;
     if let Some(effort) = effort {
         set_thinking_level(peer, effort).await;
     }

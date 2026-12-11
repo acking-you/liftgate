@@ -351,6 +351,7 @@ impl RpcSession {
             StatefulRpcError::Spawn { program, source } => QuotaError::Spawn { program, source },
             StatefulRpcError::ProcessGroup(source) => QuotaError::ProcessGroup(source),
             StatefulRpcError::ChannelClosed => QuotaError::ChannelClosed,
+            StatefulRpcError::OutputTooLarge { limit } => QuotaError::OutputTooLarge { limit },
             StatefulRpcError::Json(source) => QuotaError::Malformed {
                 what: method,
                 fault: Some(JsonFault::of(&source)),

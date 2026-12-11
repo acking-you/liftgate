@@ -95,7 +95,15 @@ where
     else {
         return Err(omp_protocol_error("not an omp session"));
     };
-    switch_model(peer, model, available_models, active_provider, active_model).await?;
+    switch_model(
+        peer,
+        model,
+        available_models,
+        "omp",
+        active_provider,
+        active_model,
+    )
+    .await?;
     if let Some(effort) = effort {
         set_thinking_level(peer, effort).await;
     }

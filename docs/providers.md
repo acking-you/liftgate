@@ -168,7 +168,9 @@ lg cx -P pi                                    # Codex on Pi's models
   provider in Pi left out. A model several providers serve is listed under its bare id for the
   first subscription (as Pi's provider list ranks them) and as `<provider>/<id>` for the others.
   An instance that still has the driver's default models takes the best one its sign-ins serve.
-  An id Pi does not list keeps the session's model.
+  A bare id Pi does not list (a harness's own default) keeps the session's model; a
+  `<provider>/<id>` it does not list is refused (`404 model_not_found`), never answered by
+  another account's model.
 - **Tools and prompt.** Pi's own tools, extensions, MCP servers, skills, prompt templates,
   context files and project files are off. A bridge extension Liftgate writes
   (`~/.liftgate/pi/liftgate-bridge.mjs`) registers the harness's tools and system prompt in the
@@ -200,7 +202,7 @@ lg cx -P omp                                     # Codex on Oh My Pi's models
   `PI_CODING_AGENT_DIR`, without your profile, credential broker or the provider key variables
   of the gateway's environment.
 - **Models and quota.** The catalog is what `omp models` lists for the instance's sign-ins,
-  named as for Pi. **Plan quota** shows what `omp usage` reports for each account, with account
+  named and selected as for Pi. **Plan quota** shows what `omp usage` reports for each account, with account
   names masked; providers signed in to with a key report none.
 - **Tools and prompt.** Oh My Pi's own tools, LSP, PTY, extensions, skills, rules, context files,
   title generation and prewalk are off; so are, for the run only (your `config.yml` is never

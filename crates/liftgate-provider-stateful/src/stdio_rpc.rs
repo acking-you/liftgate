@@ -63,6 +63,11 @@ pub enum StatefulRpcError {
 
     #[error("stateful provider turn timed out after {elapsed_ms} ms")]
     Timeout { elapsed_ms: u64 },
+
+    /// One answer of the CLI is larger than the gateway reads. A chunked record over the limit
+    /// names no request until it is whole, so it stops the reader and fails every waiter.
+    #[error("the provider CLI sent an answer over the {limit}-byte limit")]
+    OutputTooLarge { limit: usize },
 }
 
 impl StatefulRpcError {
@@ -76,7 +81,8 @@ impl StatefulRpcError {
             | Self::Json(_)
             | Self::Rpc { .. }
             | Self::Upstream { .. }
-            | Self::Timeout { .. } => false,
+            | Self::Timeout { .. }
+            | Self::OutputTooLarge { .. } => false,
             Self::ChannelClosed => true,
         }
     }
@@ -97,6 +103,8 @@ pub enum UpstreamFailure {
     Unavailable,
     /// The connection to the upstream failed or dropped.
     Connection,
+    /// The model asked for by name is not one the CLI's sign-ins serve.
+    ModelUnavailable,
 }
 
 /// The ACP error code for "authentication required".
@@ -361,6 +369,7 @@ impl StdioRpcPeer {
             let mut lines =
                 FramedRead::new(reader, LinesCodec::new_with_max_length(max_line_bytes));
             let mut chunks = PiChunks::default();
+            let mut too_large = false;
             loop {
                 tokio::select! {
                     biased;
@@ -375,9 +384,19 @@ impl StdioRpcPeer {
                             let mut record = pi_record(trimmed);
                             if let PiRecord::Chunk(chunk) = &record {
                                 record = match chunks.push(chunk) {
-                                    Some(whole) => pi_record(&whole),
-                                    None => PiRecord::Ignored,
+                                    Ok(Some(whole)) => pi_record(&whole),
+                                    Ok(None) => PiRecord::Ignored,
+                                    // What it answers is not known until it is whole: the
+                                    // reader stops, as after any broken frame.
+                                    Err(fault) => {
+                                        too_large = fault == ChunkFault::TooLarge;
+                                        break;
+                                    }
                                 };
+                            } else if !chunks.bytes.is_empty() {
+                                // Its chunks come uninterrupted: anything between two of them
+                                // breaks the record.
+                                break;
                             }
                             match record {
                                 PiRecord::Response { id, outcome } => {
@@ -429,7 +448,13 @@ impl StdioRpcPeer {
                 pending.waiters.drain().map(|(_, w)| w).collect()
             };
             for w in waiters {
-                let _ = w.send(Err(StatefulRpcError::ChannelClosed));
+                let _ = w.send(Err(if too_large {
+                    StatefulRpcError::OutputTooLarge {
+                        limit: PI_MAX_CHUNKED_RECORD_BYTES,
+                    }
+                } else {
+                    StatefulRpcError::ChannelClosed
+                }));
             }
         });
 
@@ -637,8 +662,8 @@ const PI_MAX_CHUNKED_RECORD_BYTES: usize = 16 * 1024 * 1024;
 
 /// A record Oh My Pi sends in pieces, being put back together. Once `negotiate_protocol` chose
 /// its protocol 2, a record over 1 MiB (the models of an instance signed in to an aggregator)
-/// arrives as consecutive `rpc_chunk` records, each `{chunkId, index, count, byteLength, data}`
-/// with `data` a base64 piece of the record's JSON, instead of failing.
+/// arrives as an uninterrupted run of `rpc_chunk` records, each `{chunkId, index, count,
+/// byteLength, data}` with `data` a base64 piece of the record's JSON, instead of failing.
 #[derive(Default)]
 struct PiChunks {
     id: String,
@@ -648,18 +673,38 @@ struct PiChunks {
     bytes: Vec<u8>,
 }
 
+/// Why a chunked record cannot be put back together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChunkFault {
+    /// Over [`PI_MAX_CHUNKED_RECORD_BYTES`].
+    TooLarge,
+    /// A chunk that is not the next one of its record, or not a chunk at all.
+    Broken,
+}
+
 impl PiChunks {
-    /// Takes the next chunk: the whole record with its last one. A chunk out of sequence, a
-    /// record over the limit or one longer than it declared drops what was gathered.
-    fn push(&mut self, chunk: &Value) -> Option<String> {
+    /// Takes the next chunk: the whole record with its last one, `None` while more are to come.
+    fn push(&mut self, chunk: &Value) -> Result<Option<String>, ChunkFault> {
         use base64::Engine as _;
         let number = |key| chunk.get(key).and_then(Value::as_u64);
         let text = |key| chunk.get(key).and_then(Value::as_str);
-        let (id, index, count) = (text("chunkId")?, number("index")?, number("count")?);
-        let len = usize::try_from(number("byteLength")?).ok()?;
-        let piece = base64::engine::general_purpose::STANDARD
-            .decode(text("data")?)
-            .ok()?;
+        let fields = || {
+            let len = usize::try_from(number("byteLength")?).ok()?;
+            let piece = base64::engine::general_purpose::STANDARD
+                .decode(text("data")?)
+                .ok()?;
+            Some((
+                text("chunkId")?,
+                number("index")?,
+                number("count")?,
+                len,
+                piece,
+            ))
+        };
+        let (id, index, count, len, piece) = fields().ok_or(ChunkFault::Broken)?;
+        if len > PI_MAX_CHUNKED_RECORD_BYTES {
+            return Err(ChunkFault::TooLarge);
+        }
         if index == 0 {
             *self = Self {
                 id: id.to_owned(),
@@ -671,21 +716,20 @@ impl PiChunks {
         }
         let expected =
             id == self.id && index == self.next && count == self.count && len == self.len;
-        let fits = len <= PI_MAX_CHUNKED_RECORD_BYTES
-            && self.bytes.len().saturating_add(piece.len()) <= len;
-        if !expected || !fits {
-            *self = Self::default();
-            return None;
+        if !expected || self.bytes.len().saturating_add(piece.len()) > len {
+            return Err(ChunkFault::Broken);
         }
         self.bytes.extend_from_slice(&piece);
         self.next = self.next.saturating_add(1);
         if self.next < count {
-            return None;
+            return Ok(None);
         }
         let whole = std::mem::take(self).bytes;
         (whole.len() == len)
             .then(|| String::from_utf8(whole).ok())
             .flatten()
+            .map(Some)
+            .ok_or(ChunkFault::Broken)
     }
 }
 

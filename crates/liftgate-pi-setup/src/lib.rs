@@ -291,7 +291,7 @@ fn packaged_pi_version(pi: &Path) -> Option<Version> {
     })
 }
 
-/// What `program --version` prints, when it exits well within `timeout`.
+/// What `program --version` prints, when it prints it and exits well within `timeout`.
 fn printed_version(program: &Path, timeout: Duration) -> Option<Version> {
     let mut child = Command::new(program)
         .arg("--version")
@@ -301,22 +301,29 @@ fn printed_version(program: &Path, timeout: Duration) -> Option<Version> {
         .spawn()
         .ok()?;
     let deadline = Instant::now() + timeout;
-    let exited = loop {
+    // Read on a thread of its own, once: a read waits on anything the launcher left running with
+    // the pipe open, which no deadline here could end.
+    let mut stdout = child.stdout.take()?;
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut printed = [0_u8; 64];
+        let len = stdout.read(&mut printed).unwrap_or(0);
+        let _ = said.send((printed, len));
+    });
+    let printed = heard.recv_timeout(timeout).ok();
+    let exited_well = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status.success(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
             Ok(None) | Err(_) => break false,
         }
     };
-    if !exited {
+    if !exited_well {
         let _ = child.kill();
         let _ = child.wait();
         return None;
     }
-    // One read: what the process wrote is in the pipe, and reading on to its end would wait on
-    // anything the process left running with the pipe open.
-    let mut printed = [0_u8; 64];
-    let len = child.stdout.take()?.read(&mut printed).ok()?;
+    let (printed, len) = printed?;
     Version::parse(&String::from_utf8_lossy(printed.get(..len)?))
 }
 

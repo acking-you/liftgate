@@ -101,11 +101,17 @@ impl ProviderRuntimeRegistry {
         let listing = async {
             let mut printed = Vec::new();
             if let Some(stdout) = stdout {
+                // One byte over tells a longer listing from one that just fits. Returning drops
+                // the pipe and `_group`, so nothing is left writing.
                 stdout
-                    .take(OMP_LIST_MAX_BYTES)
+                    .take(OMP_LIST_MAX_BYTES.saturating_add(1))
                     .read_to_end(&mut printed)
                     .await
                     .map_err(spawn_error)?;
+            }
+            let limit = usize::try_from(OMP_LIST_MAX_BYTES).unwrap_or(usize::MAX);
+            if printed.len() > limit {
+                return Err(StatefulRpcError::OutputTooLarge { limit });
             }
             if !child.wait().await.map_err(spawn_error)?.success() {
                 return Err(StatefulRpcError::ChannelClosed);

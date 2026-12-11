@@ -332,6 +332,7 @@ for raw in sys.stdin:
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
     }]);
 
+    let mut last_response_id = String::new();
     for (route_prefix, model_name, expected_resume_prefix, expected_turn3_prefix, other) in [
         (
             "/p/codex-app-server/v1/responses",
@@ -460,6 +461,7 @@ for raw in sys.stdin:
             b3.to_string().contains(expected_turn3_prefix),
             "Turn 3 did not send clean delta on warm session for {route_prefix}: {b3}"
         );
+        last_response_id = b3["id"].as_str().unwrap().to_owned();
     }
 
     assert_eq!(
@@ -505,5 +507,47 @@ for raw in sys.stdin:
     assert!(
         omp_turn_log.contains("Answer in one line."),
         "{omp_turn_log}"
+    );
+
+    // A `<provider>/<id>` Oh My Pi no longer lists is refused, on the warm session and on a new
+    // one alike: never answered by another account's model under that name.
+    for (previous, spawned) in [(Some(last_response_id), 1), (None, 2)] {
+        let mut body = json!({
+            "model": "signed-out/gemini-4-carbon",
+            "stream": false,
+            "input": "Still there?"
+        });
+        if let Some(previous) = previous {
+            body["previous_response_id"] = json!(previous);
+        }
+        let stale = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/p/omp/v1/responses")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = stale.status();
+        let answer: Value =
+            serde_json::from_slice(&to_bytes(stale.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+        assert_eq!(answer["error"]["code"], "model_not_found", "{answer}");
+        assert_eq!(
+            std::fs::read_to_string(&omp_spawns)
+                .unwrap()
+                .lines()
+                .count(),
+            spawned
+        );
+    }
+    assert!(
+        !std::fs::read_to_string(&omp_turns)
+            .unwrap()
+            .contains("Still there?")
     );
 }

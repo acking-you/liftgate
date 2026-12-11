@@ -351,9 +351,11 @@ impl ProviderProbeError {
                         UpstreamFailure::Unavailable | UpstreamFailure::Connection => {
                             "upstream_error"
                         }
+                        UpstreamFailure::ModelUnavailable => "not_found",
                     },
                     StatefulRpcError::ProcessGroup(_)
                     | StatefulRpcError::ChannelClosed
+                    | StatefulRpcError::OutputTooLarge { .. }
                     | StatefulRpcError::Json(_)
                     | StatefulRpcError::Rpc { .. } => "session_failed",
                 }

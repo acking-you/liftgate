@@ -1193,5 +1193,9 @@ pub(super) fn upstream_failure(
             class: ErrorClass::Connection,
             detail,
         },
+        UpstreamFailure::ModelUnavailable => AcpError::UpstreamFailed {
+            class: ErrorClass::ModelUnavailable,
+            detail,
+        },
     }
 }
