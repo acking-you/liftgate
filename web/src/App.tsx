@@ -8,7 +8,7 @@ import {
   Gauge,
   Layers,
   LayoutDashboard,
-  MessagesSquare,
+  BotMessageSquare,
   Library,
   Menu,
   MessagesSquare,
@@ -64,7 +64,7 @@ interface NavItem {
 const NAV: ReadonlyArray<{ group: "use" | "observe" | "infra"; items: ReadonlyArray<NavItem> }> = [
   {
     group: "use",
-    items: [{ id: "chat", icon: MessagesSquare }],
+    items: [{ id: "chat", icon: BotMessageSquare }],
   },
   {
     group: "observe",
