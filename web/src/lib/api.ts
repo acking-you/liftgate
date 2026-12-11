@@ -46,6 +46,8 @@ import type { AgentGuide } from "@/types/guide";
 import { MAX_SSE_PENDING_CHARS, probeEvents, splitSseFrames } from "@/lib/probe-sse";
 import type { Edit as SchedulerEdit, SchedulerReport } from "@/types/scheduler";
 import { RoutingApi, RoutingError } from "@/lib/routing";
+import { chatEvents, chatModelsOf, chatPath, chatRequestBody } from "@/lib/chat/wire";
+import type { ChatEvent, ChatModel, ChatRequest } from "@/types/chat";
 
 export type StreamConnectionState = "connecting" | "live" | "reconnecting";
 
@@ -241,6 +243,15 @@ export interface GatewayClient {
    * ends and rejects when the request fails or `signal` aborts it.
    */
   streamProbe(spec: ProbeSpec, signal: AbortSignal, onEvent: (event: ProbeEvent) => void): Promise<void>;
+
+  /** The models a chat can pick: the default graph's (`instance` null) or one instance's. */
+  chatModels(instance: string | null): Promise<ChatModel[]>;
+  /**
+   * Streams one chat turn through `/v1/responses` (an instance's own route when the target
+   * names one). Resolves when the stream ends and rejects when the request fails or `signal`
+   * aborts it.
+   */
+  streamChat(request: ChatRequest, signal: AbortSignal, onEvent: (event: ChatEvent) => void): Promise<void>;
 }
 
 /** A half-open time range `[from, to)` in unix ms. */
@@ -755,6 +766,52 @@ export class HttpGatewayClient implements GatewayClient {
           if (event.kind === "done" || event.kind === "error") ended = true;
           onEvent(event);
         }
+      }
+    }
+    if (!ended) onEvent({ kind: "error", message: "the stream ended before the turn finished" });
+  }
+
+  async chatModels(instance: string | null): Promise<ChatModel[]> {
+    return chatModelsOf(await this.request<unknown>(chatPath(instance, "/v1/codex-models")));
+  }
+
+  async streamChat(request: ChatRequest, signal: AbortSignal, onEvent: (event: ChatEvent) => void): Promise<void> {
+    const resp = await fetch(`${this.base}${chatPath(request.target.instance, "/v1/responses")}`, {
+      method: "POST",
+      headers: {
+        ...this.headers(true),
+        Accept: "text/event-stream",
+        "x-liftgate-session-id": request.sessionId,
+      },
+      body: JSON.stringify(chatRequestBody(request)),
+      signal,
+    });
+    if (!resp.ok) throw await failureOf(resp);
+    const reader = resp.body?.getReader();
+    if (!reader) throw new Error("the gateway sent no stream");
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let ended = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const split = splitSseFrames(buffer + decoder.decode(value, { stream: true }));
+      buffer = split.rest;
+      if (buffer.length > MAX_SSE_PENDING_CHARS) throw new Error("the stream sent an oversized event");
+      for (const frame of split.frames) {
+        for (const event of chatEvents(frame)) {
+          if (event.kind === "done" || event.kind === "incomplete" || event.kind === "error") ended = true;
+          onEvent(event);
+        }
+      }
+    }
+    // A last frame the stream closed without its blank line still counts.
+    const tail = splitSseFrames(`${buffer}${decoder.decode()}\n\n`);
+    for (const frame of tail.frames) {
+      for (const event of chatEvents(frame)) {
+        if (ended) break;
+        if (event.kind === "done" || event.kind === "incomplete" || event.kind === "error") ended = true;
+        onEvent(event);
       }
     }
     if (!ended) onEvent({ kind: "error", message: "the stream ended before the turn finished" });

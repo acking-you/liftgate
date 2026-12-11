@@ -4,8 +4,9 @@ const zh = {
   title: "Liftgate 控制台",
   brandSub: "ACP 网关",
   navAria: "主导航",
-  groups: { observe: "观测", infra: "基础设施" },
+  groups: { use: "使用", observe: "观测", infra: "基础设施" },
   views: {
+    chat: "对话",
     overview: "总览",
     live: "实时对话",
     usage: "用量与费用",
@@ -109,8 +110,9 @@ const en: ShellMessages = {
   title: "Liftgate Console",
   brandSub: "ACP gateway",
   navAria: "Main navigation",
-  groups: { observe: "Observe", infra: "Infrastructure" },
+  groups: { use: "Use", observe: "Observe", infra: "Infrastructure" },
   views: {
+    chat: "Chat",
     overview: "Overview",
     live: "Live conversations",
     usage: "Usage & cost",

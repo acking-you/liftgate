@@ -10,6 +10,7 @@ import type {
   UsageRange,
 } from "@/lib/api";
 import { ApiError } from "@/lib/api";
+import type { ChatEvent, ChatModel, ChatRequest } from "@/types/chat";
 import { demoScheduler } from "./scheduler";
 import { demoGuide, demoGuideTopic, demoQuotaEstimates } from "./guide";
 import type {
@@ -3135,6 +3136,116 @@ export function createDemoClient(): GatewayClient {
           const now = Date.now();
           Object.assign(task, { phase: "cancelled", finished_at_unix_ms: now, elapsed_ms: now - started, output_tail: null });
           reject(new DOMException("The probe was stopped.", "AbortError"));
+        });
+      });
+    },
+
+    chatModels(instance: string | null): Promise<ChatModel[]> {
+      const provider = instance ? DEMO_PROVIDERS.find((x) => x.id === instance) : null;
+      if (instance && !provider) return Promise.reject(new ApiError(404, `unknown provider \`${instance}\``));
+      const ids =
+        provider && provider.driver !== "agy_acp"
+          ? [...new Set([provider.default_model, provider.fast_model].filter((id): id is string => !!id))]
+          : MODELS.map((model) => model.modelId);
+      return wait(
+        ids.map((id) => ({
+          id,
+          name: MODELS.find((model) => model.modelId === id)?.name ?? "",
+          contextWindow: id.startsWith("claude") ? 200_000 : 1_048_576,
+          efforts: id.startsWith("gemini-3.8") ? [] : ["low", "medium", "high", "xhigh"],
+          defaultEffort: id.startsWith("gemini-3.8") ? null : "high",
+          images: true,
+        })),
+        220,
+      );
+    },
+
+    streamChat(request: ChatRequest, signal: AbortSignal, onEvent: (event: ChatEvent) => void): Promise<void> {
+      return new Promise((resolve, reject) => {
+        const started = Date.now();
+        const providerId = request.target.instance ?? DEMO_PROVIDERS.find((p) => p.active)?.id ?? "agy";
+        const taskId = `resp_demo_${started.toString(36)}`;
+        const last = request.turns[request.turns.length - 1];
+        const task: TaskSnapshot = {
+          task_id: taskId,
+          provider_id: providerId,
+          route: request.target.instance ? "path" : "default",
+          protocol: "openai_responses",
+          stream: true,
+          requested_model: request.target.model,
+          resolved_model: request.target.model,
+          session_id: null,
+          session_reused: request.turns.length > 1,
+          harness_profile: "generic",
+          phase: "initializing_session",
+          started_at_unix_ms: started,
+          finished_at_unix_ms: null,
+          elapsed_ms: 0,
+          ttft_ms: null,
+          thought_chars: 0,
+          output_chars: 0,
+          client_tool_calls: [],
+          native_web_searches: 0,
+          native_web_fetches: 0,
+          prompt_preview: last?.text ?? "",
+          output_preview: "",
+          output_tail: "",
+          stop_reason: null,
+          error_message: null,
+          usage: null,
+        };
+        probeTasks = [task, ...probeTasks].slice(0, 12);
+        onEvent({ kind: "task", taskId });
+        const images = last?.images.length ?? 0;
+        const reasoning = request.target.effort
+          ? `The user asked something; I will answer briefly and show a code sample.`.split(" ")
+          : [];
+        const answer = [
+          images > 0 ? `I can see **${images}** image${images > 1 ? "s" : ""} in your message.` : `Here is a demo answer from \`${request.target.model}\`.`,
+          "",
+          "- The turn went through " + (request.target.instance ? `\`/p/${request.target.instance}\`` : "the default route graph") + ".",
+          `- Effort: ${request.target.effort ?? "none"}.`,
+          "",
+          "```js",
+          "const greet = (name) => `hello, ${name}`;",
+          "```",
+        ]
+          .join("\n")
+          .split(/(?<= )/);
+        let step = 0;
+        const timer = window.setInterval(() => {
+          const now = Date.now();
+          task.elapsed_ms = now - started;
+          const thought = reasoning[step];
+          if (thought !== undefined) {
+            task.phase = "thinking";
+            task.thought_chars += thought.length + 1;
+            onEvent({ kind: "reasoning", delta: (step === 0 ? "" : " ") + thought });
+            step += 1;
+            return;
+          }
+          const word = answer[step - reasoning.length];
+          if (word !== undefined) {
+            if (task.ttft_ms === null) task.ttft_ms = now - started;
+            task.phase = "streaming_text";
+            task.output_preview += word;
+            task.output_tail = task.output_preview;
+            task.output_chars += word.length;
+            onEvent({ kind: "text", delta: word });
+            step += 1;
+            return;
+          }
+          window.clearInterval(timer);
+          Object.assign(task, { phase: "completed", finished_at_unix_ms: now, output_tail: null, stop_reason: "end_turn" });
+          onEvent({ kind: "usage", usage: { input: 120 * request.turns.length + images * 800, output: task.output_chars / 4 } });
+          onEvent({ kind: "done" });
+          resolve();
+        }, 70);
+        signal.addEventListener("abort", () => {
+          window.clearInterval(timer);
+          const now = Date.now();
+          Object.assign(task, { phase: "cancelled", finished_at_unix_ms: now, elapsed_ms: now - started, output_tail: null });
+          reject(new DOMException("The chat turn was stopped.", "AbortError"));
         });
       });
     },
