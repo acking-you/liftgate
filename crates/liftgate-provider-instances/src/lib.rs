@@ -255,6 +255,23 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
 /// The file in a new instance's directory naming the sign-in that made it, until that sign-in
 /// saves the instance.
 const SIGN_IN_CLAIM: &str = ".liftgate-sign-in";
+/// The lock, beside the instances' directories, that every claim and every removal of a claimed
+/// directory holds, across processes: a removal never interleaves with a claim of the same path.
+const CLAIMS_LOCK: &str = ".sign-in-claims.lock";
+
+fn lock_claims(dir: &Path) -> std::io::Result<std::fs::File> {
+    let parent = dir
+        .parent()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    std::fs::create_dir_all(parent)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(parent.join(CLAIMS_LOCK))?;
+    file.lock()?;
+    Ok(file)
+}
 
 /// Makes a new instance's state directory (owner-only on Unix), failing with
 /// [`std::io::ErrorKind::AlreadyExists`] when it is there already: the sign-in that makes it is
@@ -262,15 +279,17 @@ const SIGN_IN_CLAIM: &str = ".liftgate-sign-in";
 /// sign-in's until it saves the instance ([`release_instance_dir`]), so that only it removes it
 /// ([`remove_claimed_instance_dir`]).
 pub fn claim_instance_dir(dir: &Path, claim: Option<&str>) -> std::io::Result<()> {
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let _claims = lock_claims(dir)?;
     std::fs::create_dir(dir)?;
-    ensure_instance_dir(dir)?;
-    match claim {
+    let marked = ensure_instance_dir(dir).and_then(|()| match claim {
         Some(claim) => std::fs::write(dir.join(SIGN_IN_CLAIM), claim),
         None => Ok(()),
+    });
+    if marked.is_err() {
+        // Made just now, under the lock: nothing else is in it.
+        let _ = std::fs::remove_dir_all(dir);
     }
+    marked
 }
 
 /// The sign-in saved its instance: the directory is the instance's, no sign-in's.
@@ -279,8 +298,12 @@ pub fn release_instance_dir(dir: &Path) {
 }
 
 /// Removes `dir` while the sign-in `claim` still holds it, never a directory another sign-in of
-/// the same ID made since. Whether it did.
+/// the same ID made since: the claim is checked and the directory removed under the lock every
+/// claim takes. Whether it did.
 pub fn remove_claimed_instance_dir(dir: &Path, claim: &str) -> bool {
+    let Ok(_claims) = lock_claims(dir) else {
+        return false;
+    };
     let held = std::fs::read_to_string(dir.join(SIGN_IN_CLAIM)).is_ok_and(|held| held == claim);
     held && std::fs::remove_dir_all(dir).is_ok()
 }
