@@ -5,16 +5,14 @@ import {
   ArrowRight,
   CircleAlert,
   CircleDollarSign,
-  FilterX,
   Gauge,
   Layers,
-  SlidersHorizontal,
   Sparkles,
   TrendingDown,
   Wrench,
-  X,
 } from "lucide-react";
 import { CacheTrendChart } from "@/components/charts";
+import { FilterBar, type FilterChip } from "@/components/FilterBar";
 import { useProbeTaskIds } from "@/lib/probes";
 import {
   ModelRoute,
@@ -25,7 +23,6 @@ import {
   taskTone,
 } from "@/components/TaskSheet";
 import {
-  Button,
   Card,
   EmptyState,
   HarnessBadge,
@@ -35,7 +32,6 @@ import {
   Note,
   Pager,
   ProviderBadge,
-  SearchInput,
   Segmented,
   Select,
   Stat,
@@ -60,7 +56,7 @@ import {
 } from "@/lib/format";
 import { harnessMeta, sortHarnessIds } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
-import { cacheStats, sessionReuseRatio } from "@/lib/stats";
+import { cacheKpi, sessionReuseRatio } from "@/lib/stats";
 import {
   EMPTY_TASK_FILTER,
   type TaskFilter,
@@ -77,7 +73,6 @@ import {
   taskProvider,
 } from "@/lib/taskfilter";
 import { isFailure, toolOutcomesByTask } from "@/lib/toolcalls";
-import { cn } from "@/lib/utils";
 import type { TaskProtocol, TaskSnapshot } from "@/types/telemetry";
 import type { ViewProps } from "@/views/types";
 
@@ -90,12 +85,7 @@ const PROTOCOL_LABEL: Record<TaskProtocol, string> = {
 };
 
 /** One active filter facet, shown as a chip that clears just that facet. */
-interface ActiveChip {
-  key: string;
-  name: string;
-  swatch?: string;
-  icon?: React.ReactNode;
-  tone?: "err";
+interface ActiveChip extends Omit<FilterChip, "onRemove"> {
   clear: Partial<TaskFilter>;
 }
 
@@ -171,7 +161,6 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
   const t = m.overview;
   const [filter, setFilter] = useState<TaskFilter>(loadTaskFilter);
   const [taskPage, setTaskPage] = useState(1);
-  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const metrics = snapshot?.metrics;
   const pool = snapshot?.session_pool;
@@ -212,12 +201,12 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
   const selectedTask = arg ? (found ?? (lastSeen?.task_id === arg ? lastSeen : null)) : null;
   const openTask = (task: TaskSnapshot): void => navigate("overview", task.task_id);
   const probeTasks = useProbeTaskIds();
-  const thresholdBps = cacheSummary?.low_cache_threshold_bps ?? 5000;
+  const { stats, thresholdBps, storedLow, warmMisses } = useMemo(
+    () => cacheKpi(cacheSummary, metrics, lowCacheRecords),
+    [cacheSummary, metrics, lowCacheRecords],
+  );
   const lowCachePct = Math.round(thresholdBps / 100);
-  const stats = useMemo(() => cacheStats(cacheSummary, metrics), [cacheSummary, metrics]);
   const reuse = sessionReuseRatio(pool);
-  const warmMisses = lowCacheRecords.filter((r) => r.reason === "warm_cache_miss").length;
-  const storedLow = cacheSummary?.stored_low_cache_count ?? lowCacheRecords.length;
   const parked = (pool?.idle_cached_sessions ?? 0) + (pool?.suspended_mcp_sessions ?? 0);
   const failed = metrics?.failed_requests ?? 0;
   const outcomes = useMemo(() => toolOutcomesByTask(toolCalls), [toolCalls]);
@@ -548,143 +537,99 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
       >
         {recentTasks.length > 0 && (
           <>
-            <div className="lg-toolbar">
-              <SearchInput
-                className="min-w-[200px] flex-1"
-                value={filter.query}
-                onChange={(query) => patchFilter({ query })}
-                placeholder={t.filters.search}
-              />
-              <Button
-                size="sm"
-                aria-expanded={filtersOpen}
-                aria-controls={FILTER_PANEL_ID}
-                onClick={() => setFiltersOpen((open) => !open)}
-              >
-                <SlidersHorizontal />
-                {t.filters.toggle}
-                {activeChips.length > 0 && <span className="lg-seg-count">{activeChips.length}</span>}
-              </Button>
-              {activeChips.map((chip) => (
-                <span
-                  key={chip.key}
-                  className={cn(
-                    "lg-chip lg-chip-plain cursor-default",
-                    chip.tone === "err"
-                      ? "border-err bg-err-soft text-err"
-                      : "border-accent-solid bg-accent-soft text-accent",
-                  )}
+            <FilterBar
+              query={filter.query}
+              onQuery={(query) => patchFilter({ query })}
+              placeholder={t.filters.search}
+              chips={activeChips.map(({ clear, ...chip }) => ({ ...chip, onRemove: () => patchFilter(clear) }))}
+              active={filterActive}
+              onClear={() => patchFilter(EMPTY_TASK_FILTER)}
+              panelId={FILTER_PANEL_ID}
+            >
+              <div className="lg-toolbar lg-chiprow" role="group" aria-label={t.filters.harness}>
+                {harnessIds.map((id) => {
+                  const meta = harnessMeta(id === UNKNOWN_HARNESS ? null : id);
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className="lg-chip lg-chip-plain"
+                      aria-pressed={filter.harness === id}
+                      title={t.filters.harnessHint(meta.label)}
+                      onClick={() => toggleHarness(id)}
+                    >
+                      <span className="lg-swatch" style={{ background: meta.color }} aria-hidden="true" />
+                      {meta.label}
+                      <span className="lg-seg-count">{facets.byHarness.get(id) ?? 0}</span>
+                    </button>
+                  );
+                })}
+                <button
+                  type="button"
+                  className="lg-chip"
+                  data-tone="err"
+                  aria-pressed={filter.problemsOnly}
+                  title={t.filters.problemsHint}
+                  onClick={() => patchFilter({ problemsOnly: !filter.problemsOnly })}
                 >
-                  {chip.swatch !== undefined && (
-                    <span className="lg-swatch" style={{ background: chip.swatch }} aria-hidden="true" />
-                  )}
-                  {chip.icon}
-                  <span className="max-w-[16rem] truncate">{chip.name}</span>
-                  <button
-                    type="button"
-                    className="-mr-1 inline-flex cursor-pointer rounded-full p-0.5 hover:bg-hover"
-                    aria-label={t.filters.remove(chip.name)}
-                    title={t.filters.remove(chip.name)}
-                    onClick={() => patchFilter(chip.clear)}
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
-              {filterActive && (
-                <Button size="sm" variant="ghost" onClick={() => patchFilter(EMPTY_TASK_FILTER)}>
-                  <FilterX />
-                  {t.filters.clear}
-                </Button>
-              )}
-            </div>
-            {filtersOpen && (
-              <div id={FILTER_PANEL_ID} role="group" aria-label={t.filters.panel}>
-                <div className="lg-toolbar lg-chiprow" role="group" aria-label={t.filters.harness}>
-                  {harnessIds.map((id) => {
-                    const meta = harnessMeta(id === UNKNOWN_HARNESS ? null : id);
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        className="lg-chip lg-chip-plain"
-                        aria-pressed={filter.harness === id}
-                        title={t.filters.harnessHint(meta.label)}
-                        onClick={() => toggleHarness(id)}
-                      >
-                        <span className="lg-swatch" style={{ background: meta.color }} aria-hidden="true" />
-                        {meta.label}
-                        <span className="lg-seg-count">{facets.byHarness.get(id) ?? 0}</span>
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    className="lg-chip"
-                    data-tone="err"
-                    aria-pressed={filter.problemsOnly}
-                    title={t.filters.problemsHint}
-                    onClick={() => patchFilter({ problemsOnly: !filter.problemsOnly })}
-                  >
-                    <CircleAlert />
-                    {t.filters.problems}
-                    <span className="lg-seg-count">{facets.problems}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="lg-chip"
-                    aria-pressed={filter.lowCacheOnly}
-                    title={t.filters.lowCacheHint}
-                    onClick={() => patchFilter({ lowCacheOnly: !filter.lowCacheOnly })}
-                  >
-                    <TrendingDown />
-                    {t.filters.lowCache(lowCachePct)}
-                    <span className="lg-seg-count">{facets.lowCache}</span>
-                  </button>
-                </div>
-                <div className="lg-toolbar">
-                  <Segmented<"all" | TaskProtocol>
-                    ariaLabel={t.protocolFilter}
-                    value={filter.protocol}
-                    onChange={(protocol) => patchFilter({ protocol })}
-                    options={[
-                      { value: "all", label: t.all, count: facets.anyProtocol },
-                      {
-                        value: "openai_responses",
-                        label: PROTOCOL_LABEL.openai_responses,
-                        count: facets.byProtocol.get("openai_responses") ?? 0,
-                      },
-                      {
-                        value: "anthropic_messages",
-                        label: PROTOCOL_LABEL.anthropic_messages,
-                        count: facets.byProtocol.get("anthropic_messages") ?? 0,
-                      },
-                    ]}
-                  />
-                  <Select
-                    ariaLabel={t.filters.provider}
-                    className="min-w-[155px] flex-[0.8]"
-                    value={filter.provider}
-                    onChange={(provider) => patchFilter({ provider })}
-                    options={providerOptions}
-                  />
-                  <Select
-                    ariaLabel={t.filters.session}
-                    className="min-w-[180px] flex-1"
-                    value={filter.session}
-                    onChange={(session) => patchFilter({ session })}
-                    options={sessionOptions}
-                  />
-                  <Select
-                    ariaLabel={t.filters.model}
-                    className="min-w-[180px] flex-1"
-                    value={filter.model}
-                    onChange={(model) => patchFilter({ model })}
-                    options={modelOptions}
-                  />
-                </div>
+                  <CircleAlert />
+                  {t.filters.problems}
+                  <span className="lg-seg-count">{facets.problems}</span>
+                </button>
+                <button
+                  type="button"
+                  className="lg-chip"
+                  aria-pressed={filter.lowCacheOnly}
+                  title={t.filters.lowCacheHint}
+                  onClick={() => patchFilter({ lowCacheOnly: !filter.lowCacheOnly })}
+                >
+                  <TrendingDown />
+                  {t.filters.lowCache(lowCachePct)}
+                  <span className="lg-seg-count">{facets.lowCache}</span>
+                </button>
               </div>
-            )}
+              <div className="lg-toolbar">
+                <Segmented<"all" | TaskProtocol>
+                  ariaLabel={t.protocolFilter}
+                  value={filter.protocol}
+                  onChange={(protocol) => patchFilter({ protocol })}
+                  options={[
+                    { value: "all", label: t.all, count: facets.anyProtocol },
+                    {
+                      value: "openai_responses",
+                      label: PROTOCOL_LABEL.openai_responses,
+                      count: facets.byProtocol.get("openai_responses") ?? 0,
+                    },
+                    {
+                      value: "anthropic_messages",
+                      label: PROTOCOL_LABEL.anthropic_messages,
+                      count: facets.byProtocol.get("anthropic_messages") ?? 0,
+                    },
+                  ]}
+                />
+                <Select
+                  ariaLabel={t.filters.provider}
+                  className="min-w-[155px] flex-[0.8]"
+                  value={filter.provider}
+                  onChange={(provider) => patchFilter({ provider })}
+                  options={providerOptions}
+                />
+                <Select
+                  ariaLabel={t.filters.session}
+                  className="min-w-[180px] flex-1"
+                  value={filter.session}
+                  onChange={(session) => patchFilter({ session })}
+                  options={sessionOptions}
+                />
+                <Select
+                  ariaLabel={t.filters.model}
+                  className="min-w-[180px] flex-1"
+                  value={filter.model}
+                  onChange={(model) => patchFilter({ model })}
+                  options={modelOptions}
+                />
+              </div>
+            </FilterBar>
           </>
         )}
         {shownTasks.length === 0 ? (

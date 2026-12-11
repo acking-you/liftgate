@@ -106,14 +106,14 @@ export function filterTasks(
   return tasks.filter((task) => matchesTaskFilter(task, filter, ctx));
 }
 
-/** Counts per key in first-seen order (recent tasks arrive newest first). */
-export function countInOrder<K>(
-  tasks: readonly TaskSnapshot[],
-  key: (task: TaskSnapshot) => K | null | undefined,
+/** Counts per key in first-seen order (recent tasks and saved records arrive newest first). */
+export function countInOrder<T, K>(
+  items: readonly T[],
+  key: (item: T) => K | null | undefined,
 ): Map<K, number> {
   const out = new Map<K, number>();
-  for (const task of tasks) {
-    const k = key(task);
+  for (const item of items) {
+    const k = key(item);
     if (k === null || k === undefined) continue;
     out.set(k, (out.get(k) ?? 0) + 1);
   }

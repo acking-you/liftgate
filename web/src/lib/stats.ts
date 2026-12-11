@@ -2,6 +2,7 @@ import type {
   CacheTelemetrySummary,
   ElasticIoTelemetry,
   GatewayMetricsSummary,
+  LowCacheHitRecord,
   SessionPoolTelemetry,
   UsageTokens,
 } from "@/types/telemetry";
@@ -67,6 +68,29 @@ export function cacheStats(
     warmHitBps: null,
     evaluatedTurns: metrics?.completed_requests ?? 0,
     warmTurns: 0,
+  };
+}
+
+export interface CacheKpi {
+  stats: CacheStats;
+  thresholdBps: number;
+  /** Low-hit turns the gateway still keeps. */
+  storedLow: number;
+  /** Kept low-hit turns whose warm session lost the cache. */
+  warmMisses: number;
+}
+
+/** The cache figures Overview's hit-rate stat and the Cache page lead with, so both pages agree. */
+export function cacheKpi(
+  summary: CacheTelemetrySummary | undefined,
+  metrics: GatewayMetricsSummary | undefined,
+  lowCacheRecords: readonly LowCacheHitRecord[],
+): CacheKpi {
+  return {
+    stats: cacheStats(summary, metrics),
+    thresholdBps: summary?.low_cache_threshold_bps ?? 5000,
+    storedLow: summary?.stored_low_cache_count ?? lowCacheRecords.length,
+    warmMisses: lowCacheRecords.filter((r) => r.reason === "warm_cache_miss").length,
   };
 }
 
