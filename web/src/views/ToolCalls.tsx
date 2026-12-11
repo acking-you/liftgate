@@ -1,6 +1,8 @@
 import * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ChevronDown,
+  ChevronUp,
   CircleAlert,
   FilterX,
   LoaderCircle,
@@ -11,6 +13,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { RankedBars } from "@/components/charts";
+import { ElasticCard } from "@/components/ElasticCard";
 import { Skyline, type SkylineMetric } from "@/components/Skyline";
 import { InspectorTitle, ToolCallInspector } from "@/components/ToolCallInspector";
 import { ToolGlyph } from "@/components/ToolExchange";
@@ -27,7 +30,9 @@ import {
   ProviderBadge,
   SearchInput,
   Segmented,
+  type SegOption,
   Select,
+  Switch,
   Unsupported,
 } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
@@ -67,90 +72,73 @@ import type { ViewProps } from "@/views/types";
 const PAGE_SIZE = 60;
 const KIND_ORDER: readonly ToolKind[] = ["orchestrator", "patch", "shell", "file", "search", "web", "other"];
 
-/* ---------- Harness scoreboard ---------- */
+/* ---------- Harness strip ---------- */
 
-function MiniBar({
-  label,
-  ratio,
-  display,
-  color,
-}: {
-  label: string;
-  /** 0..1 against the scale shared by every card. */
-  ratio: number;
-  display: string;
-  color: string;
-}): React.JSX.Element {
-  return (
-    <div className="lg-minibar">
-      <span className="text-fg-3">{label}</span>
-      <span className="lg-minibar-track">
-        <span style={{ width: `${Math.max(0, Math.min(1, ratio)) * 100}%`, background: color }} />
-      </span>
-      <span className="lg-num text-right text-fg-2">{display}</span>
-    </div>
-  );
-}
-
-function HarnessBoard({
+function HarnessStrip({
   stats,
   active,
+  wide,
   onToggle,
 }: {
   stats: HarnessStats[];
   active: string;
+  wide: boolean;
   onToggle: (harness: string) => void;
-}): React.JSX.Element {
+}): React.JSX.Element | null {
   const { m } = useI18n();
   const t = m.tools.board;
-  // Every card measures against the same maxima, so bar lengths compare across cards.
-  const maxOut = Math.max(1, ...stats.map((s) => s.avgOutputBytes));
-  const maxP50 = Math.max(1, ...stats.map((s) => s.p50DurationMs ?? 0));
+  if (stats.length === 0) return null;
   return (
-    <div className="lg-board" role="group" aria-label={t.aria}>
-      {stats.map((s) => {
-        const meta = harnessMeta(s.harness);
-        return (
+    <Card bodyClassName="p-1.5">
+      <div
+        className="grid grid-cols-2 gap-1 sm:grid-cols-3"
+        style={wide ? { gridTemplateColumns: `repeat(${stats.length}, minmax(0, 1fr))` } : undefined}
+        role="group"
+        aria-label={t.aria}
+      >
+        {stats.map((s) => (
           <button
             key={s.harness}
             type="button"
-            className="lg-hcard"
+            className="flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-md border border-transparent px-2.5 py-2 text-left transition-colors hover:bg-hover aria-pressed:border-accent-solid aria-pressed:bg-accent-soft"
             aria-pressed={active === s.harness}
             onClick={() => onToggle(s.harness)}
           >
-            <span className="flex items-center justify-between gap-2">
-              <HarnessBadge id={s.harness} className="text-[13px] font-semibold text-fg" />
-              <span className="lg-num text-[11.5px] text-fg-3">{t.calls(formatNumber(s.calls))}</span>
-            </span>
-            <span className="flex items-baseline gap-2">
-              <span className={`lg-hcard-hero ${s.failures > 0 ? "text-err" : ""}`}>
-                {formatPct(s.failureRate, 1)}
+            <span className="flex min-w-0 items-center gap-2">
+              <HarnessBadge id={s.harness} className="min-w-0 text-[13px] font-semibold text-fg" />
+              <span className="lg-num ml-auto flex-none text-[11.5px] text-fg-3">
+                {t.calls(formatNumber(s.calls))}
               </span>
-              <span className="text-[12px] text-fg-3">{t.failureRate}</span>
             </span>
-            <MiniBar
-              label="CodeMode"
-              ratio={s.orchestratorShare}
-              display={formatPct(s.orchestratorShare)}
-              color={meta.color}
-            />
-            <MiniBar
-              label={t.avgOutput}
-              ratio={s.avgOutputBytes / maxOut}
-              display={formatBytes(s.avgOutputBytes)}
-              color={meta.color}
-            />
-            <MiniBar
-              label={t.p50}
-              ratio={(s.p50DurationMs ?? 0) / maxP50}
-              display={formatDurationMs(s.p50DurationMs)}
-              color={meta.color}
-            />
+            <span className="lg-num flex min-w-0 flex-wrap gap-x-2.5 text-[11px] text-fg-3">
+              <span title={t.failureRate} className={s.failures > 0 ? "text-err" : undefined}>
+                {t.failShort} {formatPct(s.failureRate, 1)}
+              </span>
+              <span>CodeMode {formatPct(s.orchestratorShare)}</span>
+              <span title={t.avgOutput}>
+                {t.avgOutShort} {formatBytes(s.avgOutputBytes)}
+              </span>
+              <span title={t.p50}>
+                {t.p50Short} {formatDurationMs(s.p50DurationMs)}
+              </span>
+            </span>
           </button>
-        );
-      })}
-    </div>
+        ))}
+      </div>
+    </Card>
   );
+}
+
+/* ---------- Thin I/O skyline ---------- */
+
+const SKYLINE_COLLAPSED_KEY = "lg.tools.skylineCollapsed";
+
+function readSkylineCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SKYLINE_COLLAPSED_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 /* ---------- Call stream ---------- */
@@ -428,7 +416,20 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
   const [follow, setFollow] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [freshIds, setFreshIds] = useState<ReadonlySet<string>>(new Set());
+  const [skylineCollapsed, setSkylineCollapsed] = useState<boolean>(readSkylineCollapsed);
+  const splitRef = useRef<HTMLDivElement | null>(null);
 
+  const toggleSkyline = (): void => {
+    setSkylineCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SKYLINE_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // The preference simply does not persist when storage is unavailable.
+      }
+      return next;
+    });
+  };
 
   const patchFilter = useCallback((patch: Partial<ToolCallFilter>): void => {
     setFilter((f) => ({ ...f, ...patch }));
@@ -467,6 +468,11 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
     }
     return counts;
   }, [records, filter]);
+  const kindTotal = useMemo(() => {
+    let total = 0;
+    for (const count of kindCounts.values()) total += count;
+    return total;
+  }, [kindCounts]);
   const failureCount = useMemo(
     () => filterToolCalls(records, { ...filter, errorsOnly: false }).filter(isFailure).length,
     [records, filter],
@@ -488,13 +494,9 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
       })),
     ];
   }, [records, t.allSessions]);
-  // The URL argument is either a call to open or a search to run.
-  const appliedArg = useRef<string | null>(null);
-  useEffect(() => {
-    if (arg === null || toolCallsStatus !== "ready" || appliedArg.current === arg) return;
-    appliedArg.current = arg;
-    if (arg === "spilled" || arg.startsWith("spilled:")) {
-      const resultTask = arg.startsWith("spilled:") ? arg.slice("spilled:".length) : undefined;
+  // Spilled calls only, optionally of one result turn, with the first one open.
+  const openSpilled = useCallback(
+    (resultTask?: string): void => {
       const nextFilter: ToolCallFilter = { ...EMPTY_FILTER, spilledOnly: true, resultTask };
       const matches = filterToolCalls(records, nextFilter);
       setFilter(nextFilter);
@@ -503,6 +505,17 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
         setSelectedId(matches[0].call_id);
         setSheetOpen(true);
       }
+    },
+    [records],
+  );
+
+  // The URL argument is either a call to open or a search to run.
+  const appliedArg = useRef<string | null>(null);
+  useEffect(() => {
+    if (arg === null || toolCallsStatus !== "ready" || appliedArg.current === arg) return;
+    appliedArg.current = arg;
+    if (arg === "spilled" || arg.startsWith("spilled:")) {
+      openSpilled(arg.startsWith("spilled:") ? arg.slice("spilled:".length) : undefined);
       return;
     }
     const index = records.findIndex((r) => r.call_id === arg);
@@ -515,7 +528,7 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
       setFilter({ ...EMPTY_FILTER, query: arg });
       setPage(1);
     }
-  }, [arg, toolCallsStatus, records]);
+  }, [arg, toolCallsStatus, records, openSpilled]);
 
   // Selection is derived: on a wide screen the pane always shows something.
   const selected =
@@ -590,6 +603,9 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
     return () => window.clearTimeout(timer);
   }, [records, toolCallsStatus]);
 
+  const elasticIo = snapshot?.elastic_io;
+  const elasticSessions = snapshot?.session_pool?.sessions ?? [];
+
   if (toolCallsStatus === "unsupported") {
     return (
       <>
@@ -598,35 +614,45 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
         </Card>
         <ReplayableTurns onOpen={(taskId) => navigate("cache", taskId)} />
         <LegacyToolNames />
+        {elasticIo && <ElasticCard io={elasticIo} sessions={elasticSessions} />}
       </>
     );
   }
   if (toolCallsStatus === "loading") {
     return (
-      <Card>
-        <Loading label={t.loading} />
-      </Card>
+      <>
+        <Card>
+          <Loading label={t.loading} />
+        </Card>
+        {elasticIo && <ElasticCard io={elasticIo} sessions={elasticSessions} />}
+      </>
     );
   }
   if (toolCallsStatus === "error" && records.length === 0) {
     return (
-      <Note tone="err" icon={<CircleAlert />}>
-        {t.loadFailed(toolCallsError ?? "")}
-        <Button size="sm" className="ml-2" onClick={reloadToolCalls}>
-          {t.retry}
-        </Button>
-      </Note>
+      <>
+        <Note tone="err" icon={<CircleAlert />}>
+          {t.loadFailed(toolCallsError ?? "")}
+          <Button size="sm" className="ml-2" onClick={reloadToolCalls}>
+            {t.retry}
+          </Button>
+        </Note>
+        {elasticIo && <ElasticCard io={elasticIo} sessions={elasticSessions} />}
+      </>
     );
   }
   if (records.length === 0) {
     return (
-      <Card>
-        <EmptyState
-          icon={<Wrench />}
-          title={t.empty}
-          hint={t.emptyHint}
-        />
-      </Card>
+      <>
+        <Card>
+          <EmptyState
+            icon={<Wrench />}
+            title={t.empty}
+            hint={t.emptyHint}
+          />
+        </Card>
+        {elasticIo && <ElasticCard io={elasticIo} sessions={elasticSessions} />}
+      </>
     );
   }
 
@@ -650,75 +676,92 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
     />
   ) : null;
 
+  // The stream sits above the cards that filter it; bring it back into view.
+  const revealStream = (): void => {
+    window.requestAnimationFrame(() => {
+      splitRef.current?.scrollIntoView({ block: "start", behavior: "smooth" });
+    });
+  };
+  const kindOptions: Array<SegOption<ToolKind | "all">> = [
+    { value: "all", label: t.allKinds, count: kindTotal },
+    ...KIND_ORDER.filter((kind) => (kindCounts.get(kind) ?? 0) > 0 || filter.kind === kind).map((kind) => ({
+      value: kind,
+      label: (
+        <>
+          <ToolGlyph kind={kind} size="sm" />
+          {toolKindLabel(kind)}
+        </>
+      ),
+      count: kindCounts.get(kind) ?? 0,
+    })),
+  ];
+
   return (
     <>
-      <HarnessBoard
+      <HarnessStrip
         stats={harnessStats}
         active={filter.harness}
+        wide={wide}
         onToggle={(harness) => patchFilter({ harness: filter.harness === harness ? "all" : harness })}
       />
 
-      {summary && (summary.top_failure_patterns?.length ?? 0) > 0 && (
-        <Card
-          title={t.failurePatternsTitle}
-          sub={t.failurePatternsSub(formatNumber(summary.persisted_failures ?? 0))}
-        >
-          <RankedBars
-            rows={(summary.top_failure_patterns ?? []).slice(0, 6).map((pat) => ({
-              key: pat.fingerprint,
-              label: (
-                <span className="flex min-w-0 items-center gap-2">
-                  <ToolGlyph kind={classifyTool(pat.tool_name)} size="sm" failed />
-                  <span className="lg-num shrink-0 font-medium text-fg">{pat.tool_name}</span>
-                  <span className="shrink-0 text-[11.5px] text-fg-3">
-                    {errorKindLabel(pat.error_kind)}
-                  </span>
-                  <span className="lg-clip text-[12px] text-fg-2" title={pat.signature}>
-                    {pat.signature}
-                  </span>
-                </span>
-              ),
-              value: pat.count,
-              display: formatNumber(pat.count),
-              hint: pat.signature,
-              onClick: () => patchFilter({ query: pat.tool_name, errorsOnly: true }),
-            }))}
-            labelWidth={420}
-            color="var(--lg-err)"
-          />
-        </Card>
-      )}
-
-      <Card
-        title={t.skyline}
-        sub={metric === "bytes" ? t.skylineBytes : t.skylineDuration}
-        actions={
-          <Segmented<SkylineMetric>
-            ariaLabel={t.skylineMetric}
-            value={metric}
-            onChange={setMetric}
-            options={[
-              { value: "bytes", label: t.bytes },
-              { value: "duration", label: t.duration },
-            ]}
-          />
-        }
-      >
-        {chronological.length > 0 ? (
-          <Skyline
-            records={chronological}
-            metric={metric}
-            selectedId={selected?.call_id ?? null}
-            hoverId={hoverId}
-            onSelect={(rec) => select(rec, true)}
-            onHover={setHoverId}
-          />
-        ) : (
-          <p className="lg-hint m-0">{t.noMatch}</p>
-        )}
+      <Card bodyClassName="py-2.5">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          <span
+            className="text-[12.5px] font-semibold text-fg"
+            title={metric === "bytes" ? t.skylineBytes : t.skylineDuration}
+          >
+            {t.skyline}
+          </span>
+          {!skylineCollapsed && (
+            <span className="hidden min-w-0 truncate text-[11.5px] text-fg-4 sm:block">
+              {metric === "bytes" ? t.skylineBytes : t.skylineDuration}
+            </span>
+          )}
+          <span className="ml-auto flex items-center gap-2">
+            {!skylineCollapsed && (
+              <Segmented<SkylineMetric>
+                ariaLabel={t.skylineMetric}
+                value={metric}
+                onChange={setMetric}
+                options={[
+                  { value: "bytes", label: t.bytes },
+                  { value: "duration", label: t.duration },
+                ]}
+              />
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              icon
+              aria-expanded={!skylineCollapsed}
+              aria-controls="lg-tools-skyline"
+              aria-label={skylineCollapsed ? t.skylineExpand : t.skylineCollapse}
+              title={skylineCollapsed ? t.skylineExpand : t.skylineCollapse}
+              onClick={toggleSkyline}
+            >
+              {skylineCollapsed ? <ChevronDown /> : <ChevronUp />}
+            </Button>
+          </span>
+        </div>
+        <div id="lg-tools-skyline" className="mt-2" hidden={skylineCollapsed}>
+          {skylineCollapsed ? null : chronological.length > 0 ? (
+            <Skyline
+              compact
+              records={chronological}
+              metric={metric}
+              selectedId={selected?.call_id ?? null}
+              hoverId={hoverId}
+              onSelect={(rec) => select(rec, true)}
+              onHover={setHoverId}
+            />
+          ) : (
+            <p className="lg-hint m-0">{t.noMatch}</p>
+          )}
+        </div>
       </Card>
 
-      <div className="lg-split" data-wide={wide}>
+      <div ref={splitRef} className="lg-split" data-wide={wide}>
         <Card
           flush
           title={t.stream}
@@ -764,44 +807,34 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
               </Button>
             )}
           </div>
-          <div className="lg-toolbar lg-chiprow" role="group" aria-label={t.kindFilter}>
-            {KIND_ORDER.filter((kind) => (kindCounts.get(kind) ?? 0) > 0 || filter.kind === kind).map(
-              (kind) => (
-                <button
-                  key={kind}
-                  type="button"
-                  className="lg-chip"
-                  aria-pressed={filter.kind === kind}
-                  onClick={() => patchFilter({ kind: filter.kind === kind ? "all" : kind })}
-                >
-                  <ToolGlyph kind={kind} size="sm" />
-                  {toolKindLabel(kind)}
-                  <span className="lg-seg-count">{kindCounts.get(kind) ?? 0}</span>
-                </button>
-              ),
-            )}
-            <button
-              type="button"
-              className="lg-chip"
-              data-tone="err"
-              aria-pressed={filter.errorsOnly}
-              onClick={() => patchFilter({ errorsOnly: !filter.errorsOnly })}
-            >
-              <CircleAlert />
+          <div className="lg-toolbar flex-wrap items-center gap-x-4 gap-y-2">
+            <Segmented<ToolKind | "all">
+              ariaLabel={t.kindFilter}
+              value={filter.kind}
+              onChange={(kind) => patchFilter({ kind })}
+              options={kindOptions}
+            />
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-fg-2">
+              <Switch
+                checked={filter.errorsOnly}
+                onChange={(errorsOnly) => patchFilter({ errorsOnly })}
+                label={t.errorsOnly}
+              />
+              <CircleAlert className={`h-3.5 w-3.5 ${failureCount > 0 ? "text-err" : "text-fg-4"}`} aria-hidden="true" />
               {t.errorsOnly}
               <span className="lg-seg-count">{failureCount}</span>
-            </button>
+            </label>
             {(spilledCount > 0 || filter.spilledOnly) && (
-              <button
-                type="button"
-                className="lg-chip"
-                aria-pressed={filter.spilledOnly}
-                onClick={() => patchFilter({ spilledOnly: !filter.spilledOnly })}
-              >
-                <Scissors />
+              <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-fg-2">
+                <Switch
+                  checked={filter.spilledOnly}
+                  onChange={(spilledOnly) => patchFilter({ spilledOnly })}
+                  label={t.spilledOnly}
+                />
+                <Scissors className="h-3.5 w-3.5 text-fg-4" aria-hidden="true" />
                 {t.spilledOnly}
                 <span className="lg-seg-count">{spilledCount}</span>
-              </button>
+              </label>
             )}
           </div>
 
@@ -882,6 +915,51 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
           </aside>
         )}
       </div>
+
+      {summary && (summary.top_failure_patterns?.length ?? 0) > 0 && (
+        <Card
+          title={t.failurePatternsTitle}
+          sub={t.failurePatternsSub(formatNumber(summary.persisted_failures ?? 0))}
+        >
+          <RankedBars
+            rows={(summary.top_failure_patterns ?? []).slice(0, 6).map((pat) => ({
+              key: pat.fingerprint,
+              label: (
+                <span className="flex min-w-0 items-center gap-2">
+                  <ToolGlyph kind={classifyTool(pat.tool_name)} size="sm" failed />
+                  <span className="lg-num shrink-0 font-medium text-fg">{pat.tool_name}</span>
+                  <span className="shrink-0 text-[11.5px] text-fg-3">
+                    {errorKindLabel(pat.error_kind)}
+                  </span>
+                  <span className="lg-clip text-[12px] text-fg-2" title={pat.signature}>
+                    {pat.signature}
+                  </span>
+                </span>
+              ),
+              value: pat.count,
+              display: formatNumber(pat.count),
+              hint: pat.signature,
+              onClick: () => {
+                patchFilter({ query: pat.tool_name, errorsOnly: true });
+                revealStream();
+              },
+            }))}
+            labelWidth={420}
+            color="var(--lg-err)"
+          />
+        </Card>
+      )}
+
+      {elasticIo && (
+        <ElasticCard
+          io={elasticIo}
+          sessions={elasticSessions}
+          onOpenSpills={() => {
+            openSpilled();
+            revealStream();
+          }}
+        />
+      )}
 
       {!wide && (
         <Sheet

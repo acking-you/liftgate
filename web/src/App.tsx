@@ -1,7 +1,6 @@
 import * as React from "react";
 import { useEffect, useState } from "react";
 import {
-  Bot,
   CircleAlert,
   CircleDollarSign,
   Timer,
@@ -12,7 +11,7 @@ import {
   Library,
   Menu,
   Network,
-  FolderOpen,
+  PlugZap,
   Route,
   SlidersHorizontal,
   PanelLeftClose,
@@ -21,7 +20,6 @@ import {
   ScrollText,
   Settings2,
   Sparkles,
-  Terminal,
   Waypoints,
   Wrench,
 } from "lucide-react";
@@ -36,16 +34,14 @@ import { useI18n } from "@/lib/i18n";
 import { providerMeta, providerReadiness } from "@/lib/provider";
 import { useRunningProbes } from "@/lib/probes";
 import { isFailure } from "@/lib/toolcalls";
-import { AgentsView } from "@/views/Agents";
 import { CacheView } from "@/views/Cache";
 import { CatalogView } from "@/views/Catalog";
+import { ConnectView } from "@/views/Connect";
 import { ContextView } from "@/views/Context";
-import { DiagnosticsView } from "@/views/Diagnostics";
 import { ModelsView } from "@/views/Models";
 import { OverviewView } from "@/views/Overview";
 import { RoutingView } from "@/views/Routing";
 import { OptimizationView } from "@/views/Optimization";
-import { LaunchersView } from "@/views/Launchers";
 import { ProvidersView } from "@/views/Providers";
 import { ProxiesView } from "@/views/Proxies";
 import { SessionsView } from "@/views/Sessions";
@@ -79,12 +75,10 @@ const NAV: ReadonlyArray<{ group: "observe" | "infra"; items: ReadonlyArray<NavI
       { id: "providers", icon: Network },
       { id: "proxies", icon: Waypoints },
       { id: "routing", icon: Route },
-      { id: "agents", icon: Bot },
+      { id: "connect", icon: PlugZap },
       { id: "optimization", icon: SlidersHorizontal },
-      { id: "launchers", icon: FolderOpen },
       { id: "sessions", icon: Layers },
       { id: "models", icon: Sparkles },
-      { id: "diagnostics", icon: Terminal },
     ],
   },
 ];
@@ -149,7 +143,11 @@ export function App(): React.JSX.Element {
     cache: {
       text: String(snapshot?.cache_telemetry?.stored_low_cache_count ?? lowCacheRecords.length),
     },
-    sessions: { text: String(snapshot?.session_pool.sessions.length ?? 0) },
+    // agy's stderr lines outrank the pool size: a red count is the cue to read them there.
+    sessions:
+      stderrLines > 0
+        ? { text: String(stderrLines), tone: "err", title: m.infra.sessions.stderr(stderrLines) }
+        : { text: String(snapshot?.session_pool.sessions.length ?? 0) },
     // Running probes, else the default instance's model count.
     models: probing > 0 ? { text: String(probing), tone: "live", title: m.shell.probeRun.runningCount(probing) } : { text: String(snapshot?.available_models.length ?? 0) },
     providers:
@@ -159,7 +157,6 @@ export function App(): React.JSX.Element {
             title: providers.map((p) => `${p.id}: ${providerReadiness(p)}`).join("\n"),
           }
         : undefined,
-    diagnostics: stderrLines > 0 ? { text: String(stderrLines), tone: "err" } : undefined,
   };
 
   // One status, worst news first: no stream, then a dead ACP process (only when the default
@@ -308,10 +305,9 @@ export function App(): React.JSX.Element {
           {view === "cache" && <CacheView arg={arg} navigate={navigate} />}
           {view === "sessions" && <SessionsView arg={arg} navigate={navigate} />}
           {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
-          {view === "launchers" && <LaunchersView />}
           {view === "proxies" && <ProxiesView />}
           {view === "routing" && <RoutingView />}
-          {view === "agents" && <AgentsView arg={arg} navigate={navigate} />}
+          {view === "connect" && <ConnectView arg={arg} navigate={navigate} />}
           {view === "optimization" && <OptimizationView />}
           {view === "providers" && (
             <ProvidersView
@@ -321,7 +317,6 @@ export function App(): React.JSX.Element {
               openTask={(taskId) => navigate("overview", taskId)}
             />
           )}
-          {view === "diagnostics" && <DiagnosticsView onOpenProviders={() => navigate("providers")} />}
         </main>
       </div>
 
