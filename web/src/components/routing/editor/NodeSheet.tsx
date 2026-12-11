@@ -40,6 +40,7 @@ export function NodeSheet({
   onEditFailover,
   onSaveFragment,
   onOpenGraph,
+  inline = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -55,7 +56,9 @@ export function NodeSheet({
   onSaveFragment: (node: RouteNode) => void;
   /** Opens the graph a graph node stands for. */
   onOpenGraph: (route: string) => void;
-}): React.JSX.Element {
+  /** Shown in place, in the editor's side panel, instead of a sheet over the page. */
+  inline?: boolean;
+}): React.JSX.Element | null {
   const { m } = useI18n();
   const t = m.routing.node;
   const node = target?.node;
@@ -183,17 +186,13 @@ export function NodeSheet({
     label: mm.node.instance ?? (mm.node.route ? "route:" + mm.node.route : mm.node.id ?? ""),
     node: mm.auto || mm.node.kind !== "instance" ? null : mm.node,
   }));
-  return (
-    <Sheet
-      open={open}
-      onOpenChange={onOpenChange}
-      size={poolTab === "coverage" && node?.kind === "pool" ? "wide" : undefined}
-      title={
-        <>
-          {title} <span className="lg-num text-fg-3">{node?.instance ?? node?.route ?? node?.id}</span>
-        </>
-      }
-    >
+  const heading = (
+    <>
+      {title} <span className="lg-num text-fg-3">{node?.instance ?? node?.route ?? node?.id}</span>
+    </>
+  );
+  const body = (
+    <>
       {node && node.kind === "instance" && (
         <div className="flex flex-col gap-4">
           <label className="flex flex-col gap-1">
@@ -440,6 +439,20 @@ export function NodeSheet({
           </div>
         </div>
       )}
+    </>
+  );
+  if (inline) {
+    if (!open || !node) return null;
+    return (
+      <div className="flex flex-col gap-4">
+        <h3 className="m-0 flex flex-wrap items-center gap-2 text-[14px] font-semibold text-fg">{heading}</h3>
+        {body}
+      </div>
+    );
+  }
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange} size={poolTab === "coverage" && node?.kind === "pool" ? "wide" : undefined} title={heading}>
+      {body}
     </Sheet>
   );
 }

@@ -63,23 +63,36 @@ function DraftDiffView({ diff }: { diff: DraftDiff }): React.JSX.Element {
   );
 }
 
-export function Issues({ report }: { report: ValidationReport }): React.JSX.Element | null {
+export function Issues({ report, onPick }: { report: ValidationReport; onPick?: (node: string) => void }): React.JSX.Element | null {
   const { m } = useI18n();
   if (report.errors.length === 0 && report.warnings.length === 0) return null;
   const line = (i: ValidationReport["errors"][number]) =>
     [m.routing.issues[i.code] ?? i.code.replaceAll("_", " "), i.detail, i.route && `route:${i.route}`, i.node].filter(Boolean).join(" · ");
+  // An issue that names a node can select it, when the editor asks.
+  const item = (i: ValidationReport["errors"][number], key: string, tone: "err" | "warn") => {
+    const text = (
+      <>
+        <Dot tone={tone} /> {line(i)}
+      </>
+    );
+    const color = tone === "err" ? "text-err" : "text-fg-3";
+    const node = i.node;
+    return (
+      <li key={key} className={`flex items-center gap-2 text-[12.5px] ${color}`}>
+        {onPick && node ? (
+          <button type="button" className="flex items-start gap-2 rounded-md text-left hover:underline" onClick={() => onPick(node)}>
+            {text}
+          </button>
+        ) : (
+          text
+        )}
+      </li>
+    );
+  };
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0">
-      {report.errors.map((i, n) => (
-        <li key={`e${n}`} className="flex items-center gap-2 text-[12.5px] text-err">
-          <Dot tone="err" /> {line(i)}
-        </li>
-      ))}
-      {report.warnings.map((i, n) => (
-        <li key={`w${n}`} className="flex items-center gap-2 text-[12.5px] text-fg-3">
-          <Dot tone="warn" /> {line(i)}
-        </li>
-      ))}
+      {report.errors.map((i, n) => item(i, `e${n}`, "err"))}
+      {report.warnings.map((i, n) => item(i, `w${n}`, "warn"))}
     </ul>
   );
 }
@@ -236,10 +249,13 @@ export function DraftBar({
   label,
   commitOpen,
   onCommitOpenChange,
+  errors = 0,
 }: {
   draft: Draft;
   api: RoutingApi;
   label?: string;
+  /** Errors in the draft: committing waits until they are fixed. */
+  errors?: number;
   commitOpen?: boolean;
   onCommitOpenChange?: (open: boolean) => void;
 }): React.JSX.Element {
@@ -260,6 +276,7 @@ export function DraftBar({
             <span className="font-medium text-fg">{t.graph.draft(view.ops)}</span>
             <span className="text-fg-3">· {t.graph.base(view.base_revision)}</span>
             {view.stale && <span className="text-warn">· {t.changes.stale}</span>}
+            {errors > 0 && <span className="text-err">· {t.workspace.errors(errors)}</span>}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
             <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" disabled={!view.can_undo || draft.busy} onClick={() => void draft.undo()} title={t.graph.undo}>
@@ -278,7 +295,7 @@ export function DraftBar({
             >
               {t.changes.discard}
             </button>
-            <button type="button" className="lg-btn" data-size="sm" data-variant="primary" disabled={draft.busy} onClick={() => setCommitting(true)}>
+            <button type="button" className="lg-btn" data-size="sm" data-variant="primary" disabled={draft.busy || errors > 0} onClick={() => setCommitting(true)}>
               <GitCommitHorizontal aria-hidden="true" /> {t.changes.commit}
             </button>
           </div>

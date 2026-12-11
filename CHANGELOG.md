@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+
+- The dashboard's route graph editor (**Routing → Route graphs**) is laid out as a workspace: the graphs in a list on the left with their bound harnesses, the graph in the middle, and a side panel that stays open with the selected card's settings, the graph's own settings, its model groups and the draft's issues (an issue that names a node selects its card). Stages read top to bottom from where requests enter to where errors go back to the client; the condition that moves a request to the next stage sits between them and shows in red while unset; a stage's policies are chips that open their settings; and cards are one width and show the share of requests each gets in a stage split by weight, or its place in a stage that picks in order. Copy, cut, duplicate, save as fragment and delete show in a bar while cards are selected, the shortcuts behind a button. The draft bar sits at the bottom, and commit waits while the draft has errors. Live and simulate are views beside edit, and an empty graph offers starting points: one instance, a split by weight, primary and fallback, or a fragment or another graph. A session's own graph keeps its settings in a sheet.
+
 ### Build
 
 - CI and release builds pin Forge v0.2.0 (was v0.1.10), with the SHA-256 of each runner archive checked as before. Windows CI test units, which unwind, now compile with Forge's MSVC unwinding instead of falling back to LLVM, and the build store keeps dependencies fresh across `clippy`, `test` and `doc`. The release cache key moves to the new version, so the first build after this change starts cold.

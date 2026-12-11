@@ -43,15 +43,58 @@ export interface CardEnv {
 
 function cardClass(selected: boolean, error: boolean, dragOver: boolean): string {
   return cn(
-    "flex min-w-40 max-w-56 flex-col items-start gap-1 rounded-xl border border-line bg-surface px-3 py-2.5 text-left",
+    "relative flex w-[200px] flex-col items-start gap-1 rounded-xl border border-line bg-surface px-3 py-2.5 text-left transition-shadow hover:shadow-sm",
     error && "border-err",
     selected && "border-accent ring-1 ring-accent",
     dragOver && "border-accent border-dashed",
   );
 }
 
-/** One member: an instance, another graph in place, or a group (collapsed or open). */
-export function MemberCard({ member, env }: { member: Member; env: CardEnv }): React.JSX.Element {
+/** A member's place in a stage that picks in order: ①, ②, … */
+function OrderBadge({ order }: { order: number | undefined }): React.JSX.Element | null {
+  const { m } = useI18n();
+  if (order === undefined) return null;
+  return (
+    <span
+      className="lg-num absolute -top-2 -left-2 flex size-5 items-center justify-center rounded-full border border-line bg-raised text-[10.5px] font-semibold text-fg-2"
+      title={m.routing.workspace.order(order)}
+    >
+      {order}
+    </span>
+  );
+}
+
+/** The share of a stage's requests a member gets, as a bar and a percentage. */
+function ShareBar({ share }: { share: number | undefined }): React.JSX.Element | null {
+  const { m } = useI18n();
+  if (share === undefined) return null;
+  const pct = Math.round(share * 100);
+  return (
+    <span className="mt-1 flex w-full items-center gap-2" title={m.routing.workspace.share(pct)}>
+      <span className="h-1 flex-1 overflow-hidden rounded-full bg-sunken">
+        <span className="block h-full rounded-full bg-accent-solid" style={{ width: `${pct}%` }} />
+      </span>
+      <span className="lg-num w-9 text-right text-[11px] text-fg-3">{pct}%</span>
+    </span>
+  );
+}
+
+/**
+ * One member: an instance, another graph in place, or a group (collapsed or open). `share` is
+ * the part of the stage's requests it gets (stages that split by weight); `order` its place in
+ * a stage that picks in order.
+ */
+export function MemberCard({
+  member,
+  env,
+  share,
+  order,
+}: {
+  member: Member;
+  env: CardEnv;
+  share?: number;
+  order?: number;
+}): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.graph;
   const node = member.node;
@@ -89,6 +132,7 @@ export function MemberCard({ member, env }: { member: Member; env: CardEnv }): R
     const summary = env.graphs.find((g) => g.id === node.route);
     return (
       <button type="button" {...drag} onClick={click} className={cardClass(selected, !summary, over)} aria-pressed={selected}>
+        <OrderBadge order={order} />
         <span className="flex w-full items-center gap-2">
           <GitBranch className="size-4 shrink-0 text-fg-3" aria-hidden="true" />
           <span className="truncate text-[13px] font-medium text-fg">{t.routeNode(summary?.name || node.route || "?")}</span>
@@ -102,6 +146,7 @@ export function MemberCard({ member, env }: { member: Member; env: CardEnv }): R
           {"route:" + (node.route ?? "")}
           {(node.weight ?? 1) !== 1 ? " · w" + String(node.weight) : ""}
         </span>
+        <ShareBar share={share} />
       </button>
     );
   }
@@ -115,7 +160,7 @@ export function MemberCard({ member, env }: { member: Member; env: CardEnv }): R
         {...drag}
         onClick={click}
         className={cn(
-          "flex min-w-40 flex-col gap-2 rounded-xl border border-dashed border-line bg-surface px-3 py-2.5",
+          "relative flex w-[200px] flex-col gap-2 rounded-xl border border-dashed border-line bg-surface px-3 py-2.5",
           selected && "border-accent ring-1 ring-accent",
           over && "border-accent",
           open && "w-full",
@@ -124,6 +169,7 @@ export function MemberCard({ member, env }: { member: Member; env: CardEnv }): R
         role="button"
         tabIndex={-1}
       >
+        <OrderBadge order={order} />
         <span className="flex w-full items-center gap-2 text-[12px] text-fg-3">
           <button
             type="button"
@@ -166,6 +212,7 @@ export function MemberCard({ member, env }: { member: Member; env: CardEnv }): R
                 .filter(Boolean)
                 .join(", ")}
             </span>
+            <ShareBar share={share} />
           </>
         )}
       </div>
@@ -188,6 +235,7 @@ export function MemberCard({ member, env }: { member: Member; env: CardEnv }): R
   return (
     <div {...drag} className="relative" onClick={click} role="button" tabIndex={-1} aria-pressed={selected}>
       <div className={cardClass(selected, status === "missing", over)}>
+        <OrderBadge order={order} />
         <span className="flex w-full items-center gap-2">
           {view ? <ProviderLogo provider={{ id: view.id, driver: view.driver as ProviderDriverKind }} size={18} /> : null}
           <span className="lg-num truncate text-[13px] font-medium text-fg">{node.instance}</span>
@@ -216,6 +264,7 @@ export function MemberCard({ member, env }: { member: Member; env: CardEnv }): R
             <Replace className="size-3" aria-hidden="true" /> {t.replace}
           </button>
         )}
+        <ShareBar share={share} />
       </div>
     </div>
   );
