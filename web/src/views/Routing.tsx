@@ -1,6 +1,6 @@
 import type * as React from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowRight, Bell, GitBranch, Plus, Trash2, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Bell, ChevronRight, GitBranch, MoreHorizontal, Plus, Trash2, X } from "lucide-react";
 import { HarnessLogo } from "@/components/Brand";
 import { CodeBlock } from "@/components/CodeBlock";
 import { clientOf, isLive, type RouteSource, type Routed, traffic } from "@/components/providers/model";
@@ -278,6 +278,63 @@ function NewGraphModal({
   );
 }
 
+/** A button that opens a short list of actions. */
+function MoreMenu({ label, items }: { label: string; items: { label: string; danger?: boolean; onSelect: () => void }[] }): React.JSX.Element {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent): void => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    const key = (e: KeyboardEvent): void => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", key);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", key);
+    };
+  }, [open]);
+  return (
+    <div className="relative" ref={ref}>
+      <button
+        type="button"
+        className="lg-btn"
+        data-size="sm"
+        data-variant="ghost"
+        data-icon="true"
+        title={label}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <MoreHorizontal aria-hidden="true" />
+      </button>
+      {open && (
+        <div role="menu" className="absolute top-full right-0 z-20 mt-1 flex min-w-40 flex-col rounded-xl border border-line bg-raised p-1 shadow-lg">
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              className={`rounded-lg px-3 py-1.5 text-left text-[12.5px] hover:bg-hover ${item.danger ? "text-err" : "text-fg"}`}
+              onClick={() => {
+                setOpen(false);
+                item.onSelect();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function GraphsTab({
   api,
   overview,
@@ -285,6 +342,7 @@ function GraphsTab({
   draft,
   selected,
   now,
+  onNew,
 }: {
   api: RoutingApi;
   overview: Overview;
@@ -292,9 +350,11 @@ function GraphsTab({
   draft: ReturnType<typeof useDraft>;
   selected: string | null;
   now: number;
+  onNew: () => void;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.routing.graph;
+  const w = m.routing.workspace;
   const id = selected ?? overview.default;
   const draftGraphs = draft.view?.config?.graphs;
   const ids = useMemo(() => {
@@ -307,110 +367,170 @@ function GraphsTab({
   const graph = inDraft ?? liveGraph.data;
   const summary = overview.graphs.find((g) => g.id === id);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const isDefault = overview.default === id;
+  const nameOf = (g: string): string => overview.graphs.find((x) => x.id === g)?.name || draftGraphs?.[g]?.name || g;
+
+  const list = (
+    <nav className="lg-card self-start p-2" aria-label={m.routing.overview.graphs}>
+      <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-2">
+        <h2 className="lg-label m-0">{m.routing.overview.graphs}</h2>
+        <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" onClick={onNew}>
+          <Plus aria-hidden="true" /> {w.newGraph}
+        </button>
+      </div>
+      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+        {ids.map((g) => {
+          const info = overview.graphs.find((x) => x.id === g);
+          const active = g === id;
+          return (
+            <li key={g}>
+              <button
+                type="button"
+                aria-current={active ? "page" : undefined}
+                className={`flex w-full flex-col gap-1 rounded-xl px-3 py-2 text-left ${active ? "bg-accent-soft" : "hover:bg-hover"}`}
+                onClick={() => go("graphs", g)}
+              >
+                <span className="flex w-full min-w-0 items-center gap-1.5">
+                  <span className={`truncate text-[13px] font-medium ${active ? "text-accent" : "text-fg"}`}>{nameOf(g)}</span>
+                  {g === overview.default && <span className="rounded-md bg-sunken px-1.5 text-[10.5px] text-fg-3">{m.routing.overview.defaultBadge}</span>}
+                  {!info && <span className="rounded-md bg-accent/15 px-1.5 text-[10.5px] text-accent">{w.unsaved}</span>}
+                </span>
+                <span className="lg-num truncate text-[11px] text-fg-4">route:{g}</span>
+                {info && (
+                  <span className="text-[11px] text-fg-3">{[
+                      info.automatic ? m.routing.overview.automatic : m.routing.overview.instances(info.instances.length),
+                      m.routing.overview.stages(info.stages),
+                      m.routing.overview.sessions(info.sessions),
+                    ].join(" · ")}</span>
+                )}
+                {info && info.harnesses.length > 0 && (
+                  <span className="flex flex-wrap items-center gap-1" title={m.routing.overview.usedBy(info.harnesses.map((h) => harnessMeta(h).label).join(", "))}>
+                    {info.harnesses.map((h) => (
+                      <HarnessLogo key={h} id={h} size={14} />
+                    ))}
+                  </span>
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+  );
+
+  const title = graph ? (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <h2 className="m-0 flex flex-wrap items-center gap-2 text-[16px] font-semibold text-fg">
+        {graph.name || graph.id}
+        <span className="lg-num text-[12px] font-normal text-fg-4">route:{graph.id}</span>
+        {isDefault && <span className="lg-chip">{t.isDefault}</span>}
+      </h2>
+      {summary && (summary.harnesses.length > 0 || (summary.uses ?? []).length > 0 || (summary.used_by ?? []).length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-fg-3">
+          {summary.harnesses.map((h) => (
+            <span key={h} className="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5">
+              <HarnessLogo id={h} size={13} /> {harnessMeta(h).label}
+            </span>
+          ))}
+          {(summary.uses ?? []).map((u) => (
+            <button key={u} type="button" className="inline-flex items-center gap-1 rounded-full border border-line px-2 py-0.5 hover:border-accent hover:text-fg" onClick={() => go("graphs", u)}>
+              {w.uses(nameOf(u))} <ChevronRight className="size-3" aria-hidden="true" />
+            </button>
+          ))}
+          {(summary.used_by ?? []).length > 0 && <span>{m.routing.overview.usedByGraphs((summary.used_by ?? []).map(nameOf).join(", "))}</span>}
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  const settings = graph ? (
+    <div className="flex flex-col gap-3">
+      <label className="flex flex-col gap-1">
+        <span className="lg-label">{t.preferred}</span>
+        <Select
+          value={graph.preferred ?? ""}
+          onChange={(v) =>
+            void draft.edit([v ? { op: "set_route", route: id, set: { preferred: v } } : { op: "set_route", route: id, set: {}, clear: ["preferred"] }])
+          }
+          ariaLabel={t.preferred}
+          options={[{ value: "", label: "—" }, ...instances.map((i) => ({ value: i.id, label: i.id }))]}
+        />
+        <span className="text-[11.5px] text-fg-4">{t.preferredHint}</span>
+      </label>
+      <label className="flex flex-col gap-1">
+        <span className="lg-label">{t.unknownModel}</span>
+        <Select
+          value={graph.on_unknown_model ?? "preferred"}
+          onChange={(v) => void draft.edit([{ op: "set_route", route: id, set: { on_unknown_model: v } }])}
+          ariaLabel={t.unknownModel}
+          options={[
+            { value: "preferred", label: t.unknownModels.preferred },
+            { value: "reject", label: t.unknownModels.reject },
+          ]}
+        />
+      </label>
+      <label className="flex flex-col gap-1">
+        <span className="lg-label">{t.listing}</span>
+        <Select
+          value={graph.catalog?.listing ?? (graph.catalog?.qualified ? "all" : "split")}
+          onChange={(v) => void draft.edit([{ op: "set_route", route: id, set: { listing: v as ModelListing } }])}
+          ariaLabel={t.listing}
+          options={[
+            { value: "split", label: t.listings.split },
+            { value: "merged", label: t.listings.merged },
+            { value: "all", label: t.listings.all },
+          ]}
+        />
+        <span className="text-[11.5px] text-fg-4">{t.listingHint}</span>
+      </label>
+      {!isDefault && (
+        <div className="flex flex-wrap gap-1.5 border-t border-line pt-3">
+          <button type="button" className="lg-btn" data-size="sm" onClick={() => void draft.edit([{ op: "set_default", route: id }])}>
+            {t.makeDefault}
+          </button>
+          <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" onClick={() => setConfirmDelete(true)}>
+            <Trash2 aria-hidden="true" /> {t.deleteGraph}
+          </button>
+        </div>
+      )}
+    </div>
+  ) : null;
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        {ids.map((g) => (
-          <button
-            key={g}
-            type="button"
-            className="lg-chip"
-            data-active={g === id ? "true" : undefined}
-            aria-pressed={g === id}
-            onClick={() => go("graphs", g)}
-          >
-            {overview.graphs.find((x) => x.id === g)?.name || g}
-            {g === overview.default ? ` · ${m.routing.overview.defaultBadge}` : ""}
-          </button>
-        ))}
+    <div className="@container">
+      <div className="grid gap-4 @[64rem]:grid-cols-[220px_minmax(0,1fr)]">
+        {list}
+        {!graph ? (
+          <Card>
+            <EmptyState title={id} hint={liveGraph.error ?? undefined} />
+          </Card>
+        ) : (
+          <GraphEditor
+            key={graph.id}
+            api={api}
+            graph={graph}
+            draft={draft}
+            instances={instances}
+            now={now}
+            graphs={overview.graphs}
+            inspector="panel"
+            title={title}
+            actions={
+              isDefault ? undefined : (
+                <MoreMenu
+                  label={m.routing.workspace.more}
+                  items={[
+                    { label: t.makeDefault, onSelect: () => void draft.edit([{ op: "set_default", route: id }]) },
+                    { label: t.deleteGraph, danger: true, onSelect: () => setConfirmDelete(true) },
+                  ]}
+                />
+              )
+            }
+            settings={settings}
+            groups={<ModelGroups key={graph.id} api={api} graph={graph} draft={draft} instances={instances} />}
+          />
+        )}
       </div>
-      {!graph ? (
-        <Card>
-          <EmptyState title={id} hint={liveGraph.error ?? undefined} />
-        </Card>
-      ) : (
-        <section className="lg-card">
-          <div className="lg-card-body flex flex-col gap-4">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <h2 className="m-0 flex items-center gap-2 text-[16px] font-semibold text-fg">
-                  {graph.name || graph.id}
-                  <span className="lg-num text-[12.5px] font-normal text-fg-4">route:{graph.id}</span>
-                  {overview.default === id && <span className="lg-chip">{t.isDefault}</span>}
-                </h2>
-                {summary && summary.harnesses.length > 0 && (
-                  <p className="m-0 mt-1 text-[12.5px] text-fg-3">
-                    {m.routing.overview.usedBy(summary.harnesses.map((h) => harnessMeta(h).label).join(", "))}
-                  </p>
-                )}
-                {summary && ((summary.uses ?? []).length > 0 || (summary.used_by ?? []).length > 0) && (
-                  <p className="m-0 mt-1 text-[12.5px] text-fg-3">
-                    {[
-                      (summary.uses ?? []).length > 0 ? m.routing.overview.uses((summary.uses ?? []).join(", ")) : "",
-                      (summary.used_by ?? []).length > 0 ? m.routing.overview.usedByGraphs((summary.used_by ?? []).join(", ")) : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {overview.default !== id && (
-                  <button type="button" className="lg-btn" data-size="sm" onClick={() => void draft.edit([{ op: "set_default", route: id }])}>
-                    {t.makeDefault}
-                  </button>
-                )}
-                {overview.default !== id && (
-                  <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" onClick={() => setConfirmDelete(true)}>
-                    <Trash2 aria-hidden="true" /> {t.deleteGraph}
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <label className="flex flex-col gap-1">
-                <span className="lg-label" title={t.preferredHint}>{t.preferred}</span>
-                <Select
-                  value={graph.preferred ?? ""}
-                  onChange={(v) =>
-                    void draft.edit([v ? { op: "set_route", route: id, set: { preferred: v } } : { op: "set_route", route: id, set: {}, clear: ["preferred"] }])
-                  }
-                  ariaLabel={t.preferred}
-                  options={[{ value: "", label: "—" }, ...instances.map((i) => ({ value: i.id, label: i.id }))]}
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="lg-label">{t.unknownModel}</span>
-                <Select
-                  value={graph.on_unknown_model ?? "preferred"}
-                  onChange={(v) => void draft.edit([{ op: "set_route", route: id, set: { on_unknown_model: v } }])}
-                  ariaLabel={t.unknownModel}
-                  options={[
-                    { value: "preferred", label: t.unknownModels.preferred },
-                    { value: "reject", label: t.unknownModels.reject },
-                  ]}
-                />
-              </label>
-              <label className="flex flex-col gap-1">
-                <span className="lg-label" title={t.listingHint}>{t.listing}</span>
-                <Select
-                  value={graph.catalog?.listing ?? (graph.catalog?.qualified ? "all" : "split")}
-                  onChange={(v) => void draft.edit([{ op: "set_route", route: id, set: { listing: v as ModelListing } }])}
-                  ariaLabel={t.listing}
-                  options={[
-                    { value: "split", label: t.listings.split },
-                    { value: "merged", label: t.listings.merged },
-                    { value: "all", label: t.listings.all },
-                  ]}
-                />
-              </label>
-            </div>
-            <ModelGroups key={graph.id} api={api} graph={graph} draft={draft} instances={instances} />
-            <GraphEditor api={api} graph={graph} draft={draft} instances={instances} now={now} graphs={overview.graphs} />
-          </div>
-        </section>
-      )}
       <ConfirmDialog
         open={confirmDelete}
         onOpenChange={setConfirmDelete}
@@ -817,7 +937,7 @@ export ANTHROPIC_BASE_URL="${client.origin}"`}
               </Card>
             </>
           )}
-          {tab === "graphs" && <GraphsTab api={api} overview={data} instances={instances.data ?? []} draft={draft} selected={sub} now={now} />}
+          {tab === "graphs" && <GraphsTab api={api} overview={data} instances={instances.data ?? []} draft={draft} selected={sub} now={now} onNew={() => setNewGraph(true)} />}
           {tab === "harnesses" && <HarnessesTab api={api} overview={data} draft={draft} />}
           {tab === "sessions" && (
             <SessionsTab
