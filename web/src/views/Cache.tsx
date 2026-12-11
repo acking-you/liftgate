@@ -1,44 +1,76 @@
 import * as React from "react";
 import { useEffect, useMemo, useState } from "react";
-import { CircleAlert, CircleCheck, Gauge, Trash2 } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronRight,
+  CircleAlert,
+  CircleCheck,
+  Gauge,
+  Info,
+  Layers,
+  Trash2,
+  TrendingDown,
+} from "lucide-react";
 import { SegmentedBar } from "@/components/charts";
-import { LowCacheSheet, ReasonPills } from "@/components/LowCacheSheet";
+import { ContinuityFacts, LowCacheSheet, ReasonPills } from "@/components/LowCacheSheet";
 import {
   Button,
   Card,
   ConfirmButton,
   EmptyState,
   Field,
+  HarnessBadge,
   Meter,
   Note,
   Pager,
   SearchInput,
   Segmented,
+  Stat,
+  StatGrid,
   SwitchRow,
-  Tag,
 } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import {
   formatBpsPct,
+  formatClock,
   formatDurationMs,
   formatNumber,
   formatSmartTime,
   shortId,
 } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { cacheStats } from "@/lib/stats";
-import type { CacheTelemetrySummary, LowCacheHitReason, LowCacheHitRecord } from "@/types/telemetry";
+import { explainLowCache } from "@/lib/lowcache";
+import { cacheKpi } from "@/lib/stats";
+import { cn } from "@/lib/utils";
+import type {
+  CacheTelemetrySummary,
+  LowCacheHitReason,
+  LowCacheHitRecord,
+  SessionSummary,
+} from "@/types/telemetry";
 import type { ViewProps } from "@/views/types";
 
-const PAGE_SIZE = 25;
+const PAGE_SIZE = 10;
+const SESSION_ROWS = 6;
+const SETTINGS_ID = "cache-settings";
 
 interface Banner {
   tone: "ok" | "err";
   text: string;
 }
 
-function ConfigCard({
+function recordKey(rec: LowCacheHitRecord): string {
+  return `${rec.task_id}-${rec.recorded_at_unix_ms}`;
+}
+
+/** A pooled session whose upstream prompt cache is still warm (used in the last 5 minutes). */
+function isWarmSession(session: SessionSummary): boolean {
+  return session.cache_warmth === "active" || session.cache_warmth === "hot" || session.cache_warmth === "warm";
+}
+
+/** The recording settings, folded into one row at the bottom of the page until opened. */
+function CacheSettings({
   summary,
   onBanner,
 }: {
@@ -48,6 +80,8 @@ function ConfigCard({
   const { client, refresh, reloadLowCache } = useGateway();
   const { m } = useI18n();
   const t = m.cache.config;
+  const tv = m.cache.view;
+  const [open, setOpen] = useState(false);
   const [maxRecords, setMaxRecords] = useState("1000");
   const [thresholdPct, setThresholdPct] = useState("50");
   const [dirty, setDirty] = useState(false);
@@ -118,86 +152,155 @@ function ConfigCard({
   };
 
   return (
-    <Card title={t.title}>
-      <form className="flex flex-col gap-4" onSubmit={(ev) => void save(ev)}>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label={t.maxRecords} htmlFor="cache-max-records">
-            <input
-              id="cache-max-records"
-              className="lg-input lg-num"
-              type="number"
-              min={0}
-              max={50000}
-              value={maxRecords}
-              onChange={(e) => {
-                setMaxRecords(e.target.value);
-                setDirty(true);
-              }}
-            />
-          </Field>
-          <Field label={t.threshold} htmlFor="cache-threshold">
-            <input
-              id="cache-threshold"
-              className="lg-input lg-num"
-              type="number"
-              min={0}
-              max={100}
-              value={thresholdPct}
-              onChange={(e) => {
-                setThresholdPct(e.target.value);
-                setDirty(true);
-              }}
-            />
-          </Field>
-        </div>
-        <SwitchRow
-          title={t.capture}
-          hint={t.captureHint}
-          checked={capture}
-          onChange={(next) => void toggleCapture(next)}
+    <section className="lg-card">
+      <button
+        type="button"
+        className="flex w-full cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 rounded-[inherit] px-4 py-3 text-left hover:bg-hover"
+        aria-expanded={open}
+        aria-controls={SETTINGS_ID}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <ChevronRight
+          className="h-4 w-4 flex-none text-fg-3 transition-transform duration-150"
+          style={open ? { transform: "rotate(90deg)" } : undefined}
+          aria-hidden="true"
         />
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
-          <Button type="submit" variant="primary" disabled={saving || !dirty}>
-            {saving ? t.saving : t.save}
-          </Button>
-          <span className="flex flex-wrap items-center gap-1.5">
-            <ConfirmButton
-              label={t.clear}
-              confirmLabel={t.clearConfirm}
-              icon={<Trash2 />}
-              disabled={(summary?.stored_low_cache_count ?? 0) === 0}
-              onConfirm={() => void clear(false)}
-            />
-            <ConfirmButton
-              label={t.reset}
-              confirmLabel={t.resetConfirm}
-              onConfirm={() => void clear(true)}
-            />
+        <span className="text-[14px] font-semibold text-fg">{tv.settings}</span>
+        {summary && (
+          <span className="lg-num text-[12px] text-fg-3">
+            {tv.settingsSummary(
+              Math.round(summary.low_cache_threshold_bps / 100),
+              formatNumber(summary.max_low_cache_records),
+              capture,
+            )}
           </span>
-        </div>
-      </form>
-    </Card>
+        )}
+      </button>
+      {open && (
+        <form
+          id={SETTINGS_ID}
+          className="flex flex-col gap-4 border-t border-line px-4 pb-4 pt-4"
+          onSubmit={(ev) => void save(ev)}
+        >
+          <div className="grid grid-cols-1 gap-x-10 gap-y-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label={t.maxRecords} htmlFor="cache-max-records">
+                <input
+                  id="cache-max-records"
+                  className="lg-input lg-num"
+                  type="number"
+                  min={0}
+                  max={50000}
+                  value={maxRecords}
+                  onChange={(e) => {
+                    setMaxRecords(e.target.value);
+                    setDirty(true);
+                  }}
+                />
+              </Field>
+              <Field label={t.threshold} htmlFor="cache-threshold">
+                <input
+                  id="cache-threshold"
+                  className="lg-input lg-num"
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={thresholdPct}
+                  onChange={(e) => {
+                    setThresholdPct(e.target.value);
+                    setDirty(true);
+                  }}
+                />
+              </Field>
+            </div>
+            <SwitchRow
+              title={t.capture}
+              hint={t.captureHint}
+              checked={capture}
+              onChange={(next) => void toggleCapture(next)}
+            />
+          </div>
+          {summary?.persisted_path && (
+            <p className="lg-hint m-0">
+              <span className="lg-num text-fg-2 [overflow-wrap:anywhere]">{summary.persisted_path}</span>
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-3">
+            <Button type="submit" variant="primary" disabled={saving || !dirty}>
+              {saving ? t.saving : t.save}
+            </Button>
+            <span className="flex flex-wrap items-center gap-1.5">
+              <ConfirmButton
+                label={t.clear}
+                confirmLabel={t.clearConfirm}
+                icon={<Trash2 />}
+                disabled={(summary?.stored_low_cache_count ?? 0) === 0}
+                onConfirm={() => void clear(false)}
+              />
+              <ConfirmButton label={t.reset} confirmLabel={t.resetConfirm} onConfirm={() => void clear(true)} />
+            </span>
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+/** Where the picked low-hit turn's prefix parted from the turn before, right under the list. */
+function PrefixPanel({
+  record,
+  onOpen,
+}: {
+  record: LowCacheHitRecord;
+  onOpen: () => void;
+}): React.JSX.Element {
+  const { m } = useI18n();
+  const t = m.cache.view;
+  const title = t.prefixTitle(formatClock(record.recorded_at_unix_ms));
+  return (
+    <section className="flex flex-col gap-3 border-t border-line px-4 pb-4 pt-3" aria-label={title}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="lg-section-title m-0">{title}</h3>
+        <Button size="sm" onClick={onOpen}>
+          {t.openDetails}
+          <ArrowRight />
+        </Button>
+      </div>
+      <Note icon={<Info />}>{explainLowCache(record)}</Note>
+      <ContinuityFacts record={record} />
+      {record.prompt_preview && (
+        <p className="m-0 line-clamp-2 text-[12.5px] text-fg-3" title={record.prompt_preview}>
+          {record.prompt_preview}
+        </p>
+      )}
+    </section>
   );
 }
 
 export function CacheView({ arg, navigate }: ViewProps): React.JSX.Element {
-  const { snapshot, lowCacheRecords } = useGateway();
+  const { snapshot, lowCacheRecords, lowCacheLoading } = useGateway();
   const { m } = useI18n();
   const t = m.cache.view;
   const summary = snapshot?.cache_telemetry;
-  const stats = useMemo(() => cacheStats(summary, snapshot?.metrics), [summary, snapshot?.metrics]);
-  const thresholdBps = summary?.low_cache_threshold_bps ?? 5000;
+  const metrics = snapshot?.metrics;
+  // The same figures as Overview's hit-rate stat, from the same helper.
+  const { stats, thresholdBps, storedLow, warmMisses } = useMemo(
+    () => cacheKpi(summary, metrics, lowCacheRecords),
+    [summary, metrics, lowCacheRecords],
+  );
+  const lowPct = Math.round(thresholdBps / 100);
   const maxRecords = summary?.max_low_cache_records ?? 1000;
 
   const [reason, setReason] = useState<"all" | LowCacheHitReason>("all");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<LowCacheHitRecord | null>(null);
+  const [pickedKey, setPickedKey] = useState<string | null>(null);
+  const [opened, setOpened] = useState<LowCacheHitRecord | null>(null);
   const [banner, setBanner] = useState<Banner | null>(null);
 
   // `#/cache/<task_id>` opens that turn's saved tool round-trips directly.
   const linked = arg !== null ? (lowCacheRecords.find((r) => r.task_id === arg) ?? null) : null;
-  const open = selected ?? linked;
+  const sheetRecord = opened ?? linked;
 
   const counts = useMemo(() => {
     const out: Record<LowCacheHitReason, number> = {
@@ -227,38 +330,234 @@ export function CacheView({ arg, navigate }: ViewProps): React.JSX.Element {
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const clampedPage = Math.min(page, pages);
   const shown = filtered.slice((clampedPage - 1) * PAGE_SIZE, clampedPage * PAGE_SIZE);
+  // The panel under the list always explains a turn: the picked one, else the first on the page.
+  const focused = shown.find((rec) => recordKey(rec) === pickedKey) ?? shown[0] ?? null;
+
+  const sessions = useMemo(() => snapshot?.session_pool?.sessions ?? [], [snapshot?.session_pool?.sessions]);
+  const warmSessions = sessions.filter(isWarmSession).length;
+  const sessionRates = useMemo(
+    () =>
+      sessions
+        .filter((s) => typeof s.cache_hit_rate_bps === "number")
+        .sort((a, b) => b.last_active_unix_ms - a.last_active_unix_ms),
+    [sessions],
+  );
 
   return (
     <>
-      {banner && (
-        <Note tone={banner.tone} icon={banner.tone === "ok" ? <CircleCheck /> : <CircleAlert />}>
-          {banner.text}
-        </Note>
-      )}
-
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
-        <Card
-          title={t.total}
-          sub={t.totalSub}
-          actions={
-            (summary?.auxiliary_turns ?? 0) > 0 ? (
-              <Tag title={t.auxiliaryHint}>{t.auxiliary(formatNumber(summary?.auxiliary_turns ?? 0))}</Tag>
-            ) : undefined
+      <StatGrid>
+        <Stat
+          label={m.overview.stats.hitRate}
+          icon={<Gauge />}
+          value={formatBpsPct(stats.hitBps)}
+          foot={
+            <>
+              <span title={t.totalSub}>{t.hitFoot(formatNumber(stats.evaluatedTurns))}</span>
+              {(summary?.auxiliary_turns ?? 0) > 0 && (
+                <span title={t.auxiliaryHint}>{t.auxiliary(formatNumber(summary?.auxiliary_turns ?? 0))}</span>
+              )}
+            </>
           }
         >
-          <div className="flex flex-wrap items-end gap-x-10 gap-y-4">
-            <div>
-              <div className="lg-hero">{formatBpsPct(stats.hitBps, 1)}</div>
-              <div className="mt-2 text-[12px] text-fg-3">
-                {t.allTurns(formatNumber(stats.evaluatedTurns))}
+          <Meter
+            ratio={(stats.hitBps ?? 0) / 10000}
+            tone={stats.hitBps !== null && stats.hitBps < thresholdBps ? "warn" : undefined}
+            label={m.overview.stats.hitMeter}
+          />
+        </Stat>
+        <Stat
+          label={t.lowTurns(lowPct)}
+          icon={<TrendingDown />}
+          value={<span className={storedLow > 0 ? "text-warn" : undefined}>{formatNumber(storedLow)}</span>}
+          foot={
+            <>
+              <span className={warmMisses > 0 ? "text-err" : undefined}>
+                {warmMisses > 0 ? t.warmMisses(formatNumber(warmMisses)) : t.noWarmMisses}
+              </span>
+              {summary && summary.total_low_cache_turns > storedLow && (
+                <span>{t.lowTotal(formatNumber(summary.total_low_cache_turns))}</span>
+              )}
+            </>
+          }
+        />
+        <Stat
+          label={t.hotSessions}
+          icon={<Layers />}
+          value={formatNumber(warmSessions)}
+          onClick={() => navigate("sessions")}
+          foot={<span title={t.hotHint}>{t.hotFoot(formatNumber(sessions.length))}</span>}
+        />
+      </StatGrid>
+
+      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
+        <Card
+          flush
+          title={t.records}
+          sub={
+            <>
+              {t.kept(formatNumber(storedLow), formatNumber(maxRecords))}
+              {lowCacheRecords.length > 0 && <span className="max-md:hidden"> · {t.recordsHint}</span>}
+            </>
+          }
+        >
+          <div className="lg-toolbar">
+            <Segmented<"all" | LowCacheHitReason>
+              ariaLabel={t.reasonFilter}
+              value={reason}
+              onChange={(next) => {
+                setReason(next);
+                setPage(1);
+              }}
+              options={[
+                { value: "all", label: t.all, count: lowCacheRecords.length },
+                { value: "warm_cache_miss", label: m.cache.reason.warm_cache_miss, count: counts.warm_cache_miss },
+                { value: "warm_partial_hit", label: t.partial, count: counts.warm_partial_hit },
+                {
+                  value: "cold_session_start",
+                  label: m.cache.reason.cold_session_start,
+                  count: counts.cold_session_start,
+                },
+              ]}
+            />
+            <SearchInput
+              value={query}
+              onChange={(next) => {
+                setQuery(next);
+                setPage(1);
+              }}
+              placeholder={t.search}
+              className="w-full sm:w-64"
+            />
+          </div>
+          {shown.length === 0 ? (
+            <EmptyState
+              icon={<Gauge />}
+              title={lowCacheRecords.length === 0 ? (lowCacheLoading ? t.loading : t.none) : t.noMatch}
+              hint={
+                lowCacheRecords.length === 0 ? (lowCacheLoading ? undefined : t.noneHint(lowPct)) : t.noMatchHint
+              }
+            />
+          ) : (
+            <>
+              <div className="lg-table-wrap">
+                <table className="lg-table">
+                  <thead>
+                    <tr>
+                      <th>{t.col.time}</th>
+                      <th>{t.col.reason}</th>
+                      <th>{t.col.hitRate}</th>
+                      <th className="hide-sm">{t.col.modelSession}</th>
+                      <th className="num hide-sm">{t.col.turn}</th>
+                      <th className="num hide-sm">{t.col.readOfTotal}</th>
+                      <th className="num hide-sm">{t.col.elapsed}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {shown.map((rec) => {
+                      const metrics = rec.request_metrics;
+                      const isFocused = focused !== null && recordKey(focused) === recordKey(rec);
+                      return (
+                        <tr
+                          key={recordKey(rec)}
+                          data-clickable="true"
+                          aria-selected={isFocused}
+                          tabIndex={0}
+                          onClick={() => setPickedKey(recordKey(rec))}
+                          onDoubleClick={() => setOpened(rec)}
+                          onKeyDown={(ev) => {
+                            if (ev.key !== "Enter") return;
+                            // Enter on the turn already explained below opens its full attribution.
+                            if (isFocused) setOpened(rec);
+                            else setPickedKey(recordKey(rec));
+                          }}
+                        >
+                          <td className="lg-num whitespace-nowrap text-[12px] text-fg-3">
+                            {formatSmartTime(rec.recorded_at_unix_ms)}
+                          </td>
+                          <td>
+                            <ReasonPills record={rec} />
+                          </td>
+                          <td>
+                            <div className="flex items-center gap-2 md:w-[104px]">
+                              <span className="lg-num w-11 text-[12px] font-medium text-fg">
+                                {formatBpsPct(rec.cache_hit_rate_bps, 1)}
+                              </span>
+                              <span className="flex-1 max-md:hidden">
+                                <Meter
+                                  ratio={rec.cache_hit_rate_bps / 10000}
+                                  tone={rec.cache_hit_rate_bps === 0 ? "err" : "warn"}
+                                  label={t.turnHitRate}
+                                />
+                              </span>
+                            </div>
+                          </td>
+                          <td className="hide-sm">
+                            <div className="lg-num text-[12px] text-fg">{rec.resolved_model}</div>
+                            <div className="lg-num whitespace-nowrap text-[11.5px] text-fg-4">
+                              {rec.session_id
+                                ? `${rec.session_reused ? t.reused : t.created} ${shortId(rec.session_id)}`
+                                : rec.task_id}
+                              {metrics?.session_idle_ms != null && t.idle(formatDurationMs(metrics.session_idle_ms))}
+                            </div>
+                          </td>
+                          <td className="num hide-sm">{metrics ? `#${metrics.session_turn_index}` : "—"}</td>
+                          <td className="num hide-sm whitespace-nowrap">
+                            {formatNumber(rec.cached_read_tokens)}
+                            <span className="text-fg-4"> / </span>
+                            {formatNumber(rec.total_prompt_tokens)}
+                          </td>
+                          <td className="num hide-sm whitespace-nowrap">{formatDurationMs(rec.elapsed_ms)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
-            </div>
-            <div className="min-w-[180px] flex-1">
+              <Pager page={clampedPage} pages={pages} total={filtered.length} onPage={setPage} />
+              {focused && <PrefixPanel record={focused} onOpen={() => setOpened(focused)} />}
+            </>
+          )}
+        </Card>
+
+        <Card title={t.bySession} sub={t.bySessionSub}>
+          <div className="flex flex-col gap-5">
+            {sessionRates.length === 0 ? (
+              <p className="lg-hint m-0">{t.noSessions}</p>
+            ) : (
+              <ul className="m-0 flex list-none flex-col gap-3 p-0">
+                {sessionRates.slice(0, SESSION_ROWS).map((session) => {
+                  const bps = session.cache_hit_rate_bps ?? 0;
+                  const low = bps < thresholdBps;
+                  return (
+                    <li key={session.session_id} className="flex flex-col gap-1">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="flex min-w-0 items-center gap-2 text-[13px]">
+                          <HarnessBadge id={session.mcp?.harness_profile} className="text-fg" />
+                          <span className="lg-num truncate text-[12px] text-fg-3" title={session.session_id}>
+                            {shortId(session.session_id)} · {session.model_id}
+                          </span>
+                        </span>
+                        <span className={cn("lg-num flex-none text-[13px] font-medium", low ? "text-warn" : "text-fg")}>
+                          {formatBpsPct(bps)}
+                        </span>
+                      </div>
+                      <Meter ratio={bps / 10000} tone={low ? "warn" : undefined} label={t.sessionHit} />
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {sessions.length > 0 && (
+              <Button size="sm" variant="ghost" className="self-start" onClick={() => navigate("sessions")}>
+                {t.allSessions(formatNumber(sessions.length))}
+                <ArrowRight />
+              </Button>
+            )}
+
+            <div className="border-t border-line pt-4">
               <div className="flex items-baseline justify-between gap-3 text-[12px] text-fg-3">
                 <span>{t.warm}</span>
-                <span className="lg-num text-[15px] font-semibold text-fg">
-                  {formatBpsPct(stats.warmHitBps, 1)}
-                </span>
+                <span className="lg-num text-[14px] font-semibold text-fg">{formatBpsPct(stats.warmHitBps, 1)}</span>
               </div>
               <div className="mt-1.5">
                 <Meter ratio={(stats.warmHitBps ?? 0) / 10000} label={t.warmMeter} />
@@ -270,156 +569,36 @@ export function CacheView({ arg, navigate }: ViewProps): React.JSX.Element {
                 )}
               </div>
             </div>
-          </div>
-          <div className="mt-5">
-            <h3 className="lg-section-title">{t.inputMix(formatNumber(stats.promptTokens))}</h3>
-            <SegmentedBar
-              ariaLabel={t.inputMixAria}
-              format={formatNumber}
-              parts={[
-                { key: "read", label: t.cacheRead, value: stats.cachedRead, color: "var(--lg-s1)" },
-                { key: "write", label: t.cacheWrite, value: stats.cachedWrite, color: "var(--lg-s4)", ink: "dark" },
-                { key: "input", label: t.uncached, value: stats.uncachedInput, color: "var(--lg-s-neutral)" },
-              ]}
-            />
+
+            <div>
+              <h3 className="lg-section-title">{t.inputMix(formatNumber(stats.promptTokens))}</h3>
+              <SegmentedBar
+                ariaLabel={t.inputMixAria}
+                format={formatNumber}
+                parts={[
+                  { key: "read", label: t.cacheRead, value: stats.cachedRead, color: "var(--lg-s1)" },
+                  { key: "write", label: t.cacheWrite, value: stats.cachedWrite, color: "var(--lg-s4)", ink: "dark" },
+                  { key: "input", label: t.uncached, value: stats.uncachedInput, color: "var(--lg-s-neutral)" },
+                ]}
+              />
+            </div>
           </div>
         </Card>
-
-        <ConfigCard summary={summary} onBanner={setBanner} />
       </div>
 
-      <Card
-        flush
-        title={t.records}
-        sub={
-          <>
-            {t.kept(formatNumber(summary?.stored_low_cache_count ?? lowCacheRecords.length), formatNumber(maxRecords))}
-            {summary?.persisted_path && (
-              <>
-                <span className="lg-num max-md:hidden" title={summary.persisted_path}>
-                  {" · "}
-                  {summary.persisted_path}
-                </span>
-              </>
-            )}
-          </>
-        }
-      >
-        <div className="lg-toolbar">
-          <Segmented<"all" | LowCacheHitReason>
-            ariaLabel={t.reasonFilter}
-            value={reason}
-            onChange={(next) => {
-              setReason(next);
-              setPage(1);
-            }}
-            options={[
-              { value: "all", label: t.all, count: lowCacheRecords.length },
-              { value: "warm_cache_miss", label: m.cache.reason.warm_cache_miss, count: counts.warm_cache_miss },
-              { value: "warm_partial_hit", label: t.partial, count: counts.warm_partial_hit },
-              { value: "cold_session_start", label: m.cache.reason.cold_session_start, count: counts.cold_session_start },
-            ]}
-          />
-          <SearchInput
-            value={query}
-            onChange={(next) => {
-              setQuery(next);
-              setPage(1);
-            }}
-            placeholder={t.search}
-            className="w-full sm:w-64"
-          />
-        </div>
-        {shown.length === 0 ? (
-          <EmptyState
-            icon={<Gauge />}
-            title={lowCacheRecords.length === 0 ? t.none : t.noMatch}
-            hint={lowCacheRecords.length === 0 ? t.noneHint(Math.round(thresholdBps / 100)) : t.noMatchHint}
-          />
-        ) : (
-          <div className="lg-table-wrap">
-            <table className="lg-table">
-              <thead>
-                <tr>
-                  <th>{t.col.time}</th>
-                  <th>{t.col.reason}</th>
-                  <th>{t.col.hitRate}</th>
-                  <th className="hide-sm">{t.col.modelSession}</th>
-                  <th className="num hide-sm">{t.col.readOfTotal}</th>
-                  <th className="num hide-sm">{t.col.elapsed}</th>
-                  <th className="hide-sm">Prompt</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((rec) => {
-                  const metrics = rec.request_metrics;
-                  return (
-                    <tr
-                      key={`${rec.task_id}-${rec.recorded_at_unix_ms}`}
-                      data-clickable="true"
-                      tabIndex={0}
-                      onClick={() => setSelected(rec)}
-                      onKeyDown={(ev) => {
-                        if (ev.key === "Enter") setSelected(rec);
-                      }}
-                    >
-                      <td className="lg-num whitespace-nowrap text-[12px] text-fg-3">
-                        {formatSmartTime(rec.recorded_at_unix_ms)}
-                      </td>
-                      <td>
-                        <ReasonPills record={rec} />
-                      </td>
-                      <td>
-                        <div className="flex items-center gap-2 md:w-[104px]">
-                          <span className="lg-num w-11 text-[12px] font-medium text-fg">
-                            {formatBpsPct(rec.cache_hit_rate_bps, 1)}
-                          </span>
-                          <span className="flex-1 max-md:hidden">
-                            <Meter
-                              ratio={rec.cache_hit_rate_bps / 10000}
-                              tone={rec.cache_hit_rate_bps === 0 ? "err" : "warn"}
-                              label={t.turnHitRate}
-                            />
-                          </span>
-                        </div>
-                      </td>
-                      <td className="hide-sm">
-                        <div className="lg-num text-[12px] text-fg">{rec.resolved_model}</div>
-                        <div className="lg-num whitespace-nowrap text-[11.5px] text-fg-4">
-                          {rec.session_id
-                            ? `${rec.session_reused ? t.reused : t.created} ${shortId(rec.session_id)}`
-                            : rec.task_id}
-                          {metrics?.session_idle_ms != null && t.idle(formatDurationMs(metrics.session_idle_ms))}
-                        </div>
-                      </td>
-                      <td className="num hide-sm whitespace-nowrap">
-                        {formatNumber(rec.cached_read_tokens)}
-                        <span className="text-fg-4"> / </span>
-                        {formatNumber(rec.total_prompt_tokens)}
-                      </td>
-                      <td className="num hide-sm whitespace-nowrap">
-                        {formatDurationMs(rec.elapsed_ms)}
-                      </td>
-                      <td className="hide-sm max-w-[280px]">
-                        <span className="lg-clip text-[12px] text-fg-3" title={rec.prompt_preview}>
-                          {rec.prompt_preview || "—"}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <Pager page={clampedPage} pages={pages} total={filtered.length} onPage={setPage} />
-      </Card>
+      {banner && (
+        <Note tone={banner.tone} icon={banner.tone === "ok" ? <CircleCheck /> : <CircleAlert />}>
+          {banner.text}
+        </Note>
+      )}
+
+      <CacheSettings summary={summary} onBanner={setBanner} />
 
       <LowCacheSheet
-        record={open}
-        replayTools={selected === null && linked !== null}
+        record={sheetRecord}
+        replayTools={opened === null && linked !== null}
         onClose={() => {
-          setSelected(null);
+          setOpened(null);
           if (arg !== null) navigate("cache");
         }}
       />

@@ -59,6 +59,57 @@ function Composition({ metrics }: { metrics: LowCacheRequestMetrics }): React.JS
   );
 }
 
+/** How the turn continued its session: routing, idle time, model and tool changes, the delta it sent. */
+export function ContinuityFacts({ record }: { record: LowCacheHitRecord }): React.JSX.Element {
+  const { m: messages } = useI18n();
+  const t = messages.cache.sheet;
+  const m = record.request_metrics;
+  if (!m) {
+    return (
+      <KV
+        items={[
+          [t.model, record.resolved_model],
+          [t.session, t.sessionValue(record.session_id ?? "—", record.session_reused)],
+        ]}
+      />
+    );
+  }
+  return (
+    <KV
+      items={[
+        [t.routingMode, routingLabel(m.routing_strategy)],
+        [t.sessionTurn, t.turnOf(m.session_turn_index, record.session_reused)],
+        [t.idleBefore, m.session_idle_ms != null ? formatDurationMs(m.session_idle_ms) : t.newSession],
+        [t.previousContext, `${formatNumber(m.previous_session_context_tokens)} tokens`],
+        [
+          t.modelSwitch,
+          m.model_switched ? t.yes(`${m.previous_model ?? "?"} → ${record.resolved_model}`) : t.no,
+        ],
+        [
+          t.warmToolChange,
+          m.tools_updated_on_warm_turn ? t.yes(formatBytes(m.tools_delta_xml_bytes)) : t.no,
+        ],
+        [
+          t.delta,
+          t.deltaValue(m.delta_message_count, m.total_message_count, formatBytes(m.delta_messages_bytes)),
+        ],
+        [
+          t.sent,
+          t.sentValue(
+            formatBytes(m.outbound_acp_prompt_bytes),
+            m.outbound_acp_text_blocks,
+            m.outbound_acp_image_blocks,
+          ),
+        ],
+        [t.session, record.session_id ?? "—"],
+        ...(m.reasoning_effort
+          ? ([[t.effort, m.reasoning_effort]] as Array<readonly [string, React.ReactNode]>)
+          : []),
+      ]}
+    />
+  );
+}
+
 function Why({ record }: { record: LowCacheHitRecord }): React.JSX.Element {
   const { m: messages } = useI18n();
   const t = messages.cache.sheet;
@@ -88,38 +139,7 @@ function Why({ record }: { record: LowCacheHitRecord }): React.JSX.Element {
         <>
           <section>
             <h3 className="lg-section-title">{t.routing}</h3>
-            <KV
-              items={[
-                [t.routingMode, routingLabel(m.routing_strategy)],
-                [t.sessionTurn, t.turnOf(m.session_turn_index, record.session_reused)],
-                [t.idleBefore, m.session_idle_ms != null ? formatDurationMs(m.session_idle_ms) : t.newSession],
-                [t.previousContext, `${formatNumber(m.previous_session_context_tokens)} tokens`],
-                [
-                  t.modelSwitch,
-                  m.model_switched ? t.yes(`${m.previous_model ?? "?"} → ${record.resolved_model}`) : t.no,
-                ],
-                [
-                  t.warmToolChange,
-                  m.tools_updated_on_warm_turn ? t.yes(formatBytes(m.tools_delta_xml_bytes)) : t.no,
-                ],
-                [
-                  t.delta,
-                  t.deltaValue(m.delta_message_count, m.total_message_count, formatBytes(m.delta_messages_bytes)),
-                ],
-                [
-                  t.sent,
-                  t.sentValue(
-                    formatBytes(m.outbound_acp_prompt_bytes),
-                    m.outbound_acp_text_blocks,
-                    m.outbound_acp_image_blocks,
-                  ),
-                ],
-                [t.session, record.session_id ?? "—"],
-                ...(m.reasoning_effort
-                  ? ([[t.effort, m.reasoning_effort]] as Array<readonly [string, React.ReactNode]>)
-                  : []),
-              ]}
-            />
+            <ContinuityFacts record={record} />
           </section>
           <Composition metrics={m} />
           <Disclosure head={<span className="font-medium text-fg-2">{t.fingerprint}</span>}>
@@ -139,12 +159,7 @@ function Why({ record }: { record: LowCacheHitRecord }): React.JSX.Element {
           </Disclosure>
         </>
       ) : (
-        <KV
-          items={[
-            [t.model, record.resolved_model],
-            [t.session, t.sessionValue(record.session_id ?? "—", record.session_reused)],
-          ]}
-        />
+        <ContinuityFacts record={record} />
       )}
       {record.prompt_preview && <ProseBlock text={record.prompt_preview} title={t.lastPrompt} maxHeight={200} />}
     </>
