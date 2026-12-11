@@ -25,6 +25,8 @@ pub(crate) fn launcher_storage(
         sessions.join(DEFAULT_CODEX_PROFILE).join("codex-home"),
     );
     add("cx", native_codex_home()?);
+    // One managed home per build, config home and gateway, all under this directory.
+    add("wb", state.root().join("workbuddy"));
     for paths in resolve_claude_desktop_path_sets()? {
         add("cd", paths.threep_dir);
     }

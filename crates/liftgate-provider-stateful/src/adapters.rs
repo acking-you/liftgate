@@ -23,6 +23,20 @@ pub enum StatefulDialect {
     CodexAppServer,
     /// Standard ACP JSON-RPC 2.0 over stdio (grok acp and ACP-compliant CLI agents).
     GrokAcp,
+    /// The official CodeBuddy Code CLI over ACP (`codebuddy --acp`): standard ACP without
+    /// Grok's `_meta` session profile, with CodeBuddy's quota refusals and per-request credits.
+    CodeBuddyAcp,
+}
+
+impl StatefulDialect {
+    /// Whether the dialect speaks ACP (`session/new`, `session/prompt`, loopback MCP tools).
+    #[must_use]
+    pub const fn is_acp(self) -> bool {
+        match self {
+            Self::GrokAcp | Self::CodeBuddyAcp => true,
+            Self::CodexAppServer => false,
+        }
+    }
 }
 
 /// Client tool declaration bridged into a stateful stdio session (`dynamicTools` or ACP tool catalog).
@@ -80,6 +94,12 @@ pub enum StatefulStreamEvent {
     HostedWeb(HostedWebActivity),
     /// Usage of one model call (or one turn delta); consumers sum these per HTTP turn.
     Usage(AcpUsage),
+    /// Credits (in thousandths) one request spent, as CodeBuddy reports them on
+    /// `usage_update`. A request may report more than once; its latest value stands.
+    Credits {
+        request_id: Option<String>,
+        credits_milli: u64,
+    },
     /// Whole-prompt totals reported when an ACP prompt finishes. Only meaningful when no
     /// per-call [`Self::Usage`] arrived, since a suspended prompt spans several HTTP turns.
     PromptUsageTotals(AcpUsage),
@@ -227,16 +247,6 @@ fn grok_hosted_web_activity(upd: &Value) -> Option<HostedWebActivity> {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn test_codex_hosted_web_activity(item: &Value) -> Option<HostedWebActivity> {
-    openai_hosted_web_activity(item)
-}
-
-#[cfg(test)]
-pub(crate) fn test_grok_hosted_web_activity(upd: &Value) -> Option<HostedWebActivity> {
-    grok_hosted_web_activity(upd)
-}
-
 /// The `codex` features `args` turn off, in order: `--disable <feature>` and
 /// `-c features.<feature>=false`.
 #[must_use]
@@ -298,10 +308,12 @@ impl StatefulDialect {
                 "--always-approve".to_owned(),
                 "stdio".to_owned(),
             ],
+            Self::CodeBuddyAcp => crate::codebuddy::codebuddy_default_args(),
         }
     }
 
-    /// Builds tailored CLI arguments calibrated to the target executable (`codex`, `grok`, or custom ACP binary).
+    /// Builds tailored CLI arguments calibrated to the target executable (`codex`, `grok`,
+    /// `codebuddy`, or a custom ACP binary).
     #[must_use]
     pub fn default_args_for_program(
         self,
@@ -328,6 +340,9 @@ impl StatefulDialect {
                     vec!["acp".to_owned()]
                 }
             }
+            // Whatever the binary is called: `--tools ""` and `--strict-mcp-config` keep the CLI's
+            // own tools and the user's MCP servers out of every session.
+            Self::CodeBuddyAcp => Self::CodeBuddyAcp.default_args(),
         }
     }
 }

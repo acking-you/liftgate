@@ -296,6 +296,10 @@ pub(super) fn build_anthropic_messages_request(
         max_tokens,
         has_unsigned_assistant_thinking_gap || forced_tool.is_some(),
     );
+    let thinking_budget = thinking
+        .as_ref()
+        .and_then(|thinking| thinking.get("budget_tokens"))
+        .and_then(Value::as_u64);
     if let Some(thinking) = thinking {
         body.insert("thinking".to_owned(), thinking);
     }
@@ -337,6 +341,7 @@ pub(super) fn build_anthropic_messages_request(
         PreparedWireMetrics {
             wire_body_bytes: wire_len,
             cache_breakpoints_aligned: breakpoints,
+            thinking_budget,
         },
     ))
 }
@@ -694,7 +699,13 @@ pub(super) async fn decode_anthropic_sse(
                     .and_then(|d| d.get("stop_reason"))
                     .and_then(Value::as_str)
                 {
-                    stop_reason = sr.to_owned();
+                    // A refusal is the content filter's stop under its common name.
+                    stop_reason = if sr == "refusal" {
+                        CONTENT_FILTER_STOP_REASON
+                    } else {
+                        sr
+                    }
+                    .to_owned();
                 }
                 // `message_delta.usage` carries the authoritative cumulative totals: Anthropic and
                 // compatible gateways may only report provisional prompt/cache counts in

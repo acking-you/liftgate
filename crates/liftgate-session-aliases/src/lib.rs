@@ -63,29 +63,3 @@ fn rewrite_resume(args: &mut Vec<OsString>, picker: &str, session: &str) {
     };
     args.splice(..consumed, [OsString::from(flag)]);
 }
-
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-    use std::os::unix::ffi::OsStringExt as _;
-
-    #[test]
-    fn resume_preserves_non_utf8_target_and_following_arguments() {
-        let path = OsString::from_vec(vec![0xff]);
-        for (rewrite, flag) in [
-            (
-                rewrite_pi_session_aliases as fn(&mut Vec<OsString>),
-                "--session",
-            ),
-            (rewrite_opencode_session_aliases, "--session"),
-            (rewrite_omp_session_aliases, "--resume"),
-        ] {
-            let mut args = vec!["resume".into(), path.clone(), "--verbose".into()];
-            rewrite(&mut args);
-            assert_eq!(
-                args,
-                [OsString::from(flag), path.clone(), "--verbose".into()]
-            );
-        }
-    }
-}

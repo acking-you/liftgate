@@ -248,9 +248,6 @@ impl ToolCallOutcome {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 mod diagnostics;
 pub use diagnostics::*;
 

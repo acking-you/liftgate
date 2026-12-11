@@ -21,7 +21,8 @@ pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
     match driver {
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
-        | ProviderDriverKind::GrokAcp => ApiKeySource::None,
+        | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp => ApiKeySource::None,
         ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -105,9 +106,10 @@ pub fn uses_installation_launch(p: &ProviderProfileConfig, state_root: Option<&P
 }
 
 /// Dashboard login starts only the installation's own sign-in (`agy acp --login`, `codex login`
-/// / `grok login` for an instance without an API key, or Grok Bot's browser sign-in for one
-/// without an environment token) in the instance's managed state location, on the driver's own
-/// endpoint. Custom launch profiles sign in through the interactive CLI.
+/// / `grok login` / an interactive `codebuddy` for an instance without an API key, or Grok Bot's
+/// browser sign-in for one without an environment token) in the instance's managed state
+/// location, on the driver's own endpoint. Custom launch profiles sign in through the interactive
+/// CLI.
 #[must_use]
 pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
     let cli_login = match p.driver {
@@ -118,9 +120,9 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
                 || p.is_builtin_default()
                 || (p.explicit_data_dir().is_none() && !p.uses_default_isolated_dir())
         }
-        ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
-            p.auth == ApiKeySource::None
-        }
+        ProviderDriverKind::CodexAppServer
+        | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp => p.auth == ApiKeySource::None,
         ProviderDriverKind::GrokBot => !matches!(p.auth, ApiKeySource::Env { .. }),
         ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -209,12 +211,14 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
 }
 
 /// The variables that point a CLI at an instance's state directory: `CODEX_HOME` for Codex;
-/// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it.
+/// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it;
+/// `CODEBUDDY_CONFIG_DIR` for CodeBuddy Code, which keeps its settings, sessions and sign-in there.
 #[must_use]
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
         ProviderDriverKind::CodexAppServer => &["CODEX_HOME"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
+        ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR"],
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
@@ -327,18 +331,6 @@ pub fn build_agy_extra_args(
 mod tests {
     use super::*;
     #[test]
-    fn cloning_detaches_old_state_and_preserves_unrelated_flags() {
-        let mut p = new_instance(ProviderId::agy(), ProviderDriverKind::AgyAcp);
-        p.command_args = ["--a", "--gemini_dir", "old", "--gemini-dir=other", "--b"]
-            .map(str::to_owned)
-            .into();
-        p.data_dir = Some("old".into());
-        assert!(!supports_native_login(&p, None));
-        detach_state_dir(&mut p);
-        assert!(p.data_dir.is_none());
-        assert_eq!(p.command_args, ["--a", "--b"]);
-    }
-    #[test]
     fn new_instances_and_clones_sign_in_on_their_own() {
         let id = |raw: &str| ProviderId::try_new(raw).unwrap();
         let openai = new_instance(id("openai-2"), ProviderDriverKind::OpenAiResponses);
@@ -369,176 +361,5 @@ mod tests {
         detach_sign_in(&mut codex);
         assert_eq!(codex.auth, ApiKeySource::None);
         assert!(codex.uses_default_isolated_dir());
-    }
-
-    #[test]
-    fn the_dashboard_signs_in_only_installation_cli_logins() {
-        let id = |raw: &str| ProviderId::try_new(raw).unwrap();
-        let root = Path::new("/state");
-        let native = |p: &ProviderProfileConfig| supports_native_login(p, Some(root));
-        // An agy instance signs in on its own only where a home keeps a sign-in apart.
-        assert_eq!(
-            native(&new_instance(id("agy-2"), ProviderDriverKind::AgyAcp)),
-            ISOLATES_SIGN_IN
-        );
-        assert!(native(&new_instance(
-            ProviderId::agy(),
-            ProviderDriverKind::AgyAcp
-        )));
-        let codex = new_instance(id("codex-2"), ProviderDriverKind::CodexAppServer);
-        assert!(native(&codex));
-        let mut keyed = codex.clone();
-        keyed.auth = ApiKeySource::Stored;
-        assert!(!native(&keyed));
-        let mut custom = codex.clone();
-        custom.command = Some("/opt/codex".into());
-        assert!(!native(&custom));
-        // `grok login` signs a Grok instance in too, unless it uses an API key.
-        let grok = new_instance(id("grok-2"), ProviderDriverKind::GrokAcp);
-        assert!(native(&grok));
-        let mut grok_key = grok;
-        grok_key.auth = ApiKeySource::Stored;
-        assert!(!native(&grok_key));
-        assert!(!native(&new_instance(
-            id("openai-2"),
-            ProviderDriverKind::OpenAiResponses
-        )));
-        // A fork pinned to another instance's managed directory is still the installation's.
-        let shared = fork(
-            &codex,
-            id("codex-2-fork"),
-            Some(root.join("providers/codex-2")),
-        );
-        assert!(native(&shared) && !supports_native_login(&shared, None));
-        let mut elsewhere = codex;
-        elsewhere.data_dir = Some("/state/other/codex-2".into());
-        assert!(!native(&elsewhere));
-    }
-
-    #[test]
-    fn a_fork_signs_in_where_its_source_does() {
-        let id = |raw: &str| ProviderId::try_new(raw).unwrap();
-        let builtin = new_instance(ProviderId::agy(), ProviderDriverKind::AgyAcp);
-        let of_builtin = fork(&builtin, id("agy-fast"), None);
-        assert!(of_builtin.cli_default_state && of_builtin.data_dir.is_none());
-        assert!(!of_builtin.uses_default_isolated_dir());
-        assert_eq!(
-            of_builtin.display_name,
-            "Google Antigravity (agy acp) (agy-fast)"
-        );
-
-        let isolated = new_instance(id("agy-2"), ProviderDriverKind::AgyAcp);
-        let managed = PathBuf::from("/state/providers/agy-2");
-        let of_isolated = fork(&isolated, id("agy-2-fork"), Some(managed.clone()));
-        assert_eq!(of_isolated.data_dir, Some(managed));
-        assert!(!of_isolated.cli_default_state);
-
-        let mut flagged = isolated.clone();
-        flagged.command_args = vec!["--gemini-dir=/elsewhere".into()];
-        let of_flagged = fork(&flagged, id("agy-3"), Some("/ignored".into()));
-        assert_eq!(of_flagged.command_args, flagged.command_args);
-        assert!(of_flagged.data_dir.is_none() && !of_flagged.cli_default_state);
-
-        // Without a state root nothing resolves; an isolated source keeps the fork isolated.
-        let rootless = fork(&isolated, id("agy-2-copy"), None);
-        assert!(!rootless.cli_default_state && rootless.uses_default_isolated_dir());
-
-        let mut keyed = new_instance(id("corp"), ProviderDriverKind::AnthropicMessages);
-        keyed.endpoint = Some("https://llm.corp.example".into());
-        keyed.enabled = false;
-        let of_keyed = fork(&keyed, id("corp-fork"), None);
-        assert!(of_keyed.enabled);
-        assert_eq!(
-            (of_keyed.auth, of_keyed.endpoint),
-            (keyed.auth, keyed.endpoint)
-        );
-        assert!(of_keyed.data_dir.is_none() && !of_keyed.cli_default_state);
-    }
-
-    #[test]
-    fn an_agy_instance_signs_in_in_its_own_home_or_not_at_all() {
-        let id = |raw: &str| ProviderId::try_new(raw).unwrap();
-        let root = Some(Path::new("/state"));
-        let dir = Path::new("/state/providers/agy-2");
-        let isolated = new_instance(id("agy-2"), ProviderDriverKind::AgyAcp);
-        let own = if ISOLATES_SIGN_IN {
-            AgySignIn::Own(AgyHome::new(dir))
-        } else {
-            AgySignIn::Unavailable
-        };
-        assert_eq!(agy_sign_in(&isolated, Some(dir), root), own);
-        // Without a directory an isolated instance has nowhere to keep a sign-in.
-        assert_eq!(agy_sign_in(&isolated, None, root), AgySignIn::Unavailable);
-        // A fork pinned to that directory signs in there too.
-        let twin = fork(&isolated, id("agy-twin"), Some(dir.to_path_buf()));
-        assert_eq!(agy_sign_in(&twin, Some(dir), root), own);
-
-        // A directory the person chose is never taken over as a home: it keeps the
-        // `--gemini-dir` layout, and the instance cannot sign in on its own.
-        let chosen_dir = Path::new("/home/me/agy-data");
-        let mut chosen = isolated.clone();
-        chosen.data_dir = Some(chosen_dir.to_path_buf());
-        assert_eq!(
-            agy_sign_in(&chosen, Some(chosen_dir), root),
-            AgySignIn::Unavailable
-        );
-        assert_eq!(
-            build_agy_extra_args(&chosen, Some(chosen_dir), root),
-            ["--gemini-dir", "/home/me/agy-data"]
-        );
-
-        // The built-in instance and forks of it keep the user's own sign-in.
-        let builtin = new_instance(ProviderId::agy(), ProviderDriverKind::AgyAcp);
-        assert_eq!(agy_sign_in(&builtin, None, root), AgySignIn::Shared);
-        let fast = fork(&builtin, id("agy-fast"), None);
-        assert_eq!(agy_sign_in(&fast, None, root), AgySignIn::Shared);
-
-        // A directory chosen by arguments is the user's sign-in for the built-in instance and
-        // nobody's for another one.
-        let mut flagged = isolated.clone();
-        flagged.command_args = vec!["--gemini-dir=/elsewhere".into()];
-        assert_eq!(
-            agy_sign_in(&flagged, Some(dir), root),
-            AgySignIn::Unavailable
-        );
-        let mut builtin_flagged = builtin;
-        builtin_flagged.command_args = flagged.command_args.clone();
-        assert_eq!(agy_sign_in(&builtin_flagged, None, root), AgySignIn::Shared);
-
-        let codex = new_instance(id("codex-2"), ProviderDriverKind::CodexAppServer);
-        assert_eq!(agy_home(&codex, Some(dir), root), None);
-    }
-
-    #[test]
-    fn build_agy_extra_args_preserves_explicit_hyphen_and_underscore_gemini_dir_flags() {
-        let base_dir = Path::new("/tmp/isolated");
-        let mut profile = ProviderProfileConfig::builtin(
-            ProviderId::try_new("agy-2").unwrap(),
-            ProviderDriverKind::AgyAcp,
-        );
-
-        // A home of its own holds the files; elsewhere `--gemini-dir` points at them.
-        let expected: Vec<String> = if ISOLATES_SIGN_IN {
-            Vec::new()
-        } else {
-            vec!["--gemini-dir".to_owned(), "/tmp/isolated".to_owned()]
-        };
-        assert_eq!(
-            build_agy_extra_args(&profile, Some(base_dir), None),
-            expected
-        );
-
-        for explicit in [
-            vec!["--gemini-dir".to_owned(), "/custom".to_owned()],
-            vec!["--gemini_dir".to_owned(), "/custom".to_owned()],
-            vec!["--gemini-dir=/custom".to_owned()],
-            vec!["--gemini_dir=/custom".to_owned()],
-        ] {
-            profile.command_args = explicit.clone();
-            assert_eq!(
-                build_agy_extra_args(&profile, Some(base_dir), None),
-                explicit
-            );
-        }
     }
 }

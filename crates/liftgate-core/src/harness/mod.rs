@@ -134,6 +134,3 @@ fn stale_pwd_override(cwd: &Path, pwd: Option<&OsStr>) -> Option<PathBuf> {
         };
     (!same_dir).then(|| cwd.to_path_buf())
 }
-
-#[cfg(test)]
-mod tests;

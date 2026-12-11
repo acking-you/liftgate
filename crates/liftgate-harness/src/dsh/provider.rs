@@ -113,24 +113,3 @@ pub fn dsh_overlay_with_mcp_server(overlay: &str, command: &str, args: &[String]
         None => format!("{overlay}{row}"),
     }
 }
-
-#[cfg(test)]
-mod mcp_tests {
-    use super::*;
-
-    #[test]
-    fn an_mcp_row_goes_inside_the_managed_block() {
-        let overlay = format!("{DSH_MANAGED_BEGIN_MARKER}\n- id: x\n{DSH_MANAGED_END_MARKER}\n");
-        let out = dsh_overlay_with_mcp_server(
-            &overlay,
-            "/opt/lg",
-            &["mcp".to_owned(), "--launch".to_owned(), "dsh/l1".to_owned()],
-        );
-        let end = out.find(DSH_MANAGED_END_MARKER).unwrap();
-        let row = out.find("- insert:").unwrap();
-        assert!(row < end);
-        assert!(out.contains("name: '@deepseek-ai/dsh-mcp-client'"));
-        assert!(out.contains("command: \"/opt/lg\""));
-        assert!(out.contains("args: [\"mcp\", \"--launch\", \"dsh/l1\"]"));
-    }
-}

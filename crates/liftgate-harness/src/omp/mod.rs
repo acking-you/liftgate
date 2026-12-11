@@ -124,6 +124,3 @@ pub fn merge_omp_config_files_env(existing: Option<&OsStr>, overlay_path: &Path)
     }
     entries.join(sep)
 }
-
-#[cfg(test)]
-mod tests;

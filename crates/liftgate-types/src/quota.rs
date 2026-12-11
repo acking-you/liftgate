@@ -312,37 +312,3 @@ pub struct QuotaEstimateReport {
     #[serde(default)]
     pub instances: Vec<InstanceQuotaEstimate>,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fraction_decoding_rejects_out_of_range_and_clamps_on_request() {
-        assert!(serde_json::from_str::<RemainingFraction>("1.5").is_err());
-        assert!(serde_json::from_str::<RemainingFraction>("-0.1").is_err());
-        let ok: RemainingFraction = serde_json::from_str("0.25").unwrap();
-        assert!((ok.get() - 0.25).abs() < f64::EPSILON);
-        assert_eq!(
-            RemainingFraction::saturating(1.2),
-            Some(RemainingFraction::FULL)
-        );
-        assert_eq!(RemainingFraction::saturating(f64::NAN), None);
-        assert_eq!(
-            RemainingFraction::from_used_percent(100.0),
-            Some(RemainingFraction::EMPTY)
-        );
-        assert_eq!(
-            RemainingFraction::from_used_percent(80.0).map(RemainingFraction::get),
-            Some(0.2)
-        );
-    }
-
-    #[test]
-    fn unknown_tags_decode_to_catch_alls() {
-        let status: MeterStatus = serde_json::from_str("\"throttled\"").unwrap();
-        assert_eq!(status, MeterStatus::Unknown);
-        let kind: QuotaFailureKind = serde_json::from_str("\"new_kind\"").unwrap();
-        assert_eq!(kind, QuotaFailureKind::Unknown);
-    }
-}

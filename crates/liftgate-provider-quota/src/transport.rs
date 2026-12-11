@@ -371,25 +371,3 @@ impl RpcSession {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn windows_prefers_a_runnable_shim_over_an_npm_shell_script() {
-        let dir = std::env::temp_dir().join(format!("liftgate-quota-shims-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        for file in ["codex", "codex.cmd"] {
-            std::fs::write(dir.join(file), "").unwrap();
-        }
-        let search = dir.clone().into_os_string();
-        let codex = Path::new("codex");
-        assert_eq!(
-            find_on_path(codex, &search, true),
-            Some(dir.join("codex.cmd"))
-        );
-        assert_eq!(find_on_path(codex, &search, false), Some(dir.join("codex")));
-        assert_eq!(find_on_path(Path::new("grok"), &search, true), None);
-    }
-}

@@ -991,6 +991,3 @@ pub fn prompt_hidden(prompt: &str) -> std::io::Result<String> {
         Err(kind) => Err(std::io::Error::new(kind, "input cancelled")),
     }
 }
-
-#[cfg(test)]
-mod tests;

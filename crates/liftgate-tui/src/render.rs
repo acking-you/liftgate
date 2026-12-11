@@ -15,7 +15,7 @@ use liftgate_cli_args::{
     AutoUpdateArgs, AutoUpdateCommand, ClaudeArgs, ClaudeDesktopArgs, CodexAppArgs, CodexArgs,
     ConfigArgs, DoctorArgs, DshArgs, LogsArgs, ModelsArgs, OmpArgs, OpencodeArgs, PiArgs,
     ProviderArgs, ProviderCommand, ProxyArgs, RemoteArgs, RestartArgs, ServeArgs, StartArgs,
-    StatusArgs, UiArgs, UpgradeArgs, invoked_bin_name,
+    StatusArgs, UiArgs, UpgradeArgs, WorkBuddyArgs, WorkBuddyBuild, invoked_bin_name,
 };
 use liftgate_core::{
     agy_manager::{
@@ -36,7 +36,7 @@ use liftgate_core::{
         is_pid_alive, open_browser, read_log_tail, resolve_client_api_key, resolve_ui_target,
         restart_daemon, start_daemon, stop_daemon,
     },
-    desktop::{DesktopLaunchOutcome, launch_claude_desktop, launch_codex_app},
+    desktop::{DesktopLaunchOutcome, launch_claude_desktop, launch_codex_app, launch_workbuddy},
     error::CliError,
     harness,
     provider_cmd::{

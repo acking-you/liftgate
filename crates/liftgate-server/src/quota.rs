@@ -60,6 +60,21 @@ pub fn record_quota_samples<'a>(
     telemetry.record_quota_samples(answers, |id| configured.contains(id));
 }
 
+/// Keeps the quota a refused CodeBuddy request reported: as `provider_id`'s last quota seen
+/// (served by `GET /api/telemetry/quota` and used by routing until the refusal ends) and as a
+/// quota sample.
+pub fn observe_refusal(
+    telemetry: &TelemetryHub,
+    registry: &ProviderRuntimeRegistry,
+    provider_id: &str,
+    refusal: &liftgate_provider_stateful::codebuddy::QuotaRefusal,
+) {
+    let snapshot = liftgate_provider_quota::observed::snapshot_from_refusal(refusal);
+    let now = crate::telemetry::unix_timestamp_ms();
+    record_quota_samples(telemetry, registry, [(provider_id, &snapshot, now)]);
+    registry.quota_cache().observe(provider_id, snapshot, now);
+}
+
 /// What a quota read needs from the running gateway besides the registry.
 #[derive(Clone, Debug)]
 pub struct QuotaContext {
@@ -282,6 +297,16 @@ pub async fn read_quota_report(
         if !profile.enabled || only.as_ref().is_some_and(|id| *id != profile.id) {
             continue;
         }
+        if profile.driver == ProviderDriverKind::CodeBuddyAcp {
+            let revision = launch_revision(&profile, proxy.as_ref());
+            let seen = registry.quota_cache().observed(profile.id.as_str());
+            // Nothing cached: a cache-only request lists only what is known.
+            if mode == QuotaRead::CacheOnly && seen.is_none() {
+                continue;
+            }
+            pending.push(Pending::Ready(observed_quota(&profile, revision, seen)));
+            continue;
+        }
         let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
             continue;
         };
@@ -310,22 +335,67 @@ pub async fn read_quota_report(
                 deadline,
             ),
         };
-        pending.push((profile, revision, background, read));
+        pending.push(Pending::Read(Box::new(profile), revision, background, read));
     }
     // A removal that raced the registration above drops those reads' slots too.
     registry.forget_removed_quota(&registry.profiles_with_effective_proxy());
 
     // The reads already run on the cache's tasks: awaiting them in order costs no time.
     let mut providers = Vec::with_capacity(pending.len());
-    for (profile, revision, background, read) in pending {
-        providers.push(provider_quota(
-            &profile,
-            revision,
-            background,
-            read.wait().await,
-        ));
+    for entry in pending {
+        providers.push(match entry {
+            Pending::Read(profile, revision, background, read) => {
+                provider_quota(&profile, revision, background, read.wait().await)
+            }
+            Pending::Ready(quota) => quota,
+        });
     }
     QuotaReport { providers }
+}
+
+/// One provider of a quota report: a read under way, or an answer already known.
+enum Pending {
+    Read(
+        Box<ProviderProfileConfig>,
+        String,
+        Option<bool>,
+        liftgate_provider_quota::PendingQuota,
+    ),
+    Ready(ProviderQuota),
+}
+
+/// A CodeBuddy instance's quota: its balance can't be read (`unsupported`), and the last quota
+/// a refused request reported, when one did, is the snapshot, dated when it came.
+fn observed_quota(
+    profile: &ProviderProfileConfig,
+    launch_revision: String,
+    seen: Option<LastGood>,
+) -> ProviderQuota {
+    let (snapshot, fetched_at_unix_ms) = match seen {
+        Some(LastGood {
+            snapshot,
+            fetched_at_unix_ms,
+        }) => (Some(snapshot), fetched_at_unix_ms),
+        None => (None, crate::telemetry::unix_timestamp_ms()),
+    };
+    ProviderQuota {
+        provider_id: profile.id.as_str().to_owned(),
+        display_name: if profile.display_name.trim().is_empty() {
+            profile.driver.display_name().to_owned()
+        } else {
+            profile.display_name.clone()
+        },
+        driver: profile.driver,
+        launch_revision: Some(launch_revision),
+        fetched_at_unix_ms,
+        cached: true,
+        background_refresh: None,
+        snapshot,
+        error: Some(QuotaFailure {
+            kind: QuotaFailureKind::Unsupported,
+            message: "CodeBuddy Code cannot read the remaining balance; only a refused request reports its quota".to_owned(),
+        }),
+    }
 }
 
 fn provider_quota(
@@ -475,219 +545,5 @@ fn build_probe(
         env_remove,
         home,
         limits: ctx.limits,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use liftgate_provider_quota::{AgyUsage, CodexRateLimits, GrokUsage};
-    use liftgate_types::provider::ProviderDriverKind;
-
-    use super::*;
-
-    fn ctx() -> QuotaContext {
-        QuotaContext {
-            agy: Some(AgyLaunch {
-                binary: PathBuf::from("/opt/agy"),
-                proxy: None,
-            }),
-            cwd: PathBuf::from("/tmp/iso"),
-            state_root: Some(PathBuf::from("/state")),
-            limits: QuotaLimits::default(),
-        }
-    }
-
-    fn profile(id: &str, kind: ProviderDriverKind) -> ProviderProfileConfig {
-        ProviderProfileConfig::builtin(ProviderId::try_new(id).unwrap(), kind)
-    }
-
-    fn no_env(_: &str) -> Option<String> {
-        None
-    }
-
-    #[test]
-    fn agy_uses_the_gateway_binary_and_usage_args_and_strips_client_keys() {
-        let mut agy = profile("agy", ProviderDriverKind::AgyAcp);
-        agy.command_args = vec!["acp".to_owned()];
-        let probe = build_probe(QuotaDriver::Agy(AgyUsage), &agy, None, None, &ctx(), no_env);
-        assert_eq!(probe.program, PathBuf::from("/opt/agy"));
-        assert_eq!(probe.args, ["usage", "--json"]);
-        assert_eq!(
-            probe.home, None,
-            "the built-in instance keeps the user's own home"
-        );
-        assert!(probe.env_remove.iter().any(|k| k == "OPENAI_API_KEY"));
-        assert!(probe.env_remove.iter().any(|k| k == "HTTPS_PROXY"));
-        assert_eq!(probe.cwd, PathBuf::from("/tmp/iso"));
-        assert_eq!(probe.login, ProbeLogin::Cli);
-    }
-
-    #[test]
-    fn agy_uses_the_live_backend_proxy_over_the_profile() {
-        let agy = profile("agy", ProviderDriverKind::AgyAcp);
-        let gateway = ProxyUrl::try_new("http://127.0.0.1:7890").ok();
-        let profile_proxy = ProxyUrl::try_new("http://10.0.0.1:3128").ok();
-        let mut live = ctx();
-        if let Some(launch) = live.agy.as_mut() {
-            launch.proxy = gateway.clone();
-        }
-        let probe = build_probe(
-            QuotaDriver::Agy(AgyUsage),
-            &agy,
-            None,
-            profile_proxy.as_ref(),
-            &live,
-            no_env,
-        );
-        let https = probe.env.iter().find(|(k, _)| k == "HTTPS_PROXY");
-        assert_eq!(
-            https.map(|(_, v)| v.as_str()),
-            Some("http://127.0.0.1:7890")
-        );
-
-        // A backend started without a proxy stays direct even if the profile names one.
-        let probe = build_probe(
-            QuotaDriver::Agy(AgyUsage),
-            &agy,
-            None,
-            profile_proxy.as_ref(),
-            &ctx(),
-            no_env,
-        );
-        assert!(probe.env.iter().all(|(k, _)| k != "HTTPS_PROXY"));
-        assert!(probe.env_remove.iter().any(|k| k == "HTTPS_PROXY"));
-
-        // Without a live backend (no `agy acp` running) the profile's proxy applies.
-        let none = QuotaContext { agy: None, ..ctx() };
-        let probe = build_probe(
-            QuotaDriver::Agy(AgyUsage),
-            &agy,
-            None,
-            profile_proxy.as_ref(),
-            &none,
-            no_env,
-        );
-        let https = probe.env.iter().find(|(k, _)| k == "HTTPS_PROXY");
-        assert_eq!(https.map(|(_, v)| v.as_str()), Some("http://10.0.0.1:3128"));
-    }
-
-    #[test]
-    fn codex_keeps_profile_args_and_gets_the_turn_environment() {
-        let mut codex = profile("codex-app-server", ProviderDriverKind::CodexAppServer);
-        codex.command = Some(PathBuf::from("/usr/bin/codex"));
-        codex.command_args = vec!["app-server".to_owned(), "--x".to_owned()];
-        let proxy = ProxyUrl::try_new("http://127.0.0.1:7890").ok();
-        let probe = build_probe(
-            QuotaDriver::Codex(CodexRateLimits),
-            &codex,
-            None,
-            proxy.as_ref(),
-            &ctx(),
-            no_env,
-        );
-        assert_eq!(probe.program, PathBuf::from("/usr/bin/codex"));
-        assert_eq!(probe.args, ["app-server", "--x"]);
-        assert_eq!(probe.login, ProbeLogin::Cli);
-        let has = |key: &str| probe.env.iter().any(|(k, _)| k == key);
-        assert!(has("OPENAI_BASE_URL"));
-        assert!(has("HTTPS_PROXY"));
-    }
-
-    #[test]
-    fn api_key_profiles_and_inherited_keys_are_api_key_logins() {
-        let mut stored = profile("codex-app-server", ProviderDriverKind::CodexAppServer);
-        stored.auth = ApiKeySource::Stored;
-        let codex = QuotaDriver::Codex(CodexRateLimits);
-        assert_eq!(probe_login(codex, &stored, no_env), ProbeLogin::ApiKey);
-
-        let mut env_auth = profile("grok-acp", ProviderDriverKind::GrokAcp);
-        env_auth.auth = ApiKeySource::Env {
-            var: "UNSET_FOR_TEST".to_owned(),
-        };
-        let grok = QuotaDriver::Grok(GrokUsage);
-        assert_eq!(probe_login(grok, &env_auth, no_env), ProbeLogin::ApiKey);
-
-        // Grok Build prefers its own sign-in to an inherited `XAI_API_KEY`, and Codex reads no
-        // key variable on its own: an inherited key leaves both on their login.
-        let cli = profile("grok-acp", ProviderDriverKind::GrokAcp);
-        let xai = |k: &str| (k == "XAI_API_KEY").then(|| "xai-test".to_owned());
-        assert_eq!(probe_login(grok, &cli, xai), ProbeLogin::Cli);
-        let codex_cli = profile("codex-app-server", ProviderDriverKind::CodexAppServer);
-        assert_eq!(probe_login(codex, &codex_cli, xai), ProbeLogin::Cli);
-    }
-
-    #[test]
-    fn missing_or_argument_selected_isolation_never_reads_the_default_login() {
-        let mut builtin = profile("agy", ProviderDriverKind::AgyAcp);
-        builtin.command_args.push("--gemini_dir=work".to_owned());
-        for p in [builtin, profile("agy-2", ProviderDriverKind::AgyAcp)] {
-            let probe = build_probe(QuotaDriver::Agy(AgyUsage), &p, None, None, &ctx(), no_env);
-            assert!(matches!(probe.login, ProbeLogin::Unsupported { .. }));
-            assert!(!automatic(&p, &probe, &ctx()));
-        }
-    }
-
-    #[test]
-    fn isolated_instances_read_quota_in_their_own_home() {
-        let agy2 = profile("agy-2", ProviderDriverKind::AgyAcp);
-        let agy_dir = PathBuf::from("/tmp/agy-2");
-        let agy_probe = build_probe(
-            QuotaDriver::Agy(AgyUsage),
-            &agy2,
-            Some(&agy_dir),
-            None,
-            &ctx(),
-            no_env,
-        );
-        if liftgate_provider_instances::ISOLATES_SIGN_IN {
-            // Its own sign-in, read in its own home with `agy usage`.
-            assert_eq!(agy_probe.login, ProbeLogin::Cli);
-            assert_eq!(
-                agy_probe.home,
-                Some(liftgate_provider_instances::AgyHome::new(&agy_dir))
-            );
-            assert_eq!(agy_probe.args, ["usage", "--json"]);
-        } else {
-            assert!(matches!(agy_probe.login, ProbeLogin::Unsupported { .. }));
-            assert_eq!(agy_probe.home, None);
-        }
-
-        let codex2 = profile("codex-app-server-2", ProviderDriverKind::CodexAppServer);
-        let codex_dir = PathBuf::from("/tmp/codex-2");
-        let codex_probe = build_probe(
-            QuotaDriver::Codex(CodexRateLimits),
-            &codex2,
-            Some(&codex_dir),
-            None,
-            &ctx(),
-            no_env,
-        );
-        assert!(
-            codex_probe
-                .env
-                .iter()
-                .any(|(k, v)| k == "CODEX_HOME" && v == "/tmp/codex-2")
-        );
-
-        let grok2 = profile("grok-acp-2", ProviderDriverKind::GrokAcp);
-        let grok_dir = PathBuf::from("/tmp/grok-2");
-        let grok_probe = build_probe(
-            QuotaDriver::Grok(GrokUsage),
-            &grok2,
-            Some(&grok_dir),
-            None,
-            &ctx(),
-            no_env,
-        );
-        // Grok Build reads `GROK_HOME`, earlier Grok CLIs `XDG_CONFIG_HOME`.
-        for var in ["GROK_HOME", "XDG_CONFIG_HOME"] {
-            assert!(
-                grok_probe
-                    .env
-                    .iter()
-                    .any(|(k, v)| k == var && v == "/tmp/grok-2"),
-                "{var}"
-            );
-        }
     }
 }

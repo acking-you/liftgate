@@ -1,0 +1,17 @@
+[package]
+name = "liftgate-home-links"
+description = "Links from the config homes Liftgate runs a harness in to the user's own home: history, skills and instructions stay shared"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-state-file = { workspace = true }
+dunce = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+junction = { workspace = true }

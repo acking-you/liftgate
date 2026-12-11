@@ -333,30 +333,6 @@ fn dpapi_unprotect(wrapped: &[u8]) -> io::Result<Vec<u8>> {
     Ok(key)
 }
 
-/// Seals `plain` as Grok Bot.app does here, with the key to give the cache (none on Linux,
-/// where `v10` uses the fixed key).
-#[cfg(all(test, not(windows)))]
-pub(crate) fn seal_for_test(plain: &[u8]) -> (Vec<u8>, Option<SafeStorageKey>) {
-    use cbc::cipher::block_padding::Pkcs7;
-    use cbc::cipher::{BlockModeEncrypt as _, KeyIvInit as _};
-
-    let key = if cfg!(target_os = "macos") {
-        [7; 16]
-    } else {
-        cbc_key(b"peanuts", 1)
-    };
-    let mut buf = plain.to_vec();
-    buf.resize(plain.len() + 16, 0);
-    let sealed = cbc::Encryptor::<aes::Aes128>::new_from_slices(&key, &CBC_IV)
-        .unwrap()
-        .encrypt_padded::<Pkcs7>(&mut buf, plain.len())
-        .unwrap();
-    let mut out = b"v10".to_vec();
-    out.extend_from_slice(sealed);
-    let given = cfg!(target_os = "macos").then_some(SafeStorageKey::Cbc(key));
-    (out, given)
-}
-
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;

@@ -14,6 +14,7 @@ Quick Examples (both `lg` and `liftgate` work identically):
   lg cc                   Launch Claude Code in current dir (0 side effects on exit)
   lg cc -r                Browse & resume Claude sessions (`lg cc resume`, `lg cc -c`)
   lg cd                   Launch Claude Desktop GUI via Liftgate (auto-restores on exit)
+  lg wb                   Launch WorkBuddy GUI via Liftgate (`lg wba` for WorkBuddy AI)
   lg oc                   Launch OpenCode in current dir (0 side effects on exit)
   lg oc -c                Continue most recent OpenCode session (`lg oc -s <ID>`, `lg oc run`)
   lg omp                  Launch Oh My Pi (`omp`) in current dir (0 side effects on exit)
@@ -106,3 +107,15 @@ Native DeepSeek Harness (`dsh`) Commands & Profile Examples:
   lg dsh --no-code-mode           Keep `dsh` native tool registry instead of PTC `run_code`
   lg dsh plugin ...               Manage `dsh` profile plugins directly
   lg dsh -- --help                Show native `dsh` profile help";
+
+pub(super) const WORKBUDDY_AFTER_HELP: &str = "\
+WorkBuddy Examples:
+  lg wb                           Launch WorkBuddy on Liftgate's config home (models over `/v1/responses`)
+  lg wba / lg wb --build ai       Launch WorkBuddy AI, the international build
+  lg wb -P openai                 Route this launch to one provider (`-P route:<id>` for a graph)
+  lg wb --restart                 Quit a running WorkBuddy and start it again on Liftgate's home
+  lg wb -- <APP_ARGS>             Forward arguments to WorkBuddy
+
+Every launch reuses the same config home (one per build, config home and gateway), so earlier
+sessions stay listed. The user's own `~/.workbuddy` / `~/.workbuddy-ai` is only read; `lg config workbuddy` is
+the one command that writes its `models.json`.";

@@ -42,7 +42,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 
 /// The harnesses a graph can be bound to, with their names; `other` is every client the
 /// gateway cannot name.
-pub const HARNESSES: [(&str, &str); 8] = [
+pub const HARNESSES: [(&str, &str); 9] = [
     ("codex", "Codex"),
     ("claude-code", "Claude Code"),
     ("claude-desktop", "Claude Desktop"),
@@ -50,6 +50,7 @@ pub const HARNESSES: [(&str, &str); 8] = [
     ("omp", "Oh My Pi"),
     ("pi", "Pi"),
     ("dsh", "DeepSeek Harness"),
+    ("workbuddy", "WorkBuddy"),
     ("other", "Other clients"),
 ];
 

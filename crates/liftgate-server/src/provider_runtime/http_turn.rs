@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_provider_http::CONTENT_FILTER_STOP_REASON;
 
 pub(super) async fn execute_stateless_http_turn(
     telemetry: &Arc<TelemetryHub>,
@@ -54,7 +55,21 @@ pub(super) async fn execute_stateless_http_turn(
         .provider_registry()
         .catalog_for(&resolved.profile.id);
     let (resolved_model, resolved_effort) =
-        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog, &req);
+        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.clone(), &req);
+    // The caller's output cap, held to the model's own limit where the catalog knows it.
+    let max_output_tokens = req.max_output_tokens.map(|cap| {
+        live_catalog
+            .iter()
+            .flatten()
+            .find(|entry| {
+                entry
+                    .id
+                    .eq_ignore_ascii_case(resolved_model.as_str().trim())
+            })
+            .map(|entry| entry.max_output_tokens)
+            .filter(|limit| *limit > 0)
+            .map_or(cap, |limit| cap.min(limit))
+    });
     let requested_label = req
         .requested_model
         .clone()
@@ -412,7 +427,10 @@ pub(super) async fn execute_stateless_http_turn(
                 model: resolved_model_for_worker.as_str().to_owned(),
                 effort: resolved_effort,
                 thinking_disabled: req.thinking_disabled,
-                max_output_tokens: None,
+                // The caller's cap covers the whole turn: each call gets what the calls before it
+                // left.
+                max_output_tokens: max_output_tokens
+                    .map(|cap| cap.saturating_sub(total_usage.output_tokens)),
                 system_blocks: sys_blocks.clone(),
                 messages: working_messages.clone(),
                 tools: wire_tools.clone(),
@@ -472,6 +490,8 @@ pub(super) async fn execute_stateless_http_turn(
             };
 
             thought_signatures = driver_input.thought_signatures;
+            // What the next call needs to keep this one's thinking (see the cap check below).
+            let sent_thinking_budget = opened.metrics.thinking_budget;
             let (step_tx, mut step_rx) =
                 mpsc::channel::<Result<NativeStreamEvent, PlatformApiError>>(128);
             let step_fut = async {
@@ -622,6 +642,13 @@ pub(super) async fn execute_stateless_http_turn(
                 return;
             }
 
+            // An upstream that ended this response early (its output limit or its content
+            // filter) ends the turn with that reason, over any tool call it made: its local calls
+            // are not run and nothing continues it.
+            let upstream_stop = [OUTPUT_LIMIT_STOP_REASON, CONTENT_FILTER_STOP_REASON]
+                .contains(&final_stop_reason.as_str())
+                .then(|| final_stop_reason.clone());
+
             if emitted_raw_calls.is_empty() {
                 if !step_signed_thinking_parts.is_empty() {
                     final_assistant_parts.extend(step_signed_thinking_parts);
@@ -674,6 +701,11 @@ pub(super) async fn execute_stateless_http_turn(
                     let decision =
                         cat.routing_table
                             .resolve_call(&wire_name, &parsed_args, &req.client_tools);
+                    if upstream_stop.is_some()
+                        && !matches!(decision, VirtualizedCallDecision::ForwardToClient { .. })
+                    {
+                        continue;
+                    }
                     let (text, is_error, kind) = match decision {
                         VirtualizedCallDecision::LocalReply {
                             text,
@@ -846,8 +878,24 @@ pub(super) async fn execute_stateless_http_turn(
                 }
             }
 
+            if let Some(stop) = upstream_stop {
+                final_assistant_parts = client_forwarded_parts;
+                final_stop_reason = stop;
+                break;
+            }
             if forwarded_any_to_client || local_result_parts.is_empty() {
                 final_assistant_parts = client_forwarded_parts;
+                break;
+            }
+
+            // The calls so far spent the caller's output cap, or left less than a call may carry:
+            // the turn ends at the cap instead of asking the provider for more.
+            if let Some(cap) = max_output_tokens
+                && cap.saturating_sub(total_usage.output_tokens)
+                    < liftgate_provider_http::min_continuation_output_tokens(sent_thinking_budget)
+            {
+                final_assistant_parts = client_forwarded_parts;
+                final_stop_reason = OUTPUT_LIMIT_STOP_REASON.to_owned();
                 break;
             }
 

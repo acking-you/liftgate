@@ -403,6 +403,76 @@ impl CodexAppArgs {
     }
 }
 
+/// One of the two WorkBuddy builds `lg wb` launches.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum WorkBuddyBuild {
+    /// The China build (`WorkBuddy.app`, `~/.workbuddy`).
+    #[default]
+    #[value(alias = "china")]
+    Cn,
+    /// The international build (`WorkBuddy AI.app`, `~/.workbuddy-ai`); `lg wba` picks it too.
+    #[value(aliases = ["intl", "international"])]
+    Ai,
+}
+
+#[derive(Clone, Debug, Args)]
+pub struct WorkBuddyArgs {
+    /// Target gateway socket address (auto-starts background gateway if offline).
+    #[arg(long)]
+    pub listen: Option<SocketAddr>,
+
+    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    #[arg(long, conflicts_with = "listen")]
+    pub remote: Option<String>,
+
+    /// Optional gateway API key.
+    #[arg(long)]
+    pub api_key: Option<String>,
+
+    /// Provider for this session only (`openai`, `anthropic@passthrough`, ...); see `lg provider`.
+    #[arg(short = 'P', long, value_name = "PROVIDER[@MODE]")]
+    pub provider: Option<String>,
+
+    /// Optimization preset for this session only (`optimized` or `passthrough`).
+    #[arg(long, value_name = "MODE")]
+    pub opt: Option<String>,
+
+    /// Which WorkBuddy to launch: `cn` (`WorkBuddy`, the default of `lg wb`) or `ai`
+    /// (`WorkBuddy AI`, the default of `lg wba`).
+    #[arg(long, value_enum, value_name = "BUILD")]
+    pub build: Option<WorkBuddyBuild>,
+
+    /// Gracefully quit a running WorkBuddy and start it again on Liftgate's config home.
+    #[arg(long, visible_alias = "restart-app")]
+    pub restart: bool,
+
+    /// Explicit path to the WorkBuddy executable or `.app` bundle (else `WORKBUDDY_BIN`, or
+    /// `WORKBUDDY_AI_BIN` for WorkBuddy AI).
+    #[arg(long)]
+    pub workbuddy_bin: Option<PathBuf>,
+
+    /// Extra arguments forwarded to WorkBuddy.
+    #[arg(last = true, value_name = "WORKBUDDY_ARGS")]
+    pub passthrough_args: Vec<String>,
+}
+
+impl WorkBuddyArgs {
+    #[must_use]
+    pub fn default_interactive() -> Self {
+        Self {
+            listen: None,
+            remote: None,
+            api_key: None,
+            provider: None,
+            opt: None,
+            build: None,
+            restart: false,
+            workbuddy_bin: None,
+            passthrough_args: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum ConfigTarget {
     /// Configure Claude Code, Codex CLI, OpenCode, Oh My Pi (`omp`), Pi (`pi`), and DeepSeek Harness (`dsh`).
@@ -424,6 +494,12 @@ pub enum ConfigTarget {
     /// Configure DeepSeek Harness (`.dsh/liftgate.patch.yml` or `~/.dsh/{cordis.patch.yml,.credentials.yaml}`).
     #[value(alias = "deepseek-harness")]
     Dsh,
+    /// Configure WorkBuddy's own home (`~/.workbuddy/models.json`) for WorkBuddy started without `lg wb`; only when named, never by `all`.
+    #[value(name = "workbuddy", alias = "wb")]
+    WorkBuddy,
+    /// Configure WorkBuddy AI's own home (`~/.workbuddy-ai/models.json`); only when named, never by `all`.
+    #[value(name = "workbuddy-ai", alias = "wba")]
+    WorkBuddyAi,
 }
 
 #[derive(Clone, Debug, Args)]
@@ -747,7 +823,7 @@ impl DshArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct ConfigArgs {
-    /// Target CLI harness to configure (`all`, `claude`, `codex`, `opencode`, `omp`, `pi`, or `dsh`).
+    /// Target harness to configure (`all`, `claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`, `workbuddy` or `workbuddy-ai`).
     #[arg(value_enum, default_value_t = ConfigTarget::All)]
     pub target: ConfigTarget,
 

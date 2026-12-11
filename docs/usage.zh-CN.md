@@ -20,11 +20,14 @@ lg oc                            # OpenCode
 lg omp                           # Oh My Pi
 lg pi                            # Pi（QuickJS codemode）
 lg dsh                           # DeepSeek Harness（默认 web Profile + PTC run_code）
+lg wb                            # 让 WorkBuddy 桌面端走网关（lg wba：WorkBuddy AI）
+lg config workbuddy              # 把网关模型写进 ~/.workbuddy（需先关闭 WorkBuddy；--uninstall 移除）
 lg cx resume                     # 恢复会话（另有 lg cc -r、lg oc -c、lg omp -c、lg pi -c）
 
 lg provider                      # Provider、就绪状态与默认项（★）
 lg cc -P grok                    # 本次 Claude Code 会话使用你的 Grok 订阅（grok 即 grok-acp）
 lg provider login openai         # 隐藏输入保存 API 密钥并测试
+lg provider login codebuddy      # 登录你的 WorkBuddy / CodeBuddy 订阅（codebuddy CLI 的 /login）
 lg cx -P openai@passthrough      # Codex 走 OpenAI，上下文原样转发
 lg provider use anthropic        # 新会话的默认 Provider；运行中的会话不变
 
@@ -129,7 +132,7 @@ lg agy mcp -- --help                    # 透传任意官方子命令（`mcp`、
 - **默认零代理直连**：Liftgate 默认**不设置任何代理**，并在拉起 `agy` 时清理父进程残留的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`（也不会自动注入系统注册表代理）。只有当你通过 `lg proxy`（持久化于 `~/.liftgate/settings.json`）或 `--agy-proxy` / `AGY_PROXY` 显式配置后，Liftgate 才会在每次启动 `agy` 时强制注入代理环境变量，并自动将 `127.0.0.1,localhost,::1` 写入 `NO_PROXY`。
 - **空闲无感自动热更新**：网关运行时默认开启 `agy` 自动更新（`true`）。后台任务会定期检查官方 Antigravity 清单；发现新版本时**绝不打断进行中的请求**，而是等待网关完全空闲（0 活跃请求、0 活跃流且会话池静置），排空缓存空闲会话并优雅释放旧 `agy` 进程文件锁（含 Windows `.exe` 锁），完成 SHA-512 校验替换后立即拉起新进程——若新版本握手异常还会自动回滚旧二进制。
 
-## 零副作用临时启动（`lg cx` / `lg cc` / `lg oc` / `lg omp` / `lg pi` / `lg dsh` / `lg cxa` / `lg cd`）
+## 零副作用临时启动（`lg cx` / `lg cc` / `lg oc` / `lg omp` / `lg pi` / `lg dsh` / `lg cxa` / `lg cd` / `lg wb`）
 
 跨 Windows、macOS、Linux 在**任意目录**下零污染启动 Codex CLI、Claude Code、**OpenCode**、**Oh My Pi（`omp`）**、**Pi（`pi`）**、**DeepSeek Harness（`dsh`）**、**Codex App** 或 **Claude Desktop**，退出后**完全 0 残留**（不改动当前项目、`~/.claude/settings.json`、`~/.codex/config.toml`、`~/.config/opencode/opencode.json`、`~/.omp/agent/`、`~/.pi/agent/`、`~/.dsh/`、官方桌面端配置或父终端环境）：
 
@@ -184,6 +187,9 @@ lg codex-app --ephemeral                    # 使用一次性 Codex 历史和 El
 lg claude-desktop                           # 短别名 `lg cd` 或 `lg cc --desktop`（3P 网关会话注入，退出自动无损还原）
 lg claude-desktop --restart-app             # 若 Claude Desktop 已在运行，优雅重启并切入网关
 lg claude-desktop --restore                 # 手动立即执行回滚日志恢复（断电/强杀亦会在下次启动自动恢复）
+lg wb                                       # `lg workbuddy` 的短别名：以 Liftgate 持久配置目录启动 WorkBuddy（国内版）
+lg wba                                      # `lg workbuddy-ai` / `lg wb --build ai` 的短别名：WorkBuddy AI（国际版）
+lg wb -P openai --restart                   # 先退出正在运行的 WorkBuddy，再走指定 Provider 路由启动
 ```
 
 - 若后台网关尚未启动，`liftgate codex`、`liftgate claude`、`liftgate opencode`、`liftgate omp`、`liftgate pi`、`liftgate dsh` 及桌面端命令会自动在后台拉起它。
@@ -196,6 +202,7 @@ lg claude-desktop --restore                 # 手动立即执行回滚日志恢�
 - **Codex App（`lg cxa`）**：在当前状态目录复用 `desktop/sessions/codex-app-default/codex-home`，保留会话、归档与工作区记录，每次启动重新生成网关配置（只读合并 `~/.codex/config.toml`，强制设置 `cli_auth_credentials_store = "file"`、`forced_login_method = "api"` 并生成独立 API Key 模式 `auth.json`，绝不混入个人 ChatGPT OAuth 登录态、也绝不触碰 `~/.codex`），同时通过 `--user-data-dir`（`~/.liftgate/desktop/codex-app-isolated`）隔离桌面端数据目录；Windows Microsoft Store MSIX 包通过无窗口容器内启动器（`conhost --headless` + `Invoke-CommandInDesktopPackage -PreventBreakaway`）跨 COM 边界完整注入 `CODEX_HOME`，且不篡改 `HOME` / `USERPROFILE` / `APPDATA`，确保内置终端中的 `git`、`cargo`、`ssh` 完全正常。
 - Dashboard 的「启动器数据」列出网关主机上的数据目录。通过本机回环地址打开网关自带的 Dashboard，同源页面还会展示 Codex CLI 和 Codex App 索引中的最近会话标题。仍在磁盘上的旧目录可以用 `lg cxa --history-profile <ID>` 原地重开。旧版本退出时已经删除的历史无法通过 Liftgate 恢复。
 - **Claude Desktop（`lg cd` 或 `lg ccd`）**：修改前先写入原子回滚日志（`~/.liftgate/desktop-journals/`），覆盖标准目录、Windows MSIX `LocalCache` 与 Linux Flatpak 沙箱目录注入临时第三方推理配置（`deploymentMode: "3p"`，指向本地 `/claude-desktop` 路由），后台守护进程监听窗口关闭后自动精准还原原始 `deploymentMode` 与 Profile 列表，同时保留应用在 3P 目录中写入的对话、偏好设置以及新增的 `mcpServers`。
+- **WorkBuddy（`lg wb`，WorkBuddy AI 用 `lg wba`）**：以 `WORKBUDDY_CONFIG_DIR` 指向 `<state-dir>/workbuddy/` 下的持久配置目录启动桌面端（按版本、原生目录与网关地址各一份）。原生目录依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy`（WorkBuddy AI 为 `~/.workbuddy-ai`）；会话记录（`projects/`、`file-history/`）以链接方式共享，原生目录缺少时会建成空目录，让第一次对话就落在你自己的记录里；plans、blobs、agents、plugins、skills、commands 与 `CODEBUDDY.md` 存在后才链接（Windows 上目录使用 junction）；设置、MCP 服务器与审批记录归 Liftgate 目录所有。`models.json` 把网关模型写成指向 `/l/workbuddy/<launch>/v1/responses` 的 OpenAI Responses 条目，上下文长度、输出上限与推理强度取自网关目录；你自己添加的条目，以及你在 Liftgate 条目里改过的输出上限或默认推理强度，下次启动都会保留。Liftgate 只在 WorkBuddy 未运行时写入该文件：已在运行的 WorkBuddy 不会被打断，除非传入 `--restart`。每个 WorkBuddy 对话（`X-Conversation-ID`）是 `workbuddy` Harness 下的独立会话。除这两个空的会话记录目录外，`lg wb` 绝不写入 `~/.workbuddy` / `~/.workbuddy-ai`（只有下文的 `lg config workbuddy` 会写），Liftgate 也绝不读取 CodeBuddy 凭据（`workbuddy-desktop*.info`）。应用不在标准安装位置时，用 `--workbuddy-bin <PATH>`（或 `WORKBUDDY_BIN`，WorkBuddy AI 用 `WORKBUDDY_AI_BIN`）指定。
 - 默认开启全自动免确认模式（Codex 传 `--dangerously-bypass-approvals-and-sandbox`，Claude Code 传 `--dangerously-skip-permissions`）；加 `--no-bypass`（或显式传入权限/沙箱参数）即可保留常规权限确认。
 - 原生子命令与选项无需额外写 `--`：本地管理/查询类子命令（如 `lg cx queue|archive|delete|mcp|plugin|features|-V`、`lg cx resume --help`、`lg cc logs|attach|stop|rm|mcp|plugin|purge|-v`、`lg cc agents --json`）会保持原生子命令位置并直接离线秒开（无需拉起网关）；Liftgate 自身参数（`-m`、`--no-bypass`、`--no-code-mode`、`--code-mode-only` 等）放在原生子命令前或后均可识别。如需完全禁用别名转换并原样透传参数（如查看完整原生帮助 `lg cx -- --help` / `lg cc -- --help`），显式加上 `--` 即可。
 
@@ -237,7 +244,7 @@ SDK 通过 `/p/<id>` 形式的 base URL 固定 Provider（如 `http://127.0.0.1:
 - **单次 `session/prompt` 挂起原生续接**：模型调用桥接工具时，网关挂起当前 `session/prompt` 回环调用并立即向客户端流式返回标准 OpenAI `function_call` / `custom_tool_call` 或 Anthropic `tool_use`；下一轮客户端携带工具结果返回时（无论使用有状态 `previous_response_id` 还是无状态全量 `input` / `messages` 数组），直接唤醒挂起通道继续推理，使多步工具链始终驻留在同一 `session/prompt` 内，稳定保持 ~93%+ 的上游 Prompt KV 缓存命中率并彻底消除跨轮副本分片掉缓存与 XML 幻觉。
 - **自适应命名空间聚合 Hub 与 0-RTT 内存检索（`search_client_tools`）**：轻量会话（`<= 20` 个工具且总定义体积 `<= 22 KiB`）保持 1:1 全量直通；当挂载大规模连接器（如 128+ 个 GitHub / TUI / 多智能体工具）时，核心编程工具（`exec`、`wait`、`REPL`、`exec_command`、`write_stdin`、`Bash`、`Read`、`Edit` 等）保持 1:1 原生直通，其余同源工具族自动折叠为 `mcp_lg_ns__<namespace>` 聚合入口 + `mcp_lg_call_client_tool` 通用分发器，并配合网关内存级 `< 0.1ms` 零客户端往返检索 `mcp_lg_search_client_tools` 与必填参数预检自愈（详见 [MCP 工具虚拟化设计](mcp-tool-virtualization.md)）。
 - **XML 混合共存、动态工具热同步与无损退栈**：自由文本 `Custom` 工具（如多行裸 `apply_patch` 补丁）在同一会话内走无转义 `<agy_tool_call_...>` XML 通道协同工作；会话中途动态新增连接器工具时实时热更新内存路由表，避免注入大体积 XML Schema；若用户在工具等待期间按 `Esc` 打断、发送新提示词、切换模型或触发 `/compact`，网关会先通过 `session/cancel` 无损退栈并继续复用原热会话。
-- **零重启实时热切换**：启动时可传 `--no-mcp-tool-bridge`（`AGY_MCP_TOOL_BRIDGE=false`）关闭，运行中也可随时在 `lg top` 按 `b`、在 Web 监控面板「ACP 会话池与监管」页点击开关或调用 `POST /api/telemetry/mcp-tool-bridge` 在线热切换。
+- **零重启实时热切换**：启动时可传 `--no-mcp-tool-bridge`（`AGY_MCP_TOOL_BRIDGE=false`）关闭，运行中也可随时在 `lg top` 按 `b`、在 Web 监控面板「ACP 会话池与监管」页点击开关或调用 `POST /api/telemetry/mcp-tool-bridge` 在线热切换。CodeBuddy 始终使用该桥接：它没有其他途径看到 Harness 的工具。
 
 ## 快捷生成本地或全局配置文件（`liftgate config`）
 
@@ -466,6 +473,14 @@ providers:
 执行 `lg config dsh --global` 会将 Liftgate provider 加入 `$DSH_HOME/cordis.patch.yml`，并将对应凭据写入仅当前用户可读的 `$DSH_HOME/.credentials.yaml`。在项目目录执行 `lg config dsh` 会生成 `.dsh/liftgate.patch.yml`。运行 `dsh --profile web --patch .dsh/liftgate.patch.yml` 前，请在启动环境中将 `LIFTGATE_DSH_API_KEY` 设为网关密钥。无密钥网关使用 `local-agy`。用 `lg config dsh --uninstall` 卸载项目配置，全局卸载时加 `--global`。 所选 DSH profile 需要包含 `llm-pi-ai` 适配器。补丁生效期间 Cordis 使用 Liftgate 的路由表，移除补丁后恢复原有路由。
 
 - **PTC TypeScript `run_code` 与 V4A `apply_patch` 自愈**：`DshToolProfile` 将 `run_code`（`{ code, description }`，`inspect(...values)`）固定在 Tier 0 且不改写 TypeScript 类型语法，对 `dsh` 的 `apply_patch`（`input` 字段）执行 0-RTT V4A 校验与尾行补全自愈，并将内置插件族（`terminal_*`、`schedule_*`、`team_task_*`、`stagehand_*`、`im_*`、`document_*`、`job_*`、`session_*`、`goals`）与 `mcp__*` 服务折叠进语义化 `ns__*` 中心。
+
+## WorkBuddy（`wb`）
+
+`lg wb`（`liftgate workbuddy`）让 WorkBuddy 桌面端走网关启动，`lg wba`（`lg workbuddy-ai`、`lg wb --build ai`）对应 WorkBuddy AI。每次启动使用一个持久的 Liftgate 配置目录，其 `models.json` 把网关模型写成 OpenAI Responses 条目；会话记录、skills 与 plugins 仍与你自己的 WorkBuddy 目录共享。`lg wb` 在那里只会在缺少时建立空的会话记录目录，Liftgate 也绝不读取 CodeBuddy 凭据。详见[零副作用临时启动](#零副作用临时启动lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb)。若要把 WorkBuddy 订阅作为 Provider 使用，见 [CodeBuddy](providers.zh-CN.md#codebuddyworkbuddy-套餐)。
+
+若想让自行启动的 WorkBuddy 也走网关，请在 WorkBuddy 关闭时执行 `lg config workbuddy`（WorkBuddy AI 用 `lg config workbuddy-ai` 或 `lg config wba`）。它把同样的 OpenAI Responses 条目写进原生目录（依次取 `WORKBUDDY_CONFIG_DIR`、`CODEBUDDY_CONFIG_DIR`、`~/.workbuddy` 或 `~/.workbuddy-ai`）的 `models.json`，指向 `/l/workbuddy/config/v1/responses`，并保留你自己的条目和你对 Liftgate 条目的修改。`--print` 只预览不写入（所有密钥都会隐去；与 `--uninstall` 同用时预览移除后的结果），`--uninstall` 移除 Liftgate 写入的条目。该命令需要网关在运行（不支持 `--offline`）且 WorkBuddy 目录已存在；不带目标的 `lg config -g` 不会改动 WorkBuddy。
+
+WorkBuddy 条目（或任何 Responses 客户端）发送的 `max_output_tokens` 会作为输出上限转发给 HTTP Provider；目录里登记了模型自身上限时取两者中较小的值。
 
 ## 其它客户端
 

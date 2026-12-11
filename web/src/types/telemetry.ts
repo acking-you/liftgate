@@ -67,6 +67,7 @@ export type ProviderDriverKind =
   | "google_gemini"
   | "codex_app_server"
   | "grok_acp"
+  | "codebuddy_acp"
   | "grok_bot"
   | (string & {});
 
@@ -1112,6 +1113,8 @@ export interface UsageTokens {
   cache_write: number;
   output: number;
   thought: number;
+  /** Provider-reported credits in thousandths (CodeBuddy); not tokens and not priced. Absent when zero. */
+  credits_milli?: number;
 }
 
 export interface ProviderUsage {

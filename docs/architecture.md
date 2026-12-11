@@ -3,8 +3,8 @@
 Liftgate sits between coding harnesses and model providers. Clients send
 OpenAI Responses or Anthropic Messages requests; Liftgate normalizes them once,
 routes each turn to a provider — Google Antigravity through the official
-`agy acp` CLI, a stateful CLI agent (`codex app-server`, `grok`), Grok Bot over
-Cursor's `aiserver.v1.GrokBotService` Connect RPC (`grok-bot`), or a stateless
+`agy acp` CLI, a stateful CLI agent (`codex app-server`, `grok`, `codebuddy`), Grok Bot
+over Cursor's `aiserver.v1.GrokBotService` Connect RPC (`grok-bot`), or a stateless
 platform HTTP API (OpenAI, Anthropic, Gemini, or a compatible endpoint) —
 reshapes the context for that provider, and streams the answer back in the
 format the client asked for. Contributor rules for this design are in
@@ -59,8 +59,8 @@ dashboard's Routing view explains each decision instead of inferring it.
 
 Two provider families then diverge:
 
-- **Stateful sessions** (`agy acp`, `codex app-server`, `grok agent stdio`, and
-  `grok-bot`) keep warm upstream sessions and forward only the new turn
+- **Stateful sessions** (`agy acp`, `codex app-server`, `grok agent stdio`,
+  `codebuddy --acp`, and `grok-bot`) keep warm upstream sessions and forward only the new turn
   (below). Local CLI providers run one supervised child per session; `grok-bot`
   runs each session on a hidden bot of its own over Connect RPC, with one
   transcript stream per instance, and serves the harness's tools to the bot as a
@@ -176,7 +176,7 @@ text.
 
 ## Process supervision
 
-Liftgate owns every child it starts: `agy acp`, `codex app-server`, `grok`,
+Liftgate owns every child it starts: `agy acp`, `codex app-server`, `grok`, `codebuddy`,
 and the `curl` transport. On Windows they run in a Job Object with
 `KILL_ON_JOB_CLOSE`; on Unix in their own process group, killed with `killpg`,
 plus `PR_SET_PDEATHSIG` on Linux. A panic hook cleans up too, so closing or
@@ -221,14 +221,16 @@ working directory.
 | `crates/liftgate-state-file` | lenient and strict JSON state reads, owner-only atomic writes and owner-only directories |
 | `crates/liftgate-api-catalog` | every HTTP operation declared once; the agent guide, OpenAPI document, `llms.txt` and MCP tools are generated from it |
 | `crates/liftgate-mcp-gateway` | MCP JSON-RPC for `POST /mcp` and `lg mcp`: tools are the operations of the catalog, run through the gateway's own router |
-| `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer`, the stateful session pool and the `codex app-server` / `grok` ACP dialects |
+| `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer`, the stateful session pool, the `codex app-server` dialect and the `grok` / `codebuddy` ACP dialects, with CodeBuddy's quota refusals and credits |
 | `crates/liftgate-timing-wheel` | Dependency-free hierarchical index, generic reference wheel and one-shot callbacks. |
 | `crates/liftgate-task-runner` | Async group callbacks and supervised Tokio workers. |
 | `crates/liftgate-scheduler` | Recurring policies, FIFO dispatch, run tokens and bounded history over the timer index. |
-| `crates/liftgate-provider-quota` | plan quota of stateful providers through their official CLIs (`agy usage --json`, `codex app-server` `account/rateLimits/read`, `grok usage --json`) and their sign-in checks (`codex login status`, `grok whoami`): zero-sized `QuotaSource` drivers dispatched by a one-byte enum, bounded supervised probes, pure parsers and a single-flight TTL cache |
+| `crates/liftgate-provider-quota` | plan quota of stateful providers through their official CLIs (`agy usage --json`, `codex app-server` `account/rateLimits/read`, `grok usage --json`) and their sign-in checks (`codex login status`, `grok whoami`): zero-sized `QuotaSource` drivers dispatched by a one-byte enum, bounded supervised probes, pure parsers and a single-flight TTL cache that also keeps the quota a CodeBuddy refusal reported |
 | `crates/liftgate-provider-http` | dual-mode HTTP/SSE transport and streaming codecs for OpenAI Responses, Anthropic Messages and Gemini |
 | `crates/liftgate-harness` | synchronous per-harness client adapters (`claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`), structure-preserving YAML/TOML/JSON editors, displaced-config ledger, invocation classifiers, and executable & Windows shim discovery: no async runtime, HTTP or server dependencies |
+| `crates/liftgate-home-links` | links from the homes `lg cx` and `lg wb` run their harness in to the user's own home (Windows: directory junctions): history directories created there when missing, other entries linked once they exist, a dangling link removed, and the home's id |
 | `crates/liftgate-codex-home` | the private `CODEX_HOME` of `lg cx`, one per native home and endpoint: the native `config.toml` and `-p` profile without endpoint or login keys, the gateway's API-key `auth.json`, recorded project trust, and links (Windows: directory junctions) to the native history, skills and instructions; also which `-c` keys belong to the gateway |
+| `crates/liftgate-workbuddy-home` | the persistent `WORKBUDDY_CONFIG_DIR` of `lg wb` / `lg wba`, one per build, native home and endpoint: links (Windows: directory junctions) to the native history, plans, skills, agents and instructions, its own settings, MCP config and approvals, and the `models.json` merge that keeps the gateway's OpenAI Responses entries current while the user's entries and edits survive; never reads CodeBuddy credentials |
 | `crates/liftgate-package-manager` | ownership-verified Homebrew (`brew` Formulae and Casks) and Node (`npm`, `pnpm`, `bun`, including plain-text `cmd-shim` unwrapping) fallback chains for coding harnesses; no async runtime or HTTP |
 | `crates/liftgate-auto-update` | zero-session-gated update sweeps, `auto-update-state.json` ledger and supervised harness updaters |
 | `crates/liftgate-auto-update-tui` | the Ratatui Auto-Update Manager screen |
@@ -252,7 +254,8 @@ Dependencies point one way:
 liftgate                   -> liftgate-tui -> liftgate-core, liftgate-auto-update-tui
 liftgate-auto-update-tui   -> liftgate-auto-update
 liftgate-core              -> liftgate-cli-args, liftgate-server, liftgate-harness, liftgate-auto-update
-liftgate-core, liftgate-harness -> liftgate-codex-home -> liftgate-state-file
+liftgate-core, liftgate-harness -> liftgate-codex-home -> liftgate-home-links -> liftgate-state-file
+liftgate-core              -> liftgate-workbuddy-home -> liftgate-home-links -> liftgate-state-file
 liftgate-tui               -> liftgate-cli-args
 liftgate-cli-args          -> liftgate-session-aliases, liftgate-config-defaults
 liftgate-types             -> liftgate-config-defaults

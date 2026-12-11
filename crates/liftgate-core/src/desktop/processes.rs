@@ -91,12 +91,20 @@ pub(super) async fn stop_running_desktop_app(kind: DesktopKind, explicit_bin: Op
 
     #[cfg(target_os = "macos")]
     {
-        let app_name = match kind {
-            DesktopKind::CodexApp => "Codex",
-            DesktopKind::ClaudeDesktop => "Claude",
+        let application = match kind {
+            DesktopKind::CodexApp => "application \"Codex\"".to_owned(),
+            DesktopKind::ClaudeDesktop => "application \"Claude\"".to_owned(),
+            DesktopKind::WorkBuddy => format!(
+                "application id \"{}\"",
+                liftgate_workbuddy_home::Build::China.bundle_id()
+            ),
+            DesktopKind::WorkBuddyAi => format!(
+                "application id \"{}\"",
+                liftgate_workbuddy_home::Build::International.bundle_id()
+            ),
         };
         let _ = tokio::process::Command::new("/usr/bin/osascript")
-            .args(["-e", &format!("tell application \"{app_name}\" to quit")])
+            .args(["-e", &format!("tell {application} to quit")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -269,6 +277,19 @@ pub(super) fn is_matching_desktop_exe_path(
                 || (file_name.starts_with("claude") && file_name.ends_with(".appimage"))
                 || lower.ends_with("/opt/claude/claude")
         }
+        // The main executable also runs WorkBuddy's daemon and CLI workers as Node
+        // (`ELECTRON_RUN_AS_NODE`); they belong to the same app and quit with it.
+        DesktopKind::WorkBuddy => {
+            lower.contains("/workbuddy.app/contents/macos/")
+                || matches!(file_name, "workbuddy.exe" | "workbuddy")
+        }
+        DesktopKind::WorkBuddyAi => {
+            lower.contains("/workbuddy ai.app/contents/macos/")
+                || matches!(
+                    file_name,
+                    "workbuddy ai.exe" | "workbuddy-ai.exe" | "workbuddy-ai"
+                )
+        }
     }
 }
 
@@ -374,7 +395,7 @@ fn find_running_desktop_pids_linux(
     matches
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 #[must_use]
 pub(super) fn is_linux_electron_or_appimage_main(
     kind: DesktopKind,
@@ -386,6 +407,7 @@ pub(super) fn is_linux_electron_or_appimage_main(
         return match kind {
             DesktopKind::CodexApp => exe_lower.contains("/.mount_codex"),
             DesktopKind::ClaudeDesktop => exe_lower.contains("/.mount_claude"),
+            DesktopKind::WorkBuddy | DesktopKind::WorkBuddyAi => false,
         };
     }
     let exe_name = exe_lower.rsplit('/').next().unwrap_or("");
@@ -402,6 +424,7 @@ pub(super) fn is_linux_electron_or_appimage_main(
             cmd_lower.contains("/codex-desktop/") || cmd_lower.contains("/codex-app/")
         }
         DesktopKind::ClaudeDesktop => cmd_lower.contains("/claude-desktop/"),
+        DesktopKind::WorkBuddy | DesktopKind::WorkBuddyAi => false,
     }
 }
 

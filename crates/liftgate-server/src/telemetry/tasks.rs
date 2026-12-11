@@ -24,6 +24,12 @@ impl ActiveTaskGuard {
         }
     }
 
+    /// Sets the provider credits this turn spent, in thousandths, for the usage ledger.
+    pub fn set_credits_milli(&self, credits_milli: u64) {
+        self.credits_milli
+            .store(credits_milli, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Tags this turn with its resolved upstream provider, the rule that chose it and the
     /// optimization mode.
     pub fn set_provider_and_optimization(

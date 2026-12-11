@@ -1,0 +1,19 @@
+[package]
+name = "liftgate-workbuddy-home"
+description = "The WorkBuddy config home `lg wb` runs WorkBuddy in: Liftgate's models over the Responses API, the user's own history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-home-links = { workspace = true }
+liftgate-state-file = { workspace = true }
+dunce = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+uuid = { workspace = true }

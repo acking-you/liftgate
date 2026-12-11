@@ -1,5 +1,7 @@
 use super::*;
-use crate::host_prompt_trace::{CodexTurn, GrokTurn, codex_trace, grok_trace};
+use crate::host_prompt_trace::{
+    CodeBuddyTurn, CodexTurn, GrokTurn, codebuddy_trace, codex_trace, grok_trace,
+};
 
 pub(super) fn execute_stateful_dialect_turn(
     telemetry: &Arc<TelemetryHub>,
@@ -14,6 +16,7 @@ pub(super) fn execute_stateful_dialect_turn(
     let dialect = match resolved.profile.driver {
         ProviderDriverKind::CodexAppServer => StatefulDialect::CodexAppServer,
         ProviderDriverKind::GrokAcp => StatefulDialect::GrokAcp,
+        ProviderDriverKind::CodeBuddyAcp => StatefulDialect::CodeBuddyAcp,
         _ => {
             let err = GatewayError::NotFound {
                 resource: resolved.profile.id.as_str().to_owned(),
@@ -107,6 +110,11 @@ pub(super) fn execute_stateful_dialect_turn(
         resolved.effective_proxy.as_ref(),
         data_dir.as_deref(),
     );
+    let env_remove = inherited_key_envs(
+        &resolved.profile,
+        resolved.api_key.as_deref(),
+        data_dir.as_deref(),
+    );
 
     let spawn_cfg = StdioSpawnConfig {
         program,
@@ -116,6 +124,7 @@ pub(super) fn execute_stateful_dialect_turn(
             .clone()
             .unwrap_or_else(std::env::temp_dir),
         env,
+        env_remove,
         max_line_bytes: cfg.limits.max_line_bytes().get(),
     };
 
@@ -123,11 +132,12 @@ pub(super) fn execute_stateful_dialect_turn(
         TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
         TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
     };
-    let mcp_enabled = cfg.mcp_tool_bridge.load(Ordering::Relaxed);
-    let use_loopback_mcp = matches!(dialect, StatefulDialect::GrokAcp)
-        && !req.client_tools.is_empty()
-        && mcp_enabled
-        && cfg.mcp_server.is_some();
+    // CodeBuddy sees the harness's tools only over the loopback MCP server (`--tools ""` turns its
+    // own off and it takes no dynamic tools), so the bridge toggle never leaves it without them.
+    let mcp_enabled =
+        cfg.mcp_tool_bridge.load(Ordering::Relaxed) || dialect == StatefulDialect::CodeBuddyAcp;
+    let use_loopback_mcp =
+        dialect.is_acp() && !req.client_tools.is_empty() && mcp_enabled && cfg.mcp_server.is_some();
 
     let mut noop_spill = NoopSpillSink;
     let mut fresh_mcp_catalog: Option<McpSessionCatalog> = None;
@@ -151,12 +161,22 @@ pub(super) fn execute_stateful_dialect_turn(
             &mut noop_spill,
         );
         if !matches!(resolved.optimization.mode(), OptimizationMode::Passthrough) {
-            let rules = build_grok_acp_bridge_rules(
-                "lg",
-                catalog.orchestrator_contract(),
-                &catalog.virtualized_hubs,
-                catalog.has_virtualized_dispatch,
-            );
+            let rules = if dialect == StatefulDialect::CodeBuddyAcp {
+                build_codebuddy_acp_bridge_rules(
+                    "lg",
+                    &resolved.capabilities,
+                    catalog.orchestrator_contract(),
+                    &catalog.virtualized_hubs,
+                    catalog.has_virtualized_dispatch,
+                )
+            } else {
+                build_grok_acp_bridge_rules(
+                    "lg",
+                    catalog.orchestrator_contract(),
+                    &catalog.virtualized_hubs,
+                    catalog.has_virtualized_dispatch,
+                )
+            };
             if !rules.trim().is_empty() {
                 bridge_rules_for_mcp = Some(rules.clone());
                 sys_blocks.push(rules);
@@ -193,7 +213,7 @@ pub(super) fn execute_stateful_dialect_turn(
                             sys_blocks.push(rules);
                         }
                     }
-                    StatefulDialect::GrokAcp => {
+                    StatefulDialect::GrokAcp | StatefulDialect::CodeBuddyAcp => {
                         if let Some(rules) = build_native_api_bridge_rules(
                             &resolved.capabilities,
                             cat.orchestrator_contract(),
@@ -434,6 +454,12 @@ pub(super) fn execute_stateful_dialect_turn(
                 session_reused: initial_reused,
                 has_session_prompt: !session_prompt.is_empty(),
             }),
+            StatefulDialect::CodeBuddyAcp => codebuddy_trace(CodeBuddyTurn {
+                args: &spawn_cfg.args,
+                loopback_mcp: use_loopback_mcp,
+                session_reused: initial_reused,
+                has_session_prompt: !session_prompt.is_empty(),
+            }),
         };
         task_guard.record_provider_host_prompt(trace, session_prompt);
     }
@@ -573,6 +599,9 @@ pub(super) fn execute_stateful_dialect_turn(
         let mut run_outcome: Option<StatefulStepCompletion> = None;
         let mut usage = AcpUsage::default();
         let mut saw_call_usage = false;
+        // CodeBuddy credits: the latest report of each request, plus reports that name none.
+        let mut credits_by_request: HashMap<String, u64> = HashMap::new();
+        let mut credits_unkeyed = 0u64;
         let mut seen_hosted_web: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         let mut stop_reason = "end_turn".to_owned();
@@ -818,6 +847,17 @@ pub(super) fn execute_stateful_dialect_turn(
                                     usage = u;
                                 }
                             }
+                            StatefulStreamEvent::Credits {
+                                request_id,
+                                credits_milli,
+                            } => match request_id {
+                                Some(id) => {
+                                    credits_by_request.insert(id, credits_milli);
+                                }
+                                None => {
+                                    credits_unkeyed = credits_unkeyed.saturating_add(credits_milli);
+                                }
+                            },
                             StatefulStreamEvent::Completed { stop_reason: sr } => {
                                 stop_reason = sr;
                             }
@@ -850,6 +890,14 @@ pub(super) fn execute_stateful_dialect_turn(
             }
         }
 
+        // Credits the upstream reported are charged whether or not the turn then completes.
+        let credits_milli = credits_by_request
+            .values()
+            .fold(credits_unkeyed, |sum, c| sum.saturating_add(*c));
+        if credits_milli > 0 {
+            task_guard.set_credits_milli(credits_milli);
+        }
+
         if let Some(err) = rpc_err {
             for _ in 0..dyn_searches.load(Ordering::Relaxed) {
                 task_guard.record_zero_rtt_search();
@@ -862,12 +910,31 @@ pub(super) fn execute_stateful_dialect_turn(
                     model: resolved_model_worker.as_str().to_owned(),
                     detail: message,
                     retry_after_ms: None,
+                    model_only: false,
                 },
                 StatefulRpcError::Timeout { elapsed_ms } => AcpError::TurnTimeout {
                     seconds: (elapsed_ms / 1_000).max(1),
                 },
-                StatefulRpcError::Upstream { kind, message } => {
-                    upstream_failure(kind, resolved_model_worker.as_str(), message)
+                StatefulRpcError::Upstream {
+                    kind,
+                    message,
+                    refusal,
+                } => {
+                    if let Some(refusal) = &refusal {
+                        crate::quota::observe_refusal(
+                            &telemetry_for_worker,
+                            &telemetry_for_worker.provider_registry(),
+                            &provider_id_for_run,
+                            refusal,
+                        );
+                    }
+                    upstream_failure(
+                        kind,
+                        resolved_model_worker.as_str(),
+                        message,
+                        refusal.as_deref(),
+                        crate::telemetry::unix_timestamp_ms(),
+                    )
                 }
                 other => AcpError::Rpc {
                     method: "stateful_stdio",
@@ -925,6 +992,14 @@ pub(super) fn execute_stateful_dialect_turn(
         let mut final_idle_ms: Option<u64> = None;
 
         if let Some(mut fin) = run_outcome {
+            // CodeBuddy lists the account's models on `session/new`: they become routable ids.
+            if dialect == StatefulDialect::CodeBuddyAcp && !fin.reused {
+                publish_acp_models(
+                    &telemetry_for_worker,
+                    &provider_id_for_run,
+                    fin.session.handle.acp_models(),
+                );
+            }
             final_delta_start = fin.delta_start;
             final_idle_ms = fin.idle_ms;
             if fin.reused {
@@ -1038,24 +1113,69 @@ pub(super) fn execute_stateful_dialect_turn(
     ))
 }
 
-/// The gateway error for a turn a stateful CLI failed with a typed reason.
-fn upstream_failure(
+/// Publishes the models an ACP agent listed as the instance's discovered catalog (beside its
+/// built-in entries); an empty list keeps the previous one.
+fn publish_acp_models(
+    telemetry: &TelemetryHub,
+    provider_id: &str,
+    models: Vec<(String, Option<String>)>,
+) {
+    if models.is_empty() {
+        return;
+    }
+    let Ok(id) = ProviderId::try_new(provider_id) else {
+        return;
+    };
+    let entries = discovered_to_entries(
+        ProviderDriverKind::CodeBuddyAcp,
+        models
+            .into_iter()
+            .map(
+                |(id, display_name)| liftgate_provider_http::codecs::DiscoveredHttpModel {
+                    id,
+                    display_name,
+                    context_window_tokens: None,
+                    max_output_tokens: None,
+                },
+            )
+            .collect(),
+    );
+    telemetry
+        .provider_registry()
+        .set_discovered_models(&id, entries);
+}
+
+/// The gateway error for a turn a stateful CLI failed with a typed reason. A refusal that names
+/// only some models (a CodeBuddy `quota` with its model, used up or not) stays scoped to the served
+/// model, with its own reset as the retry time, so routing cools that model alone.
+pub(super) fn upstream_failure(
     kind: liftgate_provider_stateful::stdio_rpc::UpstreamFailure,
     model: &str,
     detail: String,
+    refusal: Option<&liftgate_provider_stateful::codebuddy::QuotaRefusal>,
+    now_ms: u64,
 ) -> AcpError {
     use liftgate_provider_stateful::stdio_rpc::UpstreamFailure;
     use liftgate_route_graph::ErrorClass;
 
+    // A reset already past (stale, or a clock apart) says nothing: the default cooldown applies.
+    let retry_after_ms = refusal
+        .and_then(|r| r.resets_at_unix_ms)
+        .filter(|&at| at > now_ms)
+        .map(|at| at.saturating_sub(now_ms));
+    let model_only = refusal.is_some_and(liftgate_provider_quota::observed::model_scoped);
     match kind {
         UpstreamFailure::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
             model: model.to_owned(),
             detail,
+            model_only,
+            retry_after_ms: retry_after_ms.filter(|_| model_only),
         },
         UpstreamFailure::RateLimited => AcpError::UpstreamRateLimited {
             model: model.to_owned(),
             detail,
-            retry_after_ms: None,
+            retry_after_ms,
+            model_only,
         },
         UpstreamFailure::ContextOverflow => AcpError::ContextLengthExceeded {
             model: model.to_owned(),

@@ -1,0 +1,157 @@
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::stdio_rpc::{StatefulRpcError, UpstreamFailure};
+
+/// A scripted `codebuddy --acp`: records what it was sent, then answers the prompt with
+/// `prompt_answer`, after a credit report.
+fn spawn_codebuddy(
+    server_read: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    mut server_write: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+    prompt_answer: Value,
+) -> Arc<Mutex<Vec<Value>>> {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(server_read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let req: Value = serde_json::from_str(&line).expect("valid rpc");
+            log.lock().expect("log").push(req.clone());
+            let id = req.get("id").cloned().unwrap_or(Value::Null);
+            let mut out = Vec::new();
+            match req.get("method").and_then(Value::as_str).unwrap_or("") {
+                "initialize" => {
+                    out.push(json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": 1}}));
+                }
+                "session/new" => out.push(json!({"jsonrpc": "2.0", "id": id, "result": {
+                    "sessionId": "cb_1",
+                    "models": {
+                        "currentModelId": "glm-5",
+                        "availableModels": [
+                            {"modelId": "glm-5", "name": "GLM-5"},
+                            {"modelId": "kimi-k3", "name": "Kimi K3"}
+                        ]
+                    }
+                }})),
+                "session/set_model" => out.push(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+                "session/prompt" => {
+                    out.push(
+                        json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": "cb_1",
+                            "update": {"sessionUpdate": "agent_message_chunk",
+                                       "content": {"type": "text", "text": "hi"}}
+                        }}),
+                    );
+                    out.push(json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                        "sessionId": "cb_1",
+                        "update": {"sessionUpdate": "usage_update",
+                                   "usage": {"inputTokens": 30, "outputTokens": 5, "credit": 0.75},
+                                   "_meta": {"codebuddy.ai/conversationRequestId": "req-9"}}
+                    }}));
+                    let mut answer = prompt_answer.clone();
+                    answer["jsonrpc"] = json!("2.0");
+                    answer["id"] = id;
+                    out.push(answer);
+                }
+                _ => {}
+            }
+            for msg in out {
+                if server_write
+                    .write_all(format!("{msg}\n").as_bytes())
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    });
+    seen
+}
+
+fn codebuddy_input() -> StatefulTurnInput {
+    StatefulTurnInput {
+        dialect: StatefulDialect::CodeBuddyAcp,
+        model: liftgate_types::provider::CODEBUDDY_DEFAULT_MODEL.to_owned(),
+        effort: None,
+        system_instructions: Some("Be brief.".to_owned()),
+        prompt_text: "ping".to_owned(),
+        images: Vec::new(),
+        cwd: PathBuf::from("."),
+        mcp_servers: Vec::new(),
+        dynamic_tools: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn codebuddy_turn_sends_plain_acp_keeps_the_cli_model_and_reports_credits() {
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_stream);
+    let (server_read, server_write) = tokio::io::split(server_stream);
+    let seen = spawn_codebuddy(
+        server_read,
+        server_write,
+        json!({"result": {"stopReason": "end_turn"}}),
+    );
+    let peer = StdioRpcPeer::from_io(client_read, client_write, 1024 * 1024, None);
+    let (tx, mut rx) = mpsc::channel(32);
+    run_turn_on_peer(&peer, &codebuddy_input(), &tx)
+        .await
+        .expect("turn ok");
+    drop(tx);
+    let mut events = Vec::new();
+    while let Some(ev) = rx.recv().await {
+        events.push(ev.expect("ok event"));
+    }
+    assert!(events.contains(&StatefulStreamEvent::TextDelta("hi".to_owned())));
+    assert!(events.contains(&StatefulStreamEvent::Credits {
+        request_id: Some("req-9".to_owned()),
+        credits_milli: 750,
+    }));
+
+    let seen = seen.lock().expect("log").clone();
+    let method = |m: &str| seen.iter().find(|r| r["method"] == m).cloned();
+    let init = method("initialize").expect("initialize");
+    assert!(
+        init["params"].get("_meta").is_none(),
+        "no Grok _meta: {init}"
+    );
+    let new = method("session/new").expect("session/new");
+    assert!(new["params"].get("_meta").is_none(), "no Grok _meta: {new}");
+    assert!(
+        new["params"].get("tools").is_none(),
+        "no Grok tool list: {new}"
+    );
+    // The stand-in model keeps the CLI's own selection.
+    assert!(method("session/set_model").is_none());
+    // The system prompt rides in the first prompt, never on argv or in `_meta`.
+    let prompt = method("session/prompt").expect("session/prompt");
+    assert!(prompt.to_string().contains("Be brief."), "{prompt}");
+}
+
+#[tokio::test]
+async fn codebuddy_quota_refusal_on_the_prompt_is_a_typed_upstream_failure() {
+    let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_stream);
+    let (server_read, server_write) = tokio::io::split(server_stream);
+    let _seen = spawn_codebuddy(
+        server_read,
+        server_write,
+        json!({"error": {"code": 6004, "message": "quota", "data": {
+            "quota": {"status": "exhausted", "resetAt": 1_790_000_000u64}
+        }}}),
+    );
+    let peer = StdioRpcPeer::from_io(client_read, client_write, 1024 * 1024, None);
+    let (tx, _rx) = mpsc::channel(32);
+    let res = run_turn_on_peer(&peer, &codebuddy_input(), &tx).await;
+    match res {
+        Err(StatefulRpcError::Upstream {
+            kind: UpstreamFailure::QuotaExhausted,
+            refusal: Some(refusal),
+            ..
+        }) => assert_eq!(refusal.resets_at_unix_ms, Some(1_790_000_000_000)),
+        other => panic!("expected an exhausted quota, got {other:?}"),
+    }
+}

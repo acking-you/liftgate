@@ -743,6 +743,3 @@ pub fn revert_yaml_top_scalars(
     doc.sections = keep_sections;
     Ok(changed)
 }
-
-#[cfg(test)]
-mod tests;

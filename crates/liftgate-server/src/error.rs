@@ -90,10 +90,19 @@ pub enum AcpError {
         detail: String,
         /// How long the upstream asked to be left alone (`Retry-After`), when it said.
         retry_after_ms: Option<u64>,
+        /// The upstream limited only this model, not the account: routing cools only it.
+        model_only: bool,
     },
 
     #[error("upstream Antigravity quota exhausted on `{model}`: {detail}")]
-    UpstreamQuotaExhausted { model: String, detail: String },
+    UpstreamQuotaExhausted {
+        model: String,
+        detail: String,
+        /// The upstream refused only this model, not the account: routing cools only it.
+        model_only: bool,
+        /// For a refusal of only this model, how long until its quota resets, when it said.
+        retry_after_ms: Option<u64>,
+    },
 
     #[error("upstream ACP agent terminated with fatal error: {detail}")]
     UpstreamAgentTerminated { detail: String },
@@ -135,6 +144,23 @@ impl From<liftgate_agy_instances::AgyBackendResolveError<Self>> for AcpError {
                 }
             }
         }
+    }
+}
+
+impl AcpError {
+    /// The upstream refused only the served model, so routing cools that model alone.
+    #[must_use]
+    pub const fn model_only(&self) -> bool {
+        matches!(
+            self,
+            Self::UpstreamQuotaExhausted {
+                model_only: true,
+                ..
+            } | Self::UpstreamRateLimited {
+                model_only: true,
+                ..
+            }
+        )
     }
 }
 
@@ -573,8 +599,19 @@ impl GatewayError {
             _ => return None,
         };
         match source {
-            AcpError::UpstreamRateLimited { retry_after_ms, .. } => *retry_after_ms,
+            AcpError::UpstreamRateLimited { retry_after_ms, .. }
+            | AcpError::UpstreamQuotaExhausted { retry_after_ms, .. } => *retry_after_ms,
             _ => None,
+        }
+    }
+
+    /// The upstream refused only the served model, so routing cools that model alone.
+    #[must_use]
+    pub fn model_only(&self) -> bool {
+        match self {
+            Self::Acp { source } => source.model_only(),
+            Self::SharedAcp { source } => source.model_only(),
+            _ => false,
         }
     }
 

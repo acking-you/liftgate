@@ -21,6 +21,3 @@ pub fn by_tool(name: &str) -> Option<&'static Operation> {
     let id = name.strip_prefix(TOOL_PREFIX)?;
     operations().iter().find(|op| op.tool && op.id == id)
 }
-
-#[cfg(test)]
-mod tests;

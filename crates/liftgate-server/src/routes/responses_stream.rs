@@ -65,6 +65,7 @@ pub(super) fn stream_openai_responses(
         let mut emitted_client_tool_item = false;
         let mut leading_ws_buf = String::new();
         let mut final_usage = AcpUsage::default();
+        let mut final_stop_reason = String::new();
         let mut failed_err: Option<Arc<crate::error::AcpError>> = None;
 
         loop {
@@ -792,8 +793,9 @@ pub(super) fn stream_openai_responses(
                         stream.finalized_items.push(done_item);
                     }
                 }
-                TurnEvent::Completed { usage, .. } => {
+                TurnEvent::Completed { usage, stop_reason } => {
                     final_usage = usage;
+                    final_stop_reason = stop_reason;
                     break;
                 }
                 TurnEvent::Failed(err) => {
@@ -975,7 +977,7 @@ pub(super) fn stream_openai_responses(
             stream.finalized_items.push(empty_item);
         }
 
-        resp.status = Cow::Borrowed("completed");
+        let terminal_event = finish_response(&mut resp, &final_stop_reason);
         resp.output = stream.finalized_items;
         resp.usage = Some(ResponsesUsage::from(final_usage));
         if resp.store {
@@ -984,9 +986,9 @@ pub(super) fn stream_openai_responses(
 
         let _ = send_sse_frame(
             &sse_tx,
-            "response.completed",
+            terminal_event,
             &json!({
-                "type": "response.completed",
+                "type": terminal_event,
                 "sequence_number": next_seq(&mut stream.seq),
                 "response": &resp,
             }),

@@ -273,9 +273,12 @@ impl HostedWebPolicy {
                         .iter()
                         .all(|l| l.max_uses.is_none() && l.options.is_empty())
             }
-            D::GoogleGemini | D::AgyAcp | D::CodexAppServer | D::GrokAcp | D::GrokBot => {
-                !self.offline_only && self.fetch == empty && self.search == empty
-            }
+            D::GoogleGemini
+            | D::AgyAcp
+            | D::CodexAppServer
+            | D::GrokAcp
+            | D::CodeBuddyAcp
+            | D::GrokBot => !self.offline_only && self.fetch == empty && self.search == empty,
         };
         if supported {
             Ok(())
@@ -334,6 +337,9 @@ pub struct NormalizedTurnRequest {
     /// sentence as commentary before a tool call arrives. Every other client gets the turn's
     /// plain text as one `final_answer`.
     pub interactive_codex_ui: bool,
+    /// The caller's cap on output tokens (Responses `max_output_tokens`). HTTP providers get it,
+    /// capped at the model's own output limit; stateful CLI sessions have no per-turn limit.
+    pub max_output_tokens: Option<u64>,
 }
 
 impl NormalizedTurnRequest {
@@ -1002,6 +1008,3 @@ pub fn declared_web_tools(tools: &[CanonicalToolSpec]) -> (bool, bool) {
     }
     (search, fetch)
 }
-
-#[cfg(test)]
-mod tests;

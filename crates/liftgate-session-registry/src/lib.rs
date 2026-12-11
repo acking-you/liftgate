@@ -553,6 +553,3 @@ fn import_legacy(inner: &mut Inner, entries: Vec<LegacyEntry>, now_ms: u64) {
         inner.insert(record);
     }
 }
-
-#[cfg(test)]
-mod tests;

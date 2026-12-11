@@ -13,7 +13,7 @@ mod health;
 mod plan;
 
 pub use health::{Cooldown, Health, MAX_COOLDOWNS, UNTIL_CLEARED_MS, cooldown_until};
-pub use plan::{NoRoute, Pick, Plan, PlanRequest};
+pub use plan::{Failure, NoRoute, Pick, Plan, PlanRequest};
 
 #[cfg(test)]
 mod tests;

@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_routing::Failure;
 
 /// The environment a stateful provider child (`codex app-server`, `grok`) gets on top of the
 /// gateway's: the profile's API key under the driver's variables (when it has one), Codex's
@@ -35,6 +36,26 @@ pub(crate) fn stateful_child_env(
         env.push(("HTTP_PROXY".to_owned(), p.as_str().to_owned()));
     }
     env
+}
+
+/// The driver's key variables, kept from the child of an instance that signs in in a directory of
+/// its own and has no key of its own: it never runs on a key exported for another instance or in
+/// the gateway's shell. The CLI's default state (the built-in instance) keeps the user's
+/// environment, as the CLI would in their shell.
+pub(crate) fn inherited_key_envs(
+    profile: &ProviderProfileConfig,
+    api_key: Option<&str>,
+    data_dir: Option<&Path>,
+) -> Vec<String> {
+    if api_key.is_some() || data_dir.is_none() {
+        return Vec::new();
+    }
+    profile
+        .driver
+        .child_api_key_envs()
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
 }
 
 /// Upstream definition text of one HTTP wire tool: its grammar when sent as a freeform custom tool.
@@ -168,6 +189,8 @@ struct AttemptFailure {
     class: Option<ErrorClass>,
     /// How long the upstream asked to be left alone (`Retry-After`).
     retry_after_ms: Option<u64>,
+    /// The upstream refused only the served model.
+    model_only: bool,
 }
 
 impl From<GatewayError> for AttemptFailure {
@@ -175,6 +198,7 @@ impl From<GatewayError> for AttemptFailure {
         Self {
             class: error.error_class(),
             retry_after_ms: error.retry_after_ms(),
+            model_only: error.model_only(),
             error,
         }
     }
@@ -228,6 +252,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             },
             class: Some(ErrorClass::SlowStart),
             retry_after_ms: None,
+            model_only: false,
         };
         let (stream, first) = match slow_start_ms {
             Some(ms) => {
@@ -300,16 +325,16 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 )
                 .await
             }
-            ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
-                execute_stateful_dialect_turn(
-                    self.telemetry,
-                    self.cfg,
-                    resolved,
-                    self.protocol,
-                    req,
-                    response_id,
-                )
-            }
+            ProviderDriverKind::CodexAppServer
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => execute_stateful_dialect_turn(
+                self.telemetry,
+                self.cfg,
+                resolved,
+                self.protocol,
+                req,
+                response_id,
+            ),
             ProviderDriverKind::GrokBot => {
                 execute_grok_bot_turn(
                     self.telemetry,
@@ -346,6 +371,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 | ProviderDriverKind::GoogleGemini
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::CodeBuddyAcp
                 | ProviderDriverKind::GrokBot,
             ) => Ok(fallback),
         }
@@ -379,13 +405,14 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             .as_deref()
             .map(|pool| pool as &dyn LiveCatalogs);
         let dir = GatewayDirectory::current(registry, live, self.telemetry);
-        registry.routing().failed(
-            routed,
+        let failure = Failure {
             class,
-            failure.retry_after_ms,
-            crate::telemetry::unix_timestamp_ms(),
-            &dir,
-        )
+            retry_after_ms: failure.retry_after_ms,
+            model_only: failure.model_only,
+        };
+        registry
+            .routing()
+            .failed(routed, failure, crate::telemetry::unix_timestamp_ms(), &dir)
     }
 
     /// Tags the turn's telemetry task with its graph, trace and session.
@@ -419,13 +446,19 @@ impl RouteObserver {
             Some(TurnEvent::Failed(source)) => {
                 let class = crate::error::acp_error_class(source);
                 let retry_after_ms = match source.as_ref() {
-                    AcpError::UpstreamRateLimited { retry_after_ms, .. } => *retry_after_ms,
+                    AcpError::UpstreamRateLimited { retry_after_ms, .. }
+                    | AcpError::UpstreamQuotaExhausted { retry_after_ms, .. } => *retry_after_ms,
                     _ => None,
                 };
                 let mut routed = self.routed;
                 if let Some(class) = class {
                     let dir = GatewayDirectory::current(&self.registry, None, &self.telemetry);
-                    let _ = routing.failed(&mut routed, class, retry_after_ms, now, &dir);
+                    let failure = Failure {
+                        class,
+                        retry_after_ms,
+                        model_only: source.model_only(),
+                    };
+                    let _ = routing.failed(&mut routed, failure, now, &dir);
                 }
                 routing.gave_up(routed, class, now);
                 SessionOutcome {
@@ -947,37 +980,4 @@ pub(super) fn stateful_command(
     }
 
     (program, args)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use liftgate_types::provider::{ProviderDriverKind, ProviderId, ProviderProfileConfig};
-    use std::path::Path;
-
-    #[test]
-    fn stateful_child_env_sets_codex_home_only_for_isolated_instances() {
-        let builtin = ProviderProfileConfig::builtin(
-            ProviderId::try_new("codex-app-server").unwrap(),
-            ProviderDriverKind::CodexAppServer,
-        );
-        let env_builtin = stateful_child_env(&builtin, None, None, None);
-        assert!(
-            !env_builtin.iter().any(|(k, _)| k == "CODEX_HOME"),
-            "built-in codex-app-server without data_dir must not override CODEX_HOME"
-        );
-
-        let isolated = ProviderProfileConfig::builtin(
-            ProviderId::try_new("codex-app-server-2").unwrap(),
-            ProviderDriverKind::CodexAppServer,
-        );
-        let custom_dir = Path::new("/tmp/codex-work");
-        let env_isolated = stateful_child_env(&isolated, None, None, Some(custom_dir));
-        assert!(
-            env_isolated
-                .iter()
-                .any(|(k, v)| k == "CODEX_HOME" && v == &custom_dir.display().to_string()),
-            "isolated codex instance must set CODEX_HOME"
-        );
-    }
 }

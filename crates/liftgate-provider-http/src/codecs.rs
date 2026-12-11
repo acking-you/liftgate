@@ -66,6 +66,24 @@ pub struct NativeDriverInput {
 pub struct PreparedWireMetrics {
     pub wire_body_bytes: usize,
     pub cache_breakpoints_aligned: usize,
+    /// The `budget_tokens` of the extended `thinking` the request carried (Anthropic).
+    pub thinking_budget: Option<u64>,
+}
+
+/// The stop reason of a response the upstream ended for its content filter.
+pub const CONTENT_FILTER_STOP_REASON: &str = "content_filter";
+
+/// The smallest output cap the next call of a capped turn may carry, given the thinking budget
+/// the turn's last call sent ([`PreparedWireMetrics::thinking_budget`]); with less left, the turn
+/// ends at its cap instead. OpenAI's Responses API rejects a `max_output_tokens` below 16, and a
+/// call that keeps a thinking budget needs more than that budget plus 1024: with less, it would
+/// go out without `thinking`, changing the request (and dropping the cached prefix) mid-turn.
+#[must_use]
+pub const fn min_continuation_output_tokens(sent_thinking_budget: Option<u64>) -> u64 {
+    match sent_thinking_budget {
+        Some(budget) => budget.saturating_add(1_025),
+        None => 16,
+    }
 }
 
 /// Normalized streaming event emitted by any stateless Platform HTTP driver.
@@ -117,6 +135,7 @@ pub fn build_driver_http_request(
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::GrokBot => Err(PlatformApiError::Protocol {
             message: format!(
                 "stateful driver `{}` cannot be executed via HTTP transport",
@@ -209,6 +228,7 @@ pub async fn pump_opened_driver_sse_step(
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::GrokBot => {}
     }
 
@@ -276,6 +296,7 @@ pub async fn discover_http_models<T: HttpSseTransport>(
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::GrokBot => {
             return Err(PlatformApiError::Protocol {
                 message: "stateful driver does not support HTTP probe".to_owned(),
@@ -434,6 +455,7 @@ fn parse_model_list(driver: ProviderDriverKind, body: &Value) -> Vec<DiscoveredH
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::GrokBot => Vec::new(),
     }
 }

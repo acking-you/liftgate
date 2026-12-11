@@ -91,6 +91,11 @@ pub enum DialectSessionHandle {
         effort_options: Vec<String>,
         supports_effort_option: bool,
         used_meta_system_override: bool,
+        /// `(model id, display name)` of the models the agent listed with a name.
+        model_names: Vec<(String, String)>,
+        /// The model the agent had selected when the session opened: the one CodeBuddy's
+        /// stand-in id (`codebuddy-default`) names.
+        cli_model: Option<String>,
     },
 }
 
@@ -100,6 +105,28 @@ impl DialectSessionHandle {
         match self {
             Self::Codex { thread_id, .. } => thread_id,
             Self::GrokAcp { session_id, .. } => session_id,
+        }
+    }
+
+    /// The models an ACP agent listed for the session, with their names when it gave them.
+    #[must_use]
+    pub fn acp_models(&self) -> Vec<(String, Option<String>)> {
+        match self {
+            Self::Codex { .. } => Vec::new(),
+            Self::GrokAcp {
+                available_models,
+                model_names,
+                ..
+            } => available_models
+                .iter()
+                .map(|id| {
+                    let name = model_names
+                        .iter()
+                        .find(|(named, _)| named == id)
+                        .map(|(_, name)| name.clone());
+                    (id.clone(), name)
+                })
+                .collect(),
         }
     }
 
@@ -382,7 +409,10 @@ pub async fn start_dialect_session_with_auth(
                 usage_baseline: AcpUsage::default(),
             })
         }
-        StatefulDialect::GrokAcp => {
+        StatefulDialect::GrokAcp | StatefulDialect::CodeBuddyAcp => {
+            // CodeBuddy takes plain ACP: none of Grok's `_meta` session profile.
+            let codebuddy = input.dialect == StatefulDialect::CodeBuddyAcp;
+            let grok_native = is_grok_native && !codebuddy;
             let trimmed_sys = input
                 .system_instructions
                 .as_deref()
@@ -400,7 +430,7 @@ pub async fn start_dialect_session_with_auth(
                     "version": env!("CARGO_PKG_VERSION")
                 }
             });
-            if is_grok_native && let Some(init_obj) = init_params.as_object_mut() {
+            if grok_native && let Some(init_obj) = init_params.as_object_mut() {
                 let mut init_meta = serde_json::Map::new();
                 init_meta.insert("startupHints".to_owned(), json!({ "nonInteractive": true }));
                 if let Some(sys) = trimmed_sys {
@@ -454,12 +484,20 @@ pub async fn start_dialect_session_with_auth(
                 );
             }
 
-            let mut session_new_params = json!({
-                "cwd": input.cwd.to_string_lossy(),
-                "mcpServers": input.mcp_servers,
-                "_meta": Value::Object(meta),
-            });
-            if !input.dynamic_tools.is_empty()
+            let mut session_new_params = if codebuddy {
+                json!({
+                    "cwd": input.cwd.to_string_lossy(),
+                    "mcpServers": input.mcp_servers,
+                })
+            } else {
+                json!({
+                    "cwd": input.cwd.to_string_lossy(),
+                    "mcpServers": input.mcp_servers,
+                    "_meta": Value::Object(meta),
+                })
+            };
+            if !codebuddy
+                && !input.dynamic_tools.is_empty()
                 && input.mcp_servers.is_empty()
                 && let Some(obj) = session_new_params.as_object_mut()
             {
@@ -488,6 +526,7 @@ pub async fn start_dialect_session_with_auth(
                         StatefulRpcError::Upstream {
                             kind: crate::stdio_rpc::UpstreamFailure::AuthRequired,
                             message,
+                            refusal: None,
                         }
                     }
                     other => other,
@@ -500,6 +539,10 @@ pub async fn start_dialect_session_with_auth(
             let (new_models, new_current) = extract_acp_model_catalog(&new_res);
             if !new_models.is_empty() {
                 available_models = new_models;
+            }
+            let mut model_names = extract_acp_model_names(&new_res);
+            if model_names.is_empty() {
+                model_names = extract_acp_model_names(&init_res);
             }
             if new_current.is_some() {
                 current_model = new_current;
@@ -543,11 +586,18 @@ pub async fn start_dialect_session_with_auth(
 
             Ok(DialectSessionHandle::GrokAcp {
                 session_id,
-                active_model: effective_model,
+                // With nothing set, the session runs on the model the agent had selected.
+                active_model: if effective_model.is_empty() {
+                    current_model.clone().unwrap_or_default()
+                } else {
+                    effective_model
+                },
                 available_models,
                 effort_options,
                 supports_effort_option,
-                used_meta_system_override: is_grok_native && trimmed_sys.is_some(),
+                used_meta_system_override: grok_native && trimmed_sys.is_some(),
+                model_names,
+                cli_model: current_model,
             })
         }
     }
@@ -633,9 +683,21 @@ where
             effort_options,
             supports_effort_option,
             used_meta_system_override,
+            cli_model,
+            ..
         } => {
-            let target_model =
-                select_supported_acp_model(model, available_models, Some(active_model.as_str()));
+            // CodeBuddy's stand-in id goes back to the model the CLI had selected, also after an
+            // earlier turn moved the session to another.
+            let requested = if model.trim() == liftgate_types::provider::CODEBUDDY_DEFAULT_MODEL {
+                cli_model.as_deref().unwrap_or_default()
+            } else {
+                model
+            };
+            let target_model = select_supported_acp_model(
+                requested,
+                available_models,
+                Some(active_model.as_str()),
+            );
             if !target_model.is_empty() && target_model != *active_model {
                 peer.request::<_, Value>(
                     "session/set_model",

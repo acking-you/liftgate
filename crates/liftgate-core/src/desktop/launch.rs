@@ -89,7 +89,7 @@ pub async fn launch_codex_app(
     };
     let session_dir = sessions_root.join(&name);
     let codex_home = session_dir.join("codex-home");
-    if liftgate_codex_home::is_redirected(&[&session_dir, &codex_home]) {
+    if liftgate_home_links::is_redirected(&[&session_dir, &codex_home]) {
         return Err(CliError::StateIo {
             path: codex_home,
             source: std::io::Error::other("expected a physical Liftgate profile directory"),
@@ -380,7 +380,7 @@ pub async fn launch_claude_desktop(
     .await
 }
 
-fn desktop_no_proxy(base_url: &str) -> [(String, String); 2] {
+pub(super) fn desktop_no_proxy(base_url: &str) -> [(String, String); 2] {
     let value = merge_endpoint_no_proxy(
         std::env::var("NO_PROXY")
             .or_else(|_| std::env::var("no_proxy"))

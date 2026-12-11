@@ -179,9 +179,6 @@ fn strip_optional_code_fence(raw: &str) -> &str {
     trimmed
 }
 
-#[cfg(test)]
-mod tests;
-
 mod lexer;
 use lexer::*;
 

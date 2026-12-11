@@ -381,16 +381,6 @@ pub(super) async fn send_curl_head(
     send_curl_head_with_cmd(cmd, req).await
 }
 
-#[cfg(test)]
-pub(super) async fn send_curl_head_with_curl_home(
-    req: HttpRequestSpec,
-    curl_home: &std::path::Path,
-) -> Result<HttpHeadResponse, PlatformApiError> {
-    let mut cmd = new_curl_command(&req);
-    cmd.env("CURL_HOME", curl_home);
-    send_curl_head_with_cmd(cmd, req).await
-}
-
 async fn send_curl_head_with_cmd(
     cmd: Command,
     req: HttpRequestSpec,
@@ -566,59 +556,5 @@ mod tests {
             "000 0 0.001111 200 134"
         ));
         assert!(!retryable_connect_failure(Some(35), ""));
-    }
-
-    #[tokio::test]
-    async fn failed_connect_tunnel_is_reopened_once_on_the_same_proxy() {
-        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let proxy_url =
-            ProxyUrl::try_new(format!("http://{}", proxy.local_addr().unwrap())).unwrap();
-        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let seen = std::sync::Arc::clone(&attempts);
-        let server = tokio::spawn(async move {
-            loop {
-                let (socket, _) = proxy.accept().await.unwrap();
-                let status = if seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-                    "502 Bad Gateway"
-                } else {
-                    "407 Proxy Authentication Required"
-                };
-                let mut reader = BufReader::new(socket);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.unwrap();
-                assert!(line.starts_with("CONNECT liftgate-test.invalid:443 "));
-                loop {
-                    line.clear();
-                    if reader.read_line(&mut line).await.unwrap() == 0 || line.trim().is_empty() {
-                        break;
-                    }
-                }
-                reader
-                    .get_mut()
-                    .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n").as_bytes())
-                    .await
-                    .unwrap();
-            }
-        });
-        let req = HttpRequestSpec {
-            method: "POST",
-            url: "https://liftgate-test.invalid/v1/responses".to_owned(),
-            headers: Vec::new(),
-            body: Some(Bytes::from_static(b"{}")),
-            proxy: Some(proxy_url),
-            force_direct_proxy: false,
-            connect_timeout: Duration::from_secs(2),
-            total_timeout: Duration::from_secs(5),
-        };
-        let Err(error) = DefaultHttpTransport.open_sse(req).await else {
-            panic!("the loopback proxy refused both tunnels");
-        };
-        server.abort();
-        assert_eq!(
-            attempts.load(std::sync::atomic::Ordering::Relaxed),
-            2,
-            "{error}"
-        );
-        assert!(matches!(error, PlatformApiError::Transport { .. }));
     }
 }

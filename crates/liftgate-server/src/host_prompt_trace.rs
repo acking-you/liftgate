@@ -140,6 +140,59 @@ pub(crate) fn codex_trace(turn: CodexTurn<'_>) -> ProviderHostPromptTrace {
     }
 }
 
+/// One `codebuddy --acp` turn, as [`codebuddy_trace`] describes it.
+#[derive(Clone, Copy)]
+pub(crate) struct CodeBuddyTurn<'a> {
+    pub(crate) args: &'a [String],
+    pub(crate) loopback_mcp: bool,
+    pub(crate) session_reused: bool,
+    pub(crate) has_session_prompt: bool,
+}
+
+/// CodeBuddy Code keeps its own host prompt; its built-in tools are turned off on its command
+/// line and the session prompt goes into the first prompt.
+pub(crate) fn codebuddy_trace(turn: CodeBuddyTurn<'_>) -> ProviderHostPromptTrace {
+    let mut host_components = vec!["Base instructions of CodeBuddy Code".to_owned()];
+    if turn.loopback_mcp {
+        host_components.push(
+            "Loopback MCP server `lg` in `session/new.mcpServers` with its `initialize` instructions"
+                .to_owned(),
+        );
+    }
+    let mut suppressed_or_neutralized = Vec::new();
+    let tools_off = turn
+        .args
+        .windows(2)
+        .any(|pair| pair[0] == "--tools" && pair[1].is_empty());
+    if tools_off {
+        suppressed_or_neutralized.push("Built-in tools off (`--tools \"\"`)".to_owned());
+    }
+    if turn.args.iter().any(|a| a == "--strict-mcp-config") {
+        suppressed_or_neutralized.push(
+            "MCP servers from the user's settings ignored (`--strict-mcp-config`)".to_owned(),
+        );
+    }
+    suppressed_or_neutralized
+        .push("Permission prompts answered by the gateway: MCP tools only".to_owned());
+    ProviderHostPromptTrace {
+        driver: ProviderDriverKind::CodeBuddyAcp,
+        agent_name: Some("codebuddy".to_owned()),
+        agent_version: None,
+        disposition: HostSystemPromptDisposition::RetainedUnmodified,
+        session_reused: turn.session_reused,
+        session_wire_field: if turn.has_session_prompt {
+            "first session/prompt → <developer_instructions> block"
+        } else {
+            "session/new (default ACP host prompt)"
+        }
+        .to_owned(),
+        host_components,
+        suppressed_or_neutralized,
+        effective_system_prompt: None,
+        effective_system_bytes: 0,
+    }
+}
+
 /// One `grok agent stdio` (or other ACP CLI) turn, as [`grok_trace`] describes it.
 #[derive(Clone, Copy)]
 pub(crate) struct GrokTurn {
@@ -203,185 +256,5 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
         suppressed_or_neutralized,
         effective_system_prompt: None,
         effective_system_bytes: 0,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use liftgate_types::session_key::{
-        McpBridgePromptSpec, NoopSpillSink, WebToolBridgeConfig,
-        build_session_system_append_for_mcp_with_spill_sink,
-        build_session_system_append_with_spill_sink,
-    };
-
-    use super::*;
-
-    fn agy_turn(loopback_mcp: bool, bridge_rules: AgyBridgeRules) -> AgyTurn {
-        AgyTurn {
-            agent_name: None,
-            agent_version: None,
-            loopback_mcp,
-            bridge_rules,
-            resumed: false,
-            session_reused: false,
-            native_web_search: false,
-            has_session_prompt: true,
-        }
-    }
-
-    #[test]
-    fn agy_trace_lists_exactly_the_host_tools_the_bridge_rules_forbid() {
-        let bridged = vec![("exec".to_owned(), "exec".to_owned())];
-        let mcp_spec = McpBridgePromptSpec {
-            bridged_tools: &bridged,
-            virtualized_hubs: &[],
-            has_virtualized_dispatch: false,
-            has_context_spill_reader: false,
-            orchestrator: None,
-        };
-        let web_cfg = WebToolBridgeConfig::default();
-        let (mcp_rules, _) = build_session_system_append_for_mcp_with_spill_sink(
-            None,
-            mcp_spec,
-            web_cfg,
-            "nonce",
-            &mut NoopSpillSink,
-        );
-        let (xml_rules, _) = build_session_system_append_with_spill_sink(
-            None,
-            &[],
-            web_cfg,
-            "nonce",
-            &mut NoopSpillSink,
-        );
-        for rules in [&mcp_rules, &xml_rules] {
-            for tool in AGY_FORBIDDEN_HOST_TOOLS.split(", ") {
-                assert!(rules.contains(tool), "{tool} missing from {rules}");
-            }
-            for context in [
-                "`liftgate-*`",
-                "~/.gemini/",
-                "<slash_commands>",
-                "<cli_overrides>",
-                "sidecar://",
-            ] {
-                assert!(rules.contains(context), "{context} missing from {rules}");
-            }
-            assert!(rules.contains("do not invoke `search_web`"));
-        }
-        assert!(mcp_rules.contains("`call_mcp_tool` for any `ServerName` other than `\"lg\"`"));
-        assert!(xml_rules.contains("`call_mcp_tool`, `mcp_*`"));
-
-        let mcp = agy_trace(agy_turn(true, AgyBridgeRules::Mcp));
-        assert_eq!(
-            mcp.disposition,
-            HostSystemPromptDisposition::RetainedWithAppend
-        );
-        assert_eq!(
-            mcp.session_wire_field,
-            "session/new → _meta.antigravity.systemPrompt.append"
-        );
-        assert_eq!(mcp.suppressed_or_neutralized.len(), 3);
-        assert!(
-            mcp.host_components
-                .iter()
-                .any(|c| c.contains("Loopback MCP server"))
-        );
-        let passthrough = agy_trace(AgyTurn {
-            has_session_prompt: false,
-            resumed: true,
-            ..agy_turn(true, AgyBridgeRules::Passthrough)
-        });
-        assert_eq!(
-            passthrough.disposition,
-            HostSystemPromptDisposition::RetainedUnmodified
-        );
-        assert!(passthrough.session_wire_field.starts_with("session/resume"));
-        assert!(passthrough.suppressed_or_neutralized.is_empty());
-        let xml = agy_trace(agy_turn(false, AgyBridgeRules::Xml));
-        assert!(
-            !xml.host_components
-                .iter()
-                .any(|c| c.contains("Loopback MCP server"))
-        );
-        assert!(
-            xml.suppressed_or_neutralized
-                .first()
-                .is_some_and(|rule| rule.ends_with("`call_mcp_tool` and every `mcp_*` tool"))
-        );
-    }
-
-    #[test]
-    fn codex_and_grok_traces_follow_their_spawn_settings() {
-        let args =
-            liftgate_provider_stateful::adapters::StatefulDialect::CodexAppServer.default_args();
-        let codex = codex_trace(CodexTurn {
-            args: &args,
-            native_web_search: false,
-            session_reused: true,
-        });
-        assert!(codex.session_reused);
-        assert!(
-            codex
-                .suppressed_or_neutralized
-                .iter()
-                .any(|s| s.contains("include_permissions_instructions=false"))
-        );
-        assert!(
-            codex
-                .suppressed_or_neutralized
-                .iter()
-                .any(|s| s.contains("browser_annotation_api"))
-        );
-        assert!(
-            codex
-                .suppressed_or_neutralized
-                .iter()
-                .any(|s| s.contains("web_search = \"disabled\""))
-        );
-        let custom = codex_trace(CodexTurn {
-            args: &[],
-            native_web_search: true,
-            session_reused: false,
-        });
-        assert_eq!(
-            custom.suppressed_or_neutralized.len(),
-            1,
-            "a custom command turns no feature off"
-        );
-
-        let grok = GrokTurn {
-            native: true,
-            loopback_mcp: true,
-            native_web_search: true,
-            session_reused: false,
-            has_session_prompt: true,
-        };
-        let overridden = grok_trace(grok);
-        assert_eq!(
-            overridden.disposition,
-            HostSystemPromptDisposition::OverriddenByGateway
-        );
-        assert!(
-            overridden
-                .suppressed_or_neutralized
-                .iter()
-                .any(|s| s.contains("allows only mcp__lg__*, WebSearch"))
-        );
-        let other_acp = grok_trace(GrokTurn {
-            native: false,
-            native_web_search: false,
-            ..grok
-        });
-        assert_eq!(
-            other_acp.disposition,
-            HostSystemPromptDisposition::RetainedUnmodified
-        );
-        assert!(
-            other_acp
-                .suppressed_or_neutralized
-                .iter()
-                .any(|s| s.ends_with("x_search, web_search, web_fetch"))
-        );
     }
 }

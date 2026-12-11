@@ -42,7 +42,9 @@ members = [
     "crates/liftgate-scheduler",
     "crates/liftgate-task-runner",
     "crates/liftgate-timing-wheel",
+    "crates/liftgate-home-links",
     "crates/liftgate-codex-home",
+    "crates/liftgate-workbuddy-home",
     "crates/liftgate-harness",
     "crates/liftgate-launcher-history",
     "crates/liftgate-package-manager",
@@ -115,7 +117,9 @@ liftgate-scheduler = { path = "crates/liftgate-scheduler", default-features = fa
 liftgate-task-runner = { path = "crates/liftgate-task-runner", default-features = false }
 liftgate-timing-wheel = { path = "crates/liftgate-timing-wheel", default-features = false }
 liftgate-launcher-history = { path = "crates/liftgate-launcher-history" }
+liftgate-home-links = { path = "crates/liftgate-home-links" }
 liftgate-codex-home = { path = "crates/liftgate-codex-home" }
+liftgate-workbuddy-home = { path = "crates/liftgate-workbuddy-home" }
 liftgate-harness = { path = "crates/liftgate-harness", default-features = false }
 liftgate-package-manager = { path = "crates/liftgate-package-manager" }
 liftgate-auto-update = { path = "crates/liftgate-auto-update", default-features = false }

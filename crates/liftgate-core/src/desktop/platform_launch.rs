@@ -241,7 +241,7 @@ async fn spawn_windows_msix_package(
     Ok(None)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 #[must_use]
 pub(super) fn join_windows_command_line_args(args: &[String]) -> String {
     args.iter()
@@ -250,7 +250,7 @@ pub(super) fn join_windows_command_line_args(args: &[String]) -> String {
         .join(" ")
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 #[must_use]
 pub(super) fn quote_windows_arg(arg: &str) -> String {
     if !arg.is_empty()

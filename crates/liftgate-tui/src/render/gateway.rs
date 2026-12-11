@@ -324,6 +324,19 @@ pub async fn run_codex_app_cli(
     Ok(0)
 }
 
+pub async fn run_workbuddy_cli(
+    state_paths: &StatePaths,
+    args: WorkBuddyArgs,
+    default_build: WorkBuddyBuild,
+) -> Result<i32, CliError> {
+    let sp = Spinner::start("Preparing WorkBuddy's Liftgate config home…");
+    let out_res = launch_workbuddy(state_paths, args, default_build).await;
+    sp.finish_and_clear().await;
+    let out = out_res?;
+    print_desktop_launch_outcome(&out);
+    Ok(0)
+}
+
 fn print_desktop_launch_outcome(out: &DesktopLaunchOutcome) {
     let tone = if out.restored_sessions == Some(0) {
         Tone::Muted

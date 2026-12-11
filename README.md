@@ -43,6 +43,7 @@ script and patch repair for its Code Mode tool
 | <img src="assets/readme/omp.svg" width="18" alt=""> | [Oh My Pi](docs/usage.md#oh-my-pi-omp) | `lg omp` | Code Mode `eval` |
 | <img src="assets/readme/pi.svg" width="18" alt=""> | [Pi](docs/usage.md#pi-pi) | `lg pi` | QuickJS `codemode` |
 | <img src="assets/readme/dsh.svg" width="18" alt=""> | [DeepSeek Harness](docs/usage.md#deepseek-harness-dsh) | `lg dsh` | PTC `run_code`, V4A `apply_patch` |
+| <img src="assets/readme/workbuddy.svg" width="18" alt=""> | [WorkBuddy · WorkBuddy AI](docs/usage.md#workbuddy-wb) | `lg wb` · `lg wba` | OpenAI Responses `models.json`, shared history |
 | <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> | [SDKs, other clients](docs/api.md) | `/v1/responses` · `/v1/messages` | generic tool hubs |
 
 ## Providers
@@ -53,6 +54,7 @@ script and patch repair for its Code Mode tool
 | <img src="assets/readme/codex.svg" width="18" alt=""> | **Codex** | `codex` | your ChatGPT plan, via the official `codex app-server` |
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Build** | `grok` | your Grok plan, via the official `grok agent stdio` |
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Bot** | `grok-bot` | the Grok Bot app's or Cursor's sign-in ([details](docs/providers.md#built-in-providers)) |
+| <img src="assets/readme/codebuddy.svg" width="18" alt=""> | **CodeBuddy** | `codebuddy` | your WorkBuddy / CodeBuddy plan, via the official `codebuddy --acp` ([details](docs/providers.md#codebuddy-workbuddy-plans)) |
 | <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> <img src="assets/readme/gemini.svg" width="18" alt=""> | **OpenAI · Anthropic · Gemini** | `openai` · `anthropic` · `gemini` | your API key |
 | | **Compatible** (vLLM, LM Studio, proxies) | your id | `lg provider add <id> --driver openai --endpoint …` |
 
@@ -64,7 +66,7 @@ Route graphs pool instances and fall back between them
 ## Why Liftgate
 
 - **Your subscription becomes a safe API.** Liftgate drives your Antigravity,
-  Codex or Grok Build plan's official agent CLI the way an editor does. The
+  Codex, Grok Build or CodeBuddy plan's official agent CLI the way an editor does. The
   credentials stay in the CLI, the CLI runs in an empty directory, tool calls
   run in your harness under its own permissions, and nothing is
   reverse-engineered ([why ACP](docs/architecture.md#why-acp)).

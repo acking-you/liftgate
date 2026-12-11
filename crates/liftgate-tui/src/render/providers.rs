@@ -289,6 +289,7 @@ const fn signs_in_to_cursor(driver: ProviderDriverKind) -> bool {
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
@@ -346,7 +347,8 @@ fn render_provider_list(report: &ProviderListReport, bin: &str) {
         let kind = match p.driver {
             ProviderDriverKind::AgyAcp
             | ProviderDriverKind::CodexAppServer
-            | ProviderDriverKind::GrokAcp => "stdio session",
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => "stdio session",
             ProviderDriverKind::GrokBot => "Cursor RPC",
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages

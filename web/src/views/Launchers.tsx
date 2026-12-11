@@ -10,6 +10,7 @@ import { useI18n } from "@/lib/i18n";
 const names: Record<string, string> = {
   cx: "Codex CLI", cxa: "Codex App", cc: "Claude Code", cd: "Claude Desktop",
   oc: "OpenCode", omp: "Oh My Pi", pi: "Pi", dsh: "DeepSeek Harness",
+  wb: "WorkBuddy",
 };
 
 function DirectoryList({ rows, prefix }: { rows: LauncherStorage[]; prefix: string }): React.JSX.Element {

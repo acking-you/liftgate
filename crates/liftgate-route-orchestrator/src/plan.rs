@@ -30,6 +30,30 @@ pub struct PlanRequest<'a> {
     pub trace_id: Option<String>,
 }
 
+/// Why an attempt failed, as routing weighs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub class: ErrorClass,
+    /// How long the upstream asked to be left alone (`Retry-After`), or, for a refusal of
+    /// only the served model, until that model's quota resets.
+    pub retry_after_ms: Option<u64>,
+    /// The upstream refused only the served model: the cooldown spares the instance's other
+    /// models, whatever scope the graph sets.
+    pub model_only: bool,
+}
+
+impl Failure {
+    /// A failure of the whole instance, with no `Retry-After`.
+    #[must_use]
+    pub const fn new(class: ErrorClass) -> Self {
+        Self {
+            class,
+            retry_after_ms: None,
+            model_only: false,
+        }
+    }
+}
+
 /// Where an attempt goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pick {
@@ -238,18 +262,18 @@ impl Plan {
             .ok_or(NoRoute::NoEligibleInstance)
     }
 
-    /// The attempt failed before its first byte with `class`: where the request goes next,
+    /// The attempt failed before its first byte with `failure`: where the request goes next,
     /// or `None` when nothing takes it over.
     pub fn failed(
         &mut self,
-        class: ErrorClass,
-        retry_after_ms: Option<u64>,
+        failure: Failure,
         elapsed_ms: u64,
         now_ms: u64,
         health: &Health,
         dir: &impl InstanceDirectory,
     ) -> Option<Pick> {
         self.now_ms = now_ms;
+        let class = failure.class;
         let current = self.current.take()?;
         let leaf_id = current
             .path
@@ -275,13 +299,12 @@ impl Plan {
         }
         let within_budget = self.attempts < self.max_attempts
             && now_ms.saturating_sub(self.started_ms) < self.max_failover_ms;
-        if within_budget
-            && let Some(pick) = self.take_over(&current, class, retry_after_ms, health, dir, now_ms)
+        if within_budget && let Some(pick) = self.take_over(&current, failure, health, dir, now_ms)
         {
             return Some(pick);
         }
         if class.marks_instance()
-            && let Some(until) = self.cool(None, class, retry_after_ms, &current, health, dir)
+            && let Some(until) = self.cool(None, failure, &current, health, dir)
         {
             self.steps.push(TraceStep::Cooldown {
                 instance: current.instance.clone(),
@@ -293,16 +316,17 @@ impl Plan {
         None
     }
 
-    /// The nearest pool or chain above the failed leaf that accepts `class` takes the request.
+    /// The nearest pool or chain above the failed leaf that accepts the failure takes the
+    /// request.
     fn take_over(
         &mut self,
         current: &Current,
-        class: ErrorClass,
-        retry_after_ms: Option<u64>,
+        failure: Failure,
         health: &Health,
         dir: &impl InstanceDirectory,
         now_ms: u64,
     ) -> Option<Pick> {
+        let class = failure.class;
         let graph = Arc::clone(&self.graph);
         let depth_of_leaf = current.path.len().checked_sub(1)?;
         // Nothing inside a chain whose own budget is spent moves the request (the request's
@@ -332,7 +356,7 @@ impl Plan {
                     failover: Some(when),
                     ..
                 } if when.accepts(class) => {
-                    let until = self.cool(Some(when), class, retry_after_ms, current, health, dir);
+                    let until = self.cool(Some(when), failure, current, health, dir);
                     if let Some(sub) = self.choose(idx, health, dir, Mode::Failover) {
                         let to = sub
                             .get(1)
@@ -362,14 +386,8 @@ impl Plan {
                         if !accepts || self.probe(stage, health, dir).is_none() {
                             continue;
                         }
-                        let until = self.cool(
-                            stage_node.when.as_ref(),
-                            class,
-                            retry_after_ms,
-                            current,
-                            health,
-                            dir,
-                        );
+                        let until =
+                            self.cool(stage_node.when.as_ref(), failure, current, health, dir);
                         self.steps.push(TraceStep::Failover {
                             node: node.id.clone(),
                             via: FailoverVia::Chain,
@@ -985,25 +1003,30 @@ impl Plan {
     fn cool(
         &self,
         when: Option<&When>,
-        class: ErrorClass,
-        retry_after_ms: Option<u64>,
+        failure: Failure,
         current: &Current,
         health: &Health,
         dir: &impl InstanceDirectory,
     ) -> Option<u64> {
+        let Failure {
+            class,
+            retry_after_ms,
+            model_only,
+        } = failure;
         let spec = when.map_or(CooldownSpec::Auto, |w| w.cooldown);
         let scope = when.map_or(CooldownScope::Instance, |w| w.cooldown_scope);
-        let model = (class == ErrorClass::ModelUnavailable
+        let model = (model_only
+            || class == ErrorClass::ModelUnavailable
             || scope == CooldownScope::InstanceModel)
             .then(|| current.served.clone().or_else(|| self.model.clone()))
             .flatten();
-        let until = cooldown_until(
-            spec,
-            class,
-            self.now_ms,
-            retry_after_ms,
-            dir.quota_resets_at_ms(&current.instance),
-        )?;
+        // The instance's quota reset speaks for the whole account, not for one refused model.
+        let quota_resets_at_ms = if model_only {
+            retry_after_ms.map(|ms| self.now_ms.saturating_add(ms))
+        } else {
+            dir.quota_resets_at_ms(&current.instance)
+        };
+        let until = cooldown_until(spec, class, self.now_ms, retry_after_ms, quota_resets_at_ms)?;
         health.cool_down(
             Cooldown {
                 instance: current.instance.clone(),

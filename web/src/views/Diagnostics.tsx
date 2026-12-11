@@ -18,6 +18,7 @@ export function DiagnosticsView({ onOpenProviders }: { onOpenProviders: () => vo
     ["lg cd", t.claudeDesktop],
     ["lg oc", "OpenCode"],
     ["lg omp", "Oh My Pi"],
+    ["lg wb", "WorkBuddy"],
   ];
   const acp = snapshot?.acp_process;
   const stderr = acp?.recent_stderr ?? [];

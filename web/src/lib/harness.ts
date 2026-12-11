@@ -18,6 +18,8 @@ const KNOWN: Record<string, HarnessMeta> = {
   omp: { id: "omp", label: "Oh My Pi", color: "var(--lg-s4)" },
   pi: { id: "pi", label: "Pi", color: "var(--lg-s5)" },
   dsh: { id: "dsh", label: "DeepSeek Harness", color: "var(--lg-s6)" },
+  // Six categorical slots are taken; WorkBuddy is told apart by its label.
+  workbuddy: { id: "workbuddy", label: "WorkBuddy", color: "var(--lg-s-neutral)" },
   generic: { id: "generic", label: "Generic", color: "var(--lg-s-neutral)" },
 };
 
@@ -28,6 +30,7 @@ export const HARNESS_ORDER: readonly string[] = [
   "omp",
   "pi",
   "dsh",
+  "workbuddy",
   "generic",
 ];
 

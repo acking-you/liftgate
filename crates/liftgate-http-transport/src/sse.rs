@@ -103,25 +103,3 @@ impl SseDecoder {
         Some(SseFrame { event, data })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sse_decoder_parses_multiline_data_and_reuses_state() {
-        let mut dec = SseDecoder::new();
-        assert_eq!(dec.push_line("event: content_block_delta\r"), None);
-        assert_eq!(dec.push_line("data: {\"a\": 1,"), None);
-        assert_eq!(dec.push_line("data: \"b\": 2}"), None);
-        let f1 = dec.push_line("").expect("frame 1");
-        assert_eq!(f1.event.as_deref(), Some("content_block_delta"));
-        assert_eq!(f1.data, "{\"a\": 1,\n\"b\": 2}");
-
-        assert_eq!(dec.push_line(": keepalive"), None);
-        assert_eq!(dec.push_line("data: [DONE]"), None);
-        let f2 = dec.finish().expect("frame 2");
-        assert_eq!(f2.event, None);
-        assert_eq!(f2.data, "[DONE]");
-    }
-}

@@ -6,7 +6,7 @@ use liftgate_route_graph::{
     CompiledGraph, ErrorClass, InstanceDirectory, RouteGraph, RouteId, RouteSource, RouteTrace,
     RoutingConfig, SessionRoute, TraceGraphRef, TraceResult, TraceStatus,
 };
-use liftgate_route_orchestrator::{NoRoute, Pick, Plan, PlanRequest};
+use liftgate_route_orchestrator::{Failure, NoRoute, Pick, Plan, PlanRequest};
 use liftgate_session_registry::{LastRoute, OVERLAY_ROUTE, Overlay, SessionId, SessionRecord};
 use liftgate_types::provider::{OptimizationPolicy, ProviderId};
 use thiserror::Error;
@@ -198,15 +198,14 @@ impl Routing {
     pub fn failed(
         &self,
         routed: &mut Routed,
-        class: ErrorClass,
-        retry_after_ms: Option<u64>,
+        failure: Failure,
         now_ms: u64,
         dir: &impl InstanceDirectory,
     ) -> Option<Pick> {
         let elapsed = now_ms.saturating_sub(routed.started_ms);
         let next = routed
             .plan
-            .failed(class, retry_after_ms, elapsed, now_ms, &self.health, dir)?;
+            .failed(failure, elapsed, now_ms, &self.health, dir)?;
         routed.track(&next);
         Some(next)
     }

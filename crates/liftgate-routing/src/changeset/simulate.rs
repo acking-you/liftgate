@@ -7,7 +7,7 @@ use liftgate_route_graph::{
     InstanceDirectory, RouteGraph, RouteId, RouteSource, RouteTrace, TraceGraphRef, TraceResult,
     TraceStatus, ValidationReport, diff_configs, diff_graphs,
 };
-use liftgate_route_orchestrator::{Plan, PlanRequest};
+use liftgate_route_orchestrator::{Failure, Plan, PlanRequest};
 use liftgate_session_registry::OVERLAY_ROUTE;
 
 use super::{Conflict, DraftDiff, ManageError, RevisionDiff, Scope, SimulateInput};
@@ -246,7 +246,13 @@ impl Routing {
                     clock = clock.saturating_add(1);
                     result.error = Some(failure.error);
                     result.status = TraceStatus::Failed;
-                    pick = plan.failed(failure.error, None, clock - now_ms, clock, &health, dir);
+                    pick = plan.failed(
+                        Failure::new(failure.error),
+                        clock - now_ms,
+                        clock,
+                        &health,
+                        dir,
+                    );
                 }
                 None => {
                     plan.succeeded(0, clock - now_ms);

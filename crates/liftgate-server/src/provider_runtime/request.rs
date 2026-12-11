@@ -64,7 +64,9 @@ pub(super) fn resolve_non_agy_model_and_effort(
             ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => {
                 is_claude || is_gemini || is_openai
             }
-            ProviderDriverKind::AgyAcp => false,
+            // CodeBuddy serves several vendors' models; an id its CLI does not list falls back to
+            // the session's own model in the dialect.
+            ProviderDriverKind::AgyAcp | ProviderDriverKind::CodeBuddyAcp => false,
         };
         if foreign_slug {
             return (profile.default_model.clone(), effective_effort);
@@ -282,10 +284,13 @@ pub(super) fn map_platform_error_to_acp(err: PlatformApiError, model: &str) -> A
             model: model.to_owned(),
             detail: message,
             retry_after_ms,
+            model_only: false,
         },
         PlatformApiError::QuotaExhausted { message, .. } => AcpError::UpstreamQuotaExhausted {
             model: model.to_owned(),
             detail: message,
+            model_only: false,
+            retry_after_ms: None,
         },
         PlatformApiError::Timeout { elapsed_ms } => AcpError::TurnTimeout {
             seconds: (elapsed_ms / 1_000).max(1),
@@ -313,12 +318,15 @@ pub(super) fn map_platform_error_to_gateway(err: PlatformApiError, model: &str) 
                 model: model.to_owned(),
                 detail: message,
                 retry_after_ms,
+                model_only: false,
             },
         },
         PlatformApiError::QuotaExhausted { message, .. } => GatewayError::Acp {
             source: AcpError::UpstreamQuotaExhausted {
                 model: model.to_owned(),
                 detail: message,
+                model_only: false,
+                retry_after_ms: None,
             },
         },
         PlatformApiError::Timeout { elapsed_ms } => GatewayError::Acp {

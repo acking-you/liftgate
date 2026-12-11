@@ -52,7 +52,8 @@ use liftgate_types::{
     provider::{
         ApiKeySource, OptimizationMode, OptimizationPolicy, PromptCacheSemantics,
         ProviderDriverKind, ProviderFamily, ProviderId, ProviderModelEntry, ProviderProfileConfig,
-        ProviderRegistryConfig, build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
+        ProviderRegistryConfig, build_codebuddy_acp_bridge_rules,
+        build_codex_app_server_bridge_rules, build_grok_acp_bridge_rules,
         build_grok_bot_bridge_rules, build_native_api_bridge_rules, context_limits_for_driver,
     },
     session_key::{
@@ -89,6 +90,9 @@ use crate::{
 pub const HEADER_PROVIDER_ID: &str = "x-liftgate-provider";
 pub const HEADER_OPTIMIZATION_MODE: &str = "x-liftgate-optimization";
 const MAX_LOCAL_CONTINUATION_STEPS: usize = 8;
+/// The stop reason of a turn that ended at its output cap (a provider's `max_tokens`, or the
+/// caller's `max_output_tokens` spent across the calls of one turn).
+pub(crate) const OUTPUT_LIMIT_STOP_REASON: &str = "max_tokens";
 
 pub use liftgate_provider_registry::{
     ProviderRegistry, ProviderRegistryError, ProviderSnapshot, RemovedStateDir,
@@ -495,7 +499,9 @@ impl ProviderRuntimeRegistry {
                 let _ = agy_backend.close_session(&session.session_id).await;
                 report.models_discovered = Some(agy_backend.available_models().len());
             }
-            ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
+            ProviderDriverKind::CodexAppServer
+            | ProviderDriverKind::GrokAcp
+            | ProviderDriverKind::CodeBuddyAcp => {
                 let binary = profile
                     .command
                     .as_ref()

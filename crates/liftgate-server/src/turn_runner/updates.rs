@@ -695,6 +695,8 @@ pub(super) fn signal_to_acp_error(
         UpstreamBannerSignal::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
             model: model.as_str().to_owned(),
             detail,
+            model_only: false,
+            retry_after_ms: None,
         },
         UpstreamBannerSignal::ContextLengthExceeded => AcpError::ContextLengthExceeded {
             model: model.as_str().to_owned(),
@@ -708,6 +710,7 @@ pub(super) fn signal_to_acp_error(
             model: model.as_str().to_owned(),
             detail,
             retry_after_ms: None,
+            model_only: false,
         },
         UpstreamBannerSignal::FatalAgentError => AcpError::UpstreamAgentTerminated { detail },
     }

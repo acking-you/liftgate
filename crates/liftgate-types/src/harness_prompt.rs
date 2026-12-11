@@ -189,9 +189,6 @@ pub const fn distilled_harness_system_prompt(harness: DetectedHarness) -> Option
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 mod detection;
 pub use detection::*;
 

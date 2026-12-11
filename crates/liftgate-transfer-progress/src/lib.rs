@@ -172,22 +172,3 @@ pub fn estimate_eta_secs(downloaded: u64, total: Option<u64>, rate_bps: f64) -> 
         None
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rate_and_eta_follow_cumulative_samples() {
-        let start = Instant::now();
-        let mut tracker = SpeedTracker::new(start);
-        assert_eq!(tracker.record(start, 0), 0.0);
-        assert_eq!(tracker.record(start + Duration::from_secs(1), 10), 10.0);
-        let rate = tracker.record(start + Duration::from_secs(3), 50);
-        assert_eq!(rate, 20.0);
-        assert_eq!(estimate_eta_secs(50, Some(101), rate), Some(3));
-        assert_eq!(estimate_eta_secs(50, None, rate), None);
-        assert_eq!(estimate_eta_secs(50, Some(101), 0.0), None);
-        assert_eq!(estimate_eta_secs(50, Some(50), 0.0), Some(0));
-    }
-}

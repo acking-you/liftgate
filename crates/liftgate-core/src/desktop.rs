@@ -1,4 +1,5 @@
-//! Cross-platform zero-pollution launchers for **Codex App** and **Claude Desktop**.
+//! Cross-platform zero-pollution launchers for **Codex App**, **Claude Desktop** and
+//! **WorkBuddy** (`workbuddy.rs`).
 //!
 //! # Architecture
 //!
@@ -130,6 +131,10 @@ const MAX_USER_DOC_COPY_BYTES: u64 = 1024 * 1024;
 pub enum DesktopKind {
     CodexApp,
     ClaudeDesktop,
+    /// WorkBuddy's China build (`WorkBuddy.app`).
+    WorkBuddy,
+    /// WorkBuddy's international build (`WorkBuddy AI.app`).
+    WorkBuddyAi,
 }
 
 impl DesktopKind {
@@ -138,6 +143,8 @@ impl DesktopKind {
         match self {
             Self::CodexApp => "Codex App",
             Self::ClaudeDesktop => "Claude Desktop",
+            Self::WorkBuddy => "WorkBuddy",
+            Self::WorkBuddyAi => "WorkBuddy AI",
         }
     }
 }
@@ -427,3 +434,6 @@ pub use processes::*;
 
 mod storage;
 pub(crate) use storage::launcher_storage;
+
+mod workbuddy;
+pub use workbuddy::*;

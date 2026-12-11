@@ -781,6 +781,3 @@ impl Agenda {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

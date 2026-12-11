@@ -638,6 +638,34 @@ pub enum CliError {
     DesktopAppAlreadyRunning { app: &'static str, pids: String },
 
     #[error(
+        "`{app}` is already running (PID {pids}), so Liftgate left it alone; one that `lg wb` started already runs on Liftgate's config home"
+    )]
+    WorkBuddyAlreadyRunning {
+        app: &'static str,
+        /// `wb` or `wba`, for the recovery hint.
+        launcher: &'static str,
+        pids: String,
+    },
+
+    #[error(
+        "`{app}` is running (PID {pids}); it rewrites its own `models.json`, so Liftgate left the file alone"
+    )]
+    WorkBuddyRunningForConfig {
+        app: &'static str,
+        /// `workbuddy` or `workbuddy-ai`, for the recovery hint.
+        target: &'static str,
+        pids: String,
+    },
+
+    #[error("`{app}`'s home `{}` does not exist yet", path.display())]
+    WorkBuddyHomeMissing { app: &'static str, path: PathBuf },
+
+    #[error(
+        "`lg config workbuddy` lists the live gateway's models and cannot run with `--offline`"
+    )]
+    WorkBuddyConfigOffline,
+
+    #[error(
         "Codex App profile is in use at `{path}`. Close its window before reopening it, or use `--ephemeral` for a disposable window."
     )]
     CodexProfileInUse { path: PathBuf },
@@ -741,6 +769,9 @@ pub enum CliError {
     #[error(transparent)]
     CodexHome(#[from] liftgate_codex_home::CodexHomeError),
 
+    #[error(transparent)]
+    WorkBuddyHome(#[from] liftgate_workbuddy_home::WorkBuddyHomeError),
+
     /// The error of a command whose engine lives in a crate of its own, with the hint it gives.
     #[error(transparent)]
     Command(#[from] CommandError),
@@ -836,8 +867,20 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             "Close the running desktop app window first, or re-run with `--restart-app` to restart it automatically with Liftgate configuration."
                 .to_owned(),
         ),
+        CliError::WorkBuddyAlreadyRunning { app, launcher, .. } => Some(format!(
+            "Quit {app} and run `{bin} {launcher}` again, or re-run with `--restart` to quit it gracefully and start it on Liftgate's config home."
+        )),
+        CliError::WorkBuddyRunningForConfig { app, target, .. } => Some(format!(
+            "Quit {app} and run `{bin} config {target}` again; it reads the file afresh when it starts."
+        )),
+        CliError::WorkBuddyHomeMissing { .. } => Some(
+            "Start WorkBuddy once so it creates its home, or set `WORKBUDDY_CONFIG_DIR`.".to_owned(),
+        ),
+        CliError::WorkBuddyConfigOffline => Some(format!(
+            "Run `{bin} config workbuddy` without `--offline`; add `--print` to see the file without writing it."
+        )),
         CliError::DesktopAppNotFound { .. } => Some(format!(
-            "Run `{bin} doctor` to inspect detected desktop installations, or specify an explicit path via `--codex-app-bin` / `--claude-desktop-bin`."
+            "Run `{bin} doctor` to inspect detected desktop installations, or specify an explicit path via `--codex-app-bin` / `--claude-desktop-bin` / `--workbuddy-bin`."
         )),
         CliError::InvalidEnvConfigJson { var, .. } | CliError::EnvConfigNotObject { var } => {
             Some(format!(

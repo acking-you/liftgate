@@ -25,11 +25,14 @@ lg oc                            # OpenCode
 lg omp                           # Oh My Pi
 lg pi                            # Pi (QuickJS codemode)
 lg dsh                           # DeepSeek Harness (web profile + PTC run_code)
+lg wb                            # WorkBuddy desktop on the gateway (lg wba: WorkBuddy AI)
+lg config workbuddy              # put the gateway's models in ~/.workbuddy (WorkBuddy closed; --uninstall removes them)
 lg cx resume                     # resume a session (also lg cc -r, lg oc -c, lg omp -c, lg pi -c)
 
 lg provider                      # providers, readiness and the default (★)
 lg cc -P grok                    # this Claude Code session on your Grok plan (grok = grok-acp)
 lg provider login openai         # store an API key (hidden prompt) and test it
+lg provider login codebuddy      # sign in to your WorkBuddy / CodeBuddy plan (codebuddy CLI /login)
 lg cx -P openai@passthrough      # Codex on OpenAI, context forwarded verbatim
 lg provider use anthropic        # default for new sessions; running ones stay put
 
@@ -161,7 +164,7 @@ lg agy mcp -- --help                    # forwards to `agy mcp ...` (any subcomm
   (rolling back automatically if the new binary fails ACP handshake), and
   resumes serving without dropping configuration.
 
-## Zero-side-effect launch (`lg cx` / `lg cc` / `lg oc` / `lg omp` / `lg pi` / `lg dsh` / `lg cxa` / `lg cd`)
+## Zero-side-effect launch (`lg cx` / `lg cc` / `lg oc` / `lg omp` / `lg pi` / `lg dsh` / `lg cxa` / `lg cd` / `lg wb`)
 
 Run Codex CLI, Claude Code, **OpenCode**, **Oh My Pi (`omp`)**, **Pi (`pi`)**, **DeepSeek Harness (`dsh`)**, **Codex App**, or **Claude Desktop**
 across Windows, macOS, and Linux without polluting project files,
@@ -219,6 +222,9 @@ lg codex-app --ephemeral                    # discard both Codex history and Ele
 lg claude-desktop                           # alias: `lg cd` or `lg cc --desktop` (scoped 3P profile, auto-restored on exit)
 lg claude-desktop --restart-app             # gracefully restart a running Claude Desktop instance into Liftgate
 lg claude-desktop --restore                 # manually replay rollback journals if needed
+lg wb                                       # alias of `lg workbuddy`: WorkBuddy (China build) on a persistent Liftgate config home
+lg wba                                      # alias of `lg workbuddy-ai` and `lg wb --build ai`: WorkBuddy AI (international build)
+lg wb -P openai --restart                   # quit a running WorkBuddy, then start it on one provider's route
 ```
 
 - **Codex CLI (`lg cx`)** preserves the provider ID of a resumed thread. Both `openai` and `agy` point at Liftgate, including when you switch tasks in `codex agents`. The launcher runs Codex in a private home under `<state-dir>/codex-cli/`, one per Codex home and gateway endpoint. It starts from your `config.toml` and `-p` profile (a `[profiles.<name>]` table or a `<name>.config.toml` file) with every endpoint and login setting removed, adds the gateway's credentials, and keeps the projects you trust there across launches. History, skills, rules, agents, plugins, memories and `AGENTS.md` are linked from your Codex home rather than copied, so threads stay where they are. Your native Codex login is not used, and `-c` overrides of endpoint or login settings are rejected. On Windows, folders are linked with directory junctions, which need no special permission; `history.jsonl`, `session_index.jsonl` and instruction files are linked only where symbolic links are allowed (for example, Developer Mode).
@@ -264,6 +270,29 @@ lg claude-desktop --restore                 # manually replay rollback journals 
   paths), watches the GUI process in the background, and surgically restores the
   original `deploymentMode` and profile library when Claude Desktop closes
   while keeping conversations and preferences written to the 3P data directory.
+- **WorkBuddy (`lg wb`, `lg wba` for WorkBuddy AI)** starts the desktop app with
+  `WORKBUDDY_CONFIG_DIR` set to a persistent home under `<state-dir>/workbuddy/`,
+  one per build, native home and gateway endpoint. The native home is
+  `WORKBUDDY_CONFIG_DIR`, then `CODEBUDDY_CONFIG_DIR`, then `~/.workbuddy`
+  (`~/.workbuddy-ai` for WorkBuddy AI). Its history (`projects/`,
+  `file-history/`) is linked from there, created empty when missing so the
+  first conversation already lands in your own history, and its plans, blobs,
+  agents, plugins, skills, commands and `CODEBUDDY.md` are linked once they
+  exist (directory junctions on Windows); settings, MCP servers and approvals
+  belong to the Liftgate home. Its `models.json` lists the gateway's
+  models as OpenAI Responses entries pointed at
+  `/l/workbuddy/<launch>/v1/responses`, with context lengths, output limits and
+  reasoning efforts from the gateway catalog. Entries you added yourself, and
+  the output limit or default effort you changed in an entry Liftgate wrote,
+  are kept on the next launch. Liftgate writes the file only while WorkBuddy
+  is closed: a WorkBuddy that is already running is left alone unless you pass
+  `--restart`. Each WorkBuddy conversation (`X-Conversation-ID`) is its own
+  session of the `workbuddy` harness. Apart from those two empty history
+  directories, `lg wb` never writes `~/.workbuddy` or `~/.workbuddy-ai` (only
+  `lg config workbuddy` does, below), and Liftgate never reads CodeBuddy
+  credentials (`workbuddy-desktop*.info`). Use `--workbuddy-bin <PATH>` (or
+  `WORKBUDDY_BIN`, `WORKBUDDY_AI_BIN` for WorkBuddy AI) when the app is not in a
+  standard install location.
 - By default both launch in autonomous mode (`--dangerously-bypass-approvals-and-sandbox`
   for Codex, `--dangerously-skip-permissions` for Claude Code); pass
   `--no-bypass` (or explicit permission/sandbox flags) to keep standard prompts.
@@ -369,7 +398,8 @@ evicts large coding tools (`exec`, `exec_command`, `Bash`):
 - **Live toggle**: pass `--no-mcp-tool-bridge` (`AGY_MCP_TOOL_BRIDGE=false`) at
   startup, press `b` in `lg top`, click **MCP 原生工具挂起桥接** in the Web
   Dashboard, or `POST /api/telemetry/mcp-tool-bridge` to switch between Hybrid
-  MCP Suspension and XML-only mode at runtime with zero restart.
+  MCP Suspension and XML-only mode at runtime with zero restart. CodeBuddy
+  keeps the bridge either way: it has no other way to see the harness's tools.
 
 ## Configure local or global client files (`liftgate config`)
 
@@ -692,6 +722,33 @@ Prefer `lg dsh` (`liftgate dsh`, alias `lg deepseek-harness`) for zero-side-effe
 Run `lg config dsh --global` to add the Liftgate provider to `$DSH_HOME/cordis.patch.yml` and its credential reference to the owner-only `$DSH_HOME/.credentials.yaml`. In a project, `lg config dsh` generates `.dsh/liftgate.patch.yml`. Set `LIFTGATE_DSH_API_KEY` to the gateway key (`local-agy` for a keyless gateway) in the environment you use to run `dsh --profile web --patch .dsh/liftgate.patch.yml`. Uninstall in the same scope with `lg config dsh --uninstall` (add `--global` for a global installation). The selected DSH profile must include the `llm-pi-ai` adapter. Cordis uses the Liftgate route table while its patch is active and restores the underlying routes when the patch is removed.
 
 - **PTC TypeScript `run_code` & V4A `apply_patch`**: `DshToolProfile` pins `run_code` (`{ code, description }`, `inspect(...values)`) at Tier 0 without rewriting TypeScript syntax, applies 0-RTT V4A preflight validation and auto-repair to `dsh`'s `apply_patch` (`input` field), and groups built-in plugin families (`terminal_*`, `schedule_*`, `team_task_*`, `stagehand_*`, `im_*`, `document_*`, `job_*`, `session_*`, `goals`) plus `mcp__*` servers into semantic `ns__*` hubs.
+
+## WorkBuddy (`wb`)
+
+`lg wb` (`liftgate workbuddy`) starts the WorkBuddy desktop app on the gateway, and
+`lg wba` (`lg workbuddy-ai`, `lg wb --build ai`) does the same for WorkBuddy AI.
+Each launch gets a persistent Liftgate config home whose `models.json` lists the
+gateway's models as OpenAI Responses entries, while your history, skills and plugins
+stay shared with your own WorkBuddy home. `lg wb` writes nothing there but its
+empty history directories when missing, and Liftgate never reads CodeBuddy
+credentials. Details are under
+[Zero-side-effect launch](#zero-side-effect-launch-lg-cx--lg-cc--lg-oc--lg-omp--lg-pi--lg-dsh--lg-cxa--lg-cd--lg-wb).
+
+To use the gateway from WorkBuddy started on its own, run `lg config workbuddy` (`lg
+config workbuddy-ai` or `lg config wba` for WorkBuddy AI) while WorkBuddy is closed.
+It writes the same OpenAI Responses entries into the native home's `models.json`
+(`WORKBUDDY_CONFIG_DIR`, then `CODEBUDDY_CONFIG_DIR`, then `~/.workbuddy` or
+`~/.workbuddy-ai`), pointed at `/l/workbuddy/config/v1/responses`, and keeps your
+own entries and your edits to Liftgate's. `--print` shows the result without writing
+(with every key hidden, and with `--uninstall` what removal would leave), and
+`--uninstall` takes Liftgate's entries out again. It needs a running gateway (no `--offline`) and an existing WorkBuddy home,
+and `lg config -g` without a target leaves WorkBuddy alone.
+
+The `max_output_tokens` a WorkBuddy entry carries (or any Responses client sends)
+reaches HTTP providers as their output cap, lowered to the model's own limit when
+the catalog lists one.
+To use your WorkBuddy plan as a provider instead, see
+[CodeBuddy](providers.md#codebuddy-workbuddy-plans).
 
 ## Other clients
 

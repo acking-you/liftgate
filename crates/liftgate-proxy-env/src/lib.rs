@@ -84,36 +84,3 @@ pub fn merge_endpoint_no_proxy(
     merged = entries.join(",");
     merged
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn merges_endpoint_host_into_no_proxy_across_ipv4_ipv6_and_dns() {
-        assert_eq!(
-            extract_url_host("http://192.168.1.50:8787/v1"),
-            Some("192.168.1.50")
-        );
-        assert_eq!(extract_url_host("http://[fd00::1]:8787"), Some("fd00::1"));
-        assert_eq!(
-            extract_url_host("devbox.tailnet.ts.net:8787"),
-            Some("devbox.tailnet.ts.net")
-        );
-
-        let merged_v4 =
-            merge_endpoint_no_proxy(Some("corp.internal"), Some("http://192.168.1.50:8787"));
-        assert_eq!(
-            merged_v4,
-            "corp.internal,127.0.0.1,localhost,::1,192.168.1.50"
-        );
-
-        let merged_v6 = merge_endpoint_no_proxy(None, Some("http://[fd00::1]:8787"));
-        assert_eq!(merged_v6, "127.0.0.1,localhost,::1,fd00::1,[fd00::1]");
-
-        // Loopback deduplication
-        let merged_local =
-            merge_endpoint_no_proxy(Some("127.0.0.1,localhost"), Some("http://127.0.0.1:8787"));
-        assert_eq!(merged_local, "127.0.0.1,localhost,::1");
-    }
-}

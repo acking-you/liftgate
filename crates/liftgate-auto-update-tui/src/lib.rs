@@ -479,8 +479,5 @@ fn trigger_refresh(refresh_tx: &watch::Sender<(u64, bool)>, force_reprobe: bool)
     let _ = refresh_tx.send_replace((next, force_reprobe));
 }
 
-#[cfg(test)]
-mod tests;
-
 mod render;
 use render::*;

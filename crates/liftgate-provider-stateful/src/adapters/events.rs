@@ -171,7 +171,11 @@ where
                         .get("codexErrorInfo")
                         .and_then(crate::stdio_rpc::UpstreamFailure::from_codex_error_info)
                     {
-                        return Err(StatefulRpcError::Upstream { kind, message });
+                        return Err(StatefulRpcError::Upstream {
+                            kind,
+                            message,
+                            refusal: None,
+                        });
                     }
                     let lower = message.to_ascii_lowercase();
                     if lower.contains("429")
@@ -234,7 +238,10 @@ where
             }
             maybe_msg = peer.next_inbound() => {
                 let Some(msg) = maybe_msg else {
-                    let prompt_res = prompt_rx.await.map_err(|_| StatefulRpcError::ChannelClosed)??;
+                    let prompt_res = prompt_rx
+                        .await
+                        .map_err(|_| StatefulRpcError::ChannelClosed)?
+                        .map_err(acp_prompt_error)?;
                     let stop_reason = prompt_res
                         .get("stopReason")
                         .and_then(Value::as_str)
@@ -346,7 +353,9 @@ where
                 forward_acp_notification(&msg.method, &msg.params, events_tx).await;
             }
             res = &mut prompt_rx => {
-                let prompt_res = res.map_err(|_| StatefulRpcError::ChannelClosed)??;
+                let prompt_res = res
+                    .map_err(|_| StatefulRpcError::ChannelClosed)?
+                    .map_err(acp_prompt_error)?;
                 while let Some(msg) = peer.try_next_inbound().await {
                     forward_acp_notification(&msg.method, &msg.params, events_tx).await;
                 }
@@ -495,6 +504,54 @@ fn parse_acp_usage(usage_val: &Value) -> Option<AcpUsage> {
     })
 }
 
+/// ACP's "authentication required" code on a prompt: the CLI was signed out meanwhile.
+fn acp_prompt_error(err: StatefulRpcError) -> StatefulRpcError {
+    match err {
+        StatefulRpcError::Rpc { code, message } if code == crate::stdio_rpc::ACP_AUTH_REQUIRED => {
+            StatefulRpcError::Upstream {
+                kind: crate::stdio_rpc::UpstreamFailure::AuthRequired,
+                message,
+                refusal: None,
+            }
+        }
+        other => other,
+    }
+}
+
+/// `(model id, display name)` of the models an ACP agent lists with a name
+/// (`models.availableModels[].name`).
+pub(super) fn extract_acp_model_names(val: &Value) -> Vec<(String, String)> {
+    let Some(arr) = val
+        .get("models")
+        .or_else(|| val.get("_meta").and_then(|m| m.get("modelState")))
+        .and_then(|state| state.get("availableModels"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
+    };
+    let mut named: Vec<(String, String)> = Vec::new();
+    for item in arr {
+        let id = item
+            .get("modelId")
+            .or_else(|| item.get("id"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let name = item
+            .get("name")
+            .or_else(|| item.get("displayName"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let (Some(id), Some(name)) = (id, name)
+            && !named.iter().any(|(known, _)| known == id)
+        {
+            named.push((id.to_owned(), name.to_owned()));
+        }
+    }
+    named
+}
+
 pub(super) fn extract_acp_model_catalog(val: &Value) -> (Vec<String>, Option<String>) {
     let state = val
         .get("models")
@@ -556,6 +613,10 @@ pub(super) fn select_supported_acp_model(
     fallback_current: Option<&str>,
 ) -> String {
     let trimmed = requested.trim();
+    // CodeBuddy's stand-in id asks for whichever model the CLI has selected: nothing to set.
+    if trimmed == liftgate_types::provider::CODEBUDDY_DEFAULT_MODEL {
+        return String::new();
+    }
     if available_models.is_empty() {
         return trimmed.to_owned();
     }
@@ -703,6 +764,17 @@ async fn forward_acp_notification(
             let u_src = upd.get("usage").unwrap_or(upd);
             if let Some(usage) = parse_acp_usage(u_src) {
                 let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(usage))).await;
+            }
+            // CodeBuddy: the credits the request spent.
+            if let Some((request_id, credits_milli)) =
+                crate::codebuddy::parse_credit_update(upd, params)
+            {
+                let _ = events_tx
+                    .send(Ok(StatefulStreamEvent::Credits {
+                        request_id,
+                        credits_milli,
+                    }))
+                    .await;
             }
         }
         // Grok fills in `kind: fetch` / `variant: WebFetch` only on a later `tool_call_update`.

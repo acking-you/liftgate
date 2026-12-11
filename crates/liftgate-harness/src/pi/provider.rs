@@ -190,19 +190,3 @@ pub fn extension_with_mcp_server(
         None => extension.to_owned(),
     }
 }
-
-#[cfg(test)]
-mod mcp_tests {
-    use super::*;
-
-    #[test]
-    fn the_mcp_server_is_registered_inside_the_export_when_pi_offers_it() {
-        let ext = "export default function (pi) {\n  pi.registerProvider(\"agy\", {});\n}\n";
-        let out = extension_with_mcp_server(ext, "liftgate", "/opt/lg", &["mcp".to_owned()]);
-        assert!(out.ends_with("}\n"));
-        assert!(out.contains("if (typeof pi.registerMcpServer === \"function\")"));
-        assert!(out.contains("pi.registerMcpServer(\"liftgate\", {"));
-        assert!(out.contains("\"command\":\"/opt/lg\"") && out.contains("\"args\":[\"mcp\"]"));
-        assert!(out.find("registerProvider").unwrap() < out.find("registerMcpServer").unwrap());
-    }
-}

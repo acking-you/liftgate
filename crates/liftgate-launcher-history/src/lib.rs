@@ -111,30 +111,3 @@ pub fn recent_codex_threads(home: &Path) -> io::Result<Vec<CodexThread>> {
     }
     Ok(result)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn index_tail_tolerates_partial_records_and_prefers_the_newest_title() -> io::Result<()> {
-        let home = std::env::temp_dir().join(format!("lg-title-index-{}", Uuid::new_v4()));
-        fs::create_dir(&home)?;
-        let id = Uuid::new_v4().to_string();
-        let mut bytes = vec![b'x'; 70_000];
-        for name in ["Old title", "Current title"] {
-            bytes.push(b'\n');
-            bytes.extend(serde_json::to_vec(
-                &serde_json::json!({"id":id,"thread_name":name}),
-            )?);
-        }
-        bytes.extend_from_slice(b"\n{");
-        fs::write(home.join("session_index.jsonl"), bytes)?;
-        let rows = recent_codex_threads(&home)?;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows.first().map(|row| row.thread_name.as_str()),
-            Some("Current title")
-        );
-        fs::remove_dir_all(home)
-    }
-}

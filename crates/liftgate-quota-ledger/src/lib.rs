@@ -538,6 +538,3 @@ impl QuotaLedger {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -33,6 +33,17 @@ pub fn context_limits_for_driver(model_id: &str, driver: ProviderDriverKind) -> 
             }
         }
         ProviderDriverKind::GoogleGemini => (1_048_576, 890_000),
+        // CodeBuddy serves several vendors' models under its own ids; a window the CLI does not
+        // report stays at the common 200k.
+        ProviderDriverKind::CodeBuddyAcp => {
+            if lower.starts_with("gpt-") {
+                openai_public_limits(&lower)
+            } else if lower.starts_with("gemini") {
+                (1_048_576, 890_000)
+            } else {
+                (200_000, 170_000)
+            }
+        }
         ProviderDriverKind::GrokAcp => {
             if lower.starts_with("grok-4-1-fast") || lower.starts_with("grok-4-fast") {
                 (2_000_000, 1_700_000)

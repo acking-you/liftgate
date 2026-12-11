@@ -1129,10 +1129,9 @@ name = "liftgate-codex-home"
 version = "0.3.26"
 dependencies = [
  "dunce",
- "junction",
+ "liftgate-home-links",
  "liftgate-state-file",
  "serde",
- "sha2",
  "thiserror",
  "toml",
  "uuid",
@@ -1169,6 +1168,7 @@ dependencies = [
  "liftgate-executable-path",
  "liftgate-grok-bot-auth",
  "liftgate-harness",
+ "liftgate-home-links",
  "liftgate-launcher-history",
  "liftgate-provider-instances",
  "liftgate-provider-quota",
@@ -1178,6 +1178,7 @@ dependencies = [
  "liftgate-server",
  "liftgate-transfer-progress",
  "liftgate-types",
+ "liftgate-workbuddy-home",
  "serde",
  "serde_json",
  "sha2",
@@ -1274,6 +1275,17 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "liftgate-home-links"
+version = "0.3.26"
+dependencies = [
+ "dunce",
+ "junction",
+ "liftgate-state-file",
+ "sha2",
+ "thiserror",
 ]
 
 [[package]]
@@ -1743,6 +1755,19 @@ version = "0.3.26"
 dependencies = [
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "liftgate-workbuddy-home"
+version = "0.3.26"
+dependencies = [
+ "dunce",
+ "liftgate-home-links",
+ "liftgate-state-file",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "uuid",
 ]
 
 [[package]]

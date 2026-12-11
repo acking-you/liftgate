@@ -60,21 +60,6 @@ fn is_developer_instructions_block(text: &str) -> bool {
         && trimmed.ends_with("</developer_instructions>")
 }
 
-#[cfg(test)]
-pub(super) fn sanitize_mcp_tool_result_text(
-    raw_output: &str,
-    client_tool_name: &str,
-    spill_store: &mut Option<SpillStore>,
-) -> (String, bool) {
-    sanitize_mcp_tool_result_text_with_policy(
-        raw_output,
-        client_tool_name,
-        spill_store,
-        &OptimizationPolicy::optimized(),
-        None,
-    )
-}
-
 pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     raw_output: &str,
     client_tool_name: &str,

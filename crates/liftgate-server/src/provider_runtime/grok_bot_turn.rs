@@ -17,11 +17,14 @@ pub(super) fn grok_bot_acp_error(
         ErrorClass::QuotaExhausted => AcpError::UpstreamQuotaExhausted {
             model: model.to_owned(),
             detail,
+            model_only: false,
+            retry_after_ms: None,
         },
         ErrorClass::RateLimited => AcpError::UpstreamRateLimited {
             model: model.to_owned(),
             detail,
             retry_after_ms: err.retry_after_ms(),
+            model_only: false,
         },
         ErrorClass::ContextOverflow => AcpError::ContextLengthExceeded {
             model: model.to_owned(),

@@ -5,8 +5,8 @@ works with in README.md and README.zh-CN.md.
   from Simple Icons 15.22.0 (https://simpleicons.org,
   https://github.com/simple-icons/simple-icons), released under CC0 1.0
   Universal (https://creativecommons.org/publicdomain/zero/1.0/).
-- "antigravity.svg", "codex.svg", "gemini.svg" and "grok.svg": copied from the
-  dashboard's brand marks (web/src/lib/brands.ts), which come from lobe-icons
+- "antigravity.svg", "codebuddy.svg", "codex.svg", "gemini.svg", "grok.svg"
+  and "workbuddy.svg": copied from the dashboard's brand marks (web/src/lib/brands.ts), which come from lobe-icons
   (https://github.com/lobehub/lobe-icons, @lobehub/icons-static-svg 1.107.0),
   MIT License, Copyright (c) 2023 LobeHub. The full license text is in
   web/THIRD_PARTY_NOTICES.txt.

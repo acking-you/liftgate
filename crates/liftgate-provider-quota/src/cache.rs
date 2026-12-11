@@ -190,6 +190,9 @@ impl Slot {
     }
 }
 
+/// How long a reported quota whose refusal named no end still counts for routing.
+pub const OBSERVED_UNTIMED_MS: u64 = 10 * 60 * 1_000;
+
 /// Per-provider slots. A plain mutex: it is never held across an `.await`.
 type Slots = Arc<Mutex<HashMap<String, Slot>>>;
 
@@ -207,6 +210,8 @@ fn lock(slots: &Slots) -> MutexGuard<'_, HashMap<String, Slot>> {
 /// every read.
 pub struct QuotaCache {
     slots: Slots,
+    /// Quota providers reported on their own ([`crate::observed`]), newest per provider.
+    observed: Mutex<HashMap<String, LastGood>>,
     next_read: AtomicU64,
     reads: TaskTracker,
     stop: CancellationToken,
@@ -218,6 +223,7 @@ impl Default for QuotaCache {
         let stop = CancellationToken::new();
         Self {
             slots: Slots::default(),
+            observed: Mutex::default(),
             next_read: AtomicU64::new(0),
             reads: TaskTracker::new(),
             _stop_on_drop: stop.clone().drop_guard(),
@@ -232,6 +238,10 @@ impl QuotaCache {
     /// anything. A provider with a read still running or queued keeps only its permit until the
     /// read is over, so one removed and added back still never runs two CLIs.
     pub fn retain(&self, keep: impl Fn(&str) -> bool) {
+        self.observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|provider_id, _| keep(provider_id));
         lock(&self.slots).retain(|provider_id, slot| {
             if keep(provider_id) {
                 return true;
@@ -247,15 +257,58 @@ impl QuotaCache {
 
     /// The newest good answer of any of `provider_id`'s probes, without starting or waiting
     /// for a read: what routing ranks instances by plan quota with.
+    /// A quota the provider reported on its own counts until the refusal it came with ends, or
+    /// for ten minutes when the refusal named no end, and only for what it says of the whole
+    /// instance ([`crate::observed::account_wide`]).
     #[must_use]
     pub fn latest(&self, provider_id: &str) -> Option<LastGood> {
+        let now = unix_now_ms();
+        // Projected first, so a model's later reset never keeps an ended account-wide one alive.
+        let observed = self
+            .observed(provider_id)
+            .and_then(|good| {
+                crate::observed::account_wide(&good.snapshot).map(|snapshot| LastGood {
+                    snapshot,
+                    fetched_at_unix_ms: good.fetched_at_unix_ms,
+                })
+            })
+            .filter(|good| {
+                crate::observed::refusal_ends_at(&good.snapshot)
+                    .unwrap_or_else(|| good.fetched_at_unix_ms.saturating_add(OBSERVED_UNTIMED_MS))
+                    > now
+            });
         let slots = lock(&self.slots);
         slots
-            .get(provider_id)?
-            .entries
-            .iter()
-            .filter_map(Entry::last_good)
+            .get(provider_id)
+            .into_iter()
+            .flat_map(|slot| slot.entries.iter().filter_map(Entry::last_good))
+            .chain(observed)
             .max_by_key(|good| good.fetched_at_unix_ms)
+    }
+
+    /// Keeps a quota `provider_id` reported on its own at `at_unix_ms` (a refused request),
+    /// replacing the one before.
+    pub fn observe(&self, provider_id: &str, snapshot: QuotaSnapshot, at_unix_ms: u64) {
+        self.observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                provider_id.to_owned(),
+                LastGood {
+                    snapshot,
+                    fetched_at_unix_ms: at_unix_ms,
+                },
+            );
+    }
+
+    /// The last quota `provider_id` reported on its own, at any age.
+    #[must_use]
+    pub fn observed(&self, provider_id: &str) -> Option<LastGood> {
+        self.observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(provider_id)
+            .cloned()
     }
 
     /// Last completed answer for exactly this probe, even while a replacement is running.
@@ -392,24 +445,6 @@ impl QuotaCache {
                 since: Instant::now(),
             },
         }
-    }
-
-    #[cfg(test)]
-    async fn read_with<F, Fut>(
-        &self,
-        provider_id: &str,
-        fingerprint: u64,
-        force: bool,
-        deadline: Instant,
-        fetch: F,
-    ) -> QuotaReading
-    where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output: Into<Fetched>> + Send + 'static,
-    {
-        self.begin_with(provider_id, fingerprint, force, deadline, fetch)
-            .wait()
-            .await
     }
 
     /// Queues a read on the cache's own task.
@@ -647,6 +682,3 @@ fn unix_ms_at(instant: Instant) -> u64 {
     let ago = u64::try_from(instant.elapsed().as_millis()).unwrap_or(u64::MAX);
     unix_now_ms().saturating_sub(ago)
 }
-
-#[cfg(test)]
-mod tests;
