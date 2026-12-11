@@ -4,7 +4,6 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-
 ### Added
 
 - An `omp` provider (driver `omp_rpc`, new crate `liftgate-omp-catalog`): serves models and live plan quotas (`omp usage --json --redact --no-extensions`) of whatever Oh My Pi (`omp`) is signed in to over `omp --mode rpc`. Caller tools bridge natively through `set_host_tools` (`loadMode: "essential"`) and `host_tool_call` / `host_tool_result` with all host tools, LSP, PTY, extensions, skills, rules, context files, title generation, prewalk and `report_issue` (`PI_AUTO_QA=0`) off; Web UI and `lg provider login omp` feature Google AI Ultra (`google-ai-ultra`) first and support multi-account sign-in and per-provider disconnect.
@@ -13,6 +12,10 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - `codebuddy` (`codebuddy_acp`) Web UI sign-ins, live model catalog discovery, and quota handling: sign-ins now run headlessly over `codebuddy --acp` JSON-RPC `initialize` + `authenticate` (`_codebuddy.ai/authUrl` relayed to the dashboard via `SilentBrowserShim`, never opening a host terminal window); `session/new` discovers the full live model catalog (with `maxInputTokens`, `defaultContextWindow`, capabilities and `thought_level` efforts) on startup, test and sign-in; and plan-quota endpoints explain clearly that CodeBuddy Code exposes usage on quota refusals and per-turn credits rather than an account-balance RPC.
+
+### Build
+
+- CI and release builds pin Forge v0.2.0 (was v0.1.10), with the SHA-256 of each runner archive checked as before. Windows CI test units, which unwind, now compile with Forge's MSVC unwinding instead of falling back to LLVM, and the build store keeps dependencies fresh across `clippy`, `test` and `doc`. The release cache key moves to the new version, so the first build after this change starts cold.
 
 ## [0.3.27] - 2026-12-11
 

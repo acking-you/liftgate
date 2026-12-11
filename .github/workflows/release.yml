@@ -259,7 +259,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-forge-0.1.10-${{ matrix.platform.target }}
+          key: release-forge-0.2.0-${{ matrix.platform.target }}
           cache-workspace-crates: true
           # Do not spend runner time uploading per-PR release caches.
           save-if: ${{ github.event_name != 'pull_request' }}

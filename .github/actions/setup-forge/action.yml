@@ -3,7 +3,7 @@ description: Install the verified Forge archive matching the runner and Rust too
 runs:
   using: composite
   steps:
-    - name: Install Forge v0.1.10
+    - name: Install Forge v0.2.0
       shell: bash
       run: |
         set -euo pipefail
@@ -11,25 +11,25 @@ runs:
         # Keep the backend ABI and the runner's rustc in sync. The workflows
         # install that Rust version (and any components or target stdlibs).
         toolchain=1.100.1
-        version=v0.1.10
+        version=v0.2.0
         rustup run "$toolchain" rustc --version
 
         case "$RUNNER_OS/$RUNNER_ARCH" in
           Linux/X64)
             host=x86_64-unknown-linux-gnu
-            sha256=f60adb6b3b7697d621ac3382e4b6426c4827ce35602b68d8bfb3b8d735cdbf9d
+            sha256=d7393143ce863f1f8987c6c6735146918d42846a2f5b22df7fa3643b02dabcd1
             ;;
           Linux/ARM64)
             host=aarch64-unknown-linux-gnu
-            sha256=4a73ff791cccd591cb50ab8eb2d0b92fd28044d4b4fd47aba71c6658e140a4b4
+            sha256=f70bd7211f37cbd4bb38960b0fa789ee45fe9c6cf03247ea7138eb18e6de3fee
             ;;
           macOS/ARM64)
             host=aarch64-apple-darwin
-            sha256=774fa31a2d416062dbde959a3955ac2f0f8f0c26a86d2223d6ab2049286ba825
+            sha256=fbf9df2e8b109f3241b2130adabb8c2313338194b38fccd4c4a3cb4fab2fefa0
             ;;
           Windows/X64)
             host=x86_64-pc-windows-msvc
-            sha256=aefe120cc727f285b3da885840199aafe3754218ae8b72f526f7e038d5001e2a
+            sha256=862892ffd862edc5d5d81eb24db211d0ed3e0c2a3624c73011212e1c8d59151c
             ;;
           *)
             echo "::error::No pinned Forge archive for $RUNNER_OS/$RUNNER_ARCH"
