@@ -334,10 +334,16 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         .env_var
         .map(|v| v.trim().to_owned())
         .filter(|v| !v.is_empty());
-    if payload.method == Some(LoginMethodKind::EnvVar)
-        && env_var.is_none()
-        && profile.driver.default_api_key_env().is_none()
+    if payload
+        .api_key
+        .as_ref()
+        .is_some_and(|key| key.len() > login::MAX_LOGIN_ANSWER_BYTES)
     {
+        return answer_too_large();
+    }
+    // Named every time, as `lg provider login --env VAR` names it: a vendor's variable taken by
+    // default would send its key wherever the instance points.
+    if payload.method == Some(LoginMethodKind::EnvVar) && env_var.is_none() {
         return error_response(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
@@ -458,6 +464,9 @@ pub(super) async fn handle_login_input<B: AcpBackend>(
         Ok(p) => p,
         Err(e) => return e.into_openai_response(),
     };
+    if payload.value.len() > login::MAX_LOGIN_ANSWER_BYTES {
+        return answer_too_large();
+    }
     let Some(id) = LoginSessionId::parse(&session) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -497,9 +506,6 @@ pub(super) async fn handle_cancel_login<B: AcpBackend>(
     };
     if let Some(axum::Extension(ref login_ext)) = login {
         login_ext.controller.signal_cancel(&id);
-        if let Ok(mut gate) = login_ext.gate.lock() {
-            *gate = None;
-        }
     }
     let cancelled = tokio::task::spawn_blocking(move || {
         let status = login::status(&root, &id)?;
@@ -509,10 +515,7 @@ pub(super) async fn handle_cancel_login<B: AcpBackend>(
         if login::cancel(&root, &id).is_err() {
             return Some(status);
         }
-        let made_dir = status.new_instance
-            && status.driver.uses_isolated_state_dir()
-            && status.state != LoginState::Waiting;
-        if made_dir
+        if status.made_instance_dir
             && let Ok(provider) = ProviderId::try_new(&status.provider_id)
             && registry.saved_on_disk(&provider) == Some(false)
         {
@@ -523,10 +526,32 @@ pub(super) async fn handle_cancel_login<B: AcpBackend>(
     })
     .await;
     match cancelled {
-        Ok(Some(status)) => Json(status).into_response(),
+        Ok(Some(status)) => {
+            // Only a sign-in that exists frees the gate on starting the next.
+            if let Some(axum::Extension(login_ext)) = login
+                && let Ok(mut gate) = login_ext.gate.lock()
+            {
+                *gate = None;
+            }
+            Json(status).into_response()
+        }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
+}
+
+/// `413` for an answer or key longer than a sign-in takes.
+fn answer_too_large() -> Response {
+    error_response(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "invalid_request_error",
+        "answer_too_large",
+        format!(
+            "an answer or key is at most {} KiB",
+            login::MAX_LOGIN_ANSWER_BYTES / 1024
+        ),
+        None,
+    )
 }
 
 /// Aggregated login metrics & recent attempt diagnostics (`GET /api/telemetry/providers/login-metrics`).

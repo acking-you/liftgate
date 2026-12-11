@@ -143,7 +143,7 @@ for raw in sys.stdin:
             {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "contextWindow": 1048576, "maxTokens": 65536}}]}})
     elif ty == "get_state":
         respond(mid, ty, {{"sessionId": "pi_live", "model": {{"provider": "agy", "id": "gemini-4-carbon"}}}})
-    elif ty in ("set_auto_retry", "set_thinking_level"):
+    elif ty == "set_thinking_level":
         respond(mid, ty)
     elif ty == "set_model":
         respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")

@@ -7,7 +7,7 @@ use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use thiserror::Error;
@@ -20,7 +20,8 @@ mod imp;
 #[path = "windows.rs"]
 mod imp;
 
-/// How much a child may print before it is stopped (`256 KiB`).
+/// How much output may wait unread before the child is stopped (`256 KiB`). A child may print
+/// any amount over its life (a spinner, a redrawn screen): only output nobody reads piles up.
 pub const DEFAULT_MAX_PTY_OUTPUT_BYTES: usize = 256 * 1024;
 
 /// Why a child could not be started or spoken to.
@@ -74,15 +75,21 @@ impl HeadlessPtyConfig {
 pub enum PtyEvent {
     /// Output, decoded as UTF-8 (a character split across reads waits for its rest).
     Output(String),
-    /// The output passed the configured cap, so the child was stopped.
+    /// Unread output passed the configured cap, so the child was stopped.
     OutputOverflow { limit: usize },
 }
+
+/// How many inputs may wait to be typed (`8`): a prompt is answered once.
+const INPUT_QUEUE: usize = 8;
 
 /// A running child. Dropping it stops the child and everything it started (its process group,
 /// or its Job Object), without blocking.
 pub struct HeadlessPtySession {
-    writer: Mutex<Option<std::fs::File>>,
+    /// What [`spawn_input_writer`] types; `None` once the session stopped.
+    input: Mutex<Option<std::sync::mpsc::SyncSender<Vec<u8>>>>,
     events_rx: mpsc::UnboundedReceiver<PtyEvent>,
+    /// Bytes of output sent and not yet taken by [`Self::next_event`].
+    unread: Arc<AtomicUsize>,
     exit_rx: Option<oneshot::Receiver<io::Result<i32>>>,
     stopped: AtomicBool,
     killer: Arc<imp::ChildKiller>,
@@ -96,24 +103,32 @@ impl HeadlessPtySession {
 
     /// The next output, or `None` once the terminal is closed. Cancel-safe.
     pub async fn next_event(&mut self) -> Option<PtyEvent> {
-        self.events_rx.recv().await
+        let event = self.events_rx.recv().await;
+        if let Some(PtyEvent::Output(text)) = &event {
+            self.unread.fetch_sub(text.len(), Ordering::SeqCst);
+        }
+        event
     }
 
-    /// Types `bytes` (for example `"\x1b[B\r"`, Down then Enter).
+    /// Types `bytes` (for example `"\x1b[B\r"`, Down then Enter), on the input thread: a child
+    /// that does not read its input never blocks the caller.
     pub fn write_bytes(&self, bytes: &[u8]) -> Result<(), HeadlessPtyError> {
-        use std::io::Write as _;
-        let mut guard = self
-            .writer
+        use std::sync::mpsc::TrySendError;
+        let guard = self
+            .input
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(file) = guard.as_mut() else {
+        let Some(input) = guard.as_ref() else {
             return Err(HeadlessPtyError::WriteInput(
                 io::ErrorKind::BrokenPipe.into(),
             ));
         };
-        file.write_all(bytes)
-            .and_then(|()| file.flush())
-            .map_err(HeadlessPtyError::WriteInput)
+        input.try_send(bytes.to_vec()).map_err(|err| {
+            HeadlessPtyError::WriteInput(match err {
+                TrySendError::Full(_) => io::ErrorKind::WouldBlock.into(),
+                TrySendError::Disconnected(_) => io::ErrorKind::BrokenPipe.into(),
+            })
+        })
     }
 
     /// Types `line` and Enter (`\r`, as a terminal sends it).
@@ -128,21 +143,32 @@ impl HeadlessPtySession {
     pub fn terminate(&self) {
         if !self.stopped.swap(true, Ordering::SeqCst) {
             self.killer.kill_now();
-            if let Ok(mut writer) = self.writer.lock() {
-                *writer = None;
+            if let Ok(mut input) = self.input.lock() {
+                *input = None;
             }
         }
     }
 
-    /// The child's exit code, once it has exited. Cancel-safe.
-    pub async fn wait(&mut self) -> io::Result<i32> {
-        let Some(rx) = self.exit_rx.as_mut() else {
-            return Err(io::ErrorKind::BrokenPipe.into());
+    /// The child's exit, to wait on beside [`Self::next_event`]: a child can exit while its
+    /// terminal stays open (a process it left behind still holds it).
+    pub fn take_exit(&mut self) -> ChildExit {
+        ChildExit(self.exit_rx.take())
+    }
+}
+
+/// A child's exit ([`HeadlessPtySession::take_exit`]).
+pub struct ChildExit(Option<oneshot::Receiver<io::Result<i32>>>);
+
+impl ChildExit {
+    /// The child's exit code, once it has exited; after that, never again. Cancel-safe.
+    pub async fn code(&mut self) -> io::Result<i32> {
+        let Some(rx) = self.0.as_mut() else {
+            return std::future::pending().await;
         };
         let exited = rx
             .await
             .unwrap_or_else(|_| Err(io::ErrorKind::BrokenPipe.into()));
-        self.exit_rx = None;
+        self.0 = None;
         exited
     }
 }
@@ -153,12 +179,37 @@ impl Drop for HeadlessPtySession {
     }
 }
 
-/// Reads the child's terminal on a thread of its own until it closes, or until the output
-/// passes `max_bytes`: then the reader is dropped first (so closing a ConPTY never waits on it)
-/// and `on_overflow` stops the child. The channel holds at most `max_bytes` of output.
+/// Types what the session is given into the child's terminal, on a thread of its own, until the
+/// session stops (or a write fails: the child is gone).
+fn spawn_input_writer<W>(mut writer: W) -> io::Result<std::sync::mpsc::SyncSender<Vec<u8>>>
+where
+    W: io::Write + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
+    std::thread::Builder::new()
+        .name("pty-input".to_owned())
+        .spawn(move || {
+            while let Ok(bytes) = rx.recv() {
+                if writer
+                    .write_all(&bytes)
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })?;
+    Ok(tx)
+}
+
+/// Reads the child's terminal on a thread of its own, never blocking on its reader, until it
+/// closes, or until the output waiting unread (`unread`, which the session lowers as it takes
+/// each chunk) passes `max_bytes`: then the reader is dropped first (so closing a ConPTY never
+/// waits on it) and `on_overflow` stops the child. The channel holds at most `max_bytes`.
 fn spawn_output_reader<R>(
     mut reader: R,
     events: mpsc::UnboundedSender<PtyEvent>,
+    unread: Arc<AtomicUsize>,
     max_bytes: usize,
     on_overflow: impl FnOnce() + Send + 'static,
 ) -> io::Result<()>
@@ -170,7 +221,6 @@ where
         .spawn(move || {
             let mut buf = [0u8; 4096];
             let mut pending = Vec::new();
-            let mut total = 0usize;
             loop {
                 let n = match reader.read(&mut buf) {
                     Ok(0) => break,
@@ -178,15 +228,20 @@ where
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
                 };
-                total = total.saturating_add(n);
-                if total > max_bytes {
+                let text = decode_utf8(&mut pending, buf.get(..n).unwrap_or_default());
+                if text.is_empty() {
+                    continue;
+                }
+                let waiting = unread
+                    .fetch_add(text.len(), Ordering::SeqCst)
+                    .saturating_add(text.len());
+                if waiting > max_bytes {
                     drop(reader);
                     on_overflow();
                     let _ = events.send(PtyEvent::OutputOverflow { limit: max_bytes });
                     return;
                 }
-                let text = decode_utf8(&mut pending, buf.get(..n).unwrap_or_default());
-                if !text.is_empty() && events.send(PtyEvent::Output(text)).is_err() {
+                if events.send(PtyEvent::Output(text)).is_err() {
                     break;
                 }
             }

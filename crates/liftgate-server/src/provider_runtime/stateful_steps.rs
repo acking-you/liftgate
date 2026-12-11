@@ -395,6 +395,7 @@ where
                 suspended,
                 &tool_outputs,
                 trailing_note.as_deref(),
+                dynamic_tools,
                 st_tx,
                 &mut external_mcp_suspend,
                 on_tool_call,

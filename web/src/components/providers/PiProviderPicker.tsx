@@ -127,6 +127,7 @@ export function PiProviderPicker({
       {googleUltra && !query.trim() && (
         <button
           type="button"
+          aria-pressed={selectedId === googleUltra.id}
           onClick={() => onSelectProvider(googleUltra.id, defaultMethodForPiEntry(googleUltra))}
           className={cn(
             "flex flex-col gap-1.5 rounded-xl border p-3.5 text-left transition-all",
@@ -171,8 +172,9 @@ export function PiProviderPicker({
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-fg-4" />
           <input
-            type="text"
+            type="search"
             value={query}
+            aria-label={t.piSearchLabel}
             placeholder={t.piSearchPlaceholder}
             onChange={(ev) => setQuery(ev.target.value)}
             className="lg-input w-full pl-8 text-[12.5px]"
@@ -184,6 +186,7 @@ export function PiProviderPicker({
               <button
                 key={k}
                 type="button"
+                aria-pressed={tab === k}
                 onClick={() => setTab(k)}
                 className={cn(
                   "rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors",
@@ -210,6 +213,7 @@ export function PiProviderPicker({
               <button
                 key={entry.id}
                 type="button"
+                aria-pressed={active}
                 onClick={() => onSelectProvider(entry.id, defaultMethodForPiEntry(entry))}
                 className={cn(
                   "flex min-w-0 flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-colors",
@@ -220,17 +224,19 @@ export function PiProviderPicker({
               >
                 <div className="flex items-center justify-between gap-1.5">
                   <span className="truncate text-[12.5px] font-medium text-fg">{entry.name}</span>
-                  {isConn && <CheckCircle2 className="size-3.5 shrink-0 text-ok" />}
+                  {isConn && (
+                    <CheckCircle2 className="size-3.5 shrink-0 text-ok" aria-label={t.piConnectedBadge} />
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 text-[11px] text-fg-3">
                   <code className="lg-num truncate">{entry.id}</code>
                   <span>·</span>
                   <span className="truncate">
                     {entry.supports_oauth
-                      ? "OAuth"
+                      ? t.piMethodKinds.oauth
                       : entry.supports_headless_code
-                        ? "Device Code"
-                        : "API Key"}
+                        ? t.piMethodKinds.device
+                        : t.piMethodKinds.key}
                   </span>
                 </div>
               </button>
@@ -250,6 +256,7 @@ export function PiProviderPicker({
               <button
                 key={mk}
                 type="button"
+                aria-pressed={method === mk}
                 onClick={() => onChangeMethod(mk)}
                 className={cn(
                   "rounded-md border px-2.5 py-1 text-[12px] font-medium transition-colors",

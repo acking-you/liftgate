@@ -57,17 +57,32 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/** A command to copy. */
+function CommandRow({ command }: { command: string }): React.JSX.Element {
+  return (
+    <div className="flex min-w-0 items-center gap-2 rounded-md border border-line bg-sunken/40 px-2 py-1">
+      <code className="lg-num min-w-0 flex-1 truncate text-[11.5px]">{command}</code>
+      <CopyButton value={command} title={command} />
+    </div>
+  );
+}
+
 /**
- * Connected upstream subscriptions & providers on a `pi_rpc` instance (e.g. `google-ai-ultra`,
- * `openai-codex`, `github-copilot`), allowing multi-subscription aggregation and one-click logout.
+ * The providers a `pi_rpc` instance is signed in to (`google-ai-ultra`, `openai-codex`, …), whose
+ * models it serves together: each can be signed out, and another signed in. Read again after
+ * every sign-in (`signIns`), since Pi's own sign-ins change nothing else the page sees.
  */
 function PiAccountsCard({
   p,
   canWebSignIn,
+  command,
+  signIns,
   onConnect,
 }: {
   p: ProviderTelemetrySummary;
   canWebSignIn: boolean;
+  command: string;
+  signIns: number;
   onConnect: (initialUpstream?: string) => void;
 }): React.JSX.Element {
   const { client, refresh } = useGateway();
@@ -91,7 +106,7 @@ function PiAccountsCard({
     return () => {
       cancelled = true;
     };
-  }, [p.id, p.launch_revision, p.status, client]);
+  }, [p.id, p.launch_revision, p.status, signIns, client]);
 
   const disconnect = async (upstream: string): Promise<void> => {
     if (removing) return;
@@ -143,31 +158,42 @@ function PiAccountsCard({
             ))}
           </div>
         )}
-        {canWebSignIn && (
+        {canWebSignIn ? (
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="primary" onClick={() => onConnect("google-ai-ultra")}>
               <Plus />
               {t.connectMore}
             </Button>
           </div>
+        ) : (
+          <>
+            <p className="lg-hint m-0">{m.providers.panel.hostOnlyHint}</p>
+            <CommandRow command={command} />
+          </>
         )}
-        {err && <p className="m-0 text-[12px] text-err">{err}</p>}
+        {err && (
+          <p role="alert" className="m-0 text-[12px] text-err">
+            {err}
+          </p>
+        )}
       </div>
     </Section>
   );
 }
 
 /**
- * Zero-terminal Web UI Sign-In section for any instance (CLI OAuth, Device Code, Pi multi-auth, or
- * write-only vault API key).
+ * How an instance signs in: on the page (the gateway runs the sign-in) when it is open on the
+ * gateway's own host, otherwise the command to run there.
  */
 function SignIn({
   p,
   origin,
+  signIns,
   onOpenSignIn,
 }: {
   p: ProviderTelemetrySummary;
   origin: string;
+  signIns: number;
   onOpenSignIn: (initialUpstream?: string) => void;
 }): React.JSX.Element | null {
   const { m } = useI18n();
@@ -179,36 +205,44 @@ function SignIn({
   const webCapable = supportsWebSignIn(p) && isLoopbackPage(origin);
 
   if (p.driver === "pi_rpc") {
-    return <PiAccountsCard p={p} canWebSignIn={webCapable} onConnect={onOpenSignIn} />;
+    return (
+      <PiAccountsCard p={p} canWebSignIn={webCapable} command={command} signIns={signIns} onConnect={onOpenSignIn} />
+    );
   }
 
+  const hint = !webCapable
+    ? t.panel.hostOnlyHint
+    : kind === "key"
+      ? t.panel.keyHint
+      : p.driver === "codebuddy_acp"
+        ? t.sheet.loginHintTerminal
+        : t.sheet.loginHint;
   return (
     <Section title={t.sheet.login}>
       <div className="flex flex-col gap-2.5 rounded-lg border border-line p-3">
-        <p className="lg-hint m-0">{kind === "key" ? t.panel.keyHint : t.sheet.loginHint}</p>
+        <p className="lg-hint m-0">{hint}</p>
         {shares.length > 0 && (
           <p className="m-0 flex items-center gap-1.5 text-[12.5px] text-fg-2">
             <Link2 className="size-3.5 shrink-0 text-fg-3" aria-hidden="true" />
             {t.panel.sharesWith(shares.join(", "))}
           </p>
         )}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {webCapable && (
+        {webCapable ? (
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <Button size="sm" variant="primary" onClick={() => onOpenSignIn()}>
               {kind === "key" ? <KeyRound /> : <LogIn />}
               {kind === "key" ? t.panel.updateKey : t.login}
             </Button>
-          )}
-          <details className="min-w-0 text-[11.5px] text-fg-3">
-            <summary className="cursor-pointer select-none hover:text-fg-2">
-              {t.panel.cliFallbackLabel}
-            </summary>
-            <div className="mt-1.5 flex min-w-0 items-center gap-2 rounded-md border border-line bg-sunken/40 px-2 py-1">
-              <code className="lg-num min-w-0 flex-1 truncate text-[11.5px]">{command}</code>
-              <CopyButton value={command} title={command} />
-            </div>
-          </details>
-        </div>
+            <details className="min-w-0 text-[11.5px] text-fg-3">
+              <summary className="cursor-pointer select-none hover:text-fg-2">{t.panel.cliFallbackLabel}</summary>
+              <div className="mt-1.5">
+                <CommandRow command={command} />
+              </div>
+            </details>
+          </div>
+        ) : (
+          <CommandRow command={command} />
+        )}
       </div>
     </Section>
   );
@@ -222,6 +256,7 @@ export function InstancePanel({
   p,
   origin,
   busy,
+  signIns,
   usage,
   clients,
   onMakeDefault,
@@ -235,6 +270,8 @@ export function InstancePanel({
   p: ProviderTelemetrySummary;
   origin: string;
   busy: boolean;
+  /** Finished sign-ins so far (see `PiAccountsCard`). */
+  signIns: number;
   usage: ProviderUsage | undefined;
   clients: readonly { id: string; count: number }[];
   onMakeDefault: () => void;
@@ -388,7 +425,7 @@ export function InstancePanel({
               {t.enableHint(<code>lg provider enable {p.id}</code>)}
             </p>
           )}
-          <SignIn p={p} origin={origin} onOpenSignIn={onSignIn} />
+          <SignIn p={p} origin={origin} signIns={signIns} onOpenSignIn={onSignIn} />
           <Section title={t.sheet.connect}>
             <CopyRows
               rows={[

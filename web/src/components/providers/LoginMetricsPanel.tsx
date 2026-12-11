@@ -22,19 +22,21 @@ const OUTCOME_TONE: Readonly<Record<LoginState, Tone>> = {
 };
 
 function PhaseSummary({ rec }: { rec: LoginAttemptRecord }): React.JSX.Element {
+  const { m } = useI18n();
+  const t = m.providers.loginMetrics;
   const p = rec.metrics.phases;
   const parts: string[] = [];
-  if (p?.spawn_ms != null) parts.push(`spawn ${p.spawn_ms}ms`);
-  if (p?.challenge_ready_ms != null) parts.push(`url ${p.challenge_ready_ms}ms`);
-  if (p?.user_interaction_ms != null) parts.push(`auth ${formatDurationMs(p.user_interaction_ms)}`);
-  if (p?.token_exchange_ms != null) parts.push(`token ${p.token_exchange_ms}ms`);
-  if (p?.verification_ms != null) parts.push(`verify ${p.verification_ms}ms`);
+  if (p?.spawn_ms != null) parts.push(`${t.phase.spawn} ${formatDurationMs(p.spawn_ms)}`);
+  if (p?.challenge_ready_ms != null) parts.push(`${t.phase.url} ${formatDurationMs(p.challenge_ready_ms)}`);
+  if (p?.user_interaction_ms != null) parts.push(`${t.phase.auth} ${formatDurationMs(p.user_interaction_ms)}`);
+  if (p?.token_exchange_ms != null) parts.push(`${t.phase.token} ${formatDurationMs(p.token_exchange_ms)}`);
+  if (p?.verification_ms != null) parts.push(`${t.phase.verify} ${formatDurationMs(p.verification_ms)}`);
   return (
     <div className="flex flex-col gap-0.5 text-[11.5px]">
       <span className="lg-num font-medium text-fg">
         {rec.metrics.total_duration_ms != null ? formatDurationMs(rec.metrics.total_duration_ms) : "—"}
         {rec.metrics.models_discovered != null && (
-          <span className="text-fg-3"> · {rec.metrics.models_discovered} models</span>
+          <span className="text-fg-3"> · {t.models(rec.metrics.models_discovered)}</span>
         )}
       </span>
       {parts.length > 0 && <span className="lg-num text-fg-3">{parts.join(" · ")}</span>}
@@ -77,8 +79,15 @@ export function LoginMetricsSheet({
     <Sheet open={open} onOpenChange={onOpenChange} title={t.title} description={t.description} size="wide">
       <div className="flex flex-col gap-5">
         <div className="flex justify-end">
-          <Button size="sm" variant="ghost" disabled={loading} onClick={() => void load()}>
-            <RefreshCw className={loading ? "animate-spin" : undefined} />
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={loading}
+            aria-label={t.refresh}
+            title={t.refresh}
+            onClick={() => void load()}
+          >
+            <RefreshCw className={loading ? "animate-spin motion-reduce:animate-none" : undefined} />
           </Button>
         </div>
 
@@ -125,7 +134,7 @@ export function LoginMetricsSheet({
                 <div className="lg-num mt-1 text-[20px] font-semibold text-fg">
                   {failures}
                   {report.cancelled_count > 0 && (
-                    <span className="text-[12px] font-normal text-fg-3"> · {report.cancelled_count} cancelled</span>
+                    <span className="text-[12px] font-normal text-fg-3"> · {t.cancelledCount(report.cancelled_count)}</span>
                   )}
                 </div>
               </div>
@@ -204,17 +213,19 @@ export function LoginMetricsSheet({
                               </div>
                               <div className="text-[11px] text-fg-3">
                                 {driverLabel(rec.driver)}
-                                {rec.metrics.proxy_used ? " · proxy" : ""}
-                                {rec.metrics.isolated_state_dir ? " · isolated" : ""}
+                                {rec.metrics.proxy_used ? ` · ${t.proxy}` : ""}
+                                {rec.metrics.isolated_state_dir ? ` · ${t.isolated}` : ""}
                               </div>
                             </div>
                           </div>
                         </td>
                         <td className="px-3.5 py-2.5 whitespace-nowrap">
-                          <Pill tone={OUTCOME_TONE[rec.outcome] ?? "neutral"}>{rec.outcome}</Pill>
+                          <Pill tone={OUTCOME_TONE[rec.outcome] ?? "neutral"}>
+                            {t.outcomes[rec.outcome] ?? rec.outcome}
+                          </Pill>
                           {rec.metrics.cli_exit_code != null && (
                             <div className="lg-num mt-1 text-[11px] text-fg-3">
-                              exit {rec.metrics.cli_exit_code}
+                              {t.exitCode(rec.metrics.cli_exit_code)}
                             </div>
                           )}
                         </td>

@@ -216,14 +216,11 @@ const fn wants_cli(method: Option<LoginMethodKind>) -> bool {
 }
 
 /// What the page asked for: the CLI's own sign-in unless it chose a key or a variable (a key for
-/// an API provider; Pi keeps a key through its own sign-in).
+/// an API provider; Pi keeps a key through its own sign-in). The gateway refuses a variable
+/// method without a name.
 fn want_of(launch: &LoginLaunch, driver: ProviderDriverKind) -> Want {
     match launch.method {
-        Some(LoginMethodKind::EnvVar) => launch
-            .env_var
-            .clone()
-            .or_else(|| driver.default_api_key_env().map(str::to_owned))
-            .map_or(Want::Key, Want::Env),
+        Some(LoginMethodKind::EnvVar) => launch.env_var.clone().map_or(Want::Key, Want::Env),
         Some(LoginMethodKind::ApiKey) if driver != ProviderDriverKind::PiRpc => Want::Key,
         _ if driver.family() == liftgate_types::provider::ProviderFamily::StatelessHttp => {
             Want::Default

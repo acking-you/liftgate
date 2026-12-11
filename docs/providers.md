@@ -169,9 +169,10 @@ lg cx -P pi                                    # Codex on Pi's models
   context files and project files are off. A bridge extension Liftgate writes
   (`~/.liftgate/pi/liftgate-bridge.mjs`) registers the harness's tools and system prompt in the
   session; a tool call waits in Pi until the harness ran the tool.
-- **Errors.** Pi's automatic retries are off, so a `429` comes back at once. Pi reports failures
-  as text, and they are classed from its wording (rate limit, quota, context overflow, sign-in,
-  unavailable) for routing and failover.
+- **Errors.** Each retry Pi starts is stopped before it sends anything, so a `429` comes back at
+  once (your Pi settings are never changed). Pi reports failures as text, and they are classed
+  from its wording (plan or balance used up, rate limit, context overflow, sign-in, unavailable)
+  for routing and failover. A context overflow Pi recovers from by compacting is not an error.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard

@@ -106,6 +106,8 @@ pub enum DialectSessionHandle {
         sync: PiSync,
         /// Whether the session's system prompt reached the bridge.
         synced_system: bool,
+        /// The hash of the tool list the bridge last registered.
+        synced_tools: u64,
     },
 }
 
@@ -851,6 +853,7 @@ pub async fn resume_suspended_session_step<F, Fut>(
     suspended: DialectTurnOutcome,
     tool_outputs: &[ResumedToolOutput],
     trailing_user_note: Option<&str>,
+    dynamic_tools: &[StatefulClientToolSpec],
     events_tx: &mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
     external_mcp_suspend: &mut watch::Receiver<bool>,
     on_tool_call: &mut F,
@@ -914,9 +917,11 @@ where
         DialectTurnOutcome::SuspendedPiTools { pending } => {
             pi::resume_pi_tools(
                 peer,
+                handle,
                 pending,
                 tool_outputs,
                 trailing_user_note,
+                dynamic_tools,
                 custom_tool_names,
                 events_tx,
                 on_tool_call,

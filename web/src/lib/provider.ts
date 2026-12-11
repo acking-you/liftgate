@@ -179,6 +179,40 @@ export function loginCommand(id: string, driver: ProviderDriverKind, withoutKey:
   return `lg provider login ${id}${cliLogin ? " --cli" : ""}`;
 }
 
+/**
+ * The `lg provider login` that does what a dashboard sign-in was asked to (the method, Pi's
+ * provider, the variable), for the gateway host when the page cannot run it.
+ */
+export function signInCommand({
+  id,
+  driver,
+  isNew,
+  method,
+  upstream,
+  envVar,
+}: {
+  id: string;
+  driver: ProviderDriverKind;
+  isNew: boolean;
+  method: string;
+  upstream?: string;
+  envVar?: string;
+}): string {
+  const parts = ["lg provider login", id];
+  if (isNew) parts.push("--driver", driver);
+  if (driver === "pi_rpc") {
+    parts.push("--pi-provider", upstream || "<provider>");
+    if (method === "api_key") parts.push("--pi-api-key");
+    else if (method === "cli_device_code") parts.push("--no-browser");
+  } else if (method === "env_var") {
+    parts.push("--env", envVar || "<VAR>");
+  } else if (method === "cli_oauth" || method === "cli_device_code") {
+    if (CLI_LOGIN_DRIVERS.has(driver)) parts.push("--cli");
+    if (method === "cli_device_code") parts.push("--no-browser");
+  }
+  return parts.join(" ");
+}
+
 /** Whether this kind of instance signs in through its CLI's own account flow (Grok Bot: Cursor sign-in). */
 export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source">): boolean {
   if (p.driver === "grok_bot") return !p.auth_source.startsWith("env:");

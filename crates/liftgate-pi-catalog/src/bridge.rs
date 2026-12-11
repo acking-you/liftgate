@@ -107,5 +107,9 @@ export default function liftgatePiRpcBridge(pi) {
   pi.on("before_agent_start", async () =>
     systemOverride.length > 0 ? { systemPrompt: systemOverride } : undefined,
   );
+
+  // Every model call is the caller's: no idle prompt-cache refreshes, which nobody would count
+  // and which would go on after a caller left a turn waiting on its tools.
+  pi.on("cache_warming_decision", () => ({ action: "stop" }));
 }
 "#;

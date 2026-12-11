@@ -40,8 +40,10 @@ impl std::fmt::Debug for PiSync {
 }
 
 /// Opens a session on a newly started `pi --mode rpc`: the model (the requested one, else the
-/// one Pi has selected, else the first listed), retries off so a 429 comes back at once, the
-/// bridge confirmed loaded, and the session's system prompt and tools handed over.
+/// one Pi has selected, else the first listed), the bridge confirmed loaded, and the session's
+/// system prompt and tools handed over. Pi's own retries are stopped as each one starts (see
+/// [`pump_pi_turn`]), never switched off: `set_auto_retry` saves the setting, which for an
+/// instance in Pi's default directory is the user's own `settings.json`.
 pub(super) async fn start_pi_session(
     peer: &StdioRpcPeer,
     input: &StatefulTurnInput,
@@ -75,9 +77,6 @@ pub(super) async fn start_pi_session(
             refusal: None,
         })?;
 
-    // Pi retries a 429 on its own by default; the gateway answers it at once instead.
-    peer.pi_command("set_auto_retry", &json!({ "enabled": false }))
-        .await?;
     peer.pi_command(
         "set_model",
         &json!({ "provider": selected.provider, "modelId": selected.id }),
@@ -94,17 +93,8 @@ pub(super) async fn start_pi_session(
         .as_deref()
         .map(str::trim)
         .unwrap_or_default();
-    let tools: Vec<Value> = input
-        .dynamic_tools
-        .iter()
-        .map(|t| {
-            json!({
-                "name": t.name,
-                "description": t.description,
-                "input_schema": t.input_schema,
-            })
-        })
-        .collect();
+    let tools = bridge_tools(&input.dynamic_tools);
+    let synced_tools = tools_hash(&tools);
     lg_sync(
         peer,
         &mut sync,
@@ -124,6 +114,7 @@ pub(super) async fn start_pi_session(
         available_models: available,
         sync,
         synced_system: !system.is_empty(),
+        synced_tools,
     })
 }
 
@@ -202,16 +193,24 @@ where
         let _ = peer.pi_command("abort", &json!({})).await;
         return Err(pi_protocol_error("pi did not start a run for the prompt"));
     }
-    pump_pi_turn(peer, custom_tool_names, events_tx, on_tool_call).await
+    pump_pi_turn(peer, Vec::new(), custom_tool_names, events_tx, on_tool_call).await
 }
 
 /// Answers every suspended tool call with the caller's output (or says the caller did not run
-/// it), the user's follow-up riding on the last one, and streams the rest of the turn.
+/// it), the user's follow-up riding on the last one, and streams the rest of the turn. A tool
+/// list that changed since the run started reaches the bridge first, so the run's next model
+/// call (and the session's later turns, which the pool now matches by the new list) has it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one resumed step's inputs, passed through from the dialect dispatch"
+)]
 pub(super) async fn resume_pi_tools<F, Fut>(
     peer: &StdioRpcPeer,
+    handle: &mut DialectSessionHandle,
     pending: Vec<PendingRpcToolCall>,
     tool_outputs: &[ResumedToolOutput],
     trailing_user_note: Option<&str>,
+    dynamic_tools: &[StatefulClientToolSpec],
     custom_tool_names: &HashSet<String>,
     events_tx: &mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
     on_tool_call: &mut F,
@@ -220,6 +219,21 @@ where
     F: FnMut(String, Value) -> Fut + Send,
     Fut: Future<Output = DynamicToolDisposition> + Send,
 {
+    let DialectSessionHandle::PiRpc {
+        sync, synced_tools, ..
+    } = handle
+    else {
+        return Err(pi_protocol_error("not a pi session"));
+    };
+    let tools = bridge_tools(dynamic_tools);
+    let hash = tools_hash(&tools);
+    let backlog = if hash == *synced_tools {
+        Vec::new()
+    } else {
+        let backlog = lg_sync(peer, sync, json!({ "tools": tools })).await?;
+        *synced_tools = hash;
+        backlog
+    };
     let last = pending.len().saturating_sub(1);
     for (idx, call) in pending.into_iter().enumerate() {
         let (mut output, is_error, images) =
@@ -255,7 +269,7 @@ where
         };
         peer.send_pi_ui_response(ui_id, Some(&reply)).await?;
     }
-    pump_pi_turn(peer, custom_tool_names, events_tx, on_tool_call).await
+    pump_pi_turn(peer, backlog, custom_tool_names, events_tx, on_tool_call).await
 }
 
 /// Leaves a turn whose tool calls the caller will not answer: each dialog cancelled (the tools
@@ -269,9 +283,13 @@ pub(super) async fn abandon_pi_tools(peer: &StdioRpcPeer, pending: Vec<PendingRp
     let _ = peer.pi_command("abort", &json!({})).await;
 }
 
-/// Streams a run until Pi settles it or suspends it on the caller's tools.
+/// Streams a run until Pi settles it or suspends it on the caller's tools. A retry Pi starts is
+/// stopped during its backoff, before it sends anything, so a 429 comes back at once; an answer
+/// after a failure is Pi recovering on its own (compacting after an overflow), and the failure no
+/// longer stands.
 async fn pump_pi_turn<F, Fut>(
     peer: &StdioRpcPeer,
+    backlog: Vec<RpcInboundMessage>,
     custom_names: &HashSet<String>,
     events_tx: &mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
     on_tool_call: &mut F,
@@ -283,9 +301,12 @@ where
     let mut suspended: Vec<PendingRpcToolCall> = Vec::new();
     let mut failure: Option<StatefulRpcError> = None;
     let mut stop_reason = "end_turn";
+    let mut backlog = backlog.into_iter();
 
     loop {
-        let next = if suspended.is_empty() {
+        let next = if let Some(read_earlier) = backlog.next() {
+            Some(read_earlier)
+        } else if suspended.is_empty() {
             peer.next_inbound().await
         } else if let Some(queued) = peer.try_next_inbound().await {
             Some(queued)
@@ -342,7 +363,6 @@ where
                     let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(usage))).await;
                 }
                 match message.get("stopReason").and_then(Value::as_str) {
-                    Some("length") => stop_reason = "max_tokens",
                     Some("error") => {
                         let text = message
                             .get("errorMessage")
@@ -350,7 +370,28 @@ where
                             .unwrap_or("the provider failed the turn");
                         failure = Some(classify_pi_error(text));
                     }
-                    _ => stop_reason = "end_turn",
+                    Some("length") => {
+                        failure = None;
+                        stop_reason = "max_tokens";
+                    }
+                    _ => {
+                        failure = None;
+                        stop_reason = "end_turn";
+                    }
+                }
+            }
+            "auto_retry_start" => {
+                peer.pi_command("abort_retry", &json!({})).await?;
+            }
+            "compaction_end" => {
+                // Summarizing the history is one of the turn's model calls too.
+                if let Some(usage) = msg
+                    .params
+                    .get("result")
+                    .and_then(|result| result.get("usage"))
+                    .and_then(parse_pi_usage)
+                {
+                    let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(usage))).await;
                 }
             }
             "extension_ui_request" => {
@@ -433,12 +474,13 @@ where
 }
 
 /// Hands the bridge `fields` (`systemPrompt`, `tools`) through `/lg_sync`, and waits for its
-/// acknowledgement: a sync the bridge did not apply is an error, never a silent default.
+/// acknowledgement: a sync the bridge did not apply is an error, never a silent default. What
+/// else Pi sent meanwhile is returned in order, for a run in progress to take next.
 async fn lg_sync(
     peer: &StdioRpcPeer,
     sync: &mut PiSync,
     mut fields: Value,
-) -> Result<(), StatefulRpcError> {
+) -> Result<Vec<RpcInboundMessage>, StatefulRpcError> {
     let nonce = sync.next_nonce;
     sync.next_nonce = sync.next_nonce.saturating_add(1);
     if let Some(obj) = fields.as_object_mut() {
@@ -457,15 +499,17 @@ async fn lg_sync(
         ));
     }
     // The bridge acknowledges before Pi answers the command, so its notice is already queued.
+    let mut others = Vec::new();
     while let Some(msg) = peer.try_next_inbound().await {
         let Some(ack) = sync_ack(&msg) else {
+            others.push(msg);
             continue;
         };
         if ack.get(PI_RPC_SYNC_ACK_KEY).and_then(Value::as_u64) != Some(nonce) {
             continue;
         }
         if ack.get("ok").and_then(Value::as_bool) == Some(true) {
-            return Ok(());
+            return Ok(others);
         }
         let why = ack
             .get("error")
@@ -513,6 +557,30 @@ async fn ensure_bridge_loaded(peer: &StdioRpcPeer) -> Result<(), StatefulRpcErro
             "pi did not load Liftgate's bridge extension (`/lg_sync` is missing)",
         ))
     }
+}
+
+/// The caller's tools as the bridge registers them.
+fn bridge_tools(tools: &[StatefulClientToolSpec]) -> Vec<Value> {
+    tools
+        .iter()
+        .map(|t| {
+            json!({
+                "name": t.name,
+                "description": t.description,
+                "input_schema": t.input_schema,
+            })
+        })
+        .collect()
+}
+
+/// A hash of a tool list, to tell whether the bridge has it.
+fn tools_hash(tools: &[Value]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for tool in tools {
+        tool.to_string().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Sets the thinking level. A model without levels refuses it, and the turn runs as the model

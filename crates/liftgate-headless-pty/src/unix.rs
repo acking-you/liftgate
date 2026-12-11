@@ -126,11 +126,13 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
         pgid: libc::pid_t::try_from(child.id()).unwrap_or(0),
     });
     let (events_tx, events_rx) = mpsc::unbounded_channel::<PtyEvent>();
+    let unread = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (exit_tx, exit_rx) = oneshot::channel::<io::Result<i32>>();
     let overflow_killer = Arc::clone(&killer);
     let started = super::spawn_output_reader(
         File::from(master),
         events_tx,
+        Arc::clone(&unread),
         cfg.max_output_bytes.max(4096),
         move || overflow_killer.kill_now(),
     )
@@ -143,17 +145,22 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
             })
             .map(drop)
     });
-    if let Err(source) = started {
-        killer.kill_now();
-        return Err(HeadlessPtyError::Spawn {
-            program: cfg.program.display().to_string(),
-            source,
-        });
-    }
+    let started = started.and_then(|()| super::spawn_input_writer(File::from(master_write)));
+    let input = match started {
+        Ok(input) => input,
+        Err(source) => {
+            killer.kill_now();
+            return Err(HeadlessPtyError::Spawn {
+                program: cfg.program.display().to_string(),
+                source,
+            });
+        }
+    };
 
     Ok(HeadlessPtySession {
-        writer: Mutex::new(Some(File::from(master_write))),
+        input: Mutex::new(Some(input)),
         events_rx,
+        unread,
         exit_rx: Some(exit_rx),
         stopped: AtomicBool::new(false),
         killer,

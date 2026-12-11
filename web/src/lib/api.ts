@@ -141,14 +141,14 @@ export interface GatewayClient {
   /** Copies an instance under a new ID that signs in to the same account. */
   forkProvider(providerId: string, fork?: { new_id?: string; display_name?: string }): Promise<{ provider_id: string }>;
   /**
-   * Opens `lg provider login` in a terminal on the gateway host for an instance, or for a new
-   * one of `driver` (created only once its sign-in succeeds); follow it with `loginStatus`.
+   * Starts the sign-in of an instance, or of a new one of `driver` (created only once its sign-in
+   * succeeds), which the gateway runs itself; follow it with `loginStatus`.
    */
   startLogin(request: StartLoginRequest): Promise<LoginStarted>;
   loginStatus(session: string): Promise<LoginStatus>;
   submitLoginInput(session: string, payload: { prompt_seq?: number; value: string }): Promise<{ ok: boolean }>;
   /** Cancels a sign-in; a new instance it was signing in is never created. */
-  cancelLogin(session: string): Promise<LoginStatus>;
+  cancelLogin(session: string, options?: { keepalive?: boolean }): Promise<LoginStatus>;
   loginMetrics(): Promise<LoginMetricsReport>;
   piCatalog(providerId?: string): Promise<PiCatalogResponse>;
   piLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }>;
@@ -339,13 +339,14 @@ export class HttpGatewayClient implements GatewayClient {
 
   private async request<T>(
     path: string,
-    init?: { method?: string; body?: unknown; headers?: Record<string, string> },
+    init?: { method?: string; body?: unknown; headers?: Record<string, string>; keepalive?: boolean },
   ): Promise<T> {
     const hasBody = init?.body !== undefined;
     const resp = await fetch(`${this.base}${path}`, {
       method: init?.method ?? "GET",
       headers: { ...this.headers(hasBody), ...init?.headers },
       body: hasBody ? JSON.stringify(init?.body) : undefined,
+      keepalive: init?.keepalive,
     });
     if (!resp.ok) throw await failureOf(resp);
     return (await resp.json()) as T;
@@ -569,8 +570,13 @@ export class HttpGatewayClient implements GatewayClient {
       body: payload,
     });
   }
-  cancelLogin(session: string): Promise<LoginStatus> {
-    return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}`, { method: "DELETE", headers: { "X-Liftgate-Client": "dashboard" } });
+  /** `keepalive` lets the cancel outlive the page (sent while it unloads). */
+  cancelLogin(session: string, { keepalive = false }: { keepalive?: boolean } = {}): Promise<LoginStatus> {
+    return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}`, {
+      method: "DELETE",
+      headers: { "X-Liftgate-Client": "dashboard" },
+      keepalive,
+    });
   }
   loginMetrics(): Promise<LoginMetricsReport> {
     return this.request("/api/telemetry/providers/login-metrics", { headers: { "X-Liftgate-Client": "dashboard" } });

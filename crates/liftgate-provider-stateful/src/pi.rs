@@ -54,23 +54,20 @@ pub fn classify_pi_error(text: &str) -> StatefulRpcError {
     let has = |needle: &str| lower.contains(needle);
     let status = |code: &str| has_status(&lower, code);
 
-    // Pi reads these as throttling, never as an overflow.
-    if has("rate limit")
+    // Before throttling, as Pi orders them: providers send most of these as a 429.
+    let kind = if has("is not available on the google ai ultra plan") {
+        // A model the plan does not include: the request is refused, not the instance.
+        UpstreamFailure::InvalidRequest
+    } else if is_plan_limit(&lower) {
+        UpstreamFailure::QuotaExhausted
+    } else if has("rate limit")
         || has("rate_limit")
         || has("too many requests")
         || has("resource_exhausted")
         || status("429")
     {
+        // Pi reads these as throttling, never as an overflow.
         return StatefulRpcError::RateLimited { code: 429, message };
-    }
-    let kind = if has("insufficient_quota")
-        || has("quota exceeded")
-        || has("exceeded your current quota")
-        || has("usage limit")
-        || has("credit balance is too low")
-        || has("monthly allowance")
-    {
-        UpstreamFailure::QuotaExhausted
     } else if has("prompt is too long")
         || has("prompt too long")
         || has("context window")
@@ -129,6 +126,62 @@ pub fn classify_pi_error(text: &str) -> StatefulRpcError {
         message,
         refusal: None,
     }
+}
+
+/// A plan, budget or balance used up, which resets in hours rather than seconds: Pi's own list
+/// (`NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN` in pi-ai's `utils/retry.js`), with the wording
+/// other providers use for the same.
+fn is_plan_limit(lower: &str) -> bool {
+    const PHRASES: [&str; 15] = [
+        "gousagelimiterror",
+        "freeusagelimiterror",
+        "monthly usage limit reached",
+        "available balance",
+        "insufficient_quota",
+        "out of budget",
+        "quota exceeded",
+        "exceeded your current quota",
+        "billing",
+        "credit balance is too low",
+        "subscription_sharing_usage_limit_exceeded",
+        "subscription_sharing_workplace_individual_usage_limit_exceeded",
+        "monthly google ai ultra allowance reached",
+        "allowance reached",
+        "usage limit reached",
+    ];
+    PHRASES.iter().any(|p| lower.contains(p)) || reached_allowance(lower) || zhipu_plan_limit(lower)
+}
+
+/// Google's own allowance wording: `reached your monthly … allowance` (or `limit`), or
+/// `reached today's … limit`.
+fn reached_allowance(lower: &str) -> bool {
+    ["reached your monthly ", "reached today's "]
+        .iter()
+        .any(|lead| {
+            lower.match_indices(lead).any(|(at, _)| {
+                lower
+                    .get(at.saturating_add(lead.len())..)
+                    .is_some_and(|rest| rest.contains("allowance") || rest.contains("limit"))
+            })
+        })
+}
+
+/// Zhipu / Z.ai error code 1308 (`"code": 1308` or `"code":"1308"`): the plan's limit, sent as a
+/// 429.
+fn zhipu_plan_limit(lower: &str) -> bool {
+    lower.match_indices("\"code\"").any(|(at, key)| {
+        let Some(rest) = lower.get(at.saturating_add(key.len())..) else {
+            return false;
+        };
+        let Some(value) = rest.trim_start().strip_prefix(':') else {
+            return false;
+        };
+        let value = value.trim_start();
+        let value = value.strip_prefix('"').unwrap_or(value);
+        value
+            .strip_prefix("1308")
+            .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_digit()))
+    })
 }
 
 /// Whether `lower` names HTTP status `code` as a number of its own (`429`, `(429)`,

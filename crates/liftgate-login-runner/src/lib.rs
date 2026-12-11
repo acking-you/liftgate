@@ -25,6 +25,8 @@ pub const DEFAULT_LOGIN_SESSION_TIMEOUT: Duration = Duration::from_secs(15 * 60)
 
 /// How often a running sign-in looks for a cancel mark another process wrote.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
+/// How long the terminal is still read after the CLI exits, for what it printed last.
+const EXIT_DRAIN: Duration = Duration::from_millis(500);
 
 /// An answer the page sent for a session's open prompt. Held in memory only.
 #[derive(Clone)]
@@ -392,7 +394,11 @@ pub async fn run_headless_cli_login(
         err
     };
 
-    // The terminal, until it closes.
+    // The terminal, until it closes or a moment after the CLI exits: a process the CLI left
+    // behind (or a descriptor another process inherited) can keep it open long after.
+    let mut exit = pty.take_exit();
+    let mut exited = None;
+    let mut drain_until = None;
     loop {
         tokio::select! {
             biased;
@@ -402,7 +408,16 @@ pub async fn run_headless_cli_login(
                     return Err(HeadlessLoginError::Cancelled);
                 }
             }
-            () = tokio::time::sleep_until(deadline) => return Err(timed_out(status, challenge_at)),
+            () = tokio::time::sleep_until(drain_until.unwrap_or(deadline)) => {
+                if drain_until.is_some() {
+                    break;
+                }
+                return Err(timed_out(status, challenge_at));
+            }
+            code = exit.code(), if exited.is_none() => {
+                exited = Some(code);
+                drain_until = Some((tokio::time::Instant::now() + EXIT_DRAIN).min(deadline));
+            }
             answer = guard.input_rx.recv() => {
                 let (Some(answer), Some(open)) = (answer, status.prompt.clone()) else {
                     continue;
@@ -504,18 +519,21 @@ pub async fn run_headless_cli_login(
 
     // The terminal closed; the CLI may still run (it can detach from its terminal), so cancel and
     // the deadline still apply while it exits.
-    let exited = loop {
-        tokio::select! {
-            biased;
-            () = &mut cancelled => return Err(HeadlessLoginError::Cancelled),
-            _ = poll.tick() => {
-                if login::is_cancelled(state_root, session) {
-                    return Err(HeadlessLoginError::Cancelled);
+    let exited = match exited {
+        Some(exited) => exited,
+        None => loop {
+            tokio::select! {
+                biased;
+                () = &mut cancelled => return Err(HeadlessLoginError::Cancelled),
+                _ = poll.tick() => {
+                    if login::is_cancelled(state_root, session) {
+                        return Err(HeadlessLoginError::Cancelled);
+                    }
                 }
+                () = tokio::time::sleep_until(deadline) => return Err(timed_out(status, challenge_at)),
+                exited = exit.code() => break exited,
             }
-            () = tokio::time::sleep_until(deadline) => return Err(timed_out(status, challenge_at)),
-            exited = pty.wait() => break exited,
-        }
+        },
     };
     let code = match exited {
         Ok(code) => code,

@@ -474,9 +474,11 @@ impl<H: SignInHost> LoginRun<'_, H> {
             }
         }
         let proxy = reg.effective_proxy_for(&profile);
+        let made_instance_dir = made_dir.dir.is_some();
         self.session.update(|status| {
             status.metrics.proxy_used = proxy.is_some();
             status.metrics.isolated_state_dir = dir.is_some();
+            status.made_instance_dir = made_instance_dir;
         });
         // From here on the directory is this sign-in's to fill, or to remove when it fails.
         self.session.record(LoginState::SigningIn, None);
@@ -517,6 +519,12 @@ impl<H: SignInHost> LoginRun<'_, H> {
                 profile.auth.summary_label()
             }
         };
+        // `testing` is past cancelling: a cancel from now on is answered with it. Recorded before
+        // the last check, so a cancel either lands before it (and nothing is kept) or is
+        // answered `testing` (and the sign-in stands, unless the check below still catches it).
+        if self.request.test {
+            self.session.record(LoginState::Testing, None);
+        }
         if self.session.cancelled() {
             return Err(CliError::LoginCancelled { id: id.to_string() });
         }
@@ -527,7 +535,7 @@ impl<H: SignInHost> LoginRun<'_, H> {
             if !created {
                 return Err(CliError::ProviderExists { id: id.to_string() });
             }
-            // A cancel that lands while the instance is saved takes it out again.
+            // A cancel signalled while the instance was saved takes it out again.
             if self.session.cancelled() {
                 let _ = reg.remove_provider(&id);
                 let _ = self.host.sync(&id).await;
@@ -548,7 +556,6 @@ impl<H: SignInHost> LoginRun<'_, H> {
         let mut sync = self.host.sync(&id).await;
         let mut note = None;
         let test = if self.request.test {
-            self.session.record(LoginState::Testing, None);
             let started = std::time::Instant::now();
             let row = self.host.test(&id).await;
             let models = row.report.as_ref().and_then(|r| r.models_discovered);

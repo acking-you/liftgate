@@ -51,6 +51,8 @@ export function ProvidersView({
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [adding, setAdding] = useState(false);
   const [signInTarget, setSignInTarget] = useState<SignInDialogTarget | null>(null);
+  /** Counts finished sign-ins, so that what an instance's own sign-ins decide is read again. */
+  const [signIns, setSignIns] = useState(0);
   const [metricsOpen, setMetricsOpen] = useState(false);
   const [forking, setForking] = useState<ProviderTelemetrySummary | null>(null);
   const [deleting, setDeleting] = useState<ProviderTelemetrySummary | null>(null);
@@ -212,6 +214,7 @@ export function ProvidersView({
           p={shown}
           origin={client.origin}
           busy={busy}
+          signIns={signIns}
           usage={usage.get(shown.id)}
           clients={clients.get(shown.id) ?? []}
           onMakeDefault={() => makeDefault(shown.id, active?.id)}
@@ -243,7 +246,10 @@ export function ProvidersView({
       <WebSignInDialog
         target={signInTarget}
         onClose={() => setSignInTarget(null)}
-        onCompleted={reveal}
+        onCompleted={(id) => {
+          setSignIns((n) => n + 1);
+          reveal(id);
+        }}
       />
       <LoginMetricsSheet open={metricsOpen} onOpenChange={setMetricsOpen} />
       <ForkDialog

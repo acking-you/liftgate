@@ -226,7 +226,23 @@ pub struct RpcInboundMessage {
     pub params: Value,
 }
 
-type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, StatefulRpcError>>>>;
+type Waiter = oneshot::Sender<Result<Value, StatefulRpcError>>;
+
+/// The requests waiting on a response, and whether the reader has stopped: once it has, no
+/// response will come, so a new request fails at once instead of waiting forever.
+#[derive(Default)]
+struct Pending {
+    reader_gone: bool,
+    waiters: HashMap<u64, Waiter>,
+}
+
+type PendingMap = Mutex<Pending>;
+
+fn lock_pending(pending: &PendingMap) -> std::sync::MutexGuard<'_, Pending> {
+    pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Active JSON-RPC 2.0 duplex session backed by either a child process or an async test stream.
 pub struct StdioRpcPeer {
@@ -315,7 +331,7 @@ impl StdioRpcPeer {
     {
         let (write_tx, mut write_rx) = mpsc::channel::<Bytes>(128);
         let (inbound_tx, inbound_rx) = mpsc::channel::<RpcInboundMessage>(256);
-        let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
+        let pending: Arc<PendingMap> = Arc::new(Mutex::new(Pending::default()));
         let cancel = CancellationToken::new();
         let cancel_writer = cancel.clone();
         let cancel_reader = cancel.clone();
@@ -357,10 +373,7 @@ impl StdioRpcPeer {
                         if framing == RpcFraming::PiJsonl {
                             match pi_record(trimmed) {
                                 PiRecord::Response { id, outcome } => {
-                                    let waiter = match pending_reader.lock() {
-                                        Ok(mut map) => map.remove(&id),
-                                        Err(poisoned) => poisoned.into_inner().remove(&id),
-                                    };
+                                    let waiter = lock_pending(&pending_reader).waiters.remove(&id);
                                     if let Some(waiter) = waiter {
                                         let _ = waiter.send(outcome);
                                     }
@@ -389,10 +402,7 @@ impl StdioRpcPeer {
                         } else if let Some(id_val) = frame.id
                             && let Some(id_num) = id_val.as_u64()
                         {
-                            let tx_opt = match pending_reader.lock() {
-                                Ok(mut map) => map.remove(&id_num),
-                                Err(poisoned) => poisoned.into_inner().remove(&id_num),
-                            };
+                            let tx_opt = lock_pending(&pending_reader).waiters.remove(&id_num);
                             if let Some(waiter) = tx_opt {
                                 let outcome = if let Some(err) = frame.error {
                                     Err(rpc_error(&err))
@@ -405,11 +415,11 @@ impl StdioRpcPeer {
                     }
                 }
             }
-            let waiters: Vec<oneshot::Sender<Result<Value, StatefulRpcError>>> =
-                match pending_reader.lock() {
-                    Ok(mut map) => map.drain().map(|(_, w)| w).collect(),
-                    Err(poisoned) => poisoned.into_inner().drain().map(|(_, w)| w).collect(),
-                };
+            let waiters: Vec<Waiter> = {
+                let mut pending = lock_pending(&pending_reader);
+                pending.reader_gone = true;
+                pending.waiters.drain().map(|(_, w)| w).collect()
+            };
             for w in waiters {
                 let _ = w.send(Err(StatefulRpcError::ChannelClosed));
             }
@@ -426,10 +436,29 @@ impl StdioRpcPeer {
         }
     }
 
-    /// Returns `true` when the underlying child stdin channel has closed.
+    /// Returns `true` once the child can no longer answer: its stdin channel has closed, or its
+    /// output has ended (it exited, or its output broke).
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.tx.is_closed()
+        self.tx.is_closed() || lock_pending(&self.pending).reader_gone
+    }
+
+    /// Registers request `id`'s waiter, unless the reader has stopped.
+    fn register(
+        &self,
+        id: u64,
+    ) -> Result<oneshot::Receiver<Result<Value, StatefulRpcError>>, StatefulRpcError> {
+        let (tx, rx) = oneshot::channel();
+        let mut pending = lock_pending(&self.pending);
+        if pending.reader_gone {
+            return Err(StatefulRpcError::ChannelClosed);
+        }
+        pending.waiters.insert(id, tx);
+        Ok(rx)
+    }
+
+    fn unregister(&self, id: u64) {
+        lock_pending(&self.pending).waiters.remove(&id);
     }
 
     /// Dispatches a JSON-RPC 2.0 request and returns a `'static` response receiver so callers
@@ -440,15 +469,7 @@ impl StdioRpcPeer {
         params: &P,
     ) -> Result<oneshot::Receiver<Result<Value, StatefulRpcError>>, StatefulRpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        match self.pending.lock() {
-            Ok(mut map) => {
-                map.insert(id, tx);
-            }
-            Err(poisoned) => {
-                poisoned.into_inner().insert(id, tx);
-            }
-        }
+        let rx = self.register(id)?;
 
         let payload = serde_json::json!({
             "jsonrpc": "2.0",
@@ -459,14 +480,7 @@ impl StdioRpcPeer {
         let mut encoded = serde_json::to_vec(&payload)?;
         encoded.push(b'\n');
         if self.tx.send(Bytes::from(encoded)).await.is_err() {
-            match self.pending.lock() {
-                Ok(mut map) => {
-                    map.remove(&id);
-                }
-                Err(poisoned) => {
-                    poisoned.into_inner().remove(&id);
-                }
-            }
+            self.unregister(id);
             return Err(StatefulRpcError::ChannelClosed);
         }
         Ok(rx)
@@ -547,16 +561,9 @@ impl StdioRpcPeer {
         let mut encoded = serde_json::to_vec(&Value::Object(record))?;
         encoded.push(b'\n');
 
-        let (tx, rx) = oneshot::channel();
-        match self.pending.lock() {
-            Ok(mut map) => map.insert(id, tx),
-            Err(poisoned) => poisoned.into_inner().insert(id, tx),
-        };
+        let rx = self.register(id)?;
         if self.tx.send(Bytes::from(encoded)).await.is_err() {
-            match self.pending.lock() {
-                Ok(mut map) => map.remove(&id),
-                Err(poisoned) => poisoned.into_inner().remove(&id),
-            };
+            self.unregister(id);
             return Err(StatefulRpcError::ChannelClosed);
         }
         rx.await.map_err(|_| StatefulRpcError::ChannelClosed)?

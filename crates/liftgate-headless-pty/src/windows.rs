@@ -7,7 +7,7 @@
 //! has dropped its end, on overflow).
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -147,10 +147,12 @@ fn command_line(cfg: &HeadlessPtyConfig) -> String {
     }
 }
 
-/// The child's environment block: the gateway's, less `env_remove`, plus `env_set`.
+/// The child's environment block: the gateway's (as the OS holds it, Unicode or not), less
+/// `env_remove`, plus `env_set`.
 fn environment_block(cfg: &HeadlessPtyConfig) -> Vec<u16> {
-    let mut vars: BTreeMap<String, (String, String)> = std::env::vars()
-        .map(|(k, v)| (k.to_ascii_uppercase(), (k, v)))
+    let upper = |key: &OsStr| key.to_string_lossy().to_ascii_uppercase();
+    let mut vars: BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
+        .map(|(k, v)| (upper(&k), (k, v)))
         .collect();
     for key in &cfg.env_remove {
         vars.remove(&key.to_ascii_uppercase());
@@ -162,17 +164,25 @@ fn environment_block(cfg: &HeadlessPtyConfig) -> Vec<u16> {
         ("NO_UPDATE_NOTIFIER", "1"),
     ];
     for (k, v) in fixed {
-        vars.insert(k.to_owned(), (k.to_owned(), v.to_owned()));
+        vars.insert(k.to_owned(), (k.into(), v.into()));
     }
     for (k, v) in &cfg.env_set {
-        vars.insert(k.to_ascii_uppercase(), (k.clone(), v.clone()));
+        vars.insert(k.to_ascii_uppercase(), (k.into(), v.into()));
     }
     let mut block = Vec::new();
     for (k, v) in vars.into_values() {
-        if k.is_empty() || k.contains('=') || k.contains('\0') || v.contains('\0') {
+        let key: Vec<u16> = k.encode_wide().collect();
+        let value: Vec<u16> = v.encode_wide().collect();
+        if key.is_empty()
+            || key.contains(&u16::from(b'='))
+            || key.contains(&0)
+            || value.contains(&0)
+        {
             continue;
         }
-        block.extend(OsStr::new(&format!("{k}={v}")).encode_wide());
+        block.extend(key);
+        block.push(u16::from(b'='));
+        block.extend(value);
         block.push(0);
     }
     block.push(0);
@@ -353,6 +363,7 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
         handles: Mutex::new(Some(Handles { console, job })),
     });
     let (events_tx, events_rx) = mpsc::unbounded_channel::<PtyEvent>();
+    let unread = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (exit_tx, exit_rx) = oneshot::channel::<io::Result<i32>>();
     let overflow_killer = Arc::clone(&killer);
     let exit_killer = Arc::clone(&killer);
@@ -360,6 +371,7 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
     let started = super::spawn_output_reader(
         reader,
         events_tx,
+        Arc::clone(&unread),
         cfg.max_output_bytes.max(4096),
         move || overflow_killer.kill_now(),
     )
@@ -385,18 +397,23 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
             })
             .map(drop)
     });
-    if let Err(source) = started {
-        killer.kill_now();
-        killer.close();
-        return Err(HeadlessPtyError::Spawn {
-            program: cfg.program.display().to_string(),
-            source,
-        });
-    }
+    let started = started.and_then(|()| super::spawn_input_writer(writer));
+    let input = match started {
+        Ok(input) => input,
+        Err(source) => {
+            killer.kill_now();
+            killer.close();
+            return Err(HeadlessPtyError::Spawn {
+                program: cfg.program.display().to_string(),
+                source,
+            });
+        }
+    };
 
     Ok(HeadlessPtySession {
-        writer: Mutex::new(Some(writer)),
+        input: Mutex::new(Some(input)),
         events_rx,
+        unread,
         exit_rx: Some(exit_rx),
         stopped: AtomicBool::new(false),
         killer,

@@ -12,6 +12,7 @@ import {
   LoaderCircle,
   SendHorizontal,
   ShieldCheck,
+  X,
 } from "lucide-react";
 import { CopyButton } from "@/components/CopyButton";
 import { Button, Note, Pill } from "@/components/ui";
@@ -19,34 +20,40 @@ import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { LoginPrompt, LoginState, LoginStatus } from "@/types/telemetry";
+import type { LoginFailureStage, LoginPrompt, LoginState, LoginStatus } from "@/types/telemetry";
 
 const FINAL: ReadonlySet<LoginState> = new Set(["ready", "saved_unverified", "disabled", "failed", "cancelled"]);
 
 /** Nothing follows these states. */
 export const isFinalLogin = (state: LoginState): boolean => FINAL.has(state);
 
-/** Follows a sign-in session (450 ms while awaiting interactive challenges, 1 s otherwise) until final. */
+/**
+ * Follows a sign-in session until it is final: every 450 ms while it waits on the person, every
+ * second while it tests, backing off to 5 s while the gateway does not answer. Only `session`'s
+ * own status is returned, never the one before it.
+ */
 export function useLoginStatus(session: string | null): LoginStatus | null {
   const { client } = useGateway();
-  const [status, setStatus] = useState<LoginStatus | null>(null);
+  const [seen, setSeen] = useState<{ session: string; status: LoginStatus } | null>(null);
   useEffect(() => {
-    setStatus(null);
     if (!session) return;
     let stopped = false;
     let timer: number | undefined;
+    let misses = 0;
     const tick = async (): Promise<void> => {
-      let fast = true;
+      let delay: number;
       try {
         const next = await client.loginStatus(session);
         if (stopped) return;
-        setStatus(next);
+        misses = 0;
+        setSeen({ session, status: next });
         if (isFinalLogin(next.state)) return;
-        fast = next.state === "waiting" || next.state === "signing_in";
+        delay = next.state === "waiting" || next.state === "signing_in" ? 450 : 1000;
       } catch {
-        // Transient network hiccup; retry on next poll.
+        misses += 1;
+        delay = Math.min(5000, 450 * 2 ** misses);
       }
-      if (!stopped) timer = window.setTimeout(() => void tick(), fast ? 450 : 1000);
+      if (!stopped) timer = window.setTimeout(() => void tick(), delay);
     };
     void tick();
     return () => {
@@ -54,38 +61,70 @@ export function useLoginStatus(session: string | null): LoginStatus | null {
       if (timer !== undefined) window.clearTimeout(timer);
     };
   }, [session, client]);
-  return status;
+  return seen !== null && seen.session === session ? seen.status : null;
 }
 
-function StepBar({ state }: { state: LoginState }): React.JSX.Element {
+/**
+ * The step a sign-in that ended without being ready stopped at (Prepare, Authorize or Verify),
+ * from the stage its metrics name; `null` while it runs or once it is ready.
+ */
+function stoppedAt(state: LoginState, stage: LoginFailureStage | null | undefined): number | null {
+  if (state === "ready" || !isFinalLogin(state)) return null;
+  switch (stage) {
+    case "preflight":
+    case "spawn":
+      return 0;
+    case "challenge":
+    case "user_auth":
+    case "token_exchange":
+      return 1;
+    case "sign_in_verify":
+    case "connectivity_probe":
+      return 2;
+    default:
+      // Saved, so the test failed or never finished; otherwise the sign-in itself stopped.
+      return state === "disabled" || state === "saved_unverified" ? 2 : 1;
+  }
+}
+
+function StepBar({
+  state,
+  stage,
+}: {
+  state: LoginState;
+  stage: LoginFailureStage | null | undefined;
+}): React.JSX.Element {
   const { m } = useI18n();
-  const s = m.providers.signIn.steps;
+  const t = m.providers.signIn;
+  const s = t.steps;
+  const stopped = stoppedAt(state, stage);
   const activeIdx =
-    state === "waiting"
-      ? 0
-      : state === "signing_in"
-        ? 1
-        : state === "testing"
-          ? 2
-          : 3;
-  const failed = state === "failed" || state === "disabled" || state === "cancelled";
+    stopped ?? (state === "waiting" ? 0 : state === "signing_in" ? 1 : state === "testing" ? 2 : 3);
+  // A cancel is the person's choice and a saved but untested sign-in a warning, not a failure.
+  const stopTone =
+    state === "cancelled"
+      ? "border-line-strong bg-sunken text-fg-3"
+      : state === "saved_unverified"
+        ? "border-warn/30 bg-warn/10 text-warn"
+        : "border-err/30 bg-err/10 text-err";
   const labels = [s.prepare, s.auth, s.verify, s.done];
 
   return (
-    <ol className="m-0 grid list-none grid-cols-4 gap-1.5 p-0" aria-label="Sign-in steps">
+    <ol className="m-0 grid list-none grid-cols-4 gap-1.5 p-0" aria-label={t.stepsLabel}>
       {labels.map((label, idx) => {
-        const done = idx < activeIdx || (idx === 3 && state === "ready");
+        const done = state === "ready" || idx < activeIdx;
+        const stop = idx === stopped;
         const current = idx === activeIdx && !isFinalLogin(state);
-        const bad = idx === 3 && failed;
         return (
           <li
             key={label}
+            aria-current={current ? "step" : undefined}
             className={cn(
               "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors",
               done
                 ? "border-ok/30 bg-ok/10 text-ok"
-                : bad
-                  ? "border-err/30 bg-err/10 text-err"
+                : stop
+                  ? stopTone
                   : current
                     ? "border-accent-solid bg-accent-soft text-accent"
                     : "border-line bg-sunken/50 text-fg-4",
@@ -94,6 +133,8 @@ function StepBar({ state }: { state: LoginState }): React.JSX.Element {
             <span className="inline-grid size-4 shrink-0 place-items-center rounded-full text-[10px]">
               {done ? (
                 <Check className="size-3" />
+              ) : stop ? (
+                <X className="size-3" />
               ) : current ? (
                 <LoaderCircle className="size-3 animate-spin motion-reduce:animate-none" />
               ) : (
@@ -192,7 +233,11 @@ function InteractivePromptBox({
             </button>
           ))}
         </div>
-        {err && <p className="m-0 text-[12px] text-err">{err}</p>}
+        {err && (
+          <p role="alert" className="m-0 text-[12px] text-err">
+            {err}
+          </p>
+        )}
       </div>
     );
   }
@@ -246,7 +291,11 @@ function InteractivePromptBox({
         </Button>
       </div>
       {prompt.allow_empty && <p className="m-0 text-[11.5px] text-fg-3">{t.optionalHint}</p>}
-      {err && <p className="m-0 text-[12px] text-err">{err}</p>}
+      {err && (
+        <p role="alert" className="m-0 text-[12px] text-err">
+          {err}
+        </p>
+      )}
     </form>
   );
 }
@@ -268,9 +317,12 @@ export function SignInProgress({
   const id = status?.provider_id ?? "";
   const why = status?.message ?? "";
   const fresh = status?.new_instance ?? false;
+  // CodeBuddy's own sign-in is a session the person drives in a terminal on the gateway's host.
+  const inTerminal =
+    status?.driver === "codebuddy_acp" && status.method !== "api_key" && status.method !== "env_var";
   const text: Record<LoginState, string> = {
     waiting: t.waiting,
-    signing_in: fresh ? t.signingInNew : t.signingIn,
+    signing_in: inTerminal ? t.signingInTerminal : fresh ? t.signingInNew : t.signingIn,
     testing: t.testing,
     ready: t.ready(id),
     saved_unverified: t.savedUnverified(id),
@@ -298,7 +350,7 @@ export function SignInProgress({
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-3">
-      <StepBar state={state} />
+      <StepBar state={state} stage={status?.metrics?.failure_stage} />
 
       <div role="status" className="flex items-start justify-between gap-2 text-[12.5px] text-fg-2">
         <span className="flex min-w-0 items-start gap-2">

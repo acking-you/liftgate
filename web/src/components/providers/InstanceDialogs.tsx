@@ -8,7 +8,7 @@ import { Modal } from "@/components/ui/dialog";
 import { useGateway } from "@/hooks/gateway";
 import { ApiError, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { PROVIDER_ID_PATTERN, driverLabel, loginCommand } from "@/lib/provider";
+import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, usesVendorEndpoint } from "@/lib/provider";
 import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
@@ -75,21 +75,47 @@ function defaultEnvForDriver(driver: ProviderDriverKind): string {
   }
 }
 
+const isHttpDriver = (driver: ProviderDriverKind | null): boolean =>
+  driver === "openai_responses" || driver === "anthropic_messages" || driver === "google_gemini";
+
 type Choice = { key: string; label: string; active: boolean; pick: () => void };
 
-/** The sign-in methods a driver offers, one of them chosen. */
+/** The sign-in methods a driver offers, one of them chosen: a radio group the arrow keys move in. */
 function MethodChoices({ label, choices }: { label: string; choices: readonly Choice[] }): React.JSX.Element {
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
+  const selected = Math.max(
+    0,
+    choices.findIndex((c) => c.active),
+  );
+  const move = (from: number, by: number): void => {
+    const next = (from + by + choices.length) % choices.length;
+    choices[next]?.pick();
+    buttons.current[next]?.focus();
+  };
   return (
     <div className="min-w-0">
       <span className="lg-label">{label}</span>
       <div role="radiogroup" aria-label={label} className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-        {choices.map((choice) => (
+        {choices.map((choice, idx) => (
           <button
             key={choice.key}
+            ref={(el) => {
+              buttons.current[idx] = el;
+            }}
             type="button"
             role="radio"
             aria-checked={choice.active}
+            tabIndex={idx === selected ? 0 : -1}
             onClick={choice.pick}
+            onKeyDown={(ev) => {
+              if (ev.key === "ArrowRight" || ev.key === "ArrowDown") {
+                ev.preventDefault();
+                move(idx, 1);
+              } else if (ev.key === "ArrowLeft" || ev.key === "ArrowUp") {
+                ev.preventDefault();
+                move(idx, -1);
+              }
+            }}
             className={cn(
               "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
               choice.active
@@ -106,8 +132,10 @@ function MethodChoices({ label, choices }: { label: string; choices: readonly Ch
 }
 
 /**
- * Zero-terminal Web UI sign-in modal for both creating a new instance and signing in / updating
- * credentials on an existing instance across every provider driver (including Pi's 44+ login methods).
+ * Signs in an instance, or a new one of a driver, from the page: the gateway runs the sign-in
+ * (the CLI's own, Pi's, a key or a variable) and this follows it, relaying its links, codes and
+ * prompts. Closing the dialog, leaving the view or unloading the page cancels a sign-in still
+ * running.
  */
 export function WebSignInDialog({
   target,
@@ -135,7 +163,8 @@ export function WebSignInDialog({
   const touched = useRef(false);
   const { busy, error, setError, run } = useDialogRequest(openKey);
   const [step, setStep] = useState<Step>({ kind: "form" });
-  const status = useLoginStatus(step.kind === "session" ? step.session : null);
+  const session = step.kind === "session" ? step.session : null;
+  const status = useLoginStatus(session);
   const announced = useRef<string | null>(null);
 
   const [method, setMethod] = useState<LoginMethodKind>("cli_oauth");
@@ -151,14 +180,14 @@ export function WebSignInDialog({
     if (!target || !driver) return;
     let cancelled = false;
     touched.current = false;
-    announced.current = null;
     setStep({ kind: "form" });
     setApiKey("");
-    setEnvVar(defaultEnvForDriver(driver));
+    // A vendor's variable is offered only where its key goes to that vendor: a CLI, or an API
+    // instance on the vendor's own endpoint. Anywhere else the person names the variable.
+    const vendor = target.kind === "new" || !isHttpDriver(driver) || usesVendorEndpoint(target.provider);
+    setEnvVar(vendor ? defaultEnvForDriver(driver) : "");
 
-    const isHttp =
-      driver === "openai_responses" || driver === "anthropic_messages" || driver === "google_gemini";
-    if (isHttp) {
+    if (isHttpDriver(driver)) {
       setMethod("api_key");
       setUpstreamProvider("");
     } else if (driver === "pi_rpc") {
@@ -210,13 +239,44 @@ export function WebSignInDialog({
     };
   }, [openKey, driver, existingId, client]);
 
+  // Once per session: a session's status is never another one's (`useLoginStatus`).
   useEffect(() => {
-    if (!status || announced.current === status.provider_id) return;
+    if (!session || !status || announced.current === session) return;
     if (status.state === "ready" || status.state === "saved_unverified" || status.state === "disabled") {
-      announced.current = status.provider_id;
+      announced.current = session;
       onCompleted(status.provider_id);
     }
-  }, [status, onCompleted]);
+  }, [session, status, onCompleted]);
+
+  const running = session !== null && !(status && isFinalLogin(status.state));
+  // Once it has saved its instance, a sign-in is being tested and can no longer be cancelled.
+  const cancellable = running && status?.state !== "testing";
+
+  // A sign-in the page leaves running (the view unmounts, the page unloads) is cancelled.
+  const live = useRef<string | null>(null);
+  useEffect(() => {
+    live.current = cancellable ? session : null;
+  }, [cancellable, session]);
+  useEffect(() => {
+    const abandon = (): void => {
+      const left = live.current;
+      live.current = null;
+      if (left) void client.cancelLogin(left, { keepalive: true }).catch(() => {});
+    };
+    window.addEventListener("pagehide", abandon);
+    return () => {
+      window.removeEventListener("pagehide", abandon);
+      abandon();
+    };
+  }, [client]);
+
+  const close = (): void => {
+    if (cancellable && session) void client.cancelLogin(session).catch(() => {});
+    live.current = null;
+    setStep({ kind: "form" });
+    setApiKey("");
+    onClose();
+  };
 
   const submit = async (): Promise<void> => {
     if (!driver || !target || busy) return;
@@ -226,46 +286,51 @@ export function WebSignInDialog({
       return;
     }
     if (method === "env_var" && !envVar.trim()) {
-      setError(t.editor.needKey);
+      setError(t.addInstance.needEnv);
       return;
     }
+    const upstream =
+      driver === "pi_rpc" || (driver === "grok_acp" && method === "cli_oauth")
+        ? upstreamProvider || undefined
+        : undefined;
     await run(
       () =>
         client.startLogin({
           driver: isNew ? driver : undefined,
           provider_id: wanted || undefined,
           method,
-          upstream_provider:
-            driver === "pi_rpc" || (driver === "grok_acp" && method === "cli_oauth")
-              ? upstreamProvider || undefined
-              : undefined,
+          upstream_provider: upstream,
           api_key: method === "api_key" && apiKey.trim() ? apiKey.trim() : undefined,
-          env_var: method === "env_var" && envVar.trim() ? envVar.trim() : undefined,
+          env_var: method === "env_var" ? envVar.trim() : undefined,
         }),
-      (started) => setStep({ kind: "session", session: started.session }),
+      (started) => {
+        // The gateway has the key now; the page keeps no copy.
+        setApiKey("");
+        setStep({ kind: "session", session: started.session });
+      },
       {
         stale: (started) => void client.cancelLogin(started.session).catch(() => {}),
         failed: (e) => {
           if (!(e instanceof ApiError && e.status === 422)) return false;
-          const fallbackId = wanted || suggested || "<id>";
-          const cmd = isNew
-            ? `lg provider login ${fallbackId} --driver ${driver}${driver === "pi_rpc" ? ` --pi-provider ${upstreamProvider}` : ""}`
-            : loginCommand(fallbackId, driver, method !== "api_key");
-          setStep({ kind: "host", command: cmd });
+          setApiKey("");
+          setStep({
+            kind: "host",
+            command: signInCommand({
+              id: wanted || suggested || "<id>",
+              driver,
+              isNew,
+              method,
+              upstream,
+              envVar: envVar.trim(),
+            }),
+          });
           return true;
         },
       },
     );
   };
 
-  const running = step.kind === "session" && !(status && isFinalLogin(status.state));
-  const cancel = (): void => {
-    if (step.kind === "session" && running) void client.cancelLogin(step.session).catch(() => {});
-    onClose();
-  };
-
-  const isHttp =
-    driver === "openai_responses" || driver === "anthropic_messages" || driver === "google_gemini";
+  const isHttp = isHttpDriver(driver);
   const plain = (key: LoginMethodKind, label: string): Choice => ({
     key,
     label,
@@ -297,11 +362,13 @@ export function WebSignInDialog({
     : target.kind === "new"
       ? t.addInstance.title(driverLabel(driver))
       : t.addInstance.signInTitle(target.provider.id);
+  // CodeBuddy's own sign-in is a session the person drives in a terminal on the gateway's host.
+  const inTerminal = driver === "codebuddy_acp" && method === "cli_oauth";
 
   return (
     <Modal
       open={target !== null}
-      onOpenChange={(open) => !open && cancel()}
+      onOpenChange={(open) => !open && close()}
       title={title}
       className={driver === "pi_rpc" ? "max-w-[680px]" : "max-w-[540px]"}
     >
@@ -310,11 +377,11 @@ export function WebSignInDialog({
           <SignInProgress status={status} session={step.session} />
           <div className="flex justify-end gap-2">
             {running ? (
-              <Button variant="ghost" onClick={cancel}>
-                {t.signIn.cancel}
+              <Button variant="ghost" onClick={close}>
+                {cancellable ? t.signIn.cancel : t.signIn.close}
               </Button>
             ) : (
-              <Button variant="primary" onClick={onClose}>
+              <Button variant="primary" onClick={close}>
                 {t.addInstance.done}
               </Button>
             )}
@@ -330,7 +397,7 @@ export function WebSignInDialog({
             <CopyButton value={step.command} title={step.command} />
           </div>
           <div className="flex justify-end">
-            <Button variant="primary" onClick={onClose}>
+            <Button variant="primary" onClick={close}>
               {t.addInstance.done}
             </Button>
           </div>
@@ -347,7 +414,7 @@ export function WebSignInDialog({
         >
           <div className="flex items-start gap-3 rounded-lg bg-sunken p-3">
             <ProviderLogo provider={{ id: existingId ?? driver, driver }} size={24} />
-            <p className="m-0 text-[12.5px] text-fg-2">{t.addInstance.body}</p>
+            <p className="m-0 text-[12.5px] text-fg-2">{inTerminal ? t.addInstance.bodyTerminal : t.addInstance.body}</p>
           </div>
 
           {isNew && (
@@ -365,7 +432,6 @@ export function WebSignInDialog({
             </Field>
           )}
 
-          {/* Pi 44+ Auth Provider & Subscription Picker */}
           {driver === "pi_rpc" && (
             <PiProviderPicker
               providers={piProviders}
@@ -407,7 +473,8 @@ export function WebSignInDialog({
                 type="text"
                 value={envVar}
                 autoComplete="off"
-                placeholder="OPENAI_API_KEY"
+                spellCheck={false}
+                placeholder={defaultEnvForDriver(driver) || "API_KEY"}
                 onChange={(ev) => setEnvVar(ev.target.value)}
                 className="lg-input lg-num w-full"
               />
@@ -428,7 +495,7 @@ export function WebSignInDialog({
           )}
 
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>
+            <Button variant="ghost" onClick={close}>
               {t.editor.cancel}
             </Button>
             <Button type="submit" variant="primary" disabled={busy}>

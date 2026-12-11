@@ -27,8 +27,16 @@ const MAX_FILE_BYTES: u64 = 64 * 1024;
 pub const MAX_LOGIN_NOTICES: usize = 8;
 /// Session files older than this are removed when a new session starts (`metrics.json` is kept).
 const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longest answer or key a page may send to a sign-in (`16 KiB`), as much as a terminal
+/// sign-in reads.
+pub const MAX_LOGIN_ANSWER_BYTES: usize = 16 * 1024;
 /// The message of a session cancelled from the dashboard.
 const CANCELLED: &str = "cancelled from the dashboard";
+/// Longer than any test after a sign-in takes: a session still testing after this lost the
+/// process that ran it (the gateway restarted), and its saved instance was never tested.
+const TEST_ABANDONED_MS: u64 = 10 * 60 * 1000;
+/// The message of such a session.
+const TEST_UNFINISHED: &str = "signed in and saved, but the test after it did not finish";
 
 /// Random identifier of one sign-in session: 32 lowercase hex digits.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -169,6 +177,9 @@ pub struct LoginStatus {
     pub driver: ProviderDriverKind,
     /// A new instance, created only once its sign-in succeeds.
     pub new_instance: bool,
+    /// The sign-in made the new instance's directory itself, so a cancel may remove it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub made_instance_dir: bool,
     pub state: LoginState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -208,6 +219,7 @@ impl LoginStatus {
             provider_id: provider_id.as_str().to_owned(),
             driver,
             new_instance,
+            made_instance_dir: false,
             state: LoginState::Waiting,
             message: None,
             updated_at_unix_ms: now,
@@ -337,7 +349,8 @@ pub fn is_cancelled(state_root: &Path, id: &LoginSessionId) -> bool {
 }
 
 /// Session `id` as the page sees it: its record, and cancelled once marked so, unless the
-/// sign-in had already created its instance.
+/// sign-in had already created its instance. A session whose test outlived any test (its run
+/// ended with the gateway) reads as saved but unverified, which is what it is.
 #[must_use]
 pub fn status(state_root: &Path, id: &LoginSessionId) -> Option<LoginStatus> {
     let mut current = load(state_root, id)?;
@@ -352,6 +365,11 @@ pub fn status(state_root: &Path, id: &LoginSessionId) -> Option<LoginStatus> {
             LoginFailureKind::Cancelled,
             CANCELLED,
         );
+    } else if current.state == LoginState::Testing
+        && now_unix_ms().saturating_sub(current.updated_at_unix_ms) > TEST_ABANDONED_MS
+    {
+        current.state = LoginState::SavedUnverified;
+        current.message = Some(TEST_UNFINISHED.to_owned());
     }
     Some(current)
 }
