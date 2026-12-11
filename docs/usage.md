@@ -263,7 +263,7 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
   MSIX packages on Windows via headless in-container `Invoke-CommandInDesktopPackage`
   so `CODEX_HOME` survives the COM boundary while preserving `HOME` /
   `USERPROFILE` / `APPDATA` for child `git`, `cargo`, and `ssh` shells).
-- The dashboard’s **Launcher data** page lists data directories on the gateway host. When opened on the loopback gateway’s own origin, the dashboard also shows recent titles from the Codex CLI and Codex App indexes. Use `lg cxa --history-profile <ID>` to reopen a surviving older home in place. Older homes already deleted on exit cannot be recovered by Liftgate.
+- The dashboard’s **Connect** page lists each harness's data directories on the gateway host. When opened on the loopback gateway’s own origin, the dashboard also shows recent titles from the Codex CLI and Codex App indexes. Use `lg cxa --history-profile <ID>` to reopen a surviving older home in place. Older homes already deleted on exit cannot be recovered by Liftgate.
 - **Claude Desktop (`lg cd` or `lg ccd`)** snapshots existing `Claude` / `Claude-3p` state
   into an atomic rollback journal (`~/.liftgate/desktop-journals/`), activates a
   scoped Third-Party Inference (`deploymentMode: "3p"`) profile pointed at
@@ -772,12 +772,13 @@ their live requests, readiness, sign-in, forks that share an account,
 connectivity tests, quota, the default provider and the optimization policy), how recent requests
 were routed, the background scheduler (quota warming, idle-session cleanup and
 auto-update, with next runs and why a run failed) and the last lines of `agy`
-stderr. A usage view prices every request
+stderr (on the session pool page, when there are any). A usage view prices every request
 from its model's API price (defaults follow each provider's published standard
 price and can be overridden per model) and totals tokens and cost per model, for
 today, yesterday, the last 7 or 30 days, any single day, or everything recorded,
 with a daily chart in the browser's own time zone, and compares instances and the
-models each served. An Agents page shows how to connect an agent over MCP or REST and
+models each served. A Connect page gathers each harness's launch commands, config
+snippet and data directories, and shows how to connect an agent over MCP or REST and
 every operation it can call. In
 `lg top`, `p` cycles the default among ready providers and `O` toggles
 `optimized` / `passthrough`. The

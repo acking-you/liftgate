@@ -8,12 +8,11 @@ import type { ToolCallRecord } from "@/types/telemetry";
 
 export type SkylineMetric = "bytes" | "duration";
 
-const UP_H = 84;
-const DOWN_H = 40;
-const PAD_TOP = 8;
-const PAD_BOTTOM = 6;
-const HEIGHT = PAD_TOP + UP_H + DOWN_H + PAD_BOTTOM;
-const BASE_Y = PAD_TOP + UP_H;
+/** Column heights: the full chart, or a thin strip that sits above a list. */
+const DIMS = {
+  full: { up: 84, down: 40, padTop: 8, padBottom: 6 },
+  compact: { up: 42, down: 16, padTop: 2, padBottom: 2 },
+} as const;
 /** Extra air between two turns so a turn reads as one cluster of columns. */
 const TURN_GAP = 5;
 
@@ -36,6 +35,7 @@ export function Skyline({
   hoverId,
   onSelect,
   onHover,
+  compact = false,
 }: {
   /** Chronological, oldest first. */
   records: ToolCallRecord[];
@@ -44,8 +44,13 @@ export function Skyline({
   hoverId: string | null;
   onSelect: (rec: ToolCallRecord) => void;
   onHover: (id: string | null) => void;
+  /** A thin strip without the axis labels and legend. */
+  compact?: boolean;
 }): React.JSX.Element {
   const { m } = useI18n();
+  const { up: UP_H, down: DOWN_H, padTop: PAD_TOP, padBottom: PAD_BOTTOM } = compact ? DIMS.compact : DIMS.full;
+  const HEIGHT = PAD_TOP + UP_H + DOWN_H + PAD_BOTTOM;
+  const BASE_Y = PAD_TOP + UP_H;
   const sk = m.common.skyline;
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
@@ -103,7 +108,7 @@ export function Skyline({
       perByte: Number.isFinite(perByte) ? perByte : 0,
       perMs: maxDur > 0 ? (UP_H + DOWN_H) / maxDur : 0,
     };
-  }, [records]);
+  }, [records, UP_H, DOWN_H]);
 
   const hoverIndex =
     localHover ?? (hoverId !== null ? records.findIndex((r) => r.call_id === hoverId) : -1);
@@ -119,6 +124,7 @@ export function Skyline({
 
   return (
     <div className="relative min-w-0">
+      {!compact && (
       <div className="lg-skyline-axis" aria-hidden="true">
         {metric === "bytes" ? (
           <>
@@ -129,6 +135,7 @@ export function Skyline({
           <span>{sk.durPeak(formatDurationMs(scale.maxDur))}</span>
         )}
       </div>
+      )}
       <div ref={wrapRef} className="min-w-0">
         {width > 0 && (
           <svg
@@ -243,6 +250,7 @@ export function Skyline({
         </div>
       )}
 
+      {!compact && (
       <ul className="m-0 mt-2 flex list-none flex-wrap gap-x-4 gap-y-1 p-0 text-[12px] text-fg-3">
         <li className="flex items-center gap-1.5">
           <span className="lg-swatch" style={{ background: "var(--lg-fg)" }} aria-hidden="true" />
@@ -257,6 +265,7 @@ export function Skyline({
           {sk.legendFailed} {failures > 0 ? `(${failures})` : ""}
         </li>
       </ul>
+      )}
     </div>
   );
 }

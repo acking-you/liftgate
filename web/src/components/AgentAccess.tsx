@@ -17,17 +17,13 @@ import {
   Tabs,
 } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
-import { useResource } from "@/hooks/useResource";
+import { type Resource, useResource } from "@/hooks/useResource";
 import { CONNECT_TABS, type ConnectTab, connectSnippets, filterOperations, operationTags } from "@/lib/agents";
 import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
 import type { AgentGuide, GuideOperation } from "@/types/guide";
-import type { ViewProps } from "@/views/types";
 
 type AgentsText = ReturnType<typeof useI18n>["m"]["agents"];
-
-const PAGES = ["connect", "operations", "guide"] as const;
-type Page = (typeof PAGES)[number];
 
 const KIND_TONE: Record<string, "neutral" | "accent" | "warn" | "ok"> = {
   read: "neutral",
@@ -285,17 +281,35 @@ function GuidePage({ guide, t }: { guide: AgentGuide; t: AgentsText }): React.JS
   );
 }
 
+/** The agent section's tabs; the first is the default, kept out of the URL. */
+export const AGENT_TABS = ["connect", "operations", "guide"] as const;
+export type AgentTab = (typeof AGENT_TABS)[number];
+
+/** The tab a URL argument names, the first one when it names none. */
+export function agentTabOf(arg: string | null): AgentTab {
+  return AGENT_TABS.find((id) => id === arg) ?? "connect";
+}
+
 /**
  * How an agent connects to Liftgate, every operation it can call, and the guide it reads. URLs
  * use the origin the dashboard reaches the gateway at, which is right behind a proxy too (the
  * guide's own `base_url` is what the gateway saw in `Host`).
  */
-export function AgentsView({ arg, navigate }: ViewProps): React.JSX.Element {
+export function AgentAccess({
+  guide,
+  tab,
+  onTab,
+  onOpenRouting,
+}: {
+  guide: Resource<AgentGuide>;
+  tab: AgentTab;
+  onTab: (tab: AgentTab) => void;
+  onOpenRouting: () => void;
+}): React.JSX.Element {
   const { client } = useGateway();
   const { m } = useI18n();
   const t = m.agents;
   const tabsId = useId();
-  const guide = useResource(() => client.guide(), client);
 
   if (guide.status === "unsupported") return <EmptyState title={t.unavailable} />;
   if (guide.status === "error" && !guide.data) return <Note tone="err">{guide.error}</Note>;
@@ -303,34 +317,33 @@ export function AgentsView({ arg, navigate }: ViewProps): React.JSX.Element {
   if (!g) return <Loading />;
 
   const base = client.origin;
-  const page: Page = PAGES.find((id) => id === arg) ?? "connect";
   return (
     <>
-      <Tabs<Page>
+      <Tabs<AgentTab>
         ariaLabel={t.tabs.aria}
         idPrefix={tabsId}
-        value={page}
-        onChange={(next) => navigate("agents", next === "connect" ? null : next)}
+        value={tab}
+        onChange={onTab}
         tabs={[
           { value: "connect", label: t.tabs.connect },
           { value: "operations", label: t.tabs.operations, count: g.operations.length },
           { value: "guide", label: t.tabs.guide },
         ]}
       />
-      <div className="lg-page" {...tabPanelProps(tabsId, page)}>
-        {page === "connect" && (
+      <div className="lg-page" {...tabPanelProps(tabsId, tab)}>
+        {tab === "connect" && (
           <>
             <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
               <ConnectCard base={base} keyed={g.auth.required} t={t} />
-              <EndpointsCard guide={g} base={base} t={t} onOpenRouting={() => navigate("routing")} />
+              <EndpointsCard guide={g} base={base} t={t} onOpenRouting={onOpenRouting} />
             </div>
             <Card title={t.prompt.title} sub={t.prompt.sub}>
               <ProseBlock text={t.prompt.text(base, g.auth.required)} maxHeight={null} />
             </Card>
           </>
         )}
-        {page === "operations" && <OperationsCard operations={g.operations} t={t} />}
-        {page === "guide" && <GuidePage guide={g} t={t} />}
+        {tab === "operations" && <OperationsCard operations={g.operations} t={t} />}
+        {tab === "guide" && <GuidePage guide={g} t={t} />}
       </div>
     </>
   );
