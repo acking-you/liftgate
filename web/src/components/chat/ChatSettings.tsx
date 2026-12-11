@@ -30,12 +30,14 @@ export function ChatSettingsDialog({
   const [conversations, setConversations] = useState(String(state.settings.maxConversations));
   const [messages, setMessages] = useState(String(state.settings.maxMessages));
   const [system, setSystem] = useState(state.settings.systemPrompt);
+  const [clearError, setClearError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setConversations(String(state.settings.maxConversations));
     setMessages(String(state.settings.maxMessages));
     setSystem(state.settings.systemPrompt);
+    setClearError(null);
   }, [open, state.settings]);
 
   const save = (ev: React.FormEvent): void => {
@@ -108,10 +110,17 @@ export function ChatSettingsDialog({
               icon={<Trash2 />}
               disabled={!state.loaded || state.conversations.length === 0}
               onConfirm={() => {
-                clearConversations();
-                onCleared();
+                setClearError(null);
+                clearConversations().then(onCleared, (err: unknown) =>
+                  setClearError(m.chat.deleteFailed(err instanceof Error ? err.message : String(err))),
+                );
               }}
             />
+            {clearError && (
+              <span className="max-w-[300px] text-[12px] text-err" role="alert">
+                {clearError}
+              </span>
+            )}
           </div>
           <Button type="submit" variant="primary">
             {t.save}

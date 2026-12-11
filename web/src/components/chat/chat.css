@@ -363,6 +363,37 @@
     font-size: 12px;
   }
 
+  .lg-chat-note[data-tone="warn"] {
+    color: var(--lg-warn-fg);
+  }
+
+  .lg-chat-gateway {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 12px;
+    max-width: 780px;
+    margin: 0 auto 10px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--lg-warn-soft);
+    color: var(--lg-warn-fg);
+    font-size: 12.5px;
+  }
+
+  .lg-chat-gateway > span {
+    flex: 1 1 280px;
+  }
+
+  .lg-chat-rail-error {
+    margin: 0 10px 8px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--lg-err-soft);
+    color: var(--lg-err-fg);
+    font-size: 12px;
+  }
+
   .lg-chat-error {
     display: flex;
     align-items: flex-start;

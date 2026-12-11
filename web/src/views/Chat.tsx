@@ -10,8 +10,11 @@ import { useGateway } from "@/hooks/gateway";
 import { CHAT_IMAGE_ACCEPT, MAX_CHAT_IMAGES, isChatImage, readChatImage } from "@/lib/chat/images";
 import { useChatModels } from "@/lib/chat/models";
 import {
+  chatGatewayOf,
   deleteConversation,
   lastChatTarget,
+  moveConversation,
+  onChatGateway,
   regenerateChat,
   sendChatMessage,
   setChatTarget,
@@ -53,7 +56,15 @@ function ConversationList({
         const last = c.messages[c.messages.length - 1];
         const live = running.has(c.id);
         const status =
-          live ? t.running : last?.status === "error" ? t.failed : last?.status === "stopped" ? t.stopped : null;
+          live
+            ? t.running
+            : last?.status === "error"
+              ? t.failed
+              : last?.status === "stopped"
+                ? t.stopped
+                : last?.status === "incomplete"
+                  ? t.incomplete
+                  : null;
         return (
           <li key={c.id} className="lg-chat-list-row">
             <button
@@ -305,6 +316,9 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
   const [railOpen, setRailOpen] = useState(false);
   const target = conversation?.target ?? draftTarget;
   const busy = conversation !== null && state.running.has(conversation.id);
+  // A chat held with another gateway sends nothing until the user moves it here.
+  const owned = conversation === null || onChatGateway(conversation, client);
+  const [railError, setRailError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const follow = useRef(true);
 
@@ -365,14 +379,23 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
 
   const conversationId = conversation?.id ?? null;
   const regenerate = useCallback(() => {
-    if (conversationId && target) regenerateChat(client, conversationId, target);
+    if (!conversationId || !target) return;
+    try {
+      regenerateChat(client, conversationId, target);
+    } catch {
+      // Held with another gateway: the banner above the composer offers the move.
+    }
   }, [client, conversationId, target]);
 
   const send = (text: string, images: ChatImage[]): void => {
     if (!target) return;
     follow.current = true;
-    const id = sendChatMessage(client, conversation?.id ?? null, { text, images }, target);
-    if (!conversation) navigate("chat", id);
+    try {
+      const id = sendChatMessage(client, conversation?.id ?? null, { text, images }, target);
+      if (!conversation) navigate("chat", id);
+    } catch {
+      // Held with another gateway: the banner above the composer offers the move.
+    }
   };
 
   const canSend = (images: readonly ChatImage[]): string | null => {
@@ -405,10 +428,20 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
           current={conversation?.id ?? null}
           onOpen={(id) => navigate("chat", id)}
           onDelete={(id) => {
-            deleteConversation(id);
-            if (id === conversation?.id) navigate("chat");
+            setRailError(null);
+            deleteConversation(id).then(
+              () => {
+                if (id === conversation?.id) navigate("chat");
+              },
+              (err: unknown) => setRailError(t.deleteFailed(err instanceof Error ? err.message : String(err))),
+            );
           }}
         />
+        {railError && (
+          <div className="lg-chat-rail-error" role="alert">
+            {railError}
+          </div>
+        )}
         <div className="lg-chat-rail-foot">
           <span>
             {state.persistent
@@ -478,7 +511,7 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
                   message.target?.model === targetModel?.id ? targetModel?.name : undefined
                 }
                 last={message.id === lastAnswer?.id && message.id === lastMessage?.id}
-                busy={busy}
+                busy={busy || !owned}
                 onRegenerate={regenerate}
               />
             ))}
@@ -486,9 +519,19 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
         </div>
 
         <div className="lg-chat-dock">
+          {conversation && !owned && (
+            <div className="lg-chat-gateway" role="status">
+              <span>
+                {t.otherGateway.body(conversation.gateway || t.otherGateway.unknown, chatGatewayOf(client))}
+              </span>
+              <button type="button" className="lg-btn" data-size="sm" onClick={() => moveConversation(conversation.id, client)}>
+                {t.otherGateway.move}
+              </button>
+            </div>
+          )}
           <Composer
             busy={busy}
-            ready={state.loaded}
+            ready={state.loaded && owned}
             canSend={canSend}
             onSend={send}
             onStop={() => conversation && stopChat(conversation.id)}

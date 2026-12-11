@@ -59,12 +59,18 @@ export function chatEvents(frame: SseFrame): ChatEvent[] {
       return [{ kind: "reasoning", delta: "\n\n" }];
     case "response.completed":
     case "response.incomplete": {
-      const usage = obj(obj(body.response).usage);
+      const response = obj(body.response);
+      const usage = obj(response.usage);
       const input = num(usage.input_tokens);
       const output = num(usage.output_tokens);
       const events: ChatEvent[] = [];
       if (input !== null || output !== null) events.push({ kind: "usage", usage: { input: input ?? 0, output: output ?? 0 } });
-      events.push({ kind: "done" });
+      // An incomplete reply keeps its text, but says why it stopped short.
+      events.push(
+        type === "response.incomplete"
+          ? { kind: "incomplete", reason: str(obj(response.incomplete_details).reason) }
+          : { kind: "done" },
+      );
       return events;
     }
     case "response.failed":

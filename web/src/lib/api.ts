@@ -800,7 +800,7 @@ export class HttpGatewayClient implements GatewayClient {
       if (buffer.length > MAX_SSE_PENDING_CHARS) throw new Error("the stream sent an oversized event");
       for (const frame of split.frames) {
         for (const event of chatEvents(frame)) {
-          if (event.kind === "done" || event.kind === "error") ended = true;
+          if (event.kind === "done" || event.kind === "incomplete" || event.kind === "error") ended = true;
           onEvent(event);
         }
       }
@@ -810,7 +810,7 @@ export class HttpGatewayClient implements GatewayClient {
     for (const frame of tail.frames) {
       for (const event of chatEvents(frame)) {
         if (ended) break;
-        if (event.kind === "done" || event.kind === "error") ended = true;
+        if (event.kind === "done" || event.kind === "incomplete" || event.kind === "error") ended = true;
         onEvent(event);
       }
     }

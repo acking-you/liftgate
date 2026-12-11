@@ -12,6 +12,14 @@ const zh = {
   running: "回复中",
   failed: "失败",
   stopped: "已停止",
+  incomplete: "不完整",
+  deleteFailed: (error: string) => `没能从这个浏览器删除：${error}。对话还在，可以再试一次。`,
+  otherGateway: {
+    body: (from: string, to: string) =>
+      `这个对话是和 ${from} 进行的，现在连接的是 ${to}。继续的话，保留的消息会发给 ${to}。`,
+    unknown: "另一个网关",
+    move: "改到当前网关继续",
+  },
   messages: (n: number, max: number) => `${n} / ${max} 条`,
   dropped: (n: number) => `较早的 ${n} 条消息已按保留设置删除，不再发送给模型。`,
   route: {
@@ -77,6 +85,12 @@ const zh = {
     retry: "重试",
     tokens: (input: string, output: string) => `${input} → ${output} tokens`,
     stoppedNote: "已停止生成。",
+    incompleteNote: (reason: string) => `回复没有说完：${reason}。`,
+    incompleteReasons: {
+      max_output_tokens: "达到了输出上限",
+      content_filter: "被内容过滤拦下",
+    } as Record<string, string>,
+    incompleteUnknown: "网关提前结束了这次回复",
     errorTitle: "这次回复失败了",
     waiting: "等待回复…",
     image: "图片",
@@ -111,6 +125,14 @@ const en: typeof zh = {
   running: "Replying",
   failed: "Failed",
   stopped: "Stopped",
+  incomplete: "Incomplete",
+  deleteFailed: (error) => `Couldn't delete from this browser: ${error}. The chat is still here; try again.`,
+  otherGateway: {
+    body: (from, to) =>
+      `This chat was held with ${from}, and the dashboard is now connected to ${to}. Continuing sends its kept messages to ${to}.`,
+    unknown: "another gateway",
+    move: "Continue on this gateway",
+  },
   messages: (n, max) => `${n} / ${max} messages`,
   dropped: (n) => `${n} earlier messages were removed by the retention setting and are no longer sent.`,
   route: {
@@ -176,6 +198,12 @@ const en: typeof zh = {
     retry: "Retry",
     tokens: (input, output) => `${input} → ${output} tokens`,
     stoppedNote: "Generation stopped.",
+    incompleteNote: (reason) => `The reply stopped short: ${reason}.`,
+    incompleteReasons: {
+      max_output_tokens: "it reached the output limit",
+      content_filter: "a content filter stopped it",
+    },
+    incompleteUnknown: "the gateway ended it early",
     errorTitle: "This reply failed",
     waiting: "Waiting for a reply…",
     image: "Image",

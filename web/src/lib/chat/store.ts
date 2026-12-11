@@ -92,6 +92,10 @@ let state: ChatState = {
 const listeners = new Set<() => void>();
 const controllers = new Map<string, AbortController>();
 const dirty = new Set<string>();
+/** Conversations being deleted: not written again while their deletion is pending. */
+const removing = new Set<string>();
+/** Evicted conversations whose deletion from IndexedDB failed; retried on the next change. */
+const evictLater = new Set<string>();
 let emitTimer: ReturnType<typeof setTimeout> | null = null;
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let started = false;
@@ -112,8 +116,9 @@ function emit(now = true): void {
 
 function flushSave(): void {
   saveTimer = null;
-  const ids = [...dirty];
-  dirty.clear();
+  // A conversation being deleted stays marked: written again only if its deletion fails.
+  const ids = [...dirty].filter((id) => !removing.has(id));
+  for (const id of ids) dirty.delete(id);
   const byId = new Map(state.conversations.map((c) => [c.id, c]));
   const changed = ids.flatMap((id) => {
     const conversation = byId.get(id);
@@ -191,9 +196,15 @@ function commit(conversations: readonly Conversation[], saveIds: readonly string
   for (const id of new Set([...saveIds, ...trimmedIds])) {
     if (kept.some((c) => c.id === id)) scheduleSave(id, saveNow);
   }
-  if (evicted.length > 0) {
-    for (const id of evicted) dirty.delete(id);
-    void deleteConversations(evicted).catch(() => undefined);
+  const gone = [...new Set([...evicted, ...evictLater])].filter((id) => !kept.some((c) => c.id === id));
+  if (gone.length > 0) {
+    for (const id of gone) {
+      dirty.delete(id);
+      evictLater.delete(id);
+    }
+    void deleteConversations(gone).catch(() => {
+      for (const id of gone) evictLater.add(id);
+    });
   }
   emit();
 }
@@ -205,6 +216,7 @@ function start(): void {
     // A turn interrupted by a reload left its reply streaming: it ended there.
     const cleaned = stored
       .filter((c) => c && typeof c.id === "string" && Array.isArray(c.messages))
+      .map((c) => (typeof c.gateway === "string" ? c : { ...c, gateway: "" }))
       .map((c) =>
         c.messages.some((msg) => msg.status === "streaming")
           ? {
@@ -345,6 +357,13 @@ function runTurn(client: GatewayClient, conversationId: string, replyId: string)
       case "done":
         finish((msg) => ({ ...msg, status: "done" }));
         return;
+      case "incomplete":
+        finish((msg) => ({
+          ...msg,
+          status: "incomplete",
+          ...(event.reason ? { incompleteReason: event.reason } : {}),
+        }));
+        return;
       case "error":
         finish((msg) => ({ ...msg, status: "error", error: event.message }));
         return;
@@ -380,9 +399,26 @@ function reply(target: ChatTarget): ChatMessage {
   };
 }
 
+/** The gateway a client talks to, as conversations record it: its address, or `demo`. */
+export function chatGatewayOf(client: Pick<GatewayClient, "demo" | "origin">): string {
+  return client.demo ? "demo" : client.origin.replace(/\/+$/, "");
+}
+
+/** Whether `conversation` was held with the gateway `client` talks to. */
+export function onChatGateway(conversation: Conversation, client: Pick<GatewayClient, "demo" | "origin">): boolean {
+  return conversation.gateway === chatGatewayOf(client);
+}
+
+function ownedOrThrow(conversation: Conversation, client: GatewayClient): void {
+  // Its history goes only to the gateway it was held with; another one takes `moveConversation`.
+  if (!onChatGateway(conversation, client)) {
+    throw new Error(`conversation belongs to ${conversation.gateway || "another gateway"}`);
+  }
+}
+
 /**
  * Sends a message, starting a conversation when `conversationId` is null, and streams the
- * reply. Returns the conversation's id.
+ * reply. Returns the conversation's id. Throws for a conversation held with another gateway.
  */
 export function sendChatMessage(
   client: GatewayClient,
@@ -401,10 +437,12 @@ export function sendChatMessage(
   };
   const answer = reply(target);
   const existing = conversationId ? state.conversations.find((c) => c.id === conversationId) : undefined;
+  if (existing) ownedOrThrow(existing, client);
   const conversation: Conversation = existing
     ? { ...existing, target, updatedAt: now, messages: [...existing.messages, user, answer] }
     : {
         id: newId("chat"),
+        gateway: chatGatewayOf(client),
         title: titleOf(input.text, input.images.length),
         createdAt: now,
         updatedAt: now,
@@ -421,6 +459,7 @@ export function sendChatMessage(
 export function regenerateChat(client: GatewayClient, conversationId: string, target: ChatTarget): void {
   const conversation = state.conversations.find((c) => c.id === conversationId);
   if (!conversation || state.running.has(conversationId)) return;
+  ownedOrThrow(conversation, client);
   writeJson(TARGET_KEY, target);
   const messages = [...conversation.messages];
   while (messages.length > 0 && messages[messages.length - 1]?.role === "assistant") messages.pop();
@@ -448,21 +487,49 @@ export function setReplyInstance(conversationId: string, messageId: string, inst
   patchMessage(conversationId, messageId, (msg) => (msg.instance === instance ? msg : { ...msg, instance }), false);
 }
 
-export function deleteConversation(conversationId: string): void {
-  stopChat(conversationId);
-  dirty.delete(conversationId);
-  state = { ...state, conversations: state.conversations.filter((c) => c.id !== conversationId) };
-  void deleteConversations([conversationId]).catch(() => undefined);
+/**
+ * Moves a conversation to the gateway `client` talks to, on the user's explicit say: its kept
+ * history will be sent there from the next message on.
+ */
+export function moveConversation(conversationId: string, client: GatewayClient): void {
+  const gateway = chatGatewayOf(client);
+  patchConversation(conversationId, (c) => (c.gateway === gateway ? c : { ...c, gateway }), true);
+}
+
+/**
+ * Deletes conversations from this browser. They leave the list only once IndexedDB has
+ * deleted them; a failed deletion keeps them listed (and saved as they are) and rejects, so
+ * the caller can say so and the user can try again.
+ */
+async function removeConversations(ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return;
+  for (const id of ids) {
+    removing.add(id);
+    stopChat(id);
+  }
+  try {
+    if (state.persistent) await deleteConversations(ids);
+  } catch (err) {
+    for (const id of ids) removing.delete(id);
+    // Changes held back while the deletion was pending are written now.
+    for (const id of ids) if (dirty.has(id)) scheduleSave(id, true);
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+  for (const id of ids) {
+    removing.delete(id);
+    dirty.delete(id);
+  }
+  const gone = new Set(ids);
+  state = { ...state, conversations: state.conversations.filter((c) => !gone.has(c.id)) };
   emit();
 }
 
-export function clearConversations(): void {
-  for (const id of controllers.keys()) stopChat(id);
-  const ids = state.conversations.map((c) => c.id);
-  dirty.clear();
-  state = { ...state, conversations: [] };
-  void deleteConversations(ids).catch(() => undefined);
-  emit();
+export function deleteConversation(conversationId: string): Promise<void> {
+  return removeConversations([conversationId]);
+}
+
+export function clearConversations(): Promise<void> {
+  return removeConversations(state.conversations.map((c) => c.id));
 }
 
 export function updateChatSettings(change: Partial<ChatSettings>): void {

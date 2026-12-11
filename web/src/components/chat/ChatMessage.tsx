@@ -104,6 +104,15 @@ export const ChatMessage = memo(function ChatMessage({
         {streaming && !hasText && reasoning === "" && <div className="lg-chat-waiting">{t.waiting}</div>}
         {streaming && <span className="lg-chat-caret" aria-hidden="true" />}
         {message.status === "stopped" && <div className="lg-chat-note">{t.stoppedNote}</div>}
+        {message.status === "incomplete" && (
+          <div className="lg-chat-note" data-tone="warn">
+            {t.incompleteNote(
+              (message.incompleteReason && t.incompleteReasons[message.incompleteReason]) ||
+                message.incompleteReason ||
+                t.incompleteUnknown,
+            )}
+          </div>
+        )}
         {message.status === "error" && (
           <div className="lg-chat-error" role="alert">
             <CircleAlert />

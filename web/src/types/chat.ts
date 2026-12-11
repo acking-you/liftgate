@@ -34,7 +34,8 @@ export interface ChatUsage {
   output: number;
 }
 
-export type ChatMessageStatus = "streaming" | "done" | "stopped" | "error";
+/** `incomplete`: the gateway ended the reply early (output limit, content filter); its text is kept. */
+export type ChatMessageStatus = "streaming" | "done" | "incomplete" | "stopped" | "error";
 
 export interface ChatMessage {
   id: string;
@@ -45,6 +46,8 @@ export interface ChatMessage {
   /** Assistant only: what the model reasoned, when the stream shows it. */
   reasoning?: string;
   status?: ChatMessageStatus;
+  /** Why an `incomplete` reply ended, as the gateway named it (`max_output_tokens`, `content_filter`, …). */
+  incompleteReason?: string;
   error?: string;
   target?: ChatTarget;
   /** The gateway task (response id) of the turn. */
@@ -58,6 +61,11 @@ export interface ChatMessage {
 
 export interface Conversation {
   id: string;
+  /**
+   * The gateway the conversation was held with (its address, or `demo`). Its history is sent
+   * only there; continuing it on another gateway takes an explicit move.
+   */
+  gateway: string;
   title: string;
   createdAt: number;
   updatedAt: number;
@@ -94,4 +102,5 @@ export type ChatEvent =
   | { kind: "reasoning"; delta: string }
   | { kind: "usage"; usage: ChatUsage }
   | { kind: "done" }
+  | { kind: "incomplete"; reason: string | null }
   | { kind: "error"; message: string };

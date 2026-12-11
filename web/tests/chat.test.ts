@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { chatEvents, chatRequestBody } from "../src/lib/chat/wire";
-import { retainConversations } from "../src/lib/chat/store";
+import { chatGatewayOf, onChatGateway, retainConversations, sendChatMessage } from "../src/lib/chat/store";
 import type { ChatMessage, Conversation } from "../src/types/chat";
 
 const target = { instance: null, model: "m", effort: "high" };
@@ -11,7 +11,7 @@ function conversation(id: string, updatedAt: number, turns: number): Conversatio
     messages.push({ id: `${id}-u${i}`, role: "user", text: `q${i}`, createdAt: i });
     messages.push({ id: `${id}-a${i}`, role: "assistant", text: `a${i}`, createdAt: i, status: "done" });
   }
-  return { id, title: id, createdAt: 0, updatedAt, target, messages, dropped: 0 };
+  return { id, gateway: "http://gw-a", title: id, createdAt: 0, updatedAt, target, messages, dropped: 0 };
 }
 
 test("retention keeps the newest conversations and messages, never starting on a reply", () => {
@@ -64,7 +64,36 @@ test("a chat turn is a stateless streamed Responses request", () => {
   expect(
     chatEvents(frame({ type: "response.completed", response: { usage: { input_tokens: 9, output_tokens: 2 } } })),
   ).toEqual([{ kind: "usage", usage: { input: 9, output: 2 } }, { kind: "done" }]);
+  // An incomplete reply is not a finished one: it keeps its usage and says why it stopped.
+  expect(
+    chatEvents(
+      frame({
+        type: "response.incomplete",
+        response: { usage: { input_tokens: 9, output_tokens: 64 }, incomplete_details: { reason: "max_output_tokens" } },
+      }),
+    ),
+  ).toEqual([{ kind: "usage", usage: { input: 9, output: 64 } }, { kind: "incomplete", reason: "max_output_tokens" }]);
   expect(chatEvents(frame({ type: "response.failed", response: { error: { message: "nope" } } }))).toEqual([
     { kind: "error", message: "nope" },
   ]);
+});
+
+test("a conversation's history goes only to the gateway it was held with", async () => {
+  const sent: string[] = [];
+  const client = (origin: string) =>
+    ({
+      demo: false,
+      origin,
+      streamChat: async (_request: unknown, _signal: AbortSignal, onEvent: (event: { kind: "done" }) => void) => {
+        sent.push(origin);
+        onEvent({ kind: "done" });
+      },
+    }) as never;
+  const a = client("http://gw-a/");
+  const id = sendChatMessage(a, null, { text: "hi", images: [] }, target);
+  await Promise.resolve();
+  expect(chatGatewayOf(a)).toBe("http://gw-a");
+  expect(() => sendChatMessage(client("http://gw-b"), id, { text: "more", images: [] }, target)).toThrow();
+  expect(sent).toEqual(["http://gw-a/"]);
+  expect(onChatGateway(conversation("c", 1, 1), a)).toBe(true);
 });
