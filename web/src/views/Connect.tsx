@@ -612,13 +612,15 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
   const agentRef = useRef<HTMLElement | null>(null);
 
   // A link to one of the agent tabs (also the old Agents view's) opens at that section, once
-  // the shell has scrolled the new view to the top.
+  // the shell has scrolled the new view to the top, and again when the launcher list arrives and
+  // pushes the section down.
   const initialArg = useRef(arg);
+  const launchersLoaded = launchers.data !== null;
   useEffect(() => {
     if (!initialArg.current) return;
     const frame = window.requestAnimationFrame(() => agentRef.current?.scrollIntoView({ block: "start" }));
     return () => window.cancelAnimationFrame(frame);
-  }, []);
+  }, [launchersLoaded]);
 
   const sessions = snapshot?.session_pool.sessions;
   const recent = snapshot?.recent_tasks;

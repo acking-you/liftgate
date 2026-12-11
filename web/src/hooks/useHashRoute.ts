@@ -27,13 +27,14 @@ export interface Route {
 
 /**
  * Views merged into another one, so links to them still land: the view each now lives in, and
- * whether it keeps the old argument (the Agents view's tab is the Connect view's agent tab).
+ * whether it keeps the old argument (the Agents view's tab is the Connect view's agent tab). A
+ * bare link to the Agents view opens its default tab, so Connect scrolls to that section.
  */
-const MOVED: Readonly<Record<string, { view: ViewId; keepArg: boolean }>> = {
-  agents: { view: "connect", keepArg: true },
-  launchers: { view: "connect", keepArg: false },
-  diagnostics: { view: "connect", keepArg: false },
-};
+const MOVED: ReadonlyMap<string, { view: ViewId; keepArg: boolean; defaultArg?: string }> = new Map([
+  ["agents", { view: "connect", keepArg: true, defaultArg: "connect" }],
+  ["launchers", { view: "connect", keepArg: false }],
+  ["diagnostics", { view: "connect", keepArg: false }],
+]);
 
 function hashOf(view: ViewId, arg?: string | null): string {
   return `#/${view}${arg ? `/${encodeURIComponent(arg)}` : ""}`;
@@ -43,9 +44,9 @@ function hashOf(view: ViewId, arg?: string | null): string {
 function parseHash(hash: string): Route & { canonical: string | null } {
   const match = /^#\/([a-z]+)(?:\/(.+))?$/.exec(hash);
   const name = match?.[1];
-  const moved = name === undefined ? undefined : MOVED[name];
+  const moved = name === undefined ? undefined : MOVED.get(name);
   const view = moved?.view ?? VIEW_IDS.find((id) => id === name) ?? "overview";
-  const rawArg = moved && !moved.keepArg ? undefined : match?.[2];
+  const rawArg = moved && !moved.keepArg ? undefined : (match?.[2] ?? moved?.defaultArg);
   let arg: string | null = null;
   if (rawArg) {
     try {

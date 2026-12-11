@@ -620,19 +620,25 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
   }
   if (toolCallsStatus === "loading") {
     return (
-      <Card>
-        <Loading label={t.loading} />
-      </Card>
+      <>
+        <Card>
+          <Loading label={t.loading} />
+        </Card>
+        {elasticIo && <ElasticCard io={elasticIo} sessions={elasticSessions} />}
+      </>
     );
   }
   if (toolCallsStatus === "error" && records.length === 0) {
     return (
-      <Note tone="err" icon={<CircleAlert />}>
-        {t.loadFailed(toolCallsError ?? "")}
-        <Button size="sm" className="ml-2" onClick={reloadToolCalls}>
-          {t.retry}
-        </Button>
-      </Note>
+      <>
+        <Note tone="err" icon={<CircleAlert />}>
+          {t.loadFailed(toolCallsError ?? "")}
+          <Button size="sm" className="ml-2" onClick={reloadToolCalls}>
+            {t.retry}
+          </Button>
+        </Note>
+        {elasticIo && <ElasticCard io={elasticIo} sessions={elasticSessions} />}
+      </>
     );
   }
   if (records.length === 0) {

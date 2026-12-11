@@ -516,7 +516,11 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                     </>
                   ) : (
                     <span className="text-fg-3">
-                      {toolCallsStatus === "loading" ? t.tools.loading : t.tools.loadFailed}
+                      {toolCallsStatus === "loading"
+                        ? t.tools.loading
+                        : toolCallsStatus === "unsupported"
+                          ? t.toolCallsUnsupported
+                          : t.tools.loadFailed}
                     </span>
                   )}
                 </span>
