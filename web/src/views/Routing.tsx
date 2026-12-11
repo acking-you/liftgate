@@ -368,7 +368,7 @@ function GraphsTab({
   const summary = overview.graphs.find((g) => g.id === id);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const isDefault = overview.default === id;
-  const nameOf = (g: string): string => overview.graphs.find((x) => x.id === g)?.name || g;
+  const nameOf = (g: string): string => overview.graphs.find((x) => x.id === g)?.name || draftGraphs?.[g]?.name || g;
 
   const list = (
     <nav className="lg-card self-start p-2" aria-label={m.routing.overview.graphs}>
@@ -391,7 +391,7 @@ function GraphsTab({
                 onClick={() => go("graphs", g)}
               >
                 <span className="flex w-full min-w-0 items-center gap-1.5">
-                  <span className={`truncate text-[13px] font-medium ${active ? "text-accent" : "text-fg"}`}>{info?.name || g}</span>
+                  <span className={`truncate text-[13px] font-medium ${active ? "text-accent" : "text-fg"}`}>{nameOf(g)}</span>
                   {g === overview.default && <span className="rounded-md bg-sunken px-1.5 text-[10.5px] text-fg-3">{m.routing.overview.defaultBadge}</span>}
                   {!info && <span className="rounded-md bg-accent/15 px-1.5 text-[10.5px] text-accent">{w.unsaved}</span>}
                 </span>

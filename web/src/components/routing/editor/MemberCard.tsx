@@ -127,6 +127,8 @@ export function MemberCard({
     },
   };
   const click = (e: React.MouseEvent): void => {
+    // A card inside an open group is the one clicked, not the group around it.
+    e.stopPropagation();
     if (e.shiftKey) env.onSelect(id, true);
     else env.onOpen(id);
   };

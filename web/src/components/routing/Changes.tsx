@@ -273,7 +273,7 @@ export function DraftBar({
   const setCommitting = onCommitOpenChange ?? setOwnCommitOpen;
   const view = draft.view;
   const hint = label ?? t.graph.editHint;
-  // Committing waits until the draft's errors are fixed.
+  // The commit dialog checks the draft again; the bar only says how many errors it had.
   const errors = view?.report.errors.length ?? 0;
   return (
     <>
@@ -303,7 +303,7 @@ export function DraftBar({
             >
               {t.changes.discard}
             </button>
-            <button type="button" className="lg-btn" data-size="sm" data-variant="primary" disabled={draft.busy || errors > 0} onClick={() => setCommitting(true)}>
+            <button type="button" className="lg-btn" data-size="sm" data-variant="primary" disabled={draft.busy} onClick={() => setCommitting(true)}>
               <GitCommitHorizontal aria-hidden="true" /> {t.changes.commit}
             </button>
           </div>

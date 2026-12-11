@@ -72,9 +72,9 @@ export function NodeSheet({
   const route = graph.id;
   const stages = stagesOf(graph);
 
-  // The form follows the node: another node, and the same node after an undo, a redo or an edit
-  // elsewhere (a new draft version), so a save never writes back values the draft has left.
-  const loadKey = `${node?.id ?? ""}@${draft.view?.version ?? ""}`;
+  // The form follows the node: another node, or new stored values for the fields it edits (an
+  // undo, say), so a save never writes back values the draft has left. Other edits keep what was typed.
+  const loadKey = `${node?.id ?? ""}@${JSON.stringify([node?.weight, node?.models, node?.model_weights])}`;
   if (node && loadedFor !== loadKey) {
     setLoadedFor(loadKey);
     setWeight(node.weight !== undefined ? String(node.weight) : "");

@@ -291,8 +291,10 @@ export function GraphEditor({
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
-    // The header's buttons and menus keep their own keys: Delete there never removes cards.
-    if (e.target instanceof Element && e.target.closest("[data-editor-header]")) return;
+    // The header's buttons and menus keep their own keys (Delete there never removes cards); the
+    // editor's other shortcuts still work from them.
+    const inHeader = e.target instanceof Element && e.target.closest("[data-editor-header]") !== null;
+    if (inHeader && ["Backspace", "Delete", "Enter", "Escape", " "].includes(e.key)) return;
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
     const arrows: Record<string, "left" | "right" | "up" | "down"> = {
@@ -323,9 +325,7 @@ export function GraphEditor({
       void (e.shiftKey ? draft.redo() : draft.undo());
     } else if (mod && e.key === "Enter") {
       e.preventDefault();
-      // With errors, show them rather than a commit that cannot go through.
-      if (draft.view && draft.view.report.errors.length > 0 && panel) setInspector("issues");
-      else if (draft.view) setCommitOpen(true);
+      if (draft.view) setCommitOpen(true);
     } else if (e.key === "Backspace" || e.key === "Delete") {
       e.preventDefault();
       void removeSelected();
@@ -380,18 +380,21 @@ export function GraphEditor({
   const pickPresent = new Set(
     pickStage ? stageMembers(pickStage, instances).flatMap((mm) => (mm.node.instance ? [mm.node.instance] : [])) : [],
   );
+  // What an empty graph's starting point sets on the stage, applied with what is added to it.
+  const setupOps = (stage: RouteNode): Op[] => {
+    const template = picker?.template;
+    const set: Record<string, unknown> = {};
+    const select = template === "weighted" ? "weighted" : template === "fallback" ? "priority" : null;
+    if (select && (stage.select ?? "weighted") !== select) set.select = select;
+    if (template === "fallback" && !stage.failover) set.failover = { errors: ["quota_exhausted", "rate_limited"] };
+    return stage.id && Object.keys(set).length > 0 ? [{ op: "update", route, node: stage.id, set }] : [];
+  };
   const pickInstances = (ids: string[]): void => {
     if (pickReplace) {
       const next = ids[0];
       if (pickReplace.id && next) void edit([{ op: "update", route, node: pickReplace.id, set: { instance: next } }]);
     } else if (pickStage) {
-      const set: Record<string, unknown> = {};
-      const template = picker?.template;
-      const select = template === "weighted" ? "weighted" : template === "fallback" ? "priority" : null;
-      if (select && (pickStage.select ?? "weighted") !== select) set.select = select;
-      if (template === "fallback" && !pickStage.failover) set.failover = { errors: ["quota_exhausted", "rate_limited"] };
-      const setup: Op[] = pickStage.id && Object.keys(set).length > 0 ? [{ op: "update", route, node: pickStage.id, set }] : [];
-      void edit([...setup, ...addMembersOps(graph, pickStage, ids)]);
+      void edit([...setupOps(pickStage), ...addMembersOps(graph, pickStage, ids)]);
     } else {
       const stage: RouteNode = { kind: "pool", select: "priority", members: ids.map((instance) => ({ kind: "instance", instance })) };
       void edit(addStageNodeOps(graph, stage, { errors: ["quota_exhausted"] }));
@@ -400,13 +403,13 @@ export function GraphEditor({
   const pickGraph = (id: string): void => {
     const node: RouteNode = { kind: "route", route: id };
     if (!pickStage) void edit(addStageNodeOps(graph, node, { errors: ["quota_exhausted"] }));
-    else if (pickStage.kind === "pool" && pickStage.id) void edit([{ op: "add", route, parent: pickStage.id, node }]);
+    else if (pickStage.kind === "pool" && pickStage.id) void edit([...setupOps(pickStage), { op: "add", route, parent: pickStage.id, node }]);
     else void edit([{ op: "paste", route, fragment: fragmentOf([node]), at: pickStage.id, axis: "horizontal" }]);
   };
   const pickFragment = (name: string): void => {
     const at = pickStage ? pickStage.id : stages[stages.length - 1]?.node.id;
     const axis = !pickStage ? "vertical" : pickStage.kind === "pool" ? "inside" : "horizontal";
-    void edit([{ op: "paste", route, library: name, at, axis }]);
+    void edit([...(pickStage ? setupOps(pickStage) : []), { op: "paste", route, library: name, at, axis }]);
   };
 
   // How each member of a stage shares it: a part of the base weights (by weight) or a place in line (in order).
@@ -418,7 +421,7 @@ export function GraphEditor({
     if (policy === "weighted") {
       const total = list.reduce((sum, mem) => sum + Math.max(0, mem.node.weight ?? 1), 0);
       if (total > 0) for (const mem of list) share.set(mem.node.id ?? "", Math.max(0, mem.node.weight ?? 1) / total);
-    } else if (policy === "priority") {
+    } else if (policy === "priority" || policy === "unknown") {
       list.forEach((mem, n) => order.set(mem.node.id ?? "", n + 1));
     }
     return { share, order };
@@ -533,7 +536,9 @@ export function GraphEditor({
               const list = stageMembers(pool, instances);
               const recent = recentFor(pool.id);
               const { share, order } = shareOf(pool, list);
-              const missing = i > 0 && !stage.when;
+              // No condition, or one that names no error and no slow start: nothing moves a request here.
+              const missing =
+                i > 0 && (!stage.when || (stage.when.errors.filter((c) => c !== "unknown").length === 0 && !stage.when.slow_start_ms));
               return (
                 <Fragment key={stage.node.id ?? i}>
                   <li className="flex flex-col items-start py-1 pl-[11px]" aria-hidden={i === 0 ? "true" : undefined}>
@@ -817,19 +822,29 @@ export function GraphEditor({
                 </button>
               ))}
             </div>
-            <div className="flex flex-col gap-4 p-4" role="tabpanel">
-              {inspector === "node" && (target ? nodeSheet : <p className="m-0 text-[12.5px] text-fg-3">{w.pickHint}</p>)}
-              {inspector === "settings" && settings}
-              {inspector === "groups" && groups}
-              {inspector === "issues" &&
-                (draft.view && issueCount > 0 ? (
-                  <>
-                    <p className="m-0 text-[12px] text-fg-3">{w.issuesHint}</p>
-                    <Issues report={draft.view.report} onPick={pickIssue} pickable={pickable} />
-                  </>
-                ) : (
-                  <p className="m-0 text-[12.5px] text-fg-3">{w.noIssues}</p>
-                ))}
+            {/* Every tab stays mounted, so what was typed and not saved survives a look at another. */}
+            <div className="flex flex-col gap-4 p-4" role="tabpanel" hidden={inspector !== "node"}>
+              {target ? nodeSheet : <p className="m-0 text-[12.5px] text-fg-3">{w.pickHint}</p>}
+            </div>
+            {settings && (
+              <div className="flex flex-col gap-4 p-4" role="tabpanel" hidden={inspector !== "settings"}>
+                {settings}
+              </div>
+            )}
+            {groups && (
+              <div className="flex flex-col gap-4 p-4" role="tabpanel" hidden={inspector !== "groups"}>
+                {groups}
+              </div>
+            )}
+            <div className="flex flex-col gap-4 p-4" role="tabpanel" hidden={inspector !== "issues"}>
+              {draft.view && issueCount > 0 ? (
+                <>
+                  <p className="m-0 text-[12px] text-fg-3">{w.issuesHint}</p>
+                  <Issues report={draft.view.report} onPick={pickIssue} pickable={pickable} />
+                </>
+              ) : (
+                <p className="m-0 text-[12.5px] text-fg-3">{w.noIssues}</p>
+              )}
             </div>
           </aside>
         )}
