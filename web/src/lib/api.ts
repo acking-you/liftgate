@@ -805,6 +805,15 @@ export class HttpGatewayClient implements GatewayClient {
         }
       }
     }
+    // A last frame the stream closed without its blank line still counts.
+    const tail = splitSseFrames(`${buffer}${decoder.decode()}\n\n`);
+    for (const frame of tail.frames) {
+      for (const event of chatEvents(frame)) {
+        if (ended) break;
+        if (event.kind === "done" || event.kind === "error") ended = true;
+        onEvent(event);
+      }
+    }
     if (!ended) onEvent({ kind: "error", message: "the stream ended before the turn finished" });
   }
 }

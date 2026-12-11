@@ -27,6 +27,10 @@ import type { ViewProps } from "@/views/types";
 /** How close to the bottom (px) still counts as following the reply. */
 const FOLLOW_SLACK = 80;
 
+function conversationIdOrNull(arg: string | null, conversations: readonly Conversation[]): string | null {
+  return arg && conversations.some((c) => c.id === arg) ? arg : null;
+}
+
 function ConversationList({
   conversations,
   running,
@@ -99,12 +103,15 @@ function ConversationList({
 
 function Composer({
   busy,
+  ready,
   canSend,
   onSend,
   onStop,
   resetKey,
 }: {
   busy: boolean;
+  /** Stored conversations have loaded: until then a send could start a duplicate chat. */
+  ready: boolean;
   canSend: (images: readonly ChatImage[]) => string | null;
   onSend: (text: string, images: ChatImage[]) => void;
   onStop: () => void;
@@ -157,7 +164,7 @@ function Composer({
   );
 
   const submit = (): void => {
-    if (busy) return;
+    if (busy || !ready) return;
     const body = text.trim();
     if (body === "" && images.length === 0) return;
     const blocked = canSend(images);
@@ -230,7 +237,8 @@ function Composer({
         value={text}
         onChange={(ev) => setText(ev.target.value)}
         onKeyDown={(ev) => {
-          if (ev.key === "Enter" && !ev.shiftKey && !ev.nativeEvent.isComposing) {
+          // Safari ends an IME composition with an Enter whose keyCode is 229 and isComposing false.
+          if (ev.key === "Enter" && !ev.shiftKey && !ev.nativeEvent.isComposing && ev.nativeEvent.keyCode !== 229) {
             ev.preventDefault();
             submit();
           }
@@ -275,7 +283,7 @@ function Composer({
             <Square />
           </button>
         ) : (
-          <button type="button" className="lg-chat-send" title={t.send} aria-label={t.send} disabled={empty} onClick={submit}>
+          <button type="button" className="lg-chat-send" title={t.send} aria-label={t.send} disabled={empty || !ready} onClick={submit}>
             <ArrowUp />
           </button>
         )}
@@ -304,6 +312,13 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
   useEffect(() => {
     if (state.loaded && arg && !conversation) navigate("chat");
   }, [state.loaded, arg, conversation, navigate]);
+
+  // A new chat starts from the target picked last, which may have changed in another chat.
+  useEffect(() => {
+    if (conversationIdOrNull(arg, state.conversations) !== null) return;
+    const last = lastChatTarget();
+    if (last) setDraftTarget(last);
+  }, [arg, state.conversations]);
 
   // With nothing picked yet, start on the default graph's first model.
   const graphModels = useChatModels(client, null, target === null);
@@ -473,6 +488,7 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
         <div className="lg-chat-dock">
           <Composer
             busy={busy}
+            ready={state.loaded}
             canSend={canSend}
             onSend={send}
             onStop={() => conversation && stopChat(conversation.id)}

@@ -9,7 +9,6 @@
     height: calc(100svh - var(--lg-top-h));
     padding: 0;
     gap: 0;
-    overflow: hidden;
   }
 
   .lg-main[data-view="chat"] > .lg-note {
@@ -125,7 +124,8 @@
     padding-top: 4px;
   }
 
-  .lg-chat-rail-toggle,
+  /* Scoped past `.lg-btn`, which index.css (loaded after this file) sets to inline-flex. */
+  .lg-chat-head .lg-chat-rail-toggle,
   .lg-chat-scrim {
     display: none;
   }
@@ -734,7 +734,7 @@
     fill: currentColor;
   }
 
-  .lg-chat-system {
+  .lg-input.lg-chat-system {
     height: auto;
     min-height: 88px;
     padding: 8px 10px;
@@ -812,7 +812,8 @@
     z-index: 35;
     display: flex;
     flex-direction: column;
-    width: min(640px, calc(100vw - 32px));
+    /* Room right of the sidebar, the rail and the picker's own inset. */
+    width: clamp(340px, calc(100vw - var(--lg-side-w) - 268px - 44px), 640px);
     max-height: min(560px, calc(100svh - var(--lg-top-h) - 120px));
     border: 1px solid var(--lg-line-strong);
     border-radius: 12px;
@@ -831,8 +832,7 @@
   }
 
   .lg-chat-pop-search {
-    flex: 1;
-    min-width: 160px;
+    flex: 1 1 180px;
   }
 
   .lg-chat-pop-body {
@@ -936,9 +936,18 @@
       background: var(--lg-scrim);
     }
 
-    .lg-chat-rail-toggle {
+    .lg-chat-head .lg-chat-rail-toggle {
       display: inline-flex;
       flex: none;
+    }
+
+    /* The panel spans the screen under the chat's header rather than hanging off the chip. */
+    .lg-chat-pop {
+      position: fixed;
+      top: calc(var(--lg-top-h) + 56px);
+      left: 10px;
+      right: 10px;
+      width: auto;
     }
 
     .lg-chat-head {

@@ -96,7 +96,7 @@ export function chatModelsOf(answer: unknown): ChatModel[] {
     return [
       {
         id,
-        name: name && name !== id ? name : "",
+        name: name && name.trim() !== "" ? name : id,
         contextWindow: window && window > 0 ? window : null,
         efforts,
         defaultEffort: str(card.default_reasoning_level),

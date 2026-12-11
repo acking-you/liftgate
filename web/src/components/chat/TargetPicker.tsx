@@ -184,7 +184,7 @@ export function TargetPicker({
                     <span className="min-w-0 flex-1 text-left">
                       <span className="lg-clip block font-medium text-fg">{model.name}</span>
                       <span className="lg-clip lg-num block text-[11.5px] text-fg-4">
-                        {model.name !== model.id ? `${model.id} · ` : ""}
+                        {model.name !== model.id ? `${model.id}${model.contextWindow ? " · " : ""}` : ""}
                         {model.contextWindow ? t.context(formatCompact(model.contextWindow)) : ""}
                       </span>
                     </span>

@@ -106,7 +106,7 @@ export function ChatSettingsDialog({
               label={t.clear}
               confirmLabel={t.clearConfirm}
               icon={<Trash2 />}
-              disabled={state.conversations.length === 0}
+              disabled={!state.loaded || state.conversations.length === 0}
               onConfirm={() => {
                 clearConversations();
                 onCleared();

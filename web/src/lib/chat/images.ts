@@ -6,6 +6,8 @@ export const MAX_CHAT_IMAGES = 8;
 const MAX_EDGE = 2048;
 /** Images at most this large (and within the edge) are sent as they are. */
 const KEEP_BYTES = 1_500_000;
+/** Animated GIFs up to this size keep their frames; larger ones are sent as a still. */
+const KEEP_GIF_BYTES = 4_000_000;
 const ACCEPTED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 
 export const CHAT_IMAGE_ACCEPT = [...ACCEPTED].join(",");
@@ -52,8 +54,9 @@ export async function readChatImage(file: File): Promise<ChatImage> {
   const id = `img_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const name = file.name || "image";
   const fits = Math.max(width, height) <= MAX_EDGE;
-  // GIFs keep their frames: they go as they are.
-  if ((fits && file.size <= KEEP_BYTES) || file.type === "image/gif") {
+  // GIFs within the edge keep their frames up to a size; past it they go as a still.
+  const keep = file.type === "image/gif" ? KEEP_GIF_BYTES : KEEP_BYTES;
+  if (fits && file.size <= keep) {
     return { id, mediaType: file.type, dataUrl: original, name, bytes: file.size, width, height };
   }
   const scale = Math.min(1, MAX_EDGE / Math.max(width, height));

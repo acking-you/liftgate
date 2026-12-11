@@ -19,7 +19,7 @@ type Block =
   | { kind: "rule" };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
-const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$/;
 const RULE = /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const QUOTE = /^ {0,3}>\s?(.*)$/;
 const ITEM = /^( {0,12})([-*+]|\d{1,9}[.)])\s+(.*)$/;
@@ -95,7 +95,9 @@ export function parseBlocks(source: string): Block[] {
 
     const heading = HEADING.exec(line);
     if (heading) {
-      blocks.push({ kind: "heading", level: heading[1]?.length ?? 1, text: heading[2] ?? "" });
+      // A closing run of #s goes; "C#" keeps its #, since a closing run follows a space.
+      const text = (heading[2] ?? "").replace(/[ \t]+#+[ \t]*$/, "").replace(/^#+[ \t]*$/, "").trim();
+      blocks.push({ kind: "heading", level: heading[1]?.length ?? 1, text });
       i += 1;
       continue;
     }
@@ -202,26 +204,26 @@ function safeHref(raw: string): string | null {
 }
 
 const INLINE =
-  /(\\[\\`*_{}[\]()#+\-.!|~>])|(`+)([\s\S]*?[^`])\2(?!`)|(\*\*|__)(?=\S)([\s\S]*?\S)\4|(~~)(?=\S)([\s\S]*?\S)~~|(\*|_)(?=\S)([\s\S]*?\S)\8(?![*\w])|\[([^\]\n]+)\]\(\s*<?((?:[^()\s<>]|\([^()\s]*\))+)>?(?:\s+"[^"]*")?\s*\)|<((?:https?:\/\/|mailto:)[^>\s]+)>|((?:https?:\/\/)[^\s<>()]+[^\s<>().,;:!?'"’”）。，])|(\n)/;
+  /(\\[\\`*_{}[\]()#+\-.!|~>])|(`+)([^`]|[\s\S]{0,2000}?[^`])\2(?!`)|(\*\*|__)(?=\S)([^\n]{0,600}?\S)\4|(~~)(?=\S)([^\n]{0,600}?\S)~~|(\*|_)(?=\S)([^\n]{0,600}?\S)\8(?![*\w])|\[([^\]\n]+)\]\(\s*<?((?:[^()\s<>]|\([^()\s]*\))+)>?(?:\s+"[^"]*")?\s*\)|<((?:https?:\/\/|mailto:)[^>\s]+)>|((?:https?:\/\/)[^\s<>()]+[^\s<>().,;:!?'"’”）。，])|(\n)/;
 
-export function renderInline(text: string, keyPrefix = "i"): React.ReactNode[] {
+export function renderInline(text: string, keyPrefix = "i", links = true): React.ReactNode[] {
   const out: React.ReactNode[] = [];
-  let rest = text;
+  // One scan from a moving offset: slicing the rest on every mark would be quadratic.
+  const pattern = new RegExp(INLINE.source, "g");
+  let pos = 0;
   let n = 0;
-  let before = "";
-  while (rest.length > 0) {
-    const match = INLINE.exec(rest);
+  while (pos < text.length) {
+    pattern.lastIndex = pos;
+    const match = pattern.exec(text);
     if (!match) {
-      out.push(rest);
+      out.push(text.slice(pos));
       break;
     }
-    if (match.index > 0) out.push(rest.slice(0, match.index));
-    const prev = match.index > 0 ? (rest[match.index - 1] ?? "") : before;
-    if (match[8] === "_" && /\w/.test(prev)) {
+    if (match.index > pos) out.push(text.slice(pos, match.index));
+    if (match[8] === "_" && /\w/.test(text[match.index - 1] ?? "")) {
       // snake_case_names stay as written: an underscore inside a word marks nothing.
       out.push("_");
-      before = "_";
-      rest = rest.slice(match.index + 1);
+      pos = match.index + 1;
       continue;
     }
     const key = `${keyPrefix}-${n}`;
@@ -236,22 +238,25 @@ export function renderInline(text: string, keyPrefix = "i"): React.ReactNode[] {
         </code>,
       );
     } else if (strong !== undefined && strongText !== undefined) {
-      out.push(<strong key={key}>{renderInline(strongText, key)}</strong>);
+      out.push(<strong key={key}>{renderInline(strongText, key, links)}</strong>);
     } else if (strikeText !== undefined) {
-      out.push(<del key={key}>{renderInline(strikeText, key)}</del>);
+      out.push(<del key={key}>{renderInline(strikeText, key, links)}</del>);
     } else if (em !== undefined && emText !== undefined) {
-      out.push(<em key={key}>{renderInline(emText, key)}</em>);
+      out.push(<em key={key}>{renderInline(emText, key, links)}</em>);
     } else if (linkText !== undefined && linkHref !== undefined) {
-      const href = safeHref(linkHref);
+      // Link text never holds another link: an anchor inside an anchor is invalid HTML.
+      const href = links ? safeHref(linkHref) : null;
       out.push(
         href ? (
           <a key={key} href={href} target="_blank" rel="noreferrer noopener">
-            {renderInline(linkText, key)}
+            {renderInline(linkText, key, false)}
           </a>
         ) : (
-          <React.Fragment key={key}>{renderInline(linkText, key)}</React.Fragment>
+          <React.Fragment key={key}>{renderInline(linkText, key, links)}</React.Fragment>
         ),
       );
+    } else if ((angle !== undefined || bare !== undefined) && !links) {
+      out.push(angle ?? bare);
     } else if (angle !== undefined || bare !== undefined) {
       const url = (angle ?? bare) as string;
       out.push(
@@ -264,8 +269,7 @@ export function renderInline(text: string, keyPrefix = "i"): React.ReactNode[] {
     } else {
       out.push(whole);
     }
-    before = whole.slice(-1);
-    rest = rest.slice(match.index + whole.length);
+    pos = match.index + whole.length;
   }
   return out;
 }
@@ -397,11 +401,25 @@ function Blocks({ blocks, id }: { blocks: Block[]; id: string }): React.JSX.Elem
   );
 }
 
+/**
+ * One top-level block, drawn again only when its own text changes: while a reply streams,
+ * only its last block grows, so the blocks above it are not formatted again on every delta.
+ */
+const TopBlock = memo(
+  function TopBlock({ block, id }: { block: Block; id: string; signature: string }): React.JSX.Element {
+    return <BlockView block={block} id={id} />;
+  },
+  (prev, next) => prev.signature === next.signature && prev.id === next.id,
+);
+
 /** A reply's text as formatted markdown. */
 export const Markdown = memo(function Markdown({ text }: { text: string }): React.JSX.Element {
+  const blocks = parseBlocks(text);
   return (
     <div className="lg-md">
-      <Blocks blocks={parseBlocks(text)} id="b" />
+      {blocks.map((block, idx) => (
+        <TopBlock block={block} id={`b.${idx}`} key={idx} signature={JSON.stringify(block)} />
+      ))}
     </div>
   );
 });
