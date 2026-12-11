@@ -91,6 +91,8 @@ impl PiCli {
 /// What this host has of Pi, Oh My Pi and what they run on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PiSetup {
+    /// The command the instance asked about is configured to run, when it names a path.
+    pub configured: Option<PathBuf>,
     pub pi: Option<PathBuf>,
     /// The version of `pi`, when it could be read.
     pub pi_version: Option<Version>,
@@ -112,11 +114,19 @@ impl PiSetup {
         let of = |wanted: PiCli| explicit.filter(|_| cli == wanted);
         let pi = resolve_pi_binary(of(PiCli::Pi));
         let pi_version = pi.as_deref().and_then(pi_version);
-        Self::with_pi(pi, pi_version, resolve_omp_binary(of(PiCli::Omp)))
+        Self::with_pi(explicit, pi, pi_version, resolve_omp_binary(of(PiCli::Omp)))
     }
 
-    fn with_pi(pi: Option<PathBuf>, pi_version: Option<Version>, omp: Option<PathBuf>) -> Self {
+    fn with_pi(
+        explicit: Option<&Path>,
+        pi: Option<PathBuf>,
+        pi_version: Option<Version>,
+        omp: Option<PathBuf>,
+    ) -> Self {
         Self {
+            configured: explicit
+                .filter(|path| path.components().count() > 1)
+                .map(Path::to_path_buf),
             pi,
             pi_version,
             omp,
@@ -165,14 +175,18 @@ impl PiSetup {
     /// Why `cli` cannot run here, for an error message.
     #[must_use]
     pub fn problem(&self, cli: PiCli) -> String {
-        match (cli, self.pi_version) {
-            (PiCli::Pi, Some(found)) if found < PI_MIN_VERSION => {
-                format!(
-                    "the installed `pi` is {found}, and Liftgate needs Pi {PI_MIN_VERSION} or later"
-                )
+        let found = match cli {
+            PiCli::Pi => &self.pi,
+            PiCli::Omp => &self.omp,
+        };
+        match (&self.configured, found, self.pi_version) {
+            (_, Some(_), Some(version)) if cli == PiCli::Pi => format!(
+                "the installed `pi` is {version}, and Liftgate needs Pi {PI_MIN_VERSION} or later"
+            ),
+            (Some(configured), None, _) => {
+                format!("`{}` is not an executable file", configured.display())
             }
-            (PiCli::Pi, _) => "`pi` is not installed".to_owned(),
-            (PiCli::Omp, _) => "`omp` (Oh My Pi) is not installed".to_owned(),
+            _ => format!("`{}` is not installed", cli.name()),
         }
     }
 
@@ -227,6 +241,7 @@ pub fn require_cli(cli: PiCli, explicit: Option<&Path>) -> Result<PathBuf, Box<P
             match pi {
                 Some(pi) if version.is_none_or(|found| found >= PI_MIN_VERSION) => Ok(pi),
                 pi => Err(Box::new(PiSetup::with_pi(
+                    explicit,
                     pi,
                     version,
                     resolve_omp_binary(None),

@@ -286,6 +286,21 @@ fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
 }
 
 impl ProviderProbeError {
+    /// What a client is told: the failure and its causes, and for a host that cannot run the
+    /// instance's CLI what to run so that it can (`bin` being the `lg` command to name).
+    #[must_use]
+    pub fn client_message(&self, bin: &str) -> String {
+        let failure = liftgate_types::error::format_error_chain(self);
+        match self {
+            Self::CliUnusable {
+                provider_id,
+                cli,
+                setup,
+            } => format!("{failure}. {}", setup.hint(*cli, bin, provider_id)),
+            _ => failure,
+        }
+    }
+
     /// Stable machine-readable tag for API clients and the dashboard.
     #[must_use]
     pub fn kind(&self) -> &'static str {

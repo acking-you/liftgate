@@ -111,8 +111,8 @@ pub(crate) static WARMUP: std::sync::LazyLock<bool> =
 
 /// Asks a local CLI whether it is signed in (`codex login status`, `grok whoami`), started like a
 /// turn of `profile`, enabled or not: a test decides whether a disabled instance may be enabled
-/// again. `None` when there is nothing to ask: an API-key login, an HTTP provider, or agy (whose
-/// sign-in shows only in a session starting).
+/// again. `None` when there is nothing to ask: an API-key login, an HTTP provider, agy (whose
+/// sign-in shows only in a session starting), or Oh My Pi (whose probe lists its models).
 pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
     state: &crate::routes::AppState<B>,
     profile: &ProviderProfileConfig,
@@ -121,6 +121,10 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
     let registry = state.telemetry.provider_registry();
     let proxy = registry.effective_proxy_for(profile);
     let (driver, probe) = probe_for(&registry, &ctx, profile, proxy.as_ref())?;
+    // Oh My Pi's probe has just listed its models, which is all its check would ask again.
+    if matches!(driver, QuotaDriver::Omp(_)) {
+        return None;
+    }
     liftgate_provider_quota::check_sign_in(driver, &probe).await
 }
 

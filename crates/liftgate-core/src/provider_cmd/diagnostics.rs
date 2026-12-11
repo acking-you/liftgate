@@ -115,11 +115,7 @@ pub(super) async fn probe_one(
                 error: None,
             }
         }
-        Err(err) => probe_failure_row(
-            id,
-            err.kind(),
-            liftgate_types::error::format_error_chain(&err),
-        ),
+        Err(err) => probe_failure_row(id, err.kind(), err.client_message("lg")),
     }
 }
 
