@@ -572,7 +572,7 @@ pub struct ProviderLoginArgs {
     #[arg(long, value_name = "VAR")]
     pub env: Option<String>,
 
-    /// Run the CLI's own interactive sign-in (`agy acp --login`, `codex login`, `grok login`, `pi auth login`, or `/login` in a `codebuddy` session) instead of storing an API key.
+    /// Run the CLI's own sign-in (`agy acp --login`, `codex login`, `grok login`, `codebuddy --acp` `authenticate`, `pi auth login`, or `omp login`) instead of storing an API key.
     #[arg(long)]
     pub cli: bool,
 
@@ -580,9 +580,16 @@ pub struct ProviderLoginArgs {
     #[arg(long, value_name = "PROVIDER")]
     pub pi_provider: Option<String>,
 
-    /// For a Pi instance, save an API key at Pi's own prompt (`pi auth login <provider> --api-key`).
+    /// For an Oh My Pi (`omp`) instance, the provider `omp login <provider>` signs in to (`google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `cursor`, `deepseek`, …; default `google-ai-ultra`).
+    #[arg(long, value_name = "PROVIDER")]
+    pub omp_provider: Option<String>,
+
+    /// For a Pi or Oh My Pi instance, save an API key at the CLI's own prompt.
     #[arg(long)]
     pub pi_api_key: bool,
+    /// For a CodeBuddy instance, which site/account kind `codebuddy --acp` signs in to (`internal`/`cn`, `external`/`intl`, `iOA`, or `selfhosted`; default `internal`).
+    #[arg(long, value_name = "SITE")]
+    pub codebuddy_site: Option<String>,
 
     /// Sign in without a browser on this computer: a device code (`codex login --device-auth`, `grok login --device-auth`) or Pi's `--no-browser` flow.
     #[arg(long)]

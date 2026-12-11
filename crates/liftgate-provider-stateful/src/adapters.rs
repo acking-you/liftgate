@@ -28,6 +28,8 @@ pub enum StatefulDialect {
     CodeBuddyAcp,
     /// Pi coding agent (`pi --mode rpc`) JSONL session over stdio.
     PiRpc,
+    /// Oh My Pi coding agent (`omp --mode rpc`) JSONL session over stdio with native host tools.
+    OmpRpc,
 }
 
 impl StatefulDialect {
@@ -36,7 +38,7 @@ impl StatefulDialect {
     pub const fn is_acp(self) -> bool {
         match self {
             Self::GrokAcp | Self::CodeBuddyAcp => true,
-            Self::CodexAppServer | Self::PiRpc => false,
+            Self::CodexAppServer | Self::PiRpc | Self::OmpRpc => false,
         }
     }
 }
@@ -316,6 +318,10 @@ impl StatefulDialect {
                 .iter()
                 .map(|&a| a.to_owned())
                 .collect(),
+            Self::OmpRpc => crate::omp::OMP_RPC_ARGS
+                .iter()
+                .map(|&a| a.to_owned())
+                .collect(),
         }
     }
 
@@ -351,6 +357,7 @@ impl StatefulDialect {
             // own tools and the user's MCP servers out of every session.
             Self::CodeBuddyAcp => Self::CodeBuddyAcp.default_args(),
             Self::PiRpc => Self::PiRpc.default_args(),
+            Self::OmpRpc => Self::OmpRpc.default_args(),
         }
     }
 }
@@ -366,3 +373,6 @@ use events::*;
 
 mod pi;
 pub use pi::PiSync;
+
+mod omp;
+pub use omp::OmpSync;

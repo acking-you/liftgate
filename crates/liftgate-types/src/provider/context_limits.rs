@@ -61,7 +61,7 @@ pub fn context_limits_for_driver(model_id: &str, driver: ProviderDriverKind) -> 
             }
         }
         ProviderDriverKind::GrokBot => (256_000, 217_600),
-        ProviderDriverKind::PiRpc => {
+        ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => {
             let tail = lower
                 .rsplit_once('/')
                 .map_or(lower.as_str(), |(_, rest)| rest);

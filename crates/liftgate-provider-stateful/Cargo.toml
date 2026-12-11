@@ -12,6 +12,7 @@ default = []
 
 [dependencies]
 liftgate-pi-catalog = { workspace = true }
+liftgate-omp-catalog = { workspace = true }
 liftgate-process-group.workspace = true
 liftgate-types = { workspace = true }
 bytes = { workspace = true }

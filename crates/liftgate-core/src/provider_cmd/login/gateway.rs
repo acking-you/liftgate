@@ -1,7 +1,5 @@
-//! The dashboard's sign-ins, which the gateway runs itself: headless, with the CLI's prompts on
-//! the page and no window on the gateway's host. CodeBuddy's own sign-in is a session the person
-//! drives (`/login`), so it alone opens in a terminal on the host, running this installation's
-//! `lg provider login --session`, which reports to the same session.
+//! The dashboard's sign-ins, which the gateway runs itself: headless, with the CLI's prompts and
+//! OAuth links on the page and no terminal window on the gateway's host.
 
 use std::sync::Arc;
 
@@ -20,10 +18,6 @@ pub(crate) struct GatewaySignIns<B: AcpBackend> {
     pub app: AppState<B>,
     /// The `agy` binary this gateway runs.
     pub agy_bin: Option<PathBuf>,
-    /// This installation's `lg`, for the sign-in that needs a terminal.
-    pub exe: Option<PathBuf>,
-    /// The directory that terminal starts in.
-    pub terminal_cwd: PathBuf,
     /// The runtime sign-ins run on (the launcher is called off its workers).
     pub runtime: tokio::runtime::Handle,
 }
@@ -34,8 +28,6 @@ impl<B: AcpBackend> Clone for GatewaySignIns<B> {
             state_paths: self.state_paths.clone(),
             app: self.app.clone(),
             agy_bin: self.agy_bin.clone(),
-            exe: self.exe.clone(),
-            terminal_cwd: self.terminal_cwd.clone(),
             runtime: self.runtime.clone(),
         }
     }
@@ -85,14 +77,9 @@ impl<B: AcpBackend> SignInHost for GatewayHost<'_, B> {
 }
 
 impl<B: AcpBackend + 'static> GatewaySignIns<B> {
-    /// Starts the sign-in `launch` asks for: headless in this gateway, or for CodeBuddy's own
-    /// sign-in in a terminal on its host. Whether it started.
+    /// Starts the sign-in `launch` asks for, headless in this gateway. Whether it started.
     pub(crate) fn start(&self, launch: LoginLaunch, controller: &ActiveLoginController) -> bool {
-        let driver = self.driver_of(&launch);
-        if driver == Some(ProviderDriverKind::CodeBuddyAcp) && wants_cli(launch.method) {
-            return self.open_terminal(&launch);
-        }
-        let Some(driver) = driver else {
+        let Some(driver) = self.driver_of(&launch) else {
             return false;
         };
         let guard = controller.register(&launch.session);
@@ -142,9 +129,17 @@ impl<B: AcpBackend + 'static> GatewaySignIns<B> {
                 pi_provider: (driver == ProviderDriverKind::PiRpc)
                     .then(|| launch.upstream_provider.clone())
                     .flatten(),
-                pi_api_key: driver == ProviderDriverKind::PiRpc
-                    && launch.method == Some(LoginMethodKind::ApiKey),
+                pi_api_key: matches!(
+                    driver,
+                    ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc
+                ) && launch.method == Some(LoginMethodKind::ApiKey),
+                omp_provider: (driver == ProviderDriverKind::OmpRpc)
+                    .then(|| launch.upstream_provider.clone())
+                    .flatten(),
                 grok_account: (driver == ProviderDriverKind::GrokAcp)
+                    .then(|| launch.upstream_provider.clone())
+                    .flatten(),
+                codebuddy_method: (driver == ProviderDriverKind::CodeBuddyAcp)
                     .then(|| launch.upstream_provider.clone())
                     .flatten(),
                 agy_bin: self.agy_bin.clone(),
@@ -159,69 +154,21 @@ impl<B: AcpBackend + 'static> GatewaySignIns<B> {
             session.conclude_failure(&err);
         }
     }
-
-    /// Opens this installation's `lg provider login --cli --session <id>` in a terminal on the
-    /// gateway's host.
-    fn open_terminal(&self, launch: &LoginLaunch) -> bool {
-        let Some(exe) = self.exe.clone() else {
-            return false;
-        };
-        // The sign-in reads the saved proxies itself; only a start-up override is handed over,
-        // through the environment so it never shows in a process listing.
-        let env_set = self
-            .app
-            .telemetry
-            .provider_registry()
-            .startup_proxy()
-            .map(|proxy| {
-                let value = proxy.map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned());
-                ("LIFTGATE_GATEWAY_PROXY".to_owned(), value)
-            })
-            .into_iter()
-            .collect();
-        let mut args: Vec<std::ffi::OsString> = vec![
-            "--state-dir".into(),
-            self.state_paths.root().as_os_str().to_owned(),
-            "provider".into(),
-            "login".into(),
-            launch.provider_id.as_str().into(),
-        ];
-        if let Some(driver) = launch.new_driver {
-            args.push("--driver".into());
-            args.push(driver.as_str().into());
-        }
-        args.push("--cli".into());
-        args.push("--session".into());
-        args.push(launch.session.as_str().into());
-        let spec = crate::terminal::TerminalLaunchSpec {
-            title: format!("Liftgate · sign in {}", launch.provider_id),
-            program: exe,
-            args,
-            cwd: Some(self.terminal_cwd.clone()),
-            env_set,
-            env_remove: Vec::new(),
-            cleanup_files: Vec::new(),
-            hold_open_on_exit: true,
-        };
-        crate::terminal::spawn_in_system_terminal(&self.state_paths, &spec).is_ok()
-    }
 }
-
-/// Whether the page asked for the CLI's own sign-in (its default for a CLI instance).
-const fn wants_cli(method: Option<LoginMethodKind>) -> bool {
-    !matches!(
-        method,
-        Some(LoginMethodKind::ApiKey | LoginMethodKind::EnvVar)
-    )
-}
-
 /// What the page asked for: the CLI's own sign-in unless it chose a key or a variable (a key for
 /// an API provider; Pi keeps a key through its own sign-in). The gateway refuses a variable
 /// method without a name.
 fn want_of(launch: &LoginLaunch, driver: ProviderDriverKind) -> Want {
     match launch.method {
         Some(LoginMethodKind::EnvVar) => launch.env_var.clone().map_or(Want::Key, Want::Env),
-        Some(LoginMethodKind::ApiKey) if driver != ProviderDriverKind::PiRpc => Want::Key,
+        Some(LoginMethodKind::ApiKey)
+            if !matches!(
+                driver,
+                ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc
+            ) =>
+        {
+            Want::Key
+        }
         _ if driver.family() == liftgate_types::provider::ProviderFamily::StatelessHttp => {
             Want::Default
         }

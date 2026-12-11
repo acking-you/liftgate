@@ -2207,6 +2207,26 @@ export function createDemoClient(): GatewayClient {
       web_login: true,
     },
     {
+      id: "omp",
+      display_name: "Oh My Pi (omp --mode rpc)",
+      driver: "omp_rpc",
+      family: "stateful_session",
+      wire_protocol: "omp_rpc_session",
+      tool_wire_mode: "native_api_tools",
+      enabled: true,
+      active: false,
+      status: "ready",
+      auth_configured: true,
+      auth_source: "cli/none",
+      endpoint: null,
+      default_model: "gemini-4-carbon",
+      fast_model: "gemini-3.5-flash-lite",
+      title_model: "gemini-3.5-flash-lite",
+      spill_enabled: false,
+      native_login: true,
+      web_login: true,
+    },
+    {
       id: "my-vllm",
       display_name: "Local vLLM (OpenAI-compatible)",
       driver: "openai_responses",
@@ -2684,6 +2704,31 @@ export function createDemoClient(): GatewayClient {
     piLogout() {
       return wait({ ok: true, connected_providers: [] });
     },
+    ompCatalog() {
+      return wait({
+        pi_installed: true,
+        omp_installed: true,
+        installed: true,
+        providers: [
+          {
+            id: "google-ai-ultra",
+            name: "Google AI Ultra plan",
+            category: "subscription" as const,
+            featured: true,
+            supports_oauth: true,
+            supports_headless_code: false,
+            supports_api_key: false,
+            login_label: "Sign in with Google (AI Ultra)",
+            hint: "Google OAuth PKCE subscription access to Gemini 4 Carbon, Neon, Hydrogen and Gemini 3.5 Flash-Lite.",
+            sample_models: ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+          },
+        ],
+        connected_providers: ["google-ai-ultra"],
+      });
+    },
+    ompLogout() {
+      return wait({ ok: true, connected_providers: [] });
+    },
     upsertProvider(profile) {
       const existing = DEMO_PROVIDERS.findIndex((x) => x.id === profile.id);
       const next: ProviderTelemetrySummary = {
@@ -2696,6 +2741,7 @@ export function createDemoClient(): GatewayClient {
           profile.driver === "grok_acp" ||
           profile.driver === "codebuddy_acp" ||
           profile.driver === "pi_rpc" ||
+          profile.driver === "omp_rpc" ||
           profile.driver === "grok_bot"
             ? "stateful_session"
             : "stateless_http",

@@ -16,6 +16,7 @@ use crate::{
     codex::{parse_codex_account, parse_codex_rate_limits},
     error::QuotaError,
     grok::{GROK_USAGE_ARGS, GROK_WHOAMI_ARGS, parse_grok_usage, parse_grok_whoami},
+    omp::{OMP_MODELS_CHECK_ARGS, OMP_USAGE_ARGS, parse_omp_has_models, parse_omp_usage},
     transport::{RpcSession, run_one_shot},
 };
 
@@ -277,6 +278,53 @@ impl QuotaSource for GrokUsage {
     }
 }
 
+/// Zero-sized quota source for Oh My Pi (`omp usage --json --redact --no-extensions`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct OmpUsage;
+
+impl QuotaSource for OmpUsage {
+    fn default_args(&self, _program: &Path) -> Vec<String> {
+        OMP_USAGE_ARGS.map(str::to_owned).to_vec()
+    }
+
+    fn accepts_profile_args(&self) -> bool {
+        false
+    }
+
+    async fn read(
+        &self,
+        probe: &QuotaProbe,
+        deadline: Instant,
+        _login: &mut LoginSeen,
+    ) -> Result<QuotaSnapshot, QuotaError> {
+        let out = run_one_shot(probe, deadline).await?;
+        if out.status.success() {
+            return parse_omp_usage(&String::from_utf8_lossy(&out.stdout));
+        }
+        match omp_signed_in(probe, deadline).await {
+            Ok(false) => Err(QuotaError::SignedOut),
+            Ok(true) => Ok(QuotaSnapshot {
+                plan: None,
+                note: None,
+                groups: Vec::new(),
+                credits: None,
+                blocked: false,
+            }),
+            Err(_) => Err(out.exit_error(probe)),
+        }
+    }
+}
+
+/// `omp models --json --no-extensions`: `true` when at least one non-loopback provider is signed in.
+async fn omp_signed_in(probe: &QuotaProbe, deadline: Instant) -> Result<bool, QuotaError> {
+    let check = with_args(probe, &OMP_MODELS_CHECK_ARGS);
+    let out = run_one_shot(&check, deadline).await?;
+    if !out.status.success() {
+        return Err(out.exit_error(&check));
+    }
+    parse_omp_has_models(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// `probe`'s CLI, started the same way, with other arguments.
 fn with_args(probe: &QuotaProbe, args: &[&str]) -> QuotaProbe {
     QuotaProbe {
@@ -330,6 +378,7 @@ pub async fn check_sign_in(
         QuotaDriver::Agy(_) => None,
         QuotaDriver::Codex(_) => Some(codex_signed_in(probe, deadline).await),
         QuotaDriver::Grok(_) => Some(grok_signed_in(probe, deadline).await),
+        QuotaDriver::Omp(_) => Some(omp_signed_in(probe, deadline).await),
     }
 }
 
@@ -339,6 +388,7 @@ pub enum QuotaDriver {
     Agy(AgyUsage),
     Codex(CodexRateLimits),
     Grok(GrokUsage),
+    Omp(OmpUsage),
 }
 
 impl QuotaDriver {
@@ -353,6 +403,7 @@ impl QuotaDriver {
             ProviderDriverKind::AgyAcp => Some(Self::Agy(AgyUsage)),
             ProviderDriverKind::CodexAppServer => Some(Self::Codex(CodexRateLimits)),
             ProviderDriverKind::GrokAcp => Some(Self::Grok(GrokUsage)),
+            ProviderDriverKind::OmpRpc => Some(Self::Omp(OmpUsage)),
             ProviderDriverKind::GrokBot
             | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OpenAiResponses
@@ -369,6 +420,7 @@ impl QuotaSource for QuotaDriver {
             Self::Agy(s) => s.default_args(program),
             Self::Codex(s) => s.default_args(program),
             Self::Grok(s) => s.default_args(program),
+            Self::Omp(s) => s.default_args(program),
         }
     }
 
@@ -377,6 +429,7 @@ impl QuotaSource for QuotaDriver {
             Self::Agy(s) => s.accepts_profile_args(),
             Self::Codex(s) => s.accepts_profile_args(),
             Self::Grok(s) => s.accepts_profile_args(),
+            Self::Omp(s) => s.accepts_profile_args(),
         }
     }
 
@@ -385,6 +438,7 @@ impl QuotaSource for QuotaDriver {
             Self::Agy(s) => s.env_api_keys(),
             Self::Codex(s) => s.env_api_keys(),
             Self::Grok(s) => s.env_api_keys(),
+            Self::Omp(s) => s.env_api_keys(),
         }
     }
 
@@ -398,6 +452,7 @@ impl QuotaSource for QuotaDriver {
             Self::Agy(s) => s.read(probe, deadline, login).await,
             Self::Codex(s) => s.read(probe, deadline, login).await,
             Self::Grok(s) => s.read(probe, deadline, login).await,
+            Self::Omp(s) => s.read(probe, deadline, login).await,
         }
     }
 }

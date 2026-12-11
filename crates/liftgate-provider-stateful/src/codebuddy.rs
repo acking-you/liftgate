@@ -230,3 +230,224 @@ pub fn parse_credit_update(update: &Value, params: &Value) -> Option<(Option<Str
     let milli = (credit * 1_000.0).round() as u64;
     Some((request_id, milli))
 }
+
+/// One model `codebuddy --acp` advertises on `session/new` or `config_option_update`, with the
+/// limits and capabilities its `_meta` carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeBuddyModelDescriptor {
+    pub id: String,
+    pub display_name: Option<String>,
+    pub max_input_tokens: Option<u64>,
+    pub default_context_window: Option<u64>,
+    pub supports_images: Option<bool>,
+    pub supports_reasoning: Option<bool>,
+}
+
+/// One login method `codebuddy --acp` advertises in `initialize.result.authMethods`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeBuddyAuthMethod {
+    pub id: String,
+    pub name: String,
+}
+
+fn parse_model_item(item: &Value) -> Option<CodeBuddyModelDescriptor> {
+    let id = item
+        .get("modelId")
+        .or_else(|| item.get("value"))
+        .or_else(|| item.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let display_name = item
+        .get("name")
+        .or_else(|| item.get("displayName"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let meta = item.get("_meta");
+    let as_u64 = |key: &str| {
+        meta.and_then(|m| m.get(key))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+    };
+    let as_bool = |key: &str| meta.and_then(|m| m.get(key)).and_then(Value::as_bool);
+    Some(CodeBuddyModelDescriptor {
+        id,
+        display_name,
+        max_input_tokens: as_u64("maxInputTokens"),
+        default_context_window: as_u64("defaultContextWindow"),
+        supports_images: as_bool("supportsImages"),
+        supports_reasoning: as_bool("supportsReasoning"),
+    })
+}
+
+/// Merges `(models, current_model)` discovered across `initialize`, `config_option_update` and
+/// `session/new`, filling in any metadata an earlier frame left blank.
+pub fn merge_codebuddy_models(
+    into: &mut Vec<CodeBuddyModelDescriptor>,
+    current: &mut Option<String>,
+    (incoming, incoming_current): (Vec<CodeBuddyModelDescriptor>, Option<String>),
+) {
+    if incoming_current.is_some() {
+        *current = incoming_current;
+    }
+    for next in incoming {
+        if let Some(existing) = into
+            .iter_mut()
+            .find(|m| m.id.eq_ignore_ascii_case(&next.id))
+        {
+            if existing.display_name.is_none() {
+                existing.display_name = next.display_name;
+            }
+            if existing.max_input_tokens.is_none() {
+                existing.max_input_tokens = next.max_input_tokens;
+            }
+            if existing.default_context_window.is_none() {
+                existing.default_context_window = next.default_context_window;
+            }
+            if existing.supports_images.is_none() {
+                existing.supports_images = next.supports_images;
+            }
+            if existing.supports_reasoning.is_none() {
+                existing.supports_reasoning = next.supports_reasoning;
+            }
+        } else {
+            into.push(next);
+        }
+    }
+}
+
+/// Extracts `(models, current_model)` from an ACP `initialize` / `session/new` result or a
+/// `session/update` (`config_option_update`) notification's `params`.
+#[must_use]
+pub fn extract_codebuddy_models(val: &Value) -> (Vec<CodeBuddyModelDescriptor>, Option<String>) {
+    let mut models = Vec::new();
+    let mut current = None;
+
+    if let Some(state) = val
+        .get("models")
+        .or_else(|| val.get("_meta").and_then(|m| m.get("modelState")))
+    {
+        let cur = state
+            .get("currentModelId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let list = state
+            .get("availableModels")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(parse_model_item).collect())
+            .unwrap_or_default();
+        merge_codebuddy_models(&mut models, &mut current, (list, cur));
+    }
+
+    let cfg_opts = val
+        .get("configOptions")
+        .or_else(|| val.get("update").and_then(|u| u.get("configOptions")))
+        .and_then(Value::as_array);
+    if let Some(opts) = cfg_opts {
+        for opt in opts {
+            let id = opt
+                .get("id")
+                .or_else(|| opt.get("configId"))
+                .and_then(Value::as_str);
+            if id == Some("model") || opt.get("category").and_then(Value::as_str) == Some("model") {
+                let cur = opt
+                    .get("currentValue")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let list = opt
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .map(|arr| arr.iter().filter_map(parse_model_item).collect())
+                    .unwrap_or_default();
+                merge_codebuddy_models(&mut models, &mut current, (list, cur));
+            }
+        }
+    }
+
+    (models, current)
+}
+
+/// Reads the `authMethods` `codebuddy --acp` offers in its `initialize` response.
+#[must_use]
+pub fn extract_codebuddy_auth_methods(init_res: &Value) -> Vec<CodeBuddyAuthMethod> {
+    let Some(arr) = init_res.get("authMethods").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|item| {
+            let id = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            let name = item
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(id);
+            Some(CodeBuddyAuthMethod {
+                id: id.to_owned(),
+                name: name.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// Resolves the `methodId` to pass to `authenticate`: maps friendly aliases (`cn`/`wechat`,
+/// `intl`/`global`, `ioa`, `enterprise`) onto CodeBuddy's ACP `authMethods` ids, defaulting to
+/// `"internal"` (Chinese Site).
+#[must_use]
+pub fn resolve_codebuddy_auth_method(
+    requested: Option<&str>,
+    advertised: &[CodeBuddyAuthMethod],
+) -> String {
+    let canonical = match requested.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "internal" | "cn" | "china" | "chinese" | "wechat" => "internal",
+            "external" | "intl" | "international" | "global" => "external",
+            "ioa" => "iOA",
+            "selfhosted" | "self-hosted" | "enterprise" => "selfhosted",
+            _ => {
+                if let Some(found) = advertised.iter().find(|m| m.id.eq_ignore_ascii_case(raw)) {
+                    return found.id.clone();
+                }
+                raw
+            }
+        },
+        None => "internal",
+    };
+    if let Some(found) = advertised
+        .iter()
+        .find(|m| m.id.eq_ignore_ascii_case(canonical))
+    {
+        return found.id.clone();
+    }
+    if requested.is_none()
+        && let Some(first) = advertised.first()
+    {
+        return first.id.clone();
+    }
+    canonical.to_owned()
+}
+
+/// Extracts the OAuth authorization URL from a `_codebuddy.ai/authUrl` ACP notification.
+#[must_use]
+pub fn extract_codebuddy_auth_url(method: &str, params: &Value) -> Option<String> {
+    if !matches!(method, "_codebuddy.ai/authUrl" | "codebuddy.ai/authUrl") {
+        return None;
+    }
+    params
+        .get("authUrl")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        .map(str::to_owned)
+}

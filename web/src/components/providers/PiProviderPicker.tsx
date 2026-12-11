@@ -1,10 +1,16 @@
 import type * as React from "react";
 import { useMemo, useState } from "react";
-import { CheckCircle2, KeyRound, Search, Sparkles } from "lucide-react";
-import { Note, Pill } from "@/components/ui";
+import { ArrowRight, CheckCircle2, KeyRound, RefreshCw, Search, Sparkles, Terminal } from "lucide-react";
+import { CopyButton } from "@/components/CopyButton";
+import { Button, Pill } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type { LoginMethodKind, PiAuthCategory, PiAuthProviderEntry } from "@/types/telemetry";
+import type {
+  LoginMethodKind,
+  PiAuthCategory,
+  PiAuthProviderEntry,
+  PiOmpRuntimeDiagnostics,
+} from "@/types/telemetry";
 
 type FilterTab = "featured" | PiAuthCategory | "all";
 
@@ -64,22 +70,42 @@ export function defaultMethodForPiEntry(entry: PiAuthProviderEntry | undefined):
   return "api_key";
 }
 
+function InstallCmdBox({ cmd }: { cmd: string }): React.JSX.Element {
+  return (
+    <div className="flex min-w-0 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5">
+      <Terminal className="size-3.5 shrink-0 text-fg-4" aria-hidden="true" />
+      <code className="lg-num min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11.5px] text-fg">
+        {cmd}
+      </code>
+      <CopyButton value={cmd} title={cmd} />
+    </div>
+  );
+}
+
 export function PiProviderPicker({
+  driver = "pi_rpc",
   providers,
   connectedProviders,
   piInstalled,
+  runtime,
   selectedId,
   method,
   onSelectProvider,
   onChangeMethod,
+  onSwitchToOmp,
+  onRecheck,
 }: {
+  driver?: "pi_rpc" | "omp_rpc";
   providers: readonly PiAuthProviderEntry[];
   connectedProviders: readonly string[];
   piInstalled: boolean;
+  runtime?: PiOmpRuntimeDiagnostics | null;
   selectedId: string;
   method: LoginMethodKind;
   onSelectProvider: (id: string, defaultMethod: LoginMethodKind) => void;
   onChangeMethod: (method: LoginMethodKind) => void;
+  onSwitchToOmp?: () => void;
+  onRecheck?: () => void;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.providers.addInstance;
@@ -121,7 +147,78 @@ export function PiProviderPicker({
 
   return (
     <div className="flex flex-col gap-3">
-      {!piInstalled && <Note tone="warn">{t.piNotInstalled}</Note>}
+      {!piInstalled && (
+        <div className="flex flex-col gap-2.5 rounded-xl border border-warn/40 bg-warn-soft/40 p-3.5 text-[12px] text-fg-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-fg">
+              {driver === "omp_rpc"
+                ? t.setupCard.ompMissingTitle
+                : runtime?.pi_outdated && runtime.pi_version
+                  ? t.setupCard.piOutdatedTitle(runtime.pi_version, runtime.min_pi_version ?? "1.9.0")
+                  : t.setupCard.piMissingTitle}
+            </span>
+            {onRecheck && (
+              <Button type="button" size="sm" variant="ghost" onClick={onRecheck}>
+                <RefreshCw className="size-3.5" />
+                {t.setupCard.recheck}
+              </Button>
+            )}
+          </div>
+
+          {driver === "pi_rpc" && runtime && !runtime.node_meets_minimum ? (
+            <>
+              <p className="m-0 text-warn">
+                {t.setupCard.piNodeTooOld(runtime.node_version ?? null, runtime.min_node_version)}
+              </p>
+              <div className="flex flex-col gap-2 rounded-lg border border-accent-solid/35 bg-accent-soft/35 p-2.5">
+                <p className="m-0 font-medium text-fg">
+                  {runtime.omp_installed ? t.setupCard.recommendOmpInstalled : t.setupCard.recommendOmpInstall}
+                </p>
+                {!runtime.omp_installed && <InstallCmdBox cmd={runtime.omp_install_command} />}
+                {onSwitchToOmp && (
+                  <div>
+                    <Button type="button" size="sm" variant="primary" onClick={onSwitchToOmp}>
+                      <Sparkles className="size-3.5" />
+                      {t.setupCard.switchToOmp}
+                      <ArrowRight className="size-3.5" />
+                    </Button>
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[11.5px] text-fg-3">
+                  {t.setupCard.upgradeNodeAndInstallPi(runtime.min_node_version)}
+                </span>
+                <InstallCmdBox cmd={`${runtime.node_upgrade_command} && ${runtime.pi_install_command}`} />
+              </div>
+            </>
+          ) : driver === "pi_rpc" ? (
+            <div className="flex flex-col gap-1.5">
+              <span>{t.setupCard.installPiCmdLabel}</span>
+              <InstallCmdBox
+                cmd={runtime?.pi_install_command ?? "npm install -g @earendil-works/pi-coding-agent"}
+              />
+              {runtime?.pi_alt_install_command && (
+                <>
+                  <span className="text-[11.5px] text-fg-3">{t.setupCard.altCmdLabel}</span>
+                  <InstallCmdBox cmd={runtime.pi_alt_install_command} />
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col gap-1.5">
+              <span>{t.setupCard.installOmpCmdLabel}</span>
+              <InstallCmdBox
+                cmd={runtime?.omp_install_command ?? "curl -fsSL https://omp.sh/install | sh"}
+              />
+              <span className="text-[11.5px] text-fg-3">{t.setupCard.altCmdLabel}</span>
+              <InstallCmdBox
+                cmd={runtime?.omp_alt_install_command ?? "bun install -g @oh-my-pi/pi-coding-agent"}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Hero Featured Card: Google AI Ultra */}
       {googleUltra && !query.trim() && (

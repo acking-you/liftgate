@@ -250,6 +250,14 @@ export function ProvidersView({
           setSignIns((n) => n + 1);
           reveal(id);
         }}
+        onSwitchToOmp={() => {
+          const builtInOmp = providers.find((p) => p.driver === "omp_rpc" && p.id === "omp");
+          if (signInTarget?.kind === "existing" && builtInOmp) {
+            setSignInTarget({ kind: "existing", provider: builtInOmp, initialUpstream: "google-ai-ultra" });
+          } else {
+            setSignInTarget({ kind: "new", driver: "omp_rpc" });
+          }
+        }}
       />
       <LoginMetricsSheet open={metricsOpen} onOpenChange={setMetricsOpen} />
       <ForkDialog

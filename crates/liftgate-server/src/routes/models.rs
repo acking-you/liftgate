@@ -134,10 +134,11 @@ impl CatalogEntry {
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini
             | ProviderDriverKind::CodexAppServer
-            | ProviderDriverKind::PiRpc => true,
+            | ProviderDriverKind::CodeBuddyAcp
+            | ProviderDriverKind::PiRpc
+            | ProviderDriverKind::OmpRpc => true,
             ProviderDriverKind::AgyAcp
             | ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::GrokBot => false,
         }
     }

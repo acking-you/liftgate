@@ -102,14 +102,31 @@ impl ProviderRuntimeRegistry {
         proxy: Option<&ProxyUrl>,
     ) -> Result<(PathBuf, Vec<PiRpcModelDescriptor>), ProviderProbeError> {
         let provider_id = || profile.id.as_str().to_owned();
-        let program = liftgate_executable_path::resolve_pi_binary(profile.command.as_deref())
-            .ok_or_else(|| ProviderProbeError::BinaryNotFound {
+        let command_override = profile.command.clone();
+        let pid_for_diag = provider_id();
+        let (program_opt, hint) = tokio::task::spawn_blocking(move || {
+            let diag = liftgate_executable_path::PiOmpRuntimeDiagnostics::detect(
+                command_override.as_deref(),
+                None,
+            );
+            if diag.pi_usable() {
+                (diag.pi_binary, String::new())
+            } else {
+                (None, diag.format_missing_pi_guidance("lg", &pid_for_diag))
+            }
+        })
+        .await
+        .unwrap_or((None, String::new()));
+        let Some(program) = program_opt else {
+            return Err(ProviderProbeError::BinaryNotFoundWithHint {
                 provider_id: provider_id(),
                 binary: profile
                     .command
                     .as_ref()
                     .map_or_else(|| "pi".to_owned(), |p| p.display().to_string()),
-            })?;
+                hint,
+            });
+        };
         let data_dir = self.core.resolved_data_dir(profile);
         let mut args = StatefulDialect::PiRpc.default_args();
         args.push("--offline".to_owned());
@@ -213,11 +230,28 @@ impl ProviderRuntimeRegistry {
         if !is_valid_pi_provider_slug(pi_provider) {
             return Err(ProviderProbeError::InvalidPiProvider { provider_id: id() });
         }
-        let program = liftgate_executable_path::resolve_pi_binary(profile.command.as_deref())
-            .ok_or_else(|| ProviderProbeError::BinaryNotFound {
+        let command_override = profile.command.clone();
+        let pid_for_diag = id();
+        let (program_opt, hint) = tokio::task::spawn_blocking(move || {
+            let diag = liftgate_executable_path::PiOmpRuntimeDiagnostics::detect(
+                command_override.as_deref(),
+                None,
+            );
+            if diag.pi_usable() {
+                (diag.pi_binary, String::new())
+            } else {
+                (None, diag.format_missing_pi_guidance("lg", &pid_for_diag))
+            }
+        })
+        .await
+        .unwrap_or((None, String::new()));
+        let Some(program) = program_opt else {
+            return Err(ProviderProbeError::BinaryNotFoundWithHint {
                 provider_id: id(),
                 binary: "pi".to_owned(),
-            })?;
+                hint,
+            });
+        };
         let data_dir = self.core.resolved_data_dir(&profile);
         let mut cmd = tokio::process::Command::new(&program);
         cmd.args(["auth", "logout", pi_provider])

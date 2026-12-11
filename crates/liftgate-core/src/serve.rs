@@ -393,7 +393,6 @@ async fn serve_inner(
     };
 
     let backend: Arc<Option<Arc<LiveAcpClient>>> = Arc::new(live_client.clone());
-    let login_cwd = isolated_session_cwd.clone();
     let factory_binary_fallback = maybe_binary_path.clone();
     let factory_state_root = state_paths.root().to_path_buf();
     let factory_session_cwd = isolated_session_cwd.clone();
@@ -482,14 +481,12 @@ async fn serve_inner(
             })
             .ok()
     });
-    // Dashboard sign-ins run in this gateway, headless, with the CLI's prompts on the page; only
-    // CodeBuddy's own sign-in (a session the person drives) opens in a terminal on this host.
+    // Dashboard sign-ins run in this gateway, headless, with the CLI's prompts and links on the
+    // page and no terminal window on this host.
     let sign_ins = crate::provider_cmd::GatewaySignIns {
         state_paths: state_paths.clone(),
         app: app_state.clone(),
         agy_bin: maybe_binary_path,
-        exe: std::env::current_exe().ok(),
-        terminal_cwd: login_cwd,
         runtime: tokio::runtime::Handle::current(),
     };
     let router =

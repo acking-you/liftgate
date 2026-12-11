@@ -45,7 +45,7 @@ pub fn resolve_pi_command(explicit: Option<&Path>) -> Result<ResolvedCommand, Ha
     let spec = HarnessLookupSpec {
         tool: "pi",
         explicit_invalid_hint: "explicit `--pi-bin` path does not exist or is not executable",
-        missing_install_hint: "install Pi (`npm install -g @earendil-works/pi-coding-agent` or `npm install -g @mariozechner/pi-coding-agent`) or pass `--pi-bin <path>`",
+        missing_install_hint: "install Pi (`npm install -g @earendil-works/pi-coding-agent`, requires Node.js >= 22.19.0; or use `lg omp` with Oh My Pi) or pass `--pi-bin <path>`",
         unix_bin_name: "pi",
         unix_home_rel_paths: &[
             &[".pi", "agent", "bin", "pi"],

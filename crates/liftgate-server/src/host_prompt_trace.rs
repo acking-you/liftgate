@@ -304,3 +304,50 @@ pub(crate) fn pi_trace(turn: PiTurn) -> ProviderHostPromptTrace {
         effective_system_bytes: 0,
     }
 }
+
+/// One `omp --mode rpc` turn, as [`omp_trace`] describes it.
+#[derive(Clone, Copy)]
+pub(crate) struct OmpTurn {
+    pub(crate) session_reused: bool,
+    pub(crate) has_session_prompt: bool,
+}
+
+/// `omp --mode rpc` runs with all host built-in tools, LSP, PTY, extensions, skills, rules,
+/// context files, title generation, prewalk, and `report_issue` (`PI_AUTO_QA=0`) disabled,
+/// replacing the system prompt via `before_agent_start` and exposing caller tools natively through
+/// `set_host_tools` (`loadMode: "essential"`).
+pub(crate) fn omp_trace(turn: OmpTurn) -> ProviderHostPromptTrace {
+    let mut suppressed_or_neutralized = vec![
+        "CLI flags off: --no-session, --tools \"\", --no-lsp, --no-pty, --no-extensions, --no-skills, --no-rules, --no-context-files, --no-title, --no-prewalk, PI_AUTO_QA=0".to_owned(),
+    ];
+    if turn.has_session_prompt {
+        suppressed_or_neutralized.push(
+            "Default Oh My Pi coding-assistant prompt replaced (`before_agent_start` → `systemPrompt`)"
+                .to_owned(),
+        );
+    }
+    ProviderHostPromptTrace {
+        driver: ProviderDriverKind::OmpRpc,
+        agent_name: Some("omp".to_owned()),
+        agent_version: None,
+        disposition: if turn.has_session_prompt {
+            HostSystemPromptDisposition::OverriddenByGateway
+        } else {
+            HostSystemPromptDisposition::BaseRetainedContextSuppressed
+        },
+        session_reused: turn.session_reused,
+        session_wire_field: if turn.has_session_prompt {
+            "/lg_sync + before_agent_start → systemPrompt"
+        } else {
+            "omp --mode rpc (default minimal prompt)"
+        }
+        .to_owned(),
+        host_components: vec![
+            "Native RPC host tools (`set_host_tools` + `host_tool_call` / `host_tool_result`)"
+                .to_owned(),
+        ],
+        suppressed_or_neutralized,
+        effective_system_prompt: None,
+        effective_system_bytes: 0,
+    }
+}

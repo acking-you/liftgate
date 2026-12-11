@@ -1292,6 +1292,34 @@ static OPERATIONS: &[Operation] = &[
         ),
         Body::Fields(schema::pi_logout_body),
     )),
+    no_tool(with_params(
+        op(
+            "provider_omp_catalog",
+            Get,
+            "/api/telemetry/providers/omp-catalog",
+            Tag::Providers,
+            Read,
+            "Oh My Pi upstream authentication catalog",
+            "All Oh My Pi (`omp`) auth providers (led by Google AI Ultra), host runtime diagnostics, and connected status.",
+        ),
+        &[query(
+            "provider_id",
+            ParamType::String,
+            "Optional OMP instance ID to inspect connected upstream providers.",
+        )],
+    )),
+    no_tool(with_body(
+        op(
+            "provider_omp_logout",
+            Post,
+            "/api/telemetry/providers/omp-logout",
+            Tag::Providers,
+            Immediate,
+            "Disconnect one Oh My Pi upstream provider",
+            "Removes the upstream provider's credentials from the instance's isolated Oh My Pi agent store.",
+        ),
+        Body::Fields(schema::pi_logout_body),
+    )),
     op(
         "providers_reload",
         Post,

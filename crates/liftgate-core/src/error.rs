@@ -439,6 +439,16 @@ pub enum CliError {
     #[error("`{provider}` is not a provider Pi signs in to")]
     InvalidPiProvider { provider: String },
 
+    #[error("`{provider}` is not a provider Oh My Pi (`omp`) signs in to")]
+    InvalidOmpProvider { provider: String },
+
+    #[error("`{tool}` CLI for provider `{id}` is unavailable ({summary})")]
+    ProviderCliNotInstalled {
+        id: String,
+        tool: &'static str,
+        summary: String,
+        guidance: String,
+    },
     #[error("`{id}` is signed in and saved, but was stopped before its test finished")]
     LoginNotVerified { id: String },
 
@@ -954,7 +964,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         | CliError::CustomProviderNeedsDriver { .. }
         | CliError::ProviderAddNeedsIdOrDriver => {
             Some(format!(
-                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|codebuddy-acp|pi-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
+                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|codebuddy-acp|pi-rpc|omp-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
         CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),
@@ -981,6 +991,25 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             "Name one of the providers `pi auth login` lists, e.g. `--pi-provider anthropic`."
                 .to_owned(),
         ),
+        CliError::InvalidOmpProvider { .. } => Some(
+            "Name one of the providers `omp login` supports, e.g. `--omp-provider google-ai-ultra` or `--omp-provider anthropic`."
+                .to_owned(),
+        ),
+        CliError::ProviderCliNotInstalled { guidance, .. } => {
+            if bin == "lg" {
+                Some(guidance.clone())
+            } else {
+                Some(guidance.replace("`lg ", &format!("`{bin} ")))
+            }
+        }
+        CliError::HarnessNotFound { tool, .. } => {
+            let diag = liftgate_executable_path::PiOmpRuntimeDiagnostics::detect(None, None);
+            match *tool {
+                "pi" => Some(diag.format_missing_pi_guidance(bin, "pi")),
+                "omp" => Some(diag.format_missing_omp_guidance(bin, "omp")),
+                _ => None,
+            }
+        }
         CliError::HeadlessLogin { id, .. } | CliError::SignInCheckTimedOut { id, .. } => {
             Some(format!(
                 "Try again from the dashboard, or sign in from a terminal with `{bin} provider login {id}`."
@@ -1001,6 +1030,13 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::ProviderExists { .. } => Some(format!(
             "Pick another ID (`{bin} provider` lists the IDs in use). To reuse a removed instance's sign-in on purpose, pass its directory with `--data-dir`."
         )),
+        CliError::ProviderProbe {
+            source:
+                liftgate_server::provider_runtime::ProviderProbeError::BinaryNotFoundWithHint {
+                    hint,
+                    ..
+                },
+        } if !hint.is_empty() => Some(hint.clone()),
         CliError::ProviderProbe { .. } => Some(format!(
             "Check the key with `{bin} provider login <id>`, the endpoint with `{bin} provider show <id>`, or a proxy with `{bin} provider add <id> --proxy ...`."
         )),

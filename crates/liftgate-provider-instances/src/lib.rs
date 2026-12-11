@@ -23,7 +23,8 @@ pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
         | ProviderDriverKind::CodeBuddyAcp
-        | ProviderDriverKind::PiRpc => ApiKeySource::None,
+        | ProviderDriverKind::PiRpc
+        | ProviderDriverKind::OmpRpc => ApiKeySource::None,
         ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -106,11 +107,11 @@ pub fn uses_installation_launch(p: &ProviderProfileConfig, state_root: Option<&P
             .is_none_or(|dir| is_managed_dir(state_root, dir))
 }
 
-/// Dashboard login starts only the installation's own sign-in (`agy acp --login`, `codex login`
-/// / `grok login` / an interactive `codebuddy` for an instance without an API key, or Grok Bot's
-/// browser sign-in for one without an environment token) in the instance's managed state
-/// location, on the driver's own endpoint. Custom launch profiles sign in through the interactive
-/// CLI.
+/// Dashboard login starts only the installation's own sign-in (`agy acp --login`, `codex login`,
+/// `grok login`, `codebuddy --acp` `authenticate` or `pi auth login` for an instance without an
+/// API key, or Grok Bot's browser sign-in for one without an environment token) in the instance's
+/// managed state location, on the driver's own endpoint. Custom launch profiles sign in through
+/// the interactive CLI.
 #[must_use]
 pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
     let cli_login = match p.driver {
@@ -124,7 +125,8 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
         | ProviderDriverKind::CodeBuddyAcp
-        | ProviderDriverKind::PiRpc => p.auth == ApiKeySource::None,
+        | ProviderDriverKind::PiRpc
+        | ProviderDriverKind::OmpRpc => p.auth == ApiKeySource::None,
         ProviderDriverKind::GrokBot => !matches!(p.auth, ApiKeySource::Env { .. }),
         ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -235,16 +237,61 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
 
 /// The variables that point a CLI at an instance's state directory: `CODEX_HOME` for Codex;
 /// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it;
-/// `CODEBUDDY_CONFIG_DIR` for CodeBuddy Code, which keeps its settings, sessions and sign-in there.
-/// `PI_CODING_AGENT_DIR` for Pi.
+/// `CODEBUDDY_CONFIG_DIR` and `HOME` (plus `USERPROFILE` on Windows, since CodeBuddy keeps its
+/// auth file under `os.homedir()`) for CodeBuddy Code; `PI_CODING_AGENT_DIR` for Pi.
 #[must_use]
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
         ProviderDriverKind::CodexAppServer => &["CODEX_HOME"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
-        ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR"],
-        ProviderDriverKind::PiRpc => &["PI_CODING_AGENT_DIR"],
+        #[cfg(windows)]
+        ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR", "HOME", "USERPROFILE"],
+        #[cfg(not(windows))]
+        ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR", "HOME"],
+        ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => &["PI_CODING_AGENT_DIR"],
         ProviderDriverKind::AgyAcp
+        | ProviderDriverKind::GrokBot
+        | ProviderDriverKind::OpenAiResponses
+        | ProviderDriverKind::AnthropicMessages
+        | ProviderDriverKind::GoogleGemini => &[],
+    }
+}
+
+/// Inherited environment variables an isolated CLI instance must clear so its home or config
+/// directory never falls back to the caller's own profile.
+#[must_use]
+pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
+    match driver {
+        #[cfg(target_os = "macos")]
+        ProviderDriverKind::CodeBuddyAcp => &[
+            "WORKBUDDY_CONFIG_DIR",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "CFFIXED_USER_HOME",
+        ],
+        #[cfg(windows)]
+        ProviderDriverKind::CodeBuddyAcp => &[
+            "WORKBUDDY_CONFIG_DIR",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+        ],
+        #[cfg(not(any(target_os = "macos", windows)))]
+        ProviderDriverKind::CodeBuddyAcp => {
+            &["WORKBUDDY_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]
+        }
+        ProviderDriverKind::OmpRpc => &[
+            "OMP_AUTH_BROKER_URL",
+            "OMP_AUTH_BROKER_TOKEN",
+            "OMP_AUTH_BROKER_ACCOUNT_POOL_FILE",
+            "PI_CONFIG_FILES",
+            "PI_GATEWAY_API_KEY",
+        ],
+        ProviderDriverKind::CodexAppServer
+        | ProviderDriverKind::GrokAcp
+        | ProviderDriverKind::PiRpc
+        | ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages

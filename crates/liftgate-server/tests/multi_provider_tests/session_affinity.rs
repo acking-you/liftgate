@@ -180,6 +180,85 @@ for raw in sys.stdin:
     std::fs::write(&pi_script, pi_py).unwrap();
     std::fs::set_permissions(&pi_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    // `omp --mode rpc`: registers caller tools natively via `set_host_tools` (`loadMode:
+    // "essential"`), suspends tool calls via `host_tool_call` / `host_tool_result`, answers
+    // `/lg_sync` only with its env token, and refuses Liftgate's loopback `agy` provider.
+    let omp_script = tmp_dir.join("omp_mock.py");
+    let omp_spawns = tmp_dir.join("omp_spawns.txt");
+    let omp_turns = tmp_dir.join("omp_turns.log");
+    let omp_py = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+token = os.environ.get("LIFTGATE_OMP_SYNC_TOKEN", "")
+auto_qa_off = os.environ.get("PI_AUTO_QA") == "0"
+argv_ok = bool(token) and auto_qa_off and all(token not in a for a in sys.argv)
+with open({spawns_lit}, "a") as sf:
+    sf.write("1\n")
+turn_idx = 0
+registered_tools = []
+def send(rec):
+    sys.stdout.write(json.dumps(rec) + "\n")
+    sys.stdout.flush()
+def respond(mid, cmd, data=None, ok=True):
+    rec = {{"id": mid, "type": "response", "command": cmd, "success": ok}}
+    if data is not None:
+        rec["data"] = data
+    if not ok:
+        rec["error"] = "refused"
+    send(rec)
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    ty = msg.get("type", "")
+    mid = msg.get("id")
+    if ty == "get_available_models":
+        respond(mid, ty, {{"models": [
+            {{"id": "gemini-4-carbon", "name": "Loopback", "provider": "agy"}},
+            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "contextWindow": 1048576, "maxTokens": 65536}}]}})
+    elif ty == "get_state":
+        respond(mid, ty, {{"sessionId": "omp_live", "model": {{"provider": "agy", "id": "gemini-4-carbon"}}}})
+    elif ty == "set_thinking_level":
+        respond(mid, ty)
+    elif ty == "set_model":
+        respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
+    elif ty == "get_available_commands":
+        respond(mid, ty, {{"commands": [{{"name": "lg_sync"}}]}})
+    elif ty == "set_host_tools":
+        registered_tools = msg.get("tools", [])
+        ok = all(t.get("loadMode") == "essential" for t in registered_tools)
+        respond(mid, ty, {{}}, ok)
+    elif ty == "prompt":
+        txt = msg.get("message", "")
+        if txt.startswith("/lg_sync "):
+            payload = json.loads(txt[len("/lg_sync "):])
+            if argv_ok and payload.get("token") == token:
+                send({{"type": "extension_ui_request", "id": "ack", "method": "notify", "message": json.dumps({{"liftgate_omp_sync": payload.get("nonce"), "ok": True}})}})
+            respond(mid, ty)
+            send({{"type": "prompt_result", "id": mid, "agentInvoked": False, "status": "completed", "sessionSettled": True}})
+            continue
+        turn_idx += 1
+        last_prompt_id = mid
+        with open({turns_lit}, "a") as tf:
+            tf.write(f"TURN_{{turn_idx}}:" + json.dumps(txt) + "\n")
+        respond(mid, ty)
+        if turn_idx == 1:
+            assert any(t.get("name") == "read_file" for t in registered_tools)
+            send({{"type": "host_tool_call", "id": "host-1", "toolCallId": "call_omp_1", "toolName": "read_file", "arguments": {{"path": "Cargo.toml"}}}})
+        else:
+            send({{"type": "message_update", "assistantMessageEvent": {{"type": "text_delta", "delta": "OMP Turn 3 delta OK: " + txt}}}})
+            send({{"type": "message_end", "message": {{"role": "assistant", "stopReason": "stop", "usage": {{"input": 50, "output": 20, "cacheRead": 500, "cacheWrite": 0, "total": 570}}}}}})
+            send({{"type": "prompt_result", "id": last_prompt_id, "agentInvoked": True, "status": "completed", "sessionSettled": True}})
+    elif ty == "host_tool_result" and msg.get("id") == "host-1":
+        blocks = msg.get("result", {{}}).get("content", [])
+        out_txt = blocks[0].get("text", "") if blocks else ""
+        send({{"type": "message_update", "assistantMessageEvent": {{"type": "text_delta", "delta": "OMP resumed: " + out_txt}}}})
+        send({{"type": "message_end", "message": {{"role": "assistant", "stopReason": "stop", "usage": {{"input": 80, "output": 30, "cacheRead": 200, "cacheWrite": 0, "total": 310}}}}}})
+        send({{"type": "prompt_result", "id": last_prompt_id, "agentInvoked": True, "status": "completed", "sessionSettled": True}})
+"#,
+        spawns_lit = serde_json::to_string(&omp_spawns.to_string_lossy().into_owned()).unwrap(),
+        turns_lit = serde_json::to_string(&omp_turns.to_string_lossy().into_owned()).unwrap(),
+    );
+    std::fs::write(&omp_script, omp_py).unwrap();
+    std::fs::set_permissions(&omp_script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut reg_cfg = ProviderRegistryConfig::default();
     let mut codex_prof = ProviderProfileConfig::builtin(
         ProviderId::try_new("codex-app-server").unwrap(),
@@ -199,6 +278,11 @@ for raw in sys.stdin:
     let mut pi_prof = ProviderProfileConfig::builtin(ProviderId::pi(), ProviderDriverKind::PiRpc);
     pi_prof.command = Some(pi_script);
     reg_cfg.upsert(pi_prof);
+
+    let mut omp_prof =
+        ProviderProfileConfig::builtin(ProviderId::omp(), ProviderDriverKind::OmpRpc);
+    omp_prof.command = Some(omp_script);
+    reg_cfg.upsert(omp_prof);
 
     let limits = GatewayLimits::default();
     let mcp_server = LoopbackMcpServer::bind(limits.max_body_bytes(), limits.channel_capacity())
@@ -261,6 +345,13 @@ for raw in sys.stdin:
             "Pi resumed: [workspace]",
             "Pi Turn 3 delta OK: Summarize workspace",
             "grok-acp",
+        ),
+        (
+            "/p/omp/v1/responses",
+            "gemini-4-carbon",
+            "OMP resumed: [workspace]",
+            "OMP Turn 3 delta OK: Summarize workspace",
+            "pi",
         ),
     ] {
         let r1 = router
@@ -383,6 +474,14 @@ for raw in sys.stdin:
         1,
         "pi --mode rpc must spawn exactly 1 child process across all 3 turns"
     );
+    assert_eq!(
+        std::fs::read_to_string(&omp_spawns)
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "omp --mode rpc must spawn exactly 1 child process across all 3 turns"
+    );
 
     let codex_turn_log = std::fs::read_to_string(&codex_turns).unwrap();
     assert!(codex_turn_log.contains("TURN_2:\"Summarize workspace\""));
@@ -390,4 +489,6 @@ for raw in sys.stdin:
     assert!(grok_turn_log.contains("PROMPT_2:\"Summarize workspace\""));
     let pi_turn_log = std::fs::read_to_string(&pi_turns).unwrap();
     assert!(pi_turn_log.contains("TURN_2:\"Summarize workspace\""));
+    let omp_turn_log = std::fs::read_to_string(&omp_turns).unwrap();
+    assert!(omp_turn_log.contains("TURN_2:\"Summarize workspace\""));
 }

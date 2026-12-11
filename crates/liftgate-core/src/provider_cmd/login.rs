@@ -50,8 +50,12 @@ pub(crate) struct CliOptions {
     pub pi_provider: Option<String>,
     /// Pi: save an API key with Pi's own key prompt (`--api-key`).
     pub pi_api_key: bool,
+    /// Oh My Pi: the provider it signs in to (`omp login <provider>`).
+    pub omp_provider: Option<String>,
     /// Grok: the account chosen on the page (`cursor` or `grok`), picked in its menu.
     pub grok_account: Option<String>,
+    /// CodeBuddy: the login method chosen on the page (`internal`, `external`, `iOA`, `selfhosted`).
+    pub codebuddy_method: Option<String>,
     /// The `agy` binary the gateway runs instances with.
     pub agy_bin: Option<PathBuf>,
 }
@@ -201,6 +205,38 @@ impl Session {
                 .is_some_and(|(id, _)| login::is_cancelled(&self.root, id))
     }
 
+    /// Resolves once the sign-in is cancelled (by the dashboard, a cancel mark, or Ctrl-C when
+    /// `terminal_ctrl_c` is set). Cancel-safe.
+    pub(super) async fn wait_cancelled(&self, terminal_ctrl_c: bool) {
+        let mut rx = self.cancel.clone();
+        let mut poll = tokio::time::interval(Duration::from_millis(250));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            if self.cancelled() {
+                return;
+            }
+            tokio::select! {
+                biased;
+                res = tokio::signal::ctrl_c(), if terminal_ctrl_c => {
+                    if res.is_ok() {
+                        return;
+                    }
+                    poll.tick().await;
+                }
+                changed = async {
+                    match rx.as_mut() {
+                        Some(rx) => rx.changed().await.is_ok(),
+                        None => std::future::pending::<bool>().await,
+                    }
+                } => {
+                    if !changed {
+                        rx = None;
+                    }
+                }
+                _ = poll.tick() => {}
+            }
+        }
+    }
     /// The instance exists, signed in: a cancel no longer undoes that.
     fn commit(&self) {
         self.committed.store(true, Ordering::Relaxed);
@@ -220,7 +256,12 @@ impl Session {
             CliError::LoginNotVerified { .. } => LoginState::SavedUnverified,
             _ => LoginState::Failed,
         };
-        let message = err.display_chain();
+        let message = match err {
+            CliError::ProviderCliNotInstalled { guidance, .. } => {
+                format!("{}. {guidance}", err.display_chain())
+            }
+            _ => err.display_chain(),
+        };
         self.update(|status| {
             if status.metrics.failure_kind.is_none() {
                 let (stage, kind) = failure_of(err);
@@ -239,7 +280,9 @@ fn failure_of(err: &CliError) -> (LoginFailureStage, LoginFailureKind) {
     match err {
         CliError::LoginCancelled { .. } => (Stage::UserAuth, Kind::Cancelled),
         CliError::ProviderExists { .. } => (Stage::Preflight, Kind::ProviderExists),
-        CliError::AgyBinaryNotFound => (Stage::Preflight, Kind::BinaryNotFound),
+        CliError::AgyBinaryNotFound
+        | CliError::HarnessNotFound { .. }
+        | CliError::ProviderCliNotInstalled { .. } => (Stage::Preflight, Kind::BinaryNotFound),
         CliError::HarnessSpawn { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
             (Stage::Spawn, Kind::BinaryNotFound)
         }
@@ -320,8 +363,10 @@ pub(super) async fn login_provider(
             options: CliOptions {
                 no_browser: args.no_browser,
                 pi_provider: args.pi_provider.clone(),
+                omp_provider: args.omp_provider.clone(),
                 pi_api_key: args.pi_api_key,
                 grok_account: None,
+                codebuddy_method: args.codebuddy_site.clone(),
                 agy_bin: args.agy_bin.clone(),
             },
             test: !args.no_test,
@@ -615,7 +660,9 @@ impl<H: SignInHost> LoginRun<'_, H> {
     ) -> Result<LoginMode, CliError> {
         let want = &self.request.want;
         match profile.driver {
-            ProviderDriverKind::AgyAcp | ProviderDriverKind::PiRpc => Ok(LoginMode::Cli),
+            ProviderDriverKind::AgyAcp | ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => {
+                Ok(LoginMode::Cli)
+            }
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => Ok(match want {
@@ -736,6 +783,11 @@ impl CliEnv {
             for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
                 set.push(((*var).to_owned(), dir.display().to_string()));
             }
+            remove.extend(
+                liftgate_provider_instances::state_dir_remove_vars(profile.driver)
+                    .iter()
+                    .map(|name| (*name).to_owned()),
+            );
             // A sign-in of its own: a key exported in this shell must not stand in for it.
             remove.extend(
                 profile

@@ -25,17 +25,86 @@ fn spawn_codebuddy(
                 "initialize" => {
                     out.push(json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": 1}}));
                 }
-                "session/new" => out.push(json!({"jsonrpc": "2.0", "id": id, "result": {
-                    "sessionId": "cb_1",
-                    "models": {
-                        "currentModelId": "glm-5",
-                        "availableModels": [
-                            {"modelId": "glm-5", "name": "GLM-5"},
-                            {"modelId": "kimi-k3", "name": "Kimi K3"}
-                        ]
-                    }
-                }})),
-                "session/set_model" => out.push(json!({"jsonrpc": "2.0", "id": id, "result": {}})),
+                "session/new" => {
+                    out.push(json!({
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": "cb_1",
+                            "update": {
+                                "sessionUpdate": "config_option_update",
+                                "configOptions": [
+                                    {
+                                        "type": "select",
+                                        "id": "model",
+                                        "currentValue": "glm-5",
+                                        "options": [
+                                            {
+                                                "value": "glm-5",
+                                                "name": "GLM-5",
+                                                "_meta": {
+                                                    "supportsImages": true,
+                                                    "supportsReasoning": true,
+                                                    "maxInputTokens": 300000
+                                                }
+                                            },
+                                            {
+                                                "value": "gpt-6.2-astra",
+                                                "name": "GPT-6.2-Astra",
+                                                "_meta": {
+                                                    "supportsImages": true,
+                                                    "supportsReasoning": true,
+                                                    "maxInputTokens": 1000000,
+                                                    "defaultContextWindow": 272000
+                                                }
+                                            }
+                                        ]
+                                    },
+                                    {
+                                        "type": "select",
+                                        "id": "thought_level",
+                                        "currentValue": "enabled",
+                                        "options": [
+                                            {"value": "low", "name": "Low"},
+                                            {"value": "medium", "name": "Medium"},
+                                            {"value": "high", "name": "High"},
+                                            {"value": "xhigh", "name": "X-High"}
+                                        ]
+                                    }
+                                ]
+                            }
+                        }
+                    }));
+                    out.push(json!({"jsonrpc": "2.0", "id": id, "result": {
+                        "sessionId": "cb_1",
+                        "models": {
+                            "availableModels": [
+                                {
+                                    "modelId": "glm-5",
+                                    "name": "GLM-5",
+                                    "_meta": {
+                                        "supportsImages": true,
+                                        "supportsReasoning": true,
+                                        "maxInputTokens": 300000
+                                    }
+                                },
+                                {
+                                    "modelId": "gpt-6.2-astra",
+                                    "name": "GPT-6.2-Astra",
+                                    "_meta": {
+                                        "supportsImages": true,
+                                        "supportsReasoning": true,
+                                        "maxInputTokens": 1000000,
+                                        "defaultContextWindow": 272000
+                                    }
+                                }
+                            ]
+                        }
+                    }}));
+                }
+                "session/set_model" | "session/set_config_option" => {
+                    out.push(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                }
                 "session/prompt" => {
                     out.push(
                         json!({"jsonrpc": "2.0", "method": "session/update", "params": {
@@ -111,8 +180,8 @@ async fn codebuddy_turn_sends_plain_acp_keeps_the_cli_model_and_reports_credits(
         credits_milli: 750,
     }));
 
-    let seen = seen.lock().expect("log").clone();
-    let method = |m: &str| seen.iter().find(|r| r["method"] == m).cloned();
+    let first_seen = seen.lock().expect("log").clone();
+    let method = |m: &str| first_seen.iter().find(|r| r["method"] == m).cloned();
     let init = method("initialize").expect("initialize");
     assert!(
         init["params"].get("_meta").is_none(),
@@ -129,6 +198,30 @@ async fn codebuddy_turn_sends_plain_acp_keeps_the_cli_model_and_reports_credits(
     // The system prompt rides in the first prompt, never on argv or in `_meta`.
     let prompt = method("session/prompt").expect("session/prompt");
     assert!(prompt.to_string().contains("Be brief."), "{prompt}");
+
+    let handle = crate::adapters::start_dialect_session(
+        &peer,
+        &StatefulTurnInput {
+            effort: Some(liftgate_types::canonical::ReasoningEffort::High),
+            ..codebuddy_input()
+        },
+        false,
+        false,
+    )
+    .await
+    .expect("session ok");
+    let (catalog, cli_model) = handle.codebuddy_catalog();
+    assert_eq!(cli_model, Some("glm-5"));
+    assert_eq!(catalog.len(), 2);
+    assert_eq!(catalog[0].max_input_tokens, Some(300_000));
+    assert_eq!(catalog[1].default_context_window, Some(272_000));
+    let seen2 = seen.lock().expect("log");
+    let cfg_call = seen2
+        .iter()
+        .rfind(|r| r["method"] == "session/set_config_option")
+        .expect("thought_level set");
+    assert_eq!(cfg_call["params"]["configId"], "thought_level");
+    assert_eq!(cfg_call["params"]["value"], "high");
 }
 
 #[tokio::test]

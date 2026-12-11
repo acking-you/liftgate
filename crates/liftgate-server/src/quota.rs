@@ -467,6 +467,10 @@ fn resolve_program(
     ctx: &QuotaContext,
 ) -> PathBuf {
     let default_name = profile.driver.default_binary_name().unwrap_or("agy");
+    if matches!(driver, QuotaDriver::Omp(_)) {
+        return liftgate_executable_path::resolve_omp_binary(profile.command.as_deref())
+            .unwrap_or_else(|| PathBuf::from(default_name));
+    }
     let agy = matches!(driver, QuotaDriver::Agy(_))
         .then(|| ctx.agy.as_ref().map(|launch| launch.binary.clone()))
         .flatten();
@@ -511,6 +515,10 @@ fn build_probe(
         QuotaDriver::Codex(_) | QuotaDriver::Grok(_) => (
             stateful_child_env(profile, None, proxy, data_dir),
             Vec::new(),
+        ),
+        QuotaDriver::Omp(_) => (
+            stateful_child_env(profile, None, proxy, data_dir),
+            crate::provider_runtime::inherited_key_envs(profile, None, data_dir),
         ),
     };
     // An isolated agy instance reads the quota of its own sign-in, in its own home. Where it

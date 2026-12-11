@@ -317,12 +317,9 @@ export function SignInProgress({
   const id = status?.provider_id ?? "";
   const why = status?.message ?? "";
   const fresh = status?.new_instance ?? false;
-  // CodeBuddy's own sign-in is a session the person drives in a terminal on the gateway's host.
-  const inTerminal =
-    status?.driver === "codebuddy_acp" && status.method !== "api_key" && status.method !== "env_var";
   const text: Record<LoginState, string> = {
     waiting: t.waiting,
-    signing_in: inTerminal ? t.signingInTerminal : fresh ? t.signingInNew : t.signingIn,
+    signing_in: fresh ? t.signingInNew : t.signingIn,
     testing: t.testing,
     ready: t.ready(id),
     saved_unverified: t.savedUnverified(id),

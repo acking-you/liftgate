@@ -409,6 +409,14 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             post(handle_pi_logout::<B>),
         )
         .route(
+            "/api/telemetry/providers/omp-catalog",
+            get(handle_omp_catalog::<B>),
+        )
+        .route(
+            "/api/telemetry/providers/omp-logout",
+            post(handle_omp_logout::<B>),
+        )
+        .route(
             "/api/telemetry/providers/upsert",
             post(handle_upsert_provider::<B>),
         )
@@ -737,8 +745,8 @@ mod instances;
 pub use instances::{DashboardLogin, LoginLaunch};
 use instances::{
     handle_add_driver_instance, handle_cancel_login, handle_fork_provider, handle_login_input,
-    handle_login_metrics, handle_login_status, handle_native_login, handle_pi_catalog,
-    handle_pi_logout,
+    handle_login_metrics, handle_login_status, handle_native_login, handle_omp_catalog,
+    handle_omp_logout, handle_pi_catalog, handle_pi_logout,
 };
 mod providers;
 use providers::*;

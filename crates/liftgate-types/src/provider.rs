@@ -124,6 +124,98 @@ pub const PI_CREDENTIAL_ENVS: &[&str] = &[
     "ZAI_CODING_CN_API_KEY",
 ];
 
+/// The variables Oh My Pi (`omp`) signs in to a provider from. An isolated instance with a
+/// sign-in of its own runs without all of them so ambient shell credentials never leak into it.
+pub const OMP_CREDENTIAL_ENVS: &[&str] = &[
+    "AI302_API_KEY",
+    "AIHUBMIX_API_KEY",
+    "AI_GATEWAY_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_OAUTH_TOKEN",
+    "ARK_API_KEY",
+    "AWS_ACCESS_KEY",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SECRET_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AZURE_OPENAI_API_KEY",
+    "BASETEN_API_KEY",
+    "CEREBRAS_API_KEY",
+    "CHARM_HYPER_API_KEY",
+    "CHUTES_API_KEY",
+    "CLINE_API_KEY",
+    "CLOUDFLARE_AI_GATEWAY_API_KEY",
+    "CLOUDFLARE_API_KEY",
+    "CLOUDFLARE_API_TOKEN",
+    "CLOUDSDK_CONFIG",
+    "COHERE_API_KEY",
+    "COMMANDCODE_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
+    "CURSOR_ACCESS_TOKEN",
+    "DASHSCOPE_API_KEY",
+    "DEEPINFRA_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "DEVIN_API_KEY",
+    "FACTORY_API_KEY",
+    "FIREWORKS_API_KEY",
+    "GCLOUD_PROJECT",
+    "GEMINI_API_KEY",
+    "GITHUB_COPILOT_API_KEY",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "GITLAB_TOKEN",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_API_KEY",
+    "GOOGLE_CLOUD_LOCATION",
+    "GOOGLE_CLOUD_PROJECT",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_GENERATIVE_AI_API_KEY",
+    "GROQ_API_KEY",
+    "HF_TOKEN",
+    "HUGGINGFACE_HUB_TOKEN",
+    "HUNYUAN_API_KEY",
+    "HYPERBOLIC_API_KEY",
+    "KIMI_API_KEY",
+    "MINIMAX_API_KEY",
+    "MINIMAX_CN_API_KEY",
+    "MINIMAX_CODE_API_KEY",
+    "MINIMAX_CODE_CN_API_KEY",
+    "MISTRAL_API_KEY",
+    "MOONSHOT_API_KEY",
+    "NANOGPT_API_KEY",
+    "NEBIUS_API_KEY",
+    "NOVITA_API_KEY",
+    "NVIDIA_API_KEY",
+    "OLLAMA_API_KEY",
+    "OPENAI_ADMIN_KEY",
+    "OPENAI_API_KEY",
+    "OPENAI_PROJECT_ID",
+    "OPENCODE_API_KEY",
+    "OPENROUTER_API_KEY",
+    "PERPLEXITY_API_KEY",
+    "QIANFAN_API_KEY",
+    "QWEN_OAUTH_TOKEN",
+    "SAMBANOVA_API_KEY",
+    "SILICONFLOW_API_KEY",
+    "SILICONFLOW_CN_API_KEY",
+    "SYNTHETIC_API_KEY",
+    "TOGETHER_AI_API_KEY",
+    "TOGETHER_API_KEY",
+    "VENICE_API_KEY",
+    "VOLCENGINE_API_KEY",
+    "XAI_API_KEY",
+    "XIAOMI_API_KEY",
+    "XIAOMI_MIMO_API_KEY",
+    "ZAI_API_KEY",
+    "ZHIPU_API_KEY",
+];
+
 const _: () = assert!(
     NATIVE_API_EAGER_TOOL_BUDGET_BYTES > AGY_ACP_EAGER_TOOL_BUDGET_BYTES,
     "native Platform API tool schema budget must exceed agy acp silent-drop budget"
@@ -192,6 +284,7 @@ impl ProviderId {
     pub const CODEBUDDY: &'static str = "codebuddy";
     pub const GROK_BOT: &'static str = "grok-bot";
     pub const PI: &'static str = "pi";
+    pub const OMP: &'static str = "omp";
 
     /// Normalizes common human aliases and validates slug syntax.
     pub fn try_new(raw: impl AsRef<str>) -> Result<Self, ProviderIdError> {
@@ -216,6 +309,9 @@ impl ProviderId {
             "grok" | "grok_acp" => Self::GROK_ACP.to_owned(),
             "codebuddy-acp" | "codebuddy_acp" | "codebuddy-code" => Self::CODEBUDDY.to_owned(),
             "pi-agent" | "pi_agent" | "pi-rpc" | "pi_rpc" => Self::PI.to_owned(),
+            "omp-agent" | "omp_agent" | "omp-rpc" | "omp_rpc" | "oh-my-pi" | "oh_my_pi" => {
+                Self::OMP.to_owned()
+            }
             _ => lower,
         }
     }
@@ -255,6 +351,13 @@ impl ProviderId {
                 | "pi_agent"
                 | "pi-rpc"
                 | "pi_rpc"
+                | "omp"
+                | "omp-agent"
+                | "omp_agent"
+                | "omp-rpc"
+                | "omp_rpc"
+                | "oh-my-pi"
+                | "oh_my_pi"
         )
     }
 
@@ -301,6 +404,11 @@ impl ProviderId {
     #[must_use]
     pub fn pi() -> Self {
         Self(Arc::from(Self::PI))
+    }
+
+    #[must_use]
+    pub fn omp() -> Self {
+        Self(Arc::from(Self::OMP))
     }
 
     #[must_use]
@@ -365,6 +473,7 @@ pub enum UpstreamWireProtocol {
     AppServerSession,
     GrokBotRpc,
     PiRpcSession,
+    OmpRpcSession,
     #[serde(rename = "openai_responses", alias = "open_ai_responses")]
     OpenAiResponses,
     AnthropicMessages,
@@ -379,6 +488,7 @@ impl UpstreamWireProtocol {
             Self::AppServerSession => "app_server_session",
             Self::GrokBotRpc => "grok_bot_rpc",
             Self::PiRpcSession => "pi_rpc_session",
+            Self::OmpRpcSession => "omp_rpc_session",
             Self::OpenAiResponses => "openai_responses",
             Self::AnthropicMessages => "anthropic_messages",
             Self::GoogleGenerateContent => "google_generate_content",
@@ -431,6 +541,7 @@ pub enum ProviderDriverKind {
     CodeBuddyAcp,
     GrokBot,
     PiRpc,
+    OmpRpc,
     #[serde(rename = "openai_responses", alias = "open_ai_responses")]
     OpenAiResponses,
     AnthropicMessages,
@@ -438,7 +549,7 @@ pub enum ProviderDriverKind {
 }
 
 impl ProviderDriverKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::AgyAcp,
         Self::OpenAiResponses,
         Self::AnthropicMessages,
@@ -448,6 +559,7 @@ impl ProviderDriverKind {
         Self::CodeBuddyAcp,
         Self::GrokBot,
         Self::PiRpc,
+        Self::OmpRpc,
     ];
 
     #[must_use]
@@ -459,6 +571,7 @@ impl ProviderDriverKind {
             Self::CodeBuddyAcp => "codebuddy_acp",
             Self::GrokBot => "grok_bot",
             Self::PiRpc => "pi_rpc",
+            Self::OmpRpc => "omp_rpc",
             Self::OpenAiResponses => "openai_responses",
             Self::AnthropicMessages => "anthropic_messages",
             Self::GoogleGemini => "google_gemini",
@@ -478,6 +591,9 @@ impl ProviderDriverKind {
             }
             "grok-bot" | "grok_bot" | "grokbot" => Some(Self::GrokBot),
             "pi" | "pi_rpc" | "pi-rpc" | "pi-agent" | "pi_agent" => Some(Self::PiRpc),
+            "omp" | "omp_rpc" | "omp-rpc" | "omp-agent" | "omp_agent" | "oh-my-pi" | "oh_my_pi" => {
+                Some(Self::OmpRpc)
+            }
             "openai" | "openai_responses" | "openai-responses" => Some(Self::OpenAiResponses),
             "anthropic" | "anthropic_messages" | "anthropic-messages" | "claude" => {
                 Some(Self::AnthropicMessages)
@@ -496,6 +612,7 @@ impl ProviderDriverKind {
             Self::CodeBuddyAcp => "CodeBuddy Code ACP (stdio)",
             Self::GrokBot => "Grok Bot (Cursor RPC)",
             Self::PiRpc => "Pi Coding Agent (pi --mode rpc)",
+            Self::OmpRpc => "Oh My Pi (omp --mode rpc)",
             Self::OpenAiResponses => "OpenAI Platform (/v1/responses)",
             Self::AnthropicMessages => "Anthropic Platform (/v1/messages)",
             Self::GoogleGemini => "Google Gemini API (streamGenerateContent)",
@@ -510,6 +627,7 @@ impl ProviderDriverKind {
             | Self::GrokAcp
             | Self::CodeBuddyAcp
             | Self::PiRpc
+            | Self::OmpRpc
             | Self::GrokBot => ProviderFamily::StatefulSession,
             Self::OpenAiResponses | Self::AnthropicMessages | Self::GoogleGemini => {
                 ProviderFamily::StatelessHttp
@@ -524,6 +642,7 @@ impl ProviderDriverKind {
             Self::CodexAppServer => UpstreamWireProtocol::AppServerSession,
             Self::GrokBot => UpstreamWireProtocol::GrokBotRpc,
             Self::PiRpc => UpstreamWireProtocol::PiRpcSession,
+            Self::OmpRpc => UpstreamWireProtocol::OmpRpcSession,
             Self::OpenAiResponses => UpstreamWireProtocol::OpenAiResponses,
             Self::AnthropicMessages => UpstreamWireProtocol::AnthropicMessages,
             Self::GoogleGemini => UpstreamWireProtocol::GoogleGenerateContent,
@@ -537,6 +656,7 @@ impl ProviderDriverKind {
             | Self::CodexAppServer
             | Self::GrokAcp
             | Self::CodeBuddyAcp
+            | Self::OmpRpc
             | Self::PiRpc => None,
             Self::GrokBot => Some("https://api2.cursor.sh"),
             Self::OpenAiResponses => Some("https://api.openai.com/v1"),
@@ -555,6 +675,7 @@ impl ProviderDriverKind {
             | Self::GrokAcp
             | Self::CodeBuddyAcp
             | Self::PiRpc
+            | Self::OmpRpc
             | Self::GrokBot => None,
             Self::OpenAiResponses => Some("OPENAI_API_KEY"),
             Self::AnthropicMessages => Some("ANTHROPIC_API_KEY"),
@@ -572,6 +693,7 @@ impl ProviderDriverKind {
             Self::AgyAcp
             | Self::GrokBot
             | Self::PiRpc
+            | Self::OmpRpc
             | Self::OpenAiResponses
             | Self::AnthropicMessages
             | Self::GoogleGemini => &[],
@@ -585,6 +707,8 @@ impl ProviderDriverKind {
     pub const fn credential_envs(self) -> &'static [&'static str] {
         match self {
             Self::PiRpc => PI_CREDENTIAL_ENVS,
+            Self::OmpRpc => OMP_CREDENTIAL_ENVS,
+            Self::CodeBuddyAcp => &["CODEBUDDY_API_KEY", "CODEBUDDY_AUTH_TOKEN"],
             other => other.child_api_key_envs(),
         }
     }
@@ -597,6 +721,7 @@ impl ProviderDriverKind {
             Self::GrokAcp => Some("grok"),
             Self::CodeBuddyAcp => Some("codebuddy"),
             Self::PiRpc => Some("pi"),
+            Self::OmpRpc => Some("omp"),
             Self::GrokBot
             | Self::OpenAiResponses
             | Self::AnthropicMessages
@@ -613,6 +738,7 @@ impl ProviderDriverKind {
             Self::CodeBuddyAcp => CODEBUDDY_DEFAULT_MODEL,
             Self::GrokBot => "grok-bot-auto",
             Self::PiRpc => "gemini-4-carbon",
+            Self::OmpRpc => "gemini-4-carbon",
             Self::OpenAiResponses => "gpt-6.2-astra",
             Self::AnthropicMessages => "claude-opus-5-5",
             Self::GoogleGemini => "gemini-4-carbon",
@@ -628,6 +754,7 @@ impl ProviderDriverKind {
             Self::CodeBuddyAcp => CODEBUDDY_DEFAULT_MODEL,
             Self::GrokBot => "grok-bot-auto",
             Self::PiRpc => "gemini-3.5-flash-lite",
+            Self::OmpRpc => "gemini-3.5-flash-lite",
             Self::OpenAiResponses => "gpt-6-luna",
             Self::AnthropicMessages => "claude-haiku-5-5",
             Self::GoogleGemini => "gemini-3.5-flash-lite",
@@ -651,6 +778,7 @@ impl ProviderDriverKind {
             Self::CodeBuddyAcp => ProviderId::CODEBUDDY,
             Self::GrokBot => ProviderId::GROK_BOT,
             Self::PiRpc => ProviderId::PI,
+            Self::OmpRpc => ProviderId::OMP,
         }
     }
 
@@ -658,7 +786,12 @@ impl ProviderDriverKind {
     pub const fn uses_isolated_state_dir(self) -> bool {
         matches!(
             self,
-            Self::AgyAcp | Self::CodexAppServer | Self::GrokAcp | Self::CodeBuddyAcp | Self::PiRpc
+            Self::AgyAcp
+                | Self::CodexAppServer
+                | Self::GrokAcp
+                | Self::CodeBuddyAcp
+                | Self::PiRpc
+                | Self::OmpRpc
         )
     }
 
@@ -783,6 +916,20 @@ impl ProviderCapabilities {
             ProviderDriverKind::PiRpc => Self {
                 family: ProviderFamily::StatefulSession,
                 wire_protocol: UpstreamWireProtocol::PiRpcSession,
+                tool_wire_mode: ToolWireMode::NativeApiTools,
+                tool_dispatch: ToolDispatchStyle::NativeParallel,
+                cache_semantics: PromptCacheSemantics::ImplicitPrefix,
+                single_turn_input_limit_bytes: None,
+                tool_result_spill_limit_bytes: None,
+                eager_tool_wire_budget_bytes: NonZeroUsize::new(NATIVE_API_EAGER_TOOL_BUDGET_BYTES),
+                supports_custom_freeform_tools: false,
+                supports_native_web_search: false,
+                supports_vision_inline: true,
+                default_context_window_tokens: 200_000,
+            },
+            ProviderDriverKind::OmpRpc => Self {
+                family: ProviderFamily::StatefulSession,
+                wire_protocol: UpstreamWireProtocol::OmpRpcSession,
                 tool_wire_mode: ToolWireMode::NativeApiTools,
                 tool_dispatch: ToolDispatchStyle::NativeParallel,
                 cache_semantics: PromptCacheSemantics::ImplicitPrefix,

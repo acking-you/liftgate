@@ -89,10 +89,13 @@ pub enum DialectSessionHandle {
         active_model: String,
         available_models: Vec<String>,
         effort_options: Vec<String>,
-        supports_effort_option: bool,
+        effort_config_id: Option<&'static str>,
+        active_effort: Option<ReasoningEffort>,
         used_meta_system_override: bool,
         /// `(model id, display name)` of the models the agent listed with a name.
         model_names: Vec<(String, String)>,
+        /// Rich CodeBuddy ACP model descriptors (`maxInputTokens`, `defaultContextWindow`, …).
+        codebuddy_models: Vec<crate::codebuddy::CodeBuddyModelDescriptor>,
         /// The model the agent had selected when the session opened: the one CodeBuddy's
         /// stand-in id (`codebuddy-default`) names.
         cli_model: Option<String>,
@@ -109,6 +112,20 @@ pub enum DialectSessionHandle {
         /// The hash of the tool list the bridge last registered.
         synced_tools: u64,
     },
+    OmpRpc {
+        session_id: String,
+        active_provider: String,
+        active_model: String,
+        available_models: Vec<liftgate_omp_catalog::OmpRpcModelDescriptor>,
+        /// The token and nonce `/lg_sync` needs.
+        sync: OmpSync,
+        /// Whether the session's system prompt reached the bridge.
+        synced_system: bool,
+        /// The hash of the tool list `set_host_tools` last registered.
+        synced_tools: u64,
+        /// The `id` of the currently running `prompt` command while suspended on host tools.
+        active_prompt_id: Option<String>,
+    },
 }
 
 impl DialectSessionHandle {
@@ -116,7 +133,9 @@ impl DialectSessionHandle {
     pub fn remote_id(&self) -> &str {
         match self {
             Self::Codex { thread_id, .. } => thread_id,
-            Self::GrokAcp { session_id, .. } | Self::PiRpc { session_id, .. } => session_id,
+            Self::GrokAcp { session_id, .. }
+            | Self::PiRpc { session_id, .. }
+            | Self::OmpRpc { session_id, .. } => session_id,
         }
     }
 
@@ -124,7 +143,7 @@ impl DialectSessionHandle {
     #[must_use]
     pub fn acp_models(&self) -> Vec<(String, Option<String>)> {
         match self {
-            Self::Codex { .. } | Self::PiRpc { .. } => Vec::new(),
+            Self::Codex { .. } | Self::PiRpc { .. } | Self::OmpRpc { .. } => Vec::new(),
             Self::GrokAcp {
                 available_models,
                 model_names,
@@ -142,12 +161,28 @@ impl DialectSessionHandle {
         }
     }
 
+    /// Rich CodeBuddy model descriptors and the CLI's own selected model id.
+    #[must_use]
+    pub fn codebuddy_catalog(
+        &self,
+    ) -> (&[crate::codebuddy::CodeBuddyModelDescriptor], Option<&str>) {
+        match self {
+            Self::GrokAcp {
+                codebuddy_models,
+                cli_model,
+                ..
+            } => (codebuddy_models.as_slice(), cli_model.as_deref()),
+            Self::Codex { .. } | Self::PiRpc { .. } | Self::OmpRpc { .. } => (&[], None),
+        }
+    }
+
     #[must_use]
     pub fn active_model(&self) -> &str {
         match self {
             Self::Codex { active_model, .. }
             | Self::GrokAcp { active_model, .. }
-            | Self::PiRpc { active_model, .. } => active_model,
+            | Self::PiRpc { active_model, .. }
+            | Self::OmpRpc { active_model, .. } => active_model,
         }
     }
 }
@@ -166,6 +201,8 @@ pub enum DialectTurnOutcome {
     },
     /// `pi --mode rpc` is paused inside `ctx.ui.input("__liftgate_tool_call__", ...)` awaiting `extension_ui_response`.
     SuspendedPiTools { pending: Vec<PendingRpcToolCall> },
+    /// `omp --mode rpc` is paused awaiting `host_tool_result` frames for native host tool calls.
+    SuspendedOmpTools { pending: Vec<PendingRpcToolCall> },
 }
 
 /// Executes a single turn over a spawned stateful stdio peer, streaming events to events_tx.
@@ -258,6 +295,9 @@ where
         }
         DialectTurnOutcome::SuspendedPiTools { pending } => {
             pi::abandon_pi_tools(peer, pending).await;
+        }
+        DialectTurnOutcome::SuspendedOmpTools { pending } => {
+            omp::abandon_omp_tools(peer, pending).await;
         }
     }
     Ok(())
@@ -353,6 +393,8 @@ pub enum SessionCredentials<'a> {
     CodexApiKey(&'a str),
     /// The token Pi's bridge extension requires on `/lg_sync` (`LIFTGATE_PI_SYNC_TOKEN`).
     PiSyncToken(&'a str),
+    /// The token Oh My Pi's bridge extension requires on `/lg_sync` (`LIFTGATE_OMP_SYNC_TOKEN`).
+    OmpSyncToken(&'a str),
 }
 
 impl std::fmt::Debug for SessionCredentials<'_> {
@@ -361,6 +403,7 @@ impl std::fmt::Debug for SessionCredentials<'_> {
             Self::None => "None",
             Self::CodexApiKey(_) => "CodexApiKey(<redacted>)",
             Self::PiSyncToken(_) => "PiSyncToken(<redacted>)",
+            Self::OmpSyncToken(_) => "OmpSyncToken(<redacted>)",
         })
     }
 }
@@ -586,18 +629,69 @@ pub async fn start_dialect_session_with_auth(
                 .and_then(Value::as_str)
                 .unwrap_or("sess_default")
                 .to_owned();
+            let mut codebuddy_models = Vec::new();
+            let mut cb_current = None;
+            if codebuddy {
+                crate::codebuddy::merge_codebuddy_models(
+                    &mut codebuddy_models,
+                    &mut cb_current,
+                    crate::codebuddy::extract_codebuddy_models(&init_res),
+                );
+            }
+            let mut effort_config = extract_acp_effort_options(&init_res);
+            while let Some(msg) = peer.try_next_inbound().await {
+                if let Some(req_id) = msg.id {
+                    let _ = peer
+                        .respond(req_id, &json!({ "outcome": { "outcome": "cancelled" } }))
+                        .await;
+                    continue;
+                }
+                if codebuddy {
+                    crate::codebuddy::merge_codebuddy_models(
+                        &mut codebuddy_models,
+                        &mut cb_current,
+                        crate::codebuddy::extract_codebuddy_models(&msg.params),
+                    );
+                }
+                if let Some(found) = extract_acp_effort_options(&msg.params) {
+                    effort_config = Some(found);
+                }
+            }
+            if codebuddy {
+                crate::codebuddy::merge_codebuddy_models(
+                    &mut codebuddy_models,
+                    &mut cb_current,
+                    crate::codebuddy::extract_codebuddy_models(&new_res),
+                );
+            }
             let (new_models, new_current) = extract_acp_model_catalog(&new_res);
             if !new_models.is_empty() {
                 available_models = new_models;
+            } else if !codebuddy_models.is_empty() {
+                available_models = codebuddy_models.iter().map(|m| m.id.clone()).collect();
             }
             let mut model_names = extract_acp_model_names(&new_res);
             if model_names.is_empty() {
                 model_names = extract_acp_model_names(&init_res);
             }
+            if model_names.is_empty() && !codebuddy_models.is_empty() {
+                model_names = codebuddy_models
+                    .iter()
+                    .filter_map(|m| Some((m.id.clone(), m.display_name.clone()?)))
+                    .collect();
+            }
             if new_current.is_some() {
                 current_model = new_current;
+            } else if current_model.is_none() {
+                current_model = cb_current;
             }
-            let (supports_effort_option, mut effort_options) = extract_acp_effort_options(&new_res);
+            if let Some(found) = extract_acp_effort_options(&new_res) {
+                effort_config = Some(found);
+            }
+            let (effort_config_id, mut effort_options) = match effort_config {
+                Some((id, opts)) => (Some(id), opts),
+                None => (None, Vec::new()),
+            };
             let effective_model = select_supported_acp_model(
                 &input.model,
                 &available_models,
@@ -614,21 +708,24 @@ pub async fn start_dialect_session_with_auth(
                 )
                 .await?;
             }
-            if supports_effort_option && let Some(eff) = input.effort {
+            let mut active_effort = None;
+            if let (Some(config_id), Some(eff)) = (effort_config_id, input.effort) {
                 let eff_val = select_supported_acp_effort(eff.as_suffix(), &effort_options);
                 if let Ok(cfg_res) = peer
                     .request::<_, Value>(
                         "session/set_config_option",
                         &json!({
                             "sessionId": session_id,
-                            "configId": "reasoning_effort",
+                            "configId": config_id,
                             "value": eff_val,
                         }),
                     )
                     .await
                 {
-                    let (_, updated_opts) = extract_acp_effort_options(&cfg_res);
-                    if !updated_opts.is_empty() {
+                    active_effort = Some(eff);
+                    if let Some((_, updated_opts)) = extract_acp_effort_options(&cfg_res)
+                        && !updated_opts.is_empty()
+                    {
                         effort_options = updated_opts;
                     }
                 }
@@ -644,9 +741,11 @@ pub async fn start_dialect_session_with_auth(
                 },
                 available_models,
                 effort_options,
-                supports_effort_option,
+                effort_config_id,
+                active_effort,
                 used_meta_system_override: grok_native && trimmed_sys.is_some(),
                 model_names,
+                codebuddy_models,
                 cli_model: current_model,
             })
         }
@@ -657,6 +756,14 @@ pub async fn start_dialect_session_with_auth(
                 ));
             };
             pi::start_pi_session(peer, input, token).await
+        }
+        StatefulDialect::OmpRpc => {
+            let SessionCredentials::OmpSyncToken(token) = credentials else {
+                return Err(crate::omp::omp_protocol_error(
+                    "an omp session needs the sync token its process was started with",
+                ));
+            };
+            omp::start_omp_session(peer, input, token).await
         }
     }
 }
@@ -739,7 +846,8 @@ where
             active_model,
             available_models,
             effort_options,
-            supports_effort_option,
+            effort_config_id,
+            active_effort,
             used_meta_system_override,
             cli_model,
             ..
@@ -768,18 +876,24 @@ where
                 active_model.clear();
                 active_model.push_str(&target_model);
             }
-            if *supports_effort_option && let Some(eff) = effort {
+            if let (Some(config_id), Some(eff)) = (*effort_config_id, effort)
+                && *active_effort != Some(eff)
+            {
                 let eff_val = select_supported_acp_effort(eff.as_suffix(), effort_options);
-                let _ = peer
+                if peer
                     .request::<_, Value>(
                         "session/set_config_option",
                         &json!({
                             "sessionId": session_id,
-                            "configId": "reasoning_effort",
+                            "configId": config_id,
                             "value": eff_val,
                         }),
                     )
-                    .await;
+                    .await
+                    .is_ok()
+                {
+                    *active_effort = Some(eff);
+                }
             }
 
             let full_prompt = if !*used_meta_system_override
@@ -825,6 +939,21 @@ where
         }
         DialectSessionHandle::PiRpc { .. } => {
             pi::run_pi_turn(
+                peer,
+                handle,
+                custom_tool_names,
+                model,
+                effort,
+                first_turn_system_fallback,
+                prompt_text,
+                images,
+                events_tx,
+                on_tool_call,
+            )
+            .await
+        }
+        DialectSessionHandle::OmpRpc { .. } => {
+            omp::run_omp_turn(
                 peer,
                 handle,
                 custom_tool_names,
@@ -908,14 +1037,28 @@ where
             let mut scratch = AcpUsage::default();
             let baseline = match handle {
                 DialectSessionHandle::Codex { usage_baseline, .. } => usage_baseline,
-                DialectSessionHandle::GrokAcp { .. } | DialectSessionHandle::PiRpc { .. } => {
-                    &mut scratch
-                }
+                DialectSessionHandle::GrokAcp { .. }
+                | DialectSessionHandle::PiRpc { .. }
+                | DialectSessionHandle::OmpRpc { .. } => &mut scratch,
             };
             pump_codex_turn_stream(peer, custom_tool_names, baseline, events_tx, on_tool_call).await
         }
         DialectTurnOutcome::SuspendedPiTools { pending } => {
             pi::resume_pi_tools(
+                peer,
+                handle,
+                pending,
+                tool_outputs,
+                trailing_user_note,
+                dynamic_tools,
+                custom_tool_names,
+                events_tx,
+                on_tool_call,
+            )
+            .await
+        }
+        DialectTurnOutcome::SuspendedOmpTools { pending } => {
+            omp::resume_omp_tools(
                 peer,
                 handle,
                 pending,

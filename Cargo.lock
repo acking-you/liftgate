@@ -1173,13 +1173,16 @@ dependencies = [
  "liftgate-home-links",
  "liftgate-launcher-history",
  "liftgate-login-runner",
+ "liftgate-omp-catalog",
  "liftgate-pi-catalog",
  "liftgate-provider-instances",
  "liftgate-provider-quota",
+ "liftgate-provider-stateful",
  "liftgate-proxy-env",
  "liftgate-proxy-registry",
  "liftgate-resumable-sessions",
  "liftgate-server",
+ "liftgate-state-file",
  "liftgate-transfer-progress",
  "liftgate-types",
  "liftgate-workbuddy-home",
@@ -1368,6 +1371,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-omp-catalog"
+version = "0.3.27"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "liftgate-package-manager"
 version = "0.3.27"
 dependencies = [
@@ -1478,6 +1488,7 @@ name = "liftgate-provider-stateful"
 version = "0.3.27"
 dependencies = [
  "bytes",
+ "liftgate-omp-catalog",
  "liftgate-pi-catalog",
  "liftgate-process-group",
  "liftgate-types",
@@ -1626,6 +1637,7 @@ dependencies = [
  "liftgate-login-sessions",
  "liftgate-mcp-gateway",
  "liftgate-media-retention",
+ "liftgate-omp-catalog",
  "liftgate-pi-catalog",
  "liftgate-provider-grok-bot",
  "liftgate-provider-http",

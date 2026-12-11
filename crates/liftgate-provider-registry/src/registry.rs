@@ -1479,6 +1479,7 @@ impl ProviderRegistry {
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::PiRpc
+            | ProviderDriverKind::OmpRpc
             | ProviderDriverKind::GrokBot => (profile.default_model.clone(), catalog()),
         }
     }

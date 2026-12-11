@@ -256,9 +256,9 @@ fn run_the_command_on_the_host() -> Response {
 }
 
 /// Starts a sign-in the page follows (`202` with its session): the gateway runs the CLI's own
-/// sign-in headless and relays its prompts (CodeBuddy's opens in a terminal on the host), or
-/// stores a key. A new instance (`driver`) is created only once its sign-in succeeds; every run
-/// then tests the instance and disables it when the test fails.
+/// sign-in headless and relays its prompts and links, or stores a key. A new instance (`driver`)
+/// is created only once its sign-in succeeds; every run then tests the instance and disables it
+/// when the test fails.
 pub(super) async fn handle_native_login<B: AcpBackend>(
     State(state): State<AppState<B>>,
     local: Option<axum::Extension<LocalDashboard>>,
@@ -298,7 +298,7 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     if profile.driver == ProviderDriverKind::PiRpc
-        && let Some(ref up) = clean_upstream
+        && let Some(up) = &clean_upstream
         && !liftgate_pi_catalog::is_valid_pi_provider_slug(up)
     {
         return error_response(
@@ -306,6 +306,18 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
             "invalid_request_error",
             "invalid_upstream_provider",
             "invalid Pi upstream provider identifier".to_owned(),
+            None,
+        );
+    }
+    if profile.driver == ProviderDriverKind::OmpRpc
+        && let Some(up) = &clean_upstream
+        && !liftgate_omp_catalog::is_valid_omp_provider_slug(up)
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "invalid_upstream_provider",
+            "invalid Oh My Pi upstream provider identifier".to_owned(),
             None,
         );
     }
@@ -321,9 +333,25 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
     // runs only the installation's own CLI in the instance's managed state.
     let allowed = match payload.method {
         Some(LoginMethodKind::ApiKey | LoginMethodKind::EnvVar)
-            if profile.driver != ProviderDriverKind::PiRpc =>
+            if !matches!(
+                profile.driver,
+                ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc
+            ) =>
         {
             liftgate_provider_instances::supports_web_login(&profile, Some(&root))
+        }
+        _ if matches!(
+            profile.driver,
+            ProviderDriverKind::CodexAppServer
+                | ProviderDriverKind::GrokAcp
+                | ProviderDriverKind::CodeBuddyAcp
+                | ProviderDriverKind::PiRpc
+                | ProviderDriverKind::OmpRpc
+        ) =>
+        {
+            let mut as_cli = profile.clone();
+            as_cli.auth = liftgate_types::provider::ApiKeySource::None;
+            liftgate_provider_instances::supports_native_login(&as_cli, Some(&root))
         }
         _ => liftgate_provider_instances::supports_native_login(&profile, Some(&root)),
     };
@@ -366,6 +394,9 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
     let effective_upstream = match (profile.driver, clean_upstream) {
         (ProviderDriverKind::PiRpc, None) => {
             Some(liftgate_pi_catalog::DEFAULT_PI_AUTH_PROVIDER.to_owned())
+        }
+        (ProviderDriverKind::OmpRpc, None) => {
+            Some(liftgate_omp_catalog::DEFAULT_OMP_AUTH_PROVIDER.to_owned())
         }
         (_, other) => other,
     };
@@ -639,11 +670,15 @@ pub(super) async fn handle_pi_catalog<B: AcpBackend>(
         .and_then(|id| registry.profile(&id))
         .filter(|p| p.driver == ProviderDriverKind::PiRpc);
     let command = instance.as_ref().and_then(|p| p.command.clone());
-    let pi_installed = tokio::task::spawn_blocking(move || {
-        liftgate_executable_path::resolve_pi_binary(command.as_deref()).is_some()
+    let diag = tokio::task::spawn_blocking(move || {
+        liftgate_executable_path::PiOmpRuntimeDiagnostics::detect(command.as_deref(), None)
     })
     .await
-    .unwrap_or(false);
+    .ok();
+    let pi_installed = diag
+        .as_ref()
+        .is_some_and(liftgate_executable_path::PiOmpRuntimeDiagnostics::pi_usable);
+    let omp_installed = diag.as_ref().is_some_and(|d| d.omp_binary.is_some());
     let signed_in = match &instance {
         Some(profile) if pi_installed => registry
             .pi_signed_in_providers(&profile.id)
@@ -655,6 +690,9 @@ pub(super) async fn handle_pi_catalog<B: AcpBackend>(
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(json!({
             "pi_installed": pi_installed,
+            "omp_installed": omp_installed,
+            "installed": pi_installed,
+            "runtime": diag.as_ref().map(|d| runtime_diagnostics_json(d, pi_installed)),
             "providers": liftgate_pi_catalog::PI_AUTH_PROVIDERS,
             "connected_providers": signed_in,
         })),
@@ -696,6 +734,129 @@ pub(super) async fn handle_pi_logout<B: AcpBackend>(
             use crate::provider_runtime::ProviderProbeError as E;
             let status = match &err {
                 E::NotPi { .. } | E::InvalidPiProvider { .. } => StatusCode::BAD_REQUEST,
+                E::Registry(
+                    liftgate_provider_registry::ProviderRegistryError::UnknownProvider { .. },
+                ) => StatusCode::NOT_FOUND,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            error_response(
+                status,
+                "api_error",
+                err.kind(),
+                liftgate_types::error::format_error_chain(&err),
+                None,
+            )
+        }
+    }
+}
+
+fn runtime_diagnostics_json(
+    diag: &liftgate_executable_path::PiOmpRuntimeDiagnostics,
+    installed: bool,
+) -> serde_json::Value {
+    json!({
+        "installed": installed,
+        "pi_installed": diag.pi_usable(),
+        "pi_binary_found": diag.pi_binary.is_some(),
+        "pi_version": diag.pi_version.as_ref().map(|v| v.raw.as_str()),
+        "min_pi_version": liftgate_executable_path::PI_MIN_CLI_VERSION_STR,
+        "pi_outdated": diag.pi_outdated(),
+        "omp_installed": diag.omp_binary.is_some(),
+        "bun_installed": diag.bun_binary.is_some(),
+        "node_version": diag.node_version.as_ref().map(|v| v.raw.as_str()),
+        "min_node_version": liftgate_executable_path::PI_MIN_NODE_VERSION_STR,
+        "node_meets_minimum": diag.node_meets_pi_minimum(),
+        "recommend_omp": diag.recommend_omp_for_pi(),
+        "node_upgrade_command": diag.node_upgrade_command,
+        "pi_install_command": diag.pi_install_command,
+        "pi_alt_install_command": diag.pi_alt_install_command,
+        "omp_install_command": diag.omp_install_command,
+        "omp_alt_install_command": diag.omp_alt_install_command,
+    })
+}
+
+/// The providers Oh My Pi signs in to (`omp login <provider>`), local runtime diagnostics, and,
+/// for `?provider_id=` naming an OMP instance, the providers it is signed in to.
+pub(super) async fn handle_omp_catalog<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !dashboard_origin_ok(&headers, state.config.api_key.is_some()) {
+        return forbidden_origin_response();
+    }
+    if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
+        return err.into_openai_response();
+    }
+    let registry = state.telemetry.provider_registry();
+    let instance = query_param(&uri, "provider_id")
+        .and_then(|raw| ProviderId::try_new(raw).ok())
+        .and_then(|id| registry.profile(&id))
+        .filter(|p| p.driver == ProviderDriverKind::OmpRpc);
+    let command = instance.as_ref().and_then(|p| p.command.clone());
+    let diag = tokio::task::spawn_blocking(move || {
+        liftgate_executable_path::PiOmpRuntimeDiagnostics::detect(None, command.as_deref())
+    })
+    .await
+    .ok();
+    let omp_installed = diag.as_ref().is_some_and(|d| d.omp_binary.is_some());
+    let pi_installed = diag.as_ref().is_some_and(|d| d.pi_binary.is_some());
+    let signed_in = match &instance {
+        Some(profile) if omp_installed => registry
+            .omp_signed_in_providers(&profile.id)
+            .await
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "pi_installed": pi_installed,
+            "omp_installed": omp_installed,
+            "installed": omp_installed,
+            "runtime": diag.as_ref().map(|d| runtime_diagnostics_json(d, omp_installed)),
+            "providers": liftgate_omp_catalog::OMP_AUTH_PROVIDERS,
+            "connected_providers": signed_in,
+        })),
+    )
+        .into_response()
+}
+
+/// Signs an Oh My Pi instance out of one provider (`get_logout_accounts` + `logout` over
+/// `omp --mode rpc` in its own agent directory), and answers with the providers it is still
+/// signed in to.
+pub(super) async fn handle_omp_logout<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    req: Request,
+) -> Response {
+    if !dashboard_origin_ok(req.headers(), state.config.api_key.is_some()) {
+        return forbidden_origin_response();
+    }
+    let payload: PiLogoutPayload = match read_authenticated_json_body(&state, req).await {
+        Ok(p) => p,
+        Err(e) => return e.into_openai_response(),
+    };
+    let Ok(pid) = ProviderId::try_new(&payload.provider_id) else {
+        return invalid_provider_id_response();
+    };
+    let registry = state.telemetry.provider_registry();
+    match registry
+        .logout_omp_provider(&pid, payload.upstream_provider.trim())
+        .await
+    {
+        Ok(remaining) => {
+            state.telemetry.notify_change();
+            Json(json!({
+                "ok": true,
+                "provider_id": pid.as_str(),
+                "connected_providers": remaining,
+            }))
+            .into_response()
+        }
+        Err(err) => {
+            use crate::provider_runtime::ProviderProbeError as E;
+            let status = match &err {
+                E::NotOmp { .. } | E::InvalidOmpProvider { .. } => StatusCode::BAD_REQUEST,
                 E::Registry(
                     liftgate_provider_registry::ProviderRegistryError::UnknownProvider { .. },
                 ) => StatusCode::NOT_FOUND,

@@ -39,8 +39,7 @@ page shows the link, device code or question the CLI prints (Grok's account menu
 you chose), sends your answer back, and **Cancel** stops it and removes what it made. A key
 you type there, for an API provider or for Pi, stays in the gateway's memory until the CLI or
 the vault takes it: it is never in the sign-in's record, a log or the metrics, and what the
-CLI echoes of it is scrubbed. CodeBuddy's own sign-in, a session you drive (`/login`), opens a
-terminal on the gateway host instead. **Sign-in diagnostics** lists recent sign-ins: how long
+CLI echoes of it is scrubbed. **Sign-in diagnostics** lists recent sign-ins: how long
 each step took and where a failed one stopped. The editor stores keys (write-only), picks models from
 the endpoint's live catalog and resets built-in providers. The **Routing** view (`#/routing`) shows which instance each
 recent request reached and which rule chose it. `lg top` shows the default
@@ -93,6 +92,7 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | the Grok Bot desktop app's sign-in, or Cursor's browser login via `lg provider login` |
 | `codebuddy` | local CLI session | `codebuddy --acp` (CodeBuddy Code, ACP) | the `codebuddy` CLI's own login (a WorkBuddy / CodeBuddy plan), or a stored `CODEBUDDY_API_KEY` |
 | `pi` | local CLI session | `pi --mode rpc` (Pi coding agent, JSONL RPC) | whatever `pi auth login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, …) or an API key Pi keeps |
+| `omp` | local CLI session | `omp --mode rpc` (Oh My Pi coding agent, native JSONL RPC) | whatever `omp login` signed in to: subscriptions (Google AI Ultra, ChatGPT/Codex, Claude, Copilot, Cursor, …) or API keys Oh My Pi keeps |
 
 **Grok Bot (`grok-bot`).** Grok Bot has no public API or local CLI server, so
 Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
@@ -120,16 +120,20 @@ The `codebuddy` instance serves a WorkBuddy or CodeBuddy plan through the offici
 host, then:
 
 ```bash
-lg provider login codebuddy --cli   # runs `codebuddy`; type /login, sign in, then /exit
-lg cx -P codebuddy                  # Codex on the model the CLI has selected
+lg provider login codebuddy --cli   # browser OAuth via `codebuddy --acp` `authenticate`
+lg cx -P codebuddy                  # Codex on CodeBuddy's live model catalog
 ```
 
-- **Sign-in.** CodeBuddy Code has no login command: the sign-in is `/login` in the
-  interactive session the command opens, in the instance's own `CODEBUDDY_CONFIG_DIR`
-  (a new instance never shares the built-in one's account). The test after it sends a
-  short turn. `CODEBUDDY_API_KEY` (from `lg provider login codebuddy`) works too.
-- **Models.** `codebuddy-default` keeps whichever model the CLI has selected; the
-  models the CLI lists when a session opens are added to the instance's catalog.
+- **Sign-in.** Liftgate drives CodeBuddy Code's ACP `authenticate` method (Chinese site,
+  International site, or Tencent iOA) headlessly—in the Web UI with zero terminal window, or
+  from `lg provider login codebuddy --cli`—in the instance's own isolated `CODEBUDDY_CONFIG_DIR`
+  and `HOME` (a new instance never shares the built-in one's account), then verifies the login
+  and discovers models via `session/new`. `CODEBUDDY_API_KEY` (from `lg provider login codebuddy`)
+  works too.
+- **Models.** `session/new` on startup, `lg provider test`, and sign-in populates the instance's
+  full live model catalog with each model's authentic context window (`maxInputTokens` and
+  `defaultContextWindow`), vision/reasoning capabilities, and `thought_level` effort options;
+  `codebuddy-default` keeps whichever model the CLI currently has selected.
 - **Tools.** The CLI's own tools are off; the harness's tools reach the model through
   the gateway's loopback MCP server, and permission prompts are allowed for MCP tools
   only.
@@ -173,6 +177,32 @@ lg cx -P pi                                    # Codex on Pi's models
   once (your Pi settings are never changed). Pi reports failures as text, and they are classed
   from its wording (plan or balance used up, rate limit, context overflow, sign-in, unavailable)
   for routing and failover. A context overflow Pi recovers from by compacting is not an error.
+
+
+### Oh My Pi (`omp --mode rpc`)
+
+The `omp` instance serves the models and live plan quotas of whatever Oh My Pi (`omp`) is signed in
+to, over `omp`'s native stateful RPC mode (`omp --mode rpc` with native `set_host_tools`). Unlike
+`pi` (which requires Node.js `>= 22.19.0`), `omp` ships a standalone binary installer and also runs
+on Bun, so Liftgate automatically recommends `omp` when local Node.js is older than `22.19.0`:
+
+```bash
+lg provider login omp                                        # defaults to Google AI Ultra (`omp login google-ai-ultra`)
+lg provider login omp-2 --driver omp_rpc --omp-provider openai-codex
+lg cx -P omp                                                 # Codex on Oh My Pi's models
+```
+
+- **Sign-in.** `--omp-provider` names any provider `omp login` supports (default
+  `google-ai-ultra`, featured first in the Web UI); `--no-browser` selects headless device auth
+  where available (such as `openai-codex-device`). One instance can stay signed in to multiple
+  subscriptions simultaneously, and **Disconnect** removes one provider's credentials via RPC
+  `get_logout_accounts` + `logout`. Isolated instances run in their own `PI_CODING_AGENT_DIR` with
+  ambient `OMP_AUTH_BROKER_*` and provider API-key variables scrubbed.
+- **Tools, prompt and quota.** Built-in tools, LSP, PTY, extensions, skills, rules, context files,
+  background title generation, prewalk, and `report_issue` (`PI_AUTO_QA=0`) are off. Caller tools
+  register natively via `set_host_tools` (`loadMode: "essential"`) and execute over
+  `host_tool_call` / `host_tool_result`; live plan quotas come from
+  `omp usage --json --redact --no-extensions`.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard

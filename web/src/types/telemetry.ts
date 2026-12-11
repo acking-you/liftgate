@@ -70,6 +70,7 @@ export type ProviderDriverKind =
   | "codebuddy_acp"
   | "grok_bot"
   | "pi_rpc"
+  | "omp_rpc"
   | (string & {});
 
 export type ProviderFamily = "stateful_session" | "stateless_http" | (string & {});
@@ -79,6 +80,7 @@ export type UpstreamWireProtocol =
   | "app_server_session"
   | "grok_bot_rpc"
   | "pi_rpc_session"
+  | "omp_rpc_session"
   | "openai_responses"
   | "anthropic_messages"
   | "google_generate_content"
@@ -386,8 +388,31 @@ export interface PiAuthProviderEntry {
   sample_models: string[];
 }
 
+export interface PiOmpRuntimeDiagnostics {
+  installed: boolean;
+  pi_installed: boolean;
+  pi_binary_found?: boolean;
+  pi_version?: string | null;
+  min_pi_version?: string;
+  pi_outdated?: boolean;
+  omp_installed: boolean;
+  bun_installed: boolean;
+  node_version?: string | null;
+  min_node_version: string;
+  node_meets_minimum: boolean;
+  recommend_omp: boolean;
+  node_upgrade_command: string;
+  pi_install_command: string;
+  pi_alt_install_command?: string | null;
+  omp_install_command: string;
+  omp_alt_install_command: string;
+}
+
 export interface PiCatalogResponse {
   pi_installed: boolean;
+  omp_installed?: boolean;
+  installed?: boolean;
+  runtime?: PiOmpRuntimeDiagnostics | null;
   providers: PiAuthProviderEntry[];
   connected_providers: string[];
 }

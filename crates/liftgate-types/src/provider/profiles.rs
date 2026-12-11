@@ -188,7 +188,8 @@ impl ProviderProfileConfig {
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
                 | ProviderDriverKind::CodeBuddyAcp
-                | ProviderDriverKind::PiRpc => {}
+                | ProviderDriverKind::PiRpc
+                | ProviderDriverKind::OmpRpc => {}
             }
         }
         if let Some(v) = self
@@ -268,7 +269,10 @@ impl ProviderProfileConfig {
         };
         let default_id = self.default_model.as_str();
         if let Some(entry) = live.iter().find(|m| same(&m.id, default_id)) {
-            let meta = curated.iter().find(|c| same(&c.id, default_id)).cloned();
+            // CodeBuddy's live `codebuddy-default` carries the selected CLI model's actual window.
+            let meta = (self.driver != ProviderDriverKind::CodeBuddyAcp)
+                .then(|| curated.iter().find(|c| same(&c.id, default_id)).cloned())
+                .flatten();
             push(meta.unwrap_or_else(|| entry.clone()), &mut out);
         } else if !out.iter().any(|m| same(&m.id, default_id)) {
             let (win, compact) = context_limits_for_driver(default_id, self.driver);
@@ -348,6 +352,7 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfileConfig> {
         ProviderProfileConfig::builtin(ProviderId::codebuddy(), ProviderDriverKind::CodeBuddyAcp),
         ProviderProfileConfig::builtin(ProviderId::grok_bot(), ProviderDriverKind::GrokBot),
         ProviderProfileConfig::builtin(ProviderId::pi(), ProviderDriverKind::PiRpc),
+        ProviderProfileConfig::builtin(ProviderId::omp(), ProviderDriverKind::OmpRpc),
     ]
 }
 

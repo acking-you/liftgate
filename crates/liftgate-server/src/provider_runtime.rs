@@ -175,6 +175,13 @@ pub enum ProviderProbeError {
     #[error("executable `{binary}` for provider `{provider_id}` was not found in PATH")]
     BinaryNotFound { provider_id: String, binary: String },
 
+    #[error("executable `{binary}` for provider `{provider_id}` was not found: {hint}")]
+    BinaryNotFoundWithHint {
+        provider_id: String,
+        binary: String,
+        hint: String,
+    },
+
     #[error("provider `{provider_id}` has no API key ({source_label})")]
     MissingCredentials {
         provider_id: String,
@@ -226,8 +233,33 @@ pub enum ProviderProbeError {
         provider_id: String,
         exit_code: Option<i32>,
     },
-}
 
+    #[error("`omp` of provider `{provider_id}` failed")]
+    Omp {
+        provider_id: String,
+        #[source]
+        source: StatefulRpcError,
+    },
+
+    #[error("provider `{provider_id}` is signed in to no provider in Oh My Pi")]
+    OmpSignedOut { provider_id: String },
+
+    #[error("provider `{provider_id}` is not an Oh My Pi instance")]
+    NotOmp { provider_id: String },
+
+    #[error("not an Oh My Pi sign-in provider for `{provider_id}`")]
+    InvalidOmpProvider { provider_id: String },
+
+    #[error("`codebuddy` of provider `{provider_id}` failed")]
+    CodeBuddy {
+        provider_id: String,
+        #[source]
+        source: StatefulRpcError,
+    },
+
+    #[error("provider `{provider_id}` is not signed in to CodeBuddy")]
+    CodeBuddySignedOut { provider_id: String },
+}
 fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
     match source {
         GrokBotRuntimeError::Auth { source } if source.is_missing_credentials() => {
@@ -264,7 +296,7 @@ impl ProviderProbeError {
             Self::Registry(_) => "provider_state_error",
             Self::MissingEndpoint { .. } => "missing_endpoint",
             Self::MissingCredentials { .. } => "missing_credentials",
-            Self::BinaryNotFound { .. } => "binary_not_found",
+            Self::BinaryNotFound { .. } | Self::BinaryNotFoundWithHint { .. } => "binary_not_found",
             Self::SessionFailed { .. } => "session_failed",
             Self::Upstream { source, .. } => match source {
                 PlatformApiError::MissingCredentials { .. } => "missing_credentials",
@@ -281,26 +313,35 @@ impl ProviderProbeError {
                 PlatformApiError::Protocol { .. } => "protocol_error",
             },
             Self::GrokBot { source, .. } => grok_bot_probe_error_kind(source),
-            Self::Pi { source, .. } => match source {
-                StatefulRpcError::Spawn { .. } => "binary_not_found",
-                StatefulRpcError::Timeout { .. } => "timeout",
-                StatefulRpcError::RateLimited { .. } => "rate_limited",
-                StatefulRpcError::Upstream { kind, .. } => match kind {
-                    UpstreamFailure::AuthRequired => "authentication_failed",
-                    UpstreamFailure::QuotaExhausted => "quota_exhausted",
-                    UpstreamFailure::RateLimited => "rate_limited",
-                    UpstreamFailure::ContextOverflow | UpstreamFailure::InvalidRequest => {
-                        "invalid_request"
-                    }
-                    UpstreamFailure::Unavailable | UpstreamFailure::Connection => "upstream_error",
-                },
-                StatefulRpcError::ProcessGroup(_)
-                | StatefulRpcError::ChannelClosed
-                | StatefulRpcError::Json(_)
-                | StatefulRpcError::Rpc { .. } => "session_failed",
-            },
-            Self::PiSignedOut { .. } => "signed_out",
-            Self::NotPi { .. } | Self::InvalidPiProvider { .. } => "invalid_request",
+            Self::Pi { source, .. } | Self::Omp { source, .. } | Self::CodeBuddy { source, .. } => {
+                match source {
+                    StatefulRpcError::Spawn { .. } => "binary_not_found",
+                    StatefulRpcError::Timeout { .. } => "timeout",
+                    StatefulRpcError::RateLimited { .. } => "rate_limited",
+                    StatefulRpcError::Upstream { kind, .. } => match kind {
+                        UpstreamFailure::AuthRequired => "authentication_failed",
+                        UpstreamFailure::QuotaExhausted => "quota_exhausted",
+                        UpstreamFailure::RateLimited => "rate_limited",
+                        UpstreamFailure::ContextOverflow | UpstreamFailure::InvalidRequest => {
+                            "invalid_request"
+                        }
+                        UpstreamFailure::Unavailable | UpstreamFailure::Connection => {
+                            "upstream_error"
+                        }
+                    },
+                    StatefulRpcError::ProcessGroup(_)
+                    | StatefulRpcError::ChannelClosed
+                    | StatefulRpcError::Json(_)
+                    | StatefulRpcError::Rpc { .. } => "session_failed",
+                }
+            }
+            Self::PiSignedOut { .. }
+            | Self::OmpSignedOut { .. }
+            | Self::CodeBuddySignedOut { .. } => "signed_out",
+            Self::NotPi { .. }
+            | Self::InvalidPiProvider { .. }
+            | Self::NotOmp { .. }
+            | Self::InvalidOmpProvider { .. } => "invalid_request",
             Self::PiLogout { .. } | Self::PiLogoutFailed { .. } => "logout_failed",
         }
     }
@@ -549,9 +590,7 @@ impl ProviderRuntimeRegistry {
                 let _ = agy_backend.close_session(&session.session_id).await;
                 report.models_discovered = Some(agy_backend.available_models().len());
             }
-            ProviderDriverKind::CodexAppServer
-            | ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::CodeBuddyAcp => {
+            ProviderDriverKind::CodexAppServer | ProviderDriverKind::GrokAcp => {
                 let binary = profile
                     .command
                     .as_ref()
@@ -564,6 +603,10 @@ impl ProviderRuntimeRegistry {
                         binary: binary.clone(),
                     })?;
                 report.binary = Some(found.display().to_string());
+            }
+            ProviderDriverKind::CodeBuddyAcp => {
+                self.probe_codebuddy(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
+                    .await?;
             }
             ProviderDriverKind::GrokBot => {
                 let probed =
@@ -581,6 +624,10 @@ impl ProviderRuntimeRegistry {
             }
             ProviderDriverKind::PiRpc => {
                 self.probe_pi(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
+                    .await?;
+            }
+            ProviderDriverKind::OmpRpc => {
+                self.probe_omp(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
                     .await?;
             }
             ProviderDriverKind::OpenAiResponses
@@ -625,8 +672,9 @@ impl ProviderRuntimeRegistry {
 }
 
 impl ProviderRuntimeRegistry {
-    /// Refreshes the live model catalog of every enabled HTTP or `PiRpc` provider whose credentials
-    /// resolve (best effort; failures keep the previous catalog). Pass `only` to refresh one provider.
+    /// Refreshes the live model catalog of every enabled HTTP, `PiRpc`, or `CodeBuddyAcp`
+    /// provider whose credentials resolve (best effort; failures keep the previous catalog). Pass
+    /// `only` to refresh one provider.
     pub async fn refresh_http_catalogs(&self, only: Option<&ProviderId>) {
         let targets: Vec<ProviderId> = self
             .core
@@ -636,7 +684,12 @@ impl ProviderRuntimeRegistry {
             .filter(|p| {
                 p.enabled
                     && (p.driver.family() == ProviderFamily::StatelessHttp
-                        || p.driver == ProviderDriverKind::PiRpc)
+                        || matches!(
+                            p.driver,
+                            ProviderDriverKind::PiRpc
+                                | ProviderDriverKind::OmpRpc
+                                | ProviderDriverKind::CodeBuddyAcp
+                        ))
             })
             .filter(|p| only.is_none_or(|id| id == &p.id))
             .map(|p| p.id.clone())
@@ -673,6 +726,8 @@ use stateful_turn::*;
 
 mod stateful_steps;
 
+mod codebuddy;
+mod omp;
 mod pi;
 use stateful_steps::*;
 

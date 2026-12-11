@@ -191,6 +191,17 @@ impl LoginStreamParser {
                 self.set_device_code(code, diff);
             }
 
+            // 2b. Single-line device code (`omp login openai-codex-device`: `Enter code: XXXX-XXXX`).
+            if let Some(rest) = line
+                .strip_prefix("Enter code:")
+                .or_else(|| line.strip_prefix("Verification code:"))
+                .or_else(|| line.strip_prefix("Device code:"))
+                && let Some(code) = clean_device_code(rest.trim())
+            {
+                self.set_device_code(code, diff);
+                continue;
+            }
+
             // 3. Intercepted `$BROWSER` helper line: `[LIFTGATE_AUTH_URL] https://...`
             if let Some(rest) = line.strip_prefix("[LIFTGATE_AUTH_URL]")
                 && let Some(safe_url) = sanitize_login_url(rest.trim())
@@ -379,10 +390,14 @@ impl LoginStreamParser {
             .filter(|l| !l.is_empty())
             .collect();
         let last = *lines.last()?;
-        let rest = last.strip_prefix("Select 1-")?;
-        let count_str = rest.strip_suffix(':')?.trim();
+        let count_str = if let Some(rest) = last.strip_prefix("Select 1-") {
+            rest.strip_suffix(':')?.trim()
+        } else {
+            let rest = last.strip_prefix("Enter number (1-")?;
+            rest.strip_suffix("):")?.trim()
+        };
         let count: usize = count_str.parse().ok()?;
-        if count == 0 || count > 32 {
+        if count == 0 || count > 128 {
             return None;
         }
 

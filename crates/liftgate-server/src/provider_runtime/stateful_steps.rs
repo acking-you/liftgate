@@ -489,7 +489,8 @@ where
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
             StatefulDialect::CodexAppServer
             | StatefulDialect::CodeBuddyAcp
-            | StatefulDialect::PiRpc => mcp_srv.register_session(cat),
+            | StatefulDialect::PiRpc
+            | StatefulDialect::OmpRpc => mcp_srv.register_session(cat),
         };
         if let Some(rules) = bridge_rules_for_mcp {
             handle.record_bridge_rules(rules);
@@ -524,14 +525,25 @@ where
         ));
         token
     });
+    let omp_sync_token = (dialect == StatefulDialect::OmpRpc).then(|| {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        spawn_cfg.env.push((
+            liftgate_omp_catalog::OMP_RPC_SYNC_TOKEN_ENV.to_owned(),
+            token.clone(),
+        ));
+        token
+    });
     let peer = StdioRpcPeer::spawn(&spawn_cfg)?;
-    let credentials = match &pi_sync_token {
-        Some(token) => SessionCredentials::PiSyncToken(token),
-        None => spawn_cfg
+    let credentials = if let Some(token) = &pi_sync_token {
+        SessionCredentials::PiSyncToken(token)
+    } else if let Some(token) = &omp_sync_token {
+        SessionCredentials::OmpSyncToken(token)
+    } else {
+        spawn_cfg
             .env
             .iter()
             .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()))
-            .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey),
+            .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey)
     };
     let mut handle = start_dialect_session_with_auth(
         &peer,
