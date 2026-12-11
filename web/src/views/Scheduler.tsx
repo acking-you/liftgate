@@ -149,11 +149,12 @@ export function SchedulerView(): React.JSX.Element {
   // Why edits are off, if they are.
   const readOnly = invalid ? t.invalid : demo === true ? t.readOnly : null;
   const time = report.now + (error ? 0 : Math.min(Math.max(clock - sample.received, 0), MAX_EXTRAPOLATION_MS));
-  const rows: JobRow[] = Object.entries(wheel.jobs).sort(
-    ([a, x], [b, y]) => (x.due ?? Infinity) - (y.due ?? Infinity) || a.localeCompare(b),
-  );
+  // A fixed order, so a row never moves under its Run now button when a deadline passes.
+  const rows: JobRow[] = Object.entries(wheel.jobs).sort(([a], [b]) => a.localeCompare(b));
   const running = rows.filter(([, j]) => jobState(j) === "running").length;
-  const next = rows.find(([, j]) => jobState(j) === "waiting" && j.due !== null);
+  const next = rows
+    .filter(([, j]) => jobState(j) === "waiting" && j.due !== null)
+    .reduce<JobRow | undefined>((best, row) => (best === undefined || (row[1].due ?? Infinity) < (best[1].due ?? Infinity) ? row : best), undefined);
   const nextDue = next?.[1].due ?? null;
 
   const select = (event: SchedulerEvent) => {
