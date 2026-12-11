@@ -160,11 +160,11 @@ function trimmed(conversation: Conversation, max: number): Conversation {
  * Applies the retention settings: each conversation keeps its newest messages, and only the
  * most recent conversations stay (one streaming a turn is never dropped).
  */
-function retain(conversations: readonly Conversation[], settings: ChatSettings): {
-  kept: Conversation[];
-  evicted: string[];
-  trimmedIds: string[];
-} {
+export function retainConversations(
+  conversations: readonly Conversation[],
+  settings: Pick<ChatSettings, "maxConversations" | "maxMessages">,
+  running: ReadonlySet<string>,
+): { kept: Conversation[]; evicted: string[]; trimmedIds: string[] } {
   const trimmedIds: string[] = [];
   const all = sorted(conversations).map((c) => {
     const next = trimmed(c, settings.maxMessages);
@@ -175,7 +175,7 @@ function retain(conversations: readonly Conversation[], settings: ChatSettings):
   const evicted: string[] = [];
   let room = settings.maxConversations;
   for (const c of all) {
-    if (room > 0 || state.running.has(c.id)) {
+    if (room > 0 || running.has(c.id)) {
       kept.push(c);
       room -= 1;
     } else {
@@ -186,7 +186,7 @@ function retain(conversations: readonly Conversation[], settings: ChatSettings):
 }
 
 function commit(conversations: readonly Conversation[], saveIds: readonly string[], saveNow: boolean): void {
-  const { kept, evicted, trimmedIds } = retain(conversations, state.settings);
+  const { kept, evicted, trimmedIds } = retainConversations(conversations, state.settings, state.running);
   state = { ...state, conversations: kept };
   for (const id of new Set([...saveIds, ...trimmedIds])) {
     if (kept.some((c) => c.id === id)) scheduleSave(id, saveNow);
