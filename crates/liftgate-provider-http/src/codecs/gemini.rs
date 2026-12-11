@@ -374,6 +374,7 @@ pub(super) fn build_google_gemini_request(
         PreparedWireMetrics {
             wire_body_bytes: wire_len,
             cache_breakpoints_aligned: 0,
+            thinking_budget: None,
         },
     ))
 }

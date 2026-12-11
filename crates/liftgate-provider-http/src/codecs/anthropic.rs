@@ -296,6 +296,10 @@ pub(super) fn build_anthropic_messages_request(
         max_tokens,
         has_unsigned_assistant_thinking_gap || forced_tool.is_some(),
     );
+    let thinking_budget = thinking
+        .as_ref()
+        .and_then(|thinking| thinking.get("budget_tokens"))
+        .and_then(Value::as_u64);
     if let Some(thinking) = thinking {
         body.insert("thinking".to_owned(), thinking);
     }
@@ -337,6 +341,7 @@ pub(super) fn build_anthropic_messages_request(
         PreparedWireMetrics {
             wire_body_bytes: wire_len,
             cache_breakpoints_aligned: breakpoints,
+            thinking_budget,
         },
     ))
 }
@@ -345,25 +350,6 @@ pub(super) fn build_anthropic_messages_request(
 /// on the request's effort and switches, never on the history, so it stays the same from one
 /// turn of a conversation to the next and the cached prefix with it. `extended_blocked`: the
 /// history or a forced tool call rules extended thinking out.
-/// The thinking budget a call capped at `max_tokens` carries on `model`, when the model thinks
-/// with a budget (`None` otherwise).
-pub(super) fn thinking_budget(
-    model: &str,
-    effort: Option<ReasoningEffort>,
-    disabled: bool,
-    max_tokens: u64,
-) -> Option<u64> {
-    thinking_config(
-        claude_model_traits(model),
-        effort,
-        disabled,
-        max_tokens,
-        false,
-    )?
-    .get("budget_tokens")
-    .and_then(Value::as_u64)
-}
-
 fn thinking_config(
     traits: ClaudeModelTraits,
     effort: Option<ReasoningEffort>,

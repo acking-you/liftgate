@@ -272,6 +272,7 @@ pub(super) fn build_openai_responses_request(
                         .as_deref()
                         .is_some_and(|k| !k.is_empty()),
             ),
+            thinking_budget: None,
         },
     ))
 }

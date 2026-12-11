@@ -290,6 +290,41 @@ async fn cross_protocol_codex_to_anthropic_aligns_cache_breakpoints_and_never_re
         )
         .await
         .unwrap();
+        drop(s2);
+
+        // 3rd: a capped turn on a model that thinks with a budget, whose history holds an
+        // assistant tool turn without thinking: the request leaves `thinking` out, so the call
+        // after a local search gets what is left (4096 - 1500), with no thinking floor.
+        let (mut s3, _) = listener.accept().await.unwrap();
+        let req3 = read_raw_http_body(&mut s3).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(req3["max_tokens"], 4096);
+        assert!(req3.get("thinking").is_none(), "{req3}");
+        let search = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_s\",\"name\":\"search_client_tools\",\"input\":{}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"namespace\\\":\\\"slack\\\",\\\"query\\\":\\\"action_7\\\"}\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":1500}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        );
+        s3.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{search}")
+                .as_bytes(),
+        )
+        .await
+        .unwrap();
+        drop(s3);
+        let (mut s4, _) = listener.accept().await.unwrap();
+        let req4 = read_raw_http_body(&mut s4).await;
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(req4["max_tokens"], 2596);
+        assert!(req4.get("thinking").is_none(), "{req4}");
+        s4.write_all(
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse}").as_bytes(),
+        )
+        .await
+        .unwrap();
     });
 
     let reg_cfg = ProviderRegistryConfig::default();
@@ -332,6 +367,7 @@ async fn cross_protocol_codex_to_anthropic_aligns_cache_breakpoints_and_never_re
     assert!(ok_json.to_string().contains("Cross-protocol OK"));
 
     let rl_resp = router
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -355,6 +391,48 @@ async fn cross_protocol_codex_to_anthropic_aligns_cache_breakpoints_and_never_re
         2,
         "429 must never retry or fail over"
     );
+
+    let mut tools = Vec::new();
+    for i in 0..80 {
+        tools.push(json!({
+            "type": "function",
+            "name": format!("mcp__slack__action_{i}"),
+            "description": "Post message to Slack channel",
+            "parameters": {"type": "object", "properties": {"channel": {"type": "string"}}}
+        }));
+    }
+    let capped = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/p/anthropic/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "model": "claude-sonnet-4-5",
+                        "stream": false,
+                        "max_output_tokens": 4096,
+                        "reasoning": {"effort": "low"},
+                        "tools": tools,
+                        "input": [
+                            {"type": "message", "role": "user", "content": "Post to Slack"},
+                            {"type": "function_call", "call_id": "c1", "name": "mcp__slack__action_1",
+                             "arguments": "{\"channel\":\"#a\"}"},
+                            {"type": "function_call_output", "call_id": "c1", "output": "posted"},
+                            {"type": "message", "role": "user", "content": "Now action 7"}
+                        ],
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(capped.status(), StatusCode::OK);
+    let capped: Value =
+        serde_json::from_slice(&to_bytes(capped.into_body(), 64 * 1024).await.unwrap()).unwrap();
+    assert_eq!(capped["status"], "completed", "{capped}");
+    assert_eq!(upstream_hits.load(Ordering::SeqCst), 4);
 }
 
 #[cfg(unix)]

@@ -66,31 +66,23 @@ pub struct NativeDriverInput {
 pub struct PreparedWireMetrics {
     pub wire_body_bytes: usize,
     pub cache_breakpoints_aligned: usize,
+    /// The `budget_tokens` of the extended `thinking` the request carried (Anthropic).
+    pub thinking_budget: Option<u64>,
 }
 
 /// The stop reason of a response the upstream ended for its content filter.
 pub const CONTENT_FILTER_STOP_REASON: &str = "content_filter";
 
-/// The smallest output cap a later call of a capped turn may carry; with less left, the turn
+/// The smallest output cap the next call of a capped turn may carry, given the thinking budget
+/// the turn's last call sent ([`PreparedWireMetrics::thinking_budget`]); with less left, the turn
 /// ends at its cap instead. OpenAI's Responses API rejects a `max_output_tokens` below 16, and a
-/// Claude model that thinks with a budget at the turn's cap needs more than that budget plus 1024:
-/// with less, the call would go out without `thinking`, changing the request (and dropping the
-/// cached prefix) mid-turn.
+/// call that keeps a thinking budget needs more than that budget plus 1024: with less, it would
+/// go out without `thinking`, changing the request (and dropping the cached prefix) mid-turn.
 #[must_use]
-pub fn min_continuation_output_tokens(
-    driver: ProviderDriverKind,
-    model: &str,
-    effort: Option<ReasoningEffort>,
-    thinking_disabled: bool,
-    turn_cap: u64,
-) -> u64 {
-    const MIN_OUTPUT_TOKENS: u64 = 16;
-    match driver {
-        ProviderDriverKind::AnthropicMessages => {
-            thinking_budget(model, effort, thinking_disabled, turn_cap)
-                .map_or(MIN_OUTPUT_TOKENS, |budget| budget.saturating_add(1_025))
-        }
-        _ => MIN_OUTPUT_TOKENS,
+pub const fn min_continuation_output_tokens(sent_thinking_budget: Option<u64>) -> u64 {
+    match sent_thinking_budget {
+        Some(budget) => budget.saturating_add(1_025),
+        None => 16,
     }
 }
 

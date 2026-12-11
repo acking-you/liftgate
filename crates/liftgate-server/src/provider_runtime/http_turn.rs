@@ -56,8 +56,7 @@ pub(super) async fn execute_stateless_http_turn(
         .catalog_for(&resolved.profile.id);
     let (resolved_model, resolved_effort) =
         resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.clone(), &req);
-    // The caller's output cap, held to the model's own limit where the catalog knows it, and the
-    // least a later call of the turn may carry.
+    // The caller's output cap, held to the model's own limit where the catalog knows it.
     let max_output_tokens = req.max_output_tokens.map(|cap| {
         live_catalog
             .iter()
@@ -70,15 +69,6 @@ pub(super) async fn execute_stateless_http_turn(
             .map(|entry| entry.max_output_tokens)
             .filter(|limit| *limit > 0)
             .map_or(cap, |limit| cap.min(limit))
-    });
-    let min_continuation_output = max_output_tokens.map(|cap| {
-        liftgate_provider_http::min_continuation_output_tokens(
-            resolved.profile.driver,
-            resolved_model.as_str(),
-            resolved_effort,
-            req.thinking_disabled,
-            cap,
-        )
     });
     let requested_label = req
         .requested_model
@@ -500,6 +490,8 @@ pub(super) async fn execute_stateless_http_turn(
             };
 
             thought_signatures = driver_input.thought_signatures;
+            // What the next call needs to keep this one's thinking (see the cap check below).
+            let sent_thinking_budget = opened.metrics.thinking_budget;
             let (step_tx, mut step_rx) =
                 mpsc::channel::<Result<NativeStreamEvent, PlatformApiError>>(128);
             let step_fut = async {
@@ -898,8 +890,9 @@ pub(super) async fn execute_stateless_http_turn(
 
             // The calls so far spent the caller's output cap, or left less than a call may carry:
             // the turn ends at the cap instead of asking the provider for more.
-            if let (Some(cap), Some(min)) = (max_output_tokens, min_continuation_output)
-                && cap.saturating_sub(total_usage.output_tokens) < min
+            if let Some(cap) = max_output_tokens
+                && cap.saturating_sub(total_usage.output_tokens)
+                    < liftgate_provider_http::min_continuation_output_tokens(sent_thinking_budget)
             {
                 final_assistant_parts = client_forwarded_parts;
                 final_stop_reason = OUTPUT_LIMIT_STOP_REASON.to_owned();
