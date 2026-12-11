@@ -662,19 +662,24 @@ function CaptureControls({
 /** The selected turn beside the list: its figures and the structure of the request it sent. */
 function ContextDock({
   record,
+  picked,
   thresholdBps,
   onOpen,
+  onPick,
 }: {
   record: ContextCaptureRecord;
+  /** Whether someone picked this turn. The full payload loads only then, not for every new first row. */
+  picked: boolean;
   thresholdBps: number;
   onOpen: (tab: TabId, rewriteKind?: string) => void;
+  onPick: () => void;
 }): React.JSX.Element {
   const { client } = useGateway();
   const { m } = useI18n();
   const t = m.context.view;
   const ts = m.context.sheet;
   const rawOnly = record.raw_request_bytes != null;
-  const taskId = rawOnly ? null : record.task_id;
+  const taskId = rawOnly || !picked ? null : record.task_id;
   const detail = useResource(
     taskId !== null ? () => client.contextCaptureDetail(taskId) : null,
     `context|${taskId ?? ""}`,
@@ -760,7 +765,14 @@ function ContextDock({
         ) : (
           <section className="flex flex-col gap-3">
             <h3 className="lg-section-title m-0">{t.structureTitle(formatBytes(record.payload_bytes))}</h3>
-            {detail.status === "loading" && <Loading label={t.loadingDetail} />}
+            {!picked && (
+              <div>
+                <Button size="sm" onClick={onPick}>
+                  {t.loadStructure}
+                </Button>
+              </div>
+            )}
+            {picked && detail.status === "loading" && <Loading label={t.loadingDetail} />}
             {detail.status === "error" && (
               <Note tone="err" icon={<CircleAlert />}>
                 {ts.readFailed(detail.error ?? "")}
@@ -1308,8 +1320,10 @@ export function ContextView({ arg, navigate }: ViewProps): React.JSX.Element {
         {docked !== null && (
           <ContextDock
             record={docked}
+            picked={docked.task_id === dockId}
             thresholdBps={thresholdBps}
             onOpen={(tab, rewriteKind) => openSheet(docked, tab, rewriteKind)}
+            onPick={() => setDockId(docked.task_id)}
           />
         )}
       </div>
