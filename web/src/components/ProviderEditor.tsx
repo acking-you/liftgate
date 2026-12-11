@@ -61,7 +61,7 @@ interface Draft {
 
 const HTTP_DRIVERS: ReadonlySet<string> = new Set(["openai_responses", "anthropic_messages", "google_gemini"]);
 /** Drivers that run a local CLI: an executable `command` and a `data_dir` instead of an endpoint. */
-const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp", "pi_rpc"]);
+const LOCAL_CLI_DRIVERS: ReadonlySet<string> = new Set(["agy_acp", "codex_app_server", "grok_acp", "codebuddy_acp", "pi_rpc", "omp_rpc"]);
 const DRIVER_ORDER = [
   "openai_responses",
   "anthropic_messages",
@@ -71,6 +71,7 @@ const DRIVER_ORDER = [
   "codebuddy_acp",
   "grok_bot",
   "pi_rpc",
+  "omp_rpc",
   "agy_acp",
 ] as const;
 
@@ -491,7 +492,9 @@ export function ProviderEditor({
                         ? "codebuddy"
                         : draft.driver === "pi_rpc"
                           ? "pi"
-                          : draft.driver === "agy_acp"
+                          : draft.driver === "omp_rpc"
+                            ? "omp"
+                            : draft.driver === "agy_acp"
                             ? "agy"
                             : "codex"
                   }

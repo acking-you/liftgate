@@ -14,6 +14,7 @@ const DRIVER_BRAND: Partial<Record<ProviderDriverKind, Brand>> = {
   grok_bot: "grok",
   codebuddy_acp: "codebuddy",
   pi_rpc: "pi",
+  omp_rpc: "omp",
 };
 
 /** HTTP drivers show the vendor mark only for the vendor's own endpoint. */

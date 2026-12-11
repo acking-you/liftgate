@@ -25,6 +25,7 @@ const DRIVERS: &[&str] = &[
     "codebuddy_acp",
     "grok_bot",
     "pi_rpc",
+    "omp_rpc",
     "openai_responses",
     "anthropic_messages",
     "google_gemini",
@@ -482,7 +483,7 @@ pub(crate) fn login_body() -> Value {
             },
             "upstream_provider": {
                 "type": "string",
-                "description": "Upstream auth provider ID (for `pi_rpc`, e.g. `google-ai-ultra`, `openai-codex`, `github-copilot`; for `grok_acp`, `grok` or `cursor`)."
+                "description": "Upstream auth provider ID (for `pi_rpc` or `omp_rpc`, e.g. `google-ai-ultra`, `openai-codex`, `github-copilot`; for `grok_acp`, `grok` or `cursor`; for `codebuddy_acp`, `internal`, `external`, `iOA`, or `selfhosted`)."
             },
             "api_key": {
                 "type": "string",

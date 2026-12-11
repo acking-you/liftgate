@@ -152,6 +152,8 @@ export interface GatewayClient {
   loginMetrics(): Promise<LoginMetricsReport>;
   piCatalog(providerId?: string): Promise<PiCatalogResponse>;
   piLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }>;
+  ompCatalog(providerId?: string): Promise<PiCatalogResponse>;
+  ompLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }>;
   /** Makes `providerId` the default for new sessions; running sessions keep their provider. */
   setActiveProvider(providerId: string): Promise<{ ok: boolean; active_provider: string }>;
   /** Applies a preset (`mode`) or a complete policy. */
@@ -587,6 +589,17 @@ export class HttpGatewayClient implements GatewayClient {
   }
   piLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }> {
     return this.request("/api/telemetry/providers/pi-logout", {
+      method: "POST",
+      headers: { "X-Liftgate-Client": "dashboard" },
+      body: { provider_id: providerId, upstream_provider: upstreamProvider },
+    });
+  }
+  ompCatalog(providerId?: string): Promise<PiCatalogResponse> {
+    const q = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : "";
+    return this.request(`/api/telemetry/providers/omp-catalog${q}`, { headers: { "X-Liftgate-Client": "dashboard" } });
+  }
+  ompLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }> {
+    return this.request("/api/telemetry/providers/omp-logout", {
       method: "POST",
       headers: { "X-Liftgate-Client": "dashboard" },
       body: { provider_id: providerId, upstream_provider: upstreamProvider },

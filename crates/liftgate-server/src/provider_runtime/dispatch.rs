@@ -26,6 +26,10 @@ pub(crate) fn stateful_child_env(
             .unwrap_or("https://api.openai.com/v1");
         env.push(("OPENAI_BASE_URL".to_owned(), upstream_base.to_owned()));
     }
+    if matches!(profile.driver, ProviderDriverKind::OmpRpc) {
+        // No `report_issue` tool, which Oh My Pi's own QA adds beside the caller's tools.
+        env.push(("PI_AUTO_QA".to_owned(), "0".to_owned()));
+    }
     if let Some(dir) = data_dir {
         for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
             env.push(((*var).to_owned(), dir.display().to_string()));
@@ -38,8 +42,9 @@ pub(crate) fn stateful_child_env(
     env
 }
 
-/// The driver's credential variables, kept from the child of an instance that signs in in a
-/// directory of its own and has no key of its own: it never runs on a key exported for another
+/// The variables kept from the child of an instance that signs in in a directory of its own:
+/// those that would point its CLI back at the user's own state, and, when it has no key of its
+/// own, the driver's credential variables, so that it never runs on a key exported for another
 /// instance or in the gateway's shell. The CLI's default state (the built-in instance) keeps the
 /// user's environment, as the CLI would in their shell.
 pub(crate) fn inherited_key_envs(
@@ -47,15 +52,23 @@ pub(crate) fn inherited_key_envs(
     api_key: Option<&str>,
     data_dir: Option<&Path>,
 ) -> Vec<String> {
-    if api_key.is_some() || data_dir.is_none() {
+    if data_dir.is_none() {
         return Vec::new();
     }
-    profile
-        .driver
-        .credential_envs()
+    let mut out: Vec<String> = liftgate_provider_instances::state_dir_remove_vars(profile.driver)
         .iter()
-        .map(|name| (*name).to_owned())
-        .collect()
+        .map(|&name| name.to_owned())
+        .collect();
+    if api_key.is_none() {
+        out.extend(
+            profile
+                .driver
+                .credential_envs()
+                .iter()
+                .map(|&name| name.to_owned()),
+        );
+    }
+    out
 }
 
 /// Upstream definition text of one HTTP wire tool: its grammar when sent as a freeform custom tool.
@@ -328,7 +341,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp
-            | ProviderDriverKind::PiRpc => execute_stateful_dialect_turn(
+            | ProviderDriverKind::PiRpc
+            | ProviderDriverKind::OmpRpc => execute_stateful_dialect_turn(
                 self.telemetry,
                 self.cfg,
                 resolved,
@@ -374,6 +388,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 | ProviderDriverKind::GrokAcp
                 | ProviderDriverKind::CodeBuddyAcp
                 | ProviderDriverKind::PiRpc
+                | ProviderDriverKind::OmpRpc
                 | ProviderDriverKind::GrokBot,
             ) => Ok(fallback),
         }
@@ -947,6 +962,9 @@ pub(super) fn stateful_command(
     let program = if matches!(dialect, StatefulDialect::PiRpc) {
         liftgate_executable_path::resolve_pi_binary(resolved.profile.command.as_deref())
             .unwrap_or_else(|| PathBuf::from("pi"))
+    } else if matches!(dialect, StatefulDialect::OmpRpc) {
+        liftgate_executable_path::resolve_omp_binary(resolved.profile.command.as_deref())
+            .unwrap_or_else(|| PathBuf::from("omp"))
     } else {
         resolved
             .profile
@@ -989,6 +1007,9 @@ pub(super) fn stateful_command(
     if matches!(dialect, StatefulDialect::PiRpc) {
         // Custom arguments too: without the bridge the caller's tools never reach the model.
         args.extend(super::pi::bridge_args(state_root));
+    }
+    if matches!(dialect, StatefulDialect::OmpRpc) {
+        args.extend(super::omp::session_args(state_root));
     }
 
     (program, args)

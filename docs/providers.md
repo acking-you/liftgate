@@ -23,7 +23,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok, CodeBuddy, Pi, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, CodeBuddy, Pi, Oh My Pi, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -39,8 +39,7 @@ page shows the link, device code or question the CLI prints (Grok's account menu
 you chose), sends your answer back, and **Cancel** stops it and removes what it made. A key
 you type there, for an API provider or for Pi, stays in the gateway's memory until the CLI or
 the vault takes it: it is never in the sign-in's record, a log or the metrics, and what the
-CLI echoes of it is scrubbed. CodeBuddy's own sign-in, a session you drive (`/login`), opens a
-terminal on the gateway host instead. **Sign-in diagnostics** lists recent sign-ins: how long
+CLI echoes of it is scrubbed. **Sign-in diagnostics** lists recent sign-ins: how long
 each step took and where a failed one stopped. The editor stores keys (write-only), picks models from
 the endpoint's live catalog and resets built-in providers. The **Routing** view (`#/routing`) shows which instance each
 recent request reached and which rule chose it. `lg top` shows the default
@@ -93,6 +92,7 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | the Grok Bot desktop app's sign-in, or Cursor's browser login via `lg provider login` |
 | `codebuddy` | local CLI session | `codebuddy --acp` (CodeBuddy Code, ACP) | the `codebuddy` CLI's own login (a WorkBuddy / CodeBuddy plan), or a stored `CODEBUDDY_API_KEY` |
 | `pi` | local CLI session | `pi --mode rpc` (Pi coding agent, JSONL RPC) | whatever `pi auth login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, …) or an API key Pi keeps |
+| `omp` | local CLI session | `omp --mode rpc` (Oh My Pi coding agent, JSONL RPC) | whatever `omp login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, Cursor, …) or an API key Oh My Pi keeps |
 
 **Grok Bot (`grok-bot`).** Grok Bot has no public API or local CLI server, so
 Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
@@ -120,16 +120,20 @@ The `codebuddy` instance serves a WorkBuddy or CodeBuddy plan through the offici
 host, then:
 
 ```bash
-lg provider login codebuddy --cli   # runs `codebuddy`; type /login, sign in, then /exit
+lg provider login codebuddy --cli   # CodeBuddy's own sign-in, over ACP
 lg cx -P codebuddy                  # Codex on the model the CLI has selected
 ```
 
-- **Sign-in.** CodeBuddy Code has no login command: the sign-in is `/login` in the
-  interactive session the command opens, in the instance's own `CODEBUDDY_CONFIG_DIR`
-  (a new instance never shares the built-in one's account). The test after it sends a
-  short turn. `CODEBUDDY_API_KEY` (from `lg provider login codebuddy`) works too.
-- **Models.** `codebuddy-default` keeps whichever model the CLI has selected; the
-  models the CLI lists when a session opens are added to the instance's catalog.
+- **Sign-in.** CodeBuddy Code has no login command: Liftgate signs it in over ACP
+  (`authenticate`) and shows the sign-in page it answers with, in the dashboard or from
+  `lg provider login codebuddy --cli` (`--codebuddy-site intl` for the international site, `iOA`
+  for Tencent iOA; the Chinese site by default). The sign-in is kept in the instance's own
+  `CODEBUDDY_CONFIG_DIR` and `HOME` (a new instance never shares the built-in one's account), and
+  a session the CLI then opens confirms it. `CODEBUDDY_API_KEY` (from
+  `lg provider login codebuddy`) works too.
+- **Models.** The models the CLI lists when a session opens (at start-up, on a test and after
+  a sign-in) are the instance's catalog, with the context window, vision and reasoning support
+  it gives for each; `codebuddy-default` keeps whichever model the CLI has selected.
 - **Tools.** The CLI's own tools are off; the harness's tools reach the model through
   the gateway's loopback MCP server, and permission prompts are allowed for MCP tools
   only.
@@ -164,7 +168,9 @@ lg cx -P pi                                    # Codex on Pi's models
   provider in Pi left out. A model several providers serve is listed under its bare id for the
   first subscription (as Pi's provider list ranks them) and as `<provider>/<id>` for the others.
   An instance that still has the driver's default models takes the best one its sign-ins serve.
-  An id Pi does not list keeps the session's model.
+  A bare id Pi does not list (a harness's own default) keeps the session's model; a
+  `<provider>/<id>` it does not list is refused (`404 model_not_found`), never answered by
+  another account's model.
 - **Tools and prompt.** Pi's own tools, extensions, MCP servers, skills, prompt templates,
   context files and project files are off. A bridge extension Liftgate writes
   (`~/.liftgate/pi/liftgate-bridge.mjs`) registers the harness's tools and system prompt in the
@@ -173,6 +179,44 @@ lg cx -P pi                                    # Codex on Pi's models
   once (your Pi settings are never changed). Pi reports failures as text, and they are classed
   from its wording (plan or balance used up, rate limit, context overflow, sign-in, unavailable)
   for routing and failover. A context overflow Pi recovers from by compacting is not an error.
+
+### Oh My Pi (`omp --mode rpc`)
+
+The `omp` instance serves the models of whatever
+[Oh My Pi](https://github.com/can1357/oh-my-pi) is signed in to, through its RPC mode. Oh My Pi
+is a fork of Pi that needs no Node.js, where Pi 1.9 needs Node.js 22.19 or later: when `pi`
+cannot run on the gateway host, the sign-in says what the host has and gives the commands that
+install either. Install `omp` (tested with Oh My Pi 19), then:
+
+```bash
+lg provider login omp                            # `omp login google-ai-ultra`
+lg provider login omp-2 --driver omp_rpc --omp-provider openai-codex
+lg cx -P omp                                     # Codex on Oh My Pi's models
+```
+
+- **Sign-in.** `--omp-provider` names one of the providers `omp login` lists (default
+  `google-ai-ultra`); one that takes a key asks for it at Oh My Pi's own prompt, and
+  `--no-browser` takes Codex's device-code sign-in. One instance can be signed in to several
+  providers; its panel lists them, and **Disconnect** signs every account of one out. The
+  built-in `omp` uses your own Oh My Pi (`~/.omp/agent`); any other instance signs in in its own
+  `PI_CODING_AGENT_DIR`, without your profile, credential broker or the provider key variables
+  of the gateway's environment.
+- **Models and quota.** The catalog is what `omp models` lists for the instance's sign-ins,
+  named and selected as for Pi. **Plan quota** shows what `omp usage` reports for each account, with account
+  names masked; providers signed in to with a key report none.
+- **Tools and prompt.** Oh My Pi's own tools, LSP, PTY, extensions, skills, rules, context files,
+  title generation and prewalk are off; so are, for the run only (your `config.yml` is never
+  written), its retries and model fallback, magic keywords, cache warming and idle compaction.
+  The harness's tools are registered through the RPC itself (`set_host_tools`), and a tool call
+  waits in Oh My Pi until the harness ran the tool; a bridge extension Liftgate writes
+  (`~/.liftgate/omp/liftgate-bridge.mjs`) replaces the system prompt. A prompt reaches the model
+  as text only: Oh My Pi runs no slash command from it, and an `@path` that could name a file
+  outside the session's empty directory (`@/etc/hosts`, `@~/notes`, `@../x`) gets an invisible
+  character before the `@`, so no file of the gateway's host is read into it (`@Override` and
+  the like are left as they are). It still adds the date and its working directory before the
+  first user message, and its provider client retries a `429` for about 15 seconds before
+  reporting it. A signed-out instance fails a turn as a closed connection: **Test** says it is
+  signed out.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard
@@ -382,7 +426,8 @@ credits. The gateway reads it through each CLI's own official interface and
 login: `agy usage --json` (no model turn; signed out it fails instead of opening a sign-in, and an
 isolated instance reads it in its own home),
 `codex app-server` `account/rateLimits/read`, `grok usage --json` (Grok Build 2,
-read with the instance's own `GROK_HOME`), and Grok Bot's
+read with the instance's own `GROK_HOME`), `omp usage --json --redact` (a group per account
+Oh My Pi is signed in to), and Grok Bot's
 `DashboardService/GetSandUsageStatus`. On-demand answers are cached for a minute. CodeBuddy has no such
 interface: it shows the last quota a refused request reported. API-key logins have no plan
 quota and are not shown. The data is also available from
@@ -467,7 +512,7 @@ header). Changes never affect sessions already running.
 | --- | --- | --- |
 | Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy`/`grok`/`codebuddy`: loopback MCP (`mcp_lg_*`, CodeBuddy `mcp__lg__*`); `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
+| Tools | `agy`/`grok`/`codebuddy`: loopback MCP (`mcp_lg_*`, CodeBuddy `mcp__lg__*`); `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |

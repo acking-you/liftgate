@@ -87,7 +87,8 @@ function PiAccountsCard({
 }): React.JSX.Element {
   const { client, refresh } = useGateway();
   const { m } = useI18n();
-  const t = m.providers.piAccounts;
+  const isOmp = p.driver === "omp_rpc";
+  const t = isOmp ? m.providers.ompAccounts : m.providers.piAccounts;
   const [catalog, setCatalog] = useState<readonly PiAuthProviderEntry[]>([]);
   const [connected, setConnected] = useState<readonly string[]>([]);
   const [removing, setRemoving] = useState<string | null>(null);
@@ -95,8 +96,8 @@ function PiAccountsCard({
 
   useEffect(() => {
     let cancelled = false;
-    client
-      .piCatalog(p.id)
+    const load = isOmp ? client.ompCatalog(p.id) : client.piCatalog(p.id);
+    load
       .then((res) => {
         if (cancelled) return;
         setCatalog(res.providers);
@@ -106,14 +107,14 @@ function PiAccountsCard({
     return () => {
       cancelled = true;
     };
-  }, [p.id, p.launch_revision, p.status, signIns, client]);
+  }, [p.id, p.launch_revision, p.status, isOmp, signIns, client]);
 
   const disconnect = async (upstream: string): Promise<void> => {
     if (removing) return;
     setRemoving(upstream);
     setErr(null);
     try {
-      const res = await client.piLogout(p.id, upstream);
+      const res = isOmp ? await client.ompLogout(p.id, upstream) : await client.piLogout(p.id, upstream);
       setConnected(res.connected_providers);
       void refresh();
     } catch (e) {
@@ -204,7 +205,7 @@ function SignIn({
   const command = providerLoginCommand(p);
   const webCapable = supportsWebSignIn(p) && isLoopbackPage(origin);
 
-  if (p.driver === "pi_rpc") {
+  if (p.driver === "pi_rpc" || p.driver === "omp_rpc") {
     return (
       <PiAccountsCard p={p} canWebSignIn={webCapable} command={command} signIns={signIns} onConnect={onOpenSignIn} />
     );
@@ -214,9 +215,7 @@ function SignIn({
     ? t.panel.hostOnlyHint
     : kind === "key"
       ? t.panel.keyHint
-      : p.driver === "codebuddy_acp"
-        ? t.sheet.loginHintTerminal
-        : t.sheet.loginHint;
+      : t.sheet.loginHint;
   return (
     <Section title={t.sheet.login}>
       <div className="flex flex-col gap-2.5 rounded-lg border border-line p-3">

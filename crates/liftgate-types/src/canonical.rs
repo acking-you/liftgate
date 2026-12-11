@@ -279,6 +279,7 @@ impl HostedWebPolicy {
             | D::GrokAcp
             | D::CodeBuddyAcp
             | D::PiRpc
+            | D::OmpRpc
             | D::GrokBot => !self.offline_only && self.fetch == empty && self.search == empty,
         };
         if supported {

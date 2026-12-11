@@ -1,4 +1,5 @@
-//! Locate executables across platforms, including Antigravity and Pi installations outside PATH.
+//! Locate executables across platforms, including Antigravity, Pi and Oh My Pi installations
+//! outside `PATH`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,25 +37,78 @@ pub fn resolve_agy_binary(explicit: Option<PathBuf>) -> Option<PathBuf> {
 /// by `launchd`, `systemd` or a GUI launcher with a minimal `PATH` still finds it.
 #[must_use]
 pub fn resolve_pi_binary(explicit: Option<&Path>) -> Option<PathBuf> {
+    resolve_installed_cli(explicit, "pi", PI_EXECUTABLE_NAMES, PI_HOME_CANDIDATES, &[])
+}
+
+/// Resolves the Oh My Pi coding agent CLI (`omp`) as [`resolve_pi_binary`] resolves `pi`, the
+/// directories being the ones its standalone, Bun, npm, pnpm and Homebrew installs use.
+#[must_use]
+pub fn resolve_omp_binary(explicit: Option<&Path>) -> Option<PathBuf> {
+    resolve_installed_cli(
+        explicit,
+        "omp",
+        OMP_EXECUTABLE_NAMES,
+        OMP_HOME_CANDIDATES,
+        OMP_SYSTEM_CANDIDATES,
+    )
+}
+
+/// The files Oh My Pi's installers put `omp` at, for a lookup of its own (one that searched
+/// `PATH` and must not run on an async worker).
+#[must_use]
+pub fn omp_install_paths() -> Vec<PathBuf> {
+    install_paths(OMP_HOME_CANDIDATES, OMP_SYSTEM_CANDIDATES).collect()
+}
+
+/// `explicit` when it names an executable file or a program on `PATH` (the CLI's own `name`
+/// under any of its `executable_names`), else `PATH`, else the installers' directories under the
+/// user's home (`home_candidates`) and the system's (`system_candidates`).
+fn resolve_installed_cli(
+    explicit: Option<&Path>,
+    name: &str,
+    executable_names: &[&str],
+    home_candidates: &[&[&str]],
+    system_candidates: &[&str],
+) -> Option<PathBuf> {
     if let Some(path) = explicit {
         if is_executable_file(path) {
             return Some(path.to_path_buf());
         }
         // A bare name (`pi`, `pi-dev`) is looked up on `PATH`; a path that is not there is not.
         let bare = path.components().count() == 1;
-        let name = path.to_str().filter(|_| bare)?;
-        return search_path_entries(split_expanded_path_var(), &[name]);
+        let given = path.to_str().filter(|_| bare)?;
+        return if given.eq_ignore_ascii_case(name) {
+            find_on_path(executable_names)
+        } else {
+            find_on_path(&[given])
+        };
     }
-    if let Some(found) = search_path_entries(split_expanded_path_var(), PI_EXECUTABLE_NAMES) {
+    if let Some(found) = find_on_path(executable_names) {
         return Some(found);
     }
+    install_paths(home_candidates, system_candidates)
+        .find(|candidate| is_executable_file(candidate))
+}
+
+/// The installers' files: `home_candidates` under the user's home, then `system_candidates`.
+fn install_paths(
+    home_candidates: &[&[&str]],
+    system_candidates: &[&str],
+) -> impl Iterator<Item = PathBuf> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)?;
-    PI_HOME_CANDIDATES
-        .iter()
-        .map(|parts| parts.iter().fold(home.clone(), |dir, part| dir.join(part)))
-        .find(|candidate| is_executable_file(candidate))
+        .map(PathBuf::from);
+    let in_home = home_candidates.iter().filter_map(move |parts| {
+        let home = home.as_ref()?;
+        Some(parts.iter().fold(home.clone(), |dir, part| dir.join(part)))
+    });
+    in_home.chain(system_candidates.iter().map(PathBuf::from))
+}
+
+/// The first of `names` an entry of `PATH` holds as an executable file.
+#[must_use]
+pub fn find_on_path(names: &[&str]) -> Option<PathBuf> {
+    search_path_entries(split_expanded_path_var(), names)
 }
 
 #[cfg(windows)]
@@ -83,6 +137,49 @@ const PI_HOME_CANDIDATES: &[&[&str]] = &[
     &[".local", "share", "pnpm", "pi"],
     &["Library", "pnpm", "pi"],
 ];
+
+#[cfg(windows)]
+const OMP_EXECUTABLE_NAMES: &[&str] = &["omp.exe", "omp.cmd", "omp.bat"];
+
+#[cfg(not(windows))]
+const OMP_EXECUTABLE_NAMES: &[&str] = &["omp"];
+
+/// Where Oh My Pi's standalone installer (`~/.omp/bin`) and Bun, npm and pnpm global installs put
+/// `omp`, under the user's home.
+#[cfg(windows)]
+const OMP_HOME_CANDIDATES: &[&[&str]] = &[
+    &[".omp", "bin", "omp.exe"],
+    &[".bun", "bin", "omp.exe"],
+    &[".local", "bin", "omp.exe"],
+    &["AppData", "Local", "Programs", "omp", "omp.exe"],
+    &[
+        "AppData",
+        "Local",
+        "Microsoft",
+        "WinGet",
+        "Links",
+        "omp.exe",
+    ],
+    &["AppData", "Roaming", "npm", "omp.cmd"],
+    &["scoop", "shims", "omp.exe"],
+];
+
+#[cfg(not(windows))]
+const OMP_HOME_CANDIDATES: &[&[&str]] = &[
+    &[".omp", "bin", "omp"],
+    &[".bun", "bin", "omp"],
+    &[".local", "bin", "omp"],
+    &[".npm-global", "bin", "omp"],
+    &[".local", "share", "pnpm", "omp"],
+    &["Library", "pnpm", "omp"],
+];
+
+/// Where Homebrew puts `omp`, whatever `PATH` the gateway was started with.
+#[cfg(windows)]
+const OMP_SYSTEM_CANDIDATES: &[&str] = &[];
+
+#[cfg(not(windows))]
+const OMP_SYSTEM_CANDIDATES: &[&str] = &["/opt/homebrew/bin/omp", "/usr/local/bin/omp"];
 
 /// Splits the current `PATH` environment variable into directories, expanding `%VAR%` placeholders
 /// on Windows when unexpanded user/system registry entries are present.

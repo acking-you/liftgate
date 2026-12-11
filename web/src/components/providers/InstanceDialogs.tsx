@@ -13,6 +13,7 @@ import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
   PiAuthProviderEntry,
+  PiSetup,
   ProviderDriverKind,
   ProviderTelemetrySummary,
   RemovedStateDir,
@@ -141,10 +142,12 @@ export function WebSignInDialog({
   target,
   onClose,
   onCompleted,
+  onSwitchToOmp,
 }: {
   target: SignInDialogTarget | null;
   onClose: () => void;
   onCompleted: (id: string) => void;
+  onSwitchToOmp?: () => void;
 }): React.JSX.Element {
   const { client } = useGateway();
   const { m } = useI18n();
@@ -175,7 +178,8 @@ export function WebSignInDialog({
   const [piProviders, setPiProviders] = useState<readonly PiAuthProviderEntry[]>(FALLBACK_PI_PROVIDERS);
   const [piConnected, setPiConnected] = useState<readonly string[]>([]);
   const [piInstalled, setPiInstalled] = useState(true);
-
+  const [piSetup, setPiSetup] = useState<PiSetup | null>(null);
+  const [catalogCheckSeq, setCatalogCheckSeq] = useState(0);
   useEffect(() => {
     if (!target || !driver) return;
     let cancelled = false;
@@ -190,24 +194,19 @@ export function WebSignInDialog({
     if (isHttpDriver(driver)) {
       setMethod("api_key");
       setUpstreamProvider("");
-    } else if (driver === "pi_rpc") {
+    } else if (driver === "pi_rpc" || driver === "omp_rpc") {
       setMethod("cli_oauth");
       setUpstreamProvider(
         target.kind === "existing" && target.initialUpstream ? target.initialUpstream : "google-ai-ultra",
       );
-      client
-        .piCatalog(existingId ?? undefined)
-        .then((res) => {
-          if (cancelled) return;
-          if (res.providers.length > 0) setPiProviders(res.providers);
-          setPiConnected(res.connected_providers);
-          setPiInstalled(res.pi_installed);
-        })
-        .catch(() => {});
     } else if (driver === "grok_acp") {
       const usesKey = target.kind === "existing" && target.provider.auth_source !== "cli/none";
       setMethod(usesKey ? "api_key" : "cli_oauth");
       setUpstreamProvider("grok");
+    } else if (driver === "codebuddy_acp") {
+      const usesKey = target.kind === "existing" && target.provider.auth_source !== "cli/none";
+      setMethod(usesKey ? "api_key" : "cli_oauth");
+      setUpstreamProvider("internal");
     } else if (driver === "codex_app_server") {
       const usesKey = target.kind === "existing" && target.provider.auth_source !== "cli/none";
       setMethod(usesKey ? "api_key" : "cli_oauth");
@@ -238,6 +237,31 @@ export function WebSignInDialog({
       cancelled = true;
     };
   }, [openKey, driver, existingId, client]);
+
+  // The providers Pi or Oh My Pi signs in to, and whether the host can run it: read when the
+  // dialog opens and on **Re-check**, which must not reset what the person has typed.
+  useEffect(() => {
+    if (!target || (driver !== "pi_rpc" && driver !== "omp_rpc")) return;
+    let cancelled = false;
+    // The other CLI's answer says nothing of this one.
+    setPiInstalled(true);
+    setPiSetup(null);
+    setPiConnected([]);
+    const catalog =
+      driver === "omp_rpc" ? client.ompCatalog(existingId ?? undefined) : client.piCatalog(existingId ?? undefined);
+    catalog
+      .then((res) => {
+        if (cancelled) return;
+        setPiProviders(res.providers.length > 0 ? res.providers : FALLBACK_PI_PROVIDERS);
+        setPiConnected(res.connected_providers);
+        setPiInstalled(res.installed);
+        setPiSetup(res.setup ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [openKey, driver, existingId, client, catalogCheckSeq]);
 
   // Once per session: a session's status is never another one's (`useLoginStatus`).
   useEffect(() => {
@@ -290,7 +314,9 @@ export function WebSignInDialog({
       return;
     }
     const upstream =
-      driver === "pi_rpc" || (driver === "grok_acp" && method === "cli_oauth")
+      driver === "pi_rpc" ||
+      driver === "omp_rpc" ||
+      ((driver === "grok_acp" || driver === "codebuddy_acp") && method === "cli_oauth")
         ? upstreamProvider || undefined
         : undefined;
     await run(
@@ -354,23 +380,25 @@ export function WebSignInDialog({
       ? [plain("cli_oauth", t.addInstance.methods.cli_oauth), plain("cli_device_code", t.addInstance.methods.cli_device_code), ...keyed]
       : driver === "grok_acp"
         ? [account("grok", t.addInstance.methods.grok_account), account("cursor", t.addInstance.methods.cursor_account), ...keyed]
-        : driver === "codebuddy_acp" && keyed.length > 0
-          ? [plain("cli_oauth", t.addInstance.methods.cli_oauth), ...keyed]
+        : driver === "codebuddy_acp"
+          ? [
+              account("internal", t.addInstance.methods.codebuddy_cn),
+              account("external", t.addInstance.methods.codebuddy_intl),
+              account("iOA", t.addInstance.methods.codebuddy_ioa),
+              ...keyed,
+            ]
           : [];
   const title = !target || !driver
     ? ""
     : target.kind === "new"
       ? t.addInstance.title(driverLabel(driver))
       : t.addInstance.signInTitle(target.provider.id);
-  // CodeBuddy's own sign-in is a session the person drives in a terminal on the gateway's host.
-  const inTerminal = driver === "codebuddy_acp" && method === "cli_oauth";
-
   return (
     <Modal
       open={target !== null}
       onOpenChange={(open) => !open && close()}
       title={title}
-      className={driver === "pi_rpc" ? "max-w-[680px]" : "max-w-[540px]"}
+      className={driver === "pi_rpc" || driver === "omp_rpc" ? "max-w-[680px]" : "max-w-[540px]"}
     >
       {driver && step.kind === "session" && (
         <div className="mt-4 flex flex-col gap-4">
@@ -414,7 +442,7 @@ export function WebSignInDialog({
         >
           <div className="flex items-start gap-3 rounded-lg bg-sunken p-3">
             <ProviderLogo provider={{ id: existingId ?? driver, driver }} size={24} />
-            <p className="m-0 text-[12.5px] text-fg-2">{inTerminal ? t.addInstance.bodyTerminal : t.addInstance.body}</p>
+            <p className="m-0 text-[12.5px] text-fg-2">{t.addInstance.body}</p>
           </div>
 
           {isNew && (
@@ -432,11 +460,13 @@ export function WebSignInDialog({
             </Field>
           )}
 
-          {driver === "pi_rpc" && (
+          {(driver === "pi_rpc" || driver === "omp_rpc") && (
             <PiProviderPicker
+              driver={driver === "omp_rpc" ? "omp_rpc" : "pi_rpc"}
               providers={piProviders}
               connectedProviders={piConnected}
               piInstalled={piInstalled}
+              setup={piSetup}
               selectedId={upstreamProvider}
               method={method}
               onSelectProvider={(nextId, defaultMethod) => {
@@ -444,6 +474,8 @@ export function WebSignInDialog({
                 setMethod(defaultMethod);
               }}
               onChangeMethod={setMethod}
+              onSwitchToOmp={driver === "pi_rpc" ? onSwitchToOmp : undefined}
+              onRecheck={() => setCatalogCheckSeq((n) => n + 1)}
             />
           )}
 

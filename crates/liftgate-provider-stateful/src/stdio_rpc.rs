@@ -63,6 +63,11 @@ pub enum StatefulRpcError {
 
     #[error("stateful provider turn timed out after {elapsed_ms} ms")]
     Timeout { elapsed_ms: u64 },
+
+    /// One answer of the CLI is larger than the gateway reads. A chunked record over the limit
+    /// names no request until it is whole, so it stops the reader and fails every waiter.
+    #[error("the provider CLI sent an answer over the {limit}-byte limit")]
+    OutputTooLarge { limit: usize },
 }
 
 impl StatefulRpcError {
@@ -76,7 +81,8 @@ impl StatefulRpcError {
             | Self::Json(_)
             | Self::Rpc { .. }
             | Self::Upstream { .. }
-            | Self::Timeout { .. } => false,
+            | Self::Timeout { .. }
+            | Self::OutputTooLarge { .. } => false,
             Self::ChannelClosed => true,
         }
     }
@@ -97,6 +103,8 @@ pub enum UpstreamFailure {
     Unavailable,
     /// The connection to the upstream failed or dropped.
     Connection,
+    /// The model asked for by name is not one the CLI's sign-ins serve.
+    ModelUnavailable,
 }
 
 /// The ACP error code for "authentication required".
@@ -360,6 +368,8 @@ impl StdioRpcPeer {
         tasks.spawn(async move {
             let mut lines =
                 FramedRead::new(reader, LinesCodec::new_with_max_length(max_line_bytes));
+            let mut chunks = PiChunks::default();
+            let mut too_large = false;
             loop {
                 tokio::select! {
                     biased;
@@ -371,7 +381,24 @@ impl StdioRpcPeer {
                             continue;
                         }
                         if framing == RpcFraming::PiJsonl {
-                            match pi_record(trimmed) {
+                            let mut record = pi_record(trimmed);
+                            if let PiRecord::Chunk(chunk) = &record {
+                                record = match chunks.push(chunk) {
+                                    Ok(Some(whole)) => pi_record(&whole),
+                                    Ok(None) => PiRecord::Ignored,
+                                    // What it answers is not known until it is whole: the
+                                    // reader stops, as after any broken frame.
+                                    Err(fault) => {
+                                        too_large = fault == ChunkFault::TooLarge;
+                                        break;
+                                    }
+                                };
+                            } else if !chunks.bytes.is_empty() {
+                                // Its chunks come uninterrupted: anything between two of them
+                                // breaks the record.
+                                break;
+                            }
+                            match record {
                                 PiRecord::Response { id, outcome } => {
                                     let waiter = lock_pending(&pending_reader).waiters.remove(&id);
                                     if let Some(waiter) = waiter {
@@ -383,7 +410,7 @@ impl StdioRpcPeer {
                                         break;
                                     }
                                 }
-                                PiRecord::Ignored => {}
+                                PiRecord::Ignored | PiRecord::Chunk(_) => {}
                             }
                             continue;
                         }
@@ -421,7 +448,13 @@ impl StdioRpcPeer {
                 pending.waiters.drain().map(|(_, w)| w).collect()
             };
             for w in waiters {
-                let _ = w.send(Err(StatefulRpcError::ChannelClosed));
+                let _ = w.send(Err(if too_large {
+                    StatefulRpcError::OutputTooLarge {
+                        limit: PI_MAX_CHUNKED_RECORD_BYTES,
+                    }
+                } else {
+                    StatefulRpcError::ChannelClosed
+                }));
             }
         });
 
@@ -548,15 +581,17 @@ impl StdioRpcPeer {
     }
 
     /// Sends a Pi RPC command (`{"id", "type": command, ...fields}`) and awaits its `response`:
-    /// its `data`, or its `error` as a typed failure.
-    pub async fn pi_command(
+    /// the id it was sent with (Oh My Pi names it again when a `prompt` is done), and its `data`
+    /// or its `error` as a typed failure.
+    pub async fn pi_command_with_id(
         &self,
         command: &str,
         fields: &Value,
-    ) -> Result<Value, StatefulRpcError> {
+    ) -> Result<(String, Value), StatefulRpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let sent_id = id.to_string();
         let mut record = fields.as_object().cloned().unwrap_or_default();
-        record.insert("id".to_owned(), Value::String(id.to_string()));
+        record.insert("id".to_owned(), Value::String(sent_id.clone()));
         record.insert("type".to_owned(), Value::String(command.to_owned()));
         let mut encoded = serde_json::to_vec(&Value::Object(record))?;
         encoded.push(b'\n');
@@ -566,7 +601,28 @@ impl StdioRpcPeer {
             self.unregister(id);
             return Err(StatefulRpcError::ChannelClosed);
         }
-        rx.await.map_err(|_| StatefulRpcError::ChannelClosed)?
+        let data = rx.await.map_err(|_| StatefulRpcError::ChannelClosed)??;
+        Ok((sent_id, data))
+    }
+
+    /// [`Self::pi_command_with_id`], for a command whose id nothing names again.
+    pub async fn pi_command(
+        &self,
+        command: &str,
+        fields: &Value,
+    ) -> Result<Value, StatefulRpcError> {
+        let (_, data) = self.pi_command_with_id(command, fields).await?;
+        Ok(data)
+    }
+
+    /// Sends a Pi RPC record the CLI does not answer (a dialog's or a host tool call's result).
+    pub async fn send_pi_record(&self, record: &Value) -> Result<(), StatefulRpcError> {
+        let mut encoded = serde_json::to_vec(record)?;
+        encoded.push(b'\n');
+        self.tx
+            .send(Bytes::from(encoded))
+            .await
+            .map_err(|_| StatefulRpcError::ChannelClosed)
     }
 
     /// Answers Pi's extension dialog `ui_id`: with `value`, or cancelled when `None`.
@@ -583,12 +639,7 @@ impl StdioRpcPeer {
                 serde_json::json!({ "type": "extension_ui_response", "id": ui_id, "cancelled": true })
             }
         };
-        let mut encoded = serde_json::to_vec(&record)?;
-        encoded.push(b'\n');
-        self.tx
-            .send(Bytes::from(encoded))
-            .await
-            .map_err(|_| StatefulRpcError::ChannelClosed)
+        self.send_pi_record(&record).await
     }
 }
 
@@ -600,8 +651,86 @@ enum PiRecord {
         outcome: Result<Value, StatefulRpcError>,
     },
     Inbound(RpcInboundMessage),
+    /// One `rpc_chunk` of a record Oh My Pi split (see [`PiChunks`]).
+    Chunk(Value),
     /// Not a record (or an answer to no command of ours).
     Ignored,
+}
+
+/// The largest record put back together from `rpc_chunk`s (Oh My Pi's own limit is 64 MiB).
+const PI_MAX_CHUNKED_RECORD_BYTES: usize = 16 * 1024 * 1024;
+
+/// A record Oh My Pi sends in pieces, being put back together. Once `negotiate_protocol` chose
+/// its protocol 2, a record over 1 MiB (the models of an instance signed in to an aggregator)
+/// arrives as an uninterrupted run of `rpc_chunk` records, each `{chunkId, index, count,
+/// byteLength, data}` with `data` a base64 piece of the record's JSON, instead of failing.
+#[derive(Default)]
+struct PiChunks {
+    id: String,
+    count: u64,
+    next: u64,
+    len: usize,
+    bytes: Vec<u8>,
+}
+
+/// Why a chunked record cannot be put back together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ChunkFault {
+    /// Over [`PI_MAX_CHUNKED_RECORD_BYTES`].
+    TooLarge,
+    /// A chunk that is not the next one of its record, or not a chunk at all.
+    Broken,
+}
+
+impl PiChunks {
+    /// Takes the next chunk: the whole record with its last one, `None` while more are to come.
+    fn push(&mut self, chunk: &Value) -> Result<Option<String>, ChunkFault> {
+        use base64::Engine as _;
+        let number = |key| chunk.get(key).and_then(Value::as_u64);
+        let text = |key| chunk.get(key).and_then(Value::as_str);
+        let fields = || {
+            let len = usize::try_from(number("byteLength")?).ok()?;
+            let piece = base64::engine::general_purpose::STANDARD
+                .decode(text("data")?)
+                .ok()?;
+            Some((
+                text("chunkId")?,
+                number("index")?,
+                number("count")?,
+                len,
+                piece,
+            ))
+        };
+        let (id, index, count, len, piece) = fields().ok_or(ChunkFault::Broken)?;
+        if len > PI_MAX_CHUNKED_RECORD_BYTES {
+            return Err(ChunkFault::TooLarge);
+        }
+        if index == 0 {
+            *self = Self {
+                id: id.to_owned(),
+                count,
+                next: 0,
+                len,
+                bytes: Vec::new(),
+            };
+        }
+        let expected =
+            id == self.id && index == self.next && count == self.count && len == self.len;
+        if !expected || self.bytes.len().saturating_add(piece.len()) > len {
+            return Err(ChunkFault::Broken);
+        }
+        self.bytes.extend_from_slice(&piece);
+        self.next = self.next.saturating_add(1);
+        if self.next < count {
+            return Ok(None);
+        }
+        let whole = std::mem::take(self).bytes;
+        (whole.len() == len)
+            .then(|| String::from_utf8(whole).ok())
+            .flatten()
+            .map(Some)
+            .ok_or(ChunkFault::Broken)
+    }
 }
 
 fn pi_record(line: &str) -> PiRecord {
@@ -615,6 +744,9 @@ fn pi_record(line: &str) -> PiRecord {
     else {
         return PiRecord::Ignored;
     };
+    if kind == "rpc_chunk" {
+        return PiRecord::Chunk(record);
+    }
     if kind != "response" {
         return PiRecord::Inbound(RpcInboundMessage {
             id: record.get("id").cloned(),

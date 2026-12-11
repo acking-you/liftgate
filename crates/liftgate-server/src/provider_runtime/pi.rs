@@ -5,6 +5,7 @@ use liftgate_pi_catalog::{
     LIFTGATE_PI_RPC_BRIDGE_MJS, PiRpcModelDescriptor, is_valid_pi_provider_slug,
     recommend_default_and_fast_models, routable_models,
 };
+use liftgate_pi_setup::PiCli;
 use liftgate_provider_stateful::stdio_rpc::RpcFraming;
 
 use super::*;
@@ -16,37 +17,90 @@ const PI_LOGOUT_TIMEOUT: Duration = Duration::from_secs(15);
 /// The largest line a model listing may be (an instance signed in to OpenRouter lists hundreds).
 const PI_LIST_MAX_LINE_BYTES: usize = 8 * 1024 * 1024;
 
-/// `-e <bridge>`: the bridge extension, written owner-only under the state root
-/// (`pi/liftgate-bridge.mjs`) when it is missing or out of date. Without a state root, or when it
-/// cannot be written, nothing: the session then fails as it opens, saying the bridge is missing.
-pub(super) fn bridge_args(state_root: Option<&Path>) -> Vec<String> {
+/// Writes `content` owner-only to `<state root>/<dir>/<name>` when it is missing or out of date,
+/// and gives its path: a file a CLI session is started with. `None` without a state root or when
+/// it cannot be written; the session then fails as it opens, saying what it misses.
+pub(super) fn session_file(
+    state_root: Option<&Path>,
+    dir: &str,
+    name: &str,
+    content: &str,
+) -> Option<String> {
     let Some(root) = state_root else {
-        tracing::warn!("no state directory to write the Pi bridge extension in");
-        return Vec::new();
+        tracing::warn!(dir, name, "no state directory to write the session file in");
+        return None;
     };
-    let path = root.join("pi").join("liftgate-bridge.mjs");
-    let bytes = LIFTGATE_PI_RPC_BRIDGE_MJS.as_bytes();
-    let current = std::fs::read(&path).is_ok_and(|on_disk| on_disk == bytes);
+    let path = root.join(dir).join(name);
+    let current = std::fs::read(&path).is_ok_and(|on_disk| on_disk == content.as_bytes());
     let written = || {
-        liftgate_state_file::create_private_dir_all(&root.join("pi"))?;
-        liftgate_state_file::write_private(&path, bytes)
+        liftgate_state_file::create_private_dir_all(&root.join(dir))?;
+        liftgate_state_file::write_private(&path, content.as_bytes())
     };
     if !current && let Err(err) = written() {
-        tracing::warn!(path = %path.display(), error = ?err, "failed to write the Pi bridge extension");
-        return Vec::new();
+        tracing::warn!(path = %path.display(), error = ?err, "failed to write the session file");
+        return None;
     }
-    vec!["-e".to_owned(), path.display().to_string()]
+    Some(path.display().to_string())
+}
+
+/// `-e <bridge>`: the bridge extension (`<state root>/pi/liftgate-bridge.mjs`).
+pub(super) fn bridge_args(state_root: Option<&Path>) -> Vec<String> {
+    session_file(
+        state_root,
+        "pi",
+        "liftgate-bridge.mjs",
+        LIFTGATE_PI_RPC_BRIDGE_MJS,
+    )
+    .map_or_else(Vec::new, |bridge| vec!["-e".to_owned(), bridge])
 }
 
 /// The directory provider CLIs run in outside a turn, as in one.
-fn session_cwd() -> PathBuf {
+pub(super) fn session_cwd() -> PathBuf {
     crate::platform::prepare_isolated_session_cwd(None)
         .map_or_else(|_| std::env::temp_dir(), |(_, canonical)| canonical)
 }
 
-/// Catalog entries for `models`, ranked by [`routable_models`]: the first provider serving a
-/// model id lists it under the bare id, the others as `<provider>/<id>`.
-fn pi_models_to_entries(models: &[PiRpcModelDescriptor]) -> Vec<ProviderModelEntry> {
+/// The instance's `pi` or `omp`, or what the host has when it cannot run (off the async
+/// workers: it may ask the CLI for its version).
+pub(super) async fn require_cli(
+    cli: PiCli,
+    profile: &ProviderProfileConfig,
+) -> Result<PathBuf, ProviderProbeError> {
+    let provider_id = || profile.id.as_str().to_owned();
+    let command = profile.command.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        liftgate_pi_setup::require_cli(cli, command.as_deref())
+    });
+    match found.await {
+        Ok(Ok(program)) => Ok(program),
+        Ok(Err(setup)) => Err(ProviderProbeError::CliUnusable {
+            provider_id: provider_id(),
+            cli,
+            setup,
+        }),
+        Err(_) => Err(ProviderProbeError::BinaryNotFound {
+            provider_id: provider_id(),
+            binary: profile
+                .driver
+                .default_binary_name()
+                .unwrap_or("pi")
+                .to_owned(),
+        }),
+    }
+}
+
+/// The models a `get_available_models` answer or `omp models --json` lists.
+pub(super) fn listed_models(listed: &Value) -> Result<Vec<PiRpcModelDescriptor>, StatefulRpcError> {
+    let models = listed.get("models").cloned().map(serde_json::from_value);
+    Ok(models.transpose()?.unwrap_or_default())
+}
+
+/// Catalog entries for `models`, ranked by the driver's `routable_models`: the first provider
+/// serving a model id lists it under the bare id, the others as `<provider>/<id>`.
+pub(super) fn models_to_entries(
+    models: &[PiRpcModelDescriptor],
+    driver: ProviderDriverKind,
+) -> Vec<ProviderModelEntry> {
     let mut entries: Vec<ProviderModelEntry> = Vec::with_capacity(models.len());
     for model in models {
         let bare_taken = entries.iter().any(|e| e.id.eq_ignore_ascii_case(&model.id));
@@ -61,7 +115,7 @@ fn pi_models_to_entries(models: &[PiRpcModelDescriptor]) -> Vec<ProviderModelEnt
         let window = if model.context_window > 0 {
             model.context_window
         } else {
-            context_limits_for_driver(&model.id, ProviderDriverKind::PiRpc).0
+            context_limits_for_driver(&model.id, driver).0
         };
         let name = model.name.trim();
         let name = if name.is_empty() { &model.id } else { name };
@@ -85,7 +139,7 @@ fn pi_models_to_entries(models: &[PiRpcModelDescriptor]) -> Vec<ProviderModelEnt
 }
 
 /// The providers `models` come from, sorted, each once.
-fn signed_in_providers(models: &[PiRpcModelDescriptor]) -> Vec<String> {
+pub(super) fn signed_in_providers(models: &[PiRpcModelDescriptor]) -> Vec<String> {
     let mut providers: Vec<String> = models.iter().map(|m| m.provider.clone()).collect();
     providers.sort();
     providers.dedup();
@@ -102,14 +156,7 @@ impl ProviderRuntimeRegistry {
         proxy: Option<&ProxyUrl>,
     ) -> Result<(PathBuf, Vec<PiRpcModelDescriptor>), ProviderProbeError> {
         let provider_id = || profile.id.as_str().to_owned();
-        let program = liftgate_executable_path::resolve_pi_binary(profile.command.as_deref())
-            .ok_or_else(|| ProviderProbeError::BinaryNotFound {
-                provider_id: provider_id(),
-                binary: profile
-                    .command
-                    .as_ref()
-                    .map_or_else(|| "pi".to_owned(), |p| p.display().to_string()),
-            })?;
+        let program = require_cli(PiCli::Pi, profile).await?;
         let data_dir = self.core.resolved_data_dir(profile);
         let mut args = StatefulDialect::PiRpc.default_args();
         args.push("--offline".to_owned());
@@ -138,13 +185,7 @@ impl ProviderRuntimeRegistry {
             })
         })?
         .map_err(pi_error)?;
-        let models = listed
-            .get("models")
-            .cloned()
-            .map(serde_json::from_value::<Vec<PiRpcModelDescriptor>>)
-            .transpose()
-            .map_err(|err| pi_error(StatefulRpcError::Json(err)))?
-            .unwrap_or_default();
+        let models = listed_models(&listed).map_err(pi_error)?;
         Ok((program, routable_models(models)))
     }
 
@@ -163,7 +204,19 @@ impl ProviderRuntimeRegistry {
                 provider_id: profile.id.as_str().to_owned(),
             });
         }
-        let entries = pi_models_to_entries(&models);
+        self.adopt_listed_models(profile, &program, &models, report)
+    }
+
+    /// Makes `models` (what a Pi or Oh My Pi instance's sign-ins serve) the instance's catalog,
+    /// and its default models when it still has the driver's and they are not served.
+    pub(super) fn adopt_listed_models(
+        &self,
+        profile: &ProviderProfileConfig,
+        program: &Path,
+        models: &[PiRpcModelDescriptor],
+        report: &mut ProviderProbeReport,
+    ) -> Result<(), ProviderProbeError> {
+        let entries = models_to_entries(models, profile.driver);
         report.binary = Some(program.display().to_string());
         report.models_discovered = Some(entries.len());
         let serves_default = entries
@@ -171,7 +224,7 @@ impl ProviderRuntimeRegistry {
             .any(|e| e.id.eq_ignore_ascii_case(profile.default_model.as_str()));
         self.core.set_discovered_models(&profile.id, entries);
         if !serves_default
-            && let Some((primary, fast)) = recommend_default_and_fast_models(&models)
+            && let Some((primary, fast)) = recommend_default_and_fast_models(models)
             && let (Ok(primary), Ok(fast)) =
                 (ModelId::try_new(&primary.id), ModelId::try_new(&fast.id))
         {
@@ -213,11 +266,7 @@ impl ProviderRuntimeRegistry {
         if !is_valid_pi_provider_slug(pi_provider) {
             return Err(ProviderProbeError::InvalidPiProvider { provider_id: id() });
         }
-        let program = liftgate_executable_path::resolve_pi_binary(profile.command.as_deref())
-            .ok_or_else(|| ProviderProbeError::BinaryNotFound {
-                provider_id: id(),
-                binary: "pi".to_owned(),
-            })?;
+        let program = require_cli(PiCli::Pi, &profile).await?;
         let data_dir = self.core.resolved_data_dir(&profile);
         let mut cmd = tokio::process::Command::new(&program);
         cmd.args(["auth", "logout", pi_provider])
@@ -258,7 +307,7 @@ impl ProviderRuntimeRegistry {
             .list_pi_models(&profile, api_key.as_deref(), proxy.as_ref())
             .await?;
         self.core
-            .set_discovered_models(&profile.id, pi_models_to_entries(&models));
+            .set_discovered_models(&profile.id, models_to_entries(&models, profile.driver));
         Ok(signed_in_providers(&models))
     }
 }

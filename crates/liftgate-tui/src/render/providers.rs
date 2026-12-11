@@ -252,6 +252,7 @@ fn provider_secret_input(
                                 ProviderDriverKind::AgyAcp
                                 | ProviderDriverKind::GrokBot
                                 | ProviderDriverKind::PiRpc
+                                | ProviderDriverKind::OmpRpc
                             )
                         })
                     })
@@ -293,6 +294,7 @@ const fn signs_in_to_cursor(driver: ProviderDriverKind) -> bool {
         | ProviderDriverKind::GrokAcp
         | ProviderDriverKind::CodeBuddyAcp
         | ProviderDriverKind::PiRpc
+        | ProviderDriverKind::OmpRpc
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
@@ -352,7 +354,7 @@ fn render_provider_list(report: &ProviderListReport, bin: &str) {
             | ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => "stdio session",
-            ProviderDriverKind::PiRpc => "stdio session",
+            ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => "stdio session",
             ProviderDriverKind::GrokBot => "Cursor RPC",
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
@@ -523,6 +525,12 @@ fn render_provider_detail(report: &ProviderDetailReport) {
                 ui::cmd_hint(
                     "Sign in to this isolated Pi instance",
                     &format!("lg provider login {} --pi-provider google-ai-ultra", p.id),
+                );
+            }
+            liftgate_types::provider::ProviderDriverKind::OmpRpc => {
+                ui::cmd_hint(
+                    "Sign in to this isolated Oh My Pi instance",
+                    &format!("lg provider login {} --omp-provider google-ai-ultra", p.id),
                 );
             }
             _ => {}

@@ -221,15 +221,17 @@ working directory.
 | `crates/liftgate-state-file` | lenient and strict JSON state reads, owner-only atomic writes and owner-only directories |
 | `crates/liftgate-api-catalog` | every HTTP operation declared once; the agent guide, OpenAPI document, `llms.txt` and MCP tools are generated from it |
 | `crates/liftgate-mcp-gateway` | MCP JSON-RPC for `POST /mcp` and `lg mcp`: tools are the operations of the catalog, run through the gateway's own router |
-| `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer` (JSON-RPC 2.0 and Pi's JSONL records), the stateful session pool, the `codex app-server` dialect, the `grok` / `codebuddy` ACP dialects (with CodeBuddy's quota refusals and credits) and the `pi --mode rpc` dialect (its bridge sync, suspended tool calls and failures classed from Pi's wording) |
+| `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer` (JSON-RPC 2.0 and Pi's and Oh My Pi's JSONL records), the stateful session pool, the `codex app-server` dialect, the `grok` / `codebuddy` ACP dialects (with CodeBuddy's quota refusals and credits) the `pi --mode rpc` dialect (its bridge sync, suspended tool calls and failures classed from Pi's wording) and the `omp --mode rpc` dialect, which streams as Pi does and takes the caller's tools as host tools |
 | `crates/liftgate-pi-catalog` | the providers `pi auth login` signs in to, which listed Pi model serves a requested id (never Liftgate's own `agy` provider in Pi), and the bridge extension a Pi session loads; no async runtime, HTTP or I/O |
+| `crates/liftgate-omp-catalog` | what Oh My Pi (`omp --mode rpc`) has beyond Pi, which it is a fork of: the providers `omp login` signs in to, how its models rank, and the bridge extension and settings overlay its sessions start with; no async runtime, HTTP or I/O |
+| `crates/liftgate-pi-setup` | whether the host can run `pi` (1.9 or later, on Node.js 22.19 or later) and `omp`, and the commands that install them, for sign-in errors and the dashboard |
 | `crates/liftgate-login-sessions` | dashboard sign-in sessions under `<state root>/logins/` (what the page shows, never an answer), cancel marks, and the bounded `metrics.json` ledger of how sign-ins went, secrets redacted |
 | `crates/liftgate-headless-pty` | a child on a pseudo-terminal no window shows (`openpty`, Windows ConPTY), stopped with everything it started, its output bounded and decoded across reads |
 | `crates/liftgate-login-runner` | a CLI's own sign-in run headless for the dashboard: links, device codes, menus and prompts parsed into the sign-in session, the page's answers typed back from memory, typed secrets scrubbed from what is kept, and the running sign-ins answers and cancels reach |
 | `crates/liftgate-timing-wheel` | Dependency-free hierarchical index, generic reference wheel and one-shot callbacks. |
 | `crates/liftgate-task-runner` | Async group callbacks and supervised Tokio workers. |
 | `crates/liftgate-scheduler` | Recurring policies, FIFO dispatch, run tokens and bounded history over the timer index. |
-| `crates/liftgate-provider-quota` | plan quota of stateful providers through their official CLIs (`agy usage --json`, `codex app-server` `account/rateLimits/read`, `grok usage --json`) and their sign-in checks (`codex login status`, `grok whoami`): zero-sized `QuotaSource` drivers dispatched by a one-byte enum, bounded supervised probes, pure parsers and a single-flight TTL cache that also keeps the quota a CodeBuddy refusal reported |
+| `crates/liftgate-provider-quota` | plan quota of stateful providers through their official CLIs (`agy usage --json`, `codex app-server` `account/rateLimits/read`, `grok usage --json`, `omp usage --json --redact`) and their sign-in checks (`codex login status`, `grok whoami`, `omp models`): zero-sized `QuotaSource` drivers dispatched by a one-byte enum, bounded supervised probes, pure parsers and a single-flight TTL cache that also keeps the quota a CodeBuddy refusal reported |
 | `crates/liftgate-provider-http` | dual-mode HTTP/SSE transport and streaming codecs for OpenAI Responses, Anthropic Messages and Gemini |
 | `crates/liftgate-harness` | synchronous per-harness client adapters (`claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`), structure-preserving YAML/TOML/JSON editors, displaced-config ledger, invocation classifiers, and executable & Windows shim discovery: no async runtime, HTTP or server dependencies |
 | `crates/liftgate-home-links` | links from the homes `lg cx` and `lg wb` run their harness in to the user's own home (Windows: directory junctions): history directories created there when missing, other entries linked once they exist, a dangling link removed, and the home's id |
@@ -275,10 +277,14 @@ liftgate-server            -> liftgate-provider-registry, liftgate-provider-http
                               liftgate-task-runner, liftgate-scheduler, liftgate-provider-stateful,
                               liftgate-tool-virtualizer, liftgate-tool-failures,
                               liftgate-usage-ledger, liftgate-quota-ledger, liftgate-context-capture,
-                              liftgate-media-retention, liftgate-login-runner, liftgate-pi-catalog
-liftgate-core              -> liftgate-login-runner, liftgate-pi-catalog
+                              liftgate-media-retention, liftgate-login-runner, liftgate-pi-catalog,
+                              liftgate-omp-catalog, liftgate-pi-setup
+liftgate-core              -> liftgate-login-runner, liftgate-pi-catalog, liftgate-omp-catalog,
+                              liftgate-pi-setup, liftgate-provider-stateful
 liftgate-login-runner      -> liftgate-headless-pty, liftgate-login-sessions, liftgate-state-file
-liftgate-provider-stateful -> liftgate-pi-catalog
+liftgate-provider-stateful -> liftgate-pi-catalog, liftgate-omp-catalog
+liftgate-omp-catalog       -> liftgate-pi-catalog
+liftgate-pi-setup          -> liftgate-executable-path
 liftgate-provider-grok-bot -> liftgate-grok-bot-auth, liftgate-grok-bot-proto,
                               liftgate-http-transport, liftgate-provider-stateful, liftgate-route-graph,
                               liftgate-tool-parser, liftgate-tool-virtualizer

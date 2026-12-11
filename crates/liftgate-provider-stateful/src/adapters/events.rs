@@ -583,28 +583,32 @@ pub(super) fn extract_acp_model_catalog(val: &Value) -> (Vec<String>, Option<Str
     (ids, current)
 }
 
-pub(super) fn extract_acp_effort_options(val: &Value) -> (bool, Vec<String>) {
-    let Some(arr) = val.get("configOptions").and_then(Value::as_array) else {
-        return (false, Vec::new());
-    };
+pub(super) fn extract_acp_effort_options(val: &Value) -> Option<(&'static str, Vec<String>)> {
+    let arr = val
+        .get("configOptions")
+        .or_else(|| val.get("update").and_then(|u| u.get("configOptions")))
+        .and_then(Value::as_array)?;
     for opt in arr {
         let id = opt
             .get("id")
             .or_else(|| opt.get("configId"))
             .and_then(Value::as_str);
-        if id == Some("reasoning_effort") {
-            let mut values = Vec::new();
-            if let Some(options) = opt.get("options").and_then(Value::as_array) {
-                for item in options {
-                    if let Some(v) = item.get("value").and_then(Value::as_str) {
-                        values.push(v.to_owned());
-                    }
+        let config_id = match id {
+            Some("reasoning_effort") => "reasoning_effort",
+            Some("thought_level") => "thought_level",
+            _ => continue,
+        };
+        let mut values = Vec::new();
+        if let Some(options) = opt.get("options").and_then(Value::as_array) {
+            for item in options {
+                if let Some(v) = item.get("value").and_then(Value::as_str) {
+                    values.push(v.to_owned());
                 }
             }
-            return (true, values);
         }
+        return Some((config_id, values));
     }
-    (false, Vec::new())
+    None
 }
 
 pub(super) fn select_supported_acp_model(

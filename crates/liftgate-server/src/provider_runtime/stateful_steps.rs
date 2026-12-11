@@ -489,7 +489,8 @@ where
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
             StatefulDialect::CodexAppServer
             | StatefulDialect::CodeBuddyAcp
-            | StatefulDialect::PiRpc => mcp_srv.register_session(cat),
+            | StatefulDialect::PiRpc
+            | StatefulDialect::OmpRpc => mcp_srv.register_session(cat),
         };
         if let Some(rules) = bridge_rules_for_mcp {
             handle.record_bridge_rules(rules);
@@ -514,9 +515,11 @@ where
         dynamic_tools: dynamic_tools.to_vec(),
     };
 
-    // A Pi process gets a token of its own: only this gateway can then `/lg_sync` its session.
+    // A Pi or Oh My Pi process gets a token of its own: only this gateway can then `/lg_sync`
+    // its session.
     let mut spawn_cfg = spawn_cfg.clone();
-    let pi_sync_token = (dialect == StatefulDialect::PiRpc).then(|| {
+    let pi_family = matches!(dialect, StatefulDialect::PiRpc | StatefulDialect::OmpRpc);
+    let pi_sync_token = pi_family.then(|| {
         let token = uuid::Uuid::new_v4().simple().to_string();
         spawn_cfg.env.push((
             liftgate_pi_catalog::PI_RPC_SYNC_TOKEN_ENV.to_owned(),

@@ -145,7 +145,7 @@ impl<B: AcpBackend> AppState<B> {
             tracing::warn!(provider = %id, error = ?err, "provider connectivity probe failed");
             ProviderTestFailure {
                 kind: err.kind(),
-                error: liftgate_types::error::format_error_chain(&err),
+                error: err.client_message("lg"),
             }
         })?;
         // A local CLI must also be signed in: its own status command says so.

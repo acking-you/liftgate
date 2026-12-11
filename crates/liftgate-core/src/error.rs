@@ -423,6 +423,13 @@ pub enum CliError {
     #[error("`{id}` is not signed in: its CLI reports no signed-in account after the sign-in")]
     ProviderNotSignedIn { id: String },
 
+    #[error("the sign-in of `{id}` failed in its CLI's RPC")]
+    ProviderRpcSignIn {
+        id: String,
+        #[source]
+        source: liftgate_provider_stateful::stdio_rpc::StatefulRpcError,
+    },
+
     #[error("the sign-in of `{id}` was cancelled")]
     LoginCancelled { id: String },
 
@@ -438,6 +445,17 @@ pub enum CliError {
 
     #[error("`{provider}` is not a provider Pi signs in to")]
     InvalidPiProvider { provider: String },
+
+    #[error("`{provider}` is not a provider Oh My Pi (`omp`) signs in to")]
+    InvalidOmpProvider { provider: String },
+
+    /// `pi` or `omp` cannot run on this host; `setup` says what the host has, for the hint.
+    #[error("cannot sign `{id}` in: {}", .setup.problem(*.cli))]
+    ProviderCliUnusable {
+        id: String,
+        cli: liftgate_pi_setup::PiCli,
+        setup: Box<liftgate_pi_setup::PiSetup>,
+    },
 
     #[error("`{id}` is signed in and saved, but was stopped before its test finished")]
     LoginNotVerified { id: String },
@@ -954,7 +972,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         | CliError::CustomProviderNeedsDriver { .. }
         | CliError::ProviderAddNeedsIdOrDriver => {
             Some(format!(
-                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|codebuddy-acp|pi-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
+                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|codebuddy-acp|pi-rpc|omp-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
         CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),
@@ -981,6 +999,19 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             "Name one of the providers `pi auth login` lists, e.g. `--pi-provider anthropic`."
                 .to_owned(),
         ),
+        CliError::InvalidOmpProvider { .. } => Some(
+            "Name one of the providers `omp login` lists, e.g. `--omp-provider anthropic`."
+                .to_owned(),
+        ),
+        CliError::ProviderCliUnusable { id, cli, setup } => Some(setup.hint(*cli, bin, id)),
+        CliError::ProviderProbe {
+            source:
+                liftgate_server::provider_runtime::ProviderProbeError::CliUnusable {
+                    provider_id,
+                    cli,
+                    setup,
+                },
+        } => Some(setup.hint(*cli, bin, provider_id)),
         CliError::HeadlessLogin { id, .. } | CliError::SignInCheckTimedOut { id, .. } => {
             Some(format!(
                 "Try again from the dashboard, or sign in from a terminal with `{bin} provider login {id}`."

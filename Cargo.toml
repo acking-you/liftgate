@@ -30,6 +30,8 @@ members = [
     "crates/liftgate-context-capture",
     "crates/liftgate-resumable-sessions",
     "crates/liftgate-pi-catalog",
+    "crates/liftgate-omp-catalog",
+    "crates/liftgate-pi-setup",
     "crates/liftgate-provider-stateful",
     "crates/liftgate-provider-http",
     "crates/liftgate-proxy-registry",
@@ -69,7 +71,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.27"
+version = "0.3.28"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -107,6 +109,8 @@ liftgate-quota-ledger = { path = "crates/liftgate-quota-ledger", default-feature
 liftgate-context-capture = { path = "crates/liftgate-context-capture", default-features = false }
 liftgate-resumable-sessions = { path = "crates/liftgate-resumable-sessions", default-features = false }
 liftgate-pi-catalog = { path = "crates/liftgate-pi-catalog" }
+liftgate-omp-catalog = { path = "crates/liftgate-omp-catalog" }
+liftgate-pi-setup = { path = "crates/liftgate-pi-setup" }
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }
 liftgate-provider-http = { path = "crates/liftgate-provider-http", default-features = false }
 liftgate-proxy-registry = { path = "crates/liftgate-proxy-registry", default-features = false }

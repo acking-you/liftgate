@@ -15,7 +15,8 @@ pub use bridge::{
     PI_RPC_TOOL_CALL_UI_TITLE,
 };
 pub use models::{
-    PiRpcModelDescriptor, recommend_default_and_fast_models, routable_models, select_pi_rpc_model,
+    PiRpcModelDescriptor, recommend_default_and_fast_models, routable_models,
+    routable_models_ranked, select_pi_rpc_model,
 };
 
 /// The provider `lg config pi` and `lg pi` register in Pi (`models.json`, the session extension):

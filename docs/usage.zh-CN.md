@@ -27,8 +27,9 @@ lg cx resume                     # 恢复会话（另有 lg cc -r、lg oc -c、l
 lg provider                      # Provider、就绪状态与默认项（★）
 lg cc -P grok                    # 本次 Claude Code 会话使用你的 Grok 订阅（grok 即 grok-acp）
 lg provider login openai         # 隐藏输入保存 API 密钥并测试
-lg provider login codebuddy      # 登录你的 WorkBuddy / CodeBuddy 订阅（codebuddy CLI 的 /login）
+lg provider login codebuddy --cli   # 登录你的 WorkBuddy / CodeBuddy 订阅（CLI 自己的登录）
 lg provider login pi --pi-provider anthropic   # 让 Pi 登录某个 Provider（`pi auth login`）；之后 lg cx -P pi
+lg provider login omp                          # 让 Oh My Pi 登录（`omp login`，不需要 Node.js）；之后 lg cx -P omp
 lg cx -P openai@passthrough      # Codex 走 OpenAI，上下文原样转发
 lg provider use anthropic        # 新会话的默认 Provider；运行中的会话不变
 

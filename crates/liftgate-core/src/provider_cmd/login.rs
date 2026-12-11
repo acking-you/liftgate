@@ -46,12 +46,15 @@ pub(crate) struct CliOptions {
     /// Sign in without a browser on this computer: a device code (`codex` / `grok login
     /// --device-auth`), or Pi's `--no-browser` flow.
     pub no_browser: bool,
-    /// Pi: the provider it signs in to (`pi auth login <provider>`).
+    /// Pi and Oh My Pi: the provider they sign in to (`pi auth login <provider>`,
+    /// `omp login <provider>`).
     pub pi_provider: Option<String>,
-    /// Pi: save an API key with Pi's own key prompt (`--api-key`).
+    /// Pi and Oh My Pi: save an API key at the CLI's own key prompt.
     pub pi_api_key: bool,
     /// Grok: the account chosen on the page (`cursor` or `grok`), picked in its menu.
     pub grok_account: Option<String>,
+    /// CodeBuddy: the site it signs in to (`internal`, `external`, `iOA`, `selfhosted`).
+    pub codebuddy_method: Option<String>,
     /// The `agy` binary the gateway runs instances with.
     pub agy_bin: Option<PathBuf>,
 }
@@ -127,15 +130,6 @@ impl Session {
             committed: AtomicBool::new(false),
             concluded: AtomicBool::new(false),
         }
-    }
-
-    /// The session `lg provider login --session <id>` reports to, as the gateway opened it.
-    fn open(state_paths: &StatePaths, raw: Option<&str>) -> Self {
-        let root = state_paths.root().to_path_buf();
-        let opened = raw
-            .and_then(LoginSessionId::parse)
-            .and_then(|id| login::load(&root, &id).map(|status| (id, status)));
-        Self::new(root, opened, None)
     }
 
     /// The session and a copy of its record, for a step that updates the record itself (then
@@ -220,7 +214,13 @@ impl Session {
             CliError::LoginNotVerified { .. } => LoginState::SavedUnverified,
             _ => LoginState::Failed,
         };
-        let message = err.display_chain();
+        // The page has no hint line: what to install is part of what it shows.
+        let message = match err {
+            CliError::ProviderCliUnusable { id, cli, setup } => {
+                format!("{}. {}", err.display_chain(), setup.hint(*cli, "lg", id))
+            }
+            _ => err.display_chain(),
+        };
         self.update(|status| {
             if status.metrics.failure_kind.is_none() {
                 let (stage, kind) = failure_of(err);
@@ -239,7 +239,9 @@ fn failure_of(err: &CliError) -> (LoginFailureStage, LoginFailureKind) {
     match err {
         CliError::LoginCancelled { .. } => (Stage::UserAuth, Kind::Cancelled),
         CliError::ProviderExists { .. } => (Stage::Preflight, Kind::ProviderExists),
-        CliError::AgyBinaryNotFound => (Stage::Preflight, Kind::BinaryNotFound),
+        CliError::AgyBinaryNotFound
+        | CliError::HarnessNotFound { .. }
+        | CliError::ProviderCliUnusable { .. } => (Stage::Preflight, Kind::BinaryNotFound),
         CliError::HarnessSpawn { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
             (Stage::Spawn, Kind::BinaryNotFound)
         }
@@ -283,15 +285,11 @@ pub(super) async fn login_provider(
     secret: SecretInput,
     on_browser_login: Option<&BrowserLoginHook<'_>>,
 ) -> Result<ProviderLoginReport, CliError> {
-    let session = Session::open(state_paths, args.session.as_deref());
+    // A sign-in from the terminal reports to no dashboard session.
+    let session = Session::new(state_paths.root().to_path_buf(), None, None);
     let outcome = async {
         link.require_local()?;
-        // A dashboard sign-in runs with the proxy the gateway runs its instances with.
-        let reg = load_registry_with_proxy(
-            state_paths,
-            &ModelId::fallback_primary(),
-            args.gateway_proxy.as_deref(),
-        )?;
+        let reg = load_local_registry(state_paths)?;
         let host = CliHost {
             state_paths,
             link,
@@ -322,7 +320,8 @@ pub(super) async fn login_provider(
                 pi_provider: args.pi_provider.clone(),
                 pi_api_key: args.pi_api_key,
                 grok_account: None,
-                agy_bin: args.agy_bin.clone(),
+                codebuddy_method: args.codebuddy_site.clone(),
+                agy_bin: None,
             },
             test: !args.no_test,
         };
@@ -418,7 +417,10 @@ impl<H: SignInHost> LoginRun<'_, H> {
             return Err(CliError::ProviderExists { id });
         }
         let mode = self.login_mode(&profile, surface)?;
-        if mode != LoginMode::Browser || !surface.is_terminal() {
+        // CodeBuddy's sign-in talks to its CLI over pipes, so that CLI takes no Ctrl-C either.
+        let no_cli_in_terminal = mode == LoginMode::Browser
+            || (mode == LoginMode::Cli && profile.driver == ProviderDriverKind::CodeBuddyAcp);
+        if !no_cli_in_terminal || !surface.is_terminal() {
             return self.run_inner(profile, mode, surface).await;
         }
         // No CLI runs in the terminal to take Ctrl-C: it stops the sign-in here, as a cancel
@@ -615,7 +617,9 @@ impl<H: SignInHost> LoginRun<'_, H> {
     ) -> Result<LoginMode, CliError> {
         let want = &self.request.want;
         match profile.driver {
-            ProviderDriverKind::AgyAcp | ProviderDriverKind::PiRpc => Ok(LoginMode::Cli),
+            ProviderDriverKind::AgyAcp | ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc => {
+                Ok(LoginMode::Cli)
+            }
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => Ok(match want {
@@ -736,6 +740,11 @@ impl CliEnv {
             for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
                 set.push(((*var).to_owned(), dir.display().to_string()));
             }
+            remove.extend(
+                liftgate_provider_instances::state_dir_remove_vars(profile.driver)
+                    .iter()
+                    .map(|name| (*name).to_owned()),
+            );
             // A sign-in of its own: a key exported in this shell must not stand in for it.
             remove.extend(
                 profile

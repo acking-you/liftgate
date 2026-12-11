@@ -16,6 +16,7 @@ fn driver_for(id: &ProviderId, explicit: Option<&str>) -> Result<ProviderDriverK
         ProviderId::CODEBUDDY => Ok(ProviderDriverKind::CodeBuddyAcp),
         ProviderId::GROK_BOT => Ok(ProviderDriverKind::GrokBot),
         ProviderId::PI => Ok(ProviderDriverKind::PiRpc),
+        ProviderId::OMP => Ok(ProviderDriverKind::OmpRpc),
         other => Err(CliError::CustomProviderNeedsDriver {
             id: other.to_owned(),
         }),

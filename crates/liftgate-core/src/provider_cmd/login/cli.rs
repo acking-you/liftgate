@@ -1,11 +1,15 @@
 //! The CLI's own sign-in, per driver: what runs, and how the CLI then says it is signed in.
 
+use std::time::Instant;
+
+use liftgate_omp_catalog::{DEFAULT_OMP_AUTH_PROVIDER, find_omp_auth_provider, omp_login_slug};
 use liftgate_pi_catalog::{
     DEFAULT_PI_AUTH_PROVIDER, find_pi_auth_provider, is_valid_pi_provider_slug,
 };
+use liftgate_pi_setup::PiCli;
 use liftgate_provider_instances::AgySignIn;
 use liftgate_provider_quota::{
-    CodexRateLimits, GrokUsage, ProbeLogin, QuotaDriver, QuotaLimits, QuotaProbe,
+    CodexRateLimits, GrokUsage, OmpUsage, ProbeLogin, QuotaDriver, QuotaLimits, QuotaProbe,
 };
 
 use super::surface::Surface;
@@ -39,10 +43,9 @@ fn strings(args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>) -> Vec<S
 }
 
 /// Runs the CLI's own sign-in, then asks the CLI whether it is signed in: `codex login status`,
-/// `grok whoami`, `pi auth check`, or for agy, which has no such command, `agy usage`. CodeBuddy
-/// Code has neither a `login` subcommand nor a status command: it opens its own interactive
-/// session, where the person signs in with `/login` and quits, and the test that follows (an ACP
-/// session) confirms the sign-in.
+/// `grok whoami`, `pi auth check`, the models `omp models` lists, or for agy, which has no such
+/// command, `agy usage`. CodeBuddy Code has no login command: it signs in over ACP
+/// (`authenticate`), and a session it then opens confirms it.
 pub(super) async fn cli_sign_in<H: SignInHost>(
     run: &LoginRun<'_, H>,
     surface: &mut Surface<'_>,
@@ -177,6 +180,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             let probe = QuotaProbe {
                 args: lead.into_iter().chain(turn.map(str::to_owned)).collect(),
                 program,
+                installed_at: Vec::new(),
                 cwd: crate::agy_manager::session_cwd(),
                 env: env.set,
                 env_remove: env.remove,
@@ -188,43 +192,12 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             Ok(matches!(checked, Some(Ok(true))))
         }
         ProviderDriverKind::CodeBuddyAcp => {
-            // The page opens a terminal for this one: its sign-in is a session of its own.
-            if on_page {
-                return Err(CliError::ProviderCliLoginUnsupported {
-                    id,
-                    driver: profile.driver.as_str(),
-                });
-            }
-            let program = profile
-                .command
-                .clone()
-                .unwrap_or_else(|| "codebuddy".into());
-            let env = CliEnv::of(profile, dir, proxy.as_ref());
-            // CodeBuddy Code has no sign-in command of its own to run, so the terminal and the
-            // dashboard both say what to do in the session that opens.
-            let hint =
-                "Sign in with /login in the CodeBuddy session that opens, then quit it with /exit.";
-            eprintln!("{hint}");
-            run.session
-                .record(LoginState::SigningIn, Some(hint.to_owned()));
-            let login = CliLogin {
-                tool: "codebuddy",
-                program,
-                args: Vec::new(),
-                env_set: env.set,
-                env_remove: env.remove,
-                // In a scratch directory, so the session that signs in sees no project of the
-                // user's.
-                cwd: Some(crate::agy_manager::session_cwd()),
-                select: None,
-                takes_key: false,
-                owns_ctrl_c: false,
-            };
-            surface.run_cli(run.session, &id, login).await?;
-            Ok(true)
+            codebuddy_acp_sign_in(run, surface, profile, dir, proxy.as_ref()).await
         }
         ProviderDriverKind::PiRpc => {
-            let pi = crate::harness::resolve_pi_command(profile.command.as_deref())?;
+            // Before anything runs: a Pi older than 1.9 takes `auth login` for a prompt.
+            let pi = require_cli(PiCli::Pi, profile).await?;
+            let pi = crate::harness::resolve_pi_command(Some(&pi))?;
             let provider = options
                 .pi_provider
                 .as_deref()
@@ -297,6 +270,57 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 })?;
             Ok(status.success())
         }
+        ProviderDriverKind::OmpRpc => {
+            let omp = require_cli(PiCli::Omp, profile).await?;
+            let provider = options
+                .pi_provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or(DEFAULT_OMP_AUTH_PROVIDER);
+            if !is_valid_pi_provider_slug(provider) {
+                return Err(CliError::InvalidOmpProvider {
+                    provider: provider.to_owned(),
+                });
+            }
+            let api_key = options.pi_api_key
+                || find_omp_auth_provider(provider)
+                    .is_some_and(|e| !e.supports_oauth && e.supports_api_key);
+            let device_code = !api_key && options.no_browser;
+            let env = CliEnv::of(profile, dir, proxy.as_ref());
+            let login = CliLogin {
+                tool: "omp",
+                program: omp.clone(),
+                args: strings(["login", omp_login_slug(provider, device_code)]),
+                env_set: env.set.clone(),
+                env_remove: env.remove.clone(),
+                cwd: None,
+                select: None,
+                takes_key: api_key,
+                owns_ctrl_c: false,
+            };
+            surface.run_cli(run.session, &id, login).await?;
+            // Confirmed as the gateway's **Test** confirms it: `omp models` lists a model of a
+            // provider the instance is signed in to.
+            let probe = QuotaProbe {
+                args: Vec::new(),
+                program: omp,
+                installed_at: Vec::new(),
+                cwd: crate::agy_manager::session_cwd(),
+                env: env.set,
+                env_remove: env.remove,
+                home: None,
+                login: ProbeLogin::Cli,
+                // An instance signed in to an aggregator lists thousands of models.
+                limits: QuotaLimits {
+                    max_output_bytes: 8 * 1024 * 1024,
+                    ..QuotaLimits::default()
+                },
+            };
+            let checked =
+                liftgate_provider_quota::check_sign_in(QuotaDriver::Omp(OmpUsage), &probe).await;
+            Ok(matches!(checked, Some(Ok(true))))
+        }
         ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -305,4 +329,196 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             driver: profile.driver.as_str(),
         }),
     }
+}
+
+/// The instance's `pi` or `omp`, or the error saying what this host lacks to run it (asked off
+/// the async workers: it may run the CLI for its version).
+async fn require_cli(cli: PiCli, profile: &ProviderProfileConfig) -> Result<PathBuf, CliError> {
+    let command = profile.command.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        liftgate_pi_setup::require_cli(cli, command.as_deref())
+    })
+    .await
+    .map_err(|err| CliError::StateIo {
+        path: PathBuf::from(cli.name()),
+        source: std::io::Error::other(err),
+    })?;
+    found.map_err(|setup| CliError::ProviderCliUnusable {
+        id: profile.id.as_str().to_owned(),
+        cli,
+        setup,
+    })
+}
+
+/// How long `codebuddy --acp` may take to answer `initialize`, and then `session/new`.
+const CODEBUDDY_ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+/// How often a waiting CodeBuddy sign-in asks whether it was cancelled.
+const CANCEL_POLL: Duration = Duration::from_millis(250);
+
+/// Signs a CodeBuddy instance in over its official ACP interface: `initialize`, then
+/// `authenticate`, whose sign-in page (`_codebuddy.ai/authUrl`) the surface shows while the
+/// browser stand-ins keep the CLI from opening one on the gateway's host. A session it then
+/// opens (`session/new`) confirms the sign-in.
+async fn codebuddy_acp_sign_in<H: SignInHost>(
+    run: &LoginRun<'_, H>,
+    surface: &mut Surface<'_>,
+    profile: &ProviderProfileConfig,
+    dir: Option<&Path>,
+    proxy: Option<&ProxyUrl>,
+) -> Result<bool, CliError> {
+    use liftgate_login_runner::{BrowserShim, DEFAULT_LOGIN_SESSION_TIMEOUT};
+    use liftgate_provider_stateful::codebuddy::{
+        codebuddy_auth_method, codebuddy_auth_url, codebuddy_default_args,
+    };
+    use liftgate_provider_stateful::stdio_rpc::{
+        RpcFraming, StatefulRpcError, StdioRpcPeer, StdioSpawnConfig,
+    };
+    use liftgate_types::acp::ACP_PROTOCOL_VERSION;
+
+    let id = profile.id.as_str().to_owned();
+    let options = &run.request.options;
+    let started = Instant::now();
+    let timed_out = || CliError::SignInCheckTimedOut {
+        id: id.clone(),
+        tool: "codebuddy",
+    };
+    let failed = |stage, kind, why: &dyn std::fmt::Display| {
+        let why = why.to_string();
+        run.session
+            .update(|status| status.metrics.set_failure(stage, kind, &why));
+    };
+
+    let mut env = CliEnv::of(profile, dir, proxy);
+    let stand_ins = format!("codebuddy-{}", uuid::Uuid::new_v4().simple());
+    let shim = BrowserShim::create(run.host.state_paths().root(), &stand_ins);
+    if let Some(shim) = &shim {
+        shim.apply(&mut env.set);
+    }
+    let program = profile
+        .command
+        .clone()
+        .unwrap_or_else(|| "codebuddy".into());
+    let spawn = StdioSpawnConfig {
+        program: program.clone(),
+        args: if profile.command_args.is_empty() {
+            codebuddy_default_args()
+        } else {
+            profile.command_args.clone()
+        },
+        cwd: crate::agy_manager::session_cwd(),
+        env: env.set,
+        env_remove: env.remove,
+        max_line_bytes: 4 * 1024 * 1024,
+        framing: RpcFraming::JsonRpc,
+    };
+    let rpc_failed = |source| CliError::ProviderRpcSignIn {
+        id: id.clone(),
+        source,
+    };
+    let peer = StdioRpcPeer::spawn(&spawn).map_err(|err| match err {
+        StatefulRpcError::Spawn { source, .. } => CliError::HarnessSpawn {
+            tool: "codebuddy",
+            path: program,
+            source,
+        },
+        other => rpc_failed(other),
+    })?;
+    run.session
+        .update(|status| status.metrics.phases.spawn_ms = Some(elapsed_ms(started)));
+
+    let initialize = serde_json::json!({
+        "protocolVersion": ACP_PROTOCOL_VERSION,
+        "clientCapabilities": {
+            "fs": { "readTextFile": false, "writeTextFile": false },
+            "terminal": false,
+        },
+        "clientInfo": { "name": "liftgate", "version": env!("CARGO_PKG_VERSION") },
+    });
+    let initialized = peer.request::<_, serde_json::Value>("initialize", &initialize);
+    let initialized = tokio::time::timeout(CODEBUDDY_ANSWER_TIMEOUT, initialized)
+        .await
+        .map_err(|_| timed_out())?
+        .map_err(|err| {
+            failed(
+                LoginFailureStage::Challenge,
+                LoginFailureKind::CliExitedNonzero,
+                &err,
+            );
+            rpc_failed(err)
+        })?;
+    let method = codebuddy_auth_method(options.codebuddy_method.as_deref(), &initialized);
+    run.session
+        .update(|status| status.upstream_provider = Some(method.clone()));
+
+    let mut authenticated = peer
+        .start_request("authenticate", &serde_json::json!({ "methodId": method }))
+        .await
+        .map_err(rpc_failed)?;
+    let deadline = tokio::time::Instant::now() + DEFAULT_LOGIN_SESSION_TIMEOUT;
+    let mut cancel_poll = tokio::time::interval(CANCEL_POLL);
+    let mut page_shown: Option<Instant> = None;
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel_poll.tick() => {
+                if run.session.cancelled() {
+                    return Err(CliError::LoginCancelled { id });
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => {
+                let stage = if page_shown.is_some() {
+                    LoginFailureStage::UserAuth
+                } else {
+                    LoginFailureStage::Challenge
+                };
+                failed(stage, LoginFailureKind::TimedOut, &"the sign-in timed out");
+                return Err(timed_out());
+            }
+            done = &mut authenticated => {
+                if let Some(shown) = page_shown {
+                    run.session.update(|status| {
+                        status.metrics.phases.user_interaction_ms = Some(elapsed_ms(shown));
+                    });
+                }
+                // The CLI going away without an answer reads as its channel closing.
+                match done.unwrap_or(Err(StatefulRpcError::ChannelClosed)) {
+                    Ok(_) => break,
+                    Err(err) => {
+                        let kind = LoginFailureKind::InvalidCredentials;
+                        failed(LoginFailureStage::UserAuth, kind, &err);
+                        return Err(rpc_failed(err));
+                    }
+                }
+            }
+            Some(msg) = peer.next_inbound() => {
+                if let Some(request) = msg.id {
+                    // Nothing a sign-in is asked for is granted.
+                    let declined = serde_json::json!({ "outcome": { "outcome": "cancelled" } });
+                    let _ = peer.respond(request, &declined).await;
+                } else if let Some(url) = codebuddy_auth_url(&msg.method, &msg.params)
+                    .and_then(login::sanitize_login_url)
+                {
+                    page_shown.get_or_insert_with(Instant::now);
+                    surface.show_browser_login_with_policy(
+                        run.session,
+                        &id,
+                        &url,
+                        !options.no_browser,
+                        elapsed_ms(started),
+                    );
+                }
+            }
+        }
+    }
+
+    let new_session = serde_json::json!({ "cwd": spawn.cwd.to_string_lossy(), "mcpServers": [] });
+    let opened = peer.request::<_, serde_json::Value>("session/new", &new_session);
+    let opened = tokio::time::timeout(CODEBUDDY_ANSWER_TIMEOUT, opened)
+        .await
+        .map_err(|_| timed_out())?;
+    Ok(opened.is_ok())
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
 }

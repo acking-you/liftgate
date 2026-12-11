@@ -68,7 +68,8 @@ pub(super) fn resolve_non_agy_model_and_effort(
             // falls back to the session's own model in the dialect.
             ProviderDriverKind::AgyAcp
             | ProviderDriverKind::CodeBuddyAcp
-            | ProviderDriverKind::PiRpc => false,
+            | ProviderDriverKind::PiRpc
+            | ProviderDriverKind::OmpRpc => false,
         };
         if foreign_slug {
             return (profile.default_model.clone(), effective_effort);

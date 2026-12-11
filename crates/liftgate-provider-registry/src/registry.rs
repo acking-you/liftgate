@@ -763,13 +763,6 @@ impl ProviderRegistry {
         self.read_guard().proxies.default_url().cloned()
     }
 
-    /// The default this process was started with in place of the saved one (`Some(None)`: no
-    /// proxy), until a default is chosen again.
-    #[must_use]
-    pub fn startup_proxy(&self) -> Option<Option<ProxyUrl>> {
-        self.read_guard().startup_proxy.clone()
-    }
-
     /// Uses `proxy` (`None`: no proxy) as the default for this process only, in place of the
     /// saved one, until a default is chosen again (`--agy-proxy`, `AGY_PROXY`).
     pub fn set_startup_proxy(&self, proxy: Option<ProxyUrl>) {
@@ -1479,6 +1472,7 @@ impl ProviderRegistry {
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp
             | ProviderDriverKind::PiRpc
+            | ProviderDriverKind::OmpRpc
             | ProviderDriverKind::GrokBot => (profile.default_model.clone(), catalog()),
         }
     }

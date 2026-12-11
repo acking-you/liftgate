@@ -399,6 +399,10 @@ impl GatewayError {
                 class: ErrorClass::InvalidRequest,
                 ..
             } => StatusCode::BAD_REQUEST,
+            AcpError::UpstreamFailed {
+                class: ErrorClass::ModelUnavailable,
+                ..
+            } => StatusCode::NOT_FOUND,
             AcpError::UpstreamAgentTerminated { .. }
             | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
@@ -430,6 +434,10 @@ impl GatewayError {
                 class: ErrorClass::InvalidRequest,
                 ..
             } => StatusCode::BAD_REQUEST,
+            AcpError::UpstreamFailed {
+                class: ErrorClass::ModelUnavailable,
+                ..
+            } => StatusCode::NOT_FOUND,
             AcpError::UpstreamAgentTerminated { .. }
             | AcpError::LocalContinuationLimit { .. }
             | AcpError::CorruptedToolCallStream { .. }
@@ -517,6 +525,7 @@ impl GatewayError {
             }
             AcpError::UpstreamFailed { class, .. } => match class {
                 ErrorClass::InvalidRequest => ("invalid_request_error", "upstream_rejected"),
+                ErrorClass::ModelUnavailable => ("not_found_error", "model_not_found"),
                 ErrorClass::AuthFailed => ("api_error", "upstream_auth_failed"),
                 ErrorClass::UpstreamUnavailable => ("api_error", "upstream_unavailable"),
                 ErrorClass::Connection => ("api_error", "upstream_connection_error"),
@@ -544,6 +553,10 @@ impl GatewayError {
                 class: ErrorClass::InvalidRequest,
                 ..
             } => "invalid_request_error",
+            AcpError::UpstreamFailed {
+                class: ErrorClass::ModelUnavailable,
+                ..
+            } => "not_found_error",
             AcpError::TurnTimeout { .. }
             | AcpError::UpstreamAgentTerminated { .. }
             | AcpError::LocalContinuationLimit { .. }

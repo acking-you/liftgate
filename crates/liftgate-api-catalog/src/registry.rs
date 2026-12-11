@@ -1292,6 +1292,34 @@ static OPERATIONS: &[Operation] = &[
         ),
         Body::Fields(schema::pi_logout_body),
     )),
+    no_tool(with_params(
+        op(
+            "provider_omp_catalog",
+            Get,
+            "/api/telemetry/providers/omp-catalog",
+            Tag::Providers,
+            Read,
+            "Oh My Pi upstream authentication catalog",
+            "The providers `omp login` signs in to, whether the host can run `omp`, and connected status.",
+        ),
+        &[query(
+            "provider_id",
+            ParamType::String,
+            "Optional OMP instance ID to inspect connected upstream providers.",
+        )],
+    )),
+    no_tool(with_body(
+        op(
+            "provider_omp_logout",
+            Post,
+            "/api/telemetry/providers/omp-logout",
+            Tag::Providers,
+            Immediate,
+            "Disconnect one Oh My Pi upstream provider",
+            "Signs every account of `upstream_provider` out, through `omp --mode rpc` in the instance's agent directory.",
+        ),
+        Body::Fields(schema::pi_logout_body),
+    )),
     op(
         "providers_reload",
         Post,

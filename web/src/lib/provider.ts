@@ -17,6 +17,7 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
   codebuddy_acp: "CodeBuddy Code ACP",
   grok_bot: "Grok Bot",
   pi_rpc: "Pi Agent",
+  omp_rpc: "Oh My Pi",
 };
 
 const CANONICAL_DRIVER_ORDER: readonly string[] = [
@@ -29,6 +30,7 @@ const CANONICAL_DRIVER_ORDER: readonly string[] = [
   "codebuddy_acp",
   "grok_bot",
   "pi_rpc",
+  "omp_rpc",
 ];
 
 const BUILTIN_IDS: ReadonlySet<string> = new Set([
@@ -40,6 +42,7 @@ const BUILTIN_IDS: ReadonlySet<string> = new Set([
   "grok-acp",
   "grok-bot",
   "pi",
+  "omp",
 ]);
 
 export function driverLabel(driver: ProviderDriverKind): string {
@@ -85,9 +88,10 @@ const KNOWN_PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
   "grok-acp": { id: "grok-acp", label: "Grok ACP", short: "grok", color: "#8b5cf6" },
   "grok-bot": { id: "grok-bot", label: "Grok Bot", short: "grok-bot", color: "#6366f1" },
   pi: { id: "pi", label: "Pi Coding Agent", short: "pi", color: "#4f46e5" },
+  omp: { id: "omp", label: "Oh My Pi (omp)", short: "omp", color: "#06b6d4" },
 };
 
-const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot", "pi"];
+const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot", "omp", "pi"];
 
 /** Fallback swatches for custom providers, picked deterministically from the id. */
 const CUSTOM_COLORS = ["#64748b", "#e11d48", "#0ea5e9", "#a855f7", "#84cc16", "#f97316"];
@@ -175,6 +179,7 @@ const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "gro
 /** `lg provider login <id>`, with `--cli` for a Codex, Grok, CodeBuddy or Grok Bot instance that signs in without a key. */
 export function loginCommand(id: string, driver: ProviderDriverKind, withoutKey: boolean): string {
   if (driver === "pi_rpc") return `lg provider login ${id} --pi-provider <provider>`;
+  if (driver === "omp_rpc") return `lg provider login ${id} --omp-provider <provider>`;
   const cliLogin = CLI_LOGIN_DRIVERS.has(driver) && withoutKey;
   return `lg provider login ${id}${cliLogin ? " --cli" : ""}`;
 }
@@ -200,14 +205,17 @@ export function signInCommand({
 }): string {
   const parts = ["lg provider login", id];
   if (isNew) parts.push("--driver", driver);
-  if (driver === "pi_rpc") {
-    parts.push("--pi-provider", upstream || "<provider>");
+  if (driver === "pi_rpc" || driver === "omp_rpc") {
+    parts.push(driver === "omp_rpc" ? "--omp-provider" : "--pi-provider", upstream || "<provider>");
     if (method === "api_key") parts.push("--pi-api-key");
     else if (method === "cli_device_code") parts.push("--no-browser");
   } else if (method === "env_var") {
     parts.push("--env", envVar || "<VAR>");
   } else if (method === "cli_oauth" || method === "cli_device_code") {
     if (CLI_LOGIN_DRIVERS.has(driver)) parts.push("--cli");
+    if (driver === "codebuddy_acp" && upstream && upstream !== "internal") {
+      parts.push("--codebuddy-site", upstream);
+    }
     if (method === "cli_device_code") parts.push("--no-browser");
   }
   return parts.join(" ");
@@ -216,7 +224,12 @@ export function signInCommand({
 /** Whether this kind of instance signs in through its CLI's own account flow (Grok Bot: Cursor sign-in). */
 export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source">): boolean {
   if (p.driver === "grok_bot") return !p.auth_source.startsWith("env:");
-  return p.driver === "agy_acp" || p.driver === "pi_rpc" || (CLI_LOGIN_DRIVERS.has(p.driver) && p.auth_source === "cli/none");
+  return (
+    p.driver === "agy_acp" ||
+    p.driver === "pi_rpc" ||
+    p.driver === "omp_rpc" ||
+    (CLI_LOGIN_DRIVERS.has(p.driver) && p.auth_source === "cli/none")
+  );
 }
 
 /** Whether the dashboard can run this instance's sign-in itself, with no terminal. */

@@ -572,17 +572,21 @@ pub struct ProviderLoginArgs {
     #[arg(long, value_name = "VAR")]
     pub env: Option<String>,
 
-    /// Run the CLI's own interactive sign-in (`agy acp --login`, `codex login`, `grok login`, `pi auth login`, or `/login` in a `codebuddy` session) instead of storing an API key.
+    /// Run the CLI's own sign-in (`agy acp --login`, `codex login`, `grok login`, `codebuddy --acp` `authenticate`, `pi auth login`, or `omp login`) instead of storing an API key.
     #[arg(long)]
     pub cli: bool,
 
-    /// For a Pi instance, the provider Pi signs in to (`pi auth login <provider>`: `google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `deepseek`, …; default `google-ai-ultra`).
-    #[arg(long, value_name = "PROVIDER")]
+    /// For a Pi or Oh My Pi instance, the provider it signs in to (`pi auth login <provider>`, `omp login <provider>`: `google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `deepseek`, …; default `google-ai-ultra`).
+    #[arg(long, visible_alias = "omp-provider", value_name = "PROVIDER")]
     pub pi_provider: Option<String>,
 
-    /// For a Pi instance, save an API key at Pi's own prompt (`pi auth login <provider> --api-key`).
+    /// For a Pi or Oh My Pi instance, save an API key at the CLI's own prompt (`pi auth login <provider> --api-key`).
     #[arg(long)]
     pub pi_api_key: bool,
+
+    /// For a CodeBuddy instance, the site it signs in to: `internal` (`cn`, the default), `external` (`intl`), `iOA` or `selfhosted`.
+    #[arg(long, value_name = "SITE")]
+    pub codebuddy_site: Option<String>,
 
     /// Sign in without a browser on this computer: a device code (`codex login --device-auth`, `grok login --device-auth`) or Pi's `--no-browser` flow.
     #[arg(long)]
@@ -591,19 +595,6 @@ pub struct ProviderLoginArgs {
     /// Skip the test after signing in (a failing test disables the instance).
     #[arg(long)]
     pub no_test: bool,
-
-    /// Dashboard sign-in session to report each step to (set by the gateway).
-    #[arg(long, hide = true, value_name = "ID")]
-    pub session: Option<String>,
-
-    /// The `agy` binary the gateway runs (set by the gateway).
-    #[arg(long, hide = true, value_name = "PATH")]
-    pub agy_bin: Option<std::path::PathBuf>,
-
-    /// The proxy the gateway runs instances with, `off` for none (set by the gateway, through
-    /// the environment so that it never shows in a process listing).
-    #[arg(long, hide = true, env = "LIFTGATE_GATEWAY_PROXY", value_name = "URL")]
-    pub gateway_proxy: Option<String>,
 }
 
 #[derive(Clone, Debug, Args)]

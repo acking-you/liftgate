@@ -1,6 +1,7 @@
 use super::*;
 use crate::host_prompt_trace::{
-    CodeBuddyTurn, CodexTurn, GrokTurn, PiTurn, codebuddy_trace, codex_trace, grok_trace, pi_trace,
+    CodeBuddyTurn, CodexTurn, GrokTurn, PiTurn, codebuddy_trace, codex_trace, grok_trace,
+    omp_trace, pi_trace,
 };
 
 pub(super) fn execute_stateful_dialect_turn(
@@ -18,6 +19,7 @@ pub(super) fn execute_stateful_dialect_turn(
         ProviderDriverKind::GrokAcp => StatefulDialect::GrokAcp,
         ProviderDriverKind::CodeBuddyAcp => StatefulDialect::CodeBuddyAcp,
         ProviderDriverKind::PiRpc => StatefulDialect::PiRpc,
+        ProviderDriverKind::OmpRpc => StatefulDialect::OmpRpc,
         _ => {
             let err = GatewayError::NotFound {
                 resource: resolved.profile.id.as_str().to_owned(),
@@ -132,7 +134,7 @@ pub(super) fn execute_stateful_dialect_turn(
         env,
         env_remove,
         max_line_bytes: cfg.limits.max_line_bytes().get(),
-        framing: if dialect == StatefulDialect::PiRpc {
+        framing: if matches!(dialect, StatefulDialect::PiRpc | StatefulDialect::OmpRpc) {
             RpcFraming::PiJsonl
         } else {
             RpcFraming::JsonRpc
@@ -226,7 +228,8 @@ pub(super) fn execute_stateful_dialect_turn(
                     }
                     StatefulDialect::GrokAcp
                     | StatefulDialect::CodeBuddyAcp
-                    | StatefulDialect::PiRpc => {
+                    | StatefulDialect::PiRpc
+                    | StatefulDialect::OmpRpc => {
                         if let Some(rules) = build_native_api_bridge_rules(
                             &resolved.capabilities,
                             cat.orchestrator_contract(),
@@ -474,6 +477,10 @@ pub(super) fn execute_stateful_dialect_turn(
                 has_session_prompt: !session_prompt.is_empty(),
             }),
             StatefulDialect::PiRpc => pi_trace(PiTurn {
+                session_reused: initial_reused,
+                has_session_prompt: !session_prompt.is_empty(),
+            }),
+            StatefulDialect::OmpRpc => omp_trace(PiTurn {
                 session_reused: initial_reused,
                 has_session_prompt: !session_prompt.is_empty(),
             }),
@@ -1011,10 +1018,12 @@ pub(super) fn execute_stateful_dialect_turn(
         if let Some(mut fin) = run_outcome {
             // CodeBuddy lists the account's models on `session/new`: they become routable ids.
             if dialect == StatefulDialect::CodeBuddyAcp && !fin.reused {
-                publish_acp_models(
+                let (models, cli_model) = fin.session.handle.codebuddy_catalog();
+                super::codebuddy::publish_codebuddy_models(
                     &telemetry_for_worker,
                     &provider_id_for_run,
-                    fin.session.handle.acp_models(),
+                    models,
+                    cli_model,
                 );
             }
             final_delta_start = fin.delta_start;
@@ -1034,7 +1043,8 @@ pub(super) fn execute_stateful_dialect_turn(
             let mut pending_ids: Vec<String> = match &fin.outcome {
                 DialectTurnOutcome::CompletedIdle => Vec::new(),
                 DialectTurnOutcome::SuspendedCodexTools { pending }
-                | DialectTurnOutcome::SuspendedPiTools { pending } => {
+                | DialectTurnOutcome::SuspendedPiTools { pending }
+                | DialectTurnOutcome::SuspendedOmpTools { pending } => {
                     pending.iter().map(|p| p.call_id.clone()).collect()
                 }
                 DialectTurnOutcome::SuspendedAcpPrompt { pending_rpc, .. } => {
@@ -1131,38 +1141,6 @@ pub(super) fn execute_stateful_dialect_turn(
     ))
 }
 
-/// Publishes the models an ACP agent listed as the instance's discovered catalog (beside its
-/// built-in entries); an empty list keeps the previous one.
-fn publish_acp_models(
-    telemetry: &TelemetryHub,
-    provider_id: &str,
-    models: Vec<(String, Option<String>)>,
-) {
-    if models.is_empty() {
-        return;
-    }
-    let Ok(id) = ProviderId::try_new(provider_id) else {
-        return;
-    };
-    let entries = discovered_to_entries(
-        ProviderDriverKind::CodeBuddyAcp,
-        models
-            .into_iter()
-            .map(
-                |(id, display_name)| liftgate_provider_http::codecs::DiscoveredHttpModel {
-                    id,
-                    display_name,
-                    context_window_tokens: None,
-                    max_output_tokens: None,
-                },
-            )
-            .collect(),
-    );
-    telemetry
-        .provider_registry()
-        .set_discovered_models(&id, entries);
-}
-
 /// The gateway error for a turn a stateful CLI failed with a typed reason. A refusal that names
 /// only some models (a CodeBuddy `quota` with its model, used up or not) stays scoped to the served
 /// model, with its own reset as the retry time, so routing cools that model alone.
@@ -1213,6 +1191,10 @@ pub(super) fn upstream_failure(
         },
         UpstreamFailure::Connection => AcpError::UpstreamFailed {
             class: ErrorClass::Connection,
+            detail,
+        },
+        UpstreamFailure::ModelUnavailable => AcpError::UpstreamFailed {
+            class: ErrorClass::ModelUnavailable,
             detail,
         },
     }

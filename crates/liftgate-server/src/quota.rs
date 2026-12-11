@@ -111,8 +111,8 @@ pub(crate) static WARMUP: std::sync::LazyLock<bool> =
 
 /// Asks a local CLI whether it is signed in (`codex login status`, `grok whoami`), started like a
 /// turn of `profile`, enabled or not: a test decides whether a disabled instance may be enabled
-/// again. `None` when there is nothing to ask: an API-key login, an HTTP provider, or agy (whose
-/// sign-in shows only in a session starting).
+/// again. `None` when there is nothing to ask: an API-key login, an HTTP provider, agy (whose
+/// sign-in shows only in a session starting), or Oh My Pi (whose probe lists its models).
 pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
     state: &crate::routes::AppState<B>,
     profile: &ProviderProfileConfig,
@@ -121,6 +121,10 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
     let registry = state.telemetry.provider_registry();
     let proxy = registry.effective_proxy_for(profile);
     let (driver, probe) = probe_for(&registry, &ctx, profile, proxy.as_ref())?;
+    // Oh My Pi's probe has just listed its models, which is all its check would ask again.
+    if matches!(driver, QuotaDriver::Omp(_)) {
+        return None;
+    }
     liftgate_provider_quota::check_sign_in(driver, &probe).await
 }
 
@@ -128,7 +132,7 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
 pub(crate) enum PlannedQuotaProbe {
     Cli {
         driver: QuotaDriver,
-        probe: QuotaProbe,
+        probe: Box<QuotaProbe>,
     },
     /// A Grok Bot instance over Connect RPC; without a config it signs in with an environment
     /// token, which has no plan quota.
@@ -168,7 +172,9 @@ impl PlannedQuotaProbe {
     ) -> PendingQuota {
         let cache = registry.quota_cache();
         match self {
-            Self::Cli { driver, probe } => cache.begin(provider_id, driver, probe, force, deadline),
+            Self::Cli { driver, probe } => {
+                cache.begin(provider_id, driver, *probe, force, deadline)
+            }
             Self::GrokBot { config, key, .. } => {
                 let registry = Arc::clone(registry);
                 cache.begin_external(provider_id, &key, force, deadline, move || async move {
@@ -206,7 +212,10 @@ pub(crate) fn plan_quota_probe(
     }
     if profile.driver != ProviderDriverKind::GrokBot {
         let (driver, probe) = probe_for(registry, ctx, profile, proxy)?;
-        return Some(PlannedQuotaProbe::Cli { driver, probe });
+        return Some(PlannedQuotaProbe::Cli {
+            driver,
+            probe: Box::new(probe),
+        });
     }
     if matches!(profile.auth, ApiKeySource::Env { .. }) {
         return Some(PlannedQuotaProbe::GrokBot {
@@ -512,6 +521,10 @@ fn build_probe(
             stateful_child_env(profile, None, proxy, data_dir),
             Vec::new(),
         ),
+        QuotaDriver::Omp(_) => (
+            stateful_child_env(profile, None, proxy, data_dir),
+            crate::provider_runtime::inherited_key_envs(profile, None, data_dir),
+        ),
     };
     // An isolated agy instance reads the quota of its own sign-in, in its own home. Where it
     // has none, or its arguments choose a directory `agy usage` cannot be pointed at, the read
@@ -536,9 +549,16 @@ fn build_probe(
         Some(AgySignIn::Own(home)) => Some(home),
         Some(AgySignIn::Shared | AgySignIn::Unavailable) | None => None,
     };
+    // Oh My Pi is found where a turn finds it: on `PATH`, else where its installers put it.
+    let installed_at = if matches!(driver, QuotaDriver::Omp(_)) && profile.command.is_none() {
+        liftgate_executable_path::omp_install_paths()
+    } else {
+        Vec::new()
+    };
     QuotaProbe {
         login,
         program,
+        installed_at,
         args,
         cwd: ctx.cwd.clone(),
         env: env_set,

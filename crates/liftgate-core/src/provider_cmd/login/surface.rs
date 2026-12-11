@@ -86,11 +86,25 @@ impl Surface<'_> {
 
     /// Shows the person the page a browser sign-in waits on.
     pub(super) fn show_browser_login(&mut self, session: &Session, id: &str, url: &str) {
+        self.show_browser_login_with_policy(session, id, url, true, 0);
+    }
+
+    /// Shows the person the page a browser sign-in waits on, optionally suppressing a local
+    /// browser launch (`--no-browser`) and recording how long challenge setup took.
+    pub(super) fn show_browser_login_with_policy(
+        &mut self,
+        session: &Session,
+        id: &str,
+        url: &str,
+        allow_open_browser: bool,
+        challenge_ms: u64,
+    ) {
         match self {
             Self::Terminal {
                 on_browser_login, ..
             } => {
-                let browser_opened = !cfg!(test) && crate::daemon::open_browser(url).is_ok();
+                let browser_opened =
+                    allow_open_browser && !cfg!(test) && crate::daemon::open_browser(url).is_ok();
                 if let Some(hook) = on_browser_login {
                     hook(&BrowserLoginPrompt {
                         provider_id: id,
@@ -102,7 +116,7 @@ impl Surface<'_> {
             Self::Dashboard { .. } => session.update(|status| {
                 status.auth_url = Some(url.to_owned());
                 status.metrics.auth_url_emitted = true;
-                status.metrics.phases.challenge_ready_ms = Some(0);
+                status.metrics.phases.challenge_ready_ms = Some(challenge_ms);
             }),
         }
     }

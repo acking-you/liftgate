@@ -70,6 +70,7 @@ export type ProviderDriverKind =
   | "codebuddy_acp"
   | "grok_bot"
   | "pi_rpc"
+  | "omp_rpc"
   | (string & {});
 
 export type ProviderFamily = "stateful_session" | "stateless_http" | (string & {});
@@ -79,6 +80,7 @@ export type UpstreamWireProtocol =
   | "app_server_session"
   | "grok_bot_rpc"
   | "pi_rpc_session"
+  | "omp_rpc_session"
   | "openai_responses"
   | "anthropic_messages"
   | "google_generate_content"
@@ -386,8 +388,26 @@ export interface PiAuthProviderEntry {
   sample_models: string[];
 }
 
+/** What the gateway's host has of Pi, Oh My Pi and Node.js, sent when the CLI asked about cannot run. */
+export interface PiSetup {
+  /** The `pi` found, when it is older than `min_pi_version`. */
+  pi_version?: string | null;
+  min_pi_version: string;
+  node_version?: string | null;
+  min_node_version: string;
+  node_runs_pi: boolean;
+  omp_installed: boolean;
+  node_upgrade_command: string;
+  pi_install_command: string;
+  pi_install_command_alt?: string | null;
+  omp_install_command: string;
+  omp_install_command_alt: string;
+}
+
 export interface PiCatalogResponse {
-  pi_installed: boolean;
+  /** Whether the host can run the CLI (`pi` 1.9 or later, or `omp`). */
+  installed: boolean;
+  setup?: PiSetup | null;
   providers: PiAuthProviderEntry[];
   connected_providers: string[];
 }

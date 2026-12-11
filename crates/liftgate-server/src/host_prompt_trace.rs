@@ -304,3 +304,39 @@ pub(crate) fn pi_trace(turn: PiTurn) -> ProviderHostPromptTrace {
         effective_system_bytes: 0,
     }
 }
+
+/// `omp --mode rpc` runs as Pi does ([`pi_trace`]), with its own tools, LSP, PTY, extensions,
+/// skills, rules, context files, title generation, prewalk and `report_issue` off, the system
+/// prompt replaced through the bridge and the caller's tools registered with `set_host_tools`.
+/// What it still adds is its date and working-directory reminder before the first user turn.
+pub(crate) fn omp_trace(turn: PiTurn) -> ProviderHostPromptTrace {
+    let mut suppressed_or_neutralized = vec![
+        "CLI flags off: --no-session, --tools \"\", --no-lsp, --no-pty, --no-extensions, --no-skills, --no-rules, --no-context-files, --no-title, --no-prewalk, PI_AUTO_QA=0".to_owned(),
+        "Settings off for the run (`--config`): magic keywords, retries and model fallback, cache warming, idle compaction".to_owned(),
+        "Prompt text escaped: no slash command runs, no `@path` is read into the prompt".to_owned(),
+    ];
+    if turn.has_session_prompt {
+        suppressed_or_neutralized.push(
+            "Default Oh My Pi coding-assistant prompt replaced (`before_agent_start` → `systemPrompt`)"
+                .to_owned(),
+        );
+    }
+    ProviderHostPromptTrace {
+        driver: ProviderDriverKind::OmpRpc,
+        agent_name: Some("omp".to_owned()),
+        session_wire_field: if turn.has_session_prompt {
+            "/lg_sync + before_agent_start → systemPrompt"
+        } else {
+            "omp --mode rpc (default prompt)"
+        }
+        .to_owned(),
+        host_components: vec![
+            "Native RPC host tools (`set_host_tools` + `host_tool_call` / `host_tool_result`)"
+                .to_owned(),
+            "Date and working-directory reminder (`<system-reminder>` before the first user turn)"
+                .to_owned(),
+        ],
+        suppressed_or_neutralized,
+        ..pi_trace(turn)
+    }
+}

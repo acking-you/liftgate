@@ -49,6 +49,7 @@ Liftgate 是运行在本机的网关，位于编码智能体（Harness）与其�
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Bot** | `grok-bot` | Grok Bot 桌面应用或 Cursor 的登录（[说明](docs/providers.zh-CN.md#内置-provider)） |
 | <img src="assets/readme/codebuddy.svg" width="18" alt=""> | **CodeBuddy** | `codebuddy` | 你的 WorkBuddy / CodeBuddy 订阅，经官方 `codebuddy --acp`（[说明](docs/providers.zh-CN.md#codebuddyworkbuddy-套餐)） |
 | <img src="assets/readme/pi.svg" width="18" alt=""> | **Pi** | `pi` | Pi 登录的任何账号（Google AI Ultra、ChatGPT、Claude、Copilot、Token Plan、API Key），经官方 `pi --mode rpc`（[说明](docs/providers.zh-CN.md#pipi---mode-rpc)） |
+| <img src="assets/readme/omp.svg" width="18" alt=""> | **Oh My Pi** | `omp` | Oh My Pi 登录的任何账号（Google AI Ultra、ChatGPT、Claude、Copilot、Cursor、Token Plan、API Key），经官方 `omp --mode rpc`（[说明](docs/providers.zh-CN.md#oh-my-piomp---mode-rpc)） |
 | <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> <img src="assets/readme/gemini.svg" width="18" alt=""> | **OpenAI · Anthropic · Gemini** | `openai` · `anthropic` · `gemini` | 你的 API 密钥 |
 | | **兼容端点**（vLLM、LM Studio、代理） | 自定义 id | `lg provider add <id> --driver openai --endpoint …` |
 
@@ -56,7 +57,7 @@ Liftgate 是运行在本机的网关，位于编码智能体（Harness）与其�
 
 ## 为什么用 Liftgate
 
-- **订阅变成安全的 API。** Liftgate 像编辑器一样驱动 Antigravity、Codex、Grok Build、CodeBuddy 或 Pi 订阅的官方智能体 CLI：凭据留在 CLI 内部，CLI 运行在空目录里，工具调用在 Harness 中按其自身权限执行，全程不做逆向（[为什么是 ACP](docs/architecture.md#why-acp)）。
+- **订阅变成安全的 API。** Liftgate 像编辑器一样驱动 Antigravity、Codex、Grok Build、CodeBuddy、Pi 或 Oh My Pi 订阅的官方智能体 CLI：凭据留在 CLI 内部，CLI 运行在空目录里，工具调用在 Harness 中按其自身权限执行，全程不做逆向（[为什么是 ACP](docs/architecture.md#why-acp)）。
 - **每个模型在每个 Harness 中都以最佳状态运行。** 精简提示词、工具入口、Code Mode 引导与修复，并处理各 Provider 的特殊要求（Anthropic 缓存断点、Gemini 思考签名、`previous_response_id`）。`@passthrough` 原样转发上下文，方便对比。
 - **全链路追踪驱动持续进化。** 每次工具调用、每个失败轮次都会记录；按需还能保存每一轮的原始输入、改写结果和上游实际收到的内容。这些记录（尤其是失败记录）就是下一轮优化的依据（[监控面板](docs/usage.zh-CN.md#监控面板)）。
 - **路由由你决定，也看得见。** 按权重、顺序、负载或剩余额度把多个订阅、密钥或账号并成池，在你指定的错误类别（如 `quota_exhausted`）上兜底，按 Harness 绑定路由图，改动提交后才生效，每个请求都可追踪。没有设置兜底时，`429` 原样返回。智能体也能通过 REST 或 MCP 调整自己的路由（[路由 API](docs/api.md#routing-api)）。

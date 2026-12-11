@@ -180,6 +180,93 @@ for raw in sys.stdin:
     std::fs::write(&pi_script, pi_py).unwrap();
     std::fs::set_permissions(&pi_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    // `omp --mode rpc`, as Oh My Pi 19 answers: the caller's tools through `set_host_tools` and
+    // `host_tool_call` / `host_tool_result`, `/lg_sync` only with the token of its environment,
+    // every prompt ended by its own `prompt_result` (with a `session_settled` after a run), and
+    // Liftgate's own `agy` provider refused.
+    let omp_script = tmp_dir.join("omp_mock.py");
+    let omp_spawns = tmp_dir.join("omp_spawns.txt");
+    let omp_turns = tmp_dir.join("omp_turns.log");
+    let omp_py = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+token = os.environ.get("LIFTGATE_PI_SYNC_TOKEN", "")
+started_right = os.environ.get("PI_AUTO_QA") == "0" and "--tools" in sys.argv
+argv_ok = bool(token) and started_right and all(token not in a for a in sys.argv)
+with open({spawns_lit}, "a") as sf:
+    sf.write("1\n")
+turn_idx = 0
+registered_tools = []
+def send(rec):
+    sys.stdout.write(json.dumps(rec) + "\n")
+    sys.stdout.flush()
+def respond(mid, cmd, data=None, ok=True):
+    rec = {{"id": mid, "type": "response", "command": cmd, "success": ok}}
+    if data is not None:
+        rec["data"] = data
+    if not ok:
+        rec["error"] = "refused"
+    send(rec)
+def answer(prompt_id, text, usage):
+    send({{"type": "message_update", "assistantMessageEvent": {{"type": "text_delta", "delta": text}}}})
+    send({{"type": "message_end", "message": {{"role": "assistant", "stopReason": "stop", "usage": usage}}}})
+    send({{"type": "prompt_result", "id": prompt_id, "agentInvoked": True, "status": "completed", "sessionSettled": True}})
+    send({{"type": "session_settled"}})
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    ty = msg.get("type", "")
+    mid = msg.get("id")
+    if ty == "get_available_models":
+        respond(mid, ty, {{"models": [
+            {{"id": "gemini-4-carbon", "name": "Loopback", "provider": "agy"}},
+            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "contextWindow": 1048576, "maxTokens": 65536}}]}})
+    elif ty == "get_state":
+        respond(mid, ty, {{"sessionId": "omp_live", "model": {{"provider": "agy", "id": "gemini-4-carbon"}}}})
+    elif ty == "set_thinking_level":
+        respond(mid, ty)
+    elif ty == "set_model":
+        respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
+    elif ty == "get_available_commands":
+        respond(mid, ty, {{"commands": [{{"name": "model", "source": "builtin"}}, {{"name": "lg_sync", "source": "extension"}}]}})
+    elif ty == "negotiate_protocol":
+        respond(mid, ty, {{"protocolVersion": msg.get("protocolVersion")}})
+    elif ty == "set_event_filter":
+        respond(mid, ty, {{"events": None, "messageUpdates": msg.get("messageUpdates")}})
+    elif ty == "set_host_tools":
+        registered_tools = msg.get("tools", [])
+        ok = all(t.get("loadMode") == "essential" for t in registered_tools)
+        respond(mid, ty, {{}}, ok)
+    elif ty == "prompt":
+        txt = msg.get("message", "")
+        if txt.startswith("/lg_sync "):
+            payload = json.loads(txt[len("/lg_sync "):])
+            if argv_ok and payload.get("token") == token:
+                with open({turns_lit}, "a") as tf:
+                    tf.write("SYSTEM:" + json.dumps(payload.get("systemPrompt")) + "\n")
+                send({{"type": "extension_ui_request", "id": "ack", "method": "notify", "message": json.dumps({{"liftgate_sync": payload.get("nonce"), "ok": True}})}})
+            respond(mid, ty)
+            send({{"type": "prompt_result", "id": mid, "agentInvoked": False, "status": "completed", "sessionSettled": True}})
+            continue
+        turn_idx += 1
+        last_prompt_id = mid
+        with open({turns_lit}, "a") as tf:
+            tf.write(f"TURN_{{turn_idx}}:" + json.dumps(txt) + "\n")
+        respond(mid, ty)
+        if turn_idx == 1:
+            assert any(t.get("name") == "read_file" for t in registered_tools)
+            send({{"type": "host_tool_call", "id": "host-1", "toolCallId": "call_omp_1", "toolName": "read_file", "arguments": {{"path": "Cargo.toml"}}}})
+        else:
+            answer(mid, "OMP Turn 3 delta OK: " + txt, {{"input": 50, "output": 20, "cacheRead": 500, "cacheWrite": 0, "totalTokens": 570}})
+    elif ty == "host_tool_result" and msg.get("id") == "host-1":
+        blocks = msg.get("result", {{}}).get("content", [])
+        out_txt = blocks[0].get("text", "") if blocks else ""
+        answer(last_prompt_id, "OMP resumed: " + out_txt, {{"input": 80, "output": 30, "cacheRead": 200, "cacheWrite": 0, "totalTokens": 310}})
+"#,
+        spawns_lit = serde_json::to_string(&omp_spawns.to_string_lossy().into_owned()).unwrap(),
+        turns_lit = serde_json::to_string(&omp_turns.to_string_lossy().into_owned()).unwrap(),
+    );
+    std::fs::write(&omp_script, omp_py).unwrap();
+    std::fs::set_permissions(&omp_script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let mut reg_cfg = ProviderRegistryConfig::default();
     let mut codex_prof = ProviderProfileConfig::builtin(
         ProviderId::try_new("codex-app-server").unwrap(),
@@ -199,6 +286,11 @@ for raw in sys.stdin:
     let mut pi_prof = ProviderProfileConfig::builtin(ProviderId::pi(), ProviderDriverKind::PiRpc);
     pi_prof.command = Some(pi_script);
     reg_cfg.upsert(pi_prof);
+
+    let mut omp_prof =
+        ProviderProfileConfig::builtin(ProviderId::omp(), ProviderDriverKind::OmpRpc);
+    omp_prof.command = Some(omp_script);
+    reg_cfg.upsert(omp_prof);
 
     let limits = GatewayLimits::default();
     let mcp_server = LoopbackMcpServer::bind(limits.max_body_bytes(), limits.channel_capacity())
@@ -240,6 +332,7 @@ for raw in sys.stdin:
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
     }]);
 
+    let mut last_response_id = String::new();
     for (route_prefix, model_name, expected_resume_prefix, expected_turn3_prefix, other) in [
         (
             "/p/codex-app-server/v1/responses",
@@ -262,6 +355,13 @@ for raw in sys.stdin:
             "Pi Turn 3 delta OK: Summarize workspace",
             "grok-acp",
         ),
+        (
+            "/p/omp/v1/responses",
+            "gemini-4-carbon",
+            "OMP resumed: [workspace]",
+            "OMP Turn 3 delta OK: Summarize workspace",
+            "pi",
+        ),
     ] {
         let r1 = router
             .clone()
@@ -274,6 +374,7 @@ for raw in sys.stdin:
                         json!({
                             "model": model_name,
                             "stream": false,
+                            "instructions": "Answer in one line.",
                             "input": "Read Cargo.toml",
                             "tools": tool_decl
                         })
@@ -283,9 +384,10 @@ for raw in sys.stdin:
             )
             .await
             .unwrap();
-        assert_eq!(r1.status(), StatusCode::OK);
+        let st1 = r1.status();
         let b1: Value =
             serde_json::from_slice(&to_bytes(r1.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(st1, StatusCode::OK, "{route_prefix}: {b1}");
         let r1_id = b1["id"].as_str().unwrap().to_owned();
         let fc = b1["output"]
             .as_array()
@@ -359,6 +461,7 @@ for raw in sys.stdin:
             b3.to_string().contains(expected_turn3_prefix),
             "Turn 3 did not send clean delta on warm session for {route_prefix}: {b3}"
         );
+        last_response_id = b3["id"].as_str().unwrap().to_owned();
     }
 
     assert_eq!(
@@ -383,6 +486,14 @@ for raw in sys.stdin:
         1,
         "pi --mode rpc must spawn exactly 1 child process across all 3 turns"
     );
+    assert_eq!(
+        std::fs::read_to_string(&omp_spawns)
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "omp --mode rpc must spawn exactly 1 child process across all 3 turns"
+    );
 
     let codex_turn_log = std::fs::read_to_string(&codex_turns).unwrap();
     assert!(codex_turn_log.contains("TURN_2:\"Summarize workspace\""));
@@ -390,4 +501,53 @@ for raw in sys.stdin:
     assert!(grok_turn_log.contains("PROMPT_2:\"Summarize workspace\""));
     let pi_turn_log = std::fs::read_to_string(&pi_turns).unwrap();
     assert!(pi_turn_log.contains("TURN_2:\"Summarize workspace\""));
+    let omp_turn_log = std::fs::read_to_string(&omp_turns).unwrap();
+    assert!(omp_turn_log.contains("TURN_2:\"Summarize workspace\""));
+    // The caller's system prompt reached the bridge through a `/lg_sync` it acknowledged.
+    assert!(
+        omp_turn_log.contains("Answer in one line."),
+        "{omp_turn_log}"
+    );
+
+    // A `<provider>/<id>` Oh My Pi no longer lists is refused, on the warm session and on a new
+    // one alike: never answered by another account's model under that name.
+    for (previous, spawned) in [(Some(last_response_id), 1), (None, 2)] {
+        let mut body = json!({
+            "model": "signed-out/gemini-4-carbon",
+            "stream": false,
+            "input": "Still there?"
+        });
+        if let Some(previous) = previous {
+            body["previous_response_id"] = json!(previous);
+        }
+        let stale = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/p/omp/v1/responses")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = stale.status();
+        let answer: Value =
+            serde_json::from_slice(&to_bytes(stale.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+        assert_eq!(answer["error"]["code"], "model_not_found", "{answer}");
+        assert_eq!(
+            std::fs::read_to_string(&omp_spawns)
+                .unwrap()
+                .lines()
+                .count(),
+            spawned
+        );
+    }
+    assert!(
+        !std::fs::read_to_string(&omp_turns)
+            .unwrap()
+            .contains("Still there?")
+    );
 }

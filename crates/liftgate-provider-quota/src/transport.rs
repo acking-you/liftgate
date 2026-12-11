@@ -38,8 +38,9 @@ const METHOD_NOT_FOUND: i64 = -32601;
 static LOOKUPS: Semaphore = Semaphore::const_new(2);
 
 /// The program a probe runs: a path as given, or a bare name found on the `PATH` the child
-/// gets, the way a shell would (Windows `exe`/`cmd`/`bat` shims too). Searching never runs on
-/// an async worker. A name found nowhere fails as not installed.
+/// gets, the way a shell would (Windows `exe`/`cmd`/`bat` shims too), else where the probe says
+/// its installers put it. Searching never runs on an async worker. A name found nowhere fails as
+/// not installed.
 async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaError> {
     let timed_out = || QuotaError::Timeout {
         after: probe.limits.timeout,
@@ -49,6 +50,7 @@ async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaE
     }
     let search = child_path(probe);
     let name = probe.program.clone();
+    let installed_at = probe.installed_at.clone();
     let permit = timeout_at(deadline, LOOKUPS.acquire())
         .await
         .map_err(|_elapsed| timed_out())?
@@ -57,7 +59,9 @@ async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaE
     let lookup = tokio::task::spawn_blocking(move || {
         // Held until the search is over, even when its caller gave up.
         let _permit = permit;
-        search.and_then(|search| find_on_path(&name, &search, cfg!(windows)))
+        search
+            .and_then(|search| find_on_path(&name, &search, cfg!(windows)))
+            .or_else(|| installed_at.into_iter().find(|file| file.is_file()))
     });
     match timeout_at(deadline, lookup).await {
         Ok(Ok(Some(found))) => Ok(found),
@@ -347,6 +351,7 @@ impl RpcSession {
             StatefulRpcError::Spawn { program, source } => QuotaError::Spawn { program, source },
             StatefulRpcError::ProcessGroup(source) => QuotaError::ProcessGroup(source),
             StatefulRpcError::ChannelClosed => QuotaError::ChannelClosed,
+            StatefulRpcError::OutputTooLarge { limit } => QuotaError::OutputTooLarge { limit },
             StatefulRpcError::Json(source) => QuotaError::Malformed {
                 what: method,
                 fault: Some(JsonFault::of(&source)),
