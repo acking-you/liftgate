@@ -166,7 +166,7 @@ function InFlight({ task, probe, onOpen }: { task: TaskSnapshot; probe: boolean;
 }
 
 export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
-  const { client, baseUrl, snapshot, lowCacheRecords, toolCalls } = useGateway();
+  const { client, baseUrl, snapshot, lowCacheRecords, toolCalls, toolCallsStatus } = useGateway();
   const { m } = useI18n();
   const t = m.overview;
   const [filter, setFilter] = useState<TaskFilter>(loadTaskFilter);
@@ -222,7 +222,8 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
   const failed = metrics?.failed_requests ?? 0;
   const outcomes = useMemo(() => toolOutcomesByTask(toolCalls), [toolCalls]);
   const recentSummary = useMemo(() => summarizeTasks(recentTasks, outcomes), [recentTasks, outcomes]);
-  // Today's tool calls among the records this page holds, for the link to the Tool calls page.
+  // Today's tool calls among the records the gateway still keeps. The buffer drops calls below
+  // `oldest_seq`, so this is not a daily total, and the card says so.
   const toolsToday = useMemo(() => {
     let calls = 0;
     let failures = 0;
@@ -504,9 +505,19 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
               <span className="min-w-0 flex-1">
                 <span className="block text-[12px] text-fg-3">{t.tools.title}</span>
                 <span className="mt-0.5 flex flex-wrap items-baseline gap-x-3 text-[13px]">
-                  <span className="lg-num font-semibold text-fg">{t.tools.today(formatNumber(toolsToday.calls))}</span>
-                  {toolsToday.failures > 0 && (
-                    <span className="lg-num text-err">{t.tools.failures(formatNumber(toolsToday.failures))}</span>
+                  {toolCallsStatus === "ready" ? (
+                    <>
+                      <span className="lg-num font-semibold text-fg">
+                        {t.tools.today(formatNumber(toolsToday.calls))}
+                      </span>
+                      {toolsToday.failures > 0 && (
+                        <span className="lg-num text-err">{t.tools.failures(formatNumber(toolsToday.failures))}</span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-fg-3">
+                      {toolCallsStatus === "loading" ? t.tools.loading : t.tools.loadFailed}
+                    </span>
                   )}
                 </span>
                 <span className="mt-0.5 block text-[11.5px] text-fg-3">
