@@ -686,6 +686,14 @@ impl CliEnv {
             for var in liftgate_provider_instances::state_dir_vars(profile.driver) {
                 set.push(((*var).to_owned(), dir.display().to_string()));
             }
+            // A sign-in of its own: a key exported in this shell must not stand in for it.
+            remove.extend(
+                profile
+                    .driver
+                    .child_api_key_envs()
+                    .iter()
+                    .map(|name| (*name).to_owned()),
+            );
         }
         for &key in liftgate_proxy_env::OUTBOUND_PROXY_ENV_KEYS {
             if let Some(proxy) = proxy {

@@ -155,6 +155,8 @@ pub struct StdioSpawnConfig {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vec<(String, String)>,
+    /// Inherited variables the child must not see.
+    pub env_remove: Vec<String>,
     pub max_line_bytes: usize,
 }
 
@@ -234,6 +236,9 @@ impl StdioRpcPeer {
             .stderr(Stdio::null())
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_PAGER", "cat");
+        for k in &cfg.env_remove {
+            cmd.env_remove(k);
+        }
         for (k, v) in &cfg.env {
             cmd.env(k, v);
         }

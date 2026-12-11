@@ -57,7 +57,7 @@ pub(super) fn cleanup_session_journal(
         DesktopSessionPayload::CodexProfile { session_dir, .. }
         | DesktopSessionPayload::CodexApp { session_dir, .. } => {
             let home = session_dir.join("codex-home");
-            if liftgate_codex_home::is_redirected(&[session_dir, &home]) {
+            if liftgate_home_links::is_redirected(&[session_dir, &home]) {
                 return Err(CliError::StateIo {
                     path: home,
                     source: std::io::Error::other("expected a physical Liftgate profile directory"),

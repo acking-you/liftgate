@@ -8,15 +8,13 @@
 //! rewrites the file itself while it runs, so nothing is written while it does. `--print`, with
 //! or without `--uninstall`, writes nothing and shows the result with every credential hidden.
 
-use std::collections::HashMap;
-
-use liftgate_workbuddy_home::{Build, LAUNCH_HARNESS, ModelsSync};
+use liftgate_workbuddy_home::{Build, LAUNCH_HARNESS};
 
 use super::{ConfigSyncOutcome, ConfigSyncTargetResult};
-use crate::cli::{ConfigArgs, PLACEHOLDER_API_KEY, normalize_optional_api_key};
+use crate::cli::ConfigArgs;
 use crate::daemon::ensure_gateway_ready_for_provider_target;
 use crate::desktop::{
-    catalog_efforts, catalog_models, find_running_desktop_pids, native_workbuddy_home,
+    config_target, find_running_desktop_pids, gateway_entries, native_workbuddy_home,
     workbuddy_kind,
 };
 use crate::error::CliError;
@@ -31,10 +29,7 @@ pub(super) async fn config_workbuddy(
     args: &ConfigArgs,
     build: Build,
 ) -> Result<ConfigSyncOutcome, CliError> {
-    let target_name = match build {
-        Build::China => "workbuddy",
-        Build::International => "workbuddy-ai",
-    };
+    let target_name = config_target(build);
     let native_home = native_workbuddy_home(build)?;
     let models_path = native_home.join(MODELS_FILE);
     let result = |action, rendered_preview, primary_model| ConfigSyncOutcome {
@@ -97,38 +92,19 @@ pub(super) async fn config_workbuddy(
     )
     .await?;
     target.launch = Some(format!("{LAUNCH_HARNESS}/{CONFIG_LAUNCH}"));
-
-    let scope = target.scope_path();
-    let discovered = target.client.fetch_models_in(&scope).await?;
-    let efforts = match target
-        .client
-        .fetch_codex_catalog_json_in(&scope, &target.default_model, None)
-        .await
-    {
-        Ok(body) => catalog_efforts(&body),
-        Err(_) => HashMap::new(),
-    };
-    let models = catalog_models(&discovered, &efforts);
-    let api_key = normalize_optional_api_key(target.api_key.as_deref())
-        .unwrap_or_else(|| PLACEHOLDER_API_KEY.to_owned());
-    let url = format!("{}/v1", target.scoped_base_url().trim_end_matches('/'));
-    let sync = ModelsSync {
-        url: &url,
-        api_key: &api_key,
-        models: &models,
-    };
+    let entries = gateway_entries(&target).await?;
 
     if args.print {
         // Redacted: the file may hold other providers' keys besides the gateway's.
-        let preview = liftgate_workbuddy_home::preview_models(&native_home, &sync)?;
+        let preview = liftgate_workbuddy_home::preview_models(&native_home, &entries.sync())?;
         let rendered = serde_json::to_string_pretty(&preview).unwrap_or_default();
         return Ok(result("printed", Some(rendered), None));
     }
-    let synced = liftgate_workbuddy_home::sync_models(&native_home, &sync)?;
+    let synced = liftgate_workbuddy_home::sync_models(&native_home, &entries.sync())?;
     Ok(result(
         "synced",
         None,
-        Some(format!("{} models via {url}", synced.listed)),
+        Some(format!("{} models via {}", synced.listed, entries.url)),
     ))
 }
 
@@ -139,6 +115,7 @@ fn refuse_while_running(build: Build) -> Result<(), CliError> {
     }
     Err(CliError::WorkBuddyRunningForConfig {
         app: build.display_name(),
+        target: config_target(build),
         pids: running
             .iter()
             .map(u32::to_string)

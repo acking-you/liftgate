@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -88,9 +89,10 @@ fn find<'a>(file: &'a Value, id: &str) -> &'a Value {
 }
 
 #[test]
-fn history_and_assets_link_into_the_native_home_without_writing_there() {
+fn history_and_assets_link_into_the_native_home_without_touching_its_content() {
     let fx = Fixture::new();
-    for dir in ["projects", "file-history", "agents"] {
+    // `file-history` is missing: as a history directory it is created there, empty.
+    for dir in ["projects", "agents"] {
         fs::create_dir_all(fx.native.join(dir)).unwrap();
     }
     fs::write(fx.native.join("CODEBUDDY.md"), "instructions").unwrap();
@@ -124,7 +126,10 @@ fn history_and_assets_link_into_the_native_home_without_writing_there() {
     // Settings and models are the home's own, never copied.
     assert!(!home.home.join("settings.json").exists());
     assert!(!home.home.join("models.json").exists());
-    assert_eq!(native_listing(&fx.native), before);
+    let mut expected = before;
+    expected.push(("file-history".to_owned(), Vec::new()));
+    expected.sort();
+    assert_eq!(native_listing(&fx.native), expected);
 
     // A session WorkBuddy writes through the link lands in the native history.
     fs::write(home.home.join("projects").join("s.jsonl"), "{}").unwrap();
@@ -160,12 +165,13 @@ fn foreign_entries_and_unknown_keys_are_untouched_in_both_file_shapes() {
         "id": "gpt-5", "vendor": "liftgate", "url": URL, "apiKey": "old",
         "useCustomProtocol": true, "userTag": "kept"
     });
-    let models = [model("gpt-5"), model("local-qwen")];
+    let models = [model("gpt-5"), model("local-qwen"), model("o5")];
     let shapes = [
         json!([foreign, ours_before, other_vendor]),
+        // The user took Liftgate's `gpt-5` out of the picker.
         json!({
             "models": [foreign, ours_before, other_vendor],
-            "availableModels": ["local-qwen", "gpt-5", "builtin"],
+            "availableModels": ["local-qwen", "builtin"],
             "unknownTop": true
         }),
     ];
@@ -181,9 +187,10 @@ fn foreign_entries_and_unknown_keys_are_untouched_in_both_file_shapes() {
             "shape changed: {file}"
         );
         let list = entries(&file);
-        assert_eq!(list.len(), 3, "{file}");
+        assert_eq!(list.len(), 4, "{file}");
         assert_eq!(list[0], foreign);
         assert_eq!(list[2], other_vendor);
+        assert_eq!(list[3]["id"], "o5");
         let ours = &list[1];
         assert_eq!(ours["id"], "gpt-5");
         assert_eq!(ours["url"], NEXT_URL);
@@ -198,9 +205,10 @@ fn foreign_entries_and_unknown_keys_are_untouched_in_both_file_shapes() {
         );
         if let Some(top) = file.as_object() {
             assert_eq!(top["unknownTop"], true);
+            // `gpt-5` stays out; only the newly listed `o5` joins.
             assert_eq!(
                 top["availableModels"],
-                json!(["local-qwen", "gpt-5", "builtin"])
+                json!(["local-qwen", "builtin", "o5"])
             );
         }
     }
@@ -235,27 +243,31 @@ fn a_foreign_endpoint_sharing_the_keyless_placeholder_survives_relaunches() {
         assert_eq!(entries(file).len(), 3, "{file}");
     }
 
-    // A `Custom` copy WorkBuddy saved with no url is Liftgate's only by its recorded id.
+    // A `Custom` copy WorkBuddy saved with no url (and its key encrypted) is Liftgate's only by
+    // its recorded id, on a sync and on removal.
     let stripped = json!({ "models": [
-        { "id": "o4", "vendor": "Custom", "apiKey": "local-agy", "maxOutputTokens": 4_000 },
+        { "id": "o4", "vendor": "Custom", "apiKey": "enc:9f2c", "maxOutputTokens": 4_000 },
         { "id": "never-written", "vendor": "Custom", "apiKey": "local-agy" }
     ]});
     let (file, _) = merge(Some(&stripped), &keyless(NEXT_URL, &models), &written);
     assert_eq!(find(&file, "o4")["url"], NEXT_URL);
     assert_eq!(find(&file, "o4")["maxOutputTokens"], 4_000);
-    assert_eq!(
-        find(&file, "never-written"),
-        &json!({ "id": "never-written", "vendor": "Custom", "apiKey": "local-agy" })
-    );
+    let never_written = json!({ "id": "never-written", "vendor": "Custom", "apiKey": "local-agy" });
+    assert_eq!(find(&file, "never-written"), &never_written);
+    let (removed, _) = merge(Some(&stripped), &keyless("", &[]), &written);
+    assert_eq!(removed, json!({ "models": [never_written] }));
     // `--print` writes nothing and hides every key, the other endpoint's included.
     let fx = Fixture::new();
     let path = fx.native.join("models.json");
     let on_disk = json!({ "models": [
-        { "id": "mine", "vendor": "Custom", "url": "http://127.0.0.1:9/v1", "apiKey": "sk-theirs" }
+        { "id": "mine", "vendor": "Custom", "url": "http://127.0.0.1:9/v1?key=sk-query",
+          "apiKey": "sk-theirs", "headers": { "Ocp-Apim-Subscription-Key": "sk-header" } }
     ]});
     fs::write(&path, on_disk.to_string()).unwrap();
     let preview = preview_models(&fx.native, &sync(URL, &models)).unwrap();
-    assert!(!preview.to_string().contains("sk-theirs"), "{preview}");
+    for secret in ["sk-theirs", "sk-query", "sk-header"] {
+        assert!(!preview.to_string().contains(secret), "{preview}");
+    }
     assert!(!preview.to_string().contains("gateway-key"), "{preview}");
     assert_eq!(find(&preview, "mine")["apiKey"], REDACTED);
     sync_models(&fx.native, &sync(URL, &models)).unwrap();

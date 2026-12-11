@@ -11,24 +11,22 @@
 //! - `models.json` lists the gateway's models as Responses-API entries (`"api":
 //!   "openai-responses"`), merged around the user's own entries and edits ([`sync_models`]).
 //! - History and assets (`projects`, `file-history`, `plans`, `blobs`, `agents`, `plugins`,
-//!   `skills`, `commands`, `CODEBUDDY.md`) are links into the user's own config home when it has
-//!   them, so sessions started in plain WorkBuddy and in `lg wb` are listed in both. On Windows,
-//!   directories are junctions, which need no privilege; files are shared only where symbolic
-//!   links are allowed.
+//!   `skills`, `commands`, `CODEBUDDY.md`) are links into the user's own config home
+//!   (`liftgate-home-links`), so sessions started in plain WorkBuddy and in `lg wb` are listed in
+//!   both. The two history directories are created there when missing (empty, owner-only), so a
+//!   first `lg wb` session never starts a history of its own; the rest is linked once it exists.
 //! - Settings, MCP configuration and approvals are the home's own: they start empty and are
 //!   never copied, because the user's `settings.json` may carry credentials.
 //!
-//! Nothing here writes into the user's own config home: links only point into it.
+//! Apart from those two empty directories, nothing here writes into the user's own config home.
 
 #![forbid(unsafe_code)]
 
-use std::fmt::Write as _;
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use liftgate_home_links::{LinkError, Shared, is_redirected, share_all};
 use liftgate_state_file::{StateFileError, create_private_dir_all};
-use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 mod models;
@@ -42,9 +40,6 @@ pub use models::{
 pub const CONFIG_DIR_ENV: &str = "WORKBUDDY_CONFIG_DIR";
 /// The CodeBuddy Code CLI's own variable, which WorkBuddy reads when [`CONFIG_DIR_ENV`] is unset.
 pub const CODEBUDDY_CONFIG_DIR_ENV: &str = "CODEBUDDY_CONFIG_DIR";
-/// Set in the WorkBuddy child of `lg wb` to the user's own config home, which
-/// [`CONFIG_DIR_ENV`] no longer names there.
-pub const SOURCE_HOME_ENV: &str = "LIFTGATE_WORKBUDDY_SOURCE_HOME";
 /// The harness name of `lg wb`'s launch scope (`/l/workbuddy/<launch>`).
 pub const LAUNCH_HARNESS: &str = "workbuddy";
 
@@ -88,6 +83,33 @@ impl Build {
         }
     }
 
+    /// Set in the WorkBuddy child of `lg wb` to the user's own config home, which
+    /// [`CONFIG_DIR_ENV`] no longer names there. One per build, so an `lg wba` run inside the
+    /// China build's child never takes the China home for its own.
+    #[must_use]
+    pub const fn source_home_env(self) -> &'static str {
+        match self {
+            Self::China => "LIFTGATE_WORKBUDDY_SOURCE_HOME",
+            Self::International => "LIFTGATE_WORKBUDDY_AI_SOURCE_HOME",
+        }
+    }
+
+    /// The variable naming the build's application for `lg wb`, like `--workbuddy-bin`.
+    #[must_use]
+    pub const fn bin_env(self) -> &'static str {
+        match self {
+            Self::China => "WORKBUDDY_BIN",
+            Self::International => "WORKBUDDY_AI_BIN",
+        }
+    }
+
+    const fn other(self) -> Self {
+        match self {
+            Self::China => Self::International,
+            Self::International => Self::China,
+        }
+    }
+
     /// The config home's directory name in the user's home directory.
     #[must_use]
     pub const fn default_home_dir_name(self) -> &'static str {
@@ -115,16 +137,12 @@ pub enum WorkBuddyHomeError {
         path.display()
     )]
     InvalidModels { path: PathBuf },
-    #[error("failed to render the WorkBuddy model list `{}`", path.display())]
-    RenderModels {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
     #[error("expected `{}` to be a directory of Liftgate's own, not a link", path.display())]
     RedirectedHome { path: PathBuf },
     #[error(transparent)]
     State(#[from] StateFileError),
+    #[error(transparent)]
+    Link(#[from] LinkError),
 }
 
 fn io_error(path: &Path, source: io::Error) -> WorkBuddyHomeError {
@@ -134,14 +152,22 @@ fn io_error(path: &Path, source: io::Error) -> WorkBuddyHomeError {
     }
 }
 
-/// The user's own config home when the environment names it: the home `lg wb` was started from
-/// ([`SOURCE_HOME_ENV`], set in its WorkBuddy child), else `WORKBUDDY_CONFIG_DIR`, else
-/// `CODEBUDDY_CONFIG_DIR`. `None` means the build's default ([`default_native_home`]).
+/// The user's own config home of `build` when the environment names it: the home `lg wb` was
+/// started from ([`Build::source_home_env`], set in its WorkBuddy child), else
+/// `WORKBUDDY_CONFIG_DIR`, else `CODEBUDDY_CONFIG_DIR`. Inside the other build's `lg wb` child
+/// those two name that child's managed home, so they are not read there. `None` means the
+/// build's default ([`default_native_home`]).
 #[must_use]
-pub fn native_home_override() -> Option<PathBuf> {
-    [SOURCE_HOME_ENV, CONFIG_DIR_ENV, CODEBUDDY_CONFIG_DIR_ENV]
-        .into_iter()
-        .find_map(|name| std::env::var_os(name).filter(|value| !value.is_empty()))
+pub fn native_home_override(build: Build) -> Option<PathBuf> {
+    let var = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    if let Some(home) = var(build.source_home_env()) {
+        return Some(PathBuf::from(home));
+    }
+    if var(build.other().source_home_env()).is_some() {
+        return None;
+    }
+    var(CONFIG_DIR_ENV)
+        .or_else(|| var(CODEBUDDY_CONFIG_DIR_ENV))
         .map(PathBuf::from)
 }
 
@@ -153,8 +179,8 @@ pub fn default_native_home(build: Build, user_home: &Path) -> PathBuf {
 
 /// What is shared with the user's own config home, and how.
 const SHARED: [(&str, Shared); 9] = [
-    ("projects", Shared::Dir),
-    ("file-history", Shared::Dir),
+    ("projects", Shared::HistoryDir),
+    ("file-history", Shared::HistoryDir),
     ("plans", Shared::Dir),
     ("blobs", Shared::Dir),
     ("agents", Shared::Dir),
@@ -163,22 +189,6 @@ const SHARED: [(&str, Shared); 9] = [
     ("commands", Shared::Dir),
     ("CODEBUDDY.md", Shared::File),
 ];
-
-/// Both kinds are linked only once the user's home has the entry: nothing is created there.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shared {
-    Dir,
-    File,
-}
-
-impl Shared {
-    const fn is_dir(self) -> bool {
-        match self {
-            Self::Dir => true,
-            Self::File => false,
-        }
-    }
-}
 
 /// What a managed home is made from.
 #[derive(Debug, Clone, Copy)]
@@ -209,16 +219,6 @@ impl ManagedHome {
     }
 }
 
-/// The managed home `spec` names, without creating it.
-pub fn home_path(spec: &HomeSpec<'_>) -> Result<PathBuf, WorkBuddyHomeError> {
-    let native = std::path::absolute(spec.native_home)
-        .map_err(|source| io_error(spec.native_home, source))?;
-    Ok(spec
-        .state_root
-        .join(HOMES_DIR)
-        .join(home_id(spec.build, &native, spec.endpoint)))
-}
-
 /// Creates the managed home for `spec` (owner-only) and refreshes its links into the user's own
 /// config home. The models are written by [`sync_models`].
 pub fn prepare(spec: &HomeSpec<'_>) -> Result<ManagedHome, WorkBuddyHomeError> {
@@ -232,103 +232,21 @@ pub fn prepare(spec: &HomeSpec<'_>) -> Result<ManagedHome, WorkBuddyHomeError> {
     }
     create_private_dir_all(&home)?;
     let home = dunce::canonicalize(&home).map_err(|source| io_error(&home, source))?;
-    for (name, kind) in SHARED {
-        share(&native.join(name), &home.join(name), kind)?;
-    }
+    share_all(&native, &home, &SHARED)?;
     Ok(ManagedHome {
         home,
         native_home: native,
     })
 }
 
-/// Whether any of `paths` is a link, which a directory of Liftgate's own never is.
-#[must_use]
-pub fn is_redirected(paths: &[&Path]) -> bool {
-    paths
-        .iter()
-        .any(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()))
-}
-
 /// One home per build, config home and endpoint. The key is left out, so a new key replaces the
 /// old one in place instead of leaving it behind in another directory.
 fn home_id(build: Build, native: &Path, endpoint: &str) -> String {
-    let mut digest = Sha256::new();
-    for part in [
+    liftgate_home_links::home_id(&[
         build.id().as_bytes(),
         native.as_os_str().as_encoded_bytes(),
         endpoint.as_bytes(),
-    ] {
-        digest.update(part.len().to_le_bytes());
-        digest.update(part);
-    }
-    let mut id = String::with_capacity(32);
-    for byte in digest.finalize().iter().take(16) {
-        let _ = write!(id, "{byte:02x}");
-    }
-    id
-}
-
-/// Links `link` to `target` once the user's home has `target`. An entry WorkBuddy created in the
-/// managed home before the user's own home had one is kept as it is: replacing it could lose
-/// what WorkBuddy wrote there. A link whose target is gone is removed, so WorkBuddy can create
-/// the entry again instead of failing on it.
-fn share(target: &Path, link: &Path, kind: Shared) -> Result<(), WorkBuddyHomeError> {
-    let wanted = target.exists();
-    match fs::symlink_metadata(link) {
-        Ok(meta) if meta.is_symlink() => {
-            if wanted && links_to(link, target) {
-                return Ok(());
-            }
-            remove_link(link, kind).map_err(|source| io_error(link, source))?;
-        }
-        Ok(_) => return Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_error(link, source)),
-    }
-    if wanted {
-        create_link(target, link, kind)
-    } else {
-        Ok(())
-    }
-}
-
-fn links_to(link: &Path, target: &Path) -> bool {
-    fs::read_link(link).is_ok_and(|points_to| points_to == target)
-        || matches!(
-            (dunce::canonicalize(link), dunce::canonicalize(target)),
-            (Ok(a), Ok(b)) if a == b
-        )
-}
-
-/// Windows removes a directory link (a junction or a symbolic link) as a directory.
-fn remove_link(link: &Path, kind: Shared) -> io::Result<()> {
-    if cfg!(windows) && kind.is_dir() {
-        fs::remove_dir(link)
-    } else {
-        fs::remove_file(link)
-    }
-}
-
-#[cfg(unix)]
-fn create_link(target: &Path, link: &Path, _kind: Shared) -> Result<(), WorkBuddyHomeError> {
-    std::os::unix::fs::symlink(target, link).map_err(|source| io_error(link, source))
-}
-
-#[cfg(windows)]
-fn create_link(target: &Path, link: &Path, kind: Shared) -> Result<(), WorkBuddyHomeError> {
-    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
-    let linked = if kind.is_dir() {
-        junction::create(target, link)
-    } else {
-        std::os::windows::fs::symlink_file(target, link)
-    };
-    match linked {
-        // Without the right to create symbolic links the file stays unshared.
-        Err(err) if !kind.is_dir() && err.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {
-            Ok(())
-        }
-        linked => linked.map_err(|source| io_error(link, source)),
-    }
+    ])
 }
 
 #[cfg(test)]

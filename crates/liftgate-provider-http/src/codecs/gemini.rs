@@ -773,12 +773,13 @@ pub(super) async fn decode_gemini_sse(
             if let Some(fr) = cand.get("finishReason").and_then(Value::as_str)
                 && !fr.is_empty()
             {
-                let mapped = if saw_tool_call {
-                    "tool_use"
-                } else if fr == "MAX_TOKENS" {
-                    "max_tokens"
-                } else {
-                    "end_turn"
+                // An early stop keeps its reason even after a function call, as on the OpenAI codec.
+                let mapped = match fr {
+                    "MAX_TOKENS" => "max_tokens",
+                    "SAFETY" | "RECITATION" | "BLOCKLIST" | "PROHIBITED_CONTENT" | "SPII"
+                    | "IMAGE_SAFETY" => CONTENT_FILTER_STOP_REASON,
+                    _ if saw_tool_call => "tool_use",
+                    _ => "end_turn",
                 };
                 terminal_stop_reason = Some(mapped.to_owned());
             }

@@ -446,8 +446,9 @@ pub struct WorkBuddyArgs {
     #[arg(long, visible_alias = "restart-app")]
     pub restart: bool,
 
-    /// Explicit path to the WorkBuddy executable or `.app` bundle.
-    #[arg(long, env = "WORKBUDDY_BIN")]
+    /// Explicit path to the WorkBuddy executable or `.app` bundle (else `WORKBUDDY_BIN`, or
+    /// `WORKBUDDY_AI_BIN` for WorkBuddy AI).
+    #[arg(long)]
     pub workbuddy_bin: Option<PathBuf>,
 
     /// Extra arguments forwarded to WorkBuddy.
@@ -466,9 +467,7 @@ impl WorkBuddyArgs {
             opt: None,
             build: None,
             restart: false,
-            workbuddy_bin: std::env::var_os("WORKBUDDY_BIN")
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from),
+            workbuddy_bin: None,
             passthrough_args: Vec::new(),
         }
     }

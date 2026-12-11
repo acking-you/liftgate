@@ -10,21 +10,19 @@
 //!   Project trust and dismissed notices Codex records in it are kept on the next launch.
 //! - `auth.json` holds the gateway key ([`write_gateway_auth`]), never the user's own sign-in.
 //! - History and harness assets (`sessions`, `skills`, `history.jsonl`, ...) are links into the
-//!   user's own Codex home, so threads stay where they always were. On Windows, directories are
-//!   junctions, which need no privilege; files are shared only where symbolic links are allowed.
+//!   user's own Codex home (`liftgate-home-links`), so threads stay where they always were.
 
 #![forbid(unsafe_code)]
 
-use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
+use liftgate_home_links::{LinkError, Shared, is_redirected, share_all};
 use liftgate_state_file::{
     StateFileError, create_private_dir_all, remove_if_exists, write_json_private, write_private,
 };
 use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use toml::{Table, Value};
 
@@ -82,27 +80,6 @@ const SHARED: [(&str, Shared); 11] = [
     ("history.jsonl", Shared::Log),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shared {
-    /// Created in the user's home when missing, so the first rollout lands in their history.
-    HistoryDir,
-    /// Linked once the user's home has it.
-    Dir,
-    /// Linked once the user's home has it.
-    File,
-    /// Always linked: Codex creates the file where the link points when it first appends.
-    Log,
-}
-
-impl Shared {
-    const fn is_dir(self) -> bool {
-        match self {
-            Self::HistoryDir | Self::Dir => true,
-            Self::File | Self::Log => false,
-        }
-    }
-}
-
 /// Why a gateway home could not be prepared.
 #[derive(Debug, Error)]
 pub enum CodexHomeError {
@@ -127,6 +104,8 @@ pub enum CodexHomeError {
     RedirectedHome { path: PathBuf },
     #[error(transparent)]
     State(#[from] StateFileError),
+    #[error(transparent)]
+    Link(#[from] LinkError),
 }
 
 fn io_error(path: &Path, source: io::Error) -> CodexHomeError {
@@ -154,14 +133,6 @@ pub fn sqlite_home(native_home: &Path) -> PathBuf {
     std::env::var_os("CODEX_SQLITE_HOME")
         .filter(|value| !value.is_empty())
         .map_or_else(|| native_home.to_owned(), PathBuf::from)
-}
-
-/// Whether any of `paths` is a link, which a directory of Liftgate's own never is.
-#[must_use]
-pub fn is_redirected(paths: &[&Path]) -> bool {
-    paths
-        .iter()
-        .any(|path| fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink()))
 }
 
 /// Whether a configuration key, split into its TOML segments, picks the endpoint or the login.
@@ -252,13 +223,7 @@ pub fn prepare(spec: &GatewayHomeSpec<'_>) -> Result<GatewayHome, CodexHomeError
         copy_profile_file(&native, &home, name)?;
     }
     write_gateway_auth(&home, spec.api_key)?;
-    for (name, kind) in SHARED {
-        let source = native.join(name);
-        if kind == Shared::HistoryDir {
-            create_private_dir_all(&source)?;
-        }
-        share(&source, &home.join(name), kind)?;
-    }
+    share_all(&native, &home, &SHARED)?;
     Ok(GatewayHome {
         home,
         native_home: native,
@@ -268,16 +233,7 @@ pub fn prepare(spec: &GatewayHomeSpec<'_>) -> Result<GatewayHome, CodexHomeError
 /// One home per Codex home and endpoint. The key is left out, so a new key replaces the old one
 /// in place instead of leaving it behind in another directory.
 fn home_id(native: &Path, endpoint: &str) -> String {
-    let mut digest = Sha256::new();
-    for part in [native.as_os_str().as_encoded_bytes(), endpoint.as_bytes()] {
-        digest.update(part.len().to_le_bytes());
-        digest.update(part);
-    }
-    let mut id = String::with_capacity(32);
-    for byte in digest.finalize().iter().take(16) {
-        let _ = write!(id, "{byte:02x}");
-    }
-    id
+    liftgate_home_links::home_id(&[native.as_os_str().as_encoded_bytes(), endpoint.as_bytes()])
 }
 
 /// `Ok(None)` when the file does not exist.
@@ -389,71 +345,6 @@ fn copy_profile_file(native: &Path, home: &Path, name: &str) -> Result<(), Codex
             write_config(&target, &profile)
         }
         None => Ok(remove_if_exists(&target)?),
-    }
-}
-
-/// Links `link` to `target`. An entry Codex created in the gateway home before the user's own
-/// home had one is kept as it is: replacing it could lose what Codex wrote there. A link whose
-/// target is gone is removed, so Codex can create the entry again instead of failing on it.
-fn share(target: &Path, link: &Path, kind: Shared) -> Result<(), CodexHomeError> {
-    let wanted = match kind {
-        Shared::HistoryDir | Shared::Log => true,
-        Shared::Dir | Shared::File => target.exists(),
-    };
-    match fs::symlink_metadata(link) {
-        Ok(meta) if meta.is_symlink() => {
-            if wanted && links_to(link, target) {
-                return Ok(());
-            }
-            remove_link(link, kind).map_err(|source| io_error(link, source))?;
-        }
-        Ok(_) => return Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(source) => return Err(io_error(link, source)),
-    }
-    if wanted {
-        create_link(target, link, kind)
-    } else {
-        Ok(())
-    }
-}
-
-fn links_to(link: &Path, target: &Path) -> bool {
-    fs::read_link(link).is_ok_and(|points_to| points_to == target)
-        || matches!(
-            (dunce::canonicalize(link), dunce::canonicalize(target)),
-            (Ok(a), Ok(b)) if a == b
-        )
-}
-
-/// Windows removes a directory link (a junction or a symbolic link) as a directory.
-fn remove_link(link: &Path, kind: Shared) -> io::Result<()> {
-    if cfg!(windows) && kind.is_dir() {
-        fs::remove_dir(link)
-    } else {
-        fs::remove_file(link)
-    }
-}
-
-#[cfg(unix)]
-fn create_link(target: &Path, link: &Path, _kind: Shared) -> Result<(), CodexHomeError> {
-    std::os::unix::fs::symlink(target, link).map_err(|source| io_error(link, source))
-}
-
-#[cfg(windows)]
-fn create_link(target: &Path, link: &Path, kind: Shared) -> Result<(), CodexHomeError> {
-    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
-    let linked = if kind.is_dir() {
-        junction::create(target, link)
-    } else {
-        std::os::windows::fs::symlink_file(target, link)
-    };
-    match linked {
-        // Without the right to create symbolic links the file stays unshared, as it was before.
-        Err(err) if !kind.is_dir() && err.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {
-            Ok(())
-        }
-        linked => linked.map_err(|source| io_error(link, source)),
     }
 }
 

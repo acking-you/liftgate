@@ -180,7 +180,7 @@ pub enum Commands {
     #[command(visible_alias = "deepseek-harness", after_help = DSH_AFTER_HELP)]
     Dsh(DshArgs),
 
-    /// Generate, update, or uninstall project-local or global configuration files for Claude Code, Codex CLI, OpenCode, Oh My Pi, Pi, and/or DeepSeek Harness.
+    /// Generate, update, or uninstall project-local or global configuration files for Claude Code, Codex CLI, OpenCode, Oh My Pi, Pi, DeepSeek Harness, and/or WorkBuddy (only when named).
     #[command(visible_aliases = ["setup", "cfg"])]
     Config(ConfigArgs),
 

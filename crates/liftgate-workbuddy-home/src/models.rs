@@ -5,9 +5,11 @@
 //! entries are changed: those with `vendor: "liftgate"`, and those WorkBuddy saved again as
 //! `vendor: "Custom"` after the user edited one, recognised by the launch scope in their `url`
 //! (`/l/workbuddy/`). A `Custom` entry with no `url` is Liftgate's only when Liftgate recorded
-//! writing its id and it holds the gateway key: the key alone is no mark, since a keyless
-//! gateway's placeholder can sit on any other endpoint's entry. Every other entry, and every key Liftgate does not
-//! set, is kept as it was. On Liftgate's entries, the user's own choices survive a sync: a
+//! writing its id. A key is never the mark: a keyless gateway's placeholder can sit on any other
+//! endpoint's entry, and WorkBuddy may encrypt the key it saves. Every other entry, and every key
+//! Liftgate does not set, is kept as it was. In `availableModels` (the picker, where the user
+//! narrowed it) only a model Liftgate lists for the first time is added, so one the user took
+//! out stays out. On Liftgate's entries, the user's own choices survive a sync: a
 //! disabled flag (any key Liftgate does not set), a typed output limit (`maxOutputTokens`) and a
 //! default effort (`reasoning.defaultEffort`). A value counts as the user's when it differs from
 //! the one Liftgate wrote last (recorded beside the file), or, on an entry with no record, when
@@ -147,8 +149,9 @@ pub fn preview_removal(home: &Path) -> Result<Option<Value>, WorkBuddyHomeError>
 /// What a printed preview shows in place of a credential.
 pub const REDACTED: &str = "<redacted>";
 
-/// Replaces every string under a key that names a credential (`apiKey`, `api_key`, `token`,
-/// `secret`, `password`, `authorization`, in any case), at any depth.
+/// Replaces every string under a key that may name a credential (one ending in `key`, such as
+/// `apiKey` or `Ocp-Apim-Subscription-Key`, or naming a token, secret, password, auth, credential
+/// or cookie, in any case), at any depth, and the query of every URL (`?key=...`).
 fn redact_credentials(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -158,13 +161,25 @@ fn redact_credentials(value: &mut Value) {
                     .filter(char::is_ascii_alphanumeric)
                     .map(|c| c.to_ascii_lowercase())
                     .collect();
-                let secret = ["apikey", "token", "secret", "password", "authorization"]
+                let secret = key.ends_with("key")
+                    || [
+                        "token",
+                        "secret",
+                        "password",
+                        "auth",
+                        "credential",
+                        "cookie",
+                    ]
                     .iter()
                     .any(|word| key.contains(word));
-                if secret && inner.is_string() {
-                    *inner = Value::String(REDACTED.to_owned());
-                } else {
-                    redact_credentials(inner);
+                match inner {
+                    Value::String(text) if secret => *text = REDACTED.to_owned(),
+                    Value::String(text) if key.contains("url") => {
+                        if let Some((base, _)) = text.split_once('?') {
+                            *text = format!("{base}?{REDACTED}");
+                        }
+                    }
+                    inner => redact_credentials(inner),
                 }
             }
         }
@@ -243,7 +258,7 @@ pub(crate) fn merge_models(
         Some(_) => return Err(InvalidShape),
     };
 
-    let ours = |entry: &Value| is_ours(entry, sync.api_key, last);
+    let ours = |entry: &Value| is_ours(entry, last);
     // An id another entry already uses is left to it: two entries would share one picker row.
     let foreign: HashSet<&str> = entries
         .iter()
@@ -309,14 +324,20 @@ pub(crate) fn merge_models(
     };
     let mut object = object.clone();
     object.insert("models".to_owned(), Value::Array(out));
-    // Where the user narrowed the picker, Liftgate's models stay in it and its old ones leave.
+    // Where the user narrowed the picker, a model Liftgate no longer lists leaves it (unless
+    // another entry holds that id) and only one it lists for the first time joins it: a model the
+    // user took out stays out.
     if let Some(Value::Array(available)) = object.get_mut("availableModels") {
         available.retain(|id| {
-            id.as_str()
-                .is_none_or(|id| wanted_ids.contains(id) || !previous.contains_key(id))
+            id.as_str().is_none_or(|id| {
+                wanted_ids.contains(id) || foreign.contains(id) || !previous.contains_key(id)
+            })
         });
         for model in &wanted {
-            if !available.iter().any(|id| id.as_str() == Some(&model.id)) {
+            let id = model.id.as_str();
+            if !previous.contains_key(id)
+                && !available.iter().any(|known| known.as_str() == Some(id))
+            {
                 available.push(Value::String(model.id.clone()));
             }
         }
@@ -340,9 +361,10 @@ fn is_custom(fields: &Map<String, Value>) -> bool {
 
 /// Liftgate's own entry: `vendor: "liftgate"`, or WorkBuddy's `Custom` copy of one, which keeps
 /// the launch-scoped `url`. A copy with no `url` counts only when Liftgate recorded writing its
-/// id and it still holds the gateway key. An entry pointed anywhere else is never Liftgate's,
-/// whatever key it holds: a keyless gateway's placeholder is shared with other endpoints.
-fn is_ours(entry: &Value, api_key: &str, last: &Written) -> bool {
+/// id, whatever key it holds (WorkBuddy may encrypt it, and removal or a new gateway key must
+/// still find it). An entry pointed anywhere else is never Liftgate's, whatever key it holds: a
+/// keyless gateway's placeholder is shared with other endpoints.
+fn is_ours(entry: &Value, last: &Written) -> bool {
     let Value::Object(fields) = entry else {
         return false;
     };
@@ -355,11 +377,7 @@ fn is_ours(entry: &Value, api_key: &str, last: &Written) -> bool {
                 .filter(|url| !url.trim().is_empty())
             {
                 Some(url) => url.contains(&format!("/l/{LAUNCH_HARNESS}/")),
-                None => {
-                    !api_key.is_empty()
-                        && fields.get("apiKey").and_then(Value::as_str) == Some(api_key)
-                        && entry_id(entry).is_some_and(|id| last.models.contains_key(id))
-                }
+                None => entry_id(entry).is_some_and(|id| last.models.contains_key(id)),
             }
         }
         _ => false,

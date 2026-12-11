@@ -340,14 +340,9 @@ impl StatefulDialect {
                     vec!["acp".to_owned()]
                 }
             }
-            // `cbc` is the CLI's short name.
-            Self::CodeBuddyAcp => {
-                if stem.starts_with("codebuddy") || stem == "cbc" || stem.is_empty() {
-                    Self::CodeBuddyAcp.default_args()
-                } else {
-                    vec!["--acp".to_owned()]
-                }
-            }
+            // Whatever the binary is called: `--tools ""` and `--strict-mcp-config` keep the CLI's
+            // own tools and the user's MCP servers out of every session.
+            Self::CodeBuddyAcp => Self::CodeBuddyAcp.default_args(),
         }
     }
 }

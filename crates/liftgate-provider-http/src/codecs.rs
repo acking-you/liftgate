@@ -71,6 +71,29 @@ pub struct PreparedWireMetrics {
 /// The stop reason of a response the upstream ended for its content filter.
 pub const CONTENT_FILTER_STOP_REASON: &str = "content_filter";
 
+/// The smallest output cap a later call of a capped turn may carry; with less left, the turn
+/// ends at its cap instead. OpenAI's Responses API rejects a `max_output_tokens` below 16, and a
+/// Claude model that thinks with a budget at the turn's cap needs more than that budget plus 1024:
+/// with less, the call would go out without `thinking`, changing the request (and dropping the
+/// cached prefix) mid-turn.
+#[must_use]
+pub fn min_continuation_output_tokens(
+    driver: ProviderDriverKind,
+    model: &str,
+    effort: Option<ReasoningEffort>,
+    thinking_disabled: bool,
+    turn_cap: u64,
+) -> u64 {
+    const MIN_OUTPUT_TOKENS: u64 = 16;
+    match driver {
+        ProviderDriverKind::AnthropicMessages => {
+            thinking_budget(model, effort, thinking_disabled, turn_cap)
+                .map_or(MIN_OUTPUT_TOKENS, |budget| budget.saturating_add(1_025))
+        }
+        _ => MIN_OUTPUT_TOKENS,
+    }
+}
+
 /// Normalized streaming event emitted by any stateless Platform HTTP driver.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NativeStreamEvent {

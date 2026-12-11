@@ -345,6 +345,25 @@ pub(super) fn build_anthropic_messages_request(
 /// on the request's effort and switches, never on the history, so it stays the same from one
 /// turn of a conversation to the next and the cached prefix with it. `extended_blocked`: the
 /// history or a forced tool call rules extended thinking out.
+/// The thinking budget a call capped at `max_tokens` carries on `model`, when the model thinks
+/// with a budget (`None` otherwise).
+pub(super) fn thinking_budget(
+    model: &str,
+    effort: Option<ReasoningEffort>,
+    disabled: bool,
+    max_tokens: u64,
+) -> Option<u64> {
+    thinking_config(
+        claude_model_traits(model),
+        effort,
+        disabled,
+        max_tokens,
+        false,
+    )?
+    .get("budget_tokens")
+    .and_then(Value::as_u64)
+}
+
 fn thinking_config(
     traits: ClaudeModelTraits,
     effort: Option<ReasoningEffort>,
@@ -694,7 +713,13 @@ pub(super) async fn decode_anthropic_sse(
                     .and_then(|d| d.get("stop_reason"))
                     .and_then(Value::as_str)
                 {
-                    stop_reason = sr.to_owned();
+                    // A refusal is the content filter's stop under its common name.
+                    stop_reason = if sr == "refusal" {
+                        CONTENT_FILTER_STOP_REASON
+                    } else {
+                        sr
+                    }
+                    .to_owned();
                 }
                 // `message_delta.usage` carries the authoritative cumulative totals: Anthropic and
                 // compatible gateways may only report provisional prompt/cache counts in

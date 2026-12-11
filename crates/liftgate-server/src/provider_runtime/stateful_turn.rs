@@ -110,6 +110,11 @@ pub(super) fn execute_stateful_dialect_turn(
         resolved.effective_proxy.as_ref(),
         data_dir.as_deref(),
     );
+    let env_remove = inherited_key_envs(
+        &resolved.profile,
+        resolved.api_key.as_deref(),
+        data_dir.as_deref(),
+    );
 
     let spawn_cfg = StdioSpawnConfig {
         program,
@@ -119,6 +124,7 @@ pub(super) fn execute_stateful_dialect_turn(
             .clone()
             .unwrap_or_else(std::env::temp_dir),
         env,
+        env_remove,
         max_line_bytes: cfg.limits.max_line_bytes().get(),
     };
 
@@ -126,7 +132,10 @@ pub(super) fn execute_stateful_dialect_turn(
         TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
         TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
     };
-    let mcp_enabled = cfg.mcp_tool_bridge.load(Ordering::Relaxed);
+    // CodeBuddy sees the harness's tools only over the loopback MCP server (`--tools ""` turns its
+    // own off and it takes no dynamic tools), so the bridge toggle never leaves it without them.
+    let mcp_enabled =
+        cfg.mcp_tool_bridge.load(Ordering::Relaxed) || dialect == StatefulDialect::CodeBuddyAcp;
     let use_loopback_mcp =
         dialect.is_acp() && !req.client_tools.is_empty() && mcp_enabled && cfg.mcp_server.is_some();
 
@@ -1149,8 +1158,10 @@ pub(super) fn upstream_failure(
     use liftgate_provider_stateful::stdio_rpc::UpstreamFailure;
     use liftgate_route_graph::ErrorClass;
 
+    // A reset already past (stale, or a clock apart) says nothing: the default cooldown applies.
     let retry_after_ms = refusal
         .and_then(|r| r.resets_at_unix_ms)
+        .filter(|&at| at > now_ms)
         .map(|at| at.saturating_sub(now_ms));
     let model_only = refusal.is_some_and(liftgate_provider_quota::observed::model_scoped);
     match kind {

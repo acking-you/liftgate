@@ -338,7 +338,7 @@ pub fn resolve_workbuddy(
                 "install WorkBuddy or pass `--workbuddy-bin <PATH>` (or set `WORKBUDDY_BIN`)"
             }
             Build::International => {
-                "install WorkBuddy AI or pass `--workbuddy-bin <PATH>` (or set `WORKBUDDY_BIN`)"
+                "install WorkBuddy AI or pass `--workbuddy-bin <PATH>` (or set `WORKBUDDY_AI_BIN`)"
             }
         },
     })

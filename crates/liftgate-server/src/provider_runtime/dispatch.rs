@@ -38,6 +38,26 @@ pub(crate) fn stateful_child_env(
     env
 }
 
+/// The driver's key variables, kept from the child of an instance that signs in in a directory of
+/// its own and has no key of its own: it never runs on a key exported for another instance or in
+/// the gateway's shell. The CLI's default state (the built-in instance) keeps the user's
+/// environment, as the CLI would in their shell.
+pub(crate) fn inherited_key_envs(
+    profile: &ProviderProfileConfig,
+    api_key: Option<&str>,
+    data_dir: Option<&Path>,
+) -> Vec<String> {
+    if api_key.is_some() || data_dir.is_none() {
+        return Vec::new();
+    }
+    profile
+        .driver
+        .child_api_key_envs()
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+}
+
 /// Upstream definition text of one HTTP wire tool: its grammar when sent as a freeform custom tool.
 fn native_wire_definition(tool: &NativeWireTool) -> (ForwardedToolKind, String) {
     if tool.is_custom_freeform {

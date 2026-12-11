@@ -54,26 +54,32 @@ pub(super) async fn execute_stateless_http_turn(
     let live_catalog = telemetry
         .provider_registry()
         .catalog_for(&resolved.profile.id);
-    // The caller's output cap, held to the model's own limit where the catalog knows it.
-    let model_output_limit = |model: &str| {
+    let (resolved_model, resolved_effort) =
+        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.clone(), &req);
+    // The caller's output cap, held to the model's own limit where the catalog knows it, and the
+    // least a later call of the turn may carry.
+    let max_output_tokens = req.max_output_tokens.map(|cap| {
         live_catalog
-            .as_deref()
-            .and_then(|catalog| {
-                catalog
-                    .iter()
-                    .find(|entry| entry.id.eq_ignore_ascii_case(model.trim()))
+            .iter()
+            .flatten()
+            .find(|entry| {
+                entry
+                    .id
+                    .eq_ignore_ascii_case(resolved_model.as_str().trim())
             })
             .map(|entry| entry.max_output_tokens)
             .filter(|limit| *limit > 0)
-    };
-    let requested_output_limit = req.max_output_tokens;
-    let output_limit_for = |model: &str| {
-        requested_output_limit
-            .map(|cap| model_output_limit(model).map_or(cap, |limit| cap.min(limit)))
-    };
-    let (resolved_model, resolved_effort) =
-        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.clone(), &req);
-    let max_output_tokens = output_limit_for(resolved_model.as_str());
+            .map_or(cap, |limit| cap.min(limit))
+    });
+    let min_continuation_output = max_output_tokens.map(|cap| {
+        liftgate_provider_http::min_continuation_output_tokens(
+            resolved.profile.driver,
+            resolved_model.as_str(),
+            resolved_effort,
+            req.thinking_disabled,
+            cap,
+        )
+    });
     let requested_label = req
         .requested_model
         .clone()
@@ -890,9 +896,11 @@ pub(super) async fn execute_stateless_http_turn(
                 break;
             }
 
-            // The calls so far spent the caller's output cap: the turn ends at the cap instead of
-            // asking the provider for more.
-            if max_output_tokens.is_some_and(|cap| total_usage.output_tokens >= cap) {
+            // The calls so far spent the caller's output cap, or left less than a call may carry:
+            // the turn ends at the cap instead of asking the provider for more.
+            if let (Some(cap), Some(min)) = (max_output_tokens, min_continuation_output)
+                && cap.saturating_sub(total_usage.output_tokens) < min
+            {
                 final_assistant_parts = client_forwarded_parts;
                 final_stop_reason = OUTPUT_LIMIT_STOP_REASON.to_owned();
                 break;

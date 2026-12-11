@@ -89,7 +89,7 @@ pub async fn launch_codex_app(
     };
     let session_dir = sessions_root.join(&name);
     let codex_home = session_dir.join("codex-home");
-    if liftgate_codex_home::is_redirected(&[&session_dir, &codex_home]) {
+    if liftgate_home_links::is_redirected(&[&session_dir, &codex_home]) {
         return Err(CliError::StateIo {
             path: codex_home,
             source: std::io::Error::other("expected a physical Liftgate profile directory"),

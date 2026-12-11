@@ -93,6 +93,9 @@ pub enum DialectSessionHandle {
         used_meta_system_override: bool,
         /// `(model id, display name)` of the models the agent listed with a name.
         model_names: Vec<(String, String)>,
+        /// The model the agent had selected when the session opened: the one CodeBuddy's
+        /// stand-in id (`codebuddy-default`) names.
+        cli_model: Option<String>,
     },
 }
 
@@ -583,12 +586,18 @@ pub async fn start_dialect_session_with_auth(
 
             Ok(DialectSessionHandle::GrokAcp {
                 session_id,
-                active_model: effective_model,
+                // With nothing set, the session runs on the model the agent had selected.
+                active_model: if effective_model.is_empty() {
+                    current_model.clone().unwrap_or_default()
+                } else {
+                    effective_model
+                },
                 available_models,
                 effort_options,
                 supports_effort_option,
                 used_meta_system_override: grok_native && trimmed_sys.is_some(),
                 model_names,
+                cli_model: current_model,
             })
         }
     }
@@ -674,10 +683,21 @@ where
             effort_options,
             supports_effort_option,
             used_meta_system_override,
+            cli_model,
             ..
         } => {
-            let target_model =
-                select_supported_acp_model(model, available_models, Some(active_model.as_str()));
+            // CodeBuddy's stand-in id goes back to the model the CLI had selected, also after an
+            // earlier turn moved the session to another.
+            let requested = if model.trim() == liftgate_types::provider::CODEBUDDY_DEFAULT_MODEL {
+                cli_model.as_deref().unwrap_or_default()
+            } else {
+                model
+            };
+            let target_model = select_supported_acp_model(
+                requested,
+                available_models,
+                Some(active_model.as_str()),
+            );
             if !target_model.is_empty() && target_model != *active_model {
                 peer.request::<_, Value>(
                     "session/set_model",
