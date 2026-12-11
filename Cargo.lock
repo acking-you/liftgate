@@ -1330,6 +1330,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-live-conversations"
+version = "0.3.28"
+dependencies = [
+ "liftgate-types",
+ "serde",
+]
+
+[[package]]
 name = "liftgate-login-runner"
 version = "0.3.28"
 dependencies = [
@@ -1643,6 +1651,7 @@ dependencies = [
  "liftgate-grok-bot-auth",
  "liftgate-grounding-redirect",
  "liftgate-launcher-history",
+ "liftgate-live-conversations",
  "liftgate-login-runner",
  "liftgate-login-sessions",
  "liftgate-mcp-gateway",

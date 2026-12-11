@@ -25,6 +25,8 @@ import type {
   CatalogWireTool,
   ContextCaptureConfigUpdate,
   ContextCaptureDetailResponse,
+  LiveConversation,
+  LiveConversationList,
   ContextCaptureRecord,
   ContextRewrite,
   ContextCaptureSummary,
@@ -2925,6 +2927,48 @@ export function createDemoClient(): GatewayClient {
       contextRecords = [];
       refreshContextSummary();
       return wait({ ...contextSummary });
+    },
+
+    liveConversations(): Promise<LiveConversationList> {
+      const kept = [...probeTasks, ...tasks].filter((t) => t.finished_at_unix_ms === null).slice(0, 12);
+      return wait({
+        watching_until_unix_ms: Date.now() + 30_000,
+        conversations: kept.map((t) => ({ task_id: t.task_id, history_revision: 1, kept_messages: 0, total_messages: 0, finished: false })),
+      });
+    },
+    liveConversation(taskId: string, history: boolean): Promise<LiveConversation> {
+      const probe = probeTasks.find((t) => t.task_id === taskId);
+      if (probe) {
+        const messages: CapturedFullMessage[] = [
+          { index: 0, role: "user", in_delta: true, total_bytes: bytes(probe.prompt_preview), parts: [{ kind: "text", is_developer_instructions: false, bytes: bytes(probe.prompt_preview), text: probe.prompt_preview }] },
+        ];
+        return wait({ task_id: taskId, history_revision: 1, messages: history ? messages : undefined, total_messages: 1, omitted_messages: 0, history_truncated: false, output: probe.output_preview, output_dropped_bytes: 0, reasoning: "", reasoning_dropped_bytes: 0, finished: probe.finished_at_unix_ms !== null }, 60);
+      }
+      const task = tasks.find((t) => t.task_id === taskId);
+      const session = sessionOf(task?.session_id ?? null);
+      // The demo keeps the turns that were running when the page opened, like a real watch.
+      if (!task || !session || task.phase === "completed") return Promise.reject(new ApiError(404, "not kept"));
+      let turn = 1;
+      while (turn < session.turns && taskIdFor(session, turn) !== taskId) turn += 1;
+      const messages = buildPayload(session, turn, taskId).messages;
+      const output = "我先看一下当前的实现，再决定要改哪几个文件。\n\n调用链里 `record_text` 已经持有遥测锁，所以把流式文本顺手追加进内存副本，几乎没有额外开销。";
+      const shown = Math.min(output.length, Math.floor((Date.now() / 120) % (output.length + 40)));
+      return wait(
+        {
+          task_id: taskId,
+          history_revision: 1,
+          messages: history ? messages : undefined,
+          total_messages: messages.length,
+          omitted_messages: 0,
+          history_truncated: false,
+          output: output.slice(0, shown),
+          output_dropped_bytes: 0,
+          reasoning: "用户想让网关在 Web 上实时显示对话。先确认数据从哪里来：每次请求都会带完整历史……",
+          reasoning_dropped_bytes: 0,
+          finished: false,
+        },
+        80,
+      );
     },
 
     usage(range?: UsageRange): Promise<UsageResponse> {

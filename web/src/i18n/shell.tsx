@@ -7,6 +7,7 @@ const zh = {
   groups: { observe: "观测", infra: "基础设施" },
   views: {
     overview: "总览",
+    live: "实时对话",
     usage: "用量与费用",
     scheduler: "后台调度",
     tools: "工具调用",
@@ -111,6 +112,7 @@ const en: ShellMessages = {
   groups: { observe: "Observe", infra: "Infrastructure" },
   views: {
     overview: "Overview",
+    live: "Live conversations",
     usage: "Usage & cost",
     scheduler: "Scheduler",
     tools: "Tool calls",

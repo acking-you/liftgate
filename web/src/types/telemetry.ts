@@ -678,6 +678,40 @@ export interface CapturedFullMessage {
   parts: CapturedFullPart[];
 }
 
+/**
+ * `GET /api/telemetry/live-conversations/{task_id}`: a running turn's conversation, kept in
+ * gateway memory only while a dashboard watches (never on disk).
+ */
+export interface LiveConversation {
+  task_id: string;
+  /** Changes when the kept history is replaced; refetch the messages only then. */
+  history_revision: number;
+  /** Oldest first; absent when asked with `history=false`. */
+  messages?: CapturedFullMessage[];
+  total_messages: number;
+  /** Older messages left out of the copy to stay within its budget. */
+  omitted_messages: number;
+  history_truncated: boolean;
+  /** The answer streamed so far (its latest part). */
+  output: string;
+  output_dropped_bytes: number;
+  reasoning: string;
+  reasoning_dropped_bytes: number;
+  finished: boolean;
+}
+
+/** `GET /api/telemetry/live-conversations`: each call keeps new turns copied for 30 s. */
+export interface LiveConversationList {
+  watching_until_unix_ms: number;
+  conversations: Array<{
+    task_id: string;
+    history_revision: number;
+    kept_messages: number;
+    total_messages: number;
+    finished: boolean;
+  }>;
+}
+
 export interface CapturedToolSpec {
   name: string;
   kind: string;

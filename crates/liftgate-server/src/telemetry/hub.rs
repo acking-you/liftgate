@@ -17,6 +17,8 @@ pub struct TelemetryHub {
     pub(super) settings_path: Option<PathBuf>,
     notify_tx: broadcast::Sender<()>,
     shutdown_tx: watch::Sender<bool>,
+    /// Until when a dashboard watches live conversations (unix ms); `0` when none has.
+    pub(super) live_watch_until_ms: std::sync::atomic::AtomicU64,
 }
 
 impl fmt::Debug for TelemetryHub {
@@ -43,6 +45,8 @@ pub(super) struct TelemetryInner {
     task_owners: HashMap<String, u64>,
     next_task_owner: u64,
     pub(super) recent_tasks: VecDeque<TaskSnapshot>,
+    /// Running turns' conversations, kept only while a dashboard watches.
+    pub(super) live_conversations: liftgate_live_conversations::LiveConversationStore,
 }
 
 impl TelemetryInner {
@@ -66,12 +70,14 @@ impl TelemetryInner {
         self.active_tasks.get_mut(task_id)
     }
 
-    /// Removes the active task `task_id` when the attempt `owner` still holds it.
+    /// Removes the active task `task_id` when the attempt `owner` still holds it (its live
+    /// conversation, if kept, becomes finished).
     pub(super) fn take_owned_task(&mut self, task_id: &str, owner: u64) -> Option<TaskSnapshot> {
         if self.task_owners.get(task_id) != Some(&owner) {
             return None;
         }
         self.task_owners.remove(task_id);
+        self.live_conversations.finish(task_id);
         self.active_tasks.remove(task_id)
     }
 
@@ -139,6 +145,7 @@ impl TelemetryHub {
                 task_owners: HashMap::new(),
                 next_task_owner: 0,
                 recent_tasks: VecDeque::with_capacity(MAX_RECENT_TASKS),
+                live_conversations: liftgate_live_conversations::LiveConversationStore::new(),
             }),
             providers: RwLock::new(Arc::new(ProviderRuntimeRegistry::default())),
             persist_lock: Mutex::new(0),
@@ -152,6 +159,7 @@ impl TelemetryHub {
             settings_path,
             notify_tx,
             shutdown_tx,
+            live_watch_until_ms: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -377,6 +385,9 @@ impl TelemetryHub {
         let now_ms = unix_timestamp_ms();
         let prompt_preview = extract_last_user_preview(messages);
         let requested_model_for_ctx = requested_model.clone();
+        // Copied outside the lock: only while a dashboard watches, and never for side tasks.
+        let live_history = (auxiliary_task.is_none() && self.live_watching(now_ms))
+            .then(|| liftgate_live_conversations::LiveHistory::from_messages(&[], messages));
 
         let snapshot = TaskSnapshot {
             task_id: task_id.clone(),
@@ -436,6 +447,7 @@ impl TelemetryHub {
             guard.task_owners.insert(task_id.clone(), owner);
             guard.active_tasks.insert(task_id.clone(), snapshot);
             guard.metrics.active_requests = guard.active_tasks.len();
+            self.sync_live_conversation(&mut guard, &task_id, live_history, now_ms);
             // Failure-only capture also needs the turn's forwarded tools and output text.
             let cap = auxiliary_task.is_none()
                 && (guard.context_store.is_capturing() || guard.context_store.captures_failures());

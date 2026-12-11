@@ -341,6 +341,14 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             "/api/telemetry/context-capture",
             post(handle_set_context_capture::<B>),
         )
+        .route(
+            "/api/telemetry/live-conversations",
+            get(handle_get_live_conversations::<B>),
+        )
+        .route(
+            "/api/telemetry/live-conversations/{task_id}",
+            get(handle_get_live_conversation::<B>),
+        )
         .route("/api/telemetry/usage", get(handle_get_usage::<B>))
         .route(LAUNCHERS_PATH, get(handle_get_launchers::<B>))
         .route(QUOTA_PATH, get(handle_get_quota::<B>))

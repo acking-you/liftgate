@@ -426,6 +426,9 @@ impl ActiveTaskGuard {
                 let phase_changed = task.phase != TaskPhase::Thinking;
                 task.phase = TaskPhase::Thinking;
                 task.thought_chars = task.thought_chars.saturating_add(delta_chars);
+                guard
+                    .live_conversations
+                    .append_reasoning(&self.task_id, delta);
                 phase_changed || first_ttft
             } else {
                 false
@@ -487,6 +490,7 @@ impl ActiveTaskGuard {
                     delta,
                     MAX_OUTPUT_TAIL_BYTES,
                 );
+                guard.live_conversations.append_output(&self.task_id, delta);
                 phase_changed || first_ttft
             } else {
                 false

@@ -82,6 +82,7 @@ Workspace settings: `resolver = "3"`, `edition = "2024"`, `rust-version = "1.100
   - `liftgate-context-capture`: bounded full-context and failed-turn payload store (`context-captures/`). No async runtime or HTTP.
   - `liftgate-resumable-sessions` → `liftgate-state-file`: bounded owner-only ledger of cleanly completed ACP sessions (`resumable-sessions.json`, 128 sessions / 8 MiB) rehydrated via `session/resume` across idle reaps, `agy` upgrades and gateway restarts. No async runtime or HTTP.
   - `liftgate-media-retention`: the outbound multimodal retention pass (`OptimizationPolicy::media_retention`, default on). Only the 10 most recent media parts are forwarded; older ones become a text note on the outbound copy only, never on hashed or stored history. No async runtime, HTTP or I/O.
+  - `liftgate-live-conversations`: the bounded, memory-only copy of watched turns behind the dashboard's Live page: conversation history under a text and image budget, streamed answer and reasoning tails, and the store that keeps at most 12 turns. Nothing is kept unless a page watches. No async runtime, locks or I/O.
 - `liftgate-config-defaults` shares the default settings and limit bounds between the CLI and gateway configuration validation.
 - `liftgate-session-aliases` translates session shortcuts into native harness arguments for both the CLI parser and harness adapters.
 - `liftgate-executable-path` provides executable checks, PATH discovery and Antigravity, Pi and Oh My Pi binary lookup to core, server and harness adapters.

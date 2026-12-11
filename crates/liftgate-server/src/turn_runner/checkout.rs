@@ -122,6 +122,10 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     .render_messages_for_outbound(0, outbound_harness)
                     .into_owned();
                 let delta_start_index = susp_checkout.entry().accumulated_messages.len();
+                task_guard.refresh_live_history(
+                    &susp_checkout.entry().accumulated_messages,
+                    &req.messages,
+                );
                 let combined_len = delta_start_index.saturating_add(req.messages.len());
                 let (mut promoted, step_lease) =
                     susp_checkout.promote_for_mcp_continuation(combined_len);
@@ -174,6 +178,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 );
             } else if !saved_history.is_empty() {
                 req.prepend_history_with_slots(saved_history, saved_slots);
+                task_guard.refresh_live_history(&[], &req.messages);
                 if req.detected_harness.is_none() {
                     req.detected_harness = prior_harness;
                 }
@@ -417,12 +422,18 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     retired_lease.finish_ephemeral();
                     if !saved_history.is_empty() {
                         req.prepend_history_with_slots(saved_history, saved_slots);
+                        task_guard.refresh_live_history(&[], &req.messages);
                         if req.detected_harness.is_none() {
                             req.detected_harness = prior_harness;
                         }
                     }
                 } else {
                     let delta_start_index = checkout.entry().accumulated_messages.len();
+                    // The request sent only what is new; the session holds the rest.
+                    task_guard.refresh_live_history(
+                        &checkout.entry().accumulated_messages,
+                        &req.messages,
+                    );
                     let previous_session_context_tokens = checkout.entry().last_context_used;
                     let prefix_hash_hex = Some(format_conversation_hash_hex(
                         &checkout.entry().post_turn_hash,

@@ -10,6 +10,7 @@ import {
   LayoutDashboard,
   Library,
   Menu,
+  MessagesSquare,
   Network,
   PlugZap,
   Route,
@@ -30,6 +31,7 @@ import { Button, Dot, Note } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { type ViewId, useHashRoute } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
+import { conversationKey } from "@/lib/live";
 import { providerMeta, providerReadiness } from "@/lib/provider";
 import { useRunningProbes } from "@/lib/probes";
 import { isFailure } from "@/lib/toolcalls";
@@ -37,6 +39,7 @@ import { CacheView } from "@/views/Cache";
 import { CatalogView } from "@/views/Catalog";
 import { ConnectView } from "@/views/Connect";
 import { ContextView } from "@/views/Context";
+import { LiveView } from "@/views/Live";
 import { ModelsView } from "@/views/Models";
 import { OverviewView } from "@/views/Overview";
 import { RoutingView } from "@/views/Routing";
@@ -60,6 +63,7 @@ const NAV: ReadonlyArray<{ group: "observe" | "infra"; items: ReadonlyArray<NavI
     group: "observe",
     items: [
       { id: "overview", icon: LayoutDashboard },
+      { id: "live", icon: MessagesSquare },
       { id: "usage", icon: CircleDollarSign },
       { id: "scheduler", icon: Timer },
       { id: "tools", icon: Wrench },
@@ -128,9 +132,14 @@ export function App(): React.JSX.Element {
 
   const stderrLines = acp?.recent_stderr.length ?? 0;
   const activeCount = snapshot?.active_tasks.length ?? 0;
+  // Conversations with a turn running now (side tasks such as titles are not conversations).
+  const liveCount = new Set(
+    (snapshot?.active_tasks ?? []).filter((t) => !t.auxiliary_task).map(conversationKey),
+  ).size;
   const toolFailures = toolCalls.filter(isFailure).length;
   const counts: Partial<Record<ViewId, { text: string; tone?: "live" | "err"; title?: string }>> = {
     overview: activeCount > 0 ? { text: String(activeCount), tone: "live" } : undefined,
+    live: liveCount > 0 ? { text: String(liveCount), tone: "live" } : undefined,
     usage: snapshot?.usage?.calls ? { text: String(snapshot.usage.calls) } : undefined,
     // Failures outrank volume: a red count is the cue to open the call stream.
     tools: !snapshot?.tool_call_telemetry
@@ -298,6 +307,7 @@ export function App(): React.JSX.Element {
 
           {inProviders && <ProviderTabs view={view} arg={arg} navigate={navigate} />}
           {view === "overview" && <OverviewView arg={arg} navigate={navigate} />}
+          {view === "live" && <LiveView arg={arg} navigate={navigate} />}
           {view === "scheduler" && <SchedulerView />}
           {view === "usage" && <UsageView arg={arg} navigate={navigate} />}
           {view === "tools" && <ToolCallsView arg={arg} navigate={navigate} />}
