@@ -97,7 +97,12 @@ export function breakdownGroups(models: readonly ModelUsage[], providers: readon
 function rowsOf(group: BreakdownGroup, models: readonly ModelUsage[], providers: readonly ProviderUsage[]): Row[] {
   switch (group) {
     case "pair":
-      return providers.flatMap((p) => (p.models ?? []).map((model) => modelRow(model, p.provider_id)));
+      // An instance that does not list its models still gets its own row, so no call drops out.
+      return providers.flatMap((p) =>
+        (p.models ?? []).length > 0
+          ? (p.models ?? []).map((model) => modelRow(model, p.provider_id))
+          : [providerRow(p)],
+      );
     case "provider":
       return providers.map(providerRow);
     case "model":
@@ -228,10 +233,11 @@ export function UsageBreakdownTable({
   const effective = shownKey === sort.key ? sort : { key: shownKey, dir: "desc" as const };
   const rows = useMemo(() => sortRows(base, effective.key, effective.dir), [base, effective.key, effective.dir]);
 
+  // Toggles against the order on screen, which may be the cost fallback rather than `sort`.
   const onSort = (key: SortKey): void =>
-    setSort((cur) =>
-      cur.key === key
-        ? { key, dir: cur.dir === "asc" ? "desc" : "asc" }
+    setSort(
+      effective.key === key
+        ? { key, dir: effective.dir === "asc" ? "desc" : "asc" }
         : { key, dir: key === "provider" || key === "model" ? "asc" : "desc" },
     );
 

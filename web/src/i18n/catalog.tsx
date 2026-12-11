@@ -100,12 +100,14 @@ const zh = {
     rules: "桥接规则",
   },
   picker: {
+    harness: "Harness",
     session: "会话",
     model: "模型",
     mode: "编排方式",
     eager: "声明 → Eager",
     wireSize: "Wire 体积",
     passthrough: "1:1 直通",
+    hubs: "Hub",
     modeHint: "编排方式：这个 harness 的 CodeMode 编排器工具是哪一种（exec、REPL、eval 等），直通表示没有编排器。",
     eagerHint: "客户端声明的工具数 → 一开始就直接挂给模型的工具数，其余折叠进 Hub 或只进检索索引。",
     hubHint: "命名空间 Hub 数：每个 Hub 把一组工具折叠成一个，模型用 action 参数选具体工具。",
@@ -258,12 +260,14 @@ const en: CatalogMessages = {
     rules: "Bridge rules",
   },
   picker: {
+    harness: "Harness",
     session: "Session",
     model: "Model",
     mode: "Orchestration",
     eager: "Declared → eager",
     wireSize: "Wire size",
     passthrough: "1:1 direct",
+    hubs: "Hubs",
     modeHint:
       "Orchestration: which CodeMode orchestrator tool this harness gets (exec, REPL, eval and so on); direct means none.",
     eagerHint:

@@ -475,7 +475,7 @@ function SessionTable({
       <table className="lg-table">
         <thead>
           <tr>
-            <th scope="col">Harness</th>
+            <th scope="col">{p.harness}</th>
             <th scope="col" className="hide-sm">{p.session}</th>
             <th scope="col" className="hide-sm">{p.model}</th>
             <th scope="col" className="hide-sm" title={p.modeHint}>
@@ -485,7 +485,7 @@ function SessionTable({
               {p.eager}
             </th>
             <th scope="col" className="num hide-sm" title={p.hubHint}>
-              Hub
+              {p.hubs}
             </th>
             <th scope="col" title={p.wireHint}>
               {p.wireSize}
@@ -595,7 +595,7 @@ function SessionBar({
               {p.eager} <span className="lg-num text-fg-2">{mcp.declared_tools} → {mcp.eager_tools}</span>
             </span>
             <span title={p.hubHint}>
-              Hub <span className="lg-num text-fg-2">{mcp.virtualized_hubs}</span>
+              {p.hubs} <span className="lg-num text-fg-2">{mcp.virtualized_hubs}</span>
             </span>
             <span className="inline-flex items-center gap-2" title={p.wireHint}>
               {p.wireSize}
