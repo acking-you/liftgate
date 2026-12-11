@@ -1,1120 +1,473 @@
-//! The providers `omp login` signs in to, as the dashboard and `lg provider login` offer them,
-//! led by `google-ai-ultra` (Google AI Ultra subscription).
+//! The providers `omp login` signs in to, as the dashboard and `lg provider login` offer them.
 
-use serde::{Deserialize, Serialize};
+use liftgate_pi_catalog::PiAuthCategory::{Cloud, PlatformApi, Subscription, TokenPlan};
+use liftgate_pi_catalog::{
+    GOOGLE_AI_ULTRA_PROVIDER_ID, PiAuthCategory, PiAuthProviderEntry as Entry,
+    PiRpcModelDescriptor, routable_models_ranked,
+};
 
-use crate::LIFTGATE_PROVIDER_ID;
-
-/// The subscription Oh My Pi signs in to when none is named: Google AI Ultra (`google-ai-ultra`).
+/// The subscription Oh My Pi signs in to when none is named: Google AI Ultra.
 pub const DEFAULT_OMP_AUTH_PROVIDER: &str = GOOGLE_AI_ULTRA_PROVIDER_ID;
 
-/// Oh My Pi's ID for the Google AI Ultra subscription.
-pub const GOOGLE_AI_ULTRA_PROVIDER_ID: &str = "google-ai-ultra";
-
-/// Grouping of Oh My Pi upstream authentication providers in the Web UI and CLI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OmpAuthCategory {
-    /// Subscription / account OAuth sign-in (Google AI Ultra, ChatGPT/Codex, Claude Pro/Max, Copilot, Cursor, etc.).
-    Subscription,
-    /// Dedicated subscription Token / Coding Plans (Z.AI, Zhipu, Xiaomi Token Plan, Kimi Code, MiniMax Code, OpenCode Go).
-    TokenPlan,
-    /// Hosted platform API keys and OAuth gateways (OpenRouter, Gemini API, DeepSeek, Groq, xAI, Mistral, etc.).
-    PlatformApi,
-    /// Cloud / enterprise providers (Google Vertex AI, Amazon Bedrock, Azure OpenAI, Cloudflare, Vercel, GitLab Duo).
-    Cloud,
-}
-
-/// Static descriptor for one upstream provider supported by `omp login`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct OmpAuthProviderEntry {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub category: OmpAuthCategory,
-    pub featured: bool,
-    pub supports_oauth: bool,
-    pub supports_headless_code: bool,
-    pub supports_api_key: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub login_label: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub env_var: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hint: Option<&'static str>,
-    pub sample_models: &'static [&'static str],
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "const catalog table helper initializes all static fields inline"
-)]
-const fn entry(
+/// A provider `omp login` takes an API key for, at its own prompt.
+const fn key(
+    category: PiAuthCategory,
     id: &'static str,
     name: &'static str,
-    category: OmpAuthCategory,
-    featured: bool,
-    supports_oauth: bool,
-    supports_headless_code: bool,
-    supports_api_key: bool,
-    login_label: Option<&'static str>,
-    env_var: Option<&'static str>,
-    hint: Option<&'static str>,
-    sample_models: &'static [&'static str],
-) -> OmpAuthProviderEntry {
-    OmpAuthProviderEntry {
+    env_var: &'static str,
+) -> Entry {
+    Entry {
         id,
         name,
         category,
-        featured,
-        supports_oauth,
-        supports_headless_code,
-        supports_api_key,
-        login_label,
-        env_var,
-        hint,
-        sample_models,
+        featured: false,
+        supports_oauth: false,
+        supports_headless_code: false,
+        supports_api_key: true,
+        login_label: None,
+        env_var: Some(env_var),
+        hint: None,
+        sample_models: &[],
     }
 }
 
-/// Curated catalog of Oh My Pi (`omp login`) authentication providers, ordered with featured
-/// subscriptions (led by `google-ai-ultra`) first. Any newer provider `omp` adds also signs in
-/// when passed by slug.
-pub static OMP_AUTH_PROVIDERS: &[OmpAuthProviderEntry] = &[
-    // 1. Featured Subscriptions & Account OAuth (Google AI Ultra first)
-    entry(
-        GOOGLE_AI_ULTRA_PROVIDER_ID,
-        "Google AI Ultra plan",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        false,
-        false,
-        Some("Sign in with Google (AI Ultra)"),
-        None,
-        Some(
+/// A provider `omp login` signs in to through the provider's own account flow.
+const fn oauth(
+    category: PiAuthCategory,
+    id: &'static str,
+    name: &'static str,
+    login_label: &'static str,
+) -> Entry {
+    Entry {
+        id,
+        name,
+        category,
+        featured: false,
+        supports_oauth: true,
+        supports_headless_code: false,
+        supports_api_key: false,
+        login_label: Some(login_label),
+        env_var: None,
+        hint: None,
+        sample_models: &[],
+    }
+}
+
+/// The providers `omp login <provider>` signs in to (Oh My Pi 19), the featured subscriptions
+/// first. A provider a newer `omp` adds is not listed, and still signs in when named.
+pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
+    // Subscriptions and account sign-ins.
+    Entry {
+        featured: true,
+        hint: Some(
             "Google OAuth PKCE subscription access to Gemini 4 Carbon, Neon, Hydrogen and Gemini 3.5 Flash-Lite.",
         ),
-        &[
+        sample_models: &[
             "gemini-4-carbon",
             "gemini-4-neon",
             "gemini-4-hydrogen",
             "gemini-3.5-flash-lite",
         ],
-    ),
-    entry(
-        "openai-codex",
-        "ChatGPT Plus/Pro (Codex Subscription)",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        true,
-        false,
-        Some("Sign in with ChatGPT (Codex)"),
-        Some("OPENAI_API_KEY"),
-        Some(
+        ..oauth(
+            Subscription,
+            GOOGLE_AI_ULTRA_PROVIDER_ID,
+            "Google AI Ultra plan",
+            "Sign in with Google (AI Ultra)",
+        )
+    },
+    Entry {
+        featured: true,
+        supports_headless_code: true,
+        env_var: Some("OPENAI_API_KEY"),
+        hint: Some(
             "OpenAI ChatGPT Plus/Pro/Team Codex subscription (browser OAuth or headless device code via `openai-codex-device`).",
         ),
-        &["gpt-6.2-astra", "gpt-6-luna", "gpt-5.4"],
-    ),
-    entry(
-        "anthropic",
-        "Anthropic (Claude Pro / Max)",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        false,
-        true,
-        Some("Sign in with Claude Pro/Max"),
-        Some("ANTHROPIC_API_KEY"),
-        Some("Claude Pro/Max OAuth subscription or Console API key."),
-        &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
-    ),
-    entry(
-        "github-copilot",
-        "GitHub Copilot",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        true,
-        false,
-        Some("Sign in with GitHub Copilot"),
-        Some("COPILOT_GITHUB_TOKEN"),
-        Some("GitHub.com or GitHub Enterprise Copilot subscription via OAuth device flow."),
-        &["claude-sonnet-5-5", "gpt-6.2-astra", "gemini-4-carbon"],
-    ),
-    entry(
-        "cursor",
-        "Cursor (Claude, GPT, Gemini)",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        false,
-        false,
-        Some("Sign in with Cursor"),
-        Some("CURSOR_ACCESS_TOKEN"),
-        Some("Cursor Pro/Business subscription via browser OAuth."),
-        &["claude-sonnet-5-5", "gpt-6.2-astra", "gemini-4-carbon"],
-    ),
-    entry(
-        "google-antigravity",
-        "Google Antigravity (Gemini, Claude, GPT-OSS)",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        false,
-        false,
-        Some("Sign in with Google Antigravity"),
-        None,
-        Some("Google Antigravity OAuth access to Gemini, Claude and GPT-OSS models."),
-        &["gemini-4-carbon", "claude-sonnet-5-5"],
-    ),
-    entry(
-        "google-gemini-cli",
-        "Google Cloud Code Assist (Gemini CLI)",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        false,
-        false,
-        Some("Sign in with Google Cloud Code Assist"),
-        None,
-        Some("Google Cloud Code Assist Gemini CLI OAuth subscription."),
-        &["gemini-4-carbon", "gemini-4-hydrogen"],
-    ),
-    entry(
-        "kimi-code",
-        "Kimi Code (China)",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        true,
-        true,
-        Some("Sign in with Kimi Code"),
-        Some("KIMI_API_KEY"),
-        Some("Moonshot Kimi Code subscription (China endpoint)."),
-        &["kimi-for-coding", "kimi-k2.5"],
-    ),
-    entry(
-        "kimi-code-global",
-        "Kimi Code (Global)",
-        OmpAuthCategory::Subscription,
-        false,
-        true,
-        true,
-        true,
-        Some("Sign in with Kimi Code Global"),
-        Some("KIMI_API_KEY"),
-        Some("Moonshot Kimi Code subscription (global endpoint)."),
-        &["kimi-for-coding", "kimi-k2.5"],
-    ),
-    entry(
-        "qwen-portal",
-        "Qwen Portal (OAuth)",
-        OmpAuthCategory::Subscription,
-        true,
-        true,
-        true,
-        false,
-        Some("Sign in with Qwen OAuth"),
-        Some("QWEN_OAUTH_TOKEN"),
-        Some("Alibaba Qwen Portal OAuth device sign-in."),
-        &["qwen3-coder-plus", "qwen3-max"],
-    ),
-    entry(
-        "anthropic-long-lived",
-        "Anthropic (Claude Pro/Max, 1-year token)",
-        OmpAuthCategory::Subscription,
-        false,
-        true,
-        false,
-        false,
-        Some("Sign in with Claude (1-year token)"),
-        None,
-        Some("Long-lived 1-year Claude Pro/Max OAuth grant."),
-        &["claude-opus-5-5", "claude-sonnet-5-5"],
-    ),
-    entry(
-        "devin",
-        "Devin",
-        OmpAuthCategory::Subscription,
-        false,
-        true,
-        false,
-        true,
-        Some("Sign in with Devin"),
-        Some("DEVIN_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "factory-droid",
-        "Factory Droid",
-        OmpAuthCategory::Subscription,
-        false,
-        true,
-        false,
-        true,
-        Some("Sign in with Factory Droid"),
-        Some("FACTORY_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "commandcode",
-        "Command Code",
-        OmpAuthCategory::Subscription,
-        false,
-        true,
-        false,
-        true,
-        Some("Sign in with Command Code"),
-        Some("COMMANDCODE_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "cline-pass",
-        "ClinePass",
-        OmpAuthCategory::Subscription,
-        false,
-        true,
-        false,
-        true,
-        Some("Sign in with ClinePass"),
-        Some("CLINE_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "charm-hyper",
-        "Charm Hyper",
-        OmpAuthCategory::Subscription,
-        false,
-        true,
-        false,
-        true,
-        Some("Sign in with Charm Hyper"),
-        Some("CHARM_HYPER_API_KEY"),
-        None,
-        &[],
-    ),
-    // 2. Token & Coding Plans
-    entry(
-        "zai-coding-plan",
-        "Z.AI (GLM Coding Plan Sign in)",
-        OmpAuthCategory::TokenPlan,
-        true,
-        true,
-        false,
-        true,
-        Some("Sign in to Z.AI Coding Plan"),
-        Some("ZAI_API_KEY"),
-        Some("Z.AI GLM Coding Plan OAuth or API key."),
-        &["glm-5", "glm-4.7"],
-    ),
-    entry(
-        "zhipu-coding-plan",
-        "Zhipu Coding Plan (智谱编码套餐)",
-        OmpAuthCategory::TokenPlan,
-        true,
-        false,
-        false,
-        true,
-        None,
-        Some("ZHIPU_API_KEY"),
-        Some("Zhipu BigModel GLM Coding Plan API key."),
-        &["glm-5", "glm-4.7"],
-    ),
-    entry(
-        "minimax-code",
-        "MiniMax Coding Plan (International)",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("MINIMAX_CODE_API_KEY"),
-        Some("MiniMax Coding Plan subscription key (international)."),
-        &["MiniMax-M2.5"],
-    ),
-    entry(
-        "minimax-code-cn",
-        "MiniMax Coding Plan (China)",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("MINIMAX_CODE_CN_API_KEY"),
-        Some("MiniMax Coding Plan subscription key (China)."),
-        &["MiniMax-M2.5"],
-    ),
-    entry(
-        "xiaomi-token-plan-cn",
-        "Xiaomi Token Plan (China)",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("XIAOMI_API_KEY"),
-        Some("Xiaomi MiMo Token Plan (China region)."),
-        &["mimo-v2-pro"],
-    ),
-    entry(
-        "xiaomi-token-plan-ams",
-        "Xiaomi Token Plan (Europe / AMS)",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("XIAOMI_API_KEY"),
-        Some("Xiaomi MiMo Token Plan (Europe region)."),
-        &["mimo-v2-pro"],
-    ),
-    entry(
-        "xiaomi-token-plan-sgp",
-        "Xiaomi Token Plan (Singapore / SGP)",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("XIAOMI_API_KEY"),
-        Some("Xiaomi MiMo Token Plan (Singapore region)."),
-        &["mimo-v2-pro"],
-    ),
-    entry(
-        "opencode-go",
-        "OpenCode Go",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("OPENCODE_API_KEY"),
-        Some("OpenCode Go monthly coding plan."),
-        &["glm-5", "kimi-k2.5"],
-    ),
-    entry(
-        "opencode-zen",
-        "OpenCode Zen",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("OPENCODE_API_KEY"),
-        Some("OpenCode Zen curated coding models."),
-        &["claude-sonnet-5-5", "gpt-6.2-astra"],
-    ),
-    entry(
+        sample_models: &["gpt-6.2-astra", "gpt-6-luna", "gpt-5.4"],
+        ..oauth(
+            Subscription,
+            "openai-codex",
+            "ChatGPT Plus/Pro (Codex Subscription)",
+            "Sign in with ChatGPT (Codex)",
+        )
+    },
+    Entry {
+        featured: true,
+        supports_api_key: true,
+        env_var: Some("ANTHROPIC_API_KEY"),
+        hint: Some("Claude Pro/Max OAuth subscription or Console API key."),
+        sample_models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
+        ..oauth(
+            Subscription,
+            "anthropic",
+            "Anthropic (Claude Pro / Max)",
+            "Sign in with Claude Pro/Max",
+        )
+    },
+    Entry {
+        featured: true,
+        supports_headless_code: true,
+        env_var: Some("COPILOT_GITHUB_TOKEN"),
+        hint: Some("GitHub.com or GitHub Enterprise Copilot subscription via OAuth device flow."),
+        sample_models: &["claude-sonnet-5-5", "gpt-6.2-astra", "gemini-4-carbon"],
+        ..oauth(
+            Subscription,
+            "github-copilot",
+            "GitHub Copilot",
+            "Sign in with GitHub Copilot",
+        )
+    },
+    Entry {
+        featured: true,
+        env_var: Some("CURSOR_ACCESS_TOKEN"),
+        hint: Some("Cursor Pro/Business subscription via browser OAuth."),
+        sample_models: &["claude-sonnet-5-5", "gpt-6.2-astra", "gemini-4-carbon"],
+        ..oauth(
+            Subscription,
+            "cursor",
+            "Cursor (Claude, GPT, Gemini)",
+            "Sign in with Cursor",
+        )
+    },
+    Entry {
+        featured: true,
+        supports_headless_code: true,
+        supports_api_key: true,
+        env_var: Some("KIMI_API_KEY"),
+        hint: Some("Moonshot Kimi Code subscription (China endpoint)."),
+        sample_models: &["kimi-for-coding", "kimi-k2.5"],
+        ..oauth(
+            Subscription,
+            "kimi-code",
+            "Kimi Code (China)",
+            "Sign in with Kimi Code",
+        )
+    },
+    Entry {
+        supports_headless_code: true,
+        supports_api_key: true,
+        env_var: Some("KIMI_API_KEY"),
+        hint: Some("Moonshot Kimi Code subscription (global endpoint)."),
+        sample_models: &["kimi-for-coding", "kimi-k2.5"],
+        ..oauth(
+            Subscription,
+            "kimi-code-global",
+            "Kimi Code (Global)",
+            "Sign in with Kimi Code Global",
+        )
+    },
+    Entry {
+        featured: true,
+        supports_headless_code: true,
+        env_var: Some("QWEN_OAUTH_TOKEN"),
+        hint: Some("Alibaba Qwen Portal OAuth device sign-in."),
+        sample_models: &["qwen3-coder-plus", "qwen3-max"],
+        ..oauth(
+            Subscription,
+            "qwen-portal",
+            "Qwen Portal (OAuth)",
+            "Sign in with Qwen OAuth",
+        )
+    },
+    Entry {
+        hint: Some("Long-lived 1-year Claude Pro/Max OAuth grant."),
+        sample_models: &["claude-opus-5-5", "claude-sonnet-5-5"],
+        ..oauth(
+            Subscription,
+            "anthropic-long-lived",
+            "Anthropic (Claude Pro/Max, 1-year token)",
+            "Sign in with Claude (1-year token)",
+        )
+    },
+    Entry {
+        supports_api_key: true,
+        env_var: Some("DEVIN_API_KEY"),
+        ..oauth(Subscription, "devin", "Devin", "Sign in with Devin")
+    },
+    Entry {
+        supports_api_key: true,
+        env_var: Some("FACTORY_API_KEY"),
+        ..oauth(
+            Subscription,
+            "factory-droid",
+            "Factory Droid",
+            "Sign in with Factory Droid",
+        )
+    },
+    Entry {
+        supports_api_key: true,
+        env_var: Some("COMMANDCODE_API_KEY"),
+        ..oauth(
+            Subscription,
+            "commandcode",
+            "Command Code",
+            "Sign in with Command Code",
+        )
+    },
+    Entry {
+        supports_api_key: true,
+        env_var: Some("CLINE_API_KEY"),
+        ..oauth(
+            Subscription,
+            "cline-pass",
+            "ClinePass",
+            "Sign in with ClinePass",
+        )
+    },
+    Entry {
+        supports_api_key: true,
+        env_var: Some("CHARM_HYPER_API_KEY"),
+        ..oauth(
+            Subscription,
+            "charm-hyper",
+            "Charm Hyper",
+            "Sign in with Charm Hyper",
+        )
+    },
+    // Token and coding plans.
+    Entry {
+        featured: true,
+        supports_api_key: true,
+        env_var: Some("ZAI_API_KEY"),
+        hint: Some("Z.AI GLM Coding Plan OAuth or API key."),
+        sample_models: &["glm-5", "glm-4.7"],
+        ..oauth(
+            TokenPlan,
+            "zai-coding-plan",
+            "Z.AI (GLM Coding Plan Sign in)",
+            "Sign in to Z.AI Coding Plan",
+        )
+    },
+    Entry {
+        featured: true,
+        hint: Some("Zhipu BigModel GLM Coding Plan API key."),
+        sample_models: &["glm-5", "glm-4.7"],
+        ..key(
+            TokenPlan,
+            "zhipu-coding-plan",
+            "Zhipu Coding Plan (智谱编码套餐)",
+            "ZHIPU_API_KEY",
+        )
+    },
+    Entry {
+        hint: Some("MiniMax Coding Plan subscription key (international)."),
+        sample_models: &["MiniMax-M2.5"],
+        ..key(
+            TokenPlan,
+            "minimax-code",
+            "MiniMax Coding Plan (International)",
+            "MINIMAX_CODE_API_KEY",
+        )
+    },
+    Entry {
+        hint: Some("MiniMax Coding Plan subscription key (China)."),
+        sample_models: &["MiniMax-M2.5"],
+        ..key(
+            TokenPlan,
+            "minimax-code-cn",
+            "MiniMax Coding Plan (China)",
+            "MINIMAX_CODE_CN_API_KEY",
+        )
+    },
+    Entry {
+        hint: Some("Xiaomi MiMo Token Plan (China region)."),
+        sample_models: &["mimo-v2-pro"],
+        ..key(
+            TokenPlan,
+            "xiaomi-token-plan-cn",
+            "Xiaomi Token Plan (China)",
+            "XIAOMI_API_KEY",
+        )
+    },
+    Entry {
+        hint: Some("Xiaomi MiMo Token Plan (Europe region)."),
+        sample_models: &["mimo-v2-pro"],
+        ..key(
+            TokenPlan,
+            "xiaomi-token-plan-ams",
+            "Xiaomi Token Plan (Europe / AMS)",
+            "XIAOMI_API_KEY",
+        )
+    },
+    Entry {
+        hint: Some("Xiaomi MiMo Token Plan (Singapore region)."),
+        sample_models: &["mimo-v2-pro"],
+        ..key(
+            TokenPlan,
+            "xiaomi-token-plan-sgp",
+            "Xiaomi Token Plan (Singapore / SGP)",
+            "XIAOMI_API_KEY",
+        )
+    },
+    Entry {
+        hint: Some("OpenCode Go monthly coding plan."),
+        sample_models: &["glm-5", "kimi-k2.5"],
+        ..key(TokenPlan, "opencode-go", "OpenCode Go", "OPENCODE_API_KEY")
+    },
+    Entry {
+        hint: Some("OpenCode Zen curated coding models."),
+        sample_models: &["claude-sonnet-5-5", "gpt-6.2-astra"],
+        ..key(
+            TokenPlan,
+            "opencode-zen",
+            "OpenCode Zen",
+            "OPENCODE_API_KEY",
+        )
+    },
+    key(
+        TokenPlan,
         "firepass",
         "Fire Pass (Fireworks Subscription)",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("FIREWORKS_API_KEY"),
-        None,
-        &[],
+        "FIREWORKS_API_KEY",
     ),
-    entry(
-        "nanogpt",
-        "NanoGPT",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("NANOGPT_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "synthetic",
-        "Synthetic",
-        OmpAuthCategory::TokenPlan,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("SYNTHETIC_API_KEY"),
-        None,
-        &[],
-    ),
-    // 3. Platform APIs
-    entry(
-        "openrouter",
-        "OpenRouter",
-        OmpAuthCategory::PlatformApi,
-        true,
-        true,
-        false,
-        true,
-        Some("Sign in with OpenRouter"),
-        Some("OPENROUTER_API_KEY"),
-        Some("OpenRouter OAuth PKCE or API key across 300+ models."),
-        &[
+    key(TokenPlan, "nanogpt", "NanoGPT", "NANOGPT_API_KEY"),
+    key(TokenPlan, "synthetic", "Synthetic", "SYNTHETIC_API_KEY"),
+    // Platform APIs.
+    Entry {
+        featured: true,
+        supports_api_key: true,
+        env_var: Some("OPENROUTER_API_KEY"),
+        hint: Some("OpenRouter OAuth PKCE or API key across 300+ models."),
+        sample_models: &[
             "anthropic/claude-sonnet-4.6",
             "google/gemini-2.5-pro",
             "deepseek/deepseek-r1",
         ],
-    ),
-    entry(
-        "google",
-        "Google Gemini API Key",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("GEMINI_API_KEY"),
-        Some("Google AI Studio Gemini API key."),
-        &["gemini-2.5-pro", "gemini-2.5-flash"],
-    ),
-    entry(
-        "openai",
-        "OpenAI Platform API Key",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("OPENAI_API_KEY"),
-        Some("Direct OpenAI Platform API key."),
-        &["gpt-5.4", "o3"],
-    ),
-    entry(
-        "deepseek",
-        "DeepSeek",
-        OmpAuthCategory::PlatformApi,
-        true,
-        false,
-        false,
-        true,
-        None,
-        Some("DEEPSEEK_API_KEY"),
-        Some("DeepSeek Platform API key."),
-        &["deepseek-chat", "deepseek-reasoner"],
-    ),
-    entry(
-        "xai",
-        "xAI (Grok API)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("XAI_API_KEY"),
-        None,
-        &["grok-4"],
-    ),
-    entry(
-        "groq",
-        "Groq",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("GROQ_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "cerebras",
-        "Cerebras",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("CEREBRAS_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "mistral",
-        "Mistral",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("MISTRAL_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "zai",
-        "Z.AI (GLM API Key)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("ZAI_API_KEY"),
-        None,
-        &["glm-5"],
-    ),
-    entry(
-        "zhipu",
-        "Zhipu AI (智谱开放平台)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("ZHIPU_API_KEY"),
-        None,
-        &["glm-5"],
-    ),
-    entry(
-        "moonshot",
-        "Moonshot AI (Kimi API)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("MOONSHOT_API_KEY"),
-        None,
-        &["kimi-k2.5"],
-    ),
-    entry(
-        "dashscope",
-        "Alibaba DashScope (Bailian)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("DASHSCOPE_API_KEY"),
-        None,
-        &["qwen3-coder-plus"],
-    ),
-    entry(
+        ..oauth(
+            PlatformApi,
+            "openrouter",
+            "OpenRouter",
+            "Sign in with OpenRouter",
+        )
+    },
+    Entry {
+        hint: Some("Google AI Studio Gemini API key."),
+        sample_models: &["gemini-2.5-pro", "gemini-2.5-flash"],
+        ..key(
+            PlatformApi,
+            "google",
+            "Google Gemini API Key",
+            "GEMINI_API_KEY",
+        )
+    },
+    Entry {
+        featured: true,
+        hint: Some("DeepSeek Platform API key."),
+        sample_models: &["deepseek-chat", "deepseek-reasoner"],
+        ..key(PlatformApi, "deepseek", "DeepSeek", "DEEPSEEK_API_KEY")
+    },
+    Entry {
+        sample_models: &["grok-4"],
+        ..key(PlatformApi, "xai", "xAI (Grok API)", "XAI_API_KEY")
+    },
+    key(PlatformApi, "cerebras", "Cerebras", "CEREBRAS_API_KEY"),
+    key(PlatformApi, "mistral", "Mistral", "MISTRAL_API_KEY"),
+    Entry {
+        sample_models: &["glm-5"],
+        ..key(PlatformApi, "zai", "Z.AI (GLM API Key)", "ZAI_API_KEY")
+    },
+    Entry {
+        sample_models: &["kimi-k2.5"],
+        ..key(
+            PlatformApi,
+            "moonshot",
+            "Moonshot AI (Kimi API)",
+            "MOONSHOT_API_KEY",
+        )
+    },
+    key(
+        PlatformApi,
         "siliconflow",
         "SiliconFlow (Global)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("SILICONFLOW_API_KEY"),
-        None,
-        &[],
+        "SILICONFLOW_API_KEY",
     ),
-    entry(
+    key(
+        PlatformApi,
         "siliconflow-cn",
         "SiliconFlow (China)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("SILICONFLOW_CN_API_KEY"),
-        None,
-        &[],
+        "SILICONFLOW_CN_API_KEY",
     ),
-    entry(
-        "volcengine",
-        "Volcengine Ark (豆包 / 火山方舟)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("VOLCENGINE_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "qianfan",
-        "Baidu Qianfan",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("QIANFAN_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "hunyuan",
-        "Tencent Hunyuan",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("HUNYUAN_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "minimax",
-        "MiniMax API (International)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("MINIMAX_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "minimax-cn",
-        "MiniMax API (China)",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("MINIMAX_CN_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "xiaomi",
-        "Xiaomi MiMo API",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("XIAOMI_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "together",
-        "Together AI",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("TOGETHER_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
+    key(PlatformApi, "qianfan", "Baidu Qianfan", "QIANFAN_API_KEY"),
+    key(PlatformApi, "xiaomi", "Xiaomi MiMo API", "XIAOMI_API_KEY"),
+    key(PlatformApi, "together", "Together AI", "TOGETHER_API_KEY"),
+    key(
+        PlatformApi,
         "fireworks",
         "Fireworks AI",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("FIREWORKS_API_KEY"),
-        None,
-        &[],
+        "FIREWORKS_API_KEY",
     ),
-    entry(
-        "deepinfra",
-        "DeepInfra",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("DEEPINFRA_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
+    key(PlatformApi, "deepinfra", "DeepInfra", "DEEPINFRA_API_KEY"),
+    key(
+        PlatformApi,
         "perplexity",
         "Perplexity",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("PERPLEXITY_API_KEY"),
-        None,
-        &[],
+        "PERPLEXITY_API_KEY",
     ),
-    entry(
-        "huggingface",
-        "Hugging Face",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("HF_TOKEN"),
-        None,
-        &[],
-    ),
-    entry(
-        "nvidia",
-        "NVIDIA NIM",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("NVIDIA_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "cohere",
-        "Cohere",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("COHERE_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "venice",
-        "Venice AI",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("VENICE_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "sambanova",
-        "SambaNova",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("SAMBANOVA_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "nebius",
-        "Nebius Token Factory",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("NEBIUS_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "novita",
-        "Novita AI",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("NOVITA_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "baseten",
-        "Baseten",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("BASETEN_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "hyperbolic",
-        "Hyperbolic",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("HYPERBOLIC_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "chutes",
-        "Chutes",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("CHUTES_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "302ai",
-        "302.AI",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("AI302_API_KEY"),
-        None,
-        &[],
-    ),
-    entry(
-        "aihubmix",
-        "AIHubMix",
-        OmpAuthCategory::PlatformApi,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("AIHUBMIX_API_KEY"),
-        None,
-        &[],
-    ),
-    // 4. Cloud & Enterprise
-    entry(
-        "google-vertex",
-        "Google Vertex AI",
-        OmpAuthCategory::Cloud,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("GOOGLE_CLOUD_API_KEY"),
-        Some("Google Cloud Vertex AI models."),
-        &["gemini-2.5-pro", "claude-sonnet-4-6"],
-    ),
-    entry(
-        "amazon-bedrock",
-        "Amazon Bedrock",
-        OmpAuthCategory::Cloud,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("AWS_BEARER_TOKEN_BEDROCK"),
-        Some("AWS Bedrock foundation models."),
-        &["anthropic.claude-sonnet-4-6"],
-    ),
-    entry(
-        "azure-openai",
-        "Azure OpenAI",
-        OmpAuthCategory::Cloud,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("AZURE_OPENAI_API_KEY"),
-        Some("Microsoft Azure OpenAI deployments."),
-        &["gpt-5.4"],
-    ),
-    entry(
+    key(PlatformApi, "huggingface", "Hugging Face", "HF_TOKEN"),
+    key(PlatformApi, "nvidia", "NVIDIA NIM", "NVIDIA_API_KEY"),
+    key(PlatformApi, "venice", "Venice AI", "VENICE_API_KEY"),
+    key(PlatformApi, "sambanova", "SambaNova", "SAMBANOVA_API_KEY"),
+    key(PlatformApi, "novita", "Novita AI", "NOVITA_API_KEY"),
+    key(PlatformApi, "baseten", "Baseten", "BASETEN_API_KEY"),
+    key(PlatformApi, "chutes", "Chutes", "CHUTES_API_KEY"),
+    // Cloud and enterprise.
+    key(
+        Cloud,
         "cloudflare-ai-gateway",
         "Cloudflare AI Gateway",
-        OmpAuthCategory::Cloud,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("CLOUDFLARE_AI_GATEWAY_API_KEY"),
-        None,
-        &[],
+        "CLOUDFLARE_AI_GATEWAY_API_KEY",
     ),
-    entry(
+    key(
+        Cloud,
         "cloudflare-workers-ai",
         "Cloudflare Workers AI",
-        OmpAuthCategory::Cloud,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("CLOUDFLARE_API_TOKEN"),
-        None,
-        &[],
+        "CLOUDFLARE_API_TOKEN",
     ),
-    entry(
+    key(
+        Cloud,
         "vercel-ai-gateway",
         "Vercel AI Gateway",
-        OmpAuthCategory::Cloud,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("AI_GATEWAY_API_KEY"),
-        None,
-        &[],
+        "AI_GATEWAY_API_KEY",
     ),
-    entry(
-        "github-models",
-        "GitHub Models",
-        OmpAuthCategory::Cloud,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("GITHUB_TOKEN"),
-        None,
-        &[],
-    ),
-    entry(
-        "gitlab-duo",
-        "GitLab Duo",
-        OmpAuthCategory::Cloud,
-        false,
-        true,
-        false,
-        true,
-        Some("Sign in with GitLab Duo"),
-        Some("GITLAB_TOKEN"),
-        None,
-        &[],
-    ),
-    entry(
-        "ollama-cloud",
-        "Ollama Cloud",
-        OmpAuthCategory::Cloud,
-        false,
-        false,
-        false,
-        true,
-        None,
-        Some("OLLAMA_API_KEY"),
-        None,
-        &[],
-    ),
+    Entry {
+        supports_api_key: true,
+        env_var: Some("GITLAB_TOKEN"),
+        ..oauth(Cloud, "gitlab-duo", "GitLab Duo", "Sign in with GitLab Duo")
+    },
+    key(Cloud, "ollama-cloud", "Ollama Cloud", "OLLAMA_API_KEY"),
 ];
 
-/// Environment variables Oh My Pi checks for ambient provider keys; scrubbed from isolated
-/// instance processes so each isolated `omp` instance uses only its own `agent.db` credentials.
-pub static OMP_INHERITED_CREDENTIAL_ENVS: &[&str] = &[
-    "ANTHROPIC_OAUTH_TOKEN",
-    "CURSOR_ACCESS_TOKEN",
-    "GITHUB_COPILOT_API_KEY",
-    "COPILOT_GITHUB_TOKEN",
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GOOGLE_API_KEY",
-    "GOOGLE_GENERATIVE_AI_API_KEY",
-    "HUGGINGFACE_HUB_TOKEN",
-    "HF_TOKEN",
-    "TOGETHER_AI_API_KEY",
-    "XIAOMI_MIMO_API_KEY",
-    "AWS_ACCESS_KEY_ID",
-    "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
-    "AWS_PROFILE",
-    "GOOGLE_APPLICATION_CREDENTIALS",
-    "GOOGLE_CLOUD_PROJECT",
-    "GCLOUD_PROJECT",
-    // Gateway loopback ephemerals from `lg omp`:
-    "PI_GATEWAY_API_KEY",
-    "PI_CONFIG_FILES",
-];
-
-/// Maps a provider slug + headless/device-code preference to the concrete `omp login <slug>` ID.
+/// The provider `omp login` is run with: Codex's device-code sign-in is a provider of its own.
 #[must_use]
-pub fn resolve_omp_login_slug(slug: &str, headless_device: bool) -> &str {
-    if headless_device && slug.eq_ignore_ascii_case("openai-codex") {
+pub fn omp_login_slug(provider: &str, device_code: bool) -> &str {
+    if device_code && provider == "openai-codex" {
         "openai-codex-device"
     } else {
-        slug
+        provider
     }
 }
 
-/// The catalog entry of an Oh My Pi sign-in provider (case-insensitive). A provider a newer `omp`
-/// added is not listed here, and still signs in.
+/// The catalog entry of an Oh My Pi sign-in provider (case-insensitive).
 #[must_use]
-pub fn find_omp_auth_provider(id: &str) -> Option<&'static OmpAuthProviderEntry> {
-    let trimmed = id.trim();
+pub fn find_omp_auth_provider(id: &str) -> Option<&'static Entry> {
+    let id = id.trim();
     OMP_AUTH_PROVIDERS
         .iter()
-        .find(|p| p.id.eq_ignore_ascii_case(trimmed))
+        .find(|entry| entry.id.eq_ignore_ascii_case(id))
 }
 
-/// Whether `raw` can be handed to `omp login` / `logout` as the provider: a lowercase slug of at
-/// most 64 bytes (no option, path or whitespace), and never Liftgate's own loopback provider.
-#[must_use]
-pub fn is_valid_omp_provider_slug(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.len() <= 64
-        && !raw.starts_with('-')
-        && !raw.eq_ignore_ascii_case(LIFTGATE_PROVIDER_ID)
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-}
-
-/// Where an OMP provider stands when several of an instance's sign-ins serve the same model: the
-/// featured subscriptions first, in the catalog's order, then every other provider.
+/// Where a provider stands when several of an instance's sign-ins serve the same model: the
+/// featured ones first, in the catalog's order, then every other provider.
 #[must_use]
 pub fn subscription_rank(provider: &str) -> usize {
     OMP_AUTH_PROVIDERS
         .iter()
-        .filter(|entry| entry.featured)
-        .position(|entry| entry.id.eq_ignore_ascii_case(provider))
+        .position(|entry| entry.featured && entry.id == provider)
         .unwrap_or(OMP_AUTH_PROVIDERS.len())
+}
+
+/// The chat models of `listed` an Oh My Pi instance may route to (Liftgate's own left out), its
+/// featured providers leading.
+#[must_use]
+pub fn routable_models(listed: Vec<PiRpcModelDescriptor>) -> Vec<PiRpcModelDescriptor> {
+    routable_models_ranked(listed, subscription_rank)
 }

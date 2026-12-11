@@ -39,18 +39,23 @@ impl std::fmt::Debug for PiSync {
     }
 }
 
-/// Opens a session on a newly started `pi --mode rpc`: the model (the requested one, else the
-/// one Pi has selected, else the first listed), the bridge confirmed loaded, and the session's
-/// system prompt and tools handed over. Pi's own retries are stopped as each one starts (see
-/// [`pump_pi_turn`]), never switched off: `set_auto_retry` saves the setting, which for an
-/// instance in Pi's default directory is the user's own `settings.json`.
-pub(super) async fn start_pi_session(
+/// A newly started session's models: the ones it may route to, the one it runs, and its id.
+pub(super) struct OpenedSession {
+    pub(super) available: Vec<PiRpcModelDescriptor>,
+    pub(super) selected: PiRpcModelDescriptor,
+    pub(super) session_id: String,
+}
+
+/// Lists a newly started `cli --mode rpc`'s models (ranked by `routable`) and selects one: the
+/// requested one, else the one the CLI has selected, else the first listed.
+pub(super) async fn open_session(
     peer: &StdioRpcPeer,
     input: &StatefulTurnInput,
-    sync_token: &str,
-) -> Result<DialectSessionHandle, StatefulRpcError> {
+    cli: &'static str,
+    routable: fn(Vec<PiRpcModelDescriptor>) -> Vec<PiRpcModelDescriptor>,
+) -> Result<OpenedSession, StatefulRpcError> {
     let listed = peer.pi_command("get_available_models", &json!({})).await?;
-    let available = routable_models(
+    let available = routable(
         listed
             .get("models")
             .cloned()
@@ -73,7 +78,7 @@ pub(super) async fn start_pi_session(
         .cloned()
         .ok_or_else(|| StatefulRpcError::Upstream {
             kind: UpstreamFailure::AuthRequired,
-            message: "pi is signed in to no provider".to_owned(),
+            message: format!("{cli} is signed in to no provider"),
             refusal: None,
         })?;
 
@@ -85,14 +90,32 @@ pub(super) async fn start_pi_session(
     if let Some(effort) = input.effort {
         set_thinking_level(peer, effort).await;
     }
-    ensure_bridge_loaded(peer).await?;
+    let session_id = state
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or(cli)
+        .to_owned();
+    Ok(OpenedSession {
+        available,
+        selected,
+        session_id,
+    })
+}
+
+/// Opens a session on a newly started `pi --mode rpc`: the model selected, the bridge confirmed
+/// loaded, and the session's system prompt and tools handed over. Pi's own retries are stopped as
+/// each one starts (see [`RunStream::take`]), never switched off: `set_auto_retry` saves the
+/// setting, which for an instance in Pi's default directory is the user's own `settings.json`.
+pub(super) async fn start_pi_session(
+    peer: &StdioRpcPeer,
+    input: &StatefulTurnInput,
+    sync_token: &str,
+) -> Result<DialectSessionHandle, StatefulRpcError> {
+    let opened = open_session(peer, input, "pi", routable_models).await?;
+    ensure_bridge_loaded(peer, "get_commands", "pi").await?;
 
     let mut sync = PiSync::new(sync_token.to_owned());
-    let system = input
-        .system_instructions
-        .as_deref()
-        .map(str::trim)
-        .unwrap_or_default();
+    let system = session_system_prompt(input);
     let tools = bridge_tools(&input.dynamic_tools);
     let synced_tools = tools_hash(&tools);
     lg_sync(
@@ -102,20 +125,61 @@ pub(super) async fn start_pi_session(
     )
     .await?;
 
-    let session_id = state
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .unwrap_or("pi")
-        .to_owned();
     Ok(DialectSessionHandle::PiRpc {
-        session_id,
-        active_provider: selected.provider,
-        active_model: selected.id,
-        available_models: available,
+        session_id: opened.session_id,
+        active_provider: opened.selected.provider,
+        active_model: opened.selected.id,
+        available_models: opened.available,
         sync,
         synced_system: !system.is_empty(),
         synced_tools,
     })
+}
+
+/// The system prompt a session opens with, trimmed; empty when the caller sent none.
+pub(super) fn session_system_prompt(input: &StatefulTurnInput) -> &str {
+    input
+        .system_instructions
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or_default()
+}
+
+/// Switches the session to the listed model `model` names, when it is another one. An id the
+/// session's providers do not list keeps the session's model.
+pub(super) async fn switch_model(
+    peer: &StdioRpcPeer,
+    model: &str,
+    available: &[PiRpcModelDescriptor],
+    active_provider: &mut String,
+    active_model: &mut String,
+) -> Result<(), StatefulRpcError> {
+    if let Some(target) = select_pi_rpc_model(model, available)
+        && (target.provider != *active_provider || target.id != *active_model)
+    {
+        peer.pi_command(
+            "set_model",
+            &json!({ "provider": target.provider, "modelId": target.id }),
+        )
+        .await?;
+        active_provider.clone_from(&target.provider);
+        active_model.clone_from(&target.id);
+    }
+    Ok(())
+}
+
+/// The `prompt` command's fields for `message` and the turn's images.
+pub(super) fn prompt_fields(message: String, images: &[StatefulInputImage]) -> Value {
+    let mut prompt = serde_json::Map::new();
+    prompt.insert("message".to_owned(), Value::String(message));
+    if !images.is_empty() {
+        let images: Vec<Value> = images
+            .iter()
+            .map(|img| json!({ "type": "image", "data": img.data, "mimeType": img.media_type }))
+            .collect();
+        prompt.insert("images".to_owned(), Value::Array(images));
+    }
+    Value::Object(prompt)
 }
 
 /// Runs one user turn on an open session: the model switched when another listed one is asked
@@ -151,18 +215,7 @@ where
     else {
         return Err(pi_protocol_error("not a pi session"));
     };
-    // An id the session's providers do not list keeps the session's model.
-    if let Some(target) = select_pi_rpc_model(model, available_models)
-        && (target.provider != *active_provider || target.id != *active_model)
-    {
-        peer.pi_command(
-            "set_model",
-            &json!({ "provider": target.provider, "modelId": target.id }),
-        )
-        .await?;
-        active_provider.clone_from(&target.provider);
-        active_model.clone_from(&target.id);
-    }
+    switch_model(peer, model, available_models, active_provider, active_model).await?;
     if let Some(effort) = effort {
         set_thinking_level(peer, effort).await;
     }
@@ -175,19 +228,8 @@ where
         *synced_system = true;
     }
 
-    let mut prompt = serde_json::Map::new();
-    prompt.insert(
-        "message".to_owned(),
-        Value::String(escape_extension_command(prompt_text)),
-    );
-    if !images.is_empty() {
-        let images: Vec<Value> = images
-            .iter()
-            .map(|img| json!({ "type": "image", "data": img.data, "mimeType": img.media_type }))
-            .collect();
-        prompt.insert("images".to_owned(), Value::Array(images));
-    }
-    let accepted = peer.pi_command("prompt", &Value::Object(prompt)).await?;
+    let prompt = prompt_fields(escape_extension_command(prompt_text), images);
+    let accepted = peer.pi_command("prompt", &prompt).await?;
     if accepted.get("disposition").and_then(Value::as_str) != Some("started") {
         // Escaped above, a prompt is never a command: anything else is a protocol fault.
         let _ = peer.pi_command("abort", &json!({})).await;
@@ -235,32 +277,13 @@ where
         backlog
     };
     let last = pending.len().saturating_sub(1);
-    for (idx, call) in pending.into_iter().enumerate() {
-        let (mut output, is_error, images) =
-            match find_matching_tool_output(tool_outputs, &call.call_id) {
-                Some(out) => {
-                    let images: Vec<Value> = out
-                        .images
-                        .iter()
-                        .map(|img| json!({ "media_type": img.media_type, "data": img.data }))
-                        .collect();
-                    (out.output.clone(), out.is_error, images)
-                }
-                None => (
-                    format!("Tool call `{}` was not executed by caller.", call.tool_name),
-                    true,
-                    Vec::new(),
-                ),
-            };
-        if idx == last
-            && let Some(note) = trailing_user_note.map(str::trim).filter(|s| !s.is_empty())
-        {
-            if !output.is_empty() {
-                output.push_str("\n\n");
-            }
-            output.push_str("[User follow-up]: ");
-            output.push_str(note);
-        }
+    for (idx, call) in pending.iter().enumerate() {
+        let follow_up = trailing_user_note.filter(|_| idx == last);
+        let (output, is_error, images) = resumed_output(tool_outputs, call, follow_up);
+        let images: Vec<Value> = images
+            .iter()
+            .map(|img| json!({ "media_type": img.media_type, "data": img.data }))
+            .collect();
         let reply = json!({ "output": output, "is_error": is_error, "images": images }).to_string();
         let Some(ui_id) = call.req_id.as_str() else {
             return Err(pi_protocol_error(
@@ -283,10 +306,220 @@ pub(super) async fn abandon_pi_tools(peer: &StdioRpcPeer, pending: Vec<PendingRp
     let _ = peer.pi_command("abort", &json!({})).await;
 }
 
-/// Streams a run until Pi settles it or suspends it on the caller's tools. A retry Pi starts is
-/// stopped during its backoff, before it sends anything, so a 429 comes back at once; an answer
-/// after a failure is Pi recovering on its own (compacting after an overflow), and the failure no
-/// longer stands.
+/// What a suspended tool call is answered with: the caller's output and images, or that the
+/// caller did not run it, with the user's follow-up (given for the last call) after it.
+pub(super) fn resumed_output<'a>(
+    tool_outputs: &'a [ResumedToolOutput],
+    call: &PendingRpcToolCall,
+    follow_up: Option<&str>,
+) -> (String, bool, &'a [StatefulInputImage]) {
+    let (mut output, is_error, images) =
+        match find_matching_tool_output(tool_outputs, &call.call_id) {
+            Some(out) => (out.output.clone(), out.is_error, out.images.as_slice()),
+            None => (
+                format!("Tool call `{}` was not executed by caller.", call.tool_name),
+                true,
+                [].as_slice(),
+            ),
+        };
+    if let Some(note) = follow_up.map(str::trim).filter(|s| !s.is_empty()) {
+        if !output.is_empty() {
+            output.push_str("\n\n");
+        }
+        output.push_str("[User follow-up]: ");
+        output.push_str(note);
+    }
+    (output, is_error, images)
+}
+
+/// The next record of a run: one read earlier, else the CLI's next. While tool calls wait
+/// (`collecting`), `None` once no further one arrives within the settle window: parallel calls
+/// arrive within a few milliseconds of each other, and go to the caller as one batch.
+pub(super) async fn next_run_record(
+    peer: &StdioRpcPeer,
+    backlog: &mut std::vec::IntoIter<RpcInboundMessage>,
+    collecting: bool,
+) -> Option<RpcInboundMessage> {
+    if let Some(read_earlier) = backlog.next() {
+        return Some(read_earlier);
+    }
+    if !collecting {
+        return peer.next_inbound().await;
+    }
+    if let Some(queued) = peer.try_next_inbound().await {
+        return Some(queued);
+    }
+    let settle = tokio::time::sleep(Duration::from_millis(PARALLEL_TOOL_CALL_SETTLE_MS));
+    tokio::pin!(settle);
+    tokio::select! {
+        biased;
+        msg = peer.next_inbound() => msg,
+        () = &mut settle => None,
+    }
+}
+
+/// What a run streams the same way from Pi and Oh My Pi: the answer's text and thinking, each
+/// model call's usage, the tool calls it suspends on, and how it ends.
+pub(super) struct RunStream<'a> {
+    events_tx: &'a mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
+    custom_names: &'a HashSet<String>,
+    /// Text and a status to class a failed answer by.
+    classify: fn(&str, Option<u64>) -> StatefulRpcError,
+    pub(super) suspended: Vec<PendingRpcToolCall>,
+    pub(super) failure: Option<StatefulRpcError>,
+    stop_reason: &'static str,
+}
+
+impl<'a> RunStream<'a> {
+    pub(super) const fn new(
+        events_tx: &'a mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
+        custom_names: &'a HashSet<String>,
+        classify: fn(&str, Option<u64>) -> StatefulRpcError,
+    ) -> Self {
+        Self {
+            events_tx,
+            custom_names,
+            classify,
+            suspended: Vec::new(),
+            failure: None,
+            stop_reason: "end_turn",
+        }
+    }
+
+    async fn send(&self, event: StatefulStreamEvent) {
+        let _ = self.events_tx.send(Ok(event)).await;
+    }
+
+    /// Streams `msg` when it is a record both CLIs send alike, and says whether it was. A retry
+    /// the CLI starts is stopped during its backoff, before it sends anything, so a 429 comes
+    /// back at once; an answer after a failure is the CLI recovering on its own (compacting after
+    /// an overflow), and the failure no longer stands.
+    pub(super) async fn take(
+        &mut self,
+        peer: &StdioRpcPeer,
+        msg: &RpcInboundMessage,
+    ) -> Result<bool, StatefulRpcError> {
+        match msg.method.as_str() {
+            "message_update" => {
+                let update = msg.params.get("assistantMessageEvent");
+                let field = |key| update?.get(key)?.as_str();
+                let delta = field("delta").filter(|d| !d.is_empty());
+                match (field("type"), delta) {
+                    (Some("text_delta"), Some(d)) => {
+                        self.send(StatefulStreamEvent::TextDelta(d.to_owned()))
+                            .await;
+                    }
+                    (Some("thinking_delta"), Some(d)) => {
+                        self.send(StatefulStreamEvent::ReasoningDelta(d.to_owned()))
+                            .await;
+                    }
+                    _ => {}
+                }
+            }
+            "message_end" => {
+                let Some(message) = msg
+                    .params
+                    .get("message")
+                    .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
+                else {
+                    return Ok(true);
+                };
+                if let Some(usage) = message.get("usage").and_then(parse_pi_usage) {
+                    self.send(StatefulStreamEvent::Usage(usage)).await;
+                }
+                self.failure = None;
+                self.stop_reason = "end_turn";
+                match message.get("stopReason").and_then(Value::as_str) {
+                    Some("error") => {
+                        let text = message
+                            .get("errorMessage")
+                            .and_then(Value::as_str)
+                            .unwrap_or("the provider failed the turn");
+                        let status = message.get("errorStatus").and_then(Value::as_u64);
+                        self.failure = Some((self.classify)(text, status));
+                    }
+                    Some("length") => self.stop_reason = "max_tokens",
+                    _ => {}
+                }
+            }
+            "auto_retry_start" => {
+                peer.pi_command("abort_retry", &json!({})).await?;
+            }
+            // Summarizing the history is one of the turn's model calls too.
+            "compaction_end" | "auto_compaction_end" => {
+                if let Some(usage) = msg
+                    .params
+                    .get("result")
+                    .and_then(|result| result.get("usage"))
+                    .and_then(parse_pi_usage)
+                {
+                    self.send(StatefulStreamEvent::Usage(usage)).await;
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// Offers a tool call to the caller. `Some((text, is_error))` is the gateway's own answer,
+    /// to send back at once; `None` means the call went to the caller and waits in `suspended`.
+    pub(super) async fn tool_call<F, Fut>(
+        &mut self,
+        on_tool_call: &mut F,
+        call: PendingRpcToolCall,
+        arguments: Value,
+    ) -> Option<(String, bool)>
+    where
+        F: FnMut(String, Value) -> Fut + Send,
+        Fut: Future<Output = DynamicToolDisposition> + Send,
+    {
+        match on_tool_call(call.tool_name.clone(), arguments.clone()).await {
+            DynamicToolDisposition::LocalReply { text, is_error } => Some((text, is_error)),
+            DynamicToolDisposition::SuspendToClient => {
+                let is_custom = self.custom_names.contains(&call.tool_name);
+                self.send(StatefulStreamEvent::ToolCall {
+                    id: call.call_id.clone(),
+                    name: call.tool_name.clone(),
+                    arguments_json: serialize_tool_arguments(&arguments, is_custom),
+                    is_custom,
+                })
+                .await;
+                self.suspended.push(call);
+                None
+            }
+        }
+    }
+
+    /// The CLI sent nothing more. `Ok` hands back the tool calls the caller must answer before
+    /// the run goes on; without any, the run ended without settling.
+    pub(super) async fn pause(
+        self,
+        peer: &StdioRpcPeer,
+    ) -> Result<Vec<PendingRpcToolCall>, StatefulRpcError> {
+        if self.suspended.is_empty() || peer.is_closed() {
+            return Err(self.failure.unwrap_or(StatefulRpcError::ChannelClosed));
+        }
+        self.send(StatefulStreamEvent::Completed {
+            stop_reason: "tool_use".to_owned(),
+        })
+        .await;
+        Ok(self.suspended)
+    }
+
+    /// The CLI settled the run: its last answer's failure, or the turn complete.
+    pub(super) async fn finish(self) -> Result<DialectTurnOutcome, StatefulRpcError> {
+        if let Some(err) = self.failure {
+            return Err(err);
+        }
+        self.send(StatefulStreamEvent::Completed {
+            stop_reason: self.stop_reason.to_owned(),
+        })
+        .await;
+        Ok(DialectTurnOutcome::CompletedIdle)
+    }
+}
+
+/// Streams a run until Pi settles it or suspends it on the caller's tools.
 async fn pump_pi_turn<F, Fut>(
     peer: &StdioRpcPeer,
     backlog: Vec<RpcInboundMessage>,
@@ -298,179 +531,109 @@ where
     F: FnMut(String, Value) -> Fut + Send,
     Fut: Future<Output = DynamicToolDisposition> + Send,
 {
-    let mut suspended: Vec<PendingRpcToolCall> = Vec::new();
-    let mut failure: Option<StatefulRpcError> = None;
-    let mut stop_reason = "end_turn";
+    let mut run = RunStream::new(events_tx, custom_names, |text, _| classify_pi_error(text));
     let mut backlog = backlog.into_iter();
-
     loop {
-        let next = if let Some(read_earlier) = backlog.next() {
-            Some(read_earlier)
-        } else if suspended.is_empty() {
-            peer.next_inbound().await
-        } else if let Some(queued) = peer.try_next_inbound().await {
-            Some(queued)
-        } else {
-            // Parallel calls arrive within a few milliseconds of each other: collect them before
-            // handing the batch to the caller.
-            let settle = tokio::time::sleep(Duration::from_millis(PARALLEL_TOOL_CALL_SETTLE_MS));
-            tokio::pin!(settle);
-            tokio::select! {
-                biased;
-                msg = peer.next_inbound() => msg,
-                () = &mut settle => None,
-            }
+        let collecting = !run.suspended.is_empty();
+        let Some(msg) = next_run_record(peer, &mut backlog, collecting).await else {
+            let pending = run.pause(peer).await?;
+            return Ok(DialectTurnOutcome::SuspendedPiTools { pending });
         };
-        let Some(msg) = next else {
-            if !suspended.is_empty() && !peer.is_closed() {
-                let _ = events_tx
-                    .send(Ok(StatefulStreamEvent::Completed {
-                        stop_reason: "tool_use".to_owned(),
-                    }))
-                    .await;
-                return Ok(DialectTurnOutcome::SuspendedPiTools { pending: suspended });
-            }
-            return Err(failure.unwrap_or(StatefulRpcError::ChannelClosed));
-        };
-
+        if run.take(peer, &msg).await? {
+            continue;
+        }
         match msg.method.as_str() {
-            "message_update" => {
-                let Some(update) = msg.params.get("assistantMessageEvent") else {
-                    continue;
-                };
-                let delta = update
-                    .get("delta")
-                    .and_then(Value::as_str)
-                    .filter(|d| !d.is_empty());
-                let event = match (update.get("type").and_then(Value::as_str), delta) {
-                    (Some("text_delta"), Some(d)) => StatefulStreamEvent::TextDelta(d.to_owned()),
-                    (Some("thinking_delta"), Some(d)) => {
-                        StatefulStreamEvent::ReasoningDelta(d.to_owned())
-                    }
-                    _ => continue,
-                };
-                let _ = events_tx.send(Ok(event)).await;
-            }
-            "message_end" => {
-                let Some(message) = msg
-                    .params
-                    .get("message")
-                    .filter(|m| m.get("role").and_then(Value::as_str) == Some("assistant"))
-                else {
-                    continue;
-                };
-                if let Some(usage) = message.get("usage").and_then(parse_pi_usage) {
-                    let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(usage))).await;
-                }
-                match message.get("stopReason").and_then(Value::as_str) {
-                    Some("error") => {
-                        let text = message
-                            .get("errorMessage")
-                            .and_then(Value::as_str)
-                            .unwrap_or("the provider failed the turn");
-                        failure = Some(classify_pi_error(text));
-                    }
-                    Some("length") => {
-                        failure = None;
-                        stop_reason = "max_tokens";
-                    }
-                    _ => {
-                        failure = None;
-                        stop_reason = "end_turn";
-                    }
-                }
-            }
-            "auto_retry_start" => {
-                peer.pi_command("abort_retry", &json!({})).await?;
-            }
-            "compaction_end" => {
-                // Summarizing the history is one of the turn's model calls too.
-                if let Some(usage) = msg
-                    .params
-                    .get("result")
-                    .and_then(|result| result.get("usage"))
-                    .and_then(parse_pi_usage)
-                {
-                    let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(usage))).await;
-                }
-            }
             "extension_ui_request" => {
-                let ui_id = msg
-                    .params
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let method = msg.params.get("method").and_then(Value::as_str);
-                let title = msg.params.get("title").and_then(Value::as_str);
-                if method == Some("input")
-                    && title == Some(PI_RPC_TOOL_CALL_UI_TITLE)
-                    && !ui_id.is_empty()
-                {
-                    let call: Value = msg
-                        .params
-                        .get("placeholder")
-                        .and_then(Value::as_str)
+                let field = |key| msg.params.get(key).and_then(Value::as_str);
+                let Some(ui_id) = field("id").filter(|id| !id.is_empty()) else {
+                    continue;
+                };
+                let method = field("method");
+                if method == Some("input") && field("title") == Some(PI_RPC_TOOL_CALL_UI_TITLE) {
+                    let call: Value = field("placeholder")
                         .and_then(|raw| serde_json::from_str(raw).ok())
                         .unwrap_or_else(|| json!({}));
-                    let call_id = call
-                        .get("callId")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&ui_id)
-                        .to_owned();
-                    let tool_name = call
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
+                    let name = |key| call.get(key).and_then(Value::as_str);
+                    let pending = PendingRpcToolCall {
+                        call_id: name("callId")
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or(ui_id)
+                            .to_owned(),
+                        req_id: Value::String(ui_id.to_owned()),
+                        tool_name: name("name").unwrap_or_default().to_owned(),
+                    };
                     let arguments = call.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                    match on_tool_call(tool_name.clone(), arguments.clone()).await {
-                        DynamicToolDisposition::LocalReply { text, is_error } => {
-                            let reply =
-                                json!({ "output": text, "is_error": is_error, "images": [] })
-                                    .to_string();
-                            peer.send_pi_ui_response(&ui_id, Some(&reply)).await?;
-                        }
-                        DynamicToolDisposition::SuspendToClient => {
-                            let is_custom = custom_names.contains(&tool_name);
-                            let _ = events_tx
-                                .send(Ok(StatefulStreamEvent::ToolCall {
-                                    id: call_id.clone(),
-                                    name: tool_name.clone(),
-                                    arguments_json: serialize_tool_arguments(&arguments, is_custom),
-                                    is_custom,
-                                }))
-                                .await;
-                            suspended.push(PendingRpcToolCall {
-                                call_id,
-                                req_id: Value::String(ui_id),
-                                tool_name,
-                            });
-                        }
+                    if let Some((text, is_error)) =
+                        run.tool_call(on_tool_call, pending, arguments).await
+                    {
+                        let reply = json!({ "output": text, "is_error": is_error, "images": [] })
+                            .to_string();
+                        peer.send_pi_ui_response(ui_id, Some(&reply)).await?;
                     }
-                } else if !ui_id.is_empty()
-                    && matches!(method, Some("select" | "confirm" | "input" | "editor"))
-                {
+                } else if is_dialog(method) {
                     // No one answers another dialog in a gateway session: dismiss it, so the run
                     // cannot wait on it.
-                    peer.send_pi_ui_response(&ui_id, None).await?;
+                    peer.send_pi_ui_response(ui_id, None).await?;
                 }
             }
-            "agent_settled" => {
-                if let Some(err) = failure.take() {
-                    return Err(err);
-                }
-                let _ = events_tx
-                    .send(Ok(StatefulStreamEvent::Completed {
-                        stop_reason: stop_reason.to_owned(),
-                    }))
-                    .await;
-                return Ok(DialectTurnOutcome::CompletedIdle);
-            }
+            "agent_settled" => return run.finish().await,
             _ => {}
         }
     }
+}
+
+/// Whether an extension UI request waits for an answer.
+pub(super) fn is_dialog(method: Option<&str>) -> bool {
+    matches!(method, Some("select" | "confirm" | "input" | "editor"))
+}
+
+/// Sends `/lg_sync` with `fields`, the token and a new nonce: the nonce the bridge acknowledges
+/// with, the prompt's id, and the CLI's answer to the prompt.
+pub(super) async fn send_sync(
+    peer: &StdioRpcPeer,
+    sync: &mut PiSync,
+    mut fields: Value,
+) -> Result<(u64, String, Value), StatefulRpcError> {
+    let nonce = sync.next_nonce;
+    sync.next_nonce = sync.next_nonce.saturating_add(1);
+    if let Some(obj) = fields.as_object_mut() {
+        obj.insert("token".to_owned(), Value::String(sync.token.clone()));
+        obj.insert("nonce".to_owned(), Value::from(nonce));
+    }
+    let message = format!("/{PI_RPC_SYNC_COMMAND} {fields}");
+    let (id, accepted) = peer
+        .pi_command_with_id("prompt", &json!({ "message": message }))
+        .await?;
+    Ok((nonce, id, accepted))
+}
+
+/// The bridge's acknowledgement in `msg` (a `notify` dialog whose message is its JSON): the
+/// nonce of the sync it answers, and whether the bridge applied it.
+pub(super) fn sync_ack(msg: &RpcInboundMessage) -> Option<(u64, Result<(), StatefulRpcError>)> {
+    if msg.method != "extension_ui_request"
+        || msg.params.get("method").and_then(Value::as_str) != Some("notify")
+    {
+        return None;
+    }
+    let text = msg.params.get("message").and_then(Value::as_str)?;
+    let ack = serde_json::from_str::<Value>(text).ok()?;
+    let nonce = ack.get(PI_RPC_SYNC_ACK_KEY)?.as_u64().unwrap_or_default();
+    if ack.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Some((nonce, Ok(())));
+    }
+    let why = ack
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown error");
+    let refused = pi_protocol_error(&format!(
+        "Liftgate's bridge extension could not apply `/lg_sync`: {why}"
+    ));
+    Some((nonce, Err(refused)))
+}
+
+/// The error of a sync the bridge never acknowledged.
+pub(super) fn sync_not_acknowledged() -> StatefulRpcError {
+    pi_protocol_error("Liftgate's bridge extension did not acknowledge `/lg_sync`")
 }
 
 /// Hands the bridge `fields` (`systemPrompt`, `tools`) through `/lg_sync`, and waits for its
@@ -479,18 +642,9 @@ where
 async fn lg_sync(
     peer: &StdioRpcPeer,
     sync: &mut PiSync,
-    mut fields: Value,
+    fields: Value,
 ) -> Result<Vec<RpcInboundMessage>, StatefulRpcError> {
-    let nonce = sync.next_nonce;
-    sync.next_nonce = sync.next_nonce.saturating_add(1);
-    if let Some(obj) = fields.as_object_mut() {
-        obj.insert("token".to_owned(), Value::String(sync.token.clone()));
-        obj.insert("nonce".to_owned(), Value::from(nonce));
-    }
-    let message = format!("/{PI_RPC_SYNC_COMMAND} {fields}");
-    let accepted = peer
-        .pi_command("prompt", &json!({ "message": message }))
-        .await?;
+    let (nonce, _, accepted) = send_sync(peer, sync, fields).await?;
     if accepted.get("disposition").and_then(Value::as_str) != Some("handled") {
         // Not taken as the bridge's command: stop the run before it reaches the model.
         let _ = peer.pi_command("abort", &json!({})).await;
@@ -501,46 +655,24 @@ async fn lg_sync(
     // The bridge acknowledges before Pi answers the command, so its notice is already queued.
     let mut others = Vec::new();
     while let Some(msg) = peer.try_next_inbound().await {
-        let Some(ack) = sync_ack(&msg) else {
-            others.push(msg);
-            continue;
-        };
-        if ack.get(PI_RPC_SYNC_ACK_KEY).and_then(Value::as_u64) != Some(nonce) {
-            continue;
+        match sync_ack(&msg) {
+            Some((acked, applied)) if acked == nonce => return applied.map(|()| others),
+            // An earlier sync's acknowledgement is nothing a run takes.
+            Some(_) => {}
+            None => others.push(msg),
         }
-        if ack.get("ok").and_then(Value::as_bool) == Some(true) {
-            return Ok(others);
-        }
-        let why = ack
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown error");
-        return Err(pi_protocol_error(&format!(
-            "Liftgate's bridge extension could not apply `/lg_sync`: {why}"
-        )));
     }
-    Err(pi_protocol_error(
-        "Liftgate's bridge extension did not acknowledge `/lg_sync`",
-    ))
+    Err(sync_not_acknowledged())
 }
 
-/// The bridge's acknowledgement in `msg`, a `notify` dialog whose message is its JSON.
-fn sync_ack(msg: &RpcInboundMessage) -> Option<Value> {
-    if msg.method != "extension_ui_request"
-        || msg.params.get("method").and_then(Value::as_str) != Some("notify")
-    {
-        return None;
-    }
-    let text = msg.params.get("message").and_then(Value::as_str)?;
-    serde_json::from_str::<Value>(text)
-        .ok()
-        .filter(|v| v.get(PI_RPC_SYNC_ACK_KEY).is_some())
-}
-
-/// Fails unless Pi lists the bridge's `/lg_sync` as an extension command: sent without it, the
-/// sync would reach the model as a prompt.
-async fn ensure_bridge_loaded(peer: &StdioRpcPeer) -> Result<(), StatefulRpcError> {
-    let listed = peer.pi_command("get_commands", &json!({})).await?;
+/// Fails unless `cli` lists the bridge's `/lg_sync` as an extension command (`list` is its
+/// command listing them): sent without it, the sync would reach the model as a prompt.
+pub(super) async fn ensure_bridge_loaded(
+    peer: &StdioRpcPeer,
+    list: &str,
+    cli: &str,
+) -> Result<(), StatefulRpcError> {
+    let listed = peer.pi_command(list, &json!({})).await?;
     let loaded = listed
         .get("commands")
         .and_then(Value::as_array)
@@ -553,9 +685,9 @@ async fn ensure_bridge_loaded(peer: &StdioRpcPeer) -> Result<(), StatefulRpcErro
     if loaded {
         Ok(())
     } else {
-        Err(pi_protocol_error(
-            "pi did not load Liftgate's bridge extension (`/lg_sync` is missing)",
-        ))
+        Err(pi_protocol_error(&format!(
+            "{cli} did not load Liftgate's bridge extension (`/lg_sync` is missing)"
+        )))
     }
 }
 
@@ -573,8 +705,8 @@ fn bridge_tools(tools: &[StatefulClientToolSpec]) -> Vec<Value> {
         .collect()
 }
 
-/// A hash of a tool list, to tell whether the bridge has it.
-fn tools_hash(tools: &[Value]) -> u64 {
+/// A hash of a tool list, to tell whether the CLI has it.
+pub(super) fn tools_hash(tools: &[Value]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for tool in tools {
@@ -585,7 +717,7 @@ fn tools_hash(tools: &[Value]) -> u64 {
 
 /// Sets the thinking level. A model without levels refuses it, and the turn runs as the model
 /// does, which is what the effort asks of it.
-async fn set_thinking_level(peer: &StdioRpcPeer, effort: ReasoningEffort) {
+pub(super) async fn set_thinking_level(peer: &StdioRpcPeer, effort: ReasoningEffort) {
     let _ = peer
         .pi_command(
             "set_thinking_level",
@@ -609,7 +741,7 @@ fn escape_extension_command(prompt: &str) -> String {
     }
 }
 
-/// One model call's usage from Pi's `Usage` (`reasoning` is already part of `output`).
+/// One model call's usage from the CLI's `Usage` (`reasoning` is already part of `output`).
 fn parse_pi_usage(usage: &Value) -> Option<AcpUsage> {
     let field = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
     let (input, output) = (field("input"), field("output"));

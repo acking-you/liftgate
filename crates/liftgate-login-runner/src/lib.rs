@@ -273,16 +273,16 @@ impl Presets {
 /// A directory of `BROWSER`, `xdg-open` and `open` stand-ins, first on `PATH`: a CLI that opens
 /// a browser prints `[LIFTGATE_AUTH_URL] <url>` instead, for the page to show, and no browser
 /// opens on the gateway's host. Removed when dropped.
-struct BrowserShim {
+pub struct BrowserShim {
     dir: PathBuf,
     browser: PathBuf,
 }
 
 impl BrowserShim {
-    fn create(state_root: &Path, session: &LoginSessionId) -> Option<Self> {
-        let dir = state_root
-            .join("logins")
-            .join(format!("{}.browser", session.as_str()));
+    /// Makes the stand-ins under `<state root>/logins/<name>.browser`.
+    #[must_use]
+    pub fn create(state_root: &Path, name: &str) -> Option<Self> {
+        let dir = state_root.join("logins").join(format!("{name}.browser"));
         liftgate_state_file::create_private_dir_all(&dir).ok()?;
         #[cfg(unix)]
         let browser = {
@@ -304,10 +304,10 @@ impl BrowserShim {
         Some(Self { dir, browser })
     }
 
-    fn apply(&self, cfg: &mut HeadlessPtyConfig) {
+    /// Puts the stand-ins first in the environment a CLI is started with.
+    pub fn apply(&self, env_set: &mut Vec<(String, String)>) {
         let separator = if cfg!(windows) { ";" } else { ":" };
-        let path = cfg
-            .env_set
+        let path = env_set
             .iter()
             .rev()
             .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
@@ -319,11 +319,10 @@ impl BrowserShim {
         } else {
             format!("{}{separator}{path}", self.dir.display())
         };
-        cfg.env_set
+        env_set
             .retain(|(k, _)| !k.eq_ignore_ascii_case("PATH") && !k.eq_ignore_ascii_case("BROWSER"));
-        cfg.env_set.push(("PATH".to_owned(), path));
-        cfg.env_set
-            .push(("BROWSER".to_owned(), self.browser.display().to_string()));
+        env_set.push(("PATH".to_owned(), path));
+        env_set.push(("BROWSER".to_owned(), self.browser.display().to_string()));
     }
 }
 
@@ -350,9 +349,9 @@ pub async fn run_headless_cli_login(
     timeout: Duration,
 ) -> Result<(), HeadlessLoginError> {
     let started = Instant::now();
-    let shim = BrowserShim::create(state_root, session);
+    let shim = BrowserShim::create(state_root, session.as_str());
     if let Some(shim) = &shim {
-        shim.apply(&mut cfg);
+        shim.apply(&mut cfg.env_set);
     }
     let mut pty = match HeadlessPtySession::spawn(&cfg) {
         Ok(pty) => pty,

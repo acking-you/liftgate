@@ -94,8 +94,8 @@ pub enum DialectSessionHandle {
         used_meta_system_override: bool,
         /// `(model id, display name)` of the models the agent listed with a name.
         model_names: Vec<(String, String)>,
-        /// Rich CodeBuddy ACP model descriptors (`maxInputTokens`, `defaultContextWindow`, …).
-        codebuddy_models: Vec<crate::codebuddy::CodeBuddyModelDescriptor>,
+        /// CodeBuddy's models as it lists them, with their limits.
+        codebuddy_models: Vec<crate::codebuddy::CodeBuddyModel>,
         /// The model the agent had selected when the session opened: the one CodeBuddy's
         /// stand-in id (`codebuddy-default`) names.
         cli_model: Option<String>,
@@ -116,15 +116,16 @@ pub enum DialectSessionHandle {
         session_id: String,
         active_provider: String,
         active_model: String,
-        available_models: Vec<liftgate_omp_catalog::OmpRpcModelDescriptor>,
+        available_models: Vec<liftgate_pi_catalog::PiRpcModelDescriptor>,
         /// The token and nonce `/lg_sync` needs.
-        sync: OmpSync,
+        sync: PiSync,
         /// Whether the session's system prompt reached the bridge.
         synced_system: bool,
         /// The hash of the tool list `set_host_tools` last registered.
         synced_tools: u64,
-        /// The `id` of the currently running `prompt` command while suspended on host tools.
-        active_prompt_id: Option<String>,
+        /// The id of the session's latest `prompt`, which the `prompt_result` that ends its run
+        /// names.
+        active_prompt: Option<String>,
     },
 }
 
@@ -161,17 +162,15 @@ impl DialectSessionHandle {
         }
     }
 
-    /// Rich CodeBuddy model descriptors and the CLI's own selected model id.
+    /// CodeBuddy's models as it listed them, and the one its CLI had selected.
     #[must_use]
-    pub fn codebuddy_catalog(
-        &self,
-    ) -> (&[crate::codebuddy::CodeBuddyModelDescriptor], Option<&str>) {
+    pub fn codebuddy_catalog(&self) -> (&[crate::codebuddy::CodeBuddyModel], Option<&str>) {
         match self {
             Self::GrokAcp {
                 codebuddy_models,
                 cli_model,
                 ..
-            } => (codebuddy_models.as_slice(), cli_model.as_deref()),
+            } => (codebuddy_models, cli_model.as_deref()),
             Self::Codex { .. } | Self::PiRpc { .. } | Self::OmpRpc { .. } => (&[], None),
         }
     }
@@ -201,7 +200,7 @@ pub enum DialectTurnOutcome {
     },
     /// `pi --mode rpc` is paused inside `ctx.ui.input("__liftgate_tool_call__", ...)` awaiting `extension_ui_response`.
     SuspendedPiTools { pending: Vec<PendingRpcToolCall> },
-    /// `omp --mode rpc` is paused awaiting `host_tool_result` frames for native host tool calls.
+    /// `omp --mode rpc` waits for the `host_tool_result` of each `host_tool_call`.
     SuspendedOmpTools { pending: Vec<PendingRpcToolCall> },
 }
 
@@ -391,10 +390,9 @@ pub enum SessionCredentials<'a> {
     None,
     /// The API key `codex app-server` signs in with (`account/login/start`), held in memory.
     CodexApiKey(&'a str),
-    /// The token Pi's bridge extension requires on `/lg_sync` (`LIFTGATE_PI_SYNC_TOKEN`).
+    /// The token Pi's and Oh My Pi's bridge extensions require on `/lg_sync`
+    /// (`LIFTGATE_PI_SYNC_TOKEN`).
     PiSyncToken(&'a str),
-    /// The token Oh My Pi's bridge extension requires on `/lg_sync` (`LIFTGATE_OMP_SYNC_TOKEN`).
-    OmpSyncToken(&'a str),
 }
 
 impl std::fmt::Debug for SessionCredentials<'_> {
@@ -403,7 +401,6 @@ impl std::fmt::Debug for SessionCredentials<'_> {
             Self::None => "None",
             Self::CodexApiKey(_) => "CodexApiKey(<redacted>)",
             Self::PiSyncToken(_) => "PiSyncToken(<redacted>)",
-            Self::OmpSyncToken(_) => "OmpSyncToken(<redacted>)",
         })
     }
 }
@@ -629,41 +626,27 @@ pub async fn start_dialect_session_with_auth(
                 .and_then(Value::as_str)
                 .unwrap_or("sess_default")
                 .to_owned();
-            let mut codebuddy_models = Vec::new();
-            let mut cb_current = None;
-            if codebuddy {
-                crate::codebuddy::merge_codebuddy_models(
-                    &mut codebuddy_models,
-                    &mut cb_current,
-                    crate::codebuddy::extract_codebuddy_models(&init_res),
-                );
-            }
+            // CodeBuddy lists its models (and their limits) in a `config_option_update` it sends
+            // before the answer, which waits in the queue.
             let mut effort_config = extract_acp_effort_options(&init_res);
-            while let Some(msg) = peer.try_next_inbound().await {
-                if let Some(req_id) = msg.id {
-                    let _ = peer
-                        .respond(req_id, &json!({ "outcome": { "outcome": "cancelled" } }))
-                        .await;
-                    continue;
-                }
-                if codebuddy {
-                    crate::codebuddy::merge_codebuddy_models(
-                        &mut codebuddy_models,
-                        &mut cb_current,
-                        crate::codebuddy::extract_codebuddy_models(&msg.params),
-                    );
-                }
-                if let Some(found) = extract_acp_effort_options(&msg.params) {
-                    effort_config = Some(found);
-                }
-            }
+            let mut listed = crate::codebuddy::CodeBuddyModels::default();
             if codebuddy {
-                crate::codebuddy::merge_codebuddy_models(
-                    &mut codebuddy_models,
-                    &mut cb_current,
-                    crate::codebuddy::extract_codebuddy_models(&new_res),
-                );
+                while let Some(msg) = peer.try_next_inbound().await {
+                    if let Some(request) = msg.id {
+                        // No turn runs yet to answer it: declined, so the CLI does not wait.
+                        let declined = json!({ "outcome": { "outcome": "cancelled" } });
+                        let _ = peer.respond(request, &declined).await;
+                        continue;
+                    }
+                    listed.absorb(&msg.params);
+                    effort_config = extract_acp_effort_options(&msg.params).or(effort_config);
+                }
+                listed.absorb(&new_res);
             }
+            let crate::codebuddy::CodeBuddyModels {
+                models: codebuddy_models,
+                current: cb_current,
+            } = listed;
             let (new_models, new_current) = extract_acp_model_catalog(&new_res);
             if !new_models.is_empty() {
                 available_models = new_models;
@@ -685,13 +668,10 @@ pub async fn start_dialect_session_with_auth(
             } else if current_model.is_none() {
                 current_model = cb_current;
             }
-            if let Some(found) = extract_acp_effort_options(&new_res) {
-                effort_config = Some(found);
-            }
-            let (effort_config_id, mut effort_options) = match effort_config {
-                Some((id, opts)) => (Some(id), opts),
-                None => (None, Vec::new()),
-            };
+            let (effort_config_id, effort_options) = extract_acp_effort_options(&new_res)
+                .or(effort_config)
+                .unzip();
+            let mut effort_options: Vec<String> = effort_options.unwrap_or_default();
             let effective_model = select_supported_acp_model(
                 &input.model,
                 &available_models,
@@ -758,7 +738,7 @@ pub async fn start_dialect_session_with_auth(
             pi::start_pi_session(peer, input, token).await
         }
         StatefulDialect::OmpRpc => {
-            let SessionCredentials::OmpSyncToken(token) = credentials else {
+            let SessionCredentials::PiSyncToken(token) = credentials else {
                 return Err(crate::omp::omp_protocol_error(
                     "an omp session needs the sync token its process was started with",
                 ));

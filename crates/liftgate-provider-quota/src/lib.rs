@@ -36,7 +36,7 @@ pub use cache::{LastGood, PendingQuota, QuotaCache, QuotaFailed, QuotaReading};
 pub use codex::{parse_codex_account, parse_codex_rate_limits};
 pub use error::{JsonFault, QuotaError};
 pub use grok::{GROK_USAGE_ARGS, GROK_WHOAMI_ARGS, parse_grok_usage, parse_grok_whoami};
-pub use omp::{OMP_MODELS_CHECK_ARGS, OMP_USAGE_ARGS, parse_omp_has_models, parse_omp_usage};
+pub use omp::{OMP_MODELS_ARGS, OMP_USAGE_ARGS, parse_omp_signed_in, parse_omp_usage};
 pub use probe::{
     AgyUsage, CodexRateLimits, GrokUsage, LoginSeen, OmpUsage, ProbeLogin, QuotaDriver,
     QuotaLimits, QuotaProbe, QuotaSource, check_sign_in, read_quota,

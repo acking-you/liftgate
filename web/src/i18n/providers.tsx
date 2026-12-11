@@ -169,22 +169,20 @@ const zh = {
     },
     piSearchPlaceholder: "搜索 Google AI Ultra、Codex、Claude、Copilot、Qwen、DeepSeek…",
     piConnectedBadge: "已连接",
-    piNotInstalled: "未在网关主机检测到 `pi` 可执行文件，请先安装 `@earendil-works/pi-coding-agent`。",
-    ompNotInstalled: "未在网关主机检测到 `omp` 可执行文件，请先安装 Oh My Pi（`@oh-my-pi/pi-coding-agent`）。",
     setupCard: {
       recheck: "重新检测",
       piMissingTitle: "本机尚未安装 Pi CLI（`pi`）",
       piOutdatedTitle: (ver: string, minVer: string) =>
-        `本机已安装的 Pi 版本过旧（当前 ${ver}，需要 >= v${minVer}）`,
+        `本机已安装的 Pi 版本过旧（当前 ${ver}，需要 ${minVer} 或更高）`,
       ompMissingTitle: "本机尚未安装 Oh My Pi CLI（`omp`）",
       piNodeTooOld: (detected: string | null, required: string) =>
         detected
-          ? `检测到本机 Node.js 版本为 ${detected}，低于 Pi 所需的最低版本 v${required}。`
-          : `未检测到 Node.js（Pi 需要 Node.js >= v${required}）。`,
+          ? `检测到本机 Node.js 版本为 ${detected}，低于 Pi 所需的最低版本 ${required}。`
+          : `未检测到 Node.js（Pi 需要 Node.js ${required} 或更高）。`,
       recommendOmpInstalled: "推荐直接使用本机已安装的 Oh My Pi（`omp`）：原生有状态 RPC 协议，无需升级 Node.js，同样支持 Google AI Ultra 等全部订阅。",
       recommendOmpInstall: "推荐安装或切换使用 Oh My Pi（`omp`）：无需升级 Node.js，支持独立二进制或 Bun 一键安装，同样首推 Google AI Ultra 登录：",
       switchToOmp: "一键切换为 Oh My Pi (OMP) 登录",
-      upgradeNodeAndInstallPi: (required: string) => `或者先将 Node.js 升级至 >= v${required} 后安装 Pi：`,
+      upgradeNodeAndInstallPi: (required: string) => `或者先将 Node.js 升级至 ${required} 或更高后安装 Pi：`,
       installPiCmdLabel: "在网关主机执行以下命令安装 Pi：",
       installOmpCmdLabel: "在网关主机执行以下任一命令安装 Oh My Pi（无需升级 Node.js）：",
       altCmdLabel: "备选安装命令：",
@@ -680,22 +678,20 @@ const en: ProvidersMessages = {
     },
     piSearchPlaceholder: "Search Google AI Ultra, Codex, Claude, Copilot, Qwen, DeepSeek…",
     piConnectedBadge: "Connected",
-    piNotInstalled: "`pi` executable was not found on the gateway host. Install `@earendil-works/pi-coding-agent` first.",
-    ompNotInstalled: "`omp` executable was not found on the gateway host. Install Oh My Pi (`@oh-my-pi/pi-coding-agent`) first.",
     setupCard: {
       recheck: "Re-check",
       piMissingTitle: "Pi CLI (`pi`) is not installed on this host",
       piOutdatedTitle: (ver: string, minVer: string) =>
-        `Installed Pi CLI is outdated (found ${ver}, requires >= v${minVer})`,
+        `The installed Pi is ${ver}; Liftgate needs ${minVer} or later`,
       ompMissingTitle: "Oh My Pi CLI (`omp`) is not installed on this host",
       piNodeTooOld: (detected: string | null, required: string) =>
         detected
-          ? `Detected local Node.js ${detected}, which is older than Pi's minimum requirement (v${required}).`
-          : `Node.js was not detected on this host (Pi requires Node.js >= v${required}).`,
+          ? `This host has Node.js ${detected}; Pi needs ${required} or later.`
+          : `No Node.js is on PATH here; Pi needs ${required} or later.`,
       recommendOmpInstalled: "Recommended: Oh My Pi (`omp`) is already installed on this host — it runs over native stateful RPC without upgrading Node.js and supports Google AI Ultra + all subscriptions.",
       recommendOmpInstall: "Recommended: install or use Oh My Pi (`omp`) instead — no Node.js upgrade required, with first-class Google AI Ultra sign-in:",
       switchToOmp: "Switch to Oh My Pi (OMP)",
-      upgradeNodeAndInstallPi: (required: string) => `Or upgrade Node.js to >= v${required} and install Pi:`,
+      upgradeNodeAndInstallPi: (required: string) => `Or upgrade Node.js to ${required} or later and install Pi:`,
       installPiCmdLabel: "Install Pi on the gateway host:",
       installOmpCmdLabel: "Install Oh My Pi on the gateway host (works with any or no Node.js):",
       altCmdLabel: "Alternative install command:",

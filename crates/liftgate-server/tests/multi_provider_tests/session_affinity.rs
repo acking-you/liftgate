@@ -180,18 +180,19 @@ for raw in sys.stdin:
     std::fs::write(&pi_script, pi_py).unwrap();
     std::fs::set_permissions(&pi_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-    // `omp --mode rpc`: registers caller tools natively via `set_host_tools` (`loadMode:
-    // "essential"`), suspends tool calls via `host_tool_call` / `host_tool_result`, answers
-    // `/lg_sync` only with its env token, and refuses Liftgate's loopback `agy` provider.
+    // `omp --mode rpc`, as Oh My Pi 19 answers: the caller's tools through `set_host_tools` and
+    // `host_tool_call` / `host_tool_result`, `/lg_sync` only with the token of its environment,
+    // every prompt ended by its own `prompt_result` (with a `session_settled` after a run), and
+    // Liftgate's own `agy` provider refused.
     let omp_script = tmp_dir.join("omp_mock.py");
     let omp_spawns = tmp_dir.join("omp_spawns.txt");
     let omp_turns = tmp_dir.join("omp_turns.log");
     let omp_py = format!(
         r#"#!/usr/bin/env python3
 import json, os, sys
-token = os.environ.get("LIFTGATE_OMP_SYNC_TOKEN", "")
-auto_qa_off = os.environ.get("PI_AUTO_QA") == "0"
-argv_ok = bool(token) and auto_qa_off and all(token not in a for a in sys.argv)
+token = os.environ.get("LIFTGATE_PI_SYNC_TOKEN", "")
+started_right = os.environ.get("PI_AUTO_QA") == "0" and "--tools" in sys.argv
+argv_ok = bool(token) and started_right and all(token not in a for a in sys.argv)
 with open({spawns_lit}, "a") as sf:
     sf.write("1\n")
 turn_idx = 0
@@ -206,6 +207,11 @@ def respond(mid, cmd, data=None, ok=True):
     if not ok:
         rec["error"] = "refused"
     send(rec)
+def answer(prompt_id, text, usage):
+    send({{"type": "message_update", "assistantMessageEvent": {{"type": "text_delta", "delta": text}}}})
+    send({{"type": "message_end", "message": {{"role": "assistant", "stopReason": "stop", "usage": usage}}}})
+    send({{"type": "prompt_result", "id": prompt_id, "agentInvoked": True, "status": "completed", "sessionSettled": True}})
+    send({{"type": "session_settled"}})
 for raw in sys.stdin:
     msg = json.loads(raw)
     ty = msg.get("type", "")
@@ -221,7 +227,9 @@ for raw in sys.stdin:
     elif ty == "set_model":
         respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
     elif ty == "get_available_commands":
-        respond(mid, ty, {{"commands": [{{"name": "lg_sync"}}]}})
+        respond(mid, ty, {{"commands": [{{"name": "model", "source": "builtin"}}, {{"name": "lg_sync", "source": "extension"}}]}})
+    elif ty == "set_event_filter":
+        respond(mid, ty, {{"events": None, "messageUpdates": msg.get("messageUpdates")}})
     elif ty == "set_host_tools":
         registered_tools = msg.get("tools", [])
         ok = all(t.get("loadMode") == "essential" for t in registered_tools)
@@ -231,7 +239,9 @@ for raw in sys.stdin:
         if txt.startswith("/lg_sync "):
             payload = json.loads(txt[len("/lg_sync "):])
             if argv_ok and payload.get("token") == token:
-                send({{"type": "extension_ui_request", "id": "ack", "method": "notify", "message": json.dumps({{"liftgate_omp_sync": payload.get("nonce"), "ok": True}})}})
+                with open({turns_lit}, "a") as tf:
+                    tf.write("SYSTEM:" + json.dumps(payload.get("systemPrompt")) + "\n")
+                send({{"type": "extension_ui_request", "id": "ack", "method": "notify", "message": json.dumps({{"liftgate_sync": payload.get("nonce"), "ok": True}})}})
             respond(mid, ty)
             send({{"type": "prompt_result", "id": mid, "agentInvoked": False, "status": "completed", "sessionSettled": True}})
             continue
@@ -244,15 +254,11 @@ for raw in sys.stdin:
             assert any(t.get("name") == "read_file" for t in registered_tools)
             send({{"type": "host_tool_call", "id": "host-1", "toolCallId": "call_omp_1", "toolName": "read_file", "arguments": {{"path": "Cargo.toml"}}}})
         else:
-            send({{"type": "message_update", "assistantMessageEvent": {{"type": "text_delta", "delta": "OMP Turn 3 delta OK: " + txt}}}})
-            send({{"type": "message_end", "message": {{"role": "assistant", "stopReason": "stop", "usage": {{"input": 50, "output": 20, "cacheRead": 500, "cacheWrite": 0, "total": 570}}}}}})
-            send({{"type": "prompt_result", "id": last_prompt_id, "agentInvoked": True, "status": "completed", "sessionSettled": True}})
+            answer(mid, "OMP Turn 3 delta OK: " + txt, {{"input": 50, "output": 20, "cacheRead": 500, "cacheWrite": 0, "totalTokens": 570}})
     elif ty == "host_tool_result" and msg.get("id") == "host-1":
         blocks = msg.get("result", {{}}).get("content", [])
         out_txt = blocks[0].get("text", "") if blocks else ""
-        send({{"type": "message_update", "assistantMessageEvent": {{"type": "text_delta", "delta": "OMP resumed: " + out_txt}}}})
-        send({{"type": "message_end", "message": {{"role": "assistant", "stopReason": "stop", "usage": {{"input": 80, "output": 30, "cacheRead": 200, "cacheWrite": 0, "total": 310}}}}}})
-        send({{"type": "prompt_result", "id": last_prompt_id, "agentInvoked": True, "status": "completed", "sessionSettled": True}})
+        answer(last_prompt_id, "OMP resumed: " + out_txt, {{"input": 80, "output": 30, "cacheRead": 200, "cacheWrite": 0, "totalTokens": 310}})
 "#,
         spawns_lit = serde_json::to_string(&omp_spawns.to_string_lossy().into_owned()).unwrap(),
         turns_lit = serde_json::to_string(&omp_turns.to_string_lossy().into_owned()).unwrap(),
@@ -365,6 +371,7 @@ for raw in sys.stdin:
                         json!({
                             "model": model_name,
                             "stream": false,
+                            "instructions": "Answer in one line.",
                             "input": "Read Cargo.toml",
                             "tools": tool_decl
                         })
@@ -374,9 +381,10 @@ for raw in sys.stdin:
             )
             .await
             .unwrap();
-        assert_eq!(r1.status(), StatusCode::OK);
+        let st1 = r1.status();
         let b1: Value =
             serde_json::from_slice(&to_bytes(r1.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(st1, StatusCode::OK, "{route_prefix}: {b1}");
         let r1_id = b1["id"].as_str().unwrap().to_owned();
         let fc = b1["output"]
             .as_array()
@@ -491,4 +499,9 @@ for raw in sys.stdin:
     assert!(pi_turn_log.contains("TURN_2:\"Summarize workspace\""));
     let omp_turn_log = std::fs::read_to_string(&omp_turns).unwrap();
     assert!(omp_turn_log.contains("TURN_2:\"Summarize workspace\""));
+    // The caller's system prompt reached the bridge through a `/lg_sync` it acknowledged.
+    assert!(
+        omp_turn_log.contains("Answer in one line."),
+        "{omp_turn_log}"
+    );
 }

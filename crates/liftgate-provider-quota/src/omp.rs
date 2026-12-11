@@ -1,73 +1,82 @@
-//! Oh My Pi's official read-only quota command: `omp usage --json --redact --no-extensions`, and
-//! `omp models --json --no-extensions` to confirm whether an instance has any signed-in provider
-//! when `omp usage` exits non-zero.
+//! Oh My Pi's official read-only quota command, `omp usage --json --redact --no-extensions`
+//! (account names and ids masked, nothing loaded beside `omp` itself), and
+//! `omp models --json --no-extensions`, which tells a signed-out instance from a failed read.
 
 use liftgate_types::quota::{
     MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot, RemainingFraction,
 };
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::error::QuotaError;
 
-/// Arguments that print every signed-in OMP provider's live usage limits as redacted JSON.
+/// Prints the usage limits of every account the instance is signed in to.
 pub const OMP_USAGE_ARGS: [&str; 4] = ["usage", "--json", "--redact", "--no-extensions"];
 
-/// Arguments that list every signed-in OMP provider's models as JSON without network refresh.
-pub const OMP_MODELS_CHECK_ARGS: [&str; 3] = ["models", "--json", "--no-extensions"];
+/// Lists the models of every provider the instance is signed in to.
+pub const OMP_MODELS_ARGS: [&str; 3] = ["models", "--json", "--no-extensions"];
+
+/// The provider `lg config omp` registers in Oh My Pi: the gateway's own models, no sign-in.
+const LIFTGATE_PROVIDER_ID: &str = "agy";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UsagePayload {
+struct Usage {
     #[serde(default)]
-    reports: Vec<UsageReport>,
+    reports: Vec<Report>,
     #[serde(default)]
-    accounts_without_usage: Vec<UnreportedAccount>,
+    accounts_without_usage: Vec<Account>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UnreportedAccount {
+struct Account {
     #[serde(default)]
     provider: String,
 }
 
+/// One account's limits.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UsageReport {
+struct Report {
     provider: String,
     #[serde(default)]
-    limits: Vec<UsageLimit>,
+    limits: Vec<Limit>,
     #[serde(default)]
-    metadata: Option<Value>,
+    metadata: Metadata,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Metadata {
+    #[serde(default)]
+    subscription_plan: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct UsageLimit {
+struct Limit {
     #[serde(default)]
     id: String,
     #[serde(default)]
     label: String,
     #[serde(default)]
-    scope: Option<UsageScope>,
+    scope: Scope,
     #[serde(default)]
-    window: Option<UsageWindow>,
-    amount: UsageAmount,
+    window: Window,
+    amount: Amount,
     #[serde(default)]
     status: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UsageScope {
+struct Scope {
+    #[serde(default)]
+    account_id: Option<String>,
     #[serde(default)]
     model_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UsageWindow {
+struct Window {
     #[serde(default)]
     duration_ms: Option<u64>,
     #[serde(default)]
@@ -76,7 +85,7 @@ struct UsageWindow {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct UsageAmount {
+struct Amount {
     #[serde(default)]
     used: Option<f64>,
     #[serde(default)]
@@ -89,120 +98,109 @@ struct UsageAmount {
     unit: Option<String>,
 }
 
-impl UsageAmount {
-    fn remaining_fraction(&self) -> Option<RemainingFraction> {
-        if let Some(rem) = self.remaining_fraction.filter(|v| v.is_finite()) {
-            return RemainingFraction::saturating(rem);
-        }
-        let used_frac = if let Some(uf) = self.used_fraction.filter(|v| v.is_finite()) {
-            Some(uf)
-        } else if let (Some(used), Some(limit)) = (self.used, self.limit)
-            && used.is_finite()
-            && limit.is_finite()
-            && limit > 0.0
-        {
-            Some(used / limit)
-        } else if self.unit.as_deref() == Some("percent")
-            && let Some(used) = self.used.filter(|v| v.is_finite())
-        {
-            Some(used / 100.0)
-        } else {
-            None
-        }?;
-        RemainingFraction::saturating(1.0 - used_frac)
+impl Amount {
+    /// The share left, from whichever fields the provider filled, in Oh My Pi's own order: the
+    /// used fraction, used of the limit, used as a percentage, then the remaining fraction.
+    fn remaining(&self) -> Option<RemainingFraction> {
+        let from_used = self
+            .used_fraction
+            .or_else(|| Some(self.used? / self.limit.filter(|&limit| limit > 0.0)?))
+            .or_else(|| {
+                Some(
+                    self.used
+                        .filter(|_| self.unit.as_deref() == Some("percent"))?
+                        / 100.0,
+                )
+            })
+            .map(|used| 1.0 - used);
+        RemainingFraction::saturating(from_used.or(self.remaining_fraction)?)
     }
 }
 
-/// Parses `omp usage --json --redact --no-extensions` into a [`QuotaSnapshot`].
+/// Parses `omp usage --json`: a quota group per account with limits. Signed in nowhere, it is
+/// [`QuotaError::SignedOut`]; signed in only where no usage is reported, it has no groups.
 pub fn parse_omp_usage(stdout: &str) -> Result<QuotaSnapshot, QuotaError> {
-    let payload: UsagePayload = serde_json::from_str(stdout.trim())
+    let usage: Usage = serde_json::from_str(stdout.trim())
         .map_err(|err| QuotaError::malformed("`omp usage --json`", &err))?;
-
-    if payload.reports.is_empty() && payload.accounts_without_usage.is_empty() {
+    if usage.reports.is_empty() && usage.accounts_without_usage.is_empty() {
         return Err(QuotaError::SignedOut);
     }
+    let plan = usage
+        .reports
+        .iter()
+        .find_map(|report| {
+            let plan = report.metadata.subscription_plan.as_deref()?.trim();
+            (!plan.is_empty()).then(|| format!("{} ({plan})", report.provider))
+        })
+        .or_else(|| {
+            let providers = usage.reports.iter().map(|report| &report.provider);
+            let unreported = usage.accounts_without_usage.iter().map(|a| &a.provider);
+            providers
+                .chain(unreported)
+                .find(|p| !p.trim().is_empty())
+                .cloned()
+        });
 
-    let mut plan: Option<String> = None;
-    let mut groups = Vec::with_capacity(payload.reports.len());
-    for report in payload.reports {
-        if plan.is_none()
-            && let Some(meta_plan) = report
-                .metadata
-                .as_ref()
-                .and_then(|m| m.get("plan").or_else(|| m.get("tier")))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-        {
-            plan = Some(format!("{} ({meta_plan})", report.provider));
+    let mut groups: Vec<QuotaGroup> = Vec::with_capacity(usage.reports.len());
+    for report in usage.reports {
+        if report.limits.is_empty() {
+            continue;
         }
-        let mut meters = Vec::with_capacity(report.limits.len());
-        let mut group_models: Vec<String> = Vec::new();
-        for (idx, limit) in report.limits.into_iter().enumerate() {
-            let remaining = limit.amount.remaining_fraction();
-            let exhausted = limit.status.as_deref() == Some("exhausted")
-                || remaining == Some(RemainingFraction::EMPTY);
-            let status = if exhausted {
-                MeterStatus::Exhausted
-            } else {
-                MeterStatus::Active
-            };
-            let window_mins = limit
-                .window
-                .as_ref()
-                .and_then(|w| w.duration_ms)
-                .map(|ms| ms / 60_000)
-                .and_then(|mins| u32::try_from(mins).ok())
-                .filter(|&mins| mins > 0);
-            let resets_at_unix_ms = limit.window.as_ref().and_then(|w| w.resets_at);
-            if let Some(model_id) = limit
-                .scope
-                .and_then(|s| s.model_id)
-                .filter(|m| !m.trim().is_empty())
-                && !group_models.contains(&model_id)
-            {
-                group_models.push(model_id);
-            }
-            let meter_id = if limit.id.trim().is_empty() {
-                format!("{}:{idx}", report.provider)
-            } else {
-                format!("{}:{}", report.provider, limit.id)
-            };
-            let label = (!limit.label.trim().is_empty()).then_some(limit.label);
-            meters.push(QuotaMeter {
-                id: meter_id,
-                label,
-                window_mins,
-                remaining,
-                resets_at_unix_ms,
-                status,
-                note: None,
-            });
-        }
-        if !meters.is_empty() {
-            let models = (!group_models.is_empty()).then(|| group_models.join(", "));
-            groups.push(QuotaGroup {
-                id: report.provider.clone(),
-                label: report.provider,
-                models,
-                meters,
-            });
-        }
-    }
-
-    if plan.is_none()
-        && let Some(first) = groups.first()
-    {
-        plan = Some(first.label.clone());
-    } else if plan.is_none()
-        && let Some(first_unreported) = payload
-            .accounts_without_usage
+        // A provider's second account is told from its first by the (masked) account id.
+        let account = report
+            .limits
             .iter()
-            .find(|a| !a.provider.trim().is_empty())
-    {
-        plan = Some(first_unreported.provider.clone());
+            .find_map(|l| l.scope.account_id.clone());
+        let taken = |id: &str| groups.iter().any(|group| group.id == id);
+        let mut id = report.provider.clone();
+        if taken(&id) {
+            let suffix = account.unwrap_or_else(|| groups.len().to_string());
+            id = format!("{id}:{suffix}");
+        }
+        let mut models: Vec<String> = Vec::new();
+        let meters = report
+            .limits
+            .into_iter()
+            .enumerate()
+            .map(|(idx, limit)| {
+                if let Some(model) = limit.scope.model_id.filter(|m| !m.trim().is_empty())
+                    && !models.contains(&model)
+                {
+                    models.push(model);
+                }
+                let remaining = limit.amount.remaining();
+                let exhausted = limit.status.as_deref() == Some("exhausted")
+                    || remaining == Some(RemainingFraction::EMPTY);
+                QuotaMeter {
+                    id: if limit.id.trim().is_empty() {
+                        idx.to_string()
+                    } else {
+                        limit.id
+                    },
+                    label: Some(limit.label).filter(|label| !label.trim().is_empty()),
+                    window_mins: limit
+                        .window
+                        .duration_ms
+                        .and_then(|ms| u32::try_from(ms / 60_000).ok())
+                        .filter(|&mins| mins > 0),
+                    remaining,
+                    resets_at_unix_ms: limit.window.resets_at,
+                    status: if exhausted {
+                        MeterStatus::Exhausted
+                    } else {
+                        MeterStatus::Active
+                    },
+                    note: None,
+                }
+            })
+            .collect();
+        groups.push(QuotaGroup {
+            label: id.clone(),
+            id,
+            models: (!models.is_empty()).then(|| models.join(", ")),
+            meters,
+        });
     }
-
     Ok(QuotaSnapshot {
         plan,
         note: None,
@@ -212,23 +210,18 @@ pub fn parse_omp_usage(stdout: &str) -> Result<QuotaSnapshot, QuotaError> {
     })
 }
 
-/// Parses `omp models --json --no-extensions` to check whether at least one non-loopback provider
-/// is signed in.
-pub fn parse_omp_has_models(stdout: &str) -> Result<bool, QuotaError> {
+/// Whether `omp models --json` lists a model of any provider but Liftgate's own: the instance
+/// is signed in somewhere.
+pub fn parse_omp_signed_in(stdout: &str) -> Result<bool, QuotaError> {
     #[derive(Deserialize)]
-    struct ModelsOut {
+    struct Listed {
         #[serde(default)]
-        models: Vec<ModelRow>,
+        models: Vec<Account>,
     }
-    #[derive(Deserialize)]
-    struct ModelRow {
-        #[serde(default)]
-        provider: String,
-    }
-    let parsed: ModelsOut = serde_json::from_str(stdout.trim())
+    let listed: Listed = serde_json::from_str(stdout.trim())
         .map_err(|err| QuotaError::malformed("`omp models --json`", &err))?;
-    Ok(parsed
-        .models
-        .iter()
-        .any(|m| !m.provider.trim().is_empty() && !m.provider.eq_ignore_ascii_case("agy")))
+    Ok(listed.models.iter().any(|model| {
+        let provider = model.provider.trim();
+        !provider.is_empty() && !provider.eq_ignore_ascii_case(LIFTGATE_PROVIDER_ID)
+    }))
 }

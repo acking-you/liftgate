@@ -16,10 +16,10 @@ liftgate-headless-pty = { workspace = true }
 liftgate-login-runner = { workspace = true }
 liftgate-pi-catalog = { workspace = true }
 liftgate-omp-catalog = { workspace = true }
+liftgate-pi-setup = { workspace = true }
 liftgate-provider-instances = { workspace = true }
 liftgate-provider-quota = { workspace = true }
 liftgate-provider-stateful = { workspace = true }
-liftgate-state-file = { workspace = true }
 liftgate-grok-bot-auth = { workspace = true }
 liftgate-proxy-registry = { workspace = true }
 liftgate-transfer-progress.workspace = true

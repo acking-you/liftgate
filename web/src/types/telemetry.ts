@@ -388,31 +388,26 @@ export interface PiAuthProviderEntry {
   sample_models: string[];
 }
 
-export interface PiOmpRuntimeDiagnostics {
-  installed: boolean;
-  pi_installed: boolean;
-  pi_binary_found?: boolean;
+/** What the gateway's host has of Pi, Oh My Pi and Node.js, sent when the CLI asked about cannot run. */
+export interface PiSetup {
+  /** The `pi` found, when it is older than `min_pi_version`. */
   pi_version?: string | null;
-  min_pi_version?: string;
-  pi_outdated?: boolean;
-  omp_installed: boolean;
-  bun_installed: boolean;
+  min_pi_version: string;
   node_version?: string | null;
   min_node_version: string;
-  node_meets_minimum: boolean;
-  recommend_omp: boolean;
+  node_runs_pi: boolean;
+  omp_installed: boolean;
   node_upgrade_command: string;
   pi_install_command: string;
-  pi_alt_install_command?: string | null;
+  pi_install_command_alt?: string | null;
   omp_install_command: string;
-  omp_alt_install_command: string;
+  omp_install_command_alt: string;
 }
 
 export interface PiCatalogResponse {
-  pi_installed: boolean;
-  omp_installed?: boolean;
-  installed?: boolean;
-  runtime?: PiOmpRuntimeDiagnostics | null;
+  /** Whether the host can run the CLI (`pi` 1.9 or later, or `omp`). */
+  installed: boolean;
+  setup?: PiSetup | null;
   providers: PiAuthProviderEntry[];
   connected_providers: string[];
 }

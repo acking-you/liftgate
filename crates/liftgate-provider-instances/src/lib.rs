@@ -238,7 +238,7 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
 /// The variables that point a CLI at an instance's state directory: `CODEX_HOME` for Codex;
 /// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it;
 /// `CODEBUDDY_CONFIG_DIR` and `HOME` (plus `USERPROFILE` on Windows, since CodeBuddy keeps its
-/// auth file under `os.homedir()`) for CodeBuddy Code; `PI_CODING_AGENT_DIR` for Pi.
+/// auth file under `os.homedir()`) for CodeBuddy Code; `PI_CODING_AGENT_DIR` for Pi and Oh My Pi.
 #[must_use]
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
@@ -257,31 +257,22 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
     }
 }
 
-/// Inherited environment variables an isolated CLI instance must clear so its home or config
-/// directory never falls back to the caller's own profile.
+/// The variables an instance in a state directory of its own runs without, because they would
+/// point its CLI back at the user's own state: the other homes CodeBuddy Code looks in (whichever
+/// the system has), and Oh My Pi's profile, credential broker and `lg omp` launch settings.
 #[must_use]
 pub const fn state_dir_remove_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
-        #[cfg(target_os = "macos")]
         ProviderDriverKind::CodeBuddyAcp => &[
             "WORKBUDDY_CONFIG_DIR",
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "CFFIXED_USER_HOME",
-        ],
-        #[cfg(windows)]
-        ProviderDriverKind::CodeBuddyAcp => &[
-            "WORKBUDDY_CONFIG_DIR",
             "HOMEDRIVE",
             "HOMEPATH",
-            "XDG_CONFIG_HOME",
-            "XDG_DATA_HOME",
         ],
-        #[cfg(not(any(target_os = "macos", windows)))]
-        ProviderDriverKind::CodeBuddyAcp => {
-            &["WORKBUDDY_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]
-        }
         ProviderDriverKind::OmpRpc => &[
+            "OMP_PROFILE",
             "OMP_AUTH_BROKER_URL",
             "OMP_AUTH_BROKER_TOKEN",
             "OMP_AUTH_BROKER_ACCOUNT_POOL_FILE",

@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-omp-catalog"
-description = "Oh My Pi (omp) coding agent upstream authentication catalog, model resolution, and RPC bridge script"
+description = "Oh My Pi (omp) upstream authentication catalog and RPC session files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,4 +8,4 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-serde = { workspace = true }
+liftgate-pi-catalog = { workspace = true }

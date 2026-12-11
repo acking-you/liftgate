@@ -576,18 +576,15 @@ pub struct ProviderLoginArgs {
     #[arg(long)]
     pub cli: bool,
 
-    /// For a Pi instance, the provider Pi signs in to (`pi auth login <provider>`: `google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `deepseek`, …; default `google-ai-ultra`).
-    #[arg(long, value_name = "PROVIDER")]
+    /// For a Pi or Oh My Pi instance, the provider it signs in to (`pi auth login <provider>`, `omp login <provider>`: `google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `deepseek`, …; default `google-ai-ultra`).
+    #[arg(long, visible_alias = "omp-provider", value_name = "PROVIDER")]
     pub pi_provider: Option<String>,
 
-    /// For an Oh My Pi (`omp`) instance, the provider `omp login <provider>` signs in to (`google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `cursor`, `deepseek`, …; default `google-ai-ultra`).
-    #[arg(long, value_name = "PROVIDER")]
-    pub omp_provider: Option<String>,
-
-    /// For a Pi or Oh My Pi instance, save an API key at the CLI's own prompt.
+    /// For a Pi or Oh My Pi instance, save an API key at the CLI's own prompt (`pi auth login <provider> --api-key`).
     #[arg(long)]
     pub pi_api_key: bool,
-    /// For a CodeBuddy instance, which site/account kind `codebuddy --acp` signs in to (`internal`/`cn`, `external`/`intl`, `iOA`, or `selfhosted`; default `internal`).
+
+    /// For a CodeBuddy instance, the site it signs in to: `internal` (`cn`, the default), `external` (`intl`), `iOA` or `selfhosted`.
     #[arg(long, value_name = "SITE")]
     pub codebuddy_site: Option<String>,
 

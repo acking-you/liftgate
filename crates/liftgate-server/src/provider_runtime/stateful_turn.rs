@@ -1,6 +1,6 @@
 use super::*;
 use crate::host_prompt_trace::{
-    CodeBuddyTurn, CodexTurn, GrokTurn, OmpTurn, PiTurn, codebuddy_trace, codex_trace, grok_trace,
+    CodeBuddyTurn, CodexTurn, GrokTurn, PiTurn, codebuddy_trace, codex_trace, grok_trace,
     omp_trace, pi_trace,
 };
 
@@ -480,7 +480,7 @@ pub(super) fn execute_stateful_dialect_turn(
                 session_reused: initial_reused,
                 has_session_prompt: !session_prompt.is_empty(),
             }),
-            StatefulDialect::OmpRpc => omp_trace(OmpTurn {
+            StatefulDialect::OmpRpc => omp_trace(PiTurn {
                 session_reused: initial_reused,
                 has_session_prompt: !session_prompt.is_empty(),
             }),

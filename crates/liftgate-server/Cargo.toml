@@ -42,6 +42,7 @@ liftgate-state-file = { workspace = true }
 liftgate-login-runner = { workspace = true }
 liftgate-pi-catalog = { workspace = true }
 liftgate-omp-catalog = { workspace = true }
+liftgate-pi-setup = { workspace = true }
 liftgate-provider-stateful = { workspace = true }
 liftgate-tool-failures = { workspace = true }
 liftgate-tool-virtualizer = { workspace = true }

@@ -2672,7 +2672,7 @@ export function createDemoClient(): GatewayClient {
     },
     piCatalog() {
       return wait({
-        pi_installed: true,
+        installed: true,
         providers: [
           {
             id: "google-ai-ultra",
@@ -2706,8 +2706,6 @@ export function createDemoClient(): GatewayClient {
     },
     ompCatalog() {
       return wait({
-        pi_installed: true,
-        omp_installed: true,
         installed: true,
         providers: [
           {

@@ -16,7 +16,7 @@ use crate::{
     codex::{parse_codex_account, parse_codex_rate_limits},
     error::QuotaError,
     grok::{GROK_USAGE_ARGS, GROK_WHOAMI_ARGS, parse_grok_usage, parse_grok_whoami},
-    omp::{OMP_MODELS_CHECK_ARGS, OMP_USAGE_ARGS, parse_omp_has_models, parse_omp_usage},
+    omp::{OMP_MODELS_ARGS, OMP_USAGE_ARGS, parse_omp_signed_in, parse_omp_usage},
     transport::{RpcSession, run_one_shot},
 };
 
@@ -278,7 +278,7 @@ impl QuotaSource for GrokUsage {
     }
 }
 
-/// Zero-sized quota source for Oh My Pi (`omp usage --json --redact --no-extensions`).
+/// `omp usage --json --redact --no-extensions`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct OmpUsage;
 
@@ -287,6 +287,7 @@ impl QuotaSource for OmpUsage {
         OMP_USAGE_ARGS.map(str::to_owned).to_vec()
     }
 
+    /// Profile args configure `omp --mode rpc`, not `omp usage`.
     fn accepts_profile_args(&self) -> bool {
         false
     }
@@ -301,28 +302,22 @@ impl QuotaSource for OmpUsage {
         if out.status.success() {
             return parse_omp_usage(&String::from_utf8_lossy(&out.stdout));
         }
+        // As for Grok: the models it lists tell a sign-out from everything else.
         match omp_signed_in(probe, deadline).await {
             Ok(false) => Err(QuotaError::SignedOut),
-            Ok(true) => Ok(QuotaSnapshot {
-                plan: None,
-                note: None,
-                groups: Vec::new(),
-                credits: None,
-                blocked: false,
-            }),
-            Err(_) => Err(out.exit_error(probe)),
+            Ok(true) | Err(_) => Err(out.exit_error(probe)),
         }
     }
 }
 
-/// `omp models --json --no-extensions`: `true` when at least one non-loopback provider is signed in.
+/// `omp models --json --no-extensions`: whether it lists a model of any provider it signed in to.
 async fn omp_signed_in(probe: &QuotaProbe, deadline: Instant) -> Result<bool, QuotaError> {
-    let check = with_args(probe, &OMP_MODELS_CHECK_ARGS);
-    let out = run_one_shot(&check, deadline).await?;
+    let models = with_args(probe, &OMP_MODELS_ARGS);
+    let out = run_one_shot(&models, deadline).await?;
     if !out.status.success() {
-        return Err(out.exit_error(&check));
+        return Err(out.exit_error(&models));
     }
-    parse_omp_has_models(&String::from_utf8_lossy(&out.stdout))
+    parse_omp_signed_in(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// `probe`'s CLI, started the same way, with other arguments.

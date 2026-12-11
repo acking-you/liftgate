@@ -375,4 +375,3 @@ mod pi;
 pub use pi::PiSync;
 
 mod omp;
-pub use omp::OmpSync;

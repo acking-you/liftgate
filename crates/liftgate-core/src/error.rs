@@ -442,13 +442,14 @@ pub enum CliError {
     #[error("`{provider}` is not a provider Oh My Pi (`omp`) signs in to")]
     InvalidOmpProvider { provider: String },
 
-    #[error("`{tool}` CLI for provider `{id}` is unavailable ({summary})")]
-    ProviderCliNotInstalled {
+    /// `pi` or `omp` cannot run on this host; `setup` says what the host has, for the hint.
+    #[error("cannot sign `{id}` in: {}", .setup.problem(*.cli))]
+    ProviderCliUnusable {
         id: String,
-        tool: &'static str,
-        summary: String,
-        guidance: String,
+        cli: liftgate_pi_setup::PiCli,
+        setup: Box<liftgate_pi_setup::PiSetup>,
     },
+
     #[error("`{id}` is signed in and saved, but was stopped before its test finished")]
     LoginNotVerified { id: String },
 
@@ -992,23 +993,23 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
                 .to_owned(),
         ),
         CliError::InvalidOmpProvider { .. } => Some(
-            "Name one of the providers `omp login` supports, e.g. `--omp-provider google-ai-ultra` or `--omp-provider anthropic`."
+            "Name one of the providers `omp login` lists, e.g. `--omp-provider anthropic`."
                 .to_owned(),
         ),
-        CliError::ProviderCliNotInstalled { guidance, .. } => {
-            if bin == "lg" {
-                Some(guidance.clone())
-            } else {
-                Some(guidance.replace("`lg ", &format!("`{bin} ")))
-            }
-        }
-        CliError::HarnessNotFound { tool, .. } => {
-            let diag = liftgate_executable_path::PiOmpRuntimeDiagnostics::detect(None, None);
-            match *tool {
-                "pi" => Some(diag.format_missing_pi_guidance(bin, "pi")),
-                "omp" => Some(diag.format_missing_omp_guidance(bin, "omp")),
-                _ => None,
-            }
+        CliError::ProviderCliUnusable { id, cli, setup } => Some(setup.hint(*cli, bin, id)),
+        CliError::ProviderProbe {
+            source:
+                liftgate_server::provider_runtime::ProviderProbeError::CliUnusable {
+                    provider_id,
+                    cli,
+                    setup,
+                },
+        } => Some(setup.hint(*cli, bin, provider_id)),
+        // `lg pi` / `lg omp` without the CLI: what this host lacks to run it.
+        CliError::HarnessNotFound { tool, .. } if matches!(*tool, "pi" | "omp") => {
+            use liftgate_pi_setup::{PiCli, PiSetup};
+            let cli = if *tool == "pi" { PiCli::Pi } else { PiCli::Omp };
+            Some(PiSetup::detect(cli, None).hint(cli, bin, tool))
         }
         CliError::HeadlessLogin { id, .. } | CliError::SignInCheckTimedOut { id, .. } => {
             Some(format!(
@@ -1030,13 +1031,6 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::ProviderExists { .. } => Some(format!(
             "Pick another ID (`{bin} provider` lists the IDs in use). To reuse a removed instance's sign-in on purpose, pass its directory with `--data-dir`."
         )),
-        CliError::ProviderProbe {
-            source:
-                liftgate_server::provider_runtime::ProviderProbeError::BinaryNotFoundWithHint {
-                    hint,
-                    ..
-                },
-        } if !hint.is_empty() => Some(hint.clone()),
         CliError::ProviderProbe { .. } => Some(format!(
             "Check the key with `{bin} provider login <id>`, the endpoint with `{bin} provider show <id>`, or a proxy with `{bin} provider add <id> --proxy ...`."
         )),

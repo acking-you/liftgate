@@ -46,15 +46,14 @@ pub(crate) struct CliOptions {
     /// Sign in without a browser on this computer: a device code (`codex` / `grok login
     /// --device-auth`), or Pi's `--no-browser` flow.
     pub no_browser: bool,
-    /// Pi: the provider it signs in to (`pi auth login <provider>`).
+    /// Pi and Oh My Pi: the provider they sign in to (`pi auth login <provider>`,
+    /// `omp login <provider>`).
     pub pi_provider: Option<String>,
-    /// Pi: save an API key with Pi's own key prompt (`--api-key`).
+    /// Pi and Oh My Pi: save an API key at the CLI's own key prompt.
     pub pi_api_key: bool,
-    /// Oh My Pi: the provider it signs in to (`omp login <provider>`).
-    pub omp_provider: Option<String>,
     /// Grok: the account chosen on the page (`cursor` or `grok`), picked in its menu.
     pub grok_account: Option<String>,
-    /// CodeBuddy: the login method chosen on the page (`internal`, `external`, `iOA`, `selfhosted`).
+    /// CodeBuddy: the site it signs in to (`internal`, `external`, `iOA`, `selfhosted`).
     pub codebuddy_method: Option<String>,
     /// The `agy` binary the gateway runs instances with.
     pub agy_bin: Option<PathBuf>,
@@ -205,38 +204,6 @@ impl Session {
                 .is_some_and(|(id, _)| login::is_cancelled(&self.root, id))
     }
 
-    /// Resolves once the sign-in is cancelled (by the dashboard, a cancel mark, or Ctrl-C when
-    /// `terminal_ctrl_c` is set). Cancel-safe.
-    pub(super) async fn wait_cancelled(&self, terminal_ctrl_c: bool) {
-        let mut rx = self.cancel.clone();
-        let mut poll = tokio::time::interval(Duration::from_millis(250));
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            if self.cancelled() {
-                return;
-            }
-            tokio::select! {
-                biased;
-                res = tokio::signal::ctrl_c(), if terminal_ctrl_c => {
-                    if res.is_ok() {
-                        return;
-                    }
-                    poll.tick().await;
-                }
-                changed = async {
-                    match rx.as_mut() {
-                        Some(rx) => rx.changed().await.is_ok(),
-                        None => std::future::pending::<bool>().await,
-                    }
-                } => {
-                    if !changed {
-                        rx = None;
-                    }
-                }
-                _ = poll.tick() => {}
-            }
-        }
-    }
     /// The instance exists, signed in: a cancel no longer undoes that.
     fn commit(&self) {
         self.committed.store(true, Ordering::Relaxed);
@@ -256,9 +223,10 @@ impl Session {
             CliError::LoginNotVerified { .. } => LoginState::SavedUnverified,
             _ => LoginState::Failed,
         };
+        // The page has no hint line: what to install is part of what it shows.
         let message = match err {
-            CliError::ProviderCliNotInstalled { guidance, .. } => {
-                format!("{}. {guidance}", err.display_chain())
+            CliError::ProviderCliUnusable { id, cli, setup } => {
+                format!("{}. {}", err.display_chain(), setup.hint(*cli, "lg", id))
             }
             _ => err.display_chain(),
         };
@@ -282,7 +250,7 @@ fn failure_of(err: &CliError) -> (LoginFailureStage, LoginFailureKind) {
         CliError::ProviderExists { .. } => (Stage::Preflight, Kind::ProviderExists),
         CliError::AgyBinaryNotFound
         | CliError::HarnessNotFound { .. }
-        | CliError::ProviderCliNotInstalled { .. } => (Stage::Preflight, Kind::BinaryNotFound),
+        | CliError::ProviderCliUnusable { .. } => (Stage::Preflight, Kind::BinaryNotFound),
         CliError::HarnessSpawn { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
             (Stage::Spawn, Kind::BinaryNotFound)
         }
@@ -363,7 +331,6 @@ pub(super) async fn login_provider(
             options: CliOptions {
                 no_browser: args.no_browser,
                 pi_provider: args.pi_provider.clone(),
-                omp_provider: args.omp_provider.clone(),
                 pi_api_key: args.pi_api_key,
                 grok_account: None,
                 codebuddy_method: args.codebuddy_site.clone(),

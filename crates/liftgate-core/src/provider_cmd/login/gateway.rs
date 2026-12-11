@@ -120,22 +120,20 @@ impl<B: AcpBackend + 'static> GatewaySignIns<B> {
             app: &self.app,
             registry: self.app.telemetry.provider_registry(),
         };
+        let pi_family = matches!(
+            driver,
+            ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc
+        );
         let request = SignInRequest {
             id: launch.provider_id.clone(),
             new_driver: launch.new_driver,
             want: want_of(&launch, driver),
             options: CliOptions {
                 no_browser: launch.method == Some(LoginMethodKind::CliDeviceCode),
-                pi_provider: (driver == ProviderDriverKind::PiRpc)
+                pi_provider: pi_family
                     .then(|| launch.upstream_provider.clone())
                     .flatten(),
-                pi_api_key: matches!(
-                    driver,
-                    ProviderDriverKind::PiRpc | ProviderDriverKind::OmpRpc
-                ) && launch.method == Some(LoginMethodKind::ApiKey),
-                omp_provider: (driver == ProviderDriverKind::OmpRpc)
-                    .then(|| launch.upstream_provider.clone())
-                    .flatten(),
+                pi_api_key: pi_family && launch.method == Some(LoginMethodKind::ApiKey),
                 grok_account: (driver == ProviderDriverKind::GrokAcp)
                     .then(|| launch.upstream_provider.clone())
                     .flatten(),
@@ -155,9 +153,10 @@ impl<B: AcpBackend + 'static> GatewaySignIns<B> {
         }
     }
 }
+
 /// What the page asked for: the CLI's own sign-in unless it chose a key or a variable (a key for
-/// an API provider; Pi keeps a key through its own sign-in). The gateway refuses a variable
-/// method without a name.
+/// an API provider; Pi and Oh My Pi keep a key through their own sign-in). The gateway refuses a
+/// variable method without a name.
 fn want_of(launch: &LoginLaunch, driver: ProviderDriverKind) -> Want {
     match launch.method {
         Some(LoginMethodKind::EnvVar) => launch.env_var.clone().map_or(Want::Key, Want::Env),

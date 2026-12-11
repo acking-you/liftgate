@@ -5,12 +5,7 @@ import { CopyButton } from "@/components/CopyButton";
 import { Button, Pill } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import type {
-  LoginMethodKind,
-  PiAuthCategory,
-  PiAuthProviderEntry,
-  PiOmpRuntimeDiagnostics,
-} from "@/types/telemetry";
+import type { LoginMethodKind, PiAuthCategory, PiAuthProviderEntry, PiSetup } from "@/types/telemetry";
 
 type FilterTab = "featured" | PiAuthCategory | "all";
 
@@ -82,12 +77,37 @@ function InstallCmdBox({ cmd }: { cmd: string }): React.JSX.Element {
   );
 }
 
+function InstallCommands({
+  label,
+  altLabel,
+  cmd,
+  alt,
+}: {
+  label: string;
+  altLabel: string;
+  cmd: string;
+  alt?: string | null;
+}): React.JSX.Element {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span>{label}</span>
+      <InstallCmdBox cmd={cmd} />
+      {alt && (
+        <>
+          <span className="text-[11.5px] text-fg-3">{altLabel}</span>
+          <InstallCmdBox cmd={alt} />
+        </>
+      )}
+    </div>
+  );
+}
+
 export function PiProviderPicker({
   driver = "pi_rpc",
   providers,
   connectedProviders,
   piInstalled,
-  runtime,
+  setup,
   selectedId,
   method,
   onSelectProvider,
@@ -99,7 +119,8 @@ export function PiProviderPicker({
   providers: readonly PiAuthProviderEntry[];
   connectedProviders: readonly string[];
   piInstalled: boolean;
-  runtime?: PiOmpRuntimeDiagnostics | null;
+  /** What the host lacks, when it cannot run the CLI. */
+  setup?: PiSetup | null;
   selectedId: string;
   method: LoginMethodKind;
   onSelectProvider: (id: string, defaultMethod: LoginMethodKind) => void;
@@ -153,8 +174,8 @@ export function PiProviderPicker({
             <span className="font-semibold text-fg">
               {driver === "omp_rpc"
                 ? t.setupCard.ompMissingTitle
-                : runtime?.pi_outdated && runtime.pi_version
-                  ? t.setupCard.piOutdatedTitle(runtime.pi_version, runtime.min_pi_version ?? "1.9.0")
+                : setup?.pi_version
+                  ? t.setupCard.piOutdatedTitle(setup.pi_version, setup.min_pi_version)
                   : t.setupCard.piMissingTitle}
             </span>
             {onRecheck && (
@@ -165,16 +186,16 @@ export function PiProviderPicker({
             )}
           </div>
 
-          {driver === "pi_rpc" && runtime && !runtime.node_meets_minimum ? (
+          {driver === "pi_rpc" && setup && !setup.node_runs_pi ? (
             <>
               <p className="m-0 text-warn">
-                {t.setupCard.piNodeTooOld(runtime.node_version ?? null, runtime.min_node_version)}
+                {t.setupCard.piNodeTooOld(setup.node_version ?? null, setup.min_node_version)}
               </p>
               <div className="flex flex-col gap-2 rounded-lg border border-accent-solid/35 bg-accent-soft/35 p-2.5">
                 <p className="m-0 font-medium text-fg">
-                  {runtime.omp_installed ? t.setupCard.recommendOmpInstalled : t.setupCard.recommendOmpInstall}
+                  {setup.omp_installed ? t.setupCard.recommendOmpInstalled : t.setupCard.recommendOmpInstall}
                 </p>
-                {!runtime.omp_installed && <InstallCmdBox cmd={runtime.omp_install_command} />}
+                {!setup.omp_installed && <InstallCmdBox cmd={setup.omp_install_command} />}
                 {onSwitchToOmp && (
                   <div>
                     <Button type="button" size="sm" variant="primary" onClick={onSwitchToOmp}>
@@ -187,36 +208,19 @@ export function PiProviderPicker({
               </div>
               <div className="flex flex-col gap-1.5">
                 <span className="text-[11.5px] text-fg-3">
-                  {t.setupCard.upgradeNodeAndInstallPi(runtime.min_node_version)}
+                  {t.setupCard.upgradeNodeAndInstallPi(setup.min_node_version)}
                 </span>
-                <InstallCmdBox cmd={`${runtime.node_upgrade_command} && ${runtime.pi_install_command}`} />
+                <InstallCmdBox cmd={`${setup.node_upgrade_command} && ${setup.pi_install_command}`} />
               </div>
             </>
-          ) : driver === "pi_rpc" ? (
-            <div className="flex flex-col gap-1.5">
-              <span>{t.setupCard.installPiCmdLabel}</span>
-              <InstallCmdBox
-                cmd={runtime?.pi_install_command ?? "npm install -g @earendil-works/pi-coding-agent"}
-              />
-              {runtime?.pi_alt_install_command && (
-                <>
-                  <span className="text-[11.5px] text-fg-3">{t.setupCard.altCmdLabel}</span>
-                  <InstallCmdBox cmd={runtime.pi_alt_install_command} />
-                </>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1.5">
-              <span>{t.setupCard.installOmpCmdLabel}</span>
-              <InstallCmdBox
-                cmd={runtime?.omp_install_command ?? "curl -fsSL https://omp.sh/install | sh"}
-              />
-              <span className="text-[11.5px] text-fg-3">{t.setupCard.altCmdLabel}</span>
-              <InstallCmdBox
-                cmd={runtime?.omp_alt_install_command ?? "bun install -g @oh-my-pi/pi-coding-agent"}
-              />
-            </div>
-          )}
+          ) : setup ? (
+            <InstallCommands
+              label={driver === "omp_rpc" ? t.setupCard.installOmpCmdLabel : t.setupCard.installPiCmdLabel}
+              altLabel={t.setupCard.altCmdLabel}
+              cmd={driver === "omp_rpc" ? setup.omp_install_command : setup.pi_install_command}
+              alt={driver === "omp_rpc" ? setup.omp_install_command_alt : setup.pi_install_command_alt}
+            />
+          ) : null}
         </div>
       )}
 

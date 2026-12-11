@@ -547,17 +547,18 @@ impl StdioRpcPeer {
         guard.try_recv().ok()
     }
 
-    /// Sends a Pi / OMP RPC command (`{"id", "type": command, ...fields}`) and awaits its
-    /// `response`, returning both the sent string `id` and `data`.
+    /// Sends a Pi RPC command (`{"id", "type": command, ...fields}`) and awaits its `response`:
+    /// the id it was sent with (Oh My Pi names it again when a `prompt` is done), and its `data`
+    /// or its `error` as a typed failure.
     pub async fn pi_command_with_id(
         &self,
         command: &str,
         fields: &Value,
     ) -> Result<(String, Value), StatefulRpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let id_str = id.to_string();
+        let sent_id = id.to_string();
         let mut record = fields.as_object().cloned().unwrap_or_default();
-        record.insert("id".to_owned(), Value::String(id_str.clone()));
+        record.insert("id".to_owned(), Value::String(sent_id.clone()));
         record.insert("type".to_owned(), Value::String(command.to_owned()));
         let mut encoded = serde_json::to_vec(&Value::Object(record))?;
         encoded.push(b'\n');
@@ -567,20 +568,28 @@ impl StdioRpcPeer {
             self.unregister(id);
             return Err(StatefulRpcError::ChannelClosed);
         }
-        let val = rx.await.map_err(|_| StatefulRpcError::ChannelClosed)??;
-        Ok((id_str, val))
+        let data = rx.await.map_err(|_| StatefulRpcError::ChannelClosed)??;
+        Ok((sent_id, data))
     }
 
-    /// Sends a Pi / OMP RPC command (`{"id", "type": command, ...fields}`) and awaits its
-    /// `response`: its `data`, or its `error` as a typed failure.
+    /// [`Self::pi_command_with_id`], for a command whose id nothing names again.
     pub async fn pi_command(
         &self,
         command: &str,
         fields: &Value,
     ) -> Result<Value, StatefulRpcError> {
-        self.pi_command_with_id(command, fields)
+        let (_, data) = self.pi_command_with_id(command, fields).await?;
+        Ok(data)
+    }
+
+    /// Sends a Pi RPC record the CLI does not answer (a dialog's or a host tool call's result).
+    pub async fn send_pi_record(&self, record: &Value) -> Result<(), StatefulRpcError> {
+        let mut encoded = serde_json::to_vec(record)?;
+        encoded.push(b'\n');
+        self.tx
+            .send(Bytes::from(encoded))
             .await
-            .map(|(_, val)| val)
+            .map_err(|_| StatefulRpcError::ChannelClosed)
     }
 
     /// Answers Pi's extension dialog `ui_id`: with `value`, or cancelled when `None`.
@@ -597,36 +606,7 @@ impl StdioRpcPeer {
                 serde_json::json!({ "type": "extension_ui_response", "id": ui_id, "cancelled": true })
             }
         };
-        let mut encoded = serde_json::to_vec(&record)?;
-        encoded.push(b'\n');
-        self.tx
-            .send(Bytes::from(encoded))
-            .await
-            .map_err(|_| StatefulRpcError::ChannelClosed)
-    }
-
-    /// Completes a suspended `omp --mode rpc` native `host_tool_call` (`host_tool_result`).
-    pub async fn send_omp_host_tool_result(
-        &self,
-        host_req_id: &str,
-        content: Vec<Value>,
-        is_error: bool,
-    ) -> Result<(), StatefulRpcError> {
-        let record = serde_json::json!({
-            "type": "host_tool_result",
-            "id": host_req_id,
-            "result": {
-                "content": content,
-                "details": {},
-            },
-            "isError": is_error,
-        });
-        let mut encoded = serde_json::to_vec(&record)?;
-        encoded.push(b'\n');
-        self.tx
-            .send(Bytes::from(encoded))
-            .await
-            .map_err(|_| StatefulRpcError::ChannelClosed)
+        self.send_pi_record(&record).await
     }
 }
 

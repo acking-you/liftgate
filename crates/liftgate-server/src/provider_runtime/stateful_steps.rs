@@ -515,9 +515,11 @@ where
         dynamic_tools: dynamic_tools.to_vec(),
     };
 
-    // A Pi process gets a token of its own: only this gateway can then `/lg_sync` its session.
+    // A Pi or Oh My Pi process gets a token of its own: only this gateway can then `/lg_sync`
+    // its session.
     let mut spawn_cfg = spawn_cfg.clone();
-    let pi_sync_token = (dialect == StatefulDialect::PiRpc).then(|| {
+    let pi_family = matches!(dialect, StatefulDialect::PiRpc | StatefulDialect::OmpRpc);
+    let pi_sync_token = pi_family.then(|| {
         let token = uuid::Uuid::new_v4().simple().to_string();
         spawn_cfg.env.push((
             liftgate_pi_catalog::PI_RPC_SYNC_TOKEN_ENV.to_owned(),
@@ -525,25 +527,14 @@ where
         ));
         token
     });
-    let omp_sync_token = (dialect == StatefulDialect::OmpRpc).then(|| {
-        let token = uuid::Uuid::new_v4().simple().to_string();
-        spawn_cfg.env.push((
-            liftgate_omp_catalog::OMP_RPC_SYNC_TOKEN_ENV.to_owned(),
-            token.clone(),
-        ));
-        token
-    });
     let peer = StdioRpcPeer::spawn(&spawn_cfg)?;
-    let credentials = if let Some(token) = &pi_sync_token {
-        SessionCredentials::PiSyncToken(token)
-    } else if let Some(token) = &omp_sync_token {
-        SessionCredentials::OmpSyncToken(token)
-    } else {
-        spawn_cfg
+    let credentials = match &pi_sync_token {
+        Some(token) => SessionCredentials::PiSyncToken(token),
+        None => spawn_cfg
             .env
             .iter()
             .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()))
-            .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey)
+            .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey),
     };
     let mut handle = start_dialect_session_with_auth(
         &peer,

@@ -34,6 +34,7 @@ lg cc -P grok                    # this Claude Code session on your Grok plan (g
 lg provider login openai         # store an API key (hidden prompt) and test it
 lg provider login codebuddy      # sign in to your WorkBuddy / CodeBuddy plan (codebuddy CLI /login)
 lg provider login pi --pi-provider anthropic   # sign Pi in to a provider (`pi auth login`); lg cx -P pi
+lg provider login omp                          # sign Oh My Pi in (`omp login`, no Node.js needed); lg cx -P omp
 lg cx -P openai@passthrough      # Codex on OpenAI, context forwarded verbatim
 lg provider use anthropic        # default for new sessions; running ones stay put
 

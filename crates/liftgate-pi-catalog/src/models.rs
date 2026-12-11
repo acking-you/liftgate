@@ -1,6 +1,7 @@
-//! The models `pi --mode rpc` lists, and which of them serves a requested model id.
+//! The models `pi --mode rpc` lists, and which of them serves a requested model id. Oh My Pi, a
+//! fork of Pi, lists its models the same way (`liftgate-omp-catalog`).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::{LIFTGATE_PROVIDER_ID, subscription_rank};
 
@@ -12,14 +13,22 @@ pub struct PiRpcModelDescriptor {
     #[serde(default)]
     pub name: String,
     pub provider: String,
+    /// What the model is for, where the CLI says (`omp models --json`: `chat`, `embedding`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(default)]
     pub reasoning: bool,
     #[serde(default)]
     pub input: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "zero_for_null")]
     pub context_window: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "zero_for_null")]
     pub max_tokens: u64,
+}
+
+/// A limit the CLI lists as `null` reads as unknown (`0`), like one it leaves out.
+fn zero_for_null<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    Ok(Option::<u64>::deserialize(deserializer)?.unwrap_or(0))
 }
 
 impl PiRpcModelDescriptor {
@@ -30,6 +39,19 @@ impl PiRpcModelDescriptor {
         self.provider
             .trim()
             .eq_ignore_ascii_case(LIFTGATE_PROVIDER_ID)
+    }
+
+    /// Whether the model answers prompts: every model that does not say it is of another kind.
+    #[must_use]
+    pub fn is_chat_model(&self) -> bool {
+        self.kind
+            .as_deref()
+            .is_none_or(|kind| kind.eq_ignore_ascii_case("chat"))
+    }
+
+    /// Whether an instance may route to the model.
+    fn is_routable(&self) -> bool {
+        !self.is_liftgate_loopback() && self.is_chat_model()
     }
 
     #[must_use]
@@ -47,14 +69,23 @@ impl PiRpcModelDescriptor {
 /// The models of `listed` a Pi instance may route to: Liftgate's own are left out.
 #[must_use]
 pub fn routable_models(listed: Vec<PiRpcModelDescriptor>) -> Vec<PiRpcModelDescriptor> {
+    routable_models_ranked(listed, subscription_rank)
+}
+
+/// The chat models of `listed` an instance may route to (Liftgate's own left out), the providers
+/// `rank` puts first leading, so a bare id names the featured subscription's model.
+#[must_use]
+pub fn routable_models_ranked(
+    listed: Vec<PiRpcModelDescriptor>,
+    rank: impl Fn(&str) -> usize,
+) -> Vec<PiRpcModelDescriptor> {
     let mut models: Vec<_> = listed
         .into_iter()
-        .filter(|m| !m.is_liftgate_loopback())
+        .filter(PiRpcModelDescriptor::is_routable)
         .collect();
-    // The featured subscriptions first, so a bare id names the subscription's model.
     models.sort_by(|a, b| {
-        subscription_rank(&a.provider)
-            .cmp(&subscription_rank(&b.provider))
+        rank(&a.provider)
+            .cmp(&rank(&b.provider))
             .then_with(|| a.provider.cmp(&b.provider))
             .then_with(|| a.id.cmp(&b.id))
     });
@@ -72,7 +103,7 @@ pub fn select_pi_rpc_model<'a>(
     let requested = requested.trim();
     let find = |provider: Option<&str>, id: &str| {
         available.iter().find(|m| {
-            !m.is_liftgate_loopback()
+            m.is_routable()
                 && m.id.eq_ignore_ascii_case(id)
                 && provider.is_none_or(|p| m.provider.eq_ignore_ascii_case(p))
         })
@@ -115,10 +146,10 @@ pub fn recommend_default_and_fast_models(
         wanted.iter().find_map(|id| {
             available
                 .iter()
-                .find(|m| !m.is_liftgate_loopback() && m.id.eq_ignore_ascii_case(id))
+                .find(|m| m.is_routable() && m.id.eq_ignore_ascii_case(id))
         })
     };
-    let primary = pick(PRIMARY).or_else(|| available.iter().find(|m| !m.is_liftgate_loopback()))?;
+    let primary = pick(PRIMARY).or_else(|| available.iter().find(|m| m.is_routable()))?;
     Some((primary, pick(FAST).unwrap_or(primary)))
 }
 

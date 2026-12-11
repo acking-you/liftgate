@@ -27,8 +27,7 @@ pub(crate) fn stateful_child_env(
         env.push(("OPENAI_BASE_URL".to_owned(), upstream_base.to_owned()));
     }
     if matches!(profile.driver, ProviderDriverKind::OmpRpc) {
-        // Suppress Oh My Pi's automated QA `report_issue` tool in gateway RPC sessions so only
-        // the caller harness's `set_host_tools` tools are exposed to the model.
+        // No `report_issue` tool, which Oh My Pi's own QA adds beside the caller's tools.
         env.push(("PI_AUTO_QA".to_owned(), "0".to_owned()));
     }
     if let Some(dir) = data_dir {
@@ -1009,7 +1008,7 @@ pub(super) fn stateful_command(
         args.extend(super::pi::bridge_args(state_root));
     }
     if matches!(dialect, StatefulDialect::OmpRpc) {
-        args.extend(super::omp::bridge_args(state_root));
+        args.extend(super::omp::session_args(state_root));
     }
 
     (program, args)

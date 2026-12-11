@@ -13,7 +13,7 @@ import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
   PiAuthProviderEntry,
-  PiOmpRuntimeDiagnostics,
+  PiSetup,
   ProviderDriverKind,
   ProviderTelemetrySummary,
   RemovedStateDir,
@@ -178,7 +178,7 @@ export function WebSignInDialog({
   const [piProviders, setPiProviders] = useState<readonly PiAuthProviderEntry[]>(FALLBACK_PI_PROVIDERS);
   const [piConnected, setPiConnected] = useState<readonly string[]>([]);
   const [piInstalled, setPiInstalled] = useState(true);
-  const [piRuntime, setPiRuntime] = useState<PiOmpRuntimeDiagnostics | null>(null);
+  const [piSetup, setPiSetup] = useState<PiSetup | null>(null);
   const [catalogCheckSeq, setCatalogCheckSeq] = useState(0);
   useEffect(() => {
     if (!target || !driver) return;
@@ -208,10 +208,8 @@ export function WebSignInDialog({
           if (cancelled) return;
           if (res.providers.length > 0) setPiProviders(res.providers);
           setPiConnected(res.connected_providers);
-          const installed =
-            res.installed ?? (driver === "omp_rpc" ? Boolean(res.omp_installed) : res.pi_installed);
-          setPiInstalled(installed);
-          setPiRuntime(res.runtime ?? null);
+          setPiInstalled(res.installed);
+          setPiSetup(res.setup ?? null);
         })
         .catch(() => {});
     } else if (driver === "grok_acp") {
@@ -456,7 +454,7 @@ export function WebSignInDialog({
               providers={piProviders}
               connectedProviders={piConnected}
               piInstalled={piInstalled}
-              runtime={piRuntime}
+              setup={piSetup}
               selectedId={upstreamProvider}
               method={method}
               onSelectProvider={(nextId, defaultMethod) => {

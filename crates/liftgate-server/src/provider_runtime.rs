@@ -175,11 +175,12 @@ pub enum ProviderProbeError {
     #[error("executable `{binary}` for provider `{provider_id}` was not found in PATH")]
     BinaryNotFound { provider_id: String, binary: String },
 
-    #[error("executable `{binary}` for provider `{provider_id}` was not found: {hint}")]
-    BinaryNotFoundWithHint {
+    /// `pi` or `omp` cannot run on this host; `setup` says what the host has, for the hint.
+    #[error("provider `{provider_id}`: {}", .setup.problem(*.cli))]
+    CliUnusable {
         provider_id: String,
-        binary: String,
-        hint: String,
+        cli: liftgate_pi_setup::PiCli,
+        setup: Box<liftgate_pi_setup::PiSetup>,
     },
 
     #[error("provider `{provider_id}` has no API key ({source_label})")]
@@ -260,6 +261,7 @@ pub enum ProviderProbeError {
     #[error("provider `{provider_id}` is not signed in to CodeBuddy")]
     CodeBuddySignedOut { provider_id: String },
 }
+
 fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
     match source {
         GrokBotRuntimeError::Auth { source } if source.is_missing_credentials() => {
@@ -296,7 +298,7 @@ impl ProviderProbeError {
             Self::Registry(_) => "provider_state_error",
             Self::MissingEndpoint { .. } => "missing_endpoint",
             Self::MissingCredentials { .. } => "missing_credentials",
-            Self::BinaryNotFound { .. } | Self::BinaryNotFoundWithHint { .. } => "binary_not_found",
+            Self::BinaryNotFound { .. } | Self::CliUnusable { .. } => "binary_not_found",
             Self::SessionFailed { .. } => "session_failed",
             Self::Upstream { source, .. } => match source {
                 PlatformApiError::MissingCredentials { .. } => "missing_credentials",
@@ -672,9 +674,9 @@ impl ProviderRuntimeRegistry {
 }
 
 impl ProviderRuntimeRegistry {
-    /// Refreshes the live model catalog of every enabled HTTP, `PiRpc`, or `CodeBuddyAcp`
-    /// provider whose credentials resolve (best effort; failures keep the previous catalog). Pass
-    /// `only` to refresh one provider.
+    /// Refreshes the live model catalog of every enabled HTTP, Pi, Oh My Pi or CodeBuddy provider
+    /// whose credentials resolve (best effort; failures keep the previous catalog). Pass `only`
+    /// to refresh one provider.
     pub async fn refresh_http_catalogs(&self, only: Option<&ProviderId>) {
         let targets: Vec<ProviderId> = self
             .core

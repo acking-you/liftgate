@@ -93,9 +93,10 @@ pub fn classify_pi_error(text: &str) -> StatefulRpcError {
         || has("token has expired")
         || has("run /login")
         || has("pi auth login")
+        // Oh My Pi's wording: its commands' errors are classed here too.
+        || has("omp login")
         || has("no credentials found")
         || has("auth broker request failed")
-        || has("omp login")
     {
         UpstreamFailure::AuthRequired
     } else if has("overloaded")

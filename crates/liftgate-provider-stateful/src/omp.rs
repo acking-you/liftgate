@@ -1,16 +1,14 @@
-//! What `omp --mode rpc` needs beyond JSONL framing: the flags a gateway session runs it with, and
-//! typed classification of upstream failures it reports on commands, assistant messages, or
-//! `prompt_result.error`.
-
-use std::path::Path;
+//! What `omp --mode rpc` needs beyond Pi's records (see [`crate::pi`]): the flags a gateway
+//! session runs it with, and the classes of the failures it reports.
 
 use serde_json::Value;
 
+use crate::pi::classify_pi_error;
 use crate::stdio_rpc::{StatefulRpcError, UpstreamFailure};
 
-/// The flags every gateway session runs `omp --mode rpc` with: no session persistence, no built-in
-/// tools, LSP, PTY, extensions, skills, rules, context files, background title generation, or
-/// startup prewalk, so only the caller's tools (via `set_host_tools`) and system prompt apply.
+/// The flags every gateway session runs `omp --mode rpc` with: no session file, and none of Oh
+/// My Pi's own tools (`--tools ""`), LSP, PTY, extensions, skills, rules, context files, title
+/// generation or prewalk, so the caller's tools (`set_host_tools`) are the only ones.
 pub const OMP_RPC_ARGS: [&str; 13] = [
     "--mode",
     "rpc",
@@ -27,18 +25,10 @@ pub const OMP_RPC_ARGS: [&str; 13] = [
     "--no-prewalk",
 ];
 
-/// [`OMP_RPC_ARGS`] plus `-e <bridge>`, which loads even under `--no-extensions`.
-#[must_use]
-pub fn omp_rpc_args(bridge: &Path) -> Vec<String> {
-    let mut args: Vec<String> = OMP_RPC_ARGS.iter().map(|&a| a.to_owned()).collect();
-    args.push("-e".to_owned());
-    args.push(bridge.display().to_string());
-    args
-}
-
+/// The JSON-RPC "internal error" code, for a failure Oh My Pi does not explain further.
 const OMP_UNCLASSIFIED: i64 = -32603;
 
-/// An error in the exchange with `omp` itself (not the upstream model provider).
+/// An error in the exchange with `omp` itself (not the upstream's).
 #[must_use]
 pub fn omp_protocol_error(message: &str) -> StatefulRpcError {
     StatefulRpcError::Rpc {
@@ -47,78 +37,45 @@ pub fn omp_protocol_error(message: &str) -> StatefulRpcError {
     }
 }
 
-/// Classifies a failure `omp` reports as text (optionally paired with `httpStatus` from
-/// `prompt_result.error`).
+/// The typed error of a failure Oh My Pi reports as text, with the HTTP status when it gives
+/// one. It passes each provider's wording on as Pi does, so Pi's classes apply first (a plan
+/// used up arrives as a 429 too), and the status classes what they leave.
 #[must_use]
 pub fn classify_omp_error(text: &str, http_status: Option<u64>) -> StatefulRpcError {
-    let trimmed = text.trim();
-    let message = if trimmed.is_empty() {
-        "omp refused the command"
-    } else {
-        trimmed
-    };
-    let lower = message.to_ascii_lowercase();
-
-    if lower.contains("auth broker request failed")
-        || lower.contains("no credentials found")
-        || lower.contains("not logged in")
-    {
-        return StatefulRpcError::Upstream {
-            kind: UpstreamFailure::AuthRequired,
-            message: message.to_owned(),
-            refusal: None,
-        };
-    }
-
-    let classified = crate::pi::classify_pi_error(message);
-    if !matches!(classified, StatefulRpcError::Rpc { .. }) {
+    let classified = classify_pi_error(text);
+    let StatefulRpcError::Rpc { message, .. } = classified else {
         return classified;
+    };
+    let kind = match http_status {
+        Some(401 | 403) => UpstreamFailure::AuthRequired,
+        Some(402) => UpstreamFailure::QuotaExhausted,
+        Some(413) => UpstreamFailure::ContextOverflow,
+        Some(400 | 422) => UpstreamFailure::InvalidRequest,
+        Some(429) => return StatefulRpcError::RateLimited { code: 429, message },
+        Some(500 | 502 | 503 | 504 | 529) => UpstreamFailure::Unavailable,
+        _ => return omp_protocol_error(&message),
+    };
+    StatefulRpcError::Upstream {
+        kind,
+        message,
+        refusal: None,
     }
-
-    if let Some(status) = http_status {
-        let kind = match status {
-            401 | 403 => Some(UpstreamFailure::AuthRequired),
-            402 => Some(UpstreamFailure::QuotaExhausted),
-            413 => Some(UpstreamFailure::ContextOverflow),
-            400 | 422 => Some(UpstreamFailure::InvalidRequest),
-            429 => {
-                return StatefulRpcError::RateLimited {
-                    code: 429,
-                    message: message.to_owned(),
-                };
-            }
-            500 | 502 | 503 | 504 | 529 => Some(UpstreamFailure::Unavailable),
-            _ => None,
-        };
-        if let Some(kind) = kind {
-            return StatefulRpcError::Upstream {
-                kind,
-                message: message.to_owned(),
-                refusal: None,
-            };
-        }
-    }
-
-    classified
 }
 
-/// Classifies `prompt_result.error` (`{ message, httpStatus, code }`).
+/// The typed error of a failed prompt (`prompt_result.error`: `{ message, httpStatus?, code? }`).
+/// `cost_cap` is the session's own spending cap, which stays reached until it is raised.
 #[must_use]
 pub fn classify_omp_prompt_error(error: Option<&Value>) -> StatefulRpcError {
-    let Some(err) = error else {
-        return classify_omp_error("the provider failed the turn", None);
-    };
-    let message = err
-        .get("message")
+    let field = |key| error.and_then(|err| err.get(key));
+    let message = field("message")
         .and_then(Value::as_str)
         .unwrap_or("the provider failed the turn");
-    let http_status = err.get("httpStatus").and_then(Value::as_u64);
-    if err.get("code").and_then(Value::as_str) == Some("cost_cap") {
+    if field("code").and_then(Value::as_str) == Some("cost_cap") {
         return StatefulRpcError::Upstream {
             kind: UpstreamFailure::QuotaExhausted,
             message: message.to_owned(),
             refusal: None,
         };
     }
-    classify_omp_error(message, http_status)
+    classify_omp_error(message, field("httpStatus").and_then(Value::as_u64))
 }

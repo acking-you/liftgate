@@ -58,7 +58,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 | `grok-bot` | 云端 RPC 会话 | `aiserver.v1.GrokBotService`（`api2.cursor.sh` Connect RPC） | Grok Bot 桌面应用的登录，或用 `lg provider login` 走 Cursor 浏览器登录 |
 | `codebuddy` | 本地 CLI 会话 | `codebuddy --acp`（CodeBuddy Code，ACP） | `codebuddy` CLI 自身登录（WorkBuddy / CodeBuddy 套餐），或保存的 `CODEBUDDY_API_KEY` |
 | `pi` | 本地 CLI 会话 | `pi --mode rpc`（Pi coding agent，JSONL RPC） | `pi auth login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot 等），或 Pi 自己保存的 API Key |
-| `omp` | 本地 CLI 会话 | `omp --mode rpc`（Oh My Pi，原生 JSONL RPC） | `omp login` 登录的任何账号：首推 Google AI Ultra，以及 ChatGPT/Codex、Claude、Copilot、Cursor 等订阅或 API Key |
+| `omp` | 本地 CLI 会话 | `omp --mode rpc`（Oh My Pi coding agent，JSONL RPC） | `omp login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot、Cursor 等），或 Oh My Pi 自己保存的 API Key |
 
 **Grok Bot（`grok-bot`）。** Grok Bot 没有公开 API，也没有本地 CLI 服务，因此 Liftgate 像 Grok Bot
 桌面应用一样，通过 `https://api2.cursor.sh` 上的 `aiserver.v1.GrokBotService` Connect RPC 接入。Grok Bot
@@ -77,12 +77,16 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 （`codebuddy --acp --tools "" --strict-mcp-config`）使用 WorkBuddy 或 CodeBuddy 套餐。先在网关主机安装 `codebuddy`，然后：
 
 ```bash
-lg provider login codebuddy --cli   # 通过 `codebuddy --acp` `authenticate` 完成浏览器授权
-lg cx -P codebuddy                  # 用 CodeBuddy 的实时模型目录跑 Codex
+lg provider login codebuddy --cli   # CodeBuddy 自己的登录，通过 ACP 完成
+lg cx -P codebuddy                  # 用 CLI 当前选中的模型跑 Codex
 ```
 
-- **登录。** Liftgate 直接通过 `codebuddy --acp` 的 `authenticate` 方法无头完成授权（支持国内站、国际站与腾讯 iOA，网页端全程无需打开终端窗口），保存在实例独立隔离的 `CODEBUDDY_CONFIG_DIR` 与 `HOME` 中（新实例绝不会共用或覆盖内置实例的账号），随后通过 `session/new` 校验登录态并拉取完整模型列表。也可以用 `lg provider login codebuddy` 保存 `CODEBUDDY_API_KEY`。
-- **模型。** 网关启动、`lg provider test` 及登录完成时都会通过 `session/new` 自动拉取账号下的完整实时模型目录（携带真实的 `maxInputTokens`、`defaultContextWindow`、多模态/思考能力与 `thought_level` 推理强度选项）；`codebuddy-default` 沿用 CLI 当前选中的模型。
+- **登录。** CodeBuddy Code 没有登录命令：Liftgate 通过 ACP（`authenticate`）为它登录，并把它返回的登录页显示在监控面板里，
+  或由 `lg provider login codebuddy --cli` 打开（`--codebuddy-site intl` 为国际站，`iOA` 为腾讯 iOA，默认国内站）。
+  登录保存在实例自己的 `CODEBUDDY_CONFIG_DIR` 和 `HOME` 中（新实例不会共用内置实例的账号），随后 CLI 能打开会话即确认登录成功。
+  也可以用 `lg provider login codebuddy` 保存 `CODEBUDDY_API_KEY`。
+- **模型。** CLI 打开会话时列出的模型（网关启动、测试和登录之后）就是实例的模型目录，带有它给出的上下文窗口、
+  多模态与思考能力；`codebuddy-default` 沿用 CLI 当前选中的模型。
 - **工具。** CLI 自带的工具全部关闭；harness 的工具经网关的本地回环 MCP 服务提供给模型，权限请求只放行 MCP 工具。
 - **限额与额度。** 拒绝会被分类：`6004` 是限流（`rate_limited`，到 `resetAt` 为止），额度显示已用完时为
   `quota_exhausted`；`quotaExceed` 在周期结束前都是 `quota_exhausted`；`11140`（账号受限）和 `-32000` 为
@@ -108,19 +112,30 @@ lg cx -P pi                                    # 用 Pi 的模型跑 Codex
 - **工具与提示词。** Pi 自己的工具、扩展、MCP 服务、技能、提示模板、上下文文件和项目文件全部关闭。Liftgate 写入的桥接扩展（`~/.liftgate/pi/liftgate-bridge.mjs`）把 Harness 的工具和系统提示词注册到会话里；工具调用会在 Pi 中等待，直到 Harness 执行完毕。
 - **错误。** Pi 每次开始自动重试时都会在发出请求前被中止，所以 `429` 会立即返回（不会改动你的 Pi 设置）。Pi 只用文字报告失败，网关按它的措辞归类（套餐或余额用尽、限流、上下文溢出、登录、不可用），用于路由与故障转移。Pi 通过压缩上下文自行恢复的溢出不算错误。
 
-
 ### Oh My Pi（`omp --mode rpc`）
 
-`omp` 实例通过 Oh My Pi 的原生有状态 RPC 模式（`omp --mode rpc` + 原生 `set_host_tools`）暴露已登录账号的模型与实时套餐额度。与要求 Node.js `>= 22.19.0` 的 `pi` 不同，`omp` 提供独立二进制安装脚本并支持 Bun 运行；当网关检测到本机未安装 `pi` 且 Node.js 版本低于 `22.19.0` 时，会自动推荐安装或一键切换至 `omp` 并给出当前环境对应的升级与安装命令：
+`omp` 实例通过 [Oh My Pi](https://github.com/can1357/oh-my-pi) 的 RPC 模式提供它已登录账号的模型。Oh My Pi 是 Pi 的分支，
+不依赖 Node.js，而 Pi 1.9 需要 Node.js 22.19 或更高：网关主机上 `pi` 无法运行时，登录会说明主机上有什么，并给出两者的安装命令。
+先安装 `omp`（已用 Oh My Pi 19 验证），然后：
 
 ```bash
-lg provider login omp                                        # 默认登录 Google AI Ultra（`omp login google-ai-ultra`）
+lg provider login omp                            # `omp login google-ai-ultra`
 lg provider login omp-2 --driver omp_rpc --omp-provider openai-codex
-lg cx -P omp                                                 # 用 Oh My Pi 的模型跑 Codex
+lg cx -P omp                                     # 用 Oh My Pi 的模型跑 Codex
 ```
 
-- **登录。** `--omp-provider` 指定 `omp login` 支持的认证源（默认首推 `google-ai-ultra`）；`--no-browser` 在支持的认证源上切换无头设备码（如 `openai-codex-device`）。单个实例可同时登录多个订阅，面板中的 **断开** 通过 RPC `get_logout_accounts` + `logout` 移除对应凭据。隔离实例运行在专属 `PI_CODING_AGENT_DIR` 中，自动剥离宿主环境的 `OMP_AUTH_BROKER_*` 与各家 API Key 变量。
-- **工具、提示词与额度。** 内置工具、LSP、PTY、扩展、技能、规则、上下文文件、后台标题生成、prewalk 与 `report_issue`（`PI_AUTO_QA=0`）全部关闭；Harness 工具经原生 `set_host_tools`（`loadMode: "essential"`）与 `host_tool_call` / `host_tool_result` 桥接，套餐额度通过 `omp usage --json --redact --no-extensions` 实时读取。
+- **登录。** `--omp-provider` 指定 `omp login` 列出的某个提供方（默认 `google-ai-ultra`）；只接受密钥的提供方会在
+  Oh My Pi 自己的提示里要求输入，`--no-browser` 使用 Codex 的设备码登录。一个实例可以同时登录多个提供方，面板会列出它们，
+  **断开**会登出其中一个提供方的全部账号。内置的 `omp` 使用你自己的 Oh My Pi（`~/.omp/agent`）；其他实例在自己的
+  `PI_CODING_AGENT_DIR` 中登录，不带你的 profile、凭据代理和网关环境里的各家密钥变量。
+- **模型与额度。** 模型目录是 `omp models` 为实例已登录的提供方列出的模型，命名规则与 Pi 相同。**套餐额度**显示
+  `omp usage` 为每个账号报告的用量，账号名已打码。
+- **工具与提示词。** Oh My Pi 自己的工具、LSP、PTY、扩展、技能、规则、上下文文件、标题生成和 prewalk 全部关闭；
+  它的重试与模型回退、魔法关键词、缓存预热和空闲压缩也只在本次运行中关闭（不会写你的 `config.yml`）。Harness 的工具通过
+  RPC 本身注册（`set_host_tools`），工具调用会在 Oh My Pi 中等待 Harness 执行完毕；Liftgate 写入的桥接扩展
+  （`~/.liftgate/omp/liftgate-bridge.mjs`）替换系统提示词。提示词只作为文本到达模型：Oh My Pi 不会把它当作斜杠命令执行，
+  也不会把 `@文件` 读进提示词。它仍会在第一条用户消息前加上日期和工作目录（一个空目录），它的提供方客户端在报告 `429`
+  之前会自行重试约 15 秒。
 
 ## 每个请求如何选择 Provider
 
@@ -262,7 +277,7 @@ Provider 配置与密钥则需要在网关所在主机上修改。
 「套餐额度」标签页会显示每个窗口（5 小时、每周、计费周期）还剩多少额度、何时重置，以及积分余额。网关通过各 CLI
 自己的官方接口和登录状态读取：`agy usage --json`（不发起模型调用；未登录时直接报错，不会打开登录页；
 独立实例在自己的 HOME 里读取）、`codex app-server` 的 `account/rateLimits/read`、`grok usage --json`（Grok Build 2，
-使用实例自己的 `GROK_HOME`），以及 Grok Bot 的 `DashboardService/GetSandUsageStatus`。CodeBuddy 没有这样的接口，显示的是最近一次被拒请求报告的额度。按需查询的结果缓存一分钟。API Key 登录没有套餐额度，不会显示。也可以直接调用
+使用实例自己的 `GROK_HOME`）、`omp usage --json --redact`（Oh My Pi 登录的每个账号一组），以及 Grok Bot 的 `DashboardService/GetSandUsageStatus`。CodeBuddy 没有这样的接口，显示的是最近一次被拒请求报告的额度。按需查询的结果缓存一分钟。API Key 登录没有套餐额度，不会显示。也可以直接调用
 `GET /api/telemetry/quota`（见 [API 参考](api.md)）。
 
 每个额度条下方还会显示剩余额度折合多少美元。网关把读到的额度结果留作样本，用两次样本之间额度下降的比例，
@@ -304,7 +319,7 @@ Liftgate 在转发前会改写 Harness 的流量。优化策略包含五个开�
 | --- | --- | --- |
 | 进程 / 传输 | 本地 CLI：每个会话一个受监管子进程（隔离空目录）；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
 | 复用 | 热会话池，只发送新一轮或工具结果 | 从 `~/.liftgate/continuations.json` 恢复 `previous_response_id` 历史 |
-| 工具 | `agy`/`grok`/`codebuddy`：本地回环 MCP（`mcp_lg_*`，CodeBuddy 为 `mcp__lg__*`）；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`） | 原生 API 工具，无前缀 |
+| 工具 | `agy`/`grok`/`codebuddy`：本地回环 MCP（`mcp_lg_*`，CodeBuddy 为 `mcp__lg__*`）；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`omp`：它的 RPC 注册的 host 工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`） | 原生 API 工具，无前缀 |
 | 网关本地工具 | 工具目录搜索与 Spill 读取 无需模型往返 | 同上，以 0-RTT 续接步骤在同一条客户端流中自动完成 |
 | 缓存 | 会话 KV | 隐式前缀缓存；Anthropic `cache_control` 断点自动对齐 |
 | 推理回放 | 会话内 | 工具续接时回放 Gemini thought signature 与 Anthropic 签名思考块 |
