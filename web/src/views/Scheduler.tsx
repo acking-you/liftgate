@@ -2,15 +2,14 @@ import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, Settings2 } from "lucide-react";
 import { Activity } from "@/components/scheduler/Activity";
-import { JobList, useJobLabel } from "@/components/scheduler/JobList";
-import { groupColor, isProblem, type JobRow, outcomeTone, reasonsOf, type SchedulerEvent } from "@/components/scheduler/model";
-import { type Replay, WheelBars } from "@/components/scheduler/WheelBars";
+import { JobTable, useJobLabel } from "@/components/scheduler/JobTable";
+import { type JobRow, jobState, type SchedulerEvent } from "@/components/scheduler/model";
+import { Timeline } from "@/components/scheduler/Timeline";
 import { WheelSettings } from "@/components/scheduler/WheelSettings";
-import { Button, Card, Loading, Note } from "@/components/ui";
+import { Button, Card, Dot, Loading, Note } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
 import type { Edit, SchedulerReport } from "@/types/scheduler";
 
 /** A report, when it arrived (`performance.now()`), and the wall clock at scheduler time 0. */
@@ -19,7 +18,22 @@ type Sample = { report: SchedulerReport; received: number; base: number };
 const POLL_MS = 2500;
 /** Between polls the clock runs on locally, but never further than this past the last report. */
 const MAX_EXTRAPOLATION_MS = 3500;
+const DAY_MS = 86_400_000;
 
+/** A wall-clock time `Date` can hold. */
+const valid = (wall: number): boolean => Number.isFinite(wall) && Math.abs(wall) <= 8.64e15;
+
+/** Local midnight of a wall-clock time, so day differences follow the browser's time zone. */
+const midnight = (ms: number): number => {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+};
+
+/**
+ * The background scheduler: each job with when it runs and how its last run went, the last 20
+ * hours and the next 4 as a timeline, and the event log. The wheel's own settings sit behind the
+ * settings button.
+ */
 export function SchedulerView(): React.JSX.Element {
   const { client } = useGateway();
   const { m, locale } = useI18n();
@@ -29,15 +43,11 @@ export function SchedulerView(): React.JSX.Element {
   const [error, setError] = useState("");
   const [clock, setClock] = useState(0);
   const [focus, setFocus] = useState("");
-  const [replay, setReplay] = useState<Replay | null>(null);
-  useEffect(() => {
-    if (!replay) return;
-    const timer = window.setTimeout(() => setReplay(null), 3500);
-    return () => window.clearTimeout(timer);
-  }, [replay]);
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Bumped by every save, so a poll that started earlier cannot overwrite its answer. */
   const serial = useRef(0);
+  /** The gateway client the page is showing now, so a request that outlives a switch publishes nothing. */
+  const live = useRef(client);
 
   const publish = useCallback((report: SchedulerReport) => {
     const received = performance.now();
@@ -47,6 +57,7 @@ export function SchedulerView(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
+    live.current = client;
     setSample(null);
     setFocus("");
     let pending = false;
@@ -67,7 +78,7 @@ export function SchedulerView(): React.JSX.Element {
     const timer = window.setInterval(poll, POLL_MS);
     const frame = window.setInterval(() => {
       if (!document.hidden) setClock(performance.now());
-    }, 250);
+    }, 1000);
     document.addEventListener("visibilitychange", poll);
     return () => {
       serial.current++;
@@ -86,14 +97,51 @@ export function SchedulerView(): React.JSX.Element {
     [client, publish],
   );
 
-  const formatter = useMemo(
-    () => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }),
+  const runNow = useCallback(
+    async (id: string) => {
+      const { run } = await client.runSchedulerJob(id);
+      // The page moved to another gateway while the run started: its rows are not this one's.
+      if (live.current !== client) return run;
+      // Show the queued run at once instead of at the next poll.
+      const version = ++serial.current;
+      try {
+        const report = await client.scheduler();
+        if (version === serial.current && live.current === client) publish(report);
+      } catch {
+        /* The next poll brings it. */
+      }
+      return run;
+    },
+    [client, publish],
+  );
+
+  const clockFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }),
+    [locale],
+  );
+  const shortFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    [locale],
+  );
+  const dateFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
     [locale],
   );
   const base = sample?.base ?? 0;
-  const timeOf = useCallback(
-    (ms: number) => (Number.isFinite(base + ms) && Math.abs(base + ms) <= 8.64e15 ? formatter.format(base + ms) : "—"),
-    [formatter, base],
+  /** Scheduler time as a local clock time with seconds, for the event log and job details. */
+  const timeOf = useCallback((ms: number) => (valid(base + ms) ? clockFormat.format(base + ms) : "—"), [clockFormat, base]);
+  /** Scheduler time as a local `HH:MM`, named yesterday or tomorrow, or dated, when not today. */
+  const whenOf = useCallback(
+    (ms: number) => {
+      const wall = base + ms;
+      if (!valid(wall)) return "—";
+      const days = Math.round((midnight(wall) - midnight(Date.now())) / DAY_MS);
+      if (days === 0) return shortFormat.format(wall);
+      if (days === -1) return t.day.yesterday(shortFormat.format(wall));
+      if (days === 1) return t.day.tomorrow(shortFormat.format(wall));
+      return dateFormat.format(wall);
+    },
+    [base, shortFormat, dateFormat, t],
   );
 
   if (!sample) {
@@ -106,24 +154,48 @@ export function SchedulerView(): React.JSX.Element {
   // Why edits are off, if they are.
   const readOnly = invalid ? t.invalid : demo === true ? t.readOnly : null;
   const time = report.now + (error ? 0 : Math.min(Math.max(clock - sample.received, 0), MAX_EXTRAPOLATION_MS));
-  const tick = Math.max(wheel.cursor, time / tick_ms);
-  const rows: JobRow[] = Object.entries(wheel.jobs).sort(
-    ([a, x], [b, y]) => (x.due ?? Infinity) - (y.due ?? Infinity) || a.localeCompare(b),
-  );
-  const focused = wheel.jobs[focus];
-  const focusWhy = focused && isProblem(focused.last) ? reasonsOf(focused.details) : [];
-  const groups = [...new Set(rows.map(([, j]) => j.group))];
-  const failing = rows.some(([, j]) => outcomeTone(j.last) === "err");
+  // A fixed order, so a row never moves under its Run now button when a deadline passes.
+  const rows: JobRow[] = Object.entries(wheel.jobs).sort(([a], [b]) => a.localeCompare(b));
+  const running = rows.filter(([, j]) => jobState(j) === "running").length;
+  const next = rows
+    .filter(([, j]) => jobState(j) === "waiting" && j.due !== null)
+    .reduce<JobRow | undefined>((best, row) => (best === undefined || (row[1].due ?? Infinity) < (best[1].due ?? Infinity) ? row : best), undefined);
+  const nextDue = next?.[1].due ?? null;
 
   const select = (event: SchedulerEvent) => {
     if (event.id && wheel.jobs[event.id]) setFocus(event.id);
-    // Events from before a tick or slot change point at slots that no longer exist.
-    const current = event.seq >= (wheel.geometry_seq ?? 0);
-    if (current && (event.from || event.to)) setReplay({ key: event.seq, id: event.id, from: event.from, to: event.to });
   };
 
   return (
     <>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]">
+          <Dot tone={error || invalid ? "warn" : running > 0 ? "accent" : "ok"} live={running > 0} />
+          <span className="text-fg">
+            {running > 0
+              ? t.status.running(running)
+              : next && nextDue !== null
+                ? t.status.next(labelOf(next[0]), whenOf(nextDue), t.jobs.in(t.span(nextDue - time)))
+                : t.status.idle}
+          </span>
+          {wheel.levels !== undefined && (
+            <span className="text-[12px] text-fg-3 max-md:hidden">
+              {t.geometry(wheel.levels, slots, t.span(tick_ms), concurrency)}
+            </span>
+          )}
+        </span>
+        <Button
+          className="ml-auto"
+          aria-haspopup="dialog"
+          title={readOnly ?? undefined}
+          disabled={readOnly !== null}
+          onClick={() => setSettingsOpen(true)}
+        >
+          <Settings2 />
+          {t.settings.title}
+        </Button>
+      </div>
+
       {error && (
         <Note tone="warn" icon={<CircleAlert />}>
           {t.disconnected} {error}
@@ -136,90 +208,33 @@ export function SchedulerView(): React.JSX.Element {
       )}
       {!warmup && <Note>{t.warmupOff}</Note>}
 
-      <Card
-        title={t.wheel.title}
-        sub={t.wheel.sub(wheel.levels ?? 0, slots, t.span(tick_ms), concurrency)}
-        actions={
-          <Button
-            icon
-            size="sm"
-            variant="ghost"
-            aria-label={t.wheel.settings}
-            title={readOnly ?? t.wheel.settings}
-            disabled={readOnly !== null}
-            onClick={() => setSettingsOpen(true)}
-          >
-            <Settings2 />
-          </Button>
-        }
-      >
-        {wheel.levels === undefined ? (
-          <p className="lg-hint m-0">{t.wheel.upgrade}</p>
-        ) : (
-          <WheelBars
-            wheel={wheel}
-            tick={tick}
-            focus={focus}
-            onFocus={setFocus}
-            replay={replay}
-            labelOf={labelOf}
-          />
-        )}
-        <div className="mt-2 flex min-h-5 flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-fg-3">
-          {focused ? (
-            <>
-              <span className="inline-flex items-center gap-1.5 font-medium text-fg-2">
-                <span className="size-2 rounded-full" style={{ background: groupColor(focused.group) }} />
-                {labelOf(focus)}
-              </span>
-              {focused.bucket && focused.due !== null && (
-                <span className="lg-num">
-                  {t.wheel.focus(`L${focused.bucket[0]} #${focused.bucket[1]}`, t.jobs.in(t.span(focused.due - time)))}
-                </span>
-              )}
-              {focused.last && isProblem(focused.last) && (
-                <span className={cn("min-w-0", outcomeTone(focused.last) === "err" ? "text-err" : "text-warn")}>
-                  {t.term(focused.last)}
-                  {focusWhy[0] && ` · ${t.reason(focusWhy[0])}`}
-                </span>
-              )}
-            </>
-          ) : (
-            <>
-              {groups.map((group) => (
-                <span key={group} className="inline-flex items-center gap-1.5">
-                  <span className="size-2 rounded-full" style={{ background: groupColor(group) }} />
-                  {t.term(group)}
-                </span>
-              ))}
-              <span className="inline-flex items-center gap-1.5">
-                <span className="size-2.5 rounded-[2px] border border-accent-solid bg-accent-soft" />
-                {t.wheel.cursor}
-              </span>
-              {failing && (
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="size-2 rounded-full bg-err-solid" />
-                  {t.wheel.failing}
-                </span>
-              )}
-            </>
-          )}
-        </div>
-      </Card>
+      <JobTable
+        report={report}
+        rows={rows}
+        time={time}
+        focus={focus}
+        setFocus={setFocus}
+        timeOf={timeOf}
+        whenOf={whenOf}
+        readOnly={readOnly}
+        onSave={save}
+        onRun={runNow}
+      />
 
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
-        <JobList
-          report={report}
+      {rows.length > 0 && (
+        <Timeline
+          wheel={wheel}
           rows={rows}
           time={time}
+          base={base}
           focus={focus}
-          setFocus={setFocus}
-          timeOf={timeOf}
-          readOnly={readOnly}
-          onSave={save}
+          onFocus={setFocus}
+          labelOf={labelOf}
+          whenOf={whenOf}
         />
-        <Activity wheel={wheel} focus={focus} onSelect={select} labelOf={labelOf} timeOf={timeOf} />
-      </div>
+      )}
+
+      <Activity wheel={wheel} focus={focus} onSelect={select} labelOf={labelOf} timeOf={timeOf} />
 
       <WheelSettings
         open={settingsOpen}

@@ -1,4 +1,4 @@
-import type { Address, Details, SchedulerReport } from "@/types/scheduler";
+import type { Details, SchedulerReport } from "@/types/scheduler";
 
 export type Wheel = SchedulerReport["wheel"];
 export type Job = Wheel["jobs"][string];
@@ -30,14 +30,6 @@ export function jobState(job: Job): JobState {
 /** Why the pending deadline exists when it is not a regular period. */
 export function deadlineKind(job: Job): "retry" | "initial" | null {
   return job.retry ? "retry" : job.initial ? "initial" : null;
-}
-
-/** Share of the pending delay that has passed, 0..1; `null` when nothing is pending. */
-export function progress(job: Job, now: number): number | null {
-  if (job.due === null) return null;
-  const total = ((job.delay_secs ?? job.policy.period_secs) + job.jitter) * 1000;
-  if (total <= 0) return 1;
-  return Math.min(1, Math.max(0, 1 - (job.due - now) / total));
 }
 
 /** Wheel bookkeeping, as opposed to what a job did. */
@@ -85,112 +77,56 @@ export function runDurations(events: readonly SchedulerEvent[]): Map<number, num
   return durations;
 }
 
-/** One materialized level of the wheel. */
-export interface Ring {
-  /** 1 is the finest level. */
-  level: number;
-  slots: number;
-  /** Ticks covered by one bucket. */
-  stride: number;
-  /** Bucket under the cursor, fractional within the finest level. */
-  cursor: number;
+/** One finished run: its outcome event, or a job's last result when the event has rolled out. */
+export interface Run {
+  id: string;
+  at: number;
+  kind: string;
+  details?: Details | null;
 }
 
-/** At most this many levels are drawn; deeper ones only hold very distant deadlines. */
-export const MAX_RINGS = 4;
-
-export function rings(wheel: Pick<Wheel, "levels" | "cursor" | "config">, tick = wheel.cursor): Ring[] {
-  const out: Ring[] = [];
-  let stride = 1;
-  for (let level = 1; level <= Math.min(MAX_RINGS, wheel.levels ?? 0); level++) {
-    const slots = level === 1 ? wheel.config.slots : 64;
-    const position = level === 1 ? tick : Math.floor(tick / stride);
-    out.push({ level, slots, stride, cursor: position % slots });
-    stride *= slots;
-  }
-  return out;
-}
-
-/** Jobs that sit in a drawn bucket, grouped by `level:slot`. */
-export function occupancy(wheel: Wheel, drawn: number): Map<string, string[]> {
-  const bins = new Map<string, string[]>();
+/**
+ * Finished runs, oldest first: every outcome event still in the history, plus each job's last
+ * result when its event has already rolled out of it.
+ */
+export function finishedRuns(wheel: Pick<Wheel, "events" | "jobs">): Run[] {
+  const runs: Run[] = wheel.events
+    .filter((e) => e.id !== "" && isOutcome(e.kind))
+    .map((e) => ({ id: e.id, at: e.at, kind: e.kind, details: e.details }));
   for (const [id, job] of Object.entries(wheel.jobs)) {
-    const b = job.bucket;
-    if (!b || b[0] < 1 || b[0] > drawn) continue;
-    const key = b[0] + ":" + b[1];
-    bins.set(key, [...(bins.get(key) ?? []), id]);
+    const at = job.last_at;
+    if (job.last && at != null && !runs.some((r) => r.id === id && Math.abs(r.at - at) < 1000)) {
+      runs.push({ id, at, kind: job.last, details: job.details });
+    }
   }
-  return bins;
+  return runs.sort((a, b) => a.at - b.at);
+}
+
+/** When the history starts: its oldest event once older ones have rolled out, else the scheduler's start. */
+export function historyStart(wheel: Pick<Wheel, "events">): { at: number; truncated: boolean } {
+  const first = wheel.events[0];
+  return first && first.seq > 1 ? { at: first.at, truncated: true } : { at: 0, truncated: false };
+}
+
+/** When a running job started, from its newest `running` event. */
+export function runningSince(wheel: Pick<Wheel, "events">, id: string): number | null {
+  for (let i = wheel.events.length - 1; i >= 0; i--) {
+    const e = wheel.events[i];
+    if (e && e.id === id && e.kind === "running") return e.at;
+  }
+  return null;
 }
 
 /**
- * The buckets a job's pending placement has passed through: where it entered the wheel, then
- * each cascade. Empty once the placement left the wheel or predates the current geometry.
+ * Runs a job is expected to make until `end`: its pending deadline, then one per period. Later
+ * ones are estimates, as each adds its own random delay. `null` when they would be too dense to
+ * draw one by one.
  */
-export function route(wheel: Wheel, id: string): Address[] {
-  let path: Address[] = [];
-  for (const e of wheel.events) {
-    if (e.id !== id || e.seq < (wheel.geometry_seq ?? 0)) continue;
-    if ((e.kind === "scheduled" || e.kind === "retry") && e.to) path = [e.to];
-    else if (e.kind === "cascade" && e.to && path.length > 0) path.push(e.to);
-    else if (e.kind === "queued" || e.kind === "removed" || e.kind === "paused") path = [];
-  }
-  return path;
-}
-
-/** Columns drawn per level: finer levels with more slots merge neighbours into one column. */
-export const MAX_COLUMNS = 64;
-
-/**
- * Levels as strips of slots in an oblique 3D view: level 1, the finest, in front and deeper
- * levels further back. Jobs stand on their slot as columns, one block per job.
- */
-export interface BarLayout {
-  width: number;
-  height: number;
-  /** Height of one job's block. */
-  unit: number;
-  /** From a strip's front edge to its back edge. */
-  depth: readonly [number, number];
-  columns(level: number): number;
-  /** Display column of a physical slot. */
-  column(level: number, slot: number): number;
-  /** Front-left corner and width of a column's floor tile. */
-  tile(level: number, column: number): { x: number; y: number; w: number };
-  /** Front-left corner and length of a level's strip. */
-  strip(level: number): { x: number; y: number; length: number };
-}
-
-export function barLayout(levels: readonly Pick<Ring, "level" | "slots">[], width: number, tallest = 1): BarLayout {
-  const count = Math.max(1, levels.length);
-  const unit = 24;
-  const step = [22, -46] as const;
-  const depth = [step[0] * 0.6, step[1] * 0.6] as const;
-  const left = 30;
-  const right = 62;
-  const top = 10 + unit * Math.max(1, tallest);
-  const bottom = 8;
-  const length = Math.max(64, width - left - right - (count - 1) * step[0] - depth[0]);
-  const height = Math.round(top + (count - 1) * -step[1] - depth[1] + bottom);
-  const slotsOf = (level: number) => levels.find((l) => l.level === level)?.slots ?? MAX_COLUMNS;
-  const columns = (level: number) => Math.min(MAX_COLUMNS, slotsOf(level));
-  const strip = (level: number) => ({
-    x: left + (level - 1) * step[0],
-    y: height - bottom - 3 + (level - 1) * step[1],
-    length,
-  });
-  return {
-    width,
-    height,
-    unit,
-    depth,
-    columns,
-    column: (level, slot) => Math.floor(slot / (slotsOf(level) / columns(level))),
-    tile(level, column) {
-      const s = strip(level);
-      const w = length / columns(level);
-      return { x: s.x + column * w, y: s.y, w };
-    },
-    strip,
-  };
+export function plannedRuns(job: Job, end: number, max = 48): number[] | null {
+  if (job.due === null || !job.policy.enabled) return [];
+  const step = Math.max(1, job.policy.period_secs) * 1000;
+  if ((end - job.due) / step + 1 > max) return null;
+  const out: number[] = [];
+  for (let at = job.due; at <= end; at += step) out.push(at);
+  return out;
 }

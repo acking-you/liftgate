@@ -456,14 +456,19 @@ after a completed turn or a window reset. Set `LIFTGATE_QUOTA_WARMUP=0` before
 starting the gateway to turn background reads off.
 
 Open **Scheduler** to see each job's next run, last outcome and the latest 128
-events. Quota warming, idle-session cleanup and auto-update share this wheel.
+events. Quota warming, idle-session cleanup and auto-update share one timing
+wheel.
 
-- **Jobs.** Click a job to see its schedule and last result and to change
-  its period, random delay or whether it runs, for that job alone or for its
-  whole group (an override follows the job ID across restarts). Pausing stops
-  future runs and lets a running one finish. The gear on the wheel sets the
-  tick, the first level's slots and how many jobs run at once. Settings persist
-  in `scheduler.json`; quota answers and events stay in memory.
+- **Jobs.** One row per job: its schedule, its next run as a local time with a
+  countdown, its last result (a failure's reason in full) and how long that run
+  took. **Run now** queues one run at once and leaves the next scheduled one
+  where it is; it is off for a paused job. Click a job to see its schedule and
+  last result and to change its period, random delay or whether it runs, for
+  that job alone or for its whole group (an override follows the job ID across
+  restarts). Pausing stops future runs and lets a running one finish.
+  **Scheduler settings** at the top right sets the wheel's tick, the first
+  level's slots and how many jobs run at once. Settings persist in
+  `scheduler.json`; quota answers and events stay in memory.
 - **Auto-update.** Inherits the fleet interval (normally 30 minutes) plus up to
   30 seconds. An override may set 300–86400 seconds, the random delay and
   whether it runs; resetting it restores inheritance, and no wheel setting
@@ -474,14 +479,13 @@ events. Quota warming, idle-session cleanup and auto-update share this wheel.
   target's result. Attempts, deferrals and confirmed target upgrades are counted
   separately since the gateway started, since one sweep may upgrade several
   targets or none.
-- **Wheel.** A 3D view draws each level as a strip of slots, L1 (the finest)
-  in front and deeper levels behind it; slots start at 0 and the accent tile
-  marks each level's current slot. Jobs stand on their slot as columns, one
-  block per job. A selected job shows the slots it has moved through since it
-  was scheduled, from the back strips forward.
-  **Recent activity** lists results; **All** adds the wheel's own moves, and
-  clicking one replays it on the wheel. Moving down only changes buckets; it
-  never runs the job, and neither does a replay.
+- **Timeline.** The last 20 hours and the next 4 (or the last hour), one lane
+  per job: a mark for each finished run coloured by its outcome, the running
+  one, and the runs planned next (estimates, since each adds its own random
+  delay). Failed runs in the window are listed below it with their reason.
+  **Recent activity** lists results; **Failures** keeps only failures and
+  **All** adds the wheel's own moves. Clicking a lane, a failure or an event
+  opens that job in the table.
 
 ## Optimization modes
 
