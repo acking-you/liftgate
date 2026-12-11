@@ -51,7 +51,7 @@ export function AddPicker({
   const [picked, setPicked] = useState<string[]>([]);
   // Read when the tab shows and dropped on close, so a fragment saved meanwhile is listed next time.
   const [fragments, setFragments] = useState<SavedFragment[] | null>(null);
-  const shown: PickTab = replace ? "instances" : tab;
+  const shown: PickTab = replace || (single && tab === "fragments") ? "instances" : tab;
   useEffect(() => {
     if (!open || shown !== "fragments" || fragments !== null) return;
     let cancelled = false;
@@ -81,10 +81,10 @@ export function AddPicker({
       {!replace && (
         <div className="mt-3">
           <Segmented
-            value={tab}
+            value={shown}
             onChange={(v) => setTab(v)}
             ariaLabel={t.title}
-            options={(["instances", "graphs", "fragments"] as const).map((v) => ({ value: v, label: t.tabs[v] }))}
+            options={(single ? (["instances", "graphs"] as const) : (["instances", "graphs", "fragments"] as const)).map((v) => ({ value: v, label: t.tabs[v] }))}
           />
         </div>
       )}

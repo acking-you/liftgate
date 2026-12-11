@@ -291,10 +291,12 @@ export function GraphEditor({
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+    // Keys pressed in a dialog (commit, discard, a sheet) reach here through React, not through the page.
+    if (!(e.target instanceof Node) || !e.currentTarget.contains(e.target)) return;
     // The header's buttons and menus keep their own keys (Delete there never removes cards); the
     // editor's other shortcuts still work from them.
     const inHeader = e.target instanceof Element && e.target.closest("[data-editor-header]") !== null;
-    if (inHeader && ["Backspace", "Delete", "Enter", "Escape", " "].includes(e.key)) return;
+    if (inHeader && ["Backspace", "Delete", "Enter", "Escape", " ", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key)) return;
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
     const arrows: Record<string, "left" | "right" | "up" | "down"> = {
@@ -421,7 +423,7 @@ export function GraphEditor({
     if (policy === "weighted") {
       const total = list.reduce((sum, mem) => sum + Math.max(0, mem.node.weight ?? 1), 0);
       if (total > 0) for (const mem of list) share.set(mem.node.id ?? "", Math.max(0, mem.node.weight ?? 1) / total);
-    } else if (policy === "priority" || policy === "unknown") {
+    } else if (policy === "priority") {
       list.forEach((mem, n) => order.set(mem.node.id ?? "", n + 1));
     }
     return { share, order };
@@ -606,7 +608,7 @@ export function GraphEditor({
                             </button>
                           </>
                         ) : (
-                          <span className="text-[12px] text-fg-3">{w.single}</span>
+                          <span className="text-[12px] text-fg-3">{stage.node.kind === "chain" ? t.chain : w.single}</span>
                         )}
                       </div>
                       <div className="flex gap-1">
