@@ -14,8 +14,8 @@ type PickTab = "instances" | "graphs" | "fragments";
 
 /**
  * What to add to a stage: instances (unavailable ones too: they take part once signed in),
- * another graph in place, or a saved fragment. In replace mode, one instance; with `single`, one
- * instance or another graph.
+ * another graph in place, or a saved fragment. In replace mode, one instance; for a starting
+ * point (`instancesOnly`), instances alone, and with `single` one of them.
  */
 export function AddPicker({
   open,
@@ -27,6 +27,7 @@ export function AddPicker({
   present,
   replace,
   single = false,
+  instancesOnly = false,
   onPick,
   onGraph,
   onFragment,
@@ -41,6 +42,8 @@ export function AddPicker({
   replace: boolean;
   /** Pick one instance at most. */
   single?: boolean;
+  /** Offer instances only, without the graphs and fragments tabs. */
+  instancesOnly?: boolean;
   onPick: (ids: string[]) => void;
   onGraph: (id: string) => void;
   onFragment: (name: string) => void;
@@ -51,7 +54,7 @@ export function AddPicker({
   const [picked, setPicked] = useState<string[]>([]);
   // Read when the tab shows and dropped on close, so a fragment saved meanwhile is listed next time.
   const [fragments, setFragments] = useState<SavedFragment[] | null>(null);
-  const shown: PickTab = replace || (single && tab === "fragments") ? "instances" : tab;
+  const shown: PickTab = replace || instancesOnly ? "instances" : tab;
   useEffect(() => {
     if (!open || shown !== "fragments" || fragments !== null) return;
     let cancelled = false;
@@ -78,13 +81,13 @@ export function AddPicker({
       description={shown === "instances" ? t.hint : shown === "graphs" ? t.graphsHint : t.fragmentsHint}
       className="max-w-2xl"
     >
-      {!replace && (
+      {!replace && !instancesOnly && (
         <div className="mt-3">
           <Segmented
-            value={shown}
+            value={tab}
             onChange={(v) => setTab(v)}
             ariaLabel={t.title}
-            options={(single ? (["instances", "graphs"] as const) : (["instances", "graphs", "fragments"] as const)).map((v) => ({ value: v, label: t.tabs[v] }))}
+            options={(["instances", "graphs", "fragments"] as const).map((v) => ({ value: v, label: t.tabs[v] }))}
           />
         </div>
       )}

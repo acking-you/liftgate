@@ -382,7 +382,8 @@ export function GraphEditor({
   const pickPresent = new Set(
     pickStage ? stageMembers(pickStage, instances).flatMap((mm) => (mm.node.instance ? [mm.node.instance] : [])) : [],
   );
-  // What an empty graph's starting point sets on the stage, applied with what is added to it.
+  // What an empty graph's starting point sets on the stage, applied with the instances added to it
+  // (a starting point offers instances only; graphs and fragments come from the "other" entry).
   const setupOps = (stage: RouteNode): Op[] => {
     const template = picker?.template;
     const set: Record<string, unknown> = {};
@@ -405,13 +406,13 @@ export function GraphEditor({
   const pickGraph = (id: string): void => {
     const node: RouteNode = { kind: "route", route: id };
     if (!pickStage) void edit(addStageNodeOps(graph, node, { errors: ["quota_exhausted"] }));
-    else if (pickStage.kind === "pool" && pickStage.id) void edit([...setupOps(pickStage), { op: "add", route, parent: pickStage.id, node }]);
+    else if (pickStage.kind === "pool" && pickStage.id) void edit([{ op: "add", route, parent: pickStage.id, node }]);
     else void edit([{ op: "paste", route, fragment: fragmentOf([node]), at: pickStage.id, axis: "horizontal" }]);
   };
   const pickFragment = (name: string): void => {
     const at = pickStage ? pickStage.id : stages[stages.length - 1]?.node.id;
     const axis = !pickStage ? "vertical" : pickStage.kind === "pool" ? "inside" : "horizontal";
-    void edit([...(pickStage ? setupOps(pickStage) : []), { op: "paste", route, library: name, at, axis }]);
+    void edit([{ op: "paste", route, library: name, at, axis }]);
   };
 
   // How each member of a stage shares it: a part of the base weights (by weight) or a place in line (in order).
@@ -861,6 +862,7 @@ export function GraphEditor({
         present={pickPresent}
         replace={pickReplace !== null}
         single={picker?.template === "single"}
+        instancesOnly={picker?.template !== undefined}
         onPick={pickInstances}
         onGraph={pickGraph}
         onFragment={pickFragment}
