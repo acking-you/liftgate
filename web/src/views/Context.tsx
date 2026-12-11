@@ -1166,6 +1166,7 @@ export function ContextView({ arg, navigate }: ViewProps): React.JSX.Element {
                     <tr>
                       <th>{t.col.time}</th>
                       <th>{t.col.harness}</th>
+                      <th className="hide-sm">{t.col.provider}</th>
                       <th className="hide-sm">{t.col.model}</th>
                       <th className="num">{t.col.hitRate}</th>
                       <th className="num hide-sm">{t.col.io}</th>
@@ -1240,6 +1241,22 @@ export function ContextView({ arg, navigate }: ViewProps): React.JSX.Element {
                               {shortId(rec.session_id)}
                             </button>
                           )}
+                        </td>
+                        <td className="hide-sm whitespace-nowrap">
+                          <button
+                            type="button"
+                            className="lg-cellfilter"
+                            aria-pressed={filter.provider === captureProvider(rec)}
+                            title={fo.provider}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              const id = captureProvider(rec);
+                              patchFilter({ provider: filter.provider === id ? "all" : id });
+                            }}
+                            onKeyDown={(ev) => ev.stopPropagation()}
+                          >
+                            <ProviderBadge id={rec.provider_id} mode={rec.optimization_mode} compact className="text-fg" />
+                          </button>
                         </td>
                         <td className="lg-num hide-sm max-w-[220px] truncate text-[12px]" title={rec.resolved_model}>
                           {rec.resolved_model}

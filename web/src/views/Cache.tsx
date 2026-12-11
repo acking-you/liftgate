@@ -433,7 +433,9 @@ export function CacheView({ arg, navigate }: ViewProps): React.JSX.Element {
             <EmptyState
               icon={<Gauge />}
               title={lowCacheRecords.length === 0 ? (lowCacheLoading ? t.loading : t.none) : t.noMatch}
-              hint={lowCacheRecords.length === 0 ? t.noneHint(lowPct) : t.noMatchHint}
+              hint={
+                lowCacheRecords.length === 0 ? (lowCacheLoading ? undefined : t.noneHint(lowPct)) : t.noMatchHint
+              }
             />
           ) : (
             <>
