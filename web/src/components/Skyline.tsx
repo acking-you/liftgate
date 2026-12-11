@@ -11,7 +11,7 @@ export type SkylineMetric = "bytes" | "duration";
 /** Column heights: the full chart, or a thin strip that sits above a list. */
 const DIMS = {
   full: { up: 84, down: 40, padTop: 8, padBottom: 6 },
-  compact: { up: 42, down: 16, padTop: 2, padBottom: 2 },
+  compact: { up: 42, down: 16, padTop: 2, padBottom: 3 },
 } as const;
 /** Extra air between two turns so a turn reads as one cluster of columns. */
 const TURN_GAP = 5;

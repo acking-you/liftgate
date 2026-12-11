@@ -411,18 +411,16 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
           value={formatNumber(metrics?.total_requests ?? 0)}
           foot={
             <>
-              {failed > 0 ? (
-                <span className="text-err">{t.stats.failures(formatNumber(failed))}</span>
-              ) : recentSummary.ttftP50Ms !== null ? (
+              {failed > 0 && <span className="text-err">{t.stats.failures(formatNumber(failed))}</span>}
+              {recentSummary.ttftP50Ms !== null && (
                 <span className="inline-flex items-center gap-1" title={t.stats.ttftHint}>
                   {t.stats.ttft}
                   <Latency ms={recentSummary.ttftP50Ms} kind="ttft" />
                   <span className="text-fg-4">/</span>
                   <Latency ms={recentSummary.ttftP90Ms} kind="ttft" />
                 </span>
-              ) : (
-                <span>{t.stats.allOk}</span>
               )}
+              {failed === 0 && recentSummary.ttftP50Ms === null && <span>{t.stats.allOk}</span>}
               {activeTasks.length > 0 && <span>{t.stats.running(activeTasks.length)}</span>}
             </>
           }
@@ -477,7 +475,8 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
         <div className="flex min-w-0 flex-col gap-4">
           <Card title={t.inFlight(activeTasks.length)}>
             {activeTasks.length > 0 ? (
-              <div className="flex flex-col gap-3">
+              // Capped, so a burst of requests scrolls here instead of stretching the row.
+              <div className="-mr-2 flex max-h-[520px] flex-col gap-3 overflow-y-auto pr-2">
                 {activeTasks.map((task) => (
                   <InFlight
                     key={task.task_id}
@@ -524,9 +523,11 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                     </span>
                   )}
                 </span>
-                <span className="mt-0.5 block text-[11.5px] text-fg-3">
-                  {t.tools.stored(formatNumber(toolSummary.stored_records))}
-                </span>
+                {toolCallsStatus !== "unsupported" && (
+                  <span className="mt-0.5 block text-[11.5px] text-fg-3">
+                    {t.tools.stored(formatNumber(toolSummary.stored_records))}
+                  </span>
+                )}
               </span>
               <ArrowRight className="h-4 w-4 flex-none text-fg-4" />
             </button>
