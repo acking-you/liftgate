@@ -132,15 +132,6 @@ impl Session {
         }
     }
 
-    /// The session `lg provider login --session <id>` reports to, as the gateway opened it.
-    fn open(state_paths: &StatePaths, raw: Option<&str>) -> Self {
-        let root = state_paths.root().to_path_buf();
-        let opened = raw
-            .and_then(LoginSessionId::parse)
-            .and_then(|id| login::load(&root, &id).map(|status| (id, status)));
-        Self::new(root, opened, None)
-    }
-
     /// The session and a copy of its record, for a step that updates the record itself (then
     /// [`Self::put`]). A dashboard sign-in always has both: the gateway opens its session first.
     fn record_of(&self) -> Result<(LoginSessionId, LoginStatus), CliError> {
@@ -294,15 +285,11 @@ pub(super) async fn login_provider(
     secret: SecretInput,
     on_browser_login: Option<&BrowserLoginHook<'_>>,
 ) -> Result<ProviderLoginReport, CliError> {
-    let session = Session::open(state_paths, args.session.as_deref());
+    // A sign-in from the terminal reports to no dashboard session.
+    let session = Session::new(state_paths.root().to_path_buf(), None, None);
     let outcome = async {
         link.require_local()?;
-        // A dashboard sign-in runs with the proxy the gateway runs its instances with.
-        let reg = load_registry_with_proxy(
-            state_paths,
-            &ModelId::fallback_primary(),
-            args.gateway_proxy.as_deref(),
-        )?;
+        let reg = load_local_registry(state_paths)?;
         let host = CliHost {
             state_paths,
             link,
@@ -334,7 +321,7 @@ pub(super) async fn login_provider(
                 pi_api_key: args.pi_api_key,
                 grok_account: None,
                 codebuddy_method: args.codebuddy_site.clone(),
-                agy_bin: args.agy_bin.clone(),
+                agy_bin: None,
             },
             test: !args.no_test,
         };
@@ -430,7 +417,10 @@ impl<H: SignInHost> LoginRun<'_, H> {
             return Err(CliError::ProviderExists { id });
         }
         let mode = self.login_mode(&profile, surface)?;
-        if mode != LoginMode::Browser || !surface.is_terminal() {
+        // CodeBuddy's sign-in talks to its CLI over pipes, so that CLI takes no Ctrl-C either.
+        let no_cli_in_terminal = mode == LoginMode::Browser
+            || (mode == LoginMode::Cli && profile.driver == ProviderDriverKind::CodeBuddyAcp);
+        if !no_cli_in_terminal || !surface.is_terminal() {
             return self.run_inner(profile, mode, surface).await;
         }
         // No CLI runs in the terminal to take Ctrl-C: it stops the sign-in here, as a cancel

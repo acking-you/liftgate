@@ -360,6 +360,7 @@ impl StdioRpcPeer {
         tasks.spawn(async move {
             let mut lines =
                 FramedRead::new(reader, LinesCodec::new_with_max_length(max_line_bytes));
+            let mut chunks = PiChunks::default();
             loop {
                 tokio::select! {
                     biased;
@@ -371,7 +372,14 @@ impl StdioRpcPeer {
                             continue;
                         }
                         if framing == RpcFraming::PiJsonl {
-                            match pi_record(trimmed) {
+                            let mut record = pi_record(trimmed);
+                            if let PiRecord::Chunk(chunk) = &record {
+                                record = match chunks.push(chunk) {
+                                    Some(whole) => pi_record(&whole),
+                                    None => PiRecord::Ignored,
+                                };
+                            }
+                            match record {
                                 PiRecord::Response { id, outcome } => {
                                     let waiter = lock_pending(&pending_reader).waiters.remove(&id);
                                     if let Some(waiter) = waiter {
@@ -383,7 +391,7 @@ impl StdioRpcPeer {
                                         break;
                                     }
                                 }
-                                PiRecord::Ignored => {}
+                                PiRecord::Ignored | PiRecord::Chunk(_) => {}
                             }
                             continue;
                         }
@@ -618,8 +626,67 @@ enum PiRecord {
         outcome: Result<Value, StatefulRpcError>,
     },
     Inbound(RpcInboundMessage),
+    /// One `rpc_chunk` of a record Oh My Pi split (see [`PiChunks`]).
+    Chunk(Value),
     /// Not a record (or an answer to no command of ours).
     Ignored,
+}
+
+/// The largest record put back together from `rpc_chunk`s (Oh My Pi's own limit is 64 MiB).
+const PI_MAX_CHUNKED_RECORD_BYTES: usize = 16 * 1024 * 1024;
+
+/// A record Oh My Pi sends in pieces, being put back together. Once `negotiate_protocol` chose
+/// its protocol 2, a record over 1 MiB (the models of an instance signed in to an aggregator)
+/// arrives as consecutive `rpc_chunk` records, each `{chunkId, index, count, byteLength, data}`
+/// with `data` a base64 piece of the record's JSON, instead of failing.
+#[derive(Default)]
+struct PiChunks {
+    id: String,
+    count: u64,
+    next: u64,
+    len: usize,
+    bytes: Vec<u8>,
+}
+
+impl PiChunks {
+    /// Takes the next chunk: the whole record with its last one. A chunk out of sequence, a
+    /// record over the limit or one longer than it declared drops what was gathered.
+    fn push(&mut self, chunk: &Value) -> Option<String> {
+        use base64::Engine as _;
+        let number = |key| chunk.get(key).and_then(Value::as_u64);
+        let text = |key| chunk.get(key).and_then(Value::as_str);
+        let (id, index, count) = (text("chunkId")?, number("index")?, number("count")?);
+        let len = usize::try_from(number("byteLength")?).ok()?;
+        let piece = base64::engine::general_purpose::STANDARD
+            .decode(text("data")?)
+            .ok()?;
+        if index == 0 {
+            *self = Self {
+                id: id.to_owned(),
+                count,
+                next: 0,
+                len,
+                bytes: Vec::new(),
+            };
+        }
+        let expected =
+            id == self.id && index == self.next && count == self.count && len == self.len;
+        let fits = len <= PI_MAX_CHUNKED_RECORD_BYTES
+            && self.bytes.len().saturating_add(piece.len()) <= len;
+        if !expected || !fits {
+            *self = Self::default();
+            return None;
+        }
+        self.bytes.extend_from_slice(&piece);
+        self.next = self.next.saturating_add(1);
+        if self.next < count {
+            return None;
+        }
+        let whole = std::mem::take(self).bytes;
+        (whole.len() == len)
+            .then(|| String::from_utf8(whole).ok())
+            .flatten()
+    }
 }
 
 fn pi_record(line: &str) -> PiRecord {
@@ -633,6 +700,9 @@ fn pi_record(line: &str) -> PiRecord {
     else {
         return PiRecord::Ignored;
     };
+    if kind == "rpc_chunk" {
+        return PiRecord::Chunk(record);
+    }
     if kind != "response" {
         return PiRecord::Inbound(RpcInboundMessage {
             id: record.get("id").cloned(),

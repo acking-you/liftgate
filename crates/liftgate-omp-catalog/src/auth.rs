@@ -31,7 +31,9 @@ const fn key(
     }
 }
 
-/// A provider `omp login` signs in to through the provider's own account flow.
+/// A provider `omp login` signs in to through the provider's own account flow. Where Oh My Pi
+/// also takes a key for the same service, that is a provider of its own (`zai` beside
+/// `zai-coding-plan`).
 const fn oauth(
     category: PiAuthCategory,
     id: &'static str,
@@ -92,7 +94,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
     },
     Entry {
         featured: true,
-        supports_api_key: true,
         env_var: Some("ANTHROPIC_API_KEY"),
         hint: Some("Claude Pro/Max OAuth subscription or Console API key."),
         sample_models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
@@ -131,7 +132,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
     Entry {
         featured: true,
         supports_headless_code: true,
-        supports_api_key: true,
         env_var: Some("KIMI_API_KEY"),
         hint: Some("Moonshot Kimi Code subscription (China endpoint)."),
         sample_models: &["kimi-for-coding", "kimi-k2.5"],
@@ -144,7 +144,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
     },
     Entry {
         supports_headless_code: true,
-        supports_api_key: true,
         env_var: Some("KIMI_API_KEY"),
         hint: Some("Moonshot Kimi Code subscription (global endpoint)."),
         sample_models: &["kimi-for-coding", "kimi-k2.5"],
@@ -179,12 +178,10 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
         )
     },
     Entry {
-        supports_api_key: true,
         env_var: Some("DEVIN_API_KEY"),
         ..oauth(Subscription, "devin", "Devin", "Sign in with Devin")
     },
     Entry {
-        supports_api_key: true,
         env_var: Some("FACTORY_API_KEY"),
         ..oauth(
             Subscription,
@@ -194,7 +191,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
         )
     },
     Entry {
-        supports_api_key: true,
         env_var: Some("COMMANDCODE_API_KEY"),
         ..oauth(
             Subscription,
@@ -204,7 +200,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
         )
     },
     Entry {
-        supports_api_key: true,
         env_var: Some("CLINE_API_KEY"),
         ..oauth(
             Subscription,
@@ -214,7 +209,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
         )
     },
     Entry {
-        supports_api_key: true,
         env_var: Some("CHARM_HYPER_API_KEY"),
         ..oauth(
             Subscription,
@@ -226,7 +220,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
     // Token and coding plans.
     Entry {
         featured: true,
-        supports_api_key: true,
         env_var: Some("ZAI_API_KEY"),
         hint: Some("Z.AI GLM Coding Plan OAuth or API key."),
         sample_models: &["glm-5", "glm-4.7"],
@@ -324,7 +317,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
     // Platform APIs.
     Entry {
         featured: true,
-        supports_api_key: true,
         env_var: Some("OPENROUTER_API_KEY"),
         hint: Some("OpenRouter OAuth PKCE or API key across 300+ models."),
         sample_models: &[
@@ -429,7 +421,6 @@ pub static OMP_AUTH_PROVIDERS: &[Entry] = &[
         "AI_GATEWAY_API_KEY",
     ),
     Entry {
-        supports_api_key: true,
         env_var: Some("GITLAB_TOKEN"),
         ..oauth(Cloud, "gitlab-duo", "GitLab Duo", "Sign in with GitLab Duo")
     },

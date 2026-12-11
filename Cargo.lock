@@ -1496,6 +1496,7 @@ dependencies = [
 name = "liftgate-provider-stateful"
 version = "0.3.28"
 dependencies = [
+ "base64",
  "bytes",
  "liftgate-omp-catalog",
  "liftgate-pi-catalog",

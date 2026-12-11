@@ -188,6 +188,7 @@ impl ProviderRuntimeRegistry {
                 )
                 .await?;
             let accounts = listed.get("accounts").and_then(Value::as_array);
+            let mut signed_out = 0_usize;
             for credential in accounts
                 .into_iter()
                 .flatten()
@@ -195,10 +196,11 @@ impl ProviderRuntimeRegistry {
             {
                 let fields = json!({ "providerId": omp_provider, "credentialId": credential });
                 peer.pi_command("logout", &fields).await?;
+                signed_out = signed_out.saturating_add(1);
             }
-            Ok(())
+            Ok(signed_out)
         };
-        tokio::time::timeout(OMP_LOGOUT_TIMEOUT, sign_out)
+        let signed_out = tokio::time::timeout(OMP_LOGOUT_TIMEOUT, sign_out)
             .await
             .map_err(|_| StatefulRpcError::Timeout {
                 elapsed_ms: u64::try_from(OMP_LOGOUT_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
@@ -206,6 +208,14 @@ impl ProviderRuntimeRegistry {
             .flatten()
             .map_err(omp_error)?;
         drop(peer);
+        // Nothing stored under that name: a provider it reaches through a key of its
+        // environment or configuration, which no sign-out removes.
+        if signed_out == 0 {
+            return Err(ProviderProbeError::OmpNoStoredSignIn {
+                provider_id: id(),
+                upstream: omp_provider.to_owned(),
+            });
+        }
 
         self.evict_stateful_provider(provider_id.as_str());
         let (_, models) = self

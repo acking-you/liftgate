@@ -28,16 +28,16 @@ pub(super) async fn start_omp_session(
     input: &StatefulTurnInput,
     sync_token: &str,
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
+    // Two things an `omp` without them does without. Its protocol 2 sends a record over 1 MiB
+    // in chunks instead of failing it: the models of an instance signed in to an aggregator are
+    // such a record. And each update then carries its delta alone, not the whole answer so far.
+    let _ = peer
+        .pi_command("negotiate_protocol", &json!({ "protocolVersion": 2 }))
+        .await;
+    let deltas_only = json!({ "events": null, "messageUpdates": "delta" });
+    let _ = peer.pi_command("set_event_filter", &deltas_only).await;
     let opened = open_session(peer, input, "omp", routable_models).await?;
     ensure_bridge_loaded(peer, "get_available_commands", "omp").await?;
-    // Each update then carries its delta alone instead of the whole answer so far, twice. An
-    // `omp` without the option streams whole snapshots, which read the same.
-    let _ = peer
-        .pi_command(
-            "set_event_filter",
-            &json!({ "events": null, "messageUpdates": "delta" }),
-        )
-        .await;
 
     let tools = host_tools(&input.dynamic_tools);
     let synced_tools = tools_hash(&tools);
@@ -267,8 +267,9 @@ where
                 run.suspended.retain(|call| Some(&call.req_id) != cancelled);
             }
             "extension_ui_request" => {
+                let method = field("method");
                 if let Some(ui_id) = field("id").filter(|id| !id.is_empty())
-                    && is_dialog(field("method"))
+                    && (is_dialog(method) || matches!(method, Some("ask" | "form")))
                 {
                     // No one answers a dialog in a gateway session: dismiss it, so the run
                     // cannot wait on it.
@@ -369,22 +370,48 @@ fn host_tools(tools: &[StatefulClientToolSpec]) -> Vec<Value> {
 /// a leading `/name` as one of its commands (`/lg_sync`, and built-ins such as `/share` or
 /// `/compact`), and reads the file or directory an `@path` names into the prompt, which would
 /// hand any file of the gateway's host to whoever can send a prompt. A leading space keeps a
-/// `/` from starting a command, and a zero-width space before an `@` that could start a mention
-/// (the text's first character, or after whitespace, a quote or an opening bracket) keeps it
-/// from being one.
+/// `/` from starting a command, and a zero-width space before the `@` keeps a mention that
+/// could name something outside the session's empty directory from being one.
 fn escape_prompt(prompt: &str) -> String {
     const ZERO_WIDTH_SPACE: char = '\u{200B}';
     let mut escaped = String::with_capacity(prompt.len().saturating_add(1));
     if prompt.starts_with('/') {
         escaped.push(' ');
     }
-    let mut mention_may_start = true;
-    for ch in prompt.chars() {
-        if ch == '@' && mention_may_start {
+    // `omp` takes an `@` for a mention at the start, after whitespace, a quote or an opening
+    // bracket; here every `@` that does not follow a letter or digit is one that might be.
+    let mut in_word = false;
+    for (at, ch) in prompt.char_indices() {
+        let after = prompt.get(at.saturating_add(1)..).unwrap_or_default();
+        if ch == '@' && !in_word && mention_may_leave_session_dir(after) {
             escaped.push(ZERO_WIDTH_SPACE);
         }
         escaped.push(ch);
-        mention_may_start = ch.is_whitespace() || "([{<\"'`".contains(ch);
+        in_word = ch.is_alphanumeric();
     }
     escaped
+}
+
+/// Whether the path a mention names (`after` being the text that follows its `@`) could lie
+/// outside the directory the session runs in, which is empty. Only a plain relative name stays
+/// inside it (`@Override`, `@types/node`, `@app.route("/")`): one that starts with a letter or
+/// `_`, is no drive (`C:`) or `file:` URL, and has no `..` in it. `omp` also takes quotes,
+/// brackets, `:`, `~` and a second `@` before a path, so anything else may be absolute.
+fn mention_may_leave_session_dir(after: &str) -> bool {
+    // `omp` ends the name at JavaScript's `\s` or an `@`. The name read here never ends before
+    // that (NEL is whitespace to Rust alone), so a `..` in `omp`'s name is in this one too.
+    let name = after
+        .split(|ch: char| ch.is_whitespace() && ch != '\u{85}')
+        .next()
+        .unwrap_or_default();
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    let relative = (first.is_ascii_alphabetic() || first == '_')
+        && chars.next() != Some(':')
+        && !name
+            .get(..5)
+            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"));
+    !relative || name.contains("..")
 }

@@ -56,6 +56,9 @@ pub enum ProbeLogin {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct QuotaProbe {
     pub program: PathBuf,
+    /// The files its installers put a bare `program` at, looked at when the child's `PATH` has
+    /// it nowhere (a gateway started before the CLI was installed, or with a minimal `PATH`).
+    pub installed_at: Vec<PathBuf>,
     pub args: Vec<String>,
     /// Working directory: the gateway's isolated empty session directory.
     pub cwd: PathBuf,
@@ -299,13 +302,23 @@ impl QuotaSource for OmpUsage {
         _login: &mut LoginSeen,
     ) -> Result<QuotaSnapshot, QuotaError> {
         let out = run_one_shot(probe, deadline).await?;
-        if out.status.success() {
-            return parse_omp_usage(&String::from_utf8_lossy(&out.stdout));
-        }
-        // As for Grok: the models it lists tell a sign-out from everything else.
-        match omp_signed_in(probe, deadline).await {
-            Ok(false) => Err(QuotaError::SignedOut),
-            Ok(true) | Err(_) => Err(out.exit_error(probe)),
+        let failure = if out.status.success() {
+            match parse_omp_usage(&String::from_utf8_lossy(&out.stdout)) {
+                Err(QuotaError::SignedOut) => None,
+                read => return read,
+            }
+        } else {
+            Some(out.exit_error(probe))
+        };
+        // No account reports usage, or the read failed: as for Grok, the CLI's own sign-in state
+        // (the models it lists) tells a sign-out from everything else.
+        match (omp_signed_in(probe, deadline).await, failure) {
+            (Ok(false), _) => Err(QuotaError::SignedOut),
+            (_, Some(failure)) => Err(failure),
+            (Ok(true), None) => Err(QuotaError::Unsupported {
+                reason: "the providers Oh My Pi is signed in to report no plan usage",
+            }),
+            (Err(err), None) => Err(err),
         }
     }
 }
@@ -459,6 +472,7 @@ mod tests {
     fn probe(program: &str, args: &[&str]) -> QuotaProbe {
         QuotaProbe {
             program: PathBuf::from(program),
+            installed_at: Vec::new(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             cwd: std::env::temp_dir(),
             env: Vec::new(),

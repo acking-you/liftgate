@@ -235,6 +235,11 @@ async fn provider_crud_endpoints_validate_hide_secrets_and_reject_cross_origin_w
             "/api/telemetry/providers/pi-logout".to_owned(),
             json!({ "provider_id": "pi", "upstream_provider": "anthropic" }),
         ),
+        (
+            "POST",
+            "/api/telemetry/providers/omp-logout".to_owned(),
+            json!({ "provider_id": "omp", "upstream_provider": "anthropic" }),
+        ),
     ] {
         let (status, _) = read(
             router

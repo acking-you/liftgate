@@ -786,7 +786,8 @@ async fn cli_logout<B: AcpBackend>(state: &AppState<B>, req: Request, cli: PiCli
                 | E::InvalidPiProvider { .. }
                 | E::NotOmp { .. }
                 | E::InvalidOmpProvider { .. } => StatusCode::BAD_REQUEST,
-                E::Registry(
+                E::OmpNoStoredSignIn { .. }
+                | E::Registry(
                     liftgate_provider_registry::ProviderRegistryError::UnknownProvider { .. },
                 ) => StatusCode::NOT_FOUND,
                 _ => StatusCode::BAD_GATEWAY,

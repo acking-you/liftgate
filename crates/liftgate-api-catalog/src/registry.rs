@@ -1300,7 +1300,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Providers,
             Read,
             "Oh My Pi upstream authentication catalog",
-            "All Oh My Pi (`omp`) auth providers (led by Google AI Ultra), host runtime diagnostics, and connected status.",
+            "The providers `omp login` signs in to, whether the host can run `omp`, and connected status.",
         ),
         &[query(
             "provider_id",
@@ -1316,7 +1316,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Providers,
             Immediate,
             "Disconnect one Oh My Pi upstream provider",
-            "Removes the upstream provider's credentials from the instance's isolated Oh My Pi agent store.",
+            "Signs every account of `upstream_provider` out, through `omp --mode rpc` in the instance's agent directory.",
         ),
         Body::Fields(schema::pi_logout_body),
     )),

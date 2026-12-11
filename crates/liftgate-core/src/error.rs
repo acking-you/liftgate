@@ -423,6 +423,13 @@ pub enum CliError {
     #[error("`{id}` is not signed in: its CLI reports no signed-in account after the sign-in")]
     ProviderNotSignedIn { id: String },
 
+    #[error("the sign-in of `{id}` failed in its CLI's RPC")]
+    ProviderRpcSignIn {
+        id: String,
+        #[source]
+        source: liftgate_provider_stateful::stdio_rpc::StatefulRpcError,
+    },
+
     #[error("the sign-in of `{id}` was cancelled")]
     LoginCancelled { id: String },
 
@@ -1005,12 +1012,6 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
                     setup,
                 },
         } => Some(setup.hint(*cli, bin, provider_id)),
-        // `lg pi` / `lg omp` without the CLI: what this host lacks to run it.
-        CliError::HarnessNotFound { tool, .. } if matches!(*tool, "pi" | "omp") => {
-            use liftgate_pi_setup::{PiCli, PiSetup};
-            let cli = if *tool == "pi" { PiCli::Pi } else { PiCli::Omp };
-            Some(PiSetup::detect(cli, None).hint(cli, bin, tool))
-        }
         CliError::HeadlessLogin { id, .. } | CliError::SignInCheckTimedOut { id, .. } => {
             Some(format!(
                 "Try again from the dashboard, or sign in from a terminal with `{bin} provider login {id}`."

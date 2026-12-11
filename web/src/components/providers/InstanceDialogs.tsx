@@ -199,19 +199,6 @@ export function WebSignInDialog({
       setUpstreamProvider(
         target.kind === "existing" && target.initialUpstream ? target.initialUpstream : "google-ai-ultra",
       );
-      const loadCatalog =
-        driver === "omp_rpc"
-          ? client.ompCatalog(existingId ?? undefined)
-          : client.piCatalog(existingId ?? undefined);
-      loadCatalog
-        .then((res) => {
-          if (cancelled) return;
-          if (res.providers.length > 0) setPiProviders(res.providers);
-          setPiConnected(res.connected_providers);
-          setPiInstalled(res.installed);
-          setPiSetup(res.setup ?? null);
-        })
-        .catch(() => {});
     } else if (driver === "grok_acp") {
       const usesKey = target.kind === "existing" && target.provider.auth_source !== "cli/none";
       setMethod(usesKey ? "api_key" : "cli_oauth");
@@ -246,6 +233,31 @@ export function WebSignInDialog({
       setSuggested(target.provider.id);
     }
 
+    return () => {
+      cancelled = true;
+    };
+  }, [openKey, driver, existingId, client]);
+
+  // The providers Pi or Oh My Pi signs in to, and whether the host can run it: read when the
+  // dialog opens and on **Re-check**, which must not reset what the person has typed.
+  useEffect(() => {
+    if (!target || (driver !== "pi_rpc" && driver !== "omp_rpc")) return;
+    let cancelled = false;
+    // The other CLI's answer says nothing of this one.
+    setPiInstalled(true);
+    setPiSetup(null);
+    setPiConnected([]);
+    const catalog =
+      driver === "omp_rpc" ? client.ompCatalog(existingId ?? undefined) : client.piCatalog(existingId ?? undefined);
+    catalog
+      .then((res) => {
+        if (cancelled) return;
+        setPiProviders(res.providers.length > 0 ? res.providers : FALLBACK_PI_PROVIDERS);
+        setPiConnected(res.connected_providers);
+        setPiInstalled(res.installed);
+        setPiSetup(res.setup ?? null);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };

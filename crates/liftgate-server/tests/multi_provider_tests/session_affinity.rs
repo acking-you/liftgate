@@ -228,6 +228,8 @@ for raw in sys.stdin:
         respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
     elif ty == "get_available_commands":
         respond(mid, ty, {{"commands": [{{"name": "model", "source": "builtin"}}, {{"name": "lg_sync", "source": "extension"}}]}})
+    elif ty == "negotiate_protocol":
+        respond(mid, ty, {{"protocolVersion": msg.get("protocolVersion")}})
     elif ty == "set_event_filter":
         respond(mid, ty, {{"events": None, "messageUpdates": msg.get("messageUpdates")}})
     elif ty == "set_host_tools":

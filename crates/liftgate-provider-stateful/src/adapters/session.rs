@@ -855,6 +855,8 @@ where
                 .await?;
                 active_model.clear();
                 active_model.push_str(&target_model);
+                // The new model starts at its own default effort.
+                *active_effort = None;
             }
             if let (Some(config_id), Some(eff)) = (*effort_config_id, effort)
                 && *active_effort != Some(eff)

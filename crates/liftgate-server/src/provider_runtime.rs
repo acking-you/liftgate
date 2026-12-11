@@ -251,6 +251,12 @@ pub enum ProviderProbeError {
     #[error("not an Oh My Pi sign-in provider for `{provider_id}`")]
     InvalidOmpProvider { provider_id: String },
 
+    #[error("Oh My Pi of provider `{provider_id}` stores no sign-in of `{upstream}` to remove")]
+    OmpNoStoredSignIn {
+        provider_id: String,
+        upstream: String,
+    },
+
     #[error("`codebuddy` of provider `{provider_id}` failed")]
     CodeBuddy {
         provider_id: String,
@@ -359,7 +365,9 @@ impl ProviderProbeError {
             | Self::InvalidPiProvider { .. }
             | Self::NotOmp { .. }
             | Self::InvalidOmpProvider { .. } => "invalid_request",
-            Self::PiLogout { .. } | Self::PiLogoutFailed { .. } => "logout_failed",
+            Self::PiLogout { .. }
+            | Self::PiLogoutFailed { .. }
+            | Self::OmpNoStoredSignIn { .. } => "logout_failed",
         }
     }
 }

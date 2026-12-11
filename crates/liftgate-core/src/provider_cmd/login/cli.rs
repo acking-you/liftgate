@@ -180,6 +180,7 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             let probe = QuotaProbe {
                 args: lead.into_iter().chain(turn.map(str::to_owned)).collect(),
                 program,
+                installed_at: Vec::new(),
                 cwd: crate::agy_manager::session_cwd(),
                 env: env.set,
                 env_remove: env.remove,
@@ -195,8 +196,8 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
         }
         ProviderDriverKind::PiRpc => {
             // Before anything runs: a Pi older than 1.9 takes `auth login` for a prompt.
-            require_cli(PiCli::Pi, profile).await?;
-            let pi = crate::harness::resolve_pi_command(profile.command.as_deref())?;
+            let pi = require_cli(PiCli::Pi, profile).await?;
+            let pi = crate::harness::resolve_pi_command(Some(&pi))?;
             let provider = options
                 .pi_provider
                 .as_deref()
@@ -304,12 +305,17 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
             let probe = QuotaProbe {
                 args: Vec::new(),
                 program: omp,
+                installed_at: Vec::new(),
                 cwd: crate::agy_manager::session_cwd(),
                 env: env.set,
                 env_remove: env.remove,
                 home: None,
                 login: ProbeLogin::Cli,
-                limits: QuotaLimits::default(),
+                // An instance signed in to an aggregator lists thousands of models.
+                limits: QuotaLimits {
+                    max_output_bytes: 8 * 1024 * 1024,
+                    ..QuotaLimits::default()
+                },
             };
             let checked =
                 liftgate_provider_quota::check_sign_in(QuotaDriver::Omp(OmpUsage), &probe).await;
@@ -383,7 +389,8 @@ async fn codebuddy_acp_sign_in<H: SignInHost>(
     };
 
     let mut env = CliEnv::of(profile, dir, proxy);
-    let shim = BrowserShim::create(run.host.state_paths().root(), &format!("codebuddy-{id}"));
+    let stand_ins = format!("codebuddy-{}", uuid::Uuid::new_v4().simple());
+    let shim = BrowserShim::create(run.host.state_paths().root(), &stand_ins);
     if let Some(shim) = &shim {
         shim.apply(&mut env.set);
     }
@@ -404,10 +411,17 @@ async fn codebuddy_acp_sign_in<H: SignInHost>(
         max_line_bytes: 4 * 1024 * 1024,
         framing: RpcFraming::JsonRpc,
     };
-    let peer = StdioRpcPeer::spawn(&spawn).map_err(|err| CliError::HarnessSpawn {
-        tool: "codebuddy",
-        path: program,
-        source: std::io::Error::other(err),
+    let rpc_failed = |source| CliError::ProviderRpcSignIn {
+        id: id.clone(),
+        source,
+    };
+    let peer = StdioRpcPeer::spawn(&spawn).map_err(|err| match err {
+        StatefulRpcError::Spawn { source, .. } => CliError::HarnessSpawn {
+            tool: "codebuddy",
+            path: program,
+            source,
+        },
+        other => rpc_failed(other),
     })?;
     run.session
         .update(|status| status.metrics.phases.spawn_ms = Some(elapsed_ms(started)));
@@ -430,10 +444,7 @@ async fn codebuddy_acp_sign_in<H: SignInHost>(
                 LoginFailureKind::CliExitedNonzero,
                 &err,
             );
-            CliError::ProviderCliLoginFailed {
-                id: id.clone(),
-                exit_code: 1,
-            }
+            rpc_failed(err)
         })?;
     let method = codebuddy_auth_method(options.codebuddy_method.as_deref(), &initialized);
     run.session
@@ -442,10 +453,7 @@ async fn codebuddy_acp_sign_in<H: SignInHost>(
     let mut authenticated = peer
         .start_request("authenticate", &serde_json::json!({ "methodId": method }))
         .await
-        .map_err(|_| CliError::ProviderCliLoginFailed {
-            id: id.clone(),
-            exit_code: 1,
-        })?;
+        .map_err(rpc_failed)?;
     let deadline = tokio::time::Instant::now() + DEFAULT_LOGIN_SESSION_TIMEOUT;
     let mut cancel_poll = tokio::time::interval(CANCEL_POLL);
     let mut page_shown: Option<Instant> = None;
@@ -472,16 +480,13 @@ async fn codebuddy_acp_sign_in<H: SignInHost>(
                         status.metrics.phases.user_interaction_ms = Some(elapsed_ms(shown));
                     });
                 }
-                match done {
-                    Ok(Ok(_)) => break,
-                    // The CLI went away without answering.
-                    Ok(Err(StatefulRpcError::ChannelClosed)) | Err(_) => {
-                        return Err(CliError::ProviderCliLoginFailed { id, exit_code: 1 });
-                    }
-                    Ok(Err(err)) => {
+                // The CLI going away without an answer reads as its channel closing.
+                match done.unwrap_or(Err(StatefulRpcError::ChannelClosed)) {
+                    Ok(_) => break,
+                    Err(err) => {
                         let kind = LoginFailureKind::InvalidCredentials;
                         failed(LoginFailureStage::UserAuth, kind, &err);
-                        return Err(CliError::ProviderNotSignedIn { id });
+                        return Err(rpc_failed(err));
                     }
                 }
             }
@@ -490,12 +495,14 @@ async fn codebuddy_acp_sign_in<H: SignInHost>(
                     // Nothing a sign-in is asked for is granted.
                     let declined = serde_json::json!({ "outcome": { "outcome": "cancelled" } });
                     let _ = peer.respond(request, &declined).await;
-                } else if let Some(url) = codebuddy_auth_url(&msg.method, &msg.params) {
+                } else if let Some(url) = codebuddy_auth_url(&msg.method, &msg.params)
+                    .and_then(login::sanitize_login_url)
+                {
                     page_shown.get_or_insert_with(Instant::now);
                     surface.show_browser_login_with_policy(
                         run.session,
                         &id,
-                        url,
+                        &url,
                         !options.no_browser,
                         elapsed_ms(started),
                     );

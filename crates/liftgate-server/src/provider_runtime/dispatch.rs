@@ -42,8 +42,9 @@ pub(crate) fn stateful_child_env(
     env
 }
 
-/// The driver's credential variables, kept from the child of an instance that signs in in a
-/// directory of its own and has no key of its own: it never runs on a key exported for another
+/// The variables kept from the child of an instance that signs in in a directory of its own:
+/// those that would point its CLI back at the user's own state, and, when it has no key of its
+/// own, the driver's credential variables, so that it never runs on a key exported for another
 /// instance or in the gateway's shell. The CLI's default state (the built-in instance) keeps the
 /// user's environment, as the CLI would in their shell.
 pub(crate) fn inherited_key_envs(

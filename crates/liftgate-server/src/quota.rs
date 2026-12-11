@@ -132,7 +132,7 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
 pub(crate) enum PlannedQuotaProbe {
     Cli {
         driver: QuotaDriver,
-        probe: QuotaProbe,
+        probe: Box<QuotaProbe>,
     },
     /// A Grok Bot instance over Connect RPC; without a config it signs in with an environment
     /// token, which has no plan quota.
@@ -172,7 +172,9 @@ impl PlannedQuotaProbe {
     ) -> PendingQuota {
         let cache = registry.quota_cache();
         match self {
-            Self::Cli { driver, probe } => cache.begin(provider_id, driver, probe, force, deadline),
+            Self::Cli { driver, probe } => {
+                cache.begin(provider_id, driver, *probe, force, deadline)
+            }
             Self::GrokBot { config, key, .. } => {
                 let registry = Arc::clone(registry);
                 cache.begin_external(provider_id, &key, force, deadline, move || async move {
@@ -210,7 +212,10 @@ pub(crate) fn plan_quota_probe(
     }
     if profile.driver != ProviderDriverKind::GrokBot {
         let (driver, probe) = probe_for(registry, ctx, profile, proxy)?;
-        return Some(PlannedQuotaProbe::Cli { driver, probe });
+        return Some(PlannedQuotaProbe::Cli {
+            driver,
+            probe: Box::new(probe),
+        });
     }
     if matches!(profile.auth, ApiKeySource::Env { .. }) {
         return Some(PlannedQuotaProbe::GrokBot {
@@ -471,10 +476,6 @@ fn resolve_program(
     ctx: &QuotaContext,
 ) -> PathBuf {
     let default_name = profile.driver.default_binary_name().unwrap_or("agy");
-    if matches!(driver, QuotaDriver::Omp(_)) {
-        return liftgate_executable_path::resolve_omp_binary(profile.command.as_deref())
-            .unwrap_or_else(|| PathBuf::from(default_name));
-    }
     let agy = matches!(driver, QuotaDriver::Agy(_))
         .then(|| ctx.agy.as_ref().map(|launch| launch.binary.clone()))
         .flatten();
@@ -548,9 +549,16 @@ fn build_probe(
         Some(AgySignIn::Own(home)) => Some(home),
         Some(AgySignIn::Shared | AgySignIn::Unavailable) | None => None,
     };
+    // Oh My Pi is found where a turn finds it: on `PATH`, else where its installers put it.
+    let installed_at = if matches!(driver, QuotaDriver::Omp(_)) && profile.command.is_none() {
+        liftgate_executable_path::omp_install_paths()
+    } else {
+        Vec::new()
+    };
     QuotaProbe {
         login,
         program,
+        installed_at,
         args,
         cwd: ctx.cwd.clone(),
         env: env_set,

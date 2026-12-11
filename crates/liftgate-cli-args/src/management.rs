@@ -595,19 +595,6 @@ pub struct ProviderLoginArgs {
     /// Skip the test after signing in (a failing test disables the instance).
     #[arg(long)]
     pub no_test: bool,
-
-    /// Dashboard sign-in session to report each step to (set by the gateway).
-    #[arg(long, hide = true, value_name = "ID")]
-    pub session: Option<String>,
-
-    /// The `agy` binary the gateway runs (set by the gateway).
-    #[arg(long, hide = true, value_name = "PATH")]
-    pub agy_bin: Option<std::path::PathBuf>,
-
-    /// The proxy the gateway runs instances with, `off` for none (set by the gateway, through
-    /// the environment so that it never shows in a process listing).
-    #[arg(long, hide = true, env = "LIFTGATE_GATEWAY_PROXY", value_name = "URL")]
-    pub gateway_proxy: Option<String>,
 }
 
 #[derive(Clone, Debug, Args)]

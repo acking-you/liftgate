@@ -1,7 +1,9 @@
-//! Whether this host can run Pi (`pi`) and Oh My Pi (`omp`), and what to do when it cannot: the
-//! version of the `pi` found and of the Node.js it runs on, and the commands that install or
+//! Whether this host has a Pi (`pi`) new enough and Oh My Pi (`omp`), and what to do when it has
+//! not: the version of the `pi` found, the Node.js on `PATH`, and the commands that install or
 //! upgrade them. A Pi older than 1.9 has no `pi auth login` (it would send the words to a model
-//! as a prompt), and Pi 1.9 needs a Node.js many hosts do not have yet; Oh My Pi needs none.
+//! as a prompt), and Pi 1.9 from npm needs a Node.js many hosts do not have yet; Oh My Pi needs
+//! none. Only `pi` and its version decide whether Pi can run: its own installer brings a Node.js
+//! that is not on `PATH`.
 
 use std::fmt;
 use std::io::Read;
@@ -19,7 +21,7 @@ pub const PI_MIN_VERSION: Version = Version::new(1, 9, 0);
 pub const PI_MIN_NODE_VERSION: Version = Version::new(22, 19, 0);
 
 const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
-/// The package Pi was published as before 1.9.
+/// The package Pi was published as before 1.9, whose versions are all older.
 const PI_LEGACY_PACKAGE: &str = "@mariozechner/pi-coding-agent";
 const PI_NPM_INSTALL: &str = "npm install -g @earendil-works/pi-coding-agent@latest";
 const PI_BUN_INSTALL: &str = "bun install -g @earendil-works/pi-coding-agent@latest";
@@ -135,18 +137,6 @@ impl PiSetup {
             bun: find_on_path(BUN_NAMES).is_some(),
             node_upgrade_command: node_upgrade_command(),
         }
-    }
-
-    /// Whether the `pi` found is known to be older than [`PI_MIN_VERSION`].
-    #[must_use]
-    pub fn pi_outdated(&self) -> bool {
-        self.pi_version.is_some_and(|found| found < PI_MIN_VERSION)
-    }
-
-    /// Whether `pi` is installed and not known to be too old.
-    #[must_use]
-    pub fn pi_usable(&self) -> bool {
-        self.pi.is_some() && !self.pi_outdated()
     }
 
     /// Whether the Node.js on `PATH` runs Pi.
@@ -272,9 +262,9 @@ fn pi_version(pi: &Path) -> Option<Version> {
     packaged_pi_version(pi).or_else(|| printed_version(pi, PI_VERSION_TIMEOUT))
 }
 
-/// The version in the `package.json` of the Pi package `pi` belongs to: beside the script a
-/// symlink in a `bin` directory points to, or under the `node_modules` beside a Windows shim.
-/// The package Pi had before 1.9 reads as older than every release.
+/// The version in the `package.json` of the Pi package `pi` belongs to (under either name it was
+/// published as): beside the script a symlink in a `bin` directory points to, or under the
+/// `node_modules` beside a Windows shim.
 fn packaged_pi_version(pi: &Path) -> Option<Version> {
     #[derive(serde::Deserialize)]
     struct Package {
@@ -294,11 +284,10 @@ fn packaged_pi_version(pi: &Path) -> Option<Version> {
             .read_to_string(&mut raw)
             .ok()?;
         let package: Package = serde_json::from_str(&raw).ok()?;
-        match package.name.as_str() {
-            PI_PACKAGE => Version::parse(&package.version),
-            PI_LEGACY_PACKAGE => Some(Version::new(0, 0, 0)),
-            _ => None,
-        }
+        [PI_PACKAGE, PI_LEGACY_PACKAGE]
+            .contains(&package.name.as_str())
+            .then(|| Version::parse(&package.version))
+            .flatten()
     })
 }
 

@@ -53,6 +53,13 @@ pub fn resolve_omp_binary(explicit: Option<&Path>) -> Option<PathBuf> {
     )
 }
 
+/// The files Oh My Pi's installers put `omp` at, for a lookup of its own (one that searched
+/// `PATH` and must not run on an async worker).
+#[must_use]
+pub fn omp_install_paths() -> Vec<PathBuf> {
+    install_paths(OMP_HOME_CANDIDATES, OMP_SYSTEM_CANDIDATES).collect()
+}
+
 /// `explicit` when it names an executable file or a program on `PATH` (the CLI's own `name`
 /// under any of its `executable_names`), else `PATH`, else the installers' directories under the
 /// user's home (`home_candidates`) and the system's (`system_candidates`).
@@ -79,16 +86,23 @@ fn resolve_installed_cli(
     if let Some(found) = find_on_path(executable_names) {
         return Some(found);
     }
+    install_paths(home_candidates, system_candidates)
+        .find(|candidate| is_executable_file(candidate))
+}
+
+/// The installers' files: `home_candidates` under the user's home, then `system_candidates`.
+fn install_paths(
+    home_candidates: &[&[&str]],
+    system_candidates: &[&str],
+) -> impl Iterator<Item = PathBuf> {
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
-    let in_home = home_candidates.iter().filter_map(|parts| {
+    let in_home = home_candidates.iter().filter_map(move |parts| {
         let home = home.as_ref()?;
         Some(parts.iter().fold(home.clone(), |dir, part| dir.join(part)))
     });
-    in_home
-        .chain(system_candidates.iter().map(PathBuf::from))
-        .find(|candidate| is_executable_file(candidate))
+    in_home.chain(system_candidates.iter().map(PathBuf::from))
 }
 
 /// The first of `names` an entry of `PATH` holds as an executable file.

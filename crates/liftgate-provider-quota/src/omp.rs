@@ -78,9 +78,19 @@ struct Scope {
 #[serde(rename_all = "camelCase")]
 struct Window {
     #[serde(default)]
-    duration_ms: Option<u64>,
+    duration_ms: Option<f64>,
     #[serde(default)]
-    resets_at: Option<u64>,
+    resets_at: Option<f64>,
+}
+
+/// A time in milliseconds as a whole number; a provider's may carry a fraction.
+fn whole_ms(ms: f64) -> Option<u64> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "finite and non-negative here, and `as` saturates at `u64::MAX`"
+    )]
+    (ms.is_finite() && ms >= 0.0).then(|| ms.round() as u64)
 }
 
 #[derive(Deserialize)]
@@ -117,8 +127,9 @@ impl Amount {
     }
 }
 
-/// Parses `omp usage --json`: a quota group per account with limits. Signed in nowhere, it is
-/// [`QuotaError::SignedOut`]; signed in only where no usage is reported, it has no groups.
+/// Parses `omp usage --json`: a quota group per account with limits. With no account listed at
+/// all it is [`QuotaError::SignedOut`], which the models `omp` lists must confirm: a provider
+/// that reports no usage (one signed in to with a key) is not listed either.
 pub fn parse_omp_usage(stdout: &str) -> Result<QuotaSnapshot, QuotaError> {
     let usage: Usage = serde_json::from_str(stdout.trim())
         .map_err(|err| QuotaError::malformed("`omp usage --json`", &err))?;
@@ -181,10 +192,11 @@ pub fn parse_omp_usage(stdout: &str) -> Result<QuotaSnapshot, QuotaError> {
                     window_mins: limit
                         .window
                         .duration_ms
+                        .and_then(whole_ms)
                         .and_then(|ms| u32::try_from(ms / 60_000).ok())
                         .filter(|&mins| mins > 0),
                     remaining,
-                    resets_at_unix_ms: limit.window.resets_at,
+                    resets_at_unix_ms: limit.window.resets_at.and_then(whole_ms),
                     status: if exhausted {
                         MeterStatus::Exhausted
                     } else {

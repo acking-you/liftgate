@@ -23,7 +23,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok, CodeBuddy, Pi, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, CodeBuddy, Pi, Oh My Pi, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -201,16 +201,20 @@ lg cx -P omp                                     # Codex on Oh My Pi's models
   of the gateway's environment.
 - **Models and quota.** The catalog is what `omp models` lists for the instance's sign-ins,
   named as for Pi. **Plan quota** shows what `omp usage` reports for each account, with account
-  names masked.
+  names masked; providers signed in to with a key report none.
 - **Tools and prompt.** Oh My Pi's own tools, LSP, PTY, extensions, skills, rules, context files,
   title generation and prewalk are off; so are, for the run only (your `config.yml` is never
   written), its retries and model fallback, magic keywords, cache warming and idle compaction.
   The harness's tools are registered through the RPC itself (`set_host_tools`), and a tool call
   waits in Oh My Pi until the harness ran the tool; a bridge extension Liftgate writes
   (`~/.liftgate/omp/liftgate-bridge.mjs`) replaces the system prompt. A prompt reaches the model
-  as text only: Oh My Pi runs no slash command from it and reads no `@file` into it. It still
-  adds the date and its working directory (an empty one) before the first user message, and its
-  provider client retries a `429` for about 15 seconds before reporting it.
+  as text only: Oh My Pi runs no slash command from it, and an `@path` that could name a file
+  outside the session's empty directory (`@/etc/hosts`, `@~/notes`, `@../x`) gets an invisible
+  character before the `@`, so no file of the gateway's host is read into it (`@Override` and
+  the like are left as they are). It still adds the date and its working directory before the
+  first user message, and its provider client retries a `429` for about 15 seconds before
+  reporting it. A signed-out instance fails a turn as a closed connection: **Test** says it is
+  signed out.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard
