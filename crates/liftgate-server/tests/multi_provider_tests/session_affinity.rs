@@ -207,7 +207,7 @@ for raw in sys.stdin:
     let telemetry = Arc::new(TelemetryHub::new());
     telemetry.set_provider_registry(Arc::new(ProviderRuntimeRegistry::in_memory(reg_cfg, None)));
     let backend = Arc::new(DummyAcpBackend);
-    let router = build_router(AppState {
+    let state = AppState {
         backend: Arc::clone(&backend),
         agy_backends: Arc::new(liftgate_server::agy_instances::AgyBackendPool::single(
             Arc::clone(&backend),
@@ -230,7 +230,8 @@ for raw in sys.stdin:
         ui_dist_dir: None,
         embedded_ui: &[],
         admin_shutdown: None,
-    });
+    };
+    let router = build_router(state.clone());
 
     let tool_decl = json!([{
         "type": "function",
@@ -239,24 +240,27 @@ for raw in sys.stdin:
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}
     }]);
 
-    for (route_prefix, model_name, expected_resume_prefix, expected_turn3_prefix) in [
+    for (route_prefix, model_name, expected_resume_prefix, expected_turn3_prefix, other) in [
         (
             "/p/codex-app-server/v1/responses",
             "gpt-5.4",
             "Codex resumed: [workspace]",
             "Codex Turn 3 delta OK: Summarize workspace",
+            "grok-acp",
         ),
         (
             "/p/grok-acp/v1/responses",
             "grok-4.20",
             "Grok MCP resumed: [workspace]",
             "Grok Turn 3 delta OK: Summarize workspace",
+            "codex-app-server",
         ),
         (
             "/p/pi/v1/responses",
             "gemini-4-carbon",
             "Pi resumed: [workspace]",
             "Pi Turn 3 delta OK: Summarize workspace",
+            "grok-acp",
         ),
     ] {
         let r1 = router
@@ -290,6 +294,8 @@ for raw in sys.stdin:
             .find(|i| i["type"] == "function_call" && i["name"] == "read_file")
             .expect("expected read_file function_call on Turn 1");
         let call_id = fc["call_id"].as_str().unwrap().to_owned();
+        // Another instance signing in meanwhile leaves this suspended session where it is.
+        state.refresh_signed_in(&ProviderId::try_new(other).unwrap());
 
         let r2 = router
             .clone()

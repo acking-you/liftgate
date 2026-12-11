@@ -67,7 +67,7 @@ Route graphs pool instances and fall back between them
 ## Why Liftgate
 
 - **Your subscription becomes a safe API.** Liftgate drives your Antigravity,
-  Codex, Grok Build or CodeBuddy plan's official agent CLI the way an editor does. The
+  Codex, Grok Build, CodeBuddy or Pi plan's official agent CLI the way an editor does. The
   credentials stay in the CLI, the CLI runs in an empty directory, tool calls
   run in your harness under its own permissions, and nothing is
   reverse-engineered ([why ACP](docs/architecture.md#why-acp)).

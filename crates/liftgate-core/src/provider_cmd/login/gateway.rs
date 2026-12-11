@@ -57,14 +57,11 @@ impl<B: AcpBackend> SignInHost for GatewayHost<'_, B> {
         &self.registry
     }
 
-    async fn sync(&self) -> GatewaySync {
-        match self.app.reload_providers() {
-            Ok(_) => GatewaySync::Reloaded,
-            Err(err) => {
-                tracing::warn!(error = ?err, "failed to reload providers after a sign-in");
-                GatewaySync::ReloadFailed
-            }
-        }
+    async fn sync(&self, id: &ProviderId) -> GatewaySync {
+        // The change is already in this gateway's registry: only the instance signed in is
+        // refreshed; other instances' sessions keep running.
+        self.app.refresh_signed_in(id);
+        GatewaySync::Reloaded
     }
 
     async fn test(&self, id: &ProviderId) -> ProviderTestRow {

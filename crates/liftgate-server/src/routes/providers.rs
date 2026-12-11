@@ -194,6 +194,23 @@ impl<B: AcpBackend> AppState<B> {
         Ok(report)
     }
 
+    /// Applies a sign-in this gateway ran for `id` (its registry already holds the change): the
+    /// instance's pooled CLI sessions start over and a Grok Bot runtime whose credential changed
+    /// is replaced (an agy backend keeps running), routing and the catalog see it, and every
+    /// other instance's sessions, warm or waiting on a tool result, keep running.
+    pub fn refresh_signed_in(&self, id: &liftgate_types::provider::ProviderId) {
+        let registry = self.telemetry.provider_registry();
+        let profiles = registry.profiles_with_effective_proxy();
+        evict_stale_provider_runtimes(self, &registry, &profiles);
+        registry.evict_stateful_provider(id.as_str());
+        registry.forget_removed_quota(&profiles);
+        let refresh = Arc::clone(&registry);
+        let id = id.clone();
+        tokio::spawn(async move { refresh.refresh_http_catalogs(Some(&id)).await });
+        self.with_directory(|registry, dir| registry.routing().instances_changed(dir));
+        self.telemetry.notify_change();
+    }
+
     /// Reloads `providers.json` / `credentials.json` into this gateway, retiring what changed:
     /// runtimes of removed or changed instances, their pooled sessions and quota answers.
     pub fn reload_providers(&self) -> Result<bool, crate::provider_runtime::ProviderRegistryError> {

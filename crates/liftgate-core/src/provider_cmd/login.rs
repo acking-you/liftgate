@@ -71,8 +71,8 @@ pub(crate) struct SignInRequest {
 pub(crate) trait SignInHost: Sync {
     fn state_paths(&self) -> &StatePaths;
     fn registry(&self) -> &liftgate_server::provider_runtime::ProviderRuntimeRegistry;
-    /// After the sign-in saved a change: the running gateway applies it.
-    fn sync(&self) -> impl Future<Output = GatewaySync> + Send;
+    /// After the sign-in saved a change to `id`: the running gateway applies it.
+    fn sync(&self, id: &ProviderId) -> impl Future<Output = GatewaySync> + Send;
     /// The instance's test, as **Test** runs it.
     fn test(&self, id: &ProviderId) -> impl Future<Output = ProviderTestRow> + Send;
 }
@@ -93,7 +93,7 @@ impl SignInHost for CliHost<'_> {
         &self.reg
     }
 
-    fn sync(&self) -> impl Future<Output = GatewaySync> + Send {
+    fn sync(&self, _id: &ProviderId) -> impl Future<Output = GatewaySync> + Send {
         self.link.sync_local_change()
     }
 
@@ -530,7 +530,7 @@ impl<H: SignInHost> LoginRun<'_, H> {
             // A cancel that lands while the instance is saved takes it out again.
             if self.session.cancelled() {
                 let _ = reg.remove_provider(&id);
-                let _ = self.host.sync().await;
+                let _ = self.host.sync(&id).await;
                 return Err(CliError::LoginCancelled { id: id.to_string() });
             }
         } else if mode != LoginMode::Cli {
@@ -545,7 +545,7 @@ impl<H: SignInHost> LoginRun<'_, H> {
             id.as_str(),
         );
         self.session.commit();
-        let mut sync = self.host.sync().await;
+        let mut sync = self.host.sync(&id).await;
         let mut note = None;
         let test = if self.request.test {
             self.session.record(LoginState::Testing, None);
@@ -570,7 +570,7 @@ impl<H: SignInHost> LoginRun<'_, H> {
             }
             // The verdict stands even if the reload below is interrupted.
             self.session.record(state, message);
-            sync = self.host.sync().await;
+            sync = self.host.sync(&id).await;
             Some(row)
         } else {
             self.session
