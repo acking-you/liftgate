@@ -8,6 +8,7 @@ import {
   Gauge,
   Layers,
   LayoutDashboard,
+  MessagesSquare,
   Library,
   Menu,
   MessagesSquare,
@@ -33,10 +34,12 @@ import { type ViewId, useHashRoute } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
 import { conversationKey } from "@/lib/live";
 import { providerMeta, providerReadiness } from "@/lib/provider";
+import { useChatRunningCount } from "@/lib/chat/store";
 import { useRunningProbes } from "@/lib/probes";
 import { isFailure } from "@/lib/toolcalls";
 import { CacheView } from "@/views/Cache";
 import { CatalogView } from "@/views/Catalog";
+import { ChatView } from "@/views/Chat";
 import { ConnectView } from "@/views/Connect";
 import { ContextView } from "@/views/Context";
 import { LiveView } from "@/views/Live";
@@ -58,7 +61,11 @@ interface NavItem {
   icon: React.ComponentType;
 }
 
-const NAV: ReadonlyArray<{ group: "observe" | "infra"; items: ReadonlyArray<NavItem> }> = [
+const NAV: ReadonlyArray<{ group: "use" | "observe" | "infra"; items: ReadonlyArray<NavItem> }> = [
+  {
+    group: "use",
+    items: [{ id: "chat", icon: MessagesSquare }],
+  },
   {
     group: "observe",
     items: [
@@ -102,6 +109,7 @@ export function App(): React.JSX.Element {
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
   const probing = useRunningProbes();
+  const chatRunning = useChatRunningCount();
 
   const acp = snapshot?.acp_process;
   const providers = snapshot?.providers ?? [];
@@ -138,6 +146,7 @@ export function App(): React.JSX.Element {
   ).size;
   const toolFailures = toolCalls.filter(isFailure).length;
   const counts: Partial<Record<ViewId, { text: string; tone?: "live" | "err"; title?: string }>> = {
+    chat: chatRunning > 0 ? { text: String(chatRunning), tone: "live" } : undefined,
     overview: activeCount > 0 ? { text: String(activeCount), tone: "live" } : undefined,
     live: liveCount > 0 ? { text: String(liveCount), tone: "live" } : undefined,
     usage: snapshot?.usage?.calls ? { text: String(snapshot.usage.calls) } : undefined,
@@ -293,7 +302,7 @@ export function App(): React.JSX.Element {
           </div>
         </header>
 
-        <main className="lg-main">
+        <main className="lg-main" data-view={view}>
           {client.demo && (
             <Note tone="accent" icon={<FlaskConical />}>
               {m.shell.demoNote(<code>?demo</code>)}
@@ -306,6 +315,7 @@ export function App(): React.JSX.Element {
           )}
 
           {inProviders && <ProviderTabs view={view} arg={arg} navigate={navigate} />}
+          {view === "chat" && <ChatView arg={arg} navigate={navigate} />}
           {view === "overview" && <OverviewView arg={arg} navigate={navigate} />}
           {view === "live" && <LiveView arg={arg} navigate={navigate} />}
           {view === "scheduler" && <SchedulerView />}

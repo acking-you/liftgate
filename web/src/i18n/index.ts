@@ -1,6 +1,7 @@
 import agents from "./agents";
 import cache from "./cache";
 import catalog from "./catalog";
+import chat from "./chat";
 import common from "./common";
 import context from "./context";
 import infra from "./infra";
@@ -31,6 +32,7 @@ const zh = {
   routing: routing.zh,
   scheduler: scheduler.zh,
   agents: agents.zh,
+  chat: chat.zh,
 };
 
 export type Messages = typeof zh;
@@ -51,6 +53,7 @@ const en: Messages = {
   routing: routing.en,
   scheduler: scheduler.en,
   agents: agents.en,
+  chat: chat.en,
 };
 
 export const catalogs: Record<"zh" | "en", Messages> = { zh, en };

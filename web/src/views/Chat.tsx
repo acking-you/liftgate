@@ -1,0 +1,492 @@
+import * as React from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, ImagePlus, MessageSquarePlus, MessagesSquare, Paperclip, Settings2, Square, Trash2, X } from "lucide-react";
+import { ChatMessage } from "@/components/chat/ChatMessage";
+import { ChatSettingsDialog } from "@/components/chat/ChatSettings";
+import { TargetPicker, targetFor } from "@/components/chat/TargetPicker";
+import "@/components/chat/chat.css";
+import { Dot } from "@/components/ui";
+import { useGateway } from "@/hooks/gateway";
+import { CHAT_IMAGE_ACCEPT, MAX_CHAT_IMAGES, isChatImage, readChatImage } from "@/lib/chat/images";
+import { useChatModels } from "@/lib/chat/models";
+import {
+  deleteConversation,
+  lastChatTarget,
+  regenerateChat,
+  sendChatMessage,
+  setChatTarget,
+  setReplyInstance,
+  stopChat,
+  useChatState,
+} from "@/lib/chat/store";
+import { formatBytes, formatSmartTime } from "@/lib/format";
+import { useI18n } from "@/lib/i18n";
+import type { ChatImage, ChatTarget, Conversation } from "@/types/chat";
+import type { ViewProps } from "@/views/types";
+
+/** How close to the bottom (px) still counts as following the reply. */
+const FOLLOW_SLACK = 80;
+
+function ConversationList({
+  conversations,
+  running,
+  current,
+  onOpen,
+  onDelete,
+}: {
+  conversations: readonly Conversation[];
+  running: ReadonlySet<string>;
+  current: string | null;
+  onOpen: (id: string) => void;
+  onDelete: (id: string) => void;
+}): React.JSX.Element {
+  const { m } = useI18n();
+  const t = m.chat;
+  if (conversations.length === 0) return <div className="lg-chat-rail-empty">{t.empty}</div>;
+  return (
+    <ul className="lg-chat-list">
+      {conversations.map((c) => {
+        const last = c.messages[c.messages.length - 1];
+        const live = running.has(c.id);
+        const status =
+          live ? t.running : last?.status === "error" ? t.failed : last?.status === "stopped" ? t.stopped : null;
+        return (
+          <li key={c.id} className="lg-chat-list-row">
+            <button
+              type="button"
+              className="lg-chat-list-item"
+              aria-current={c.id === current ? "page" : undefined}
+              onClick={() => onOpen(c.id)}
+            >
+              <span className="lg-clip block text-[13px] font-medium text-fg">
+                {c.title === "🖼" ? t.untitledImage : c.title}
+              </span>
+              <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-fg-4">
+                {status && (
+                  <>
+                    <Dot tone={live ? "accent" : last?.status === "error" ? "err" : "neutral"} live={live} />
+                    <span className={live ? "text-accent" : last?.status === "error" ? "text-err" : undefined}>
+                      {status}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                  </>
+                )}
+                <span className="lg-num lg-clip">
+                  {c.target.model}
+                  {c.target.instance ? ` @ ${c.target.instance}` : ""}
+                </span>
+                <span className="ml-auto flex-none">{formatSmartTime(c.updatedAt)}</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              className="lg-btn lg-chat-list-del"
+              data-size="sm"
+              data-variant="ghost"
+              data-icon="true"
+              title={t.deleteChat}
+              aria-label={t.deleteChat}
+              onClick={() => onDelete(c.id)}
+            >
+              <Trash2 />
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function Composer({
+  busy,
+  canSend,
+  onSend,
+  onStop,
+  resetKey,
+}: {
+  busy: boolean;
+  canSend: (images: readonly ChatImage[]) => string | null;
+  onSend: (text: string, images: ChatImage[]) => void;
+  onStop: () => void;
+  /** A new value clears the draft (another conversation was opened). */
+  resetKey: string;
+}): React.JSX.Element {
+  const { m } = useI18n();
+  const t = m.chat.composer;
+  const [text, setText] = useState("");
+  const [images, setImages] = useState<ChatImage[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const area = useRef<HTMLTextAreaElement | null>(null);
+  const fileInput = useRef<HTMLInputElement | null>(null);
+  const dragDepth = useRef(0);
+
+  useEffect(() => {
+    setText("");
+    setImages([]);
+    setNotice(null);
+    area.current?.focus();
+  }, [resetKey]);
+
+  useLayoutEffect(() => {
+    const el = area.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  }, [text]);
+
+  const addFiles = useCallback(
+    async (files: readonly File[]): Promise<void> => {
+      if (files.length === 0) return;
+      setNotice(null);
+      const accepted = files.filter(isChatImage);
+      if (accepted.length < files.length) setNotice(t.unsupported);
+      const room = MAX_CHAT_IMAGES - images.length;
+      if (accepted.length > room) setNotice(t.tooMany(MAX_CHAT_IMAGES));
+      const read: ChatImage[] = [];
+      for (const file of accepted.slice(0, Math.max(0, room))) {
+        try {
+          read.push(await readChatImage(file));
+        } catch {
+          setNotice(t.readFailed(file.name));
+        }
+      }
+      if (read.length > 0) setImages((prev) => [...prev, ...read].slice(0, MAX_CHAT_IMAGES));
+    },
+    [images.length, t],
+  );
+
+  const submit = (): void => {
+    if (busy) return;
+    const body = text.trim();
+    if (body === "" && images.length === 0) return;
+    const blocked = canSend(images);
+    if (blocked) {
+      setNotice(blocked);
+      return;
+    }
+    onSend(body, images);
+    setText("");
+    setImages([]);
+    setNotice(null);
+  };
+
+  const empty = text.trim() === "" && images.length === 0;
+  const size = images.reduce((sum, image) => sum + image.bytes, 0);
+
+  return (
+    <div
+      className="lg-chat-composer"
+      data-dragging={dragging}
+      onDragEnter={(ev) => {
+        if (!ev.dataTransfer.types.includes("Files")) return;
+        ev.preventDefault();
+        dragDepth.current += 1;
+        setDragging(true);
+      }}
+      onDragOver={(ev) => {
+        if (ev.dataTransfer.types.includes("Files")) ev.preventDefault();
+      }}
+      onDragLeave={() => {
+        dragDepth.current = Math.max(0, dragDepth.current - 1);
+        if (dragDepth.current === 0) setDragging(false);
+      }}
+      onDrop={(ev) => {
+        if (!ev.dataTransfer.types.includes("Files")) return;
+        ev.preventDefault();
+        dragDepth.current = 0;
+        setDragging(false);
+        void addFiles([...ev.dataTransfer.files]);
+      }}
+    >
+      {dragging && (
+        <div className="lg-chat-drop">
+          <ImagePlus />
+          {t.drop}
+        </div>
+      )}
+      {images.length > 0 && (
+        <div className="lg-chat-attachments">
+          {images.map((image) => (
+            <span className="lg-chat-attachment" key={image.id} title={`${image.name} · ${image.width} × ${image.height}`}>
+              <img src={image.dataUrl} alt={image.name} />
+              <button
+                type="button"
+                className="lg-chat-attachment-x"
+                aria-label={t.remove(image.name)}
+                onClick={() => setImages((prev) => prev.filter((i) => i.id !== image.id))}
+              >
+                <X />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={area}
+        className="lg-chat-input"
+        rows={1}
+        placeholder={t.placeholder}
+        value={text}
+        onChange={(ev) => setText(ev.target.value)}
+        onKeyDown={(ev) => {
+          if (ev.key === "Enter" && !ev.shiftKey && !ev.nativeEvent.isComposing) {
+            ev.preventDefault();
+            submit();
+          }
+        }}
+        onPaste={(ev) => {
+          const files = [...ev.clipboardData.files];
+          if (files.length > 0) {
+            ev.preventDefault();
+            void addFiles(files);
+          }
+        }}
+      />
+      <div className="lg-chat-composer-bar">
+        <button
+          type="button"
+          className="lg-btn"
+          data-size="sm"
+          data-variant="ghost"
+          data-icon="true"
+          title={t.attach}
+          aria-label={t.attach}
+          onClick={() => fileInput.current?.click()}
+        >
+          <Paperclip />
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          accept={CHAT_IMAGE_ACCEPT}
+          multiple
+          hidden
+          onChange={(ev) => {
+            void addFiles([...(ev.target.files ?? [])]);
+            ev.target.value = "";
+          }}
+        />
+        <span className="lg-chat-composer-note" role={notice ? "alert" : undefined} data-tone={notice ? "err" : undefined}>
+          {notice ?? (images.length > 0 ? `${images.length} / ${MAX_CHAT_IMAGES} · ${formatBytes(size)}` : "")}
+        </span>
+        {busy ? (
+          <button type="button" className="lg-chat-send" data-stop="true" title={t.stop} aria-label={t.stop} onClick={onStop}>
+            <Square />
+          </button>
+        ) : (
+          <button type="button" className="lg-chat-send" title={t.send} aria-label={t.send} disabled={empty} onClick={submit}>
+            <ArrowUp />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** The chat page: conversations on the left, the open one with its composer on the right. */
+export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
+  const { client, snapshot } = useGateway();
+  const { m } = useI18n();
+  const t = m.chat;
+  const state = useChatState();
+  const providers = snapshot?.providers ?? [];
+  const conversation = (arg && state.conversations.find((c) => c.id === arg)) || null;
+  const [draftTarget, setDraftTarget] = useState<ChatTarget | null>(lastChatTarget);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [railOpen, setRailOpen] = useState(false);
+  const target = conversation?.target ?? draftTarget;
+  const busy = conversation !== null && state.running.has(conversation.id);
+  const scroller = useRef<HTMLDivElement | null>(null);
+  const follow = useRef(true);
+
+  // A link to a chat that is gone (evicted, or another browser's) opens a new one.
+  useEffect(() => {
+    if (state.loaded && arg && !conversation) navigate("chat");
+  }, [state.loaded, arg, conversation, navigate]);
+
+  // With nothing picked yet, start on the default graph's first model.
+  const graphModels = useChatModels(client, null, target === null);
+  useEffect(() => {
+    if (target !== null) return;
+    const first = graphModels.models?.[0];
+    if (first) setDraftTarget(targetFor(null, first, null));
+  }, [target, graphModels.models]);
+  const targetModels = useChatModels(client, target?.instance ?? null, target !== null);
+  const targetModel = targetModels.models?.find((model) => model.id === target?.model) ?? null;
+
+  const changeTarget = (next: ChatTarget): void => {
+    if (conversation) setChatTarget(conversation.id, next);
+    else setDraftTarget(next);
+  };
+
+  // Which instance answered a routed turn: the gateway's task list names it.
+  const tasks = useMemo(
+    () => [...(snapshot?.active_tasks ?? []), ...(snapshot?.recent_tasks ?? [])],
+    [snapshot?.active_tasks, snapshot?.recent_tasks],
+  );
+  useEffect(() => {
+    if (!conversation) return;
+    for (const message of conversation.messages) {
+      if (message.role !== "assistant" || !message.taskId || message.instance) continue;
+      const task = tasks.find((tk) => tk.task_id === message.taskId);
+      if (task?.provider_id) setReplyInstance(conversation.id, message.id, task.provider_id);
+    }
+  }, [conversation, tasks]);
+
+  // Follow the reply as it streams, unless the reader scrolled up.
+  const lastMessage = conversation?.messages[conversation.messages.length - 1];
+  const contentKey = `${lastMessage?.id}:${lastMessage?.text.length}:${lastMessage?.reasoning?.length}:${lastMessage?.status}`;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [contentKey]);
+  useLayoutEffect(() => {
+    follow.current = true;
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    setRailOpen(false);
+  }, [conversation?.id]);
+
+  const conversationId = conversation?.id ?? null;
+  const regenerate = useCallback(() => {
+    if (conversationId && target) regenerateChat(client, conversationId, target);
+  }, [client, conversationId, target]);
+
+  const send = (text: string, images: ChatImage[]): void => {
+    if (!target) return;
+    follow.current = true;
+    const id = sendChatMessage(client, conversation?.id ?? null, { text, images }, target);
+    if (!conversation) navigate("chat", id);
+  };
+
+  const canSend = (images: readonly ChatImage[]): string | null => {
+    if (!target) return t.composer.pickModel;
+    if (images.length > 0 && targetModel && !targetModel.images) return t.composer.noImages(targetModel.name);
+    return null;
+  };
+
+  const lastAnswer = [...(conversation?.messages ?? [])].reverse().find((msg) => msg.role === "assistant");
+  const answeredBy = lastAnswer?.instance ?? null;
+  const routeNote = target?.instance
+    ? t.route.pinned(target.instance)
+    : answeredBy
+      ? `${t.route.graph} · ${t.route.answeredBy(answeredBy)}`
+      : t.route.graph;
+
+  return (
+    <div className="lg-chat" data-rail={railOpen ? "open" : undefined}>
+      <div className="lg-chat-scrim" aria-hidden="true" onClick={() => setRailOpen(false)} />
+      <aside className="lg-chat-rail" aria-label={t.conversations}>
+        <div className="lg-chat-rail-head">
+          <button type="button" className="lg-btn w-full justify-center" onClick={() => navigate("chat")}>
+            <MessageSquarePlus />
+            {t.newChat}
+          </button>
+        </div>
+        <ConversationList
+          conversations={state.conversations}
+          running={state.running}
+          current={conversation?.id ?? null}
+          onOpen={(id) => navigate("chat", id)}
+          onDelete={(id) => {
+            deleteConversation(id);
+            if (id === conversation?.id) navigate("chat");
+          }}
+        />
+        <div className="lg-chat-rail-foot">
+          <span>
+            {state.persistent
+              ? t.retention(state.settings.maxConversations, state.settings.maxMessages)
+              : t.noStorage}
+          </span>
+          <button
+            type="button"
+            className="lg-btn"
+            data-size="sm"
+            data-variant="ghost"
+            data-icon="true"
+            title={t.settings}
+            aria-label={t.settings}
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Settings2 />
+          </button>
+        </div>
+      </aside>
+
+      <section className="lg-chat-main">
+        <header className="lg-chat-head">
+          <button
+            type="button"
+            className="lg-btn lg-chat-rail-toggle"
+            data-size="sm"
+            data-variant="ghost"
+            data-icon="true"
+            title={t.showList}
+            aria-label={t.showList}
+            onClick={() => setRailOpen(true)}
+          >
+            <MessagesSquare />
+          </button>
+          <TargetPicker client={client} providers={providers} target={target} onChange={changeTarget} />
+          <span className="lg-chat-route lg-clip">{routeNote}</span>
+          {conversation && (
+            <span className="lg-num ml-auto flex-none text-[12px] text-fg-4">
+              {t.messages(conversation.messages.length, state.settings.maxMessages)}
+            </span>
+          )}
+        </header>
+
+        <div
+          className="lg-chat-scroll"
+          ref={scroller}
+          onScroll={(ev) => {
+            const el = ev.currentTarget;
+            follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < FOLLOW_SLACK;
+          }}
+        >
+          <div className="lg-chat-column">
+            {!conversation && (
+              <div className="lg-chat-hero">
+                <MessagesSquare />
+                <h2>{t.hero.title}</h2>
+                <p>{t.hero.body}</p>
+              </div>
+            )}
+            {conversation && conversation.dropped > 0 && <div className="lg-chat-dropped">{t.dropped(conversation.dropped)}</div>}
+            {conversation?.messages.map((message) => (
+              <ChatMessage
+                key={message.id}
+                message={message}
+                modelName={
+                  message.target?.model === targetModel?.id ? targetModel?.name : undefined
+                }
+                last={message.id === lastAnswer?.id && message.id === lastMessage?.id}
+                busy={busy}
+                onRegenerate={regenerate}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="lg-chat-dock">
+          <Composer
+            busy={busy}
+            canSend={canSend}
+            onSend={send}
+            onStop={() => conversation && stopChat(conversation.id)}
+            resetKey={conversation?.id ?? "new"}
+          />
+        </div>
+      </section>
+
+      <ChatSettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        state={state}
+        onCleared={() => navigate("chat")}
+      />
+    </div>
+  );
+}
