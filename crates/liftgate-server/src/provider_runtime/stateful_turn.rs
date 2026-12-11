@@ -44,7 +44,12 @@ pub(super) fn execute_stateful_dialect_turn(
     let effective_native_web_search =
         (req.enable_native_web_search || req.enable_native_web_fetch || codex_hosted_web)
             && resolved.capabilities.supports_native_web_search;
-    let (program, args) = stateful_command(&resolved, dialect, effective_native_web_search);
+    let (program, args) = stateful_command(
+        &resolved,
+        dialect,
+        effective_native_web_search,
+        telemetry.provider_registry().state_root().as_deref(),
+    );
     let live_catalog = telemetry
         .provider_registry()
         .catalog_for(&resolved.profile.id);
@@ -127,6 +132,11 @@ pub(super) fn execute_stateful_dialect_turn(
         env,
         env_remove,
         max_line_bytes: cfg.limits.max_line_bytes().get(),
+        framing: if dialect == StatefulDialect::PiRpc {
+            RpcFraming::PiJsonl
+        } else {
+            RpcFraming::JsonRpc
+        },
     };
 
     let proto_hint = match protocol {

@@ -22,8 +22,5 @@ tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "s
 tokio-stream = { workspace = true }
 tokio-util = { workspace = true, features = ["codec", "rt"] }
 
-[target.'cfg(unix)'.dependencies]
-libc = { workspace = true }
-
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

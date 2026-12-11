@@ -482,29 +482,20 @@ async fn serve_inner(
             })
             .ok()
     });
-    // Dashboard sign-ins run completely headlessly inside the gateway via `liftgate-headless-pty`
-    // and `liftgate-login-runner` — zero visible OS terminal windows are ever opened.
-    let login_controller = liftgate_login_runner::ActiveLoginController::new();
-    let login_ctx = crate::provider_cmd::web_login::WebLoginContext {
+    // Dashboard sign-ins run in this gateway, headless, with the CLI's prompts on the page; only
+    // CodeBuddy's own sign-in (a session the person drives) opens in a terminal on this host.
+    let sign_ins = crate::provider_cmd::GatewaySignIns {
         state_paths: state_paths.clone(),
-        app_state: app_state.clone(),
-        controller: login_controller.clone(),
-        agy_bin_override: maybe_binary_path,
-        login_cwd,
+        app: app_state.clone(),
+        agy_bin: maybe_binary_path,
+        exe: std::env::current_exe().ok(),
+        terminal_cwd: login_cwd,
+        runtime: tokio::runtime::Handle::current(),
     };
-    let login_rt = tokio::runtime::Handle::current();
-    let router = liftgate_server::routes::DashboardLogin::install_with_controller(
-        router,
-        login_controller,
-        move |launch| {
-            let guard = login_ctx.controller.register(&launch.session);
-            let ctx = login_ctx.clone();
-            login_rt.spawn(crate::provider_cmd::web_login::run_web_login_session(
-                ctx, launch, guard,
-            ));
-            true
-        },
-    );
+    let router =
+        liftgate_server::routes::DashboardLogin::install(router, move |launch, running| {
+            sign_ins.start(launch, running)
+        });
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut bg_tasks = JoinSet::new();
     let shutdown_telemetry = Arc::clone(&telemetry);

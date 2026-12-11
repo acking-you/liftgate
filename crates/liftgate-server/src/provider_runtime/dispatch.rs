@@ -38,10 +38,10 @@ pub(crate) fn stateful_child_env(
     env
 }
 
-/// The driver's key variables, kept from the child of an instance that signs in in a directory of
-/// its own and has no key of its own: it never runs on a key exported for another instance or in
-/// the gateway's shell. The CLI's default state (the built-in instance) keeps the user's
-/// environment, as the CLI would in their shell.
+/// The driver's credential variables, kept from the child of an instance that signs in in a
+/// directory of its own and has no key of its own: it never runs on a key exported for another
+/// instance or in the gateway's shell. The CLI's default state (the built-in instance) keeps the
+/// user's environment, as the CLI would in their shell.
 pub(crate) fn inherited_key_envs(
     profile: &ProviderProfileConfig,
     api_key: Option<&str>,
@@ -52,7 +52,7 @@ pub(crate) fn inherited_key_envs(
     }
     profile
         .driver
-        .child_api_key_envs()
+        .credential_envs()
         .iter()
         .map(|name| (*name).to_owned())
         .collect()
@@ -942,9 +942,10 @@ pub(super) fn stateful_command(
     resolved: &ResolvedRequestProvider,
     dialect: StatefulDialect,
     effective_native_web_search: bool,
+    state_root: Option<&Path>,
 ) -> (PathBuf, Vec<String>) {
     let program = if matches!(dialect, StatefulDialect::PiRpc) {
-        resolve_pi_executable(resolved.profile.command.as_deref())
+        liftgate_executable_path::resolve_pi_binary(resolved.profile.command.as_deref())
             .unwrap_or_else(|| PathBuf::from("pi"))
     } else {
         resolved
@@ -985,56 +986,10 @@ pub(super) fn stateful_command(
         args.push("-c".to_owned());
         args.push("cli_auth_credentials_store=\"ephemeral\"".to_owned());
     }
+    if matches!(dialect, StatefulDialect::PiRpc) {
+        // Custom arguments too: without the bridge the caller's tools never reach the model.
+        args.extend(super::pi::bridge_args(state_root));
+    }
 
     (program, args)
-}
-
-/// Resolves the Pi CLI executable across PATH and standard per-user installation directories
-/// (including ~/.pi/agent/bin/pi so background daemons with minimal PATHs find it reliably).
-#[must_use]
-pub fn resolve_pi_executable(explicit: Option<&Path>) -> Option<PathBuf> {
-    if let Some(custom) = explicit {
-        if liftgate_executable_path::is_executable_file(custom) {
-            return Some(custom.to_path_buf());
-        }
-        if let Some(s) = custom.to_str()
-            && let Some(found) = which_in_path(s)
-        {
-            return Some(found);
-        }
-        return None;
-    }
-    if let Some(found) = which_in_path("pi") {
-        return Some(found);
-    }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)?;
-    let rels: &[&[&str]] = if cfg!(windows) {
-        &[
-            &[".pi", "agent", "bin", "pi.exe"],
-            &[".pi", "agent", "bin", "pi.cmd"],
-            &[".bun", "bin", "pi.exe"],
-            &[".local", "bin", "pi.exe"],
-        ]
-    } else {
-        &[
-            &[".pi", "agent", "bin", "pi"],
-            &[".local", "bin", "pi"],
-            &[".bun", "bin", "pi"],
-            &[".npm-global", "bin", "pi"],
-            &[".local", "share", "pnpm", "pi"],
-            &["Library", "pnpm", "pi"],
-        ]
-    };
-    for parts in rels {
-        let mut candidate = home.clone();
-        for p in *parts {
-            candidate.push(p);
-        }
-        if liftgate_executable_path::is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
 }

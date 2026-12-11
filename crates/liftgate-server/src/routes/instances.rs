@@ -115,49 +115,44 @@ pub(super) async fn handle_fork_provider<B: AcpBackend>(
     created_response(&state, forked, id.as_ref())
 }
 
-/// Headless Web UI sign-in launch specification handed to the installation's login coordinator.
+/// A dashboard sign-in the installation starts. Never logged: it may carry a key.
 pub struct LoginLaunch {
     pub provider_id: ProviderId,
     /// The driver of a new instance, created only once its sign-in succeeds.
     pub new_driver: Option<ProviderDriverKind>,
     pub session: LoginSessionId,
-    /// Explicit sign-in method (`cli_oauth`, `cli_device_code`, `api_key`, `env_var`).
+    /// How the page asked to sign in (`cli_oauth`, `cli_device_code`, `api_key`, `env_var`).
     pub method: Option<LoginMethodKind>,
-    /// Upstream auth provider slug (`pi_rpc`: `google-ai-ultra`, etc.; `grok_acp`: `grok` or `cursor`).
+    /// Pi: the provider it signs in to; Grok: the account (`grok` or `cursor`).
     pub upstream_provider: Option<String>,
-    /// Optional write-only API key supplied upfront in the initial request (never written to session JSON).
+    /// The key the page sent, held in memory only (never in the session's file).
     pub api_key: Option<String>,
-    /// Optional environment variable name when `method == Some(LoginMethodKind::EnvVar)`.
+    /// The variable a key is read from (`env_var`).
     pub env_var: Option<String>,
 }
 
-type LoginLauncher = dyn Fn(LoginLaunch) -> bool + Send + Sync;
+type LoginLauncher = dyn Fn(LoginLaunch, &ActiveLoginController) -> bool + Send + Sync;
 
-/// Installation-owned headless login coordinator.
+/// Where the installation starts the dashboard's sign-ins, and the running ones the page's
+/// answers and cancels reach.
 #[derive(Clone)]
 pub struct DashboardLogin {
     launch: Arc<LoginLauncher>,
     controller: ActiveLoginController,
+    /// When the last sign-in started: one may start every few seconds, or once one ends.
     gate: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
 }
+
 impl DashboardLogin {
-    /// Installs a launcher with a fresh in-memory [`ActiveLoginController`].
+    /// Installs `launch`, which starts a sign-in (registering it with the controller it is given
+    /// when it runs in this process) and says whether it started.
     pub fn install(
         router: Router,
-        launch: impl Fn(LoginLaunch) -> bool + Send + Sync + 'static,
-    ) -> Router {
-        Self::install_with_controller(router, ActiveLoginController::new(), launch)
-    }
-
-    /// Installs a launcher wired to `controller` for interactive Web UI prompt answers & fast cancellation.
-    pub fn install_with_controller(
-        router: Router,
-        controller: ActiveLoginController,
-        launch: impl Fn(LoginLaunch) -> bool + Send + Sync + 'static,
+        launch: impl Fn(LoginLaunch, &ActiveLoginController) -> bool + Send + Sync + 'static,
     ) -> Router {
         let gate: Arc<std::sync::Mutex<Option<std::time::Instant>>> = Arc::default();
         let gate_for_end = Arc::clone(&gate);
-        let controller = controller.with_on_session_end(move || {
+        let controller = ActiveLoginController::new().with_on_session_end(move || {
             if let Ok(mut last) = gate_for_end.lock() {
                 *last = None;
             }
@@ -260,9 +255,10 @@ fn run_the_command_on_the_host() -> Response {
         .into_response()
 }
 
-/// Starts a headless Web UI sign-in session (`202 Accepted`) without opening any host terminal.
-/// A new instance (`driver`) is created only once its sign-in succeeds; every run then tests the
-/// instance, records `LoginAttemptMetrics`, and disables the instance when the test fails.
+/// Starts a sign-in the page follows (`202` with its session): the gateway runs the CLI's own
+/// sign-in headless and relays its prompts (CodeBuddy's opens in a terminal on the host), or
+/// stores a key. A new instance (`driver`) is created only once its sign-in succeeds; every run
+/// then tests the instance and disables it when the test fails.
 pub(super) async fn handle_native_login<B: AcpBackend>(
     State(state): State<AppState<B>>,
     local: Option<axum::Extension<LocalDashboard>>,
@@ -321,17 +317,34 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         return run_the_command_on_the_host();
     };
 
-    let uses_key_or_env = matches!(
-        payload.method,
+    // A key or a variable for a driver that takes one; otherwise the CLI's own sign-in, which
+    // runs only the installation's own CLI in the instance's managed state.
+    let allowed = match payload.method {
         Some(LoginMethodKind::ApiKey | LoginMethodKind::EnvVar)
-    );
-    let allowed = if uses_key_or_env && profile.driver != ProviderDriverKind::PiRpc {
-        liftgate_provider_instances::supports_web_login(&profile, Some(&root))
-    } else {
-        liftgate_provider_instances::supports_native_login(&profile, Some(&root))
+            if profile.driver != ProviderDriverKind::PiRpc =>
+        {
+            liftgate_provider_instances::supports_web_login(&profile, Some(&root))
+        }
+        _ => liftgate_provider_instances::supports_native_login(&profile, Some(&root)),
     };
     if !allowed {
         return run_the_command_on_the_host();
+    }
+    let env_var = payload
+        .env_var
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    if payload.method == Some(LoginMethodKind::EnvVar)
+        && env_var.is_none()
+        && profile.driver.default_api_key_env().is_none()
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "missing_env_var",
+            "name the environment variable the key is read from".to_owned(),
+            None,
+        );
     }
 
     {
@@ -346,7 +359,7 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
 
     let effective_upstream = match (profile.driver, clean_upstream) {
         (ProviderDriverKind::PiRpc, None) => {
-            Some(liftgate_pi_catalog::GOOGLE_AI_ULTRA_PROVIDER_ID.to_owned())
+            Some(liftgate_pi_catalog::DEFAULT_PI_AUTH_PROVIDER.to_owned())
         }
         (_, other) => other,
     };
@@ -363,10 +376,7 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
             .api_key
             .map(|k| k.trim().to_owned())
             .filter(|k| !k.is_empty()),
-        env_var: payload
-            .env_var
-            .map(|v| v.trim().to_owned())
-            .filter(|v| !v.is_empty()),
+        env_var,
     };
     let (sid, saved) = (session.clone(), status);
     let opened = tokio::task::spawn_blocking(move || {
@@ -374,16 +384,14 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         if login::save(&root, &sid, &saved).is_err() {
             return false;
         }
-        let opened = (login.launch)(launch);
+        let opened = (login.launch)(launch, &login.controller);
         if !opened {
-            let mut failed = saved.at(
-                LoginState::Failed,
-                Some("headless sign-in runner could not start on the gateway host".to_owned()),
-            );
+            let message = "the sign-in could not start on the gateway host";
+            let mut failed = saved.at(LoginState::Failed, Some(message.to_owned()));
             failed.metrics.set_failure(
                 login::LoginFailureStage::Spawn,
                 login::LoginFailureKind::SpawnFailed,
-                "headless sign-in runner returned false",
+                message,
             );
             let _ = login::save(&root, &sid, &failed);
         }
@@ -550,9 +558,8 @@ pub(super) async fn handle_login_metrics<B: AcpBackend>(
     }
 }
 
-/// Returns the full Pi upstream auth provider catalog (`google-ai-ultra`, `openai-codex`, `anthropic`,
-/// `github-copilot`, Token Plans, Platform APIs, Cloud) plus `connected_providers` when `?provider_id=`
-/// names an existing `pi_rpc` instance.
+/// The providers Pi signs in to (`pi auth login <provider>`), whether `pi` is installed, and,
+/// for `?provider_id=` naming a Pi instance, the providers it is signed in to.
 pub(super) async fn handle_pi_catalog<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
@@ -564,42 +571,37 @@ pub(super) async fn handle_pi_catalog<B: AcpBackend>(
     if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let query_provider_id = uri.query().and_then(|q| {
-        q.split('&').find_map(|pair| {
-            let (k, v) = pair.split_once('=')?;
-            (k == "provider_id" && !v.is_empty()).then_some(v)
-        })
-    });
-    let mut connected_providers: Vec<String> = Vec::new();
-    let mut pi_installed = crate::provider_runtime::resolve_pi_executable(None).is_some();
-    if let Some(raw_id) = query_provider_id
-        && let Ok(pid) = ProviderId::try_new(raw_id)
-    {
-        let registry = state.telemetry.provider_registry();
-        if let Some(profile) = registry.profile(&pid)
-            && profile.driver == ProviderDriverKind::PiRpc
-        {
-            pi_installed =
-                crate::provider_runtime::resolve_pi_executable(profile.command.as_deref())
-                    .is_some();
-            if let Ok(found) = registry.inspect_pi_connected_providers(&pid).await {
-                connected_providers = found;
-            }
-        }
-    }
+    let registry = state.telemetry.provider_registry();
+    let instance = query_param(&uri, "provider_id")
+        .and_then(|raw| ProviderId::try_new(raw).ok())
+        .and_then(|id| registry.profile(&id))
+        .filter(|p| p.driver == ProviderDriverKind::PiRpc);
+    let command = instance.as_ref().and_then(|p| p.command.clone());
+    let pi_installed = tokio::task::spawn_blocking(move || {
+        liftgate_executable_path::resolve_pi_binary(command.as_deref()).is_some()
+    })
+    .await
+    .unwrap_or(false);
+    let signed_in = match &instance {
+        Some(profile) if pi_installed => registry
+            .pi_signed_in_providers(&profile.id)
+            .await
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
     (
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(json!({
             "pi_installed": pi_installed,
             "providers": liftgate_pi_catalog::PI_AUTH_PROVIDERS,
-            "connected_providers": connected_providers,
+            "connected_providers": signed_in,
         })),
     )
         .into_response()
 }
 
-/// Disconnects one upstream Pi auth provider (`pi auth logout <upstream_provider>`) inside an
-/// instance's `PI_CODING_AGENT_DIR` and refreshes its live model catalog.
+/// Signs a Pi instance out of one provider (`pi auth logout <provider>` in its own agent
+/// directory), and answers with the providers it is still signed in to.
 pub(super) async fn handle_pi_logout<B: AcpBackend>(
     State(state): State<AppState<B>>,
     req: Request,
@@ -616,7 +618,7 @@ pub(super) async fn handle_pi_logout<B: AcpBackend>(
     };
     let registry = state.telemetry.provider_registry();
     match registry
-        .logout_pi_upstream_provider(&pid, payload.upstream_provider.trim())
+        .logout_pi_provider(&pid, payload.upstream_provider.trim())
         .await
     {
         Ok(remaining) => {
@@ -628,12 +630,22 @@ pub(super) async fn handle_pi_logout<B: AcpBackend>(
             }))
             .into_response()
         }
-        Err(err) => error_response(
-            StatusCode::BAD_GATEWAY,
-            "api_error",
-            err.kind(),
-            err.to_string(),
-            None,
-        ),
+        Err(err) => {
+            use crate::provider_runtime::ProviderProbeError as E;
+            let status = match &err {
+                E::NotPi { .. } | E::InvalidPiProvider { .. } => StatusCode::BAD_REQUEST,
+                E::Registry(
+                    liftgate_provider_registry::ProviderRegistryError::UnknownProvider { .. },
+                ) => StatusCode::NOT_FOUND,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            error_response(
+                status,
+                "api_error",
+                err.kind(),
+                liftgate_types::error::format_error_chain(&err),
+                None,
+            )
+        }
     }
 }

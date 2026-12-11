@@ -403,18 +403,6 @@ export function SignInProgress({
               )}
             </Pill>
           )}
-          {metrics.phases && (
-            <span className="lg-num text-fg-3">
-              {[
-                metrics.phases.spawn_ms != null && `spawn ${metrics.phases.spawn_ms}ms`,
-                metrics.phases.challenge_ready_ms != null && `url ${metrics.phases.challenge_ready_ms}ms`,
-                metrics.phases.token_exchange_ms != null && `token ${metrics.phases.token_exchange_ms}ms`,
-                metrics.phases.verification_ms != null && `verify ${metrics.phases.verification_ms}ms`,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </span>
-          )}
         </div>
       )}
     </div>

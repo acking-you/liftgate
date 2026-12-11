@@ -48,7 +48,7 @@ Liftgate 是运行在本机的网关，位于编码智能体（Harness）与其�
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Build** | `grok` | 你的 Grok 订阅，经官方 `grok agent stdio` |
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Bot** | `grok-bot` | Grok Bot 桌面应用或 Cursor 的登录（[说明](docs/providers.zh-CN.md#内置-provider)） |
 | <img src="assets/readme/codebuddy.svg" width="18" alt=""> | **CodeBuddy** | `codebuddy` | 你的 WorkBuddy / CodeBuddy 订阅，经官方 `codebuddy --acp`（[说明](docs/providers.zh-CN.md#codebuddyworkbuddy-套餐)） |
-| <img src="assets/readme/pi.svg" width="18" alt=""> | **Pi** | `pi` | Google AI Ultra、Copilot、Kimi、Token Plan 等 44+ 种登录，经 `pi --mode rpc` |
+| <img src="assets/readme/pi.svg" width="18" alt=""> | **Pi** | `pi` | Pi 登录的任何账号（Google AI Ultra、ChatGPT、Claude、Copilot、Token Plan、API Key），经官方 `pi --mode rpc`（[说明](docs/providers.zh-CN.md#pipi---mode-rpc)） |
 | <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> <img src="assets/readme/gemini.svg" width="18" alt=""> | **OpenAI · Anthropic · Gemini** | `openai` · `anthropic` · `gemini` | 你的 API 密钥 |
 | | **兼容端点**（vLLM、LM Studio、代理） | 自定义 id | `lg provider add <id> --driver openai --endpoint …` |
 

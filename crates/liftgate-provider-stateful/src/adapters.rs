@@ -311,7 +311,11 @@ impl StatefulDialect {
                 "stdio".to_owned(),
             ],
             Self::CodeBuddyAcp => crate::codebuddy::codebuddy_default_args(),
-            Self::PiRpc => pi_rpc_isolation_args(None),
+            // The bridge (`-e`) is added by the gateway, which writes it under its state root.
+            Self::PiRpc => crate::pi::PI_RPC_ARGS
+                .iter()
+                .map(|&a| a.to_owned())
+                .collect(),
         }
     }
 
@@ -346,94 +350,9 @@ impl StatefulDialect {
             // Whatever the binary is called: `--tools ""` and `--strict-mcp-config` keep the CLI's
             // own tools and the user's MCP servers out of every session.
             Self::CodeBuddyAcp => Self::CodeBuddyAcp.default_args(),
-            Self::PiRpc => pi_rpc_isolation_args(ensure_pi_rpc_bridge_script().as_deref()),
+            Self::PiRpc => Self::PiRpc.default_args(),
         }
     }
-}
-
-/// CLI flags turning off Pi's built-in host tools, extensions, MCP servers, skills, templates,
-/// and workspace discovery so `pi --mode rpc` acts strictly as an inference + bridged-tool session.
-pub const PI_RPC_SUPPRESSED_FLAGS: [&str; 10] = [
-    "--no-session",
-    "--no-builtin-tools",
-    "--no-extensions",
-    "--no-mcp",
-    "--no-skills",
-    "--no-prompt-templates",
-    "--no-context-files",
-    "--no-themes",
-    "--no-approve",
-    "--offline",
-];
-
-#[must_use]
-pub fn pi_rpc_isolation_args(bridge_script: Option<&Path>) -> Vec<String> {
-    let mut args = Vec::with_capacity(14);
-    args.push("--mode".to_owned());
-    args.push("rpc".to_owned());
-    // Note: keep network enabled for model catalog / OAuth token refresh at turn time; omit --offline.
-    for flag in [
-        "--no-session",
-        "--no-builtin-tools",
-        "--no-extensions",
-        "--no-mcp",
-        "--no-skills",
-        "--no-prompt-templates",
-        "--no-context-files",
-        "--no-themes",
-        "--no-approve",
-    ] {
-        args.push(flag.to_owned());
-    }
-    if let Some(script) = bridge_script {
-        args.push("-e".to_owned());
-        args.push(script.display().to_string());
-    }
-    args
-}
-
-/// Materializes Liftgate's embedded ESM tool-bridge extension inside an owner-only directory so
-/// `pi --mode rpc -e <path>` can load it safely on multi-user hosts.
-#[must_use]
-pub fn ensure_pi_rpc_bridge_script() -> Option<PathBuf> {
-    #[cfg(unix)]
-    let dir = {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        // SAFETY: `geteuid()` is a pure async-signal-safe POSIX query with no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        let d = std::env::temp_dir().join(format!("liftgate-pi-rpc-{uid}"));
-        std::fs::create_dir_all(&d).ok()?;
-        let meta = std::fs::symlink_metadata(&d).ok()?;
-        if !meta.is_dir() || meta.file_type().is_symlink() || meta.uid() != uid {
-            return None;
-        }
-        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).ok()?;
-        d
-    };
-    #[cfg(not(unix))]
-    let dir = {
-        let d = std::env::temp_dir().join("liftgate-pi-rpc");
-        std::fs::create_dir_all(&d).ok()?;
-        d
-    };
-
-    let path = dir.join(format!(
-        "bridge-{}.mjs",
-        env!("CARGO_PKG_VERSION").replace('.', "_")
-    ));
-    let expected = liftgate_pi_catalog::LIFTGATE_PI_RPC_BRIDGE_MJS.as_bytes();
-    let up_to_date = std::fs::symlink_metadata(&path)
-        .ok()
-        .is_some_and(|m| m.is_file() && !m.file_type().is_symlink())
-        && std::fs::read(&path)
-            .ok()
-            .is_some_and(|existing| existing == expected);
-    if !up_to_date {
-        let tmp = dir.join(format!("bridge-{}.tmp", std::process::id()));
-        std::fs::write(&tmp, expected).ok()?;
-        let _ = std::fs::rename(&tmp, &path);
-    }
-    Some(path)
 }
 
 mod dynamic_tools;
@@ -444,3 +363,6 @@ pub use session::*;
 
 mod events;
 use events::*;
+
+mod pi;
+pub use pi::PiSync;

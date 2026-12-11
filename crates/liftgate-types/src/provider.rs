@@ -45,6 +45,59 @@ pub const NATIVE_API_EAGER_TOOL_BUDGET_BYTES: usize = 96 * 1024;
 /// as well; this one stands in for whichever the account defaults to.
 pub const CODEBUDDY_DEFAULT_MODEL: &str = "codebuddy-default";
 
+/// The variables Pi reads provider keys, tokens and credential files from (`pi --help` and Pi's
+/// provider guide).
+pub const PI_CREDENTIAL_ENVS: &[&str] = &[
+    "AI_GATEWAY_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    "ANTHROPIC_OAUTH_TOKEN",
+    "ANT_LING_API_KEY",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_PROFILE",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AZURE_OPENAI_API_KEY",
+    "BASETEN_API_KEY",
+    "CEREBRAS_API_KEY",
+    "CLOUDFLARE_API_KEY",
+    "COPILOT_GITHUB_TOKEN",
+    "DEEPSEEK_API_KEY",
+    "FIREWORKS_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_API_KEY",
+    "GROQ_API_KEY",
+    "HF_TOKEN",
+    "KIMI_API_KEY",
+    "META_API_KEY",
+    "MINIMAX_API_KEY",
+    "MINIMAX_CN_API_KEY",
+    "MISTRAL_API_KEY",
+    "MOONSHOT_API_KEY",
+    "NVIDIA_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENCODE_API_KEY",
+    "OPENROUTER_API_KEY",
+    "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+    "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+    "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+    "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+    "RADIUS_API_KEY",
+    "TOGETHER_API_KEY",
+    "TYPESAFE_API_KEY",
+    "XAI_API_KEY",
+    "XIAOMI_API_KEY",
+    "XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+    "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+    "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+    "ZAI_API_KEY",
+    "ZAI_CODING_CN_API_KEY",
+];
+
 const _: () = assert!(
     NATIVE_API_EAGER_TOOL_BUDGET_BYTES > AGY_ACP_EAGER_TOOL_BUDGET_BYTES,
     "native Platform API tool schema budget must exceed agy acp silent-drop budget"
@@ -496,6 +549,17 @@ impl ProviderDriverKind {
             | Self::OpenAiResponses
             | Self::AnthropicMessages
             | Self::GoogleGemini => &[],
+        }
+    }
+
+    /// The credential variables the CLI reads from its environment. An instance that signs in in
+    /// a directory of its own and has no key of its own runs without them, so a key exported in
+    /// the gateway's shell never stands in for its sign-in.
+    #[must_use]
+    pub const fn credential_envs(self) -> &'static [&'static str] {
+        match self {
+            Self::PiRpc => PI_CREDENTIAL_ENVS,
+            other => other.child_api_key_envs(),
         }
     }
 

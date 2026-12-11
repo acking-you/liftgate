@@ -1175,6 +1175,44 @@ impl ProviderRegistry {
         })
     }
 
+    /// Makes `primary` and `fast` the models of `id` while it still has the ones its driver came
+    /// with: an instance whose sign-in serves other models than the driver's defaults (a Pi signed
+    /// in to Claude rather than Gemini) works without editing, and a model the person chose stays.
+    /// Whether anything changed.
+    pub fn adopt_default_models(
+        &self,
+        id: &ProviderId,
+        primary: ModelId,
+        fast: ModelId,
+    ) -> Result<bool, ProviderRegistryError> {
+        let factory = |p: &ProviderProfileConfig| {
+            p.default_model.as_str() == p.driver.default_primary_model()
+                && p.fast_model.as_ref().map(ModelId::as_str) == Some(p.driver.default_fast_model())
+                && p.title_model.as_ref().map(ModelId::as_str)
+                    == Some(p.driver.default_title_model())
+        };
+        if self
+            .profile(id)
+            .is_none_or(|p| !factory(&p) || p.default_model == primary)
+        {
+            return Ok(false);
+        }
+        self.commit(|next| {
+            let profile = next
+                .config
+                .get_mut(id)
+                .ok_or_else(|| unknown_provider(id))?;
+            // Read again under the lock: an edit made meanwhile wins.
+            if !factory(profile) {
+                return Ok(false);
+            }
+            profile.default_model = primary;
+            profile.title_model = Some(fast.clone());
+            profile.fast_model = Some(fast);
+            Ok(true)
+        })
+    }
+
     /// Replaces `id`'s stored secret with `new` (its sign-in, renewed) only while `id` still signs
     /// in with the stored secret `expected_old`: a sign-in, logout or removal since then wins.
     /// Instances sharing that sign-in (forks holding a copy of it) get `new` too. Whether `id`'s

@@ -221,7 +221,11 @@ working directory.
 | `crates/liftgate-state-file` | lenient and strict JSON state reads, owner-only atomic writes and owner-only directories |
 | `crates/liftgate-api-catalog` | every HTTP operation declared once; the agent guide, OpenAPI document, `llms.txt` and MCP tools are generated from it |
 | `crates/liftgate-mcp-gateway` | MCP JSON-RPC for `POST /mcp` and `lg mcp`: tools are the operations of the catalog, run through the gateway's own router |
-| `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer`, the stateful session pool, the `codex app-server` dialect and the `grok` / `codebuddy` ACP dialects, with CodeBuddy's quota refusals and credits |
+| `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer` (JSON-RPC 2.0 and Pi's JSONL records), the stateful session pool, the `codex app-server` dialect, the `grok` / `codebuddy` ACP dialects (with CodeBuddy's quota refusals and credits) and the `pi --mode rpc` dialect (its bridge sync, suspended tool calls and failures classed from Pi's wording) |
+| `crates/liftgate-pi-catalog` | the providers `pi auth login` signs in to, which listed Pi model serves a requested id (never Liftgate's own `agy` provider in Pi), and the bridge extension a Pi session loads; no async runtime, HTTP or I/O |
+| `crates/liftgate-login-sessions` | dashboard sign-in sessions under `<state root>/logins/` (what the page shows, never an answer), cancel marks, and the bounded `metrics.json` ledger of how sign-ins went, secrets redacted |
+| `crates/liftgate-headless-pty` | a child on a pseudo-terminal no window shows (`openpty`, Windows ConPTY), stopped with everything it started, its output bounded and decoded across reads |
+| `crates/liftgate-login-runner` | a CLI's own sign-in run headless for the dashboard: links, device codes, menus and prompts parsed into the sign-in session, the page's answers typed back from memory, typed secrets scrubbed from what is kept, and the running sign-ins answers and cancels reach |
 | `crates/liftgate-timing-wheel` | Dependency-free hierarchical index, generic reference wheel and one-shot callbacks. |
 | `crates/liftgate-task-runner` | Async group callbacks and supervised Tokio workers. |
 | `crates/liftgate-scheduler` | Recurring policies, FIFO dispatch, run tokens and bounded history over the timer index. |
@@ -237,7 +241,7 @@ working directory.
 | `crates/liftgate-server` | HTTP/SSE routes, provider-aware turn runners (`provider_runtime.rs`), ACP transport, `SessionPool`, `web_fetch`, telemetry (tool I/O ring buffer, session tool catalog, full-context capture, per-provider usage) |
 | `crates/liftgate-config-defaults` | gateway defaults and bounds shared by CLI flags and configuration validation |
 | `crates/liftgate-session-aliases` | native resume, continue and fork argument rewriting shared by the CLI parser and harness adapters |
-| `crates/liftgate-executable-path` | cross-platform executable detection, PATH expansion, canonicalization and Antigravity discovery |
+| `crates/liftgate-executable-path` | cross-platform executable detection, PATH expansion, canonicalization and Antigravity and Pi discovery |
 | `crates/liftgate-proxy-env` | outbound proxy variable names and NO_PROXY merging for loopback and gateway endpoints |
 | `crates/liftgate-display-format` | terminal formatting for sizes, durations, token counts, timestamps and progress bars |
 | `crates/liftgate-transfer-progress` | installation progress snapshots, sampled download rates and ETA |
@@ -271,7 +275,10 @@ liftgate-server            -> liftgate-provider-registry, liftgate-provider-http
                               liftgate-task-runner, liftgate-scheduler, liftgate-provider-stateful,
                               liftgate-tool-virtualizer, liftgate-tool-failures,
                               liftgate-usage-ledger, liftgate-quota-ledger, liftgate-context-capture,
-                              liftgate-media-retention
+                              liftgate-media-retention, liftgate-login-runner, liftgate-pi-catalog
+liftgate-core              -> liftgate-login-runner, liftgate-pi-catalog
+liftgate-login-runner      -> liftgate-headless-pty, liftgate-login-sessions, liftgate-state-file
+liftgate-provider-stateful -> liftgate-pi-catalog
 liftgate-provider-grok-bot -> liftgate-grok-bot-auth, liftgate-grok-bot-proto,
                               liftgate-http-transport, liftgate-provider-stateful, liftgate-route-graph,
                               liftgate-tool-parser, liftgate-tool-virtualizer

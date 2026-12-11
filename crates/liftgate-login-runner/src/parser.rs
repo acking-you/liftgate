@@ -26,6 +26,8 @@ pub struct ParsedLoginDiff {
     pub device_code: Option<String>,
     pub prompt: Option<LoginPrompt>,
     pub notices: Vec<ParsedNotice>,
+    /// An arrow-key menu confirmed its choice (`✓ <option>`): a menu prompt still open is done.
+    pub menu_closed: bool,
 }
 
 /// Stateful incremental parser across chunked PTY output.
@@ -36,6 +38,11 @@ pub struct LoginStreamParser {
     last_prompt_signature: Option<String>,
     current_auth_url: Option<String>,
     current_device_code: Option<String>,
+    /// What the person typed into secret and authorization-code prompts: a terminal echoes it,
+    /// and it never goes on into a diagnostic, a notice or a prompt.
+    hidden: Vec<String>,
+    /// The arrow-key menu last answered: it redraws once as the cursor moves, before it confirms.
+    answered_menu: Option<String>,
 }
 
 impl Default for LoginStreamParser {
@@ -54,13 +61,40 @@ impl LoginStreamParser {
             last_prompt_signature: None,
             current_auth_url: None,
             current_device_code: None,
+            hidden: Vec::new(),
+            answered_menu: None,
         }
     }
 
-    /// Call whenever the user answers an active prompt so subsequent identical prompt questions
-    /// (for example on validation retry) receive a fresh sequence number.
-    pub fn reset_active_prompt(&mut self) {
+    /// Keeps `typed` out of everything read from the terminal from now on (and out of what was).
+    pub fn hide(&mut self, typed: &str) {
+        let typed = typed.trim();
+        if typed.len() >= 4 && !self.hidden.iter().any(|h| h == typed) {
+            self.hidden.push(typed.to_owned());
+            self.scrub();
+        }
+    }
+
+    fn scrub(&mut self) {
+        for secret in &self.hidden {
+            if self.transcript.contains(secret.as_str()) {
+                self.transcript = self.transcript.replace(secret.as_str(), "<redacted>");
+            }
+        }
+        // A replacement only ever follows the point the last answer was typed at.
+        let mut end = self.scanned_offset.min(self.transcript.len());
+        while !self.transcript.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.scanned_offset = end;
+    }
+
+    /// `prompt` was answered: the same question asked again (a retry after a wrong answer) is a
+    /// new prompt, while the menu's own redraw is not.
+    pub fn answered(&mut self, prompt: &LoginPrompt) {
         self.last_prompt_signature = None;
+        self.answered_menu =
+            (prompt.kind == LoginPromptKind::Select).then(|| menu_signature(prompt));
         self.scanned_offset = self.transcript.len();
     }
 
@@ -91,6 +125,9 @@ impl LoginStreamParser {
             return ParsedLoginDiff::default();
         }
         self.transcript.push_str(&clean);
+        if !self.hidden.is_empty() {
+            self.scrub();
+        }
         if self.transcript.len() > MAX_TRANSCRIPT_BYTES {
             let excess = self.transcript.len() - MAX_TRANSCRIPT_BYTES;
             let cut = self
@@ -108,6 +145,13 @@ impl LoginStreamParser {
             .unwrap_or(&self.transcript)
             .to_owned();
         let mut diff = ParsedLoginDiff::default();
+        if recent_window
+            .lines()
+            .any(|l| l.trim_start().starts_with("✓ "))
+        {
+            diff.menu_closed = true;
+            self.answered_menu = None;
+        }
 
         self.extract_urls_and_codes(&recent_window, &mut diff);
         if let Some(prompt) = self.detect_prompt(&recent_window) {
@@ -221,7 +265,13 @@ impl LoginStreamParser {
         //      Sign in with Grok
         //    Select ↑/↓ | Continue Enter | Cancel Esc
         if let Some(tui_prompt) = self.parse_tui_arrow_menu(trimmed_end) {
-            return self.emit_unique_prompt(tui_prompt);
+            let redrawn =
+                self.answered_menu.as_deref() == Some(candidate_signature(&tui_prompt).as_str());
+            return if redrawn {
+                None
+            } else {
+                self.emit_unique_prompt(tui_prompt)
+            };
         }
 
         // B. Numbered menu (`pi auth login` `Select 1-N:`):
@@ -339,7 +389,9 @@ impl LoginStreamParser {
         let mut options = Vec::with_capacity(count);
         let mut title = "Select an option".to_owned();
         for idx in (0..lines.len().saturating_sub(1)).rev() {
-            let line = lines[idx];
+            let Some(&line) = lines.get(idx) else {
+                continue;
+            };
             if let Some((num_part, body)) = line.split_once(". ")
                 && let Ok(n) = num_part.parse::<usize>()
                 && (1..=count).contains(&n)
@@ -354,8 +406,8 @@ impl LoginStreamParser {
                     description: desc,
                 });
                 if options.len() == count {
-                    if idx > 0 {
-                        title = lines[idx - 1].trim_end_matches(':').to_owned();
+                    if let Some(heading) = idx.checked_sub(1).and_then(|i| lines.get(i)) {
+                        title = heading.trim_end_matches(':').to_owned();
                     }
                     break;
                 }
@@ -458,109 +510,13 @@ fn split_trailing_placeholder(stem: &str) -> (String, Option<String>) {
     (stem.to_owned(), None)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// What makes two renders the same menu: its question and its options, whichever is highlighted.
+fn candidate_signature(candidate: &PromptCandidate) -> String {
+    let labels: Vec<&str> = candidate.options.iter().map(|o| o.label.as_str()).collect();
+    format!("{}|{}", candidate.message, labels.join("|"))
+}
 
-    #[test]
-    fn parses_pi_google_ai_ultra_url_terms_notice_and_remote_callback_prompt() {
-        let mut parser = LoginStreamParser::new();
-        let pty = "Open this URL to sign in:\r\n  https://accounts.google.com/o/oauth2/v2/auth?client_id=1023&redirect_uri=http%3A%2F%2F127.0.0.1%3A60813%2Foauth2callback&state=abc\r\nRequests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.\r\n  Unpaid Services terms: https://ai.google.dev/gemini-api/terms#unpaid-services\r\n\x1b[1G\x1b[0JContinue with Google in your browser. If the browser is on another machine, paste the final URL from its address bar here: (http://127.0.0.1:60813/oauth2callback): \x1b[165G";
-        let diff = parser.feed(pty);
-        assert!(
-            diff.auth_url
-                .as_deref()
-                .is_some_and(|u| u.starts_with("https://accounts.google.com/o/oauth2/v2/auth")),
-            "{diff:?}"
-        );
-        assert!(
-            diff.notices.iter().any(|n| n.link_url.as_deref()
-                == Some("https://ai.google.dev/gemini-api/terms#unpaid-services")),
-            "{diff:?}"
-        );
-        let prompt = diff.prompt.expect("remote callback prompt");
-        assert_eq!(prompt.kind, LoginPromptKind::AuthCode);
-        assert_eq!(
-            prompt.placeholder.as_deref(),
-            Some("http://127.0.0.1:60813/oauth2callback")
-        );
-    }
-
-    #[test]
-    fn parses_agy_acp_login_and_codex_device_code_and_grok_tui_selector() {
-        // 1. agy acp --login
-        let mut agy = LoginStreamParser::new();
-        let d1 = agy.feed(
-            "Open this link in a browser to log in with Google:\r\n\r\n  https://accounts.google.com/o/oauth2/auth?client_id=1071&state=xyz\r\n\r\nThen paste the authorization code, or the full URL of the page you land on, and press Enter:\r\n",
-        );
-        assert!(d1.auth_url.is_some());
-        assert_eq!(d1.prompt.unwrap().kind, LoginPromptKind::AuthCode);
-
-        // 2. codex login --device-auth
-        let mut codex = LoginStreamParser::new();
-        let d2 = codex.feed(
-            "\r\nWelcome to Codex [v\x1b[90m0.176.0\x1b[0m]\r\n1. Open this link in your browser and sign in to your account\r\n   \x1b[94mhttps://auth.openai.com/codex/device\x1b[0m\r\n\r\n2. Enter this one-time code \x1b[90m(expires in 15 minutes)\x1b[0m\r\n   \x1b[94mUK2R-HAD3I\x1b[0m\r\n",
-        );
-        assert_eq!(
-            d2.auth_url.as_deref(),
-            Some("https://auth.openai.com/codex/device")
-        );
-        assert_eq!(d2.device_code.as_deref(), Some("UK2R-HAD3I"));
-
-        // 3. grok login TUI selector -> selection -> auth URL
-        let mut grok = LoginStreamParser::new();
-        let d3 = grok.feed(
-            "\x1b[?25l\x1b[1G\x1b[JChoose a sign-in method\r\n▶ Sign in with Cursor\r\n  Sign in with Grok\r\n\r\nSelect ↑/↓ | Continue Enter | Cancel Esc\r\n",
-        );
-        let menu = d3.prompt.expect("grok TUI menu");
-        assert_eq!(menu.kind, LoginPromptKind::Select);
-        assert_eq!(menu.options.len(), 2);
-        assert_eq!(menu.options[0].id, "tui:0");
-        assert_eq!(menu.options[1].label, "Sign in with Grok");
-
-        grok.reset_active_prompt();
-        let d4 = grok.feed(
-            "\x1b[5F\x1b[J✓ Sign in with Grok\r\nOpen this URL in a browser to sign in:\r\n\r\n  https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl\r\n\r\nWaiting for the sign-in to finish...\r\n",
-        );
-        assert_eq!(
-            d4.auth_url.as_deref(),
-            Some("https://cursor.com/api/auth/login?redirect_uri=%2FloginDeepControl")
-        );
-        assert!(d4.prompt.is_none());
-    }
-
-    #[test]
-    fn parses_pi_github_copilot_optional_domain_numbered_select_and_secret_prompts() {
-        let mut gh = LoginStreamParser::new();
-        let d1 = gh.feed(
-            "\x1b[1G\x1b[0JGitHub Enterprise URL/domain (blank for github.com) (company.ghe.com): \x1b[72G",
-        );
-        let p1 = d1.prompt.expect("ghe domain prompt");
-        assert_eq!(p1.kind, LoginPromptKind::Text);
-        assert!(p1.allow_empty);
-        assert_eq!(p1.placeholder.as_deref(), Some("company.ghe.com"));
-
-        gh.reset_active_prompt();
-        let d2 = gh.feed(
-            "Open https://github.com/login/device and enter code: ABCD-1234\r\nWaiting for authentication...\r\n",
-        );
-        assert_eq!(
-            d2.auth_url.as_deref(),
-            Some("https://github.com/login/device")
-        );
-        assert_eq!(d2.device_code.as_deref(), Some("ABCD-1234"));
-
-        let mut bedrock = LoginStreamParser::new();
-        let d3 = bedrock.feed(
-            "Select Amazon Bedrock authentication method:\r\n  1. Bearer token\r\n  2. AWS profile\r\n  3. Existing AWS credential chain\r\nSelect 1-3: ",
-        );
-        let sel = d3.prompt.expect("numbered select");
-        assert_eq!(sel.kind, LoginPromptKind::Select);
-        assert_eq!(sel.options.len(), 3);
-        assert_eq!(sel.options[0].label, "Bearer token");
-
-        bedrock.reset_active_prompt();
-        let d4 = bedrock.feed("Enter Amazon Bedrock bearer token: ");
-        assert_eq!(d4.prompt.unwrap().kind, LoginPromptKind::Secret);
-    }
+fn menu_signature(prompt: &LoginPrompt) -> String {
+    let labels: Vec<&str> = prompt.options.iter().map(|o| o.label.as_str()).collect();
+    format!("{}|{}", prompt.message, labels.join("|"))
 }

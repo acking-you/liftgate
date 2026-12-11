@@ -33,6 +33,7 @@ lg provider                      # providers, readiness and the default (★)
 lg cc -P grok                    # this Claude Code session on your Grok plan (grok = grok-acp)
 lg provider login openai         # store an API key (hidden prompt) and test it
 lg provider login codebuddy      # sign in to your WorkBuddy / CodeBuddy plan (codebuddy CLI /login)
+lg provider login pi --pi-provider anthropic   # sign Pi in to a provider (`pi auth login`); lg cx -P pi
 lg cx -P openai@passthrough      # Codex on OpenAI, context forwarded verbatim
 lg provider use anthropic        # default for new sessions; running ones stay put
 

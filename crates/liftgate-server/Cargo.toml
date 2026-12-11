@@ -38,6 +38,7 @@ liftgate-routing = { workspace = true }
 liftgate-api-catalog = { workspace = true }
 liftgate-mcp-gateway = { workspace = true }
 liftgate-login-sessions = { workspace = true }
+liftgate-state-file = { workspace = true }
 liftgate-login-runner = { workspace = true }
 liftgate-pi-catalog = { workspace = true }
 liftgate-provider-stateful = { workspace = true }

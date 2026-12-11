@@ -2,6 +2,7 @@
 
 pub mod adapters;
 pub mod codebuddy;
+pub mod pi;
 pub use liftgate_process_group as job;
 pub mod pool;
 pub mod stdio_rpc;

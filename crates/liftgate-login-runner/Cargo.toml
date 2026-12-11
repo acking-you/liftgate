@@ -1,6 +1,6 @@
 [package]
 name = "liftgate-login-runner"
-description = "Headless Web UI login stream parser and interactive PTY session driver for Liftgate"
+description = "Runs a CLI's own sign-in headless for the dashboard, relaying its prompts and the answers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,9 +10,9 @@ repository.workspace = true
 [dependencies]
 liftgate-headless-pty = { workspace = true }
 liftgate-login-sessions = { workspace = true }
+liftgate-state-file = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "sync", "time", "rt"] }
-uuid = { workspace = true }
 
 [dev-dependencies]
 liftgate-types = { workspace = true }

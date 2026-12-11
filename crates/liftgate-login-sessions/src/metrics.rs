@@ -10,6 +10,16 @@ use serde::{Deserialize, Serialize};
 use crate::{DIR, LoginMethodKind, LoginSessionId, LoginState, LoginStatus, now_unix_ms};
 
 const METRICS_FILE: &str = "metrics.json";
+
+/// Why an attempt was not recorded.
+#[derive(Debug, thiserror::Error)]
+pub enum MetricsError {
+    /// The ledger exists but cannot be read; it is left as it is.
+    #[error("the sign-in metrics ledger cannot be read")]
+    Read(#[from] liftgate_state_file::StateFileError),
+    #[error("the sign-in metrics ledger cannot be written")]
+    Write(#[from] PersistError),
+}
 static METRICS_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const MAX_METRICS_FILE_BYTES: u64 = 1024 * 1024;
 /// Maximum number of recent sign-in attempt records retained in `metrics.json`.
@@ -274,18 +284,13 @@ fn metrics_path(state_root: &Path) -> PathBuf {
     state_root.join(DIR).join(METRICS_FILE)
 }
 
-fn load_metrics_file(state_root: &Path) -> PersistedMetricsFile {
-    let path = metrics_path(state_root);
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return PersistedMetricsFile::default();
-    };
-    if meta.len() > MAX_METRICS_FILE_BYTES {
-        return PersistedMetricsFile::default();
-    }
-    let Ok(bytes) = std::fs::read(path) else {
-        return PersistedMetricsFile::default();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+/// The ledger: empty when there is none yet. One that cannot be read (damaged, or larger than any
+/// the gateway writes) is an error, so a new record never replaces the history it holds.
+fn read_metrics_file(state_root: &Path) -> Result<PersistedMetricsFile, MetricsError> {
+    Ok(
+        liftgate_state_file::read_json_bounded(&metrics_path(state_root), MAX_METRICS_FILE_BYTES)?
+            .unwrap_or_default(),
+    )
 }
 
 fn bump_outcome(file: &mut PersistedMetricsFile, state: LoginState, delta: i64) {
@@ -312,14 +317,14 @@ pub fn record_attempt(
     state_root: &Path,
     id: &LoginSessionId,
     status: &LoginStatus,
-) -> Result<(), PersistError> {
+) -> Result<(), MetricsError> {
     if !status.state.is_final() {
         return Ok(());
     }
     let _guard = METRICS_WRITE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut file = load_metrics_file(state_root);
+    let mut file = read_metrics_file(state_root)?;
     let mut metrics = status.metrics.clone();
     if metrics.finished_at_unix_ms.is_none() {
         metrics.mark_finished();
@@ -358,13 +363,14 @@ pub fn record_attempt(
         }
     }
 
-    write_json_private(&metrics_path(state_root), &file)
+    write_json_private(&metrics_path(state_root), &file)?;
+    Ok(())
 }
 
 /// Reads and summarizes `<state_root>/logins/metrics.json` for dashboard & diagnostic queries.
 #[must_use]
 pub fn metrics_report(state_root: &Path) -> LoginMetricsReport {
-    let file = load_metrics_file(state_root);
+    let file = read_metrics_file(state_root).unwrap_or_default();
     let non_cancelled = file
         .ready_count
         .saturating_add(file.disabled_count)
@@ -625,7 +631,7 @@ pub fn sanitize_diagnostic(raw: &str) -> String {
 }
 
 fn redact_token(token: &str) -> String {
-    let clean = token.trim_matches(['"', '\'', ',', ';', '(', ')']);
+    let clean = token.trim_matches(['"', '\'', ',', ';', '(', ')', '[', ']']);
     let lower = clean.to_ascii_lowercase();
     for prefix in [
         "sk-",
@@ -634,9 +640,14 @@ fn redact_token(token: &str) -> String {
         "gho_",
         "ghu_",
         "ghp_",
+        "ghs_",
         "github_pat_",
         "xai-",
         "aiza",
+        "akia",
+        "eyj",
+        "ya29.",
+        "1//",
     ] {
         if lower.starts_with(prefix) && clean.len() > prefix.len() + 3 {
             return format!("{prefix}<redacted>");
@@ -649,6 +660,9 @@ fn redact_token(token: &str) -> String {
         "client_secret=",
         "id_token=",
         "api_key=",
+        "token=",
+        "secret=",
+        "password=",
     ] {
         if lower.contains(param) {
             if let Ok(mut parsed) = url::Url::parse(clean) {
@@ -656,7 +670,7 @@ fn redact_token(token: &str) -> String {
                     .query_pairs()
                     .map(|(k, v)| {
                         let kl = k.to_ascii_lowercase();
-                        if matches!(
+                        let secret = matches!(
                             kl.as_str(),
                             "code"
                                 | "access_token"
@@ -665,11 +679,15 @@ fn redact_token(token: &str) -> String {
                                 | "id_token"
                                 | "api_key"
                                 | "token"
-                        ) {
-                            (k.into_owned(), "<redacted>".to_owned())
+                                | "secret"
+                                | "password"
+                        );
+                        let v = if secret {
+                            "<redacted>".to_owned()
                         } else {
-                            (k.into_owned(), v.into_owned())
-                        }
+                            v.into_owned()
+                        };
+                        (k.into_owned(), v)
                     })
                     .collect();
                 parsed.query_pairs_mut().clear().extend_pairs(pairs);
@@ -678,5 +696,19 @@ fn redact_token(token: &str) -> String {
             return "<redacted-param>".to_owned();
         }
     }
+    if looks_like_credential(clean) {
+        return "<redacted>".to_owned();
+    }
     token.to_owned()
+}
+
+/// A long run of key characters with both letters and digits: an API key or token of a shape the
+/// prefixes above do not know.
+fn looks_like_credential(word: &str) -> bool {
+    word.len() >= 32
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        && word.bytes().any(|b| b.is_ascii_digit())
+        && word.bytes().any(|b| b.is_ascii_alphabetic())
 }

@@ -48,6 +48,7 @@ pub fn resolve_pi_command(explicit: Option<&Path>) -> Result<ResolvedCommand, Ha
         missing_install_hint: "install Pi (`npm install -g @earendil-works/pi-coding-agent` or `npm install -g @mariozechner/pi-coding-agent`) or pass `--pi-bin <path>`",
         unix_bin_name: "pi",
         unix_home_rel_paths: &[
+            &[".pi", "agent", "bin", "pi"],
             &[".local", "bin", "pi"],
             &[".bun", "bin", "pi"],
             &[".npm-global", "bin", "pi"],
@@ -73,6 +74,7 @@ pub fn resolve_pi_command(explicit: Option<&Path>) -> Result<ResolvedCommand, Ha
 fn windows_pi_exe_candidates() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Ok(home) = user_home_dir() {
+        out.push(home.join(".pi").join("agent").join("bin").join("pi.exe"));
         out.push(home.join(".bun").join("bin").join("pi.exe"));
         out.push(home.join(".local").join("bin").join("pi.exe"));
         out.push(home.join("scoop").join("shims").join("pi.exe"));

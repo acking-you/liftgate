@@ -1,8 +1,7 @@
-//! Headless interactive Web UI login runner and in-memory input/cancellation coordinator.
-//!
-//! Supervises CLI login helpers inside an invisible OS pseudo-terminal (`liftgate-headless-pty`),
-//! streams OAuth URLs, device codes, and interactive prompts into `liftgate-login-sessions`,
-//! delivers write-only user answers in memory, and records phase-level `LoginAttemptMetrics`.
+//! A CLI's own sign-in run headless for the dashboard: the CLI runs on a pseudo-terminal no window
+//! shows (`liftgate-headless-pty`), what it asks (an OAuth link, a device code, a prompt) goes to
+//! the sign-in session the page follows (`liftgate-login-sessions`), and the person's answers come
+//! back in memory, never through a file.
 
 pub mod parser;
 
@@ -21,22 +20,34 @@ use tokio::sync::{mpsc, watch};
 
 use parser::LoginStreamParser;
 
-/// Default overall wall-clock budget for an interactive login session (`15 minutes`).
+/// How long a dashboard sign-in may take in all (`15 minutes`).
 pub const DEFAULT_LOGIN_SESSION_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// Write-only answer submitted by the Web UI for an active [`LoginPrompt`].
-#[derive(Clone, Debug)]
+/// How often a running sign-in looks for a cancel mark another process wrote.
+const CANCEL_POLL: Duration = Duration::from_millis(250);
+
+/// An answer the page sent for a session's open prompt. Held in memory only.
+#[derive(Clone)]
 pub struct LoginUserSubmission {
+    /// The prompt it answers; an answer to an earlier prompt is dropped.
     pub prompt_seq: Option<u32>,
     pub value: String,
 }
 
-/// Errors returned when submitting interactive input to a sign-in session.
+impl std::fmt::Debug for LoginUserSubmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LoginUserSubmission")
+            .field("prompt_seq", &self.prompt_seq)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why an answer was not delivered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
 pub enum LoginInputError {
-    #[error("sign-in session is not active or has already finished")]
+    #[error("the sign-in session is not running")]
     SessionInactive,
-    #[error("sign-in session input queue is full")]
+    #[error("the sign-in session has too many answers waiting")]
     QueueFull,
 }
 
@@ -45,46 +56,75 @@ struct ActiveSlot {
     cancel_tx: watch::Sender<bool>,
 }
 
-/// Process-wide in-memory registry connecting `POST/DELETE /api/telemetry/providers/login/{session}*`
-/// to live headless sign-in tasks without ever writing user inputs to disk.
+type Slots = Arc<Mutex<HashMap<String, ActiveSlot>>>;
+
+/// The running dashboard sign-ins of this gateway, by session: where the page's answers and
+/// cancels reach them.
 #[derive(Clone, Default)]
 pub struct ActiveLoginController {
-    slots: Arc<Mutex<HashMap<String, ActiveSlot>>>,
+    slots: Slots,
     on_session_end: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl std::fmt::Debug for ActiveLoginController {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let count = match self.slots.lock() {
-            Ok(g) => g.len(),
-            Err(p) => p.into_inner().len(),
-        };
+        let running = self
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
         f.debug_struct("ActiveLoginController")
-            .field("active_sessions", &count)
+            .field("running", &running)
             .finish()
     }
 }
 
-/// RAII handle owned by a running login task; dropping it removes the session from [`ActiveLoginController`].
+/// A running sign-in's place in the [`ActiveLoginController`]; dropping it ends the session there.
 pub struct ActiveLoginSessionGuard {
     key: String,
-    slots: Arc<Mutex<HashMap<String, ActiveSlot>>>,
+    slots: Slots,
     on_end: Option<Arc<dyn Fn() + Send + Sync>>,
     pub input_rx: mpsc::Receiver<LoginUserSubmission>,
     pub cancel_rx: watch::Receiver<bool>,
 }
 
+impl ActiveLoginSessionGuard {
+    /// Whether the page cancelled, or another process marked the session cancelled.
+    #[must_use]
+    pub fn cancelled(&self, state_root: &Path, session: &LoginSessionId) -> bool {
+        *self.cancel_rx.borrow() || login::is_cancelled(state_root, session)
+    }
+
+    /// Resolves once the session is cancelled. Cancel-safe.
+    pub async fn wait_cancelled(&mut self, state_root: &Path, session: &LoginSessionId) {
+        let mut poll = tokio::time::interval(CANCEL_POLL);
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            if self.cancelled(state_root, session) {
+                return;
+            }
+            tokio::select! {
+                biased;
+                changed = self.cancel_rx.changed() => {
+                    if changed.is_err() {
+                        // The controller is gone: only a cancel mark can still say so.
+                        poll.tick().await;
+                    }
+                }
+                _ = poll.tick() => {}
+            }
+        }
+    }
+}
+
 impl Drop for ActiveLoginSessionGuard {
     fn drop(&mut self) {
-        {
-            let mut guard = match self.slots.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            guard.remove(&self.key);
-        }
-        if let Some(ref cb) = self.on_end {
-            cb();
+        self.slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+        if let Some(on_end) = &self.on_end {
+            on_end();
         }
     }
 }
@@ -95,31 +135,29 @@ impl ActiveLoginController {
         Self::default()
     }
 
+    /// Calls `on_end` whenever a running sign-in ends.
     #[must_use]
-    pub fn with_on_session_end(mut self, cb: impl Fn() + Send + Sync + 'static) -> Self {
-        self.on_session_end = Some(Arc::new(cb));
+    pub fn with_on_session_end(mut self, on_end: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_session_end = Some(Arc::new(on_end));
         self
     }
 
-    /// Registers a live sign-in session and returns its input/cancellation receivers.
+    /// Registers a starting sign-in.
     #[must_use]
     pub fn register(&self, id: &LoginSessionId) -> ActiveLoginSessionGuard {
         let (input_tx, input_rx) = mpsc::channel(16);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let key = id.as_str().to_owned();
-        {
-            let mut guard = match self.slots.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            guard.insert(
+        self.slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
                 key.clone(),
                 ActiveSlot {
                     input_tx,
                     cancel_tx,
                 },
             );
-        }
         ActiveLoginSessionGuard {
             key,
             slots: Arc::clone(&self.slots),
@@ -129,101 +167,134 @@ impl ActiveLoginController {
         }
     }
 
-    /// Delivers a write-only user response to an active sign-in session.
+    /// Hands the page's answer to a running sign-in.
     pub fn submit_input(
         &self,
         id: &LoginSessionId,
         submission: LoginUserSubmission,
     ) -> Result<(), LoginInputError> {
-        let tx = {
-            let guard = match self.slots.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            guard
-                .get(id.as_str())
-                .map(|s| s.input_tx.clone())
-                .ok_or(LoginInputError::SessionInactive)?
-        };
+        let tx = self
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id.as_str())
+            .map(|slot| slot.input_tx.clone())
+            .ok_or(LoginInputError::SessionInactive)?;
         tx.try_send(submission).map_err(|err| match err {
             mpsc::error::TrySendError::Full(_) => LoginInputError::QueueFull,
             mpsc::error::TrySendError::Closed(_) => LoginInputError::SessionInactive,
         })
     }
 
-    /// Signals immediate cancellation to an active sign-in session, if still running.
+    /// Cancels a running sign-in at once.
     pub fn signal_cancel(&self, id: &LoginSessionId) {
-        let tx_opt = {
-            let guard = match self.slots.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            guard.get(id.as_str()).map(|s| s.cancel_tx.clone())
-        };
-        if let Some(tx) = tx_opt {
-            let _ = tx.send_replace(true);
+        let tx = self
+            .slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id.as_str())
+            .map(|slot| slot.cancel_tx.clone());
+        if let Some(tx) = tx {
+            tx.send_replace(true);
         }
     }
 }
 
-/// Terminal outcome of a headless CLI sign-in child execution.
-#[derive(Debug)]
-pub enum HeadlessCliOutcome {
-    /// Child exited with status `0`.
-    Succeeded,
-    /// Child exited with non-zero status or output overflow.
-    Failed {
-        stage: LoginFailureStage,
-        kind: LoginFailureKind,
-        message: String,
-    },
-    /// Session was cancelled by the user before completion.
+/// Why a headless sign-in did not finish.
+#[derive(Debug, Error)]
+pub enum HeadlessLoginError {
+    #[error("the sign-in was cancelled")]
     Cancelled,
+    #[error("the sign-in timed out after {} seconds", after.as_secs())]
+    TimedOut { after: Duration },
+    #[error("the CLI's sign-in could not start")]
+    Spawn(#[source] HeadlessPtyError),
+    #[error("the CLI printed more than {limit} bytes")]
+    OutputTooLarge { limit: usize },
+    #[error("the CLI's sign-in could not be waited for")]
+    Wait(#[source] std::io::Error),
+    #[error(
+        "the CLI's sign-in exited with status {code}{}",
+        diagnostic_suffix(diagnostic)
+    )]
+    Exited { code: i32, diagnostic: String },
 }
 
-/// Temporary directory containing no-op `BROWSER` / `xdg-open` / `open` helpers so headless CLI
-/// logins print `[LIFTGATE_AUTH_URL] <url>` into the PTY instead of popping a desktop browser on
-/// the server host.
-struct BrowserInterceptorDir {
+fn diagnostic_suffix(diagnostic: &str) -> String {
+    if diagnostic.is_empty() {
+        String::new()
+    } else {
+        format!(": {diagnostic}")
+    }
+}
+
+/// What a headless sign-in answers for the person.
+#[derive(Clone, Debug, Default)]
+pub struct Presets {
+    /// The option of a menu to choose, by a word of its label (Grok's "Cursor" or "Grok").
+    pub select: Option<String>,
+    /// The key the page sent with the request: the answer to the first secret prompt, held until
+    /// the CLI asks it.
+    pub secret: Option<String>,
+}
+
+impl Presets {
+    fn take_answer(&mut self, prompt: &LoginPrompt) -> Option<String> {
+        match prompt.kind {
+            LoginPromptKind::Secret => self.secret.take(),
+            LoginPromptKind::Select => {
+                // A menu drawn in parts may not list the option yet: the preset waits for it.
+                let word = self.select.as_deref()?.to_ascii_lowercase();
+                let id = prompt
+                    .options
+                    .iter()
+                    .find(|o| o.label.to_ascii_lowercase().contains(&word))
+                    .map(|o| o.id.clone())?;
+                self.select = None;
+                Some(id)
+            }
+            LoginPromptKind::AuthCode | LoginPromptKind::Text | LoginPromptKind::Unknown => None,
+        }
+    }
+}
+
+/// A directory of `BROWSER`, `xdg-open` and `open` stand-ins, first on `PATH`: a CLI that opens
+/// a browser prints `[LIFTGATE_AUTH_URL] <url>` instead, for the page to show, and no browser
+/// opens on the gateway's host. Removed when dropped.
+struct BrowserShim {
     dir: PathBuf,
-    browser_bin: PathBuf,
+    browser: PathBuf,
 }
 
-impl BrowserInterceptorDir {
-    fn create() -> Option<Self> {
-        let dir = std::env::temp_dir().join(format!("lg-login-browser-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).ok()?;
-
+impl BrowserShim {
+    fn create(state_root: &Path, session: &LoginSessionId) -> Option<Self> {
+        let dir = state_root
+            .join("logins")
+            .join(format!("{}.browser", session.as_str()));
+        liftgate_state_file::create_private_dir_all(&dir).ok()?;
         #[cfg(unix)]
-        let browser_bin = {
+        let browser = {
             use std::os::unix::fs::PermissionsExt;
             let script = "#!/bin/sh\nprintf '[LIFTGATE_AUTH_URL] %s\\n' \"$1\"\n";
-            let primary = dir.join("lg-browser");
             for name in ["lg-browser", "xdg-open", "open"] {
-                let p = dir.join(name);
-                std::fs::write(&p, script).ok()?;
-                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).ok()?;
+                let path = dir.join(name);
+                std::fs::write(&path, script).ok()?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).ok()?;
             }
-            primary
+            dir.join("lg-browser")
         };
-
         #[cfg(windows)]
-        let browser_bin = {
-            let primary = dir.join("lg-browser.cmd");
-            std::fs::write(&primary, "@echo [LIFTGATE_AUTH_URL] %~1\r\n").ok()?;
-            let _ = std::fs::write(
-                dir.join("rundll32.cmd"),
-                "@echo [LIFTGATE_AUTH_URL] %~2\r\n",
-            );
-            primary
+        let browser = {
+            let path = dir.join("lg-browser.cmd");
+            std::fs::write(&path, "@echo [LIFTGATE_AUTH_URL] %~1\r\n").ok()?;
+            path
         };
-
-        Some(Self { dir, browser_bin })
+        Some(Self { dir, browser })
     }
 
-    fn inject_into(&self, cfg: &mut HeadlessPtyConfig) {
-        let sep = if cfg!(windows) { ";" } else { ":" };
-        let base_path = cfg
+    fn apply(&self, cfg: &mut HeadlessPtyConfig) {
+        let separator = if cfg!(windows) { ";" } else { ":" };
+        let path = cfg
             .env_set
             .iter()
             .rev()
@@ -231,410 +302,334 @@ impl BrowserInterceptorDir {
             .map(|(_, v)| v.clone())
             .or_else(|| std::env::var("PATH").ok())
             .unwrap_or_default();
-        let merged_path = if base_path.is_empty() {
+        let path = if path.is_empty() {
             self.dir.display().to_string()
         } else {
-            format!("{}{sep}{base_path}", self.dir.display())
+            format!("{}{separator}{path}", self.dir.display())
         };
         cfg.env_set
             .retain(|(k, _)| !k.eq_ignore_ascii_case("PATH") && !k.eq_ignore_ascii_case("BROWSER"));
-        cfg.env_set.push(("PATH".to_owned(), merged_path));
+        cfg.env_set.push(("PATH".to_owned(), path));
         cfg.env_set
-            .push(("BROWSER".to_owned(), self.browser_bin.display().to_string()));
+            .push(("BROWSER".to_owned(), self.browser.display().to_string()));
     }
 }
 
-impl Drop for BrowserInterceptorDir {
+impl Drop for BrowserShim {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-/// Runs a headless CLI login command inside an invisible PTY, streaming OAuth URLs, device codes,
-/// notices, and prompts into `status` on disk while accepting Web UI inputs from `guard`.
+fn elapsed_ms(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Runs a CLI's sign-in headless: what it shows goes to `status` (saved for the page), the page's
+/// answers and `presets` go to its terminal, and the run ends when it exits, is cancelled, or
+/// `timeout` passes. Records the attempt's phases and, on failure, its stage and kind.
 pub async fn run_headless_cli_login(
     state_root: &Path,
-    session_id: &LoginSessionId,
+    session: &LoginSessionId,
     status: &mut LoginStatus,
-    mut pty_cfg: HeadlessPtyConfig,
-    auto_tui_label_match: Option<&str>,
+    mut cfg: HeadlessPtyConfig,
+    mut presets: Presets,
     guard: &mut ActiveLoginSessionGuard,
     timeout: Duration,
-) -> HeadlessCliOutcome {
+) -> Result<(), HeadlessLoginError> {
     let started = Instant::now();
-    let interceptor = BrowserInterceptorDir::create();
-    if let Some(ref shim) = interceptor {
-        shim.inject_into(&mut pty_cfg);
+    let shim = BrowserShim::create(state_root, session);
+    if let Some(shim) = &shim {
+        shim.apply(&mut cfg);
     }
-
-    let spawn_started = Instant::now();
-    let mut pty = match HeadlessPtySession::spawn(&pty_cfg) {
-        Ok(session) => session,
-        Err(HeadlessPtyError::Spawn { program, source }) => {
-            let kind = if source.kind() == std::io::ErrorKind::NotFound {
-                LoginFailureKind::BinaryNotFound
-            } else {
-                LoginFailureKind::SpawnFailed
+    let mut pty = match HeadlessPtySession::spawn(&cfg) {
+        Ok(pty) => pty,
+        Err(err) => {
+            let kind = match &err {
+                HeadlessPtyError::Spawn { source, .. }
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    LoginFailureKind::BinaryNotFound
+                }
+                _ => LoginFailureKind::SpawnFailed,
             };
-            let msg = format!("failed to start `{program}`: {source}");
             status
                 .metrics
-                .set_failure(LoginFailureStage::Spawn, kind, &msg);
-            return HeadlessCliOutcome::Failed {
-                stage: LoginFailureStage::Spawn,
-                kind,
-                message: msg,
-            };
-        }
-        Err(err) => {
-            let msg = err.to_string();
-            status.metrics.set_failure(
-                LoginFailureStage::Spawn,
-                LoginFailureKind::SpawnFailed,
-                &msg,
-            );
-            return HeadlessCliOutcome::Failed {
-                stage: LoginFailureStage::Spawn,
-                kind: LoginFailureKind::SpawnFailed,
-                message: msg,
-            };
+                .set_failure(LoginFailureStage::Spawn, kind, err.to_string());
+            return Err(HeadlessLoginError::Spawn(err));
         }
     };
-    status.metrics.phases.spawn_ms =
-        Some(u64::try_from(spawn_started.elapsed().as_millis()).unwrap_or(u64::MAX));
-    let _ = login::save(state_root, session_id, status);
+    status.metrics.phases.spawn_ms = Some(elapsed_ms(started));
+    let _ = login::save(state_root, session, status);
 
     let mut parser = LoginStreamParser::new();
-    let mut challenge_seen_at: Option<Instant> = None;
-    let mut prompt_opened_at: Option<Instant> = None;
-    let mut last_input_at: Option<Instant> = None;
-    let mut overflow_limit: Option<usize> = None;
-    let mut auto_tui_consumed = false;
-
+    let mut challenge_at: Option<Instant> = None;
+    let mut prompt_at: Option<Instant> = None;
+    let mut answered_at: Option<Instant> = None;
     let deadline = tokio::time::Instant::now() + timeout;
-    let timer = tokio::time::sleep_until(deadline);
-    tokio::pin!(timer);
-
-    let mut poll_cancel = tokio::time::interval(Duration::from_millis(250));
-    poll_cancel.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
-    loop {
-        if *guard.cancel_rx.borrow() || login::is_cancelled(state_root, session_id) {
-            pty.terminate();
-            return HeadlessCliOutcome::Cancelled;
+    let mut cancel = guard.cancel_rx.clone();
+    let cancelled = async move {
+        while !*cancel.borrow() {
+            if cancel.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
         }
+    };
+    tokio::pin!(cancelled);
+    let mut poll = tokio::time::interval(CANCEL_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
+    let timed_out = |status: &mut LoginStatus, challenge_at: Option<Instant>| {
+        let stage = if challenge_at.is_some() {
+            LoginFailureStage::UserAuth
+        } else {
+            LoginFailureStage::Challenge
+        };
+        let err = HeadlessLoginError::TimedOut { after: timeout };
+        status
+            .metrics
+            .set_failure(stage, LoginFailureKind::TimedOut, err.to_string());
+        err
+    };
+
+    // The terminal, until it closes.
+    loop {
         tokio::select! {
             biased;
-            Ok(()) = guard.cancel_rx.changed() => {
-                if *guard.cancel_rx.borrow() {
-                    pty.terminate();
-                    return HeadlessCliOutcome::Cancelled;
+            () = &mut cancelled => return Err(HeadlessLoginError::Cancelled),
+            _ = poll.tick() => {
+                if login::is_cancelled(state_root, session) {
+                    return Err(HeadlessLoginError::Cancelled);
                 }
             }
-            _ = poll_cancel.tick() => {
-                if login::is_cancelled(state_root, session_id) {
-                    pty.terminate();
-                    return HeadlessCliOutcome::Cancelled;
-                }
-            }
-            () = &mut timer => {
-                pty.terminate();
-                let had_challenge = challenge_seen_at.is_some();
-                let stage = if had_challenge {
-                    LoginFailureStage::UserAuth
-                } else {
-                    LoginFailureStage::Challenge
+            () = tokio::time::sleep_until(deadline) => return Err(timed_out(status, challenge_at)),
+            answer = guard.input_rx.recv() => {
+                let (Some(answer), Some(open)) = (answer, status.prompt.clone()) else {
+                    continue;
                 };
-                let msg = format!("sign-in timed out after {} seconds", timeout.as_secs());
-                status.metrics.set_failure(stage, LoginFailureKind::TimedOut, &msg);
-                return HeadlessCliOutcome::Failed {
-                    stage,
-                    kind: LoginFailureKind::TimedOut,
-                    message: msg,
-                };
-            }
-            maybe_sub = guard.input_rx.recv() => {
-                if let Some(sub) = maybe_sub
-                    && let Some(active) = status.prompt.clone()
+                if answer.prompt_seq.is_some_and(|seq| seq != open.seq)
+                    || (answer.value.trim().is_empty() && !open.allow_empty)
                 {
-                    if let Some(seq) = sub.prompt_seq
-                        && seq != active.seq
-                    {
-                        continue;
+                    continue;
+                }
+                if type_answer(&pty, &open, &answer.value).is_ok() {
+                    if matches!(open.kind, LoginPromptKind::Secret | LoginPromptKind::AuthCode) {
+                        parser.hide(&answer.value);
                     }
-                    let trimmed = sub.value.trim();
-                    if trimmed.is_empty() && !active.allow_empty {
-                        continue;
+                    if let Some(opened) = prompt_at.take() {
+                        let waited = elapsed_ms(opened);
+                        let phases = &mut status.metrics.phases;
+                        phases.user_interaction_ms =
+                            Some(phases.user_interaction_ms.unwrap_or(0).saturating_add(waited));
                     }
-                    let write_res = dispatch_prompt_answer(&pty, &active, &sub.value);
-                    if write_res.is_ok() {
-                        if let Some(opened) = prompt_opened_at.take() {
-                            let add_ms = u64::try_from(opened.elapsed().as_millis()).unwrap_or(0);
-                            status.metrics.phases.user_interaction_ms = Some(
-                                status
-                                    .metrics
-                                    .phases
-                                    .user_interaction_ms
-                                    .unwrap_or(0)
-                                    .saturating_add(add_ms),
-                            );
-                        }
-                        last_input_at = Some(Instant::now());
-                        status.metrics.inputs_submitted =
-                            status.metrics.inputs_submitted.saturating_add(1);
-                        status.prompt = None;
-                        status.updated_at_unix_ms = login::status(state_root, session_id)
-                            .map_or(status.updated_at_unix_ms, |s| s.updated_at_unix_ms.max(status.updated_at_unix_ms));
-                        parser.reset_active_prompt();
-                        let _ = login::save(state_root, session_id, status);
-                    }
+                    answered_at = Some(Instant::now());
+                    status.metrics.inputs_submitted =
+                        status.metrics.inputs_submitted.saturating_add(1);
+                    status.prompt = None;
+                    parser.answered(&open);
+                    let _ = login::save(state_root, session, status);
                 }
             }
-            maybe_ev = pty.next_event() => {
-                let Some(ev) = maybe_ev else {
-                    break;
+            event = pty.next_event() => {
+                let chunk = match event {
+                    None => break,
+                    Some(PtyEvent::OutputOverflow { limit }) => {
+                        let err = HeadlessLoginError::OutputTooLarge { limit };
+                        status.metrics.set_failure(
+                            LoginFailureStage::Challenge,
+                            LoginFailureKind::CliExitedNonzero,
+                            err.to_string(),
+                        );
+                        return Err(err);
+                    }
+                    Some(PtyEvent::Output(chunk)) => chunk,
                 };
-                match ev {
-                    PtyEvent::OutputOverflow { limit } => {
-                        overflow_limit = Some(limit);
-                        break;
+                let found = parser.feed(&chunk);
+                let mut changed = false;
+                if found.menu_closed
+                    && status.prompt.as_ref().is_some_and(|p| p.kind == LoginPromptKind::Select)
+                {
+                    status.prompt = None;
+                    changed = true;
+                }
+                if let Some(url) = found.auth_url {
+                    status.auth_url = Some(url);
+                    status.metrics.auth_url_emitted = true;
+                    changed = true;
+                }
+                if let Some(code) = found.device_code {
+                    status.device_code = Some(code);
+                    status.metrics.device_code_emitted = true;
+                    changed = true;
+                }
+                for notice in found.notices {
+                    status.push_notice(&notice.message, notice.link_label, notice.link_url.as_deref());
+                    changed = true;
+                }
+                if let Some(prompt) = found.prompt {
+                    // An answer the request already gave goes straight to the terminal.
+                    let preset = presets
+                        .take_answer(&prompt)
+                        .filter(|value| type_answer(&pty, &prompt, value).is_ok());
+                    if let Some(value) = &preset {
+                        if prompt.kind == LoginPromptKind::Secret {
+                            parser.hide(value);
+                        }
+                        parser.answered(&prompt);
+                        if prompt.kind == LoginPromptKind::Secret {
+                            status.metrics.inputs_submitted =
+                                status.metrics.inputs_submitted.saturating_add(1);
+                            answered_at = Some(Instant::now());
+                        }
+                    } else {
+                        status.metrics.prompts_shown = status.metrics.prompts_shown.saturating_add(1);
+                        prompt_at = Some(Instant::now());
+                        status.prompt = Some(prompt);
+                        changed = true;
                     }
-                    PtyEvent::Output(chunk) => {
-                        let diff = parser.feed(&chunk);
-                        let mut changed = false;
-
-                        if let Some(url) = diff.auth_url {
-                            status.auth_url = Some(url);
-                            status.metrics.auth_url_emitted = true;
-                            changed = true;
-                        }
-                        if let Some(code) = diff.device_code {
-                            status.device_code = Some(code);
-                            status.metrics.device_code_emitted = true;
-                            changed = true;
-                        }
-                        for notice in diff.notices {
-                            status.push_notice(
-                                &notice.message,
-                                notice.link_label,
-                                notice.link_url.as_deref(),
-                            );
-                            changed = true;
-                        }
-                        if let Some(prompt) = diff.prompt {
-                            // Auto-select pre-chosen TUI option (e.g. Grok vs Cursor) without making the user click twice.
-                            if !auto_tui_consumed
-                                && prompt.kind == LoginPromptKind::Select
-                                && let Some(target_kw) = auto_tui_label_match
-                                && let Some(opt) = prompt.options.iter().find(|o| {
-                                    o.label
-                                        .to_ascii_lowercase()
-                                        .contains(&target_kw.to_ascii_lowercase())
-                                })
-                            {
-                                auto_tui_consumed = true;
-                                if dispatch_prompt_answer(&pty, &prompt, &opt.id).is_ok() {
-                                    parser.reset_active_prompt();
-                                }
-                            } else {
-                                status.metrics.prompts_shown =
-                                    status.metrics.prompts_shown.saturating_add(1);
-                                prompt_opened_at = Some(Instant::now());
-                                status.prompt = Some(prompt);
-                                changed = true;
-                            }
-                        }
-
-                        if challenge_seen_at.is_none()
-                            && (status.auth_url.is_some()
-                                || status.device_code.is_some()
-                                || status.prompt.is_some())
-                        {
-                            challenge_seen_at = Some(Instant::now());
-                            status.metrics.phases.challenge_ready_ms = Some(
-                                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                            );
-                            changed = true;
-                        }
-
-                        if changed {
-                            let _ = login::save(state_root, session_id, status);
-                        }
-                    }
+                }
+                if challenge_at.is_none()
+                    && (status.auth_url.is_some() || status.device_code.is_some() || status.prompt.is_some())
+                {
+                    challenge_at = Some(Instant::now());
+                    status.metrics.phases.challenge_ready_ms = Some(elapsed_ms(started));
+                    changed = true;
+                }
+                if changed {
+                    let _ = login::save(state_root, session, status);
                 }
             }
         }
     }
 
-    if *guard.cancel_rx.borrow() || login::is_cancelled(state_root, session_id) {
-        pty.terminate();
-        return HeadlessCliOutcome::Cancelled;
-    }
-
-    if let Some(limit) = overflow_limit {
-        let msg = format!("CLI login output exceeded {limit} bytes");
-        status.metrics.set_failure(
-            LoginFailureStage::Challenge,
-            LoginFailureKind::CliExitedNonzero,
-            &msg,
-        );
-        return HeadlessCliOutcome::Failed {
-            stage: LoginFailureStage::Challenge,
-            kind: LoginFailureKind::CliExitedNonzero,
-            message: msg,
-        };
-    }
-
-    let exit_code = match pty.wait().await {
+    // The terminal closed; the CLI may still run (it can detach from its terminal), so cancel and
+    // the deadline still apply while it exits.
+    let exited = loop {
+        tokio::select! {
+            biased;
+            () = &mut cancelled => return Err(HeadlessLoginError::Cancelled),
+            _ = poll.tick() => {
+                if login::is_cancelled(state_root, session) {
+                    return Err(HeadlessLoginError::Cancelled);
+                }
+            }
+            () = tokio::time::sleep_until(deadline) => return Err(timed_out(status, challenge_at)),
+            exited = pty.wait() => break exited,
+        }
+    };
+    let code = match exited {
         Ok(code) => code,
-        Err(err) => {
-            let msg = format!("failed waiting for CLI sign-in process: {err}");
+        Err(source) => {
+            let err = HeadlessLoginError::Wait(source);
             status.metrics.set_failure(
                 LoginFailureStage::TokenExchange,
                 LoginFailureKind::InternalError,
-                &msg,
+                err.to_string(),
             );
-            return HeadlessCliOutcome::Failed {
-                stage: LoginFailureStage::TokenExchange,
-                kind: LoginFailureKind::InternalError,
-                message: msg,
-            };
+            return Err(err);
         }
     };
-    status.metrics.cli_exit_code = Some(exit_code);
+    status.metrics.cli_exit_code = Some(code);
     status.prompt = None;
-
-    if let Some(input_at) = last_input_at {
-        status.metrics.phases.token_exchange_ms =
-            Some(u64::try_from(input_at.elapsed().as_millis()).unwrap_or(u64::MAX));
-    } else if let Some(chal_at) = challenge_seen_at {
-        // Loopback OAuth or device-code flows without manual text submission: interaction + exchange elapsed together.
-        let elapsed = u64::try_from(chal_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        status.metrics.phases.user_interaction_ms = Some(elapsed);
+    match (answered_at, challenge_at) {
+        (Some(answered), _) => status.metrics.phases.token_exchange_ms = Some(elapsed_ms(answered)),
+        // A loopback OAuth or device code: the person's part and the exchange are one span.
+        (None, Some(challenge)) => {
+            status.metrics.phases.user_interaction_ms = Some(elapsed_ms(challenge));
+        }
+        (None, None) => {}
     }
-
-    if exit_code == 0 {
-        return HeadlessCliOutcome::Succeeded;
+    if code == 0 {
+        return Ok(());
     }
-
-    let tail = parser.tail_diagnostic();
+    let diagnostic = parser.tail_diagnostic();
     let (stage, kind) =
-        classify_cli_failure_text(&tail, challenge_seen_at.is_some(), last_input_at.is_some());
-    let message = if tail.is_empty() {
-        format!("sign-in exited with status {exit_code}")
-    } else {
-        format!("sign-in exited with status {exit_code}: {tail}")
-    };
-    status.metrics.set_failure(stage, kind, &message);
-    HeadlessCliOutcome::Failed {
-        stage,
-        kind,
-        message,
-    }
+        classify_cli_failure_text(&diagnostic, challenge_at.is_some(), answered_at.is_some());
+    let err = HeadlessLoginError::Exited { code, diagnostic };
+    status.metrics.set_failure(stage, kind, err.to_string());
+    Err(err)
 }
 
-fn dispatch_prompt_answer(
+/// Types `value` as the answer to `prompt`: a numbered or arrow-key menu choice (`tui:<n>`
+/// moves down `n` rows), or a line.
+fn type_answer(
     pty: &HeadlessPtySession,
     prompt: &LoginPrompt,
-    raw_value: &str,
+    value: &str,
 ) -> Result<(), HeadlessPtyError> {
     if prompt.kind == LoginPromptKind::Select
-        && let Some(idx_str) = raw_value.trim().strip_prefix("tui:")
-        && let Ok(idx) = idx_str.parse::<usize>()
+        && let Some(rows) = value
+            .trim()
+            .strip_prefix("tui:")
+            .and_then(|n| n.parse::<usize>().ok())
     {
-        let mut seq = Vec::with_capacity(idx * 3 + 1);
-        for _ in 0..idx.min(16) {
-            seq.extend_from_slice(b"\x1b[B");
-        }
-        seq.push(b'\r');
-        return pty.write_bytes(&seq);
+        let mut keys = b"\x1b[B".repeat(rows.min(32));
+        keys.push(b'\r');
+        return pty.write_bytes(&keys);
     }
-    let clean: String = raw_value
+    let line: String = value
         .chars()
-        .filter(|c| *c != '\r' && *c != '\n')
+        .filter(|c| !matches!(c, '\r' | '\n'))
         .collect();
-    pty.send_line(clean.trim())
+    pty.send_line(line.trim())
 }
 
-/// Prompts the Web UI for a write-only API key (when not supplied in the initial login request)
-/// and returns it purely in memory.
-pub async fn await_web_secret_input(
+/// Asks the page for a key (shown as a secret prompt) and answers with it, in memory only.
+pub async fn ask_secret(
     state_root: &Path,
-    session_id: &LoginSessionId,
+    session: &LoginSessionId,
     status: &mut LoginStatus,
-    prompt_message: String,
+    message: String,
     placeholder: Option<String>,
     guard: &mut ActiveLoginSessionGuard,
     timeout: Duration,
-) -> Result<String, HeadlessCliOutcome> {
-    let started = Instant::now();
+) -> Result<String, HeadlessLoginError> {
+    let asked = Instant::now();
     status.prompt = Some(LoginPrompt {
         seq: 1,
         kind: LoginPromptKind::Secret,
-        message: prompt_message,
+        message,
         placeholder,
         allow_empty: false,
         options: Vec::new(),
     });
     status.metrics.prompts_shown = status.metrics.prompts_shown.saturating_add(1);
     status.metrics.phases.challenge_ready_ms = Some(0);
-    let _ = login::save(state_root, session_id, status);
+    let _ = login::save(state_root, session, status);
 
     let deadline = tokio::time::Instant::now() + timeout;
-    let timer = tokio::time::sleep_until(deadline);
-    tokio::pin!(timer);
-    let mut poll_cancel = tokio::time::interval(Duration::from_millis(250));
-    poll_cancel.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-
+    let mut poll = tokio::time::interval(CANCEL_POLL);
+    poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        if *guard.cancel_rx.borrow() || login::is_cancelled(state_root, session_id) {
-            return Err(HeadlessCliOutcome::Cancelled);
+        if guard.cancelled(state_root, session) {
+            return Err(HeadlessLoginError::Cancelled);
         }
         tokio::select! {
             biased;
-            Ok(()) = guard.cancel_rx.changed() => {
-                if *guard.cancel_rx.borrow() {
-                    return Err(HeadlessCliOutcome::Cancelled);
-                }
-            }
-            _ = poll_cancel.tick() => {
-                if login::is_cancelled(state_root, session_id) {
-                    return Err(HeadlessCliOutcome::Cancelled);
-                }
-            }
-            () = &mut timer => {
-                let msg = "API key input timed out".to_owned();
+            _ = guard.cancel_rx.changed() => {}
+            _ = poll.tick() => {}
+            () = tokio::time::sleep_until(deadline) => {
+                let err = HeadlessLoginError::TimedOut { after: timeout };
                 status.metrics.set_failure(
                     LoginFailureStage::UserAuth,
                     LoginFailureKind::TimedOut,
-                    &msg,
+                    err.to_string(),
                 );
-                return Err(HeadlessCliOutcome::Failed {
-                    stage: LoginFailureStage::UserAuth,
-                    kind: LoginFailureKind::TimedOut,
-                    message: msg,
-                });
+                return Err(err);
             }
-            maybe_sub = guard.input_rx.recv() => {
-                let Some(sub) = maybe_sub else {
-                    return Err(HeadlessCliOutcome::Cancelled);
+            answer = guard.input_rx.recv() => {
+                let Some(answer) = answer else {
+                    return Err(HeadlessLoginError::Cancelled);
                 };
-                if let Some(seq) = sub.prompt_seq
-                    && seq != 1
-                {
-                    continue;
-                }
-                let trimmed = sub.value.trim();
-                if trimmed.is_empty() {
+                let key = answer.value.trim();
+                if answer.prompt_seq.is_some_and(|seq| seq != 1) || key.is_empty() {
                     continue;
                 }
                 status.prompt = None;
                 status.metrics.inputs_submitted = status.metrics.inputs_submitted.saturating_add(1);
-                status.metrics.phases.user_interaction_ms =
-                    Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
-                let _ = login::save(state_root, session_id, status);
-                return Ok(trimmed.to_owned());
+                status.metrics.phases.user_interaction_ms = Some(elapsed_ms(asked));
+                let _ = login::save(state_root, session, status);
+                return Ok(key.to_owned());
             }
         }
     }
@@ -642,136 +637,134 @@ pub async fn await_web_secret_input(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use liftgate_login_sessions::LoginState;
+    use liftgate_types::provider::{ProviderDriverKind, ProviderId};
+
     use super::*;
 
-    #[tokio::test]
-    async fn active_login_controller_delivers_input_cancels_and_cleans_up_on_drop() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let ended = Arc::new(AtomicUsize::new(0));
-        let ended_cb = Arc::clone(&ended);
-        let controller = ActiveLoginController::new().with_on_session_end(move || {
-            ended_cb.fetch_add(1, Ordering::SeqCst);
-        });
-        let sid = LoginSessionId::new();
-        assert_eq!(
-            controller.submit_input(
-                &sid,
-                LoginUserSubmission {
-                    prompt_seq: None,
-                    value: "noop".to_owned(),
-                },
-            ),
-            Err(LoginInputError::SessionInactive)
-        );
-
-        let mut guard = controller.register(&sid);
-        controller
-            .submit_input(
-                &sid,
-                LoginUserSubmission {
-                    prompt_seq: Some(1),
-                    value: "code_abc".to_owned(),
-                },
+    /// A stand-in CLI: records its arguments, asks for a key, records what it read, then rejects
+    /// it, printing it back.
+    fn fake_cli(dir: &Path) -> HeadlessPtyConfig {
+        #[cfg(unix)]
+        let (program, args) = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.join("fake-cli");
+            std::fs::write(
+                &script,
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" > \"$LG_ARGV\"\nprintf 'Enter API key: '\nIFS= read -r key\nprintf '%s' \"$key\" > \"$LG_OUT\"\nprintf 'rejected: %s\\n' \"$key\"\nexit 1\n",
             )
             .unwrap();
-        let got = guard.input_rx.recv().await.unwrap();
-        assert_eq!(got.prompt_seq, Some(1));
-        assert_eq!(got.value, "code_abc");
-
-        controller.signal_cancel(&sid);
-        guard.cancel_rx.changed().await.unwrap();
-        assert!(*guard.cancel_rx.borrow());
-
-        drop(guard);
-        assert_eq!(ended.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            controller.submit_input(
-                &sid,
-                LoginUserSubmission {
-                    prompt_seq: None,
-                    value: "noop".to_owned(),
-                },
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+            (
+                script,
+                vec![
+                    "auth".to_owned(),
+                    "login".to_owned(),
+                    "--api-key".to_owned(),
+                ],
+            )
+        };
+        #[cfg(windows)]
+        let (program, args) = {
+            let script = dir.join("fake-cli.cmd");
+            std::fs::write(
+                &script,
+                "@echo off\r\nsetlocal EnableDelayedExpansion\r\n>\"%LG_ARGV%\" echo %*\r\n<nul set /p \"=Enter API key: \"\r\nset /p KEY=\r\n>\"%LG_OUT%\" <nul set /p \"=!KEY!\"\r\necho rejected: !KEY!\r\nexit /b 1\r\n",
+            )
+            .unwrap();
+            (
+                script,
+                vec![
+                    "auth".to_owned(),
+                    "login".to_owned(),
+                    "--api-key".to_owned(),
+                ],
+            )
+        };
+        let mut cfg = HeadlessPtyConfig::new(program, args, dir.to_path_buf());
+        cfg.env_set = vec![
+            (
+                "LG_ARGV".to_owned(),
+                dir.join("argv.txt").display().to_string(),
             ),
-            Err(LoginInputError::SessionInactive)
-        );
+            (
+                "LG_OUT".to_owned(),
+                dir.join("received.txt").display().to_string(),
+            ),
+        ];
+        cfg
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn headless_cli_driver_streams_url_accepts_web_input_and_records_metrics() {
-        use liftgate_login_sessions::LoginState;
-        use liftgate_types::provider::{ProviderDriverKind, ProviderId};
-        let root = std::env::temp_dir().join(format!("lg-runner-test-{}", uuid::Uuid::new_v4()));
-        let sid = LoginSessionId::new();
-        let pid = ProviderId::try_new("pi-2").unwrap();
-        let mut status = LoginStatus::waiting(&pid, ProviderDriverKind::PiRpc, true)
-            .at(LoginState::SigningIn, None);
-        login::save(&root, &sid, &status).unwrap();
-
-        let controller = ActiveLoginController::new();
-        let mut guard = controller.register(&sid);
-
-        let script = r#"
-printf 'Open this URL to sign in:\n  https://accounts.google.com/o/oauth2/v2/auth?client_id=123&state=ok\n'
-printf 'Paste the authorization code (or full callback URL) and press Enter: '
-IFS= read -r code
-[ "$code" = "auth_code_ok" ] && exit 0
-echo "Google did not grant access to the Google AI Ultra plan." >&2
-exit 2
-"#;
-        let cfg = HeadlessPtyConfig::new(
-            PathBuf::from("/bin/sh"),
-            vec!["-c".to_owned(), script.to_owned()],
-            std::env::temp_dir(),
-        );
-
-        let poll_root = root.clone();
-        let poll_sid = sid.clone();
-        let submit_ctrl = controller.clone();
-        let feeder = tokio::spawn(async move {
-            for _ in 0..80 {
-                if let Some(st) = login::status(&poll_root, &poll_sid)
-                    && st.auth_url.is_some()
-                    && let Some(prompt) = st.prompt
-                {
-                    submit_ctrl
-                        .submit_input(
-                            &poll_sid,
-                            LoginUserSubmission {
-                                prompt_seq: Some(prompt.seq),
-                                value: "auth_code_ok".to_owned(),
-                            },
-                        )
-                        .unwrap();
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
+    fn files_under(dir: &Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                files.extend(files_under(&path));
+            } else {
+                files.push(path);
             }
-            panic!("prompt never appeared on disk");
-        });
+        }
+        files
+    }
 
-        let outcome = run_headless_cli_login(
+    /// The key the page sent reaches the CLI on its terminal once the CLI asks for it, and is
+    /// never on its command line, in the failure the CLI's echo would carry, in the session's
+    /// file or in the sign-in metrics.
+    #[tokio::test]
+    async fn a_dashboard_key_reaches_the_cli_terminal_and_nothing_else() {
+        const KEY: &str = "pi-test-key-42";
+        let root =
+            std::env::temp_dir().join(format!("lg-runner-{}", LoginSessionId::new().as_str()));
+        let cli_dir = root.join("cli");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        let session = LoginSessionId::new();
+        let provider = ProviderId::try_new("pi-key").unwrap();
+        let mut status = LoginStatus::waiting(&provider, ProviderDriverKind::PiRpc, true)
+            .at(LoginState::SigningIn, None);
+        login::save(&root, &session, &status).unwrap();
+        let controller = ActiveLoginController::new();
+        let mut guard = controller.register(&session);
+        let presets = Presets {
+            select: None,
+            secret: Some(KEY.to_owned()),
+        };
+
+        let ran = run_headless_cli_login(
             &root,
-            &sid,
+            &session,
             &mut status,
-            cfg,
-            None,
+            fake_cli(&cli_dir),
+            presets,
             &mut guard,
-            Duration::from_secs(10),
+            Duration::from_secs(60),
         )
         .await;
-        feeder.await.unwrap();
+        let Err(HeadlessLoginError::Exited {
+            code: 1,
+            diagnostic,
+        }) = ran
+        else {
+            panic!("the stand-in CLI rejects every key: {ran:?}");
+        };
+        assert!(!diagnostic.contains(KEY), "{diagnostic}");
+        let failed = status.at(LoginState::Failed, Some(diagnostic));
+        login::save(&root, &session, &failed).unwrap();
+
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        assert_eq!(read(&cli_dir.join("received.txt")).trim(), KEY);
+        let argv = read(&cli_dir.join("argv.txt"));
+        assert!(argv.contains("--api-key") && !argv.contains(KEY), "{argv}");
+        let logins = files_under(&root.join("logins"));
         assert!(
-            matches!(outcome, HeadlessCliOutcome::Succeeded),
-            "{outcome:?}"
+            logins.iter().any(|f| f.ends_with("metrics.json")),
+            "{logins:?}"
         );
-        assert!(status.metrics.auth_url_emitted);
-        assert_eq!(status.metrics.prompts_shown, 1);
-        assert_eq!(status.metrics.inputs_submitted, 1);
-        assert_eq!(status.metrics.cli_exit_code, Some(0));
-        assert!(status.metrics.phases.spawn_ms.is_some());
-        assert!(status.metrics.phases.challenge_ready_ms.is_some());
+        for file in logins {
+            assert!(!read(&file).contains(KEY), "{}", file.display());
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn warm_codex_and_grok_stateful_pools_reuse_single_child_process_across_tool_and_followup_turns()
+async fn warm_codex_grok_and_pi_stateful_pools_reuse_single_child_process_across_tool_and_followup_turns()
  {
     use liftgate_server::mcp_bridge::LoopbackMcpServer;
     use std::os::unix::fs::PermissionsExt;
@@ -110,6 +110,76 @@ for raw in sys.stdin:
     std::fs::write(&grok_script, grok_py).unwrap();
     std::fs::set_permissions(&grok_script, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    // `pi --mode rpc`: answers `/lg_sync` only when its token came in the environment (never on
+    // the command line), and refuses Liftgate's own provider as the model.
+    let pi_script = tmp_dir.join("pi_mock.py");
+    let pi_spawns = tmp_dir.join("pi_spawns.txt");
+    let pi_turns = tmp_dir.join("pi_turns.log");
+    let pi_py = format!(
+        r#"#!/usr/bin/env python3
+import json, os, sys
+token = os.environ.get("LIFTGATE_PI_SYNC_TOKEN", "")
+argv_ok = bool(token) and all(token not in a for a in sys.argv)
+with open({spawns_lit}, "a") as sf:
+    sf.write("1\n")
+turn_idx = 0
+def send(rec):
+    sys.stdout.write(json.dumps(rec) + "\n")
+    sys.stdout.flush()
+def respond(mid, cmd, data=None, ok=True):
+    rec = {{"id": mid, "type": "response", "command": cmd, "success": ok}}
+    if data is not None:
+        rec["data"] = data
+    if not ok:
+        rec["error"] = "refused"
+    send(rec)
+for raw in sys.stdin:
+    msg = json.loads(raw)
+    ty = msg.get("type", "")
+    mid = msg.get("id")
+    if ty == "get_available_models":
+        respond(mid, ty, {{"models": [
+            {{"id": "gemini-4-carbon", "name": "Loopback", "provider": "agy"}},
+            {{"id": "gemini-4-carbon", "name": "Gemini 4 Carbon", "provider": "google-ai-ultra", "input": ["text", "image"], "contextWindow": 1048576, "maxTokens": 65536}}]}})
+    elif ty == "get_state":
+        respond(mid, ty, {{"sessionId": "pi_live", "model": {{"provider": "agy", "id": "gemini-4-carbon"}}}})
+    elif ty in ("set_auto_retry", "set_thinking_level"):
+        respond(mid, ty)
+    elif ty == "set_model":
+        respond(mid, ty, {{}}, msg.get("provider") == "google-ai-ultra")
+    elif ty == "get_commands":
+        respond(mid, ty, {{"commands": [{{"name": "lg_sync", "source": "extension"}}]}})
+    elif ty == "prompt":
+        txt = msg.get("message", "")
+        if txt.startswith("/lg_sync "):
+            payload = json.loads(txt[len("/lg_sync "):])
+            if argv_ok and payload.get("token") == token:
+                send({{"type": "extension_ui_request", "id": "ack", "method": "notify", "message": json.dumps({{"liftgate_sync": payload.get("nonce"), "ok": True}})}})
+            respond(mid, ty, {{"disposition": "handled"}})
+            continue
+        turn_idx += 1
+        with open({turns_lit}, "a") as tf:
+            tf.write(f"TURN_{{turn_idx}}:" + json.dumps(txt) + "\n")
+        respond(mid, ty, {{"disposition": "started"}})
+        if turn_idx == 1:
+            call = {{"callId": "call_pi_1", "name": "read_file", "arguments": {{"path": "Cargo.toml"}}}}
+            send({{"type": "extension_ui_request", "id": "ui-1", "method": "input", "title": "__liftgate_tool_call__", "placeholder": json.dumps(call)}})
+        else:
+            send({{"type": "message_update", "assistantMessageEvent": {{"type": "text_delta", "delta": "Pi Turn 3 delta OK: " + txt}}}})
+            send({{"type": "message_end", "message": {{"role": "assistant", "stopReason": "stop", "usage": {{"input": 50, "output": 20, "cacheRead": 500, "cacheWrite": 0, "totalTokens": 570}}}}}})
+            send({{"type": "agent_settled"}})
+    elif ty == "extension_ui_response" and msg.get("id") == "ui-1":
+        reply = json.loads(msg.get("value", "{{}}"))
+        send({{"type": "message_update", "assistantMessageEvent": {{"type": "text_delta", "delta": "Pi resumed: " + reply.get("output", "")}}}})
+        send({{"type": "message_end", "message": {{"role": "assistant", "stopReason": "stop", "usage": {{"input": 80, "output": 30, "cacheRead": 200, "cacheWrite": 0, "totalTokens": 310}}}}}})
+        send({{"type": "agent_settled"}})
+"#,
+        spawns_lit = serde_json::to_string(&pi_spawns.to_string_lossy().into_owned()).unwrap(),
+        turns_lit = serde_json::to_string(&pi_turns.to_string_lossy().into_owned()).unwrap(),
+    );
+    std::fs::write(&pi_script, pi_py).unwrap();
+    std::fs::set_permissions(&pi_script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
     let mut reg_cfg = ProviderRegistryConfig::default();
     let mut codex_prof = ProviderProfileConfig::builtin(
         ProviderId::try_new("codex-app-server").unwrap(),
@@ -125,6 +195,10 @@ for raw in sys.stdin:
     grok_prof.command = Some(grok_script);
     grok_prof.command_args = vec!["stdio".to_owned()];
     reg_cfg.upsert(grok_prof);
+
+    let mut pi_prof = ProviderProfileConfig::builtin(ProviderId::pi(), ProviderDriverKind::PiRpc);
+    pi_prof.command = Some(pi_script);
+    reg_cfg.upsert(pi_prof);
 
     let limits = GatewayLimits::default();
     let mcp_server = LoopbackMcpServer::bind(limits.max_body_bytes(), limits.channel_capacity())
@@ -177,6 +251,12 @@ for raw in sys.stdin:
             "grok-4.20",
             "Grok MCP resumed: [workspace]",
             "Grok Turn 3 delta OK: Summarize workspace",
+        ),
+        (
+            "/p/pi/v1/responses",
+            "gemini-4-carbon",
+            "Pi resumed: [workspace]",
+            "Pi Turn 3 delta OK: Summarize workspace",
         ),
     ] {
         let r1 = router
@@ -292,8 +372,16 @@ for raw in sys.stdin:
         "grok-acp must spawn exactly 1 child process across all 3 turns"
     );
 
+    assert_eq!(
+        std::fs::read_to_string(&pi_spawns).unwrap().lines().count(),
+        1,
+        "pi --mode rpc must spawn exactly 1 child process across all 3 turns"
+    );
+
     let codex_turn_log = std::fs::read_to_string(&codex_turns).unwrap();
     assert!(codex_turn_log.contains("TURN_2:\"Summarize workspace\""));
     let grok_turn_log = std::fs::read_to_string(&grok_turns).unwrap();
     assert!(grok_turn_log.contains("PROMPT_2:\"Summarize workspace\""));
+    let pi_turn_log = std::fs::read_to_string(&pi_turns).unwrap();
+    assert!(pi_turn_log.contains("TURN_2:\"Summarize workspace\""));
 }

@@ -21,16 +21,16 @@ use liftgate_provider_registry::{normalize_tool_call_stem, push_affinity_key, wh
 use liftgate_provider_stateful::{
     adapters::{
         DialectTurnOutcome, DynamicToolDisposition, HostedWebActivity, ResumedToolOutput,
-        StatefulClientToolSpec, StatefulDialect, StatefulInputImage, StatefulStreamEvent,
-        StatefulTurnInput, alias_reserved_codex_tool_names, codex_tool_alias_note,
-        execute_session_turn_step, is_grok_cli_program, resume_suspended_session_step,
-        start_dialect_session_with_auth,
+        SessionCredentials, StatefulClientToolSpec, StatefulDialect, StatefulInputImage,
+        StatefulStreamEvent, StatefulTurnInput, alias_reserved_codex_tool_names,
+        codex_tool_alias_note, execute_session_turn_step, is_grok_cli_program,
+        resume_suspended_session_step, start_dialect_session_with_auth,
     },
     pool::{
         PooledDialectSession, StatefulCheckout, StatefulSessionPool, hash_conversation_prefix,
         hash_system_instructions, hash_tool_specs,
     },
-    stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig},
+    stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, UpstreamFailure},
 };
 use liftgate_route_graph::ErrorClass;
 use liftgate_routing::{Pick, Remember, Routed, SessionOutcome};
@@ -197,6 +197,35 @@ pub enum ProviderProbeError {
         #[source]
         source: GrokBotRuntimeError,
     },
+
+    #[error("`pi` of provider `{provider_id}` failed")]
+    Pi {
+        provider_id: String,
+        #[source]
+        source: StatefulRpcError,
+    },
+
+    #[error("provider `{provider_id}` is signed in to no provider in Pi")]
+    PiSignedOut { provider_id: String },
+
+    #[error("provider `{provider_id}` is not a Pi instance")]
+    NotPi { provider_id: String },
+
+    #[error("not a Pi sign-in provider for `{provider_id}`")]
+    InvalidPiProvider { provider_id: String },
+
+    #[error("`pi auth logout` of provider `{provider_id}` could not run")]
+    PiLogout {
+        provider_id: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("`pi auth logout` of provider `{provider_id}` failed (exit status {exit_code:?})")]
+    PiLogoutFailed {
+        provider_id: String,
+        exit_code: Option<i32>,
+    },
 }
 
 fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
@@ -252,6 +281,27 @@ impl ProviderProbeError {
                 PlatformApiError::Protocol { .. } => "protocol_error",
             },
             Self::GrokBot { source, .. } => grok_bot_probe_error_kind(source),
+            Self::Pi { source, .. } => match source {
+                StatefulRpcError::Spawn { .. } => "binary_not_found",
+                StatefulRpcError::Timeout { .. } => "timeout",
+                StatefulRpcError::RateLimited { .. } => "rate_limited",
+                StatefulRpcError::Upstream { kind, .. } => match kind {
+                    UpstreamFailure::AuthRequired => "authentication_failed",
+                    UpstreamFailure::QuotaExhausted => "quota_exhausted",
+                    UpstreamFailure::RateLimited => "rate_limited",
+                    UpstreamFailure::ContextOverflow | UpstreamFailure::InvalidRequest => {
+                        "invalid_request"
+                    }
+                    UpstreamFailure::Unavailable | UpstreamFailure::Connection => "upstream_error",
+                },
+                StatefulRpcError::ProcessGroup(_)
+                | StatefulRpcError::ChannelClosed
+                | StatefulRpcError::Json(_)
+                | StatefulRpcError::Rpc { .. } => "session_failed",
+            },
+            Self::PiSignedOut { .. } => "signed_out",
+            Self::NotPi { .. } | Self::InvalidPiProvider { .. } => "invalid_request",
+            Self::PiLogout { .. } | Self::PiLogoutFailed { .. } => "logout_failed",
         }
     }
 }
@@ -530,42 +580,8 @@ impl ProviderRuntimeRegistry {
                 self.core.set_discovered_models(&profile.id, probed.models);
             }
             ProviderDriverKind::PiRpc => {
-                let (found, models) = self
-                    .query_pi_rpc_models(&profile, api_key.as_deref(), proxy.as_ref())
+                self.probe_pi(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
                     .await?;
-                if models.is_empty() {
-                    return Err(ProviderProbeError::MissingCredentials {
-                        provider_id: profile.id.as_str().to_owned(),
-                        source_label:
-                            "no Pi auth providers signed in (sign in via Web UI or `lg provider login pi`)"
-                                .to_owned(),
-                    });
-                }
-                let entries = pi_models_to_entries(&models);
-                report.binary = Some(found.display().to_string());
-                report.models_discovered = Some(entries.len());
-                self.core.set_discovered_models(&profile.id, entries);
-
-                // If the profile still carries the untouched factory default model (`gemini-4-carbon`)
-                // and the user signed into a non-Google Pi subscription (e.g. OpenAI Codex, Claude,
-                // Copilot, Kimi), automatically align default/fast models to their authenticated catalog.
-                if profile.default_model.as_str()
-                    == ProviderDriverKind::PiRpc.default_primary_model()
-                    && !models
-                        .iter()
-                        .any(|m| m.id.eq_ignore_ascii_case(profile.default_model.as_str()))
-                    && let Some((rec_primary, rec_fast)) =
-                        liftgate_pi_catalog::recommend_default_and_fast_models(&models)
-                    && let Ok(primary_id) = ModelId::try_new(&rec_primary.id)
-                {
-                    let mut updated = profile.clone();
-                    updated.default_model = primary_id;
-                    if let Ok(fast_id) = ModelId::try_new(&rec_fast.id) {
-                        updated.fast_model = Some(fast_id.clone());
-                        updated.title_model = Some(fast_id);
-                    }
-                    let _ = self.core.upsert_provider(updated, None);
-                }
             }
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
@@ -635,221 +651,6 @@ impl ProviderRuntimeRegistry {
             }
         }
     }
-
-    async fn query_pi_rpc_models(
-        &self,
-        profile: &ProviderProfileConfig,
-        api_key: Option<&str>,
-        proxy: Option<&ProxyUrl>,
-    ) -> Result<(PathBuf, Vec<liftgate_pi_catalog::PiRpcModelDescriptor>), ProviderProbeError> {
-        let binary_label = profile
-            .command
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "pi".to_owned());
-        let found = resolve_pi_executable(profile.command.as_deref()).ok_or_else(|| {
-            ProviderProbeError::BinaryNotFound {
-                provider_id: profile.id.as_str().to_owned(),
-                binary: binary_label,
-            }
-        })?;
-        let data_dir = self.core.resolved_data_dir(profile);
-        let env = stateful_child_env(profile, api_key, proxy, data_dir.as_deref());
-        let env_remove = dispatch::inherited_key_envs(profile, api_key, data_dir.as_deref());
-        let mut args = liftgate_provider_stateful::adapters::pi_rpc_isolation_args(None);
-        args.push("--offline".to_owned());
-        let spawn_cfg = StdioSpawnConfig {
-            program: found.clone(),
-            args,
-            cwd: std::env::temp_dir(),
-            env,
-            env_remove,
-            max_line_bytes: 1024 * 1024,
-        };
-        let peer =
-            StdioRpcPeer::spawn(&spawn_cfg).map_err(|err| ProviderProbeError::SessionFailed {
-                provider_id: profile.id.as_str().to_owned(),
-                detail: err.to_string(),
-            })?;
-        let data = tokio::time::timeout(
-            Duration::from_secs(15),
-            peer.pi_command("get_available_models", &json!({})),
-        )
-        .await
-        .map_err(|_| ProviderProbeError::SessionFailed {
-            provider_id: profile.id.as_str().to_owned(),
-            detail: "timed out querying `pi --mode rpc` model catalog".to_owned(),
-        })?
-        .map_err(|err| ProviderProbeError::SessionFailed {
-            provider_id: profile.id.as_str().to_owned(),
-            detail: err.to_string(),
-        })?;
-        let raw_models = data
-            .get("models")
-            .cloned()
-            .unwrap_or_else(|| Value::Array(Vec::new()));
-        let parsed: Vec<liftgate_pi_catalog::PiRpcModelDescriptor> =
-            serde_json::from_value(raw_models).unwrap_or_default();
-        let filtered = parsed
-            .into_iter()
-            .filter(|m| !m.is_liftgate_loopback())
-            .collect();
-        Ok((found, filtered))
-    }
-
-    /// Lists distinct authenticated upstream providers inside a `PiRpc` instance's `PI_CODING_AGENT_DIR`.
-    pub async fn inspect_pi_connected_providers(
-        &self,
-        provider_id: &ProviderId,
-    ) -> Result<Vec<String>, ProviderProbeError> {
-        let (profile, api_key, proxy) = self.core.probe_target(provider_id)?;
-        if profile.driver != ProviderDriverKind::PiRpc {
-            return Ok(Vec::new());
-        }
-        let (_, models) = self
-            .query_pi_rpc_models(&profile, api_key.as_deref(), proxy.as_ref())
-            .await?;
-        let mut providers = Vec::new();
-        for m in &models {
-            if !providers.iter().any(|p: &String| p == &m.provider) {
-                providers.push(m.provider.clone());
-            }
-        }
-        providers.sort();
-        Ok(providers)
-    }
-
-    /// Runs `pi auth logout <upstream_provider>` inside a `PiRpc` instance's agent directory and
-    /// refreshes its discovered model catalog.
-    pub async fn logout_pi_upstream_provider(
-        &self,
-        provider_id: &ProviderId,
-        upstream_provider: &str,
-    ) -> Result<Vec<String>, ProviderProbeError> {
-        let (profile, api_key, proxy) = self.core.probe_target(provider_id)?;
-        if profile.driver != ProviderDriverKind::PiRpc {
-            return Err(ProviderProbeError::SessionFailed {
-                provider_id: provider_id.as_str().to_owned(),
-                detail: "instance is not a `pi_rpc` provider".to_owned(),
-            });
-        }
-        if !liftgate_pi_catalog::is_valid_pi_provider_slug(upstream_provider) {
-            return Err(ProviderProbeError::SessionFailed {
-                provider_id: provider_id.as_str().to_owned(),
-                detail: "invalid Pi upstream provider identifier".to_owned(),
-            });
-        }
-        let found = resolve_pi_executable(profile.command.as_deref()).ok_or_else(|| {
-            ProviderProbeError::BinaryNotFound {
-                provider_id: profile.id.as_str().to_owned(),
-                binary: "pi".to_owned(),
-            }
-        })?;
-        let data_dir = self.core.resolved_data_dir(&profile);
-        let env = stateful_child_env(
-            &profile,
-            api_key.as_deref(),
-            proxy.as_ref(),
-            data_dir.as_deref(),
-        );
-        let mut cmd = tokio::process::Command::new(&found);
-        cmd.args(["auth", "logout", upstream_provider])
-            .current_dir(std::env::temp_dir())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        liftgate_provider_stateful::job::configure_command_group(&mut cmd);
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| ProviderProbeError::SessionFailed {
-                provider_id: profile.id.as_str().to_owned(),
-                detail: format!("failed to spawn `pi auth logout`: {err}"),
-            })?;
-        let _guard = liftgate_provider_stateful::job::ProcessGroupGuard::attach(&child);
-        let _ = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
-
-        self.evict_stateful_provider(profile.id.as_str());
-        let (_, models) = self
-            .query_pi_rpc_models(&profile, api_key.as_deref(), proxy.as_ref())
-            .await?;
-        let entries = pi_models_to_entries(&models);
-        self.core.set_discovered_models(&profile.id, entries);
-        let mut providers = Vec::new();
-        for m in &models {
-            if !providers.iter().any(|p: &String| p == &m.provider) {
-                providers.push(m.provider.clone());
-            }
-        }
-        providers.sort();
-        Ok(providers)
-    }
-}
-
-fn pi_models_to_entries(
-    models: &[liftgate_pi_catalog::PiRpcModelDescriptor],
-) -> Vec<ProviderModelEntry> {
-    let mut sorted: Vec<&liftgate_pi_catalog::PiRpcModelDescriptor> = models.iter().collect();
-    // Place Google AI Ultra & subscription models ahead of pay-per-use duplicates so bare IDs map cleanly.
-    sorted.sort_by(|a, b| {
-        let rank = |p: &str| match p {
-            "google-ai-ultra" => 0u8,
-            "openai-codex" => 1,
-            "anthropic" => 2,
-            "github-copilot" => 3,
-            "openai" => 4,
-            "kimi-coding" => 5,
-            "xai" => 6,
-            _ => 10,
-        };
-        rank(&a.provider)
-            .cmp(&rank(&b.provider))
-            .then_with(|| a.provider.cmp(&b.provider))
-            .then_with(|| a.id.cmp(&b.id))
-    });
-
-    let mut out: Vec<ProviderModelEntry> = Vec::with_capacity(sorted.len());
-    for m in sorted {
-        let bare_taken = out.iter().any(|e| e.id.eq_ignore_ascii_case(&m.id));
-        let entry_id = if bare_taken {
-            format!("{}:{}", m.provider, m.id)
-        } else {
-            m.id.clone()
-        };
-        if out.iter().any(|e| e.id.eq_ignore_ascii_case(&entry_id)) {
-            continue;
-        }
-        let window = if m.context_window > 0 {
-            m.context_window
-        } else {
-            context_limits_for_driver(&m.id, ProviderDriverKind::PiRpc).0
-        };
-        let compact = window.saturating_mul(85) / 100;
-        let max_out = if m.max_tokens > 0 {
-            m.max_tokens
-        } else {
-            32_768
-        };
-        let base_name = if m.name.trim().is_empty() {
-            &m.id
-        } else {
-            m.name.trim()
-        };
-        out.push(ProviderModelEntry {
-            id: entry_id,
-            display_name: format!("{base_name} (Pi · {})", m.provider),
-            context_window_tokens: window,
-            auto_compact_token_limit: compact,
-            max_output_tokens: max_out,
-            supports_reasoning: m.reasoning,
-            supports_vision: m.supports_images(),
-            harness_context_window_tokens: None,
-            harness_auto_compact_token_limit: None,
-        });
-    }
-    out
 }
 
 #[cfg(test)]
@@ -871,6 +672,8 @@ mod stateful_turn;
 use stateful_turn::*;
 
 mod stateful_steps;
+
+mod pi;
 use stateful_steps::*;
 
 mod grok_bot_turn;

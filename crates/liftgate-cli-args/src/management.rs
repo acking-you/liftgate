@@ -576,15 +576,15 @@ pub struct ProviderLoginArgs {
     #[arg(long)]
     pub cli: bool,
 
-    /// Upstream auth provider for `pi` instances (e.g. `google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `deepseek`; default: `google-ai-ultra`).
+    /// For a Pi instance, the provider Pi signs in to (`pi auth login <provider>`: `google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `deepseek`, …; default `google-ai-ultra`).
     #[arg(long, value_name = "PROVIDER")]
     pub pi_provider: Option<String>,
 
-    /// Use `--api-key` mode when signing into a `pi` upstream provider (`pi auth login <provider> --api-key`).
+    /// For a Pi instance, save an API key at Pi's own prompt (`pi auth login <provider> --api-key`).
     #[arg(long)]
     pub pi_api_key: bool,
 
-    /// Use `--no-browser` headless / device-code mode when signing into `pi` (`pi auth login <provider> --no-browser`).
+    /// Sign in without a browser on this computer: a device code (`codex login --device-auth`, `grok login --device-auth`) or Pi's `--no-browser` flow.
     #[arg(long)]
     pub no_browser: bool,
 

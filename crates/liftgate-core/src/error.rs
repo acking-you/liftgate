@@ -426,6 +426,19 @@ pub enum CliError {
     #[error("the sign-in of `{id}` was cancelled")]
     LoginCancelled { id: String },
 
+    #[error("the sign-in of `{id}` did not finish")]
+    HeadlessLogin {
+        id: String,
+        #[source]
+        source: liftgate_login_runner::HeadlessLoginError,
+    },
+
+    #[error("`{tool}` did not say in time whether `{id}` is signed in")]
+    SignInCheckTimedOut { id: String, tool: &'static str },
+
+    #[error("`{provider}` is not a provider Pi signs in to")]
+    InvalidPiProvider { provider: String },
+
     #[error("`{id}` is signed in and saved, but was stopped before its test finished")]
     LoginNotVerified { id: String },
 
@@ -941,7 +954,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         | CliError::CustomProviderNeedsDriver { .. }
         | CliError::ProviderAddNeedsIdOrDriver => {
             Some(format!(
-                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
+                "Pass `--driver openai|anthropic|gemini|codex-app-server|grok-acp|grok-bot|codebuddy-acp|pi-rpc|agy-acp`, e.g. `{bin} provider add my-vllm --driver openai --endpoint http://127.0.0.1:8000/v1`."
             ))
         }
         CliError::GrokBotAuth { id, source } => Some(grok_bot_hint(source, id, bin)),
@@ -964,6 +977,15 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         CliError::ProviderNotSignedIn { id } => Some(format!(
             "Run `{bin} provider login {id}` again and finish the sign-in in the browser it opens."
         )),
+        CliError::InvalidPiProvider { .. } => Some(
+            "Name one of the providers `pi auth login` lists, e.g. `--pi-provider anthropic`."
+                .to_owned(),
+        ),
+        CliError::HeadlessLogin { id, .. } | CliError::SignInCheckTimedOut { id, .. } => {
+            Some(format!(
+                "Try again from the dashboard, or sign in from a terminal with `{bin} provider login {id}`."
+            ))
+        }
         CliError::AgySignsInOnItsOwn { id } => Some(format!(
             "Run `{bin} provider login {id}`: it signs `{id}` in there, then tests it."
         )),

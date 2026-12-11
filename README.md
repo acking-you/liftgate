@@ -55,7 +55,7 @@ script and patch repair for its Code Mode tool
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Build** | `grok` | your Grok plan, via the official `grok agent stdio` |
 | <img src="assets/readme/grok.svg" width="18" alt=""> | **Grok Bot** | `grok-bot` | the Grok Bot app's or Cursor's sign-in ([details](docs/providers.md#built-in-providers)) |
 | <img src="assets/readme/codebuddy.svg" width="18" alt=""> | **CodeBuddy** | `codebuddy` | your WorkBuddy / CodeBuddy plan, via the official `codebuddy --acp` ([details](docs/providers.md#codebuddy-workbuddy-plans)) |
-| <img src="assets/readme/pi.svg" width="18" alt=""> | **Pi** | `pi` | Google AI Ultra, Copilot, Kimi, Token Plans & 44+ logins, via `pi --mode rpc` |
+| <img src="assets/readme/pi.svg" width="18" alt=""> | **Pi** | `pi` | whatever Pi signs in to (Google AI Ultra, ChatGPT, Claude, Copilot, Token Plans, API keys), via the official `pi --mode rpc` ([details](docs/providers.md#pi-pi---mode-rpc)) |
 | <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> <img src="assets/readme/gemini.svg" width="18" alt=""> | **OpenAI · Anthropic · Gemini** | `openai` · `anthropic` · `gemini` | your API key |
 | | **Compatible** (vLLM, LM Studio, proxies) | your id | `lg provider add <id> --driver openai --endpoint …` |
 

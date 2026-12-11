@@ -102,7 +102,9 @@ pub enum DialectSessionHandle {
         active_provider: String,
         active_model: String,
         available_models: Vec<liftgate_pi_catalog::PiRpcModelDescriptor>,
-        sync_token: Option<String>,
+        /// The token and nonce `/lg_sync` needs.
+        sync: PiSync,
+        /// Whether the session's system prompt reached the bridge.
         synced_system: bool,
     },
 }
@@ -253,12 +255,7 @@ where
                 .await;
         }
         DialectTurnOutcome::SuspendedPiTools { pending } => {
-            for item in pending {
-                if let Some(id_str) = item.req_id.as_str() {
-                    let _ = peer.send_pi_ui_response(id_str, None, true).await;
-                }
-            }
-            let _ = peer.pi_command("abort", &json!({})).await;
+            pi::abandon_pi_tools(peer, pending).await;
         }
     }
     Ok(())
@@ -334,17 +331,45 @@ pub async fn start_dialect_session(
     enable_native_web_search: bool,
     is_grok_native: bool,
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
-    start_dialect_session_with_auth(peer, input, enable_native_web_search, is_grok_native, None)
-        .await
+    start_dialect_session_with_auth(
+        peer,
+        input,
+        enable_native_web_search,
+        is_grok_native,
+        SessionCredentials::None,
+    )
+    .await
 }
 
-/// Initializes a newly-spawned `StdioRpcPeer` with optional in-memory API-key login (`codex app-server`).
+/// What opening a session needs beyond its input: a key to sign in with, or the token its
+/// process was started with.
+#[derive(Clone, Copy, Default)]
+pub enum SessionCredentials<'a> {
+    #[default]
+    None,
+    /// The API key `codex app-server` signs in with (`account/login/start`), held in memory.
+    CodexApiKey(&'a str),
+    /// The token Pi's bridge extension requires on `/lg_sync` (`LIFTGATE_PI_SYNC_TOKEN`).
+    PiSyncToken(&'a str),
+}
+
+impl std::fmt::Debug for SessionCredentials<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "None",
+            Self::CodexApiKey(_) => "CodexApiKey(<redacted>)",
+            Self::PiSyncToken(_) => "PiSyncToken(<redacted>)",
+        })
+    }
+}
+
+/// Initializes a newly-spawned `StdioRpcPeer` and opens its session.
 pub async fn start_dialect_session_with_auth(
     peer: &StdioRpcPeer,
     input: &StatefulTurnInput,
     enable_native_web_search: bool,
     is_grok_native: bool,
-    api_key: Option<&str>,
+    credentials: SessionCredentials<'_>,
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
     match input.dialect {
         StatefulDialect::CodexAppServer => {
@@ -364,7 +389,10 @@ pub async fn start_dialect_session_with_auth(
                 )
                 .await?;
             peer.notify("initialized", &json!({})).await?;
-            if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+            if let SessionCredentials::CodexApiKey(key) = credentials
+                && !key.trim().is_empty()
+            {
+                let key = key.trim();
                 let _: Value = peer
                     .request(
                         "account/login/start",
@@ -621,95 +649,12 @@ pub async fn start_dialect_session_with_auth(
             })
         }
         StatefulDialect::PiRpc => {
-            let models_data = peer.pi_command("get_available_models", &json!({})).await?;
-            let raw_models = models_data
-                .get("models")
-                .cloned()
-                .unwrap_or_else(|| Value::Array(Vec::new()));
-            let parsed_models: Vec<liftgate_pi_catalog::PiRpcModelDescriptor> =
-                serde_json::from_value(raw_models).unwrap_or_default();
-            let available_models: Vec<liftgate_pi_catalog::PiRpcModelDescriptor> = parsed_models
-                .into_iter()
-                .filter(|m| !m.is_liftgate_loopback())
-                .collect();
-            let Some(selected) =
-                liftgate_pi_catalog::select_pi_rpc_model(&input.model, &available_models).cloned()
-            else {
-                return Err(StatefulRpcError::Upstream {
-                    kind: crate::stdio_rpc::UpstreamFailure::AuthRequired,
-                    message: "pi has no authenticated providers; sign in via the dashboard or `lg provider login pi`".to_owned(),
-                    refusal: None,
-                });
+            let SessionCredentials::PiSyncToken(token) = credentials else {
+                return Err(crate::pi::pi_protocol_error(
+                    "a pi session needs the sync token its process was started with",
+                ));
             };
-
-            let _ = peer
-                .pi_command("set_auto_retry", &json!({ "enabled": false }))
-                .await;
-
-            peer.pi_command(
-                "set_model",
-                &json!({
-                    "provider": selected.provider,
-                    "modelId": selected.id,
-                }),
-            )
-            .await?;
-
-            if let Some(eff) = input.effort {
-                let _ = peer
-                    .pi_command("set_thinking_level", &json!({ "level": eff.as_suffix() }))
-                    .await;
-            }
-
-            let state_data = peer
-                .pi_command("get_state", &json!({}))
-                .await
-                .unwrap_or(Value::Null);
-            let session_id = state_data
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .unwrap_or("pi_rpc_default")
-                .to_owned();
-
-            let tools_payload: Vec<Value> = input
-                .dynamic_tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "name": t.name,
-                        "description": t.description,
-                        "input_schema": t.input_schema,
-                    })
-                })
-                .collect();
-            let sys_str = input
-                .system_instructions
-                .as_deref()
-                .map(str::trim)
-                .unwrap_or("");
-            let sync_token = api_key.map(str::to_owned);
-            if !tools_payload.is_empty() || !sys_str.is_empty() {
-                let sync_msg = format!(
-                    "/lg_sync {}",
-                    json!({
-                        "token": sync_token,
-                        "systemPrompt": sys_str,
-                        "tools": tools_payload,
-                    })
-                );
-                let _ = peer
-                    .pi_command("prompt", &json!({ "message": sync_msg }))
-                    .await;
-            }
-
-            Ok(DialectSessionHandle::PiRpc {
-                session_id,
-                active_provider: selected.provider,
-                active_model: selected.id,
-                available_models,
-                sync_token,
-                synced_system: !sys_str.is_empty(),
-            })
+            pi::start_pi_session(peer, input, token).await
         }
     }
 }
@@ -876,86 +821,20 @@ where
             )
             .await
         }
-        DialectSessionHandle::PiRpc {
-            active_provider,
-            active_model,
-            available_models,
-            sync_token,
-            synced_system,
-            ..
-        } => {
-            if let Some(target) =
-                liftgate_pi_catalog::select_pi_rpc_model(model, available_models).cloned()
-                && (target.provider != *active_provider || target.id != *active_model)
-            {
-                peer.pi_command(
-                    "set_model",
-                    &json!({
-                        "provider": target.provider,
-                        "modelId": target.id,
-                    }),
-                )
-                .await?;
-                *active_provider = target.provider;
-                *active_model = target.id;
-            }
-            if let Some(eff) = effort {
-                let _ = peer
-                    .pi_command("set_thinking_level", &json!({ "level": eff.as_suffix() }))
-                    .await;
-            }
-            if !*synced_system
-                && let Some(sys) = first_turn_system_fallback
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            {
-                let sync_msg = format!(
-                    "/lg_sync {}",
-                    json!({
-                        "token": sync_token,
-                        "systemPrompt": sys,
-                    })
-                );
-                let _ = peer
-                    .pi_command("prompt", &json!({ "message": sync_msg }))
-                    .await;
-                *synced_system = true;
-            }
-
-            // Escape leading `/lg_sync` in untrusted user prompts so user input never triggers
-            // our internal extension command instead of sampling the model.
-            let safe_prompt = if prompt_text.trim_start().starts_with("/lg_sync") {
-                format!(" {prompt_text}")
-            } else {
-                prompt_text.to_owned()
-            };
-            let mut prompt_fields = serde_json::Map::new();
-            prompt_fields.insert("message".to_owned(), Value::String(safe_prompt));
-            if !images.is_empty() {
-                let imgs: Vec<Value> = images
-                    .iter()
-                    .map(|img| {
-                        json!({
-                            "type": "image",
-                            "data": img.data,
-                            "mimeType": img.media_type,
-                        })
-                    })
-                    .collect();
-                prompt_fields.insert("images".to_owned(), Value::Array(imgs));
-            }
-            let prompt_ack = peer
-                .pi_command("prompt", &Value::Object(prompt_fields))
-                .await?;
-            if prompt_ack.get("disposition").and_then(Value::as_str) == Some("handled") {
-                let _ = events_tx
-                    .send(Ok(StatefulStreamEvent::Completed {
-                        stop_reason: "end_turn".to_owned(),
-                    }))
-                    .await;
-                return Ok(DialectTurnOutcome::CompletedIdle);
-            }
-            pump_pi_turn_stream(peer, custom_tool_names, events_tx, on_tool_call).await
+        DialectSessionHandle::PiRpc { .. } => {
+            pi::run_pi_turn(
+                peer,
+                handle,
+                custom_tool_names,
+                model,
+                effort,
+                first_turn_system_fallback,
+                prompt_text,
+                images,
+                events_tx,
+                on_tool_call,
+            )
+            .await
         }
     }
 }
@@ -1033,50 +912,16 @@ where
             pump_codex_turn_stream(peer, custom_tool_names, baseline, events_tx, on_tool_call).await
         }
         DialectTurnOutcome::SuspendedPiTools { pending } => {
-            let total_pending = pending.len();
-            for (idx, item) in pending.into_iter().enumerate() {
-                let (mut output, is_error, images_json) =
-                    match find_matching_tool_output(tool_outputs, &item.call_id) {
-                        Some(out) => {
-                            let imgs: Vec<Value> = out
-                                .images
-                                .iter()
-                                .map(|img| {
-                                    json!({
-                                        "media_type": img.media_type,
-                                        "data": img.data,
-                                    })
-                                })
-                                .collect();
-                            (out.output.clone(), out.is_error, imgs)
-                        }
-                        None => (
-                            format!("Tool call `{}` was not executed by caller.", item.tool_name),
-                            true,
-                            Vec::new(),
-                        ),
-                    };
-                if idx + 1 == total_pending
-                    && let Some(note) = trailing_user_note.map(str::trim).filter(|s| !s.is_empty())
-                {
-                    if !output.is_empty() {
-                        output.push_str("\n\n");
-                    }
-                    output.push_str("[User follow-up]: ");
-                    output.push_str(note);
-                }
-                if let Some(ui_id) = item.req_id.as_str() {
-                    let reply_str = json!({
-                        "output": output,
-                        "is_error": is_error,
-                        "images": images_json,
-                    })
-                    .to_string();
-                    peer.send_pi_ui_response(ui_id, Some(&reply_str), false)
-                        .await?;
-                }
-            }
-            pump_pi_turn_stream(peer, custom_tool_names, events_tx, on_tool_call).await
+            pi::resume_pi_tools(
+                peer,
+                pending,
+                tool_outputs,
+                trailing_user_note,
+                custom_tool_names,
+                events_tx,
+                on_tool_call,
+            )
+            .await
         }
         DialectTurnOutcome::SuspendedAcpPrompt {
             prompt_rx,
@@ -1122,7 +967,7 @@ pub fn normalize_tool_call_stem(call_id: &str) -> &str {
         .unwrap_or(call_id)
 }
 
-fn find_matching_tool_output<'a>(
+pub(super) fn find_matching_tool_output<'a>(
     outputs: &'a [ResumedToolOutput],
     target_call_id: &str,
 ) -> Option<&'a ResumedToolOutput> {

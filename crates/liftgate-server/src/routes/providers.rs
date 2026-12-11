@@ -110,6 +110,113 @@ pub(super) async fn handle_set_optimization_policy<B: AcpBackend>(
     .into_response()
 }
 
+/// Why a provider test failed: a stable tag and the reason, for the page and `lg provider test`.
+#[derive(Clone, Debug)]
+pub struct ProviderTestFailure {
+    pub kind: &'static str,
+    pub error: String,
+}
+
+impl<B: AcpBackend> AppState<B> {
+    /// The **Test** of an instance: a connection (or a session) and, for a local CLI, its own
+    /// sign-in check. A pass marks it verified, which takes it into automatic pools.
+    pub async fn test_provider(
+        &self,
+        id: &liftgate_types::provider::ProviderId,
+    ) -> Result<crate::provider_runtime::ProviderProbeReport, ProviderTestFailure> {
+        let registry = self.telemetry.provider_registry();
+        let agy = registry
+            .profile(id)
+            .filter(|profile| profile.driver == ProviderDriverKind::AgyAcp);
+        let probed = match agy {
+            Some(profile) => match self.resolve_agy_backend(&profile).await {
+                Ok(agy_backend) => registry.probe_provider(id, agy_backend.as_ref()).await,
+                Err(err) => {
+                    tracing::warn!(provider = %id, error = ?err, "failed to start agy instance for probe");
+                    return Err(ProviderTestFailure {
+                        kind: "spawn_failed",
+                        error: liftgate_types::error::format_error_chain(&err),
+                    });
+                }
+            },
+            None => registry.probe_provider(id, self.backend.as_ref()).await,
+        };
+        let report = probed.map_err(|err| {
+            tracing::warn!(provider = %id, error = ?err, "provider connectivity probe failed");
+            ProviderTestFailure {
+                kind: err.kind(),
+                error: liftgate_types::error::format_error_chain(&err),
+            }
+        })?;
+        // A local CLI must also be signed in: its own status command says so.
+        if let Some(profile) = registry.profile(id)
+            && let Some(check) = crate::quota::check_cli_sign_in(self, &profile).await
+        {
+            match check {
+                Ok(true) => {}
+                Ok(false) => {
+                    return Err(ProviderTestFailure {
+                        kind: "signed_out",
+                        error: format!(
+                            "`{id}` is not signed in: run `lg provider login {id} --cli`"
+                        ),
+                    });
+                }
+                Err(err) => {
+                    use liftgate_types::quota::QuotaFailureKind;
+                    let failure = err.to_failure();
+                    let kind = match failure.kind {
+                        QuotaFailureKind::NotInstalled => "binary_not_found",
+                        QuotaFailureKind::SignedOut => "signed_out",
+                        QuotaFailureKind::Timeout => "timeout",
+                        QuotaFailureKind::Unsupported
+                        | QuotaFailureKind::Upstream
+                        | QuotaFailureKind::Malformed
+                        | QuotaFailureKind::Unknown => "sign_in_check_failed",
+                    };
+                    return Err(ProviderTestFailure {
+                        kind,
+                        error: failure.message,
+                    });
+                }
+            }
+        }
+        // A passed test is the person's choice to use the instance: automatic pools take it in.
+        let marked = write_off_workers(Arc::clone(&registry), {
+            let id = id.clone();
+            move |r| r.mark_verified(&id, unix_timestamp_ms())
+        })
+        .await;
+        if matches!(marked, Ok(true)) {
+            self.with_directory(|registry, dir| registry.routing().instances_changed(dir));
+            self.telemetry.notify_change();
+        }
+        Ok(report)
+    }
+
+    /// Reloads `providers.json` / `credentials.json` into this gateway, retiring what changed:
+    /// runtimes of removed or changed instances, their pooled sessions and quota answers.
+    pub fn reload_providers(&self) -> Result<bool, crate::provider_runtime::ProviderRegistryError> {
+        let registry = self.telemetry.provider_registry();
+        let prev_agy_rev = builtin_agy_revision(&registry);
+        let reloaded = registry.reload_from_disk()?;
+        let profiles = registry.profiles_with_effective_proxy();
+        evict_stale_provider_runtimes(self, &registry, &profiles);
+        if builtin_agy_revision(&registry) != prev_agy_rev {
+            self.pool
+                .evict_provider_sessions(liftgate_types::provider::ProviderId::AGY, &*self.backend);
+        }
+        self.pool
+            .retain_resumable_providers(|pid| profiles.iter().any(|(p, _)| p.id.as_str() == pid));
+        registry.evict_all_stateful_providers();
+        registry.forget_removed_quota(&profiles);
+        tokio::spawn(async move { registry.refresh_http_catalogs(None).await });
+        self.with_directory(|registry, dir| registry.routing().instances_changed(dir));
+        self.telemetry.notify_change();
+        Ok(reloaded)
+    }
+}
+
 pub(super) async fn handle_test_provider<B: AcpBackend>(
     State(state): State<AppState<B>>,
     http_req: Request,
@@ -121,66 +228,10 @@ pub(super) async fn handle_test_provider<B: AcpBackend>(
     let Ok(id) = liftgate_types::provider::ProviderId::try_new(&payload.provider_id) else {
         return invalid_provider_id_response();
     };
-    let registry = state.telemetry.provider_registry();
-    let agy = registry
-        .profile(&id)
-        .filter(|profile| profile.driver == ProviderDriverKind::AgyAcp);
-    let probed = match agy {
-        Some(profile) => match state.resolve_agy_backend(&profile).await {
-            Ok(agy_backend) => registry.probe_provider(&id, agy_backend.as_ref()).await,
-            Err(err) => {
-                tracing::warn!(provider = %id, error = ?err, "failed to start agy instance for probe");
-                let error = liftgate_types::error::format_error_chain(&err);
-                return probe_failure(&id, "spawn_failed", error);
-            }
-        },
-        None => registry.probe_provider(&id, state.backend.as_ref()).await,
-    };
-    let report = match probed {
-        Ok(report) => report,
-        Err(err) => {
-            tracing::warn!(provider = %id, error = ?err, "provider connectivity probe failed");
-            let error = liftgate_types::error::format_error_chain(&err);
-            return probe_failure(&id, err.kind(), error);
-        }
-    };
-    // A local CLI must also be signed in: its own status command says so.
-    if let Some(profile) = registry.profile(&id)
-        && let Some(check) = crate::quota::check_cli_sign_in(&state, &profile).await
-    {
-        match check {
-            Ok(true) => {}
-            Ok(false) => {
-                let error = format!("`{id}` is not signed in: run `lg provider login {id} --cli`");
-                return probe_failure(&id, "signed_out", error);
-            }
-            Err(err) => {
-                use liftgate_types::quota::QuotaFailureKind;
-                let failure = err.to_failure();
-                let kind = match failure.kind {
-                    QuotaFailureKind::NotInstalled => "binary_not_found",
-                    QuotaFailureKind::SignedOut => "signed_out",
-                    QuotaFailureKind::Timeout => "timeout",
-                    QuotaFailureKind::Unsupported
-                    | QuotaFailureKind::Upstream
-                    | QuotaFailureKind::Malformed
-                    | QuotaFailureKind::Unknown => "sign_in_check_failed",
-                };
-                return probe_failure(&id, kind, failure.message);
-            }
-        }
+    match state.test_provider(&id).await {
+        Ok(report) => Json(report).into_response(),
+        Err(failure) => probe_failure(&id, failure.kind, failure.error),
     }
-    // A passed test is the person's choice to use the instance: automatic pools take it in.
-    let marked = write_off_workers(Arc::clone(&registry), {
-        let id = id.clone();
-        move |r| r.mark_verified(&id, unix_timestamp_ms())
-    })
-    .await;
-    if matches!(marked, Ok(true)) {
-        state.with_directory(|registry, dir| registry.routing().instances_changed(dir));
-        state.telemetry.notify_change();
-    }
-    Json(report).into_response()
 }
 
 pub(super) async fn handle_reload_providers<B: AcpBackend>(
@@ -190,27 +241,8 @@ pub(super) async fn handle_reload_providers<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let prev_agy_rev = builtin_agy_revision(&state.telemetry.provider_registry());
-    match state.telemetry.provider_registry().reload_from_disk() {
-        Ok(reloaded) => {
-            let registry = state.telemetry.provider_registry();
-            let profiles = registry.profiles_with_effective_proxy();
-            evict_stale_provider_runtimes(&state, &registry, &profiles);
-            if builtin_agy_revision(&registry) != prev_agy_rev {
-                state.pool.evict_provider_sessions(
-                    liftgate_types::provider::ProviderId::AGY,
-                    &*state.backend,
-                );
-            }
-            state.pool.retain_resumable_providers(|pid| {
-                profiles.iter().any(|(p, _)| p.id.as_str() == pid)
-            });
-            registry.evict_all_stateful_providers();
-            registry.forget_removed_quota(&profiles);
-            tokio::spawn(async move { registry.refresh_http_catalogs(None).await });
-            state.telemetry.notify_change();
-            Json(json!({ "ok": true, "reloaded": reloaded })).into_response()
-        }
+    match state.reload_providers() {
+        Ok(reloaded) => Json(json!({ "ok": true, "reloaded": reloaded })).into_response(),
         Err(err) => registry_error_response(err),
     }
 }

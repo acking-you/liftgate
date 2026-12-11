@@ -352,7 +352,7 @@ fn render_provider_list(report: &ProviderListReport, bin: &str) {
             | ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => "stdio session",
-            | ProviderDriverKind::PiRpc => "stdio session",
+            ProviderDriverKind::PiRpc => "stdio session",
             ProviderDriverKind::GrokBot => "Cursor RPC",
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages

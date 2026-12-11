@@ -68,9 +68,41 @@ function defaultEnvForDriver(driver: ProviderDriverKind): string {
       return "GEMINI_API_KEY";
     case "grok_acp":
       return "XAI_API_KEY";
+    case "codebuddy_acp":
+      return "CODEBUDDY_API_KEY";
     default:
       return "";
   }
+}
+
+type Choice = { key: string; label: string; active: boolean; pick: () => void };
+
+/** The sign-in methods a driver offers, one of them chosen. */
+function MethodChoices({ label, choices }: { label: string; choices: readonly Choice[] }): React.JSX.Element {
+  return (
+    <div className="min-w-0">
+      <span className="lg-label">{label}</span>
+      <div role="radiogroup" aria-label={label} className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        {choices.map((choice) => (
+          <button
+            key={choice.key}
+            type="button"
+            role="radio"
+            aria-checked={choice.active}
+            onClick={choice.pick}
+            className={cn(
+              "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
+              choice.active
+                ? "border-accent-solid bg-accent-soft text-accent"
+                : "border-line bg-surface text-fg-2 hover:border-line-strong",
+            )}
+          >
+            {choice.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -234,6 +266,32 @@ export function WebSignInDialog({
 
   const isHttp =
     driver === "openai_responses" || driver === "anthropic_messages" || driver === "google_gemini";
+  const plain = (key: LoginMethodKind, label: string): Choice => ({
+    key,
+    label,
+    active: method === key,
+    pick: () => setMethod(key),
+  });
+  const account = (key: string, label: string): Choice => ({
+    key,
+    label,
+    active: method === "cli_oauth" && upstreamProvider === key,
+    pick: () => {
+      setMethod("cli_oauth");
+      setUpstreamProvider(key);
+    },
+  });
+  // A key or a variable replaces an existing instance's sign-in; a new CLI instance signs in.
+  const keyed = isNew ? [] : [plain("api_key", t.addInstance.methods.api_key), plain("env_var", t.addInstance.methods.env_var)];
+  const methodChoices: readonly Choice[] = isHttp
+    ? [plain("api_key", t.addInstance.methods.api_key), plain("env_var", t.addInstance.methods.env_var)]
+    : driver === "codex_app_server"
+      ? [plain("cli_oauth", t.addInstance.methods.cli_oauth), plain("cli_device_code", t.addInstance.methods.cli_device_code), ...keyed]
+      : driver === "grok_acp"
+        ? [account("grok", t.addInstance.methods.grok_account), account("cursor", t.addInstance.methods.cursor_account), ...keyed]
+        : driver === "codebuddy_acp" && keyed.length > 0
+          ? [plain("cli_oauth", t.addInstance.methods.cli_oauth), ...keyed]
+          : [];
   const title = !target || !driver
     ? ""
     : target.kind === "new"
@@ -323,133 +381,7 @@ export function WebSignInDialog({
             />
           )}
 
-          {/* Codex Method Selector */}
-          {driver === "codex_app_server" && (
-            <Field label={t.addInstance.methodLabel} htmlFor="lg-method-codex">
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                {(
-                  [
-                    ["cli_oauth", t.addInstance.methods.cli_oauth],
-                    ["cli_device_code", t.addInstance.methods.cli_device_code],
-                    ...(!isNew
-                      ? ([
-                          ["api_key", t.addInstance.methods.api_key],
-                          ["env_var", t.addInstance.methods.env_var],
-                        ] as const)
-                      : []),
-                  ] as const
-                ).map(([mk, label]) => (
-                  <button
-                    key={mk}
-                    type="button"
-                    onClick={() => setMethod(mk)}
-                    className={cn(
-                      "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
-                      method === mk
-                        ? "border-accent-solid bg-accent-soft text-accent"
-                        : "border-line bg-surface text-fg-2 hover:border-line-strong",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </Field>
-          )}
-
-          {/* Grok Method Selector */}
-          {driver === "grok_acp" && (
-            <Field label={t.addInstance.methodLabel} htmlFor="lg-method-grok">
-              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMethod("cli_oauth");
-                    setUpstreamProvider("grok");
-                  }}
-                  className={cn(
-                    "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
-                    method === "cli_oauth" && upstreamProvider === "grok"
-                      ? "border-accent-solid bg-accent-soft text-accent"
-                      : "border-line bg-surface text-fg-2 hover:border-line-strong",
-                  )}
-                >
-                  {t.addInstance.methods.grok_account}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMethod("cli_oauth");
-                    setUpstreamProvider("cursor");
-                  }}
-                  className={cn(
-                    "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
-                    method === "cli_oauth" && upstreamProvider === "cursor"
-                      ? "border-accent-solid bg-accent-soft text-accent"
-                      : "border-line bg-surface text-fg-2 hover:border-line-strong",
-                  )}
-                >
-                  {t.addInstance.methods.cursor_account}
-                </button>
-                {!isNew && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setMethod("api_key")}
-                      className={cn(
-                        "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
-                        method === "api_key"
-                          ? "border-accent-solid bg-accent-soft text-accent"
-                          : "border-line bg-surface text-fg-2 hover:border-line-strong",
-                      )}
-                    >
-                      {t.addInstance.methods.api_key}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMethod("env_var")}
-                      className={cn(
-                        "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
-                        method === "env_var"
-                          ? "border-accent-solid bg-accent-soft text-accent"
-                          : "border-line bg-surface text-fg-2 hover:border-line-strong",
-                      )}
-                    >
-                      {t.addInstance.methods.env_var}
-                    </button>
-                  </>
-                )}
-              </div>
-            </Field>
-          )}
-
-          {/* HTTP API Method Selector */}
-          {isHttp && (
-            <Field label={t.addInstance.methodLabel} htmlFor="lg-method-http">
-              <div className="grid grid-cols-2 gap-1.5">
-                {(
-                  [
-                    ["api_key", t.addInstance.methods.api_key],
-                    ["env_var", t.addInstance.methods.env_var],
-                  ] as const
-                ).map(([mk, label]) => (
-                  <button
-                    key={mk}
-                    type="button"
-                    onClick={() => setMethod(mk)}
-                    className={cn(
-                      "rounded-lg border px-3 py-2 text-left text-[12.5px] font-medium transition-colors",
-                      method === mk
-                        ? "border-accent-solid bg-accent-soft text-accent"
-                        : "border-line bg-surface text-fg-2 hover:border-line-strong",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </Field>
-          )}
+          {methodChoices.length > 0 && <MethodChoices label={t.addInstance.methodLabel} choices={methodChoices} />}
 
           {method === "api_key" && (
             <Field label={t.addInstance.apiKeyLabel} htmlFor="lg-signin-apikey">
