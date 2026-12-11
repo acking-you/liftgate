@@ -764,8 +764,9 @@ Liftgate serves the observability dashboard directly at `http://127.0.0.1:8787/`
 in-flight and recent turns with their token counts and cache hit rates, every
 tool call with its full input and output (CodeMode scripts highlighted, patches
 as diffs, gateway-local 0-RTT replies and preflight rejections included), each
-session's tool catalog (how client tools were virtualized onto `lg`, client vs.
-wire definitions, and context composition), opt-in full-context captures, the
+session's tool catalog (picked from a list: how client tools were virtualized
+onto `lg`, client vs. wire definitions, context composition, and what the terms
+mean), opt-in full-context captures, the
 session pool (idle or MCP-suspended sessions can be closed by hand, and the
 Hybrid MCP Tool Bridge and `>=300k` vision offload can be toggled live from its
 settings), the
@@ -780,8 +781,9 @@ stderr (on the session pool page, when there are any). A usage view prices every
 from its model's API price (defaults follow each provider's published standard
 price and can be overridden per model) and totals tokens and cost per model, for
 today, yesterday, the last 7 or 30 days, any single day, or everything recorded,
-with a daily chart in the browser's own time zone, and compares instances and the
-models each served. A Connect page gathers each harness's launch commands, config
+with a daily chart in the browser's own time zone, a count of calls whose model has
+no price (their cost is left out), and one table of cost by provider and model (or
+by either) that sorts by any column. A Connect page gathers each harness's launch commands, config
 snippet and data directories, and shows how to connect an agent over MCP or REST and
 every operation it can call. In
 `lg top`, `p` cycles the default among ready providers and `O` toggles

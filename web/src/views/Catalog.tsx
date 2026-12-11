@@ -1,6 +1,6 @@
 import * as React from "react";
-import { useMemo, useState } from "react";
-import { ArrowRight, CircleAlert, FileSearch, Library } from "lucide-react";
+import { useId, useMemo, useState } from "react";
+import { ArrowRight, ChevronDown, CircleAlert, FileSearch, Library } from "lucide-react";
 import { CodeBlock, ProseBlock } from "@/components/CodeBlock";
 import { RankedBars, SegmentedBar } from "@/components/charts";
 import { ToolGlyph } from "@/components/ToolExchange";
@@ -17,6 +17,7 @@ import {
   Note,
   Pill,
   SearchInput,
+  Select,
   Tag,
   type Tone,
   Unsupported,
@@ -25,7 +26,7 @@ import { useGateway } from "@/hooks/gateway";
 import { useRevisionResource } from "@/hooks/useResource";
 import { groupSegments, rankSegments } from "@/lib/context";
 import { byteLength, formatBytes, formatNumber, formatPct, formatSizeChange, shortId } from "@/lib/format";
-import { orchestratorModeLabel } from "@/lib/harness";
+import { harnessMeta, orchestratorModeLabel } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
 import { WIRE_BUDGET_BYTES } from "@/lib/stats";
 import { classifyTool, prettyJson } from "@/lib/toolcalls";
@@ -350,7 +351,7 @@ function CatalogDetail({ catalog }: { catalog: SessionToolCatalog }): React.JSX.
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-1.5">
                           <span className="lg-num lg-clip text-[12.5px] font-medium text-fg">{tool.wire_name}</span>
-                          <span className="flex-none text-[11px] text-fg-4">
+                          <span className="flex-none text-[12px] text-fg-4">
                             {m.catalog.role[tool.role]}
                             {tool.folded_actions.length > 0 ? d.folded(tool.folded_actions.length) : ""}
                           </span>
@@ -364,7 +365,7 @@ function CatalogDetail({ catalog }: { catalog: SessionToolCatalog }): React.JSX.
                           />
                         </span>
                       </span>
-                      <span className="lg-num w-[62px] flex-none text-right text-[11.5px] text-fg-2">
+                      <span className="lg-num w-[62px] flex-none text-right text-[12px] text-fg-2">
                         {formatBytes(tool.bytes)}
                       </span>
                     </button>
@@ -388,7 +389,7 @@ function CatalogDetail({ catalog }: { catalog: SessionToolCatalog }): React.JSX.
             <h3 className="lg-map-title">
               {d.clientTools} · {shownTools.length}
               {wireFilter !== null && (
-                <button type="button" className="lg-link text-[11.5px]" onClick={() => setWireFilter(null)}>
+                <button type="button" className="lg-link text-[12px]" onClick={() => setWireFilter(null)}>
                   {d.clearWireFilter(wireFilter)}
                 </button>
               )}
@@ -404,7 +405,7 @@ function CatalogDetail({ catalog }: { catalog: SessionToolCatalog }): React.JSX.
                         <ToolGlyph kind={classifyTool(tool.client_name, tool.tier === "orchestrator")} size="sm" />
                         <span className="lg-num lg-clip min-w-0 flex-1 text-[12.5px] text-fg">{tool.client_name}</span>
                         <Pill tone={TIER_TONE[tool.tier]}>{m.catalog.tier[tool.tier].label}</Pill>
-                        <span className="lg-num w-[132px] flex-none text-right text-[11.5px] text-fg-3 max-sm:hidden">
+                        <span className="lg-num w-[132px] flex-none text-right text-[12px] text-fg-3 max-sm:hidden">
                           {formatBytes(tool.client_bytes)}
                           <span className="text-fg-4"> → </span>
                           <span className="text-fg-2">{formatBytes(tool.wire_bytes)}</span>
@@ -427,7 +428,7 @@ function CatalogDetail({ catalog }: { catalog: SessionToolCatalog }): React.JSX.
                 head={
                   <>
                     <span className="flex-none font-medium text-fg-2">{d.contract}</span>
-                    <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">McpOrchestratorContract</span>
+                    <span className="lg-num lg-clip min-w-0 text-[12px] text-fg-4">McpOrchestratorContract</span>
                   </>
                 }
                 meta={formatBytes(byteLength(catalog.orchestrator_contract_prompt))}
@@ -440,7 +441,7 @@ function CatalogDetail({ catalog }: { catalog: SessionToolCatalog }): React.JSX.
                 head={
                   <>
                     <span className="flex-none font-medium text-fg-2">{d.rules}</span>
-                    <span className="lg-num lg-clip min-w-0 text-[11.5px] text-fg-4">&lt;api_gateway_bridge_rules&gt;</span>
+                    <span className="lg-num lg-clip min-w-0 text-[12px] text-fg-4">&lt;api_gateway_bridge_rules&gt;</span>
                   </>
                 }
                 meta={formatBytes(byteLength(catalog.bridge_rules_prompt))}
@@ -457,7 +458,8 @@ function CatalogDetail({ catalog }: { catalog: SessionToolCatalog }): React.JSX.
   );
 }
 
-function SessionPicker({
+/** Every session that declared tools, side by side, for comparing how each harness was virtualized. */
+function SessionTable({
   sessions,
   selectedId,
   onSelect,
@@ -473,13 +475,21 @@ function SessionPicker({
       <table className="lg-table">
         <thead>
           <tr>
-            <th>Harness</th>
-            <th className="hide-sm">{p.session}</th>
-            <th className="hide-sm">{p.model}</th>
-            <th className="hide-sm">{p.mode}</th>
-            <th className="num hide-sm">{p.eager}</th>
-            <th className="num hide-sm">Hub</th>
-            <th>{p.wireSize}</th>
+            <th scope="col">{p.harness}</th>
+            <th scope="col" className="hide-sm">{p.session}</th>
+            <th scope="col" className="hide-sm">{p.model}</th>
+            <th scope="col" className="hide-sm" title={p.modeHint}>
+              {p.mode}
+            </th>
+            <th scope="col" className="num hide-sm" title={p.eagerHint}>
+              {p.eager}
+            </th>
+            <th scope="col" className="num hide-sm" title={p.hubHint}>
+              {p.hubs}
+            </th>
+            <th scope="col" title={p.wireHint}>
+              {p.wireSize}
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -508,7 +518,7 @@ function SessionPicker({
                 <td className="hide-sm">
                   <span className="inline-flex gap-1.5">
                     <Tag>{orchestratorModeLabel(mcp.orchestrator_mode)}</Tag>
-                    {mcp.is_passthrough && <Tag>{p.passthrough}</Tag>}
+                    {mcp.is_passthrough && <Tag title={p.passthroughHint}>{p.passthrough}</Tag>}
                   </span>
                 </td>
                 <td className="num hide-sm">
@@ -518,7 +528,7 @@ function SessionPicker({
                 <td>
                   <div className="flex min-w-[120px] items-center gap-2 sm:w-[190px]">
                     <Meter ratio={ratio} tone={ratio > 0.9 ? "warn" : undefined} label={m.catalog.detail.wireRatio} />
-                    <span className="lg-num w-[64px] flex-none text-right text-[11.5px] text-fg-2">
+                    <span className="lg-num w-[64px] flex-none text-right text-[12px] text-fg-2">
                       {formatBytes(mcp.wire_bytes)}
                     </span>
                   </div>
@@ -529,6 +539,116 @@ function SessionPicker({
         </tbody>
       </table>
     </div>
+  );
+}
+
+/** One line per session in the picker: harness, session, model and wire size. */
+function sessionLabel(sess: SessionSummary): string {
+  const parts = [harnessMeta(sess.mcp?.harness_profile).label, shortId(sess.session_id), sess.model_id];
+  if (sess.mcp) parts.push(formatBytes(sess.mcp.wire_bytes));
+  return parts.join(" · ");
+}
+
+/** The session picker, with the selected session's plan beside it and the full list behind a toggle. */
+function SessionBar({
+  sessions,
+  selectedId,
+  onSelect,
+}: {
+  sessions: SessionSummary[];
+  selectedId: string;
+  onSelect: (id: string) => void;
+}): React.JSX.Element {
+  const { m } = useI18n();
+  const v = m.catalog.view;
+  const p = m.catalog.picker;
+  const listId = useId();
+  const [listOpen, setListOpen] = useState(false);
+  const selected = sessions.find((s) => s.session_id === selectedId);
+  const mcp = selected?.mcp;
+  const options = sessions.map((sess) => ({ value: sess.session_id, label: sessionLabel(sess) }));
+  if (!selected) options.unshift({ value: selectedId, label: v.goneOption(shortId(selectedId)) });
+  const ratio = mcp ? mcp.wire_bytes / WIRE_BUDGET_BYTES : 0;
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex-none text-[12px] text-fg-3" aria-hidden="true">
+            {p.session}
+          </span>
+          <Select
+            value={selectedId}
+            onChange={onSelect}
+            options={options}
+            ariaLabel={v.pickAria}
+            className="w-auto min-w-0 max-w-full sm:min-w-[20rem]"
+          />
+        </div>
+        {mcp && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-fg-3">
+            <span className="inline-flex gap-1.5">
+              <Tag title={p.modeHint}>{orchestratorModeLabel(mcp.orchestrator_mode)}</Tag>
+              {mcp.is_passthrough && <Tag title={p.passthroughHint}>{p.passthrough}</Tag>}
+            </span>
+            <span title={p.eagerHint}>
+              {p.eager} <span className="lg-num text-fg-2">{mcp.declared_tools} → {mcp.eager_tools}</span>
+            </span>
+            <span title={p.hubHint}>
+              {p.hubs} <span className="lg-num text-fg-2">{mcp.virtualized_hubs}</span>
+            </span>
+            <span className="inline-flex items-center gap-2" title={p.wireHint}>
+              {p.wireSize}
+              <span className="w-[72px]">
+                <Meter ratio={ratio} tone={ratio > 0.9 ? "warn" : undefined} label={m.catalog.detail.wireRatio} />
+              </span>
+              <span className="lg-num text-fg-2">{formatBytes(mcp.wire_bytes)}</span>
+            </span>
+          </div>
+        )}
+        {sessions.length > 0 && (
+          <Button
+            size="sm"
+            variant="ghost"
+            className="ml-auto"
+            aria-expanded={listOpen}
+            aria-controls={listId}
+            onClick={() => setListOpen((open) => !open)}
+          >
+            <ChevronDown
+              className="transition-transform duration-150"
+              style={listOpen ? { transform: "rotate(180deg)" } : undefined}
+            />
+            {listOpen ? v.hideAll : v.compareAll(sessions.length)}
+          </Button>
+        )}
+      </div>
+      <div id={listId} hidden={!listOpen}>
+        {listOpen && (
+          <Card flush title={v.pick} sub={v.pickSub}>
+            <SessionTable sessions={sessions} selectedId={selectedId} onSelect={onSelect} />
+          </Card>
+        )}
+      </div>
+    </>
+  );
+}
+
+/** What the page's terms mean, in one place. */
+function Glossary(): React.JSX.Element {
+  const { m } = useI18n();
+  const g = m.catalog.glossary;
+  return (
+    <Card title={g.title} sub={g.sub}>
+      <dl className="m-0 grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 xl:grid-cols-4">
+        {g.items.map((item) => (
+          <div key={item.term} className="min-w-0">
+            <dt className="text-[13px] font-medium text-fg">{item.term}</dt>
+            <dd className="m-0 mt-0.5 text-[12.5px] text-fg-3">{item.text}</dd>
+          </div>
+        ))}
+      </dl>
+    </Card>
   );
 }
 
@@ -561,18 +681,15 @@ export function CatalogView({ arg, navigate }: ViewProps): React.JSX.Element {
 
   return (
     <>
-      <Card flush title={v.pick} sub={v.pickSub}>
-        {sessions.length === 0 ? (
-          <EmptyState
-            icon={<Library />}
-            title={v.noSessions}
-            hint={v.noSessionsHint}
-          />
-        ) : (
-          <SessionPicker sessions={sessions} selectedId={selectedId} onSelect={(id) => navigate("catalog", id)} />
-        )}
-      </Card>
-
+      {supported === null ? (
+        <Loading />
+      ) : selectedId === null ? (
+        <Card>
+          <EmptyState icon={<Library />} title={v.noSessions} hint={v.noSessionsHint} />
+        </Card>
+      ) : (
+        <SessionBar sessions={sessions} selectedId={selectedId} onSelect={(id) => navigate("catalog", id)} />
+      )}
       {supported === false ? (
         <Card>
           <Unsupported feature={v.unsupported} endpoint="GET /api/telemetry/sessions/{id}/tool-catalog" />
@@ -606,6 +723,8 @@ export function CatalogView({ arg, navigate }: ViewProps): React.JSX.Element {
       ) : (
         <CatalogDetail key={catalog.data.session_id} catalog={catalog.data} />
       )}
+
+      {supported === true && <Glossary />}
     </>
   );
 }
