@@ -1,7 +1,7 @@
-/** Strings of the Agents view: how an agent drives Liftgate over MCP or REST. */
+/** Strings of the Connect view's Agent / MCP section: how an agent drives Liftgate over MCP or REST. */
 
 const zh = {
-  tabs: { aria: "Agent 接入", connect: "接入", operations: "操作", guide: "指南" },
+  tabs: { aria: "Agent / MCP", connect: "接入方式", operations: "操作", guide: "指南" },
   connect: {
     title: "接入 Agent",
     sub: "Agent 通过 MCP 或 REST 查看路由、用量和额度，并以草稿 → 提交的方式调整路由。",
@@ -74,7 +74,7 @@ const zh = {
 export type AgentsMessages = typeof zh;
 
 const en: AgentsMessages = {
-  tabs: { aria: "Agents", connect: "Connect", operations: "Operations", guide: "Guide" },
+  tabs: { aria: "Agent / MCP", connect: "Setup", operations: "Operations", guide: "Guide" },
   connect: {
     title: "Connect an agent",
     sub: "Agents read routing, usage and quota, and change routing through drafts they commit, over MCP or REST.",

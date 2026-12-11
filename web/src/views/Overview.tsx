@@ -8,14 +8,14 @@ import {
   FilterX,
   Gauge,
   Layers,
-  ScrollText,
+  SlidersHorizontal,
   Sparkles,
   TrendingDown,
   Wrench,
+  X,
 } from "lucide-react";
 import { CacheTrendChart } from "@/components/charts";
 import { useProbeTaskIds } from "@/lib/probes";
-import { Skyline } from "@/components/Skyline";
 import {
   ModelRoute,
   PhasePill,
@@ -28,14 +28,12 @@ import {
   Button,
   Card,
   EmptyState,
-  Figure,
   HarnessBadge,
   HitRate,
   Latency,
   Meter,
   Note,
   Pager,
-  Pill,
   ProviderBadge,
   SearchInput,
   Segmented,
@@ -43,7 +41,6 @@ import {
   Stat,
   StatGrid,
   Tag,
-  Usd,
 } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { useRevisionResource } from "@/hooks/useResource";
@@ -51,7 +48,6 @@ import { useToday } from "@/hooks/useToday";
 import { addDays } from "@/lib/days";
 import {
   formatBpsPct,
-  formatBytes,
   formatClock,
   formatCompact,
   formatNumber,
@@ -64,12 +60,7 @@ import {
 } from "@/lib/format";
 import { harnessMeta, sortHarnessIds } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
-import {
-  WIRE_BUDGET_BYTES,
-  cacheStats,
-  elasticStats,
-  sessionReuseRatio,
-} from "@/lib/stats";
+import { cacheStats, sessionReuseRatio } from "@/lib/stats";
 import {
   EMPTY_TASK_FILTER,
   type TaskFilter,
@@ -85,71 +76,27 @@ import {
   taskHarness,
   taskProvider,
 } from "@/lib/taskfilter";
-import { toolOutcomesByTask } from "@/lib/toolcalls";
-import type { ElasticIoTelemetry, SessionSummary, TaskProtocol, TaskSnapshot } from "@/types/telemetry";
+import { isFailure, toolOutcomesByTask } from "@/lib/toolcalls";
+import { cn } from "@/lib/utils";
+import type { TaskProtocol, TaskSnapshot } from "@/types/telemetry";
 import type { ViewProps } from "@/views/types";
 
 const TASK_PAGE_SIZE = 15;
+const FILTER_PANEL_ID = "overview-task-filters";
 
-function ElasticCard({
-  io,
-  sessions,
-  onOpenSpills,
-}: {
-  io: ElasticIoTelemetry;
-  sessions: SessionSummary[];
-  onOpenSpills?: () => void;
-}): React.JSX.Element {
-  const { m } = useI18n();
-  const t = m.overview.elastic;
-  const s = elasticStats(io);
-  const peakWire = sessions.reduce((max, sess) => Math.max(max, sess.mcp?.wire_bytes ?? 0), 0);
-  const wireRatio = peakWire / WIRE_BUDGET_BYTES;
-  return (
-    <Card title={t.title}>
-      <div className="grid grid-cols-2 gap-x-8 gap-y-5 xl:grid-cols-4">
-        <Figure
-          label={t.orchestrated}
-          value={formatPct(s.orchestrationRatio)}
-          sub={t.callsOf(formatNumber(s.orchestrator), formatNumber(s.forwarded))}
-        />
-        <Figure
-          label={t.inline}
-          value={formatPct(s.inlineRatio)}
-          sub={
-            s.resultsSpilled > 0 && onOpenSpills ? (
-              <button
-                type="button"
-                className="lg-link text-[12px]"
-                title={t.openSpillsHint}
-                onClick={onOpenSpills}
-              >
-                {t.spills(formatNumber(s.resultsSpilled))}
-                <ArrowRight />
-              </button>
-            ) : (
-              t.spills(formatNumber(s.resultsSpilled))
-            )
-          }
-        />
-        <Figure
-          label={t.zeroRtt}
-          value={formatNumber(s.zeroRttTotal)}
-          sub={t.zeroRttParts(s.zeroRttSearches, s.zeroRttSpillReads, s.zeroRttPreflight)}
-        />
-        <div className="min-w-0">
-          <div className="text-[12px] text-fg-3">{t.wirePeak}</div>
-          <div className="mt-0.5 text-[15px] font-semibold text-fg">
-            {formatBytes(peakWire)}
-            <span className="ml-1 text-[12px] font-normal text-fg-4">/ {formatBytes(WIRE_BUDGET_BYTES)}</span>
-          </div>
-          <div className="mt-2">
-            <Meter ratio={wireRatio} tone={wireRatio > 0.9 ? "warn" : undefined} label={t.wireRatio} />
-          </div>
-        </div>
-      </div>
-    </Card>
-  );
+const PROTOCOL_LABEL: Record<TaskProtocol, string> = {
+  openai_responses: "Responses",
+  anthropic_messages: "Messages",
+};
+
+/** One active filter facet, shown as a chip that clears just that facet. */
+interface ActiveChip {
+  key: string;
+  name: string;
+  swatch?: string;
+  icon?: React.ReactNode;
+  tone?: "err";
+  clear: Partial<TaskFilter>;
 }
 
 /** The end of a running turn's latest output, for a two-line card. */
@@ -219,11 +166,12 @@ function InFlight({ task, probe, onOpen }: { task: TaskSnapshot; probe: boolean;
 }
 
 export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
-  const { client, baseUrl, snapshot, lowCacheRecords, toolCalls } = useGateway();
+  const { client, baseUrl, snapshot, lowCacheRecords, toolCalls, toolCallsStatus } = useGateway();
   const { m } = useI18n();
   const t = m.overview;
   const [filter, setFilter] = useState<TaskFilter>(loadTaskFilter);
   const [taskPage, setTaskPage] = useState(1);
+  const [filtersOpen, setFiltersOpen] = useState(false);
 
   const metrics = snapshot?.metrics;
   const pool = snapshot?.session_pool;
@@ -265,6 +213,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
   const openTask = (task: TaskSnapshot): void => navigate("overview", task.task_id);
   const probeTasks = useProbeTaskIds();
   const thresholdBps = cacheSummary?.low_cache_threshold_bps ?? 5000;
+  const lowCachePct = Math.round(thresholdBps / 100);
   const stats = useMemo(() => cacheStats(cacheSummary, metrics), [cacheSummary, metrics]);
   const reuse = sessionReuseRatio(pool);
   const warmMisses = lowCacheRecords.filter((r) => r.reason === "warm_cache_miss").length;
@@ -272,6 +221,19 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
   const parked = (pool?.idle_cached_sessions ?? 0) + (pool?.suspended_mcp_sessions ?? 0);
   const failed = metrics?.failed_requests ?? 0;
   const outcomes = useMemo(() => toolOutcomesByTask(toolCalls), [toolCalls]);
+  const recentSummary = useMemo(() => summarizeTasks(recentTasks, outcomes), [recentTasks, outcomes]);
+  // Today's tool calls among the records the gateway still keeps. The buffer drops calls below
+  // `oldest_seq`, so this is not a daily total, and the card says so.
+  const toolsToday = useMemo(() => {
+    let calls = 0;
+    let failures = 0;
+    for (const rec of toolCalls) {
+      if (rec.started_at_unix_ms < today) continue;
+      calls += 1;
+      if (isFailure(rec)) failures += 1;
+    }
+    return { calls, failures };
+  }, [toolCalls, today]);
   // The captured context shows every spill of the turn; the tool-call list is the fallback
   // only while tool-call telemetry is on.
   const openTaskSpills = (taskId: string): void => {
@@ -284,15 +246,6 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
       navigate("tools", `spilled:${taskId}`);
     }
   };
-  const hasRowActions = toolSummary !== undefined || capturedTasks.size > 0;
-
-  const pulse = useMemo(
-    () =>
-      [...toolCalls]
-        .sort((a, b) => a.started_at_unix_ms - b.started_at_unix_ms || a.seq - b.seq)
-        .slice(-72),
-    [toolCalls],
-  );
 
   const filterCtx = useMemo(() => ({ thresholdBps, outcomes }), [thresholdBps, outcomes]);
   const patchFilter = (patch: Partial<TaskFilter>): void => {
@@ -301,8 +254,6 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
   };
   const toggleHarness = (harness: string): void =>
     patchFilter({ harness: filter.harness === harness ? "all" : harness });
-  const toggleSession = (session: string): void =>
-    patchFilter({ session: filter.session === session ? "all" : session });
   const toggleProvider = (provider: string): void =>
     patchFilter({ provider: filter.provider === provider ? "all" : provider });
   const filterActive = isTaskFilterActive(filter);
@@ -311,7 +262,6 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
     () => filterTasks(recentTasks, filter, filterCtx),
     [recentTasks, filter, filterCtx],
   );
-  const scope = useMemo(() => summarizeTasks(filteredTasks, outcomes), [filteredTasks, outcomes]);
   // Facet counts ignore their own facet, so every option shows what picking it would yield.
   const facets = useMemo(() => {
     const without = (patch: Partial<TaskFilter>): TaskSnapshot[] =>
@@ -320,12 +270,22 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
     const byProvider = countInOrder(without({ provider: "all" }), taskProvider);
     const bySession = countInOrder(without({ session: "all" }), (task) => task.session_id);
     const byModel = countInOrder(without({ model: "all" }), (task) => task.resolved_model);
-    const byProtocol = countInOrder(without({ protocol: "all" }), (task) => task.protocol);
+    const anyProtocol = without({ protocol: "all" });
+    const byProtocol = countInOrder(anyProtocol, (task) => task.protocol);
     const problems = without({ problemsOnly: false }).filter((task) =>
       isTaskProblem(task, outcomes.get(task.task_id)),
     ).length;
     const lowCache = without({ lowCacheOnly: false }).filter((task) => isTaskLowCache(task, thresholdBps)).length;
-    return { byHarness, byProvider, bySession, byModel, byProtocol, problems, lowCache };
+    return {
+      byHarness,
+      byProvider,
+      bySession,
+      byModel,
+      byProtocol,
+      anyProtocol: anyProtocol.length,
+      problems,
+      lowCache,
+    };
   }, [recentTasks, filter, filterCtx, outcomes, thresholdBps]);
   const harnessIds = useMemo(() => {
     const ids = new Set(recentTasks.map(taskHarness));
@@ -364,6 +324,55 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
       ...[...counts].map(([id, count]) => ({ value: id, label: `${id} (${count})` })),
     ];
   }, [facets.byProvider, filter.provider, t.filters.allProviders]);
+
+  // Every facet set in the filter panel, as a removable chip. The search text stays in its box.
+  const activeChips: ActiveChip[] = [];
+  if (filter.harness !== "all") {
+    const meta = harnessMeta(filter.harness === UNKNOWN_HARNESS ? null : filter.harness);
+    activeChips.push({ key: "harness", name: meta.label, swatch: meta.color, clear: { harness: "all" } });
+  }
+  if (filter.problemsOnly) {
+    activeChips.push({
+      key: "problems",
+      name: t.filters.problems,
+      icon: <CircleAlert />,
+      tone: "err",
+      clear: { problemsOnly: false },
+    });
+  }
+  if (filter.lowCacheOnly) {
+    activeChips.push({
+      key: "lowCache",
+      name: t.filters.lowCache(lowCachePct),
+      icon: <TrendingDown />,
+      clear: { lowCacheOnly: false },
+    });
+  }
+  if (filter.protocol !== "all") {
+    activeChips.push({
+      key: "protocol",
+      name: `${t.filters.chip.protocol} ${PROTOCOL_LABEL[filter.protocol]}`,
+      clear: { protocol: "all" },
+    });
+  }
+  if (filter.provider !== "all") {
+    activeChips.push({
+      key: "provider",
+      name: `${t.filters.chip.provider} ${filter.provider}`,
+      clear: { provider: "all" },
+    });
+  }
+  if (filter.session !== "all") {
+    activeChips.push({
+      key: "session",
+      name: `${t.filters.chip.session} ${shortId(filter.session)}`,
+      clear: { session: "all" },
+    });
+  }
+  if (filter.model !== "all") {
+    activeChips.push({ key: "model", name: `${t.filters.chip.model} ${filter.model}`, clear: { model: "all" } });
+  }
+
   const taskPages = Math.max(1, Math.ceil(filteredTasks.length / TASK_PAGE_SIZE));
   const clampedTaskPage = Math.min(taskPage, taskPages);
   const shownTasks = filteredTasks.slice(
@@ -386,9 +395,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
           onClick={() => navigate("cache")}
           foot={
             <span className={warmMisses > 0 ? "text-err" : undefined}>
-              {storedLow > 0
-                ? t.stats.lowTurns(formatNumber(storedLow), Math.round(thresholdBps / 100))
-                : t.stats.noLowTurns}
+              {storedLow > 0 ? t.stats.lowTurns(formatNumber(storedLow), lowCachePct) : t.stats.noLowTurns}
             </span>
           }
         >
@@ -403,11 +410,19 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
           icon={<Activity />}
           value={formatNumber(metrics?.total_requests ?? 0)}
           foot={
-            failed > 0 ? (
-              <span className="text-err">{t.stats.failures(formatNumber(failed))}</span>
-            ) : (
-              <span>{activeTasks.length > 0 ? t.stats.running(activeTasks.length) : t.stats.allOk}</span>
-            )
+            <>
+              {failed > 0 && <span className="text-err">{t.stats.failures(formatNumber(failed))}</span>}
+              {recentSummary.ttftP50Ms !== null && (
+                <span className="inline-flex items-center gap-1" title={t.stats.ttftHint}>
+                  {t.stats.ttft}
+                  <Latency ms={recentSummary.ttftP50Ms} kind="ttft" />
+                  <span className="text-fg-4">/</span>
+                  <Latency ms={recentSummary.ttftP90Ms} kind="ttft" />
+                </span>
+              )}
+              {failed === 0 && recentSummary.ttftP50Ms === null && <span>{t.stats.allOk}</span>}
+              {activeTasks.length > 0 && <span>{t.stats.running(activeTasks.length)}</span>}
+            </>
           }
         />
         <Stat
@@ -448,59 +463,79 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
         )}
       </StatGrid>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        <Card title={t.trendTitle} sub={filterActive ? t.filters.trendFiltered : undefined}>
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <Card
+          className="xl:col-span-2"
+          title={t.trendTitle}
+          sub={filterActive ? t.filters.trendFiltered : undefined}
+        >
           <CacheTrendChart tasks={filteredTasks} thresholdBps={thresholdBps} onSelect={openTask} />
         </Card>
 
-        <Card
-          title={t.pulseTitle}
-          actions={
-            pulse.length > 0 ? (
-              <button type="button" className="lg-link" onClick={() => navigate("tools")}>
-                {t.callStream}
-                <ArrowRight />
-              </button>
-            ) : undefined
-          }
-        >
-          {pulse.length > 0 ? (
-            <Skyline
-              records={pulse}
-              metric="bytes"
-              selectedId={null}
-              hoverId={null}
-              onSelect={(rec) => navigate("tools", rec.call_id)}
-              onHover={() => undefined}
-            />
+        <div className="flex min-w-0 flex-col gap-4">
+          <Card title={t.inFlight(activeTasks.length)}>
+            {activeTasks.length > 0 ? (
+              // Capped, so a burst of requests scrolls here instead of stretching the row.
+              <div className="-mr-2 flex max-h-[520px] flex-col gap-3 overflow-y-auto pr-2">
+                {activeTasks.map((task) => (
+                  <InFlight
+                    key={task.task_id}
+                    task={task}
+                    probe={probeTasks.has(task.task_id)}
+                    onOpen={() => openTask(task)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <EmptyState icon={<Activity />} title={t.noRunning} />
+            )}
+          </Card>
+
+          {toolSummary ? (
+            <button
+              type="button"
+              className="lg-card flex w-full cursor-pointer items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-hover"
+              title={t.tools.openHint}
+              onClick={() => navigate("tools")}
+            >
+              <span className="flex-none text-fg-4 [&>svg]:h-4 [&>svg]:w-4">
+                <Wrench />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12px] text-fg-3">{t.tools.title}</span>
+                <span className="mt-0.5 flex flex-wrap items-baseline gap-x-3 text-[13px]">
+                  {toolCallsStatus === "ready" ? (
+                    <>
+                      <span className="lg-num font-semibold text-fg">
+                        {t.tools.today(formatNumber(toolsToday.calls))}
+                      </span>
+                      {toolsToday.failures > 0 && (
+                        <span className="lg-num text-err">{t.tools.failures(formatNumber(toolsToday.failures))}</span>
+                      )}
+                    </>
+                  ) : (
+                    <span className="text-fg-3">
+                      {toolCallsStatus === "loading"
+                        ? t.tools.loading
+                        : toolCallsStatus === "unsupported"
+                          ? t.toolCallsUnsupported
+                          : t.tools.loadFailed}
+                    </span>
+                  )}
+                </span>
+                {toolCallsStatus !== "unsupported" && (
+                  <span className="mt-0.5 block text-[11.5px] text-fg-3">
+                    {t.tools.stored(formatNumber(toolSummary.stored_records))}
+                  </span>
+                )}
+              </span>
+              <ArrowRight className="h-4 w-4 flex-none text-fg-4" />
+            </button>
           ) : (
-            <EmptyState icon={<Wrench />} title={toolSummary ? t.noToolCalls : t.toolCallsUnsupported} />
+            <p className="m-0 px-1 text-[12px] text-fg-4">{t.toolCallsUnsupported}</p>
           )}
-        </Card>
+        </div>
       </div>
-
-      {snapshot?.elastic_io && (
-        <ElasticCard
-          io={snapshot.elastic_io}
-          sessions={pool?.sessions ?? []}
-          onOpenSpills={toolSummary ? () => navigate("tools", "spilled") : undefined}
-        />
-      )}
-
-      {activeTasks.length > 0 && (
-        <Card title={t.inFlight(activeTasks.length)}>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {activeTasks.map((task) => (
-              <InFlight
-                key={task.task_id}
-                task={task}
-                probe={probeTasks.has(task.task_id)}
-                onOpen={() => openTask(task)}
-              />
-            ))}
-          </div>
-        </Card>
-      )}
 
       <Card
         flush
@@ -510,99 +545,52 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
             ? t.filters.matched(formatNumber(filteredTasks.length), formatNumber(recentTasks.length))
             : undefined
         }
-        actions={
-          <Segmented<"all" | TaskProtocol>
-            ariaLabel={t.protocolFilter}
-            value={filter.protocol}
-            onChange={(protocol) => patchFilter({ protocol })}
-            options={[
-              { value: "all", label: t.all, count: filterTasks(recentTasks, { ...filter, protocol: "all" }, filterCtx).length },
-              {
-                value: "openai_responses",
-                label: "Responses",
-                count: facets.byProtocol.get("openai_responses") ?? 0,
-              },
-              {
-                value: "anthropic_messages",
-                label: "Messages",
-                count: facets.byProtocol.get("anthropic_messages") ?? 0,
-              },
-            ]}
-          />
-        }
       >
         {recentTasks.length > 0 && (
           <>
-            <div className="lg-toolbar lg-chiprow" role="group" aria-label={t.filters.harness}>
-              {harnessIds.map((id) => {
-                const meta = harnessMeta(id === UNKNOWN_HARNESS ? null : id);
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    className="lg-chip lg-chip-plain"
-                    aria-pressed={filter.harness === id}
-                    title={t.filters.harnessHint(meta.label)}
-                    onClick={() => toggleHarness(id)}
-                  >
-                    <span className="lg-swatch" style={{ background: meta.color }} aria-hidden="true" />
-                    {meta.label}
-                    <span className="lg-seg-count">{facets.byHarness.get(id) ?? 0}</span>
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                className="lg-chip"
-                data-tone="err"
-                aria-pressed={filter.problemsOnly}
-                title={t.filters.problemsHint}
-                onClick={() => patchFilter({ problemsOnly: !filter.problemsOnly })}
-              >
-                <CircleAlert />
-                {t.filters.problems}
-                <span className="lg-seg-count">{facets.problems}</span>
-              </button>
-              <button
-                type="button"
-                className="lg-chip"
-                aria-pressed={filter.lowCacheOnly}
-                title={t.filters.lowCacheHint}
-                onClick={() => patchFilter({ lowCacheOnly: !filter.lowCacheOnly })}
-              >
-                <TrendingDown />
-                {t.filters.lowCache(Math.round(thresholdBps / 100))}
-                <span className="lg-seg-count">{facets.lowCache}</span>
-              </button>
-            </div>
             <div className="lg-toolbar">
               <SearchInput
-                className="min-w-[200px] flex-[1.4]"
+                className="min-w-[200px] flex-1"
                 value={filter.query}
                 onChange={(query) => patchFilter({ query })}
                 placeholder={t.filters.search}
               />
-              <Select
-                ariaLabel={t.filters.provider}
-                className="min-w-[155px] flex-[0.8]"
-                value={filter.provider}
-                onChange={(provider) => patchFilter({ provider })}
-                options={providerOptions}
-              />
-              <Select
-                ariaLabel={t.filters.session}
-                className="min-w-[180px] flex-1"
-                value={filter.session}
-                onChange={(session) => patchFilter({ session })}
-                options={sessionOptions}
-              />
-              <Select
-                ariaLabel={t.filters.model}
-                className="min-w-[180px] flex-1"
-                value={filter.model}
-                onChange={(model) => patchFilter({ model })}
-                options={modelOptions}
-              />
+              <Button
+                size="sm"
+                aria-expanded={filtersOpen}
+                aria-controls={FILTER_PANEL_ID}
+                onClick={() => setFiltersOpen((open) => !open)}
+              >
+                <SlidersHorizontal />
+                {t.filters.toggle}
+                {activeChips.length > 0 && <span className="lg-seg-count">{activeChips.length}</span>}
+              </Button>
+              {activeChips.map((chip) => (
+                <span
+                  key={chip.key}
+                  className={cn(
+                    "lg-chip lg-chip-plain cursor-default",
+                    chip.tone === "err"
+                      ? "border-err bg-err-soft text-err"
+                      : "border-accent-solid bg-accent-soft text-accent",
+                  )}
+                >
+                  {chip.swatch !== undefined && (
+                    <span className="lg-swatch" style={{ background: chip.swatch }} aria-hidden="true" />
+                  )}
+                  {chip.icon}
+                  <span className="max-w-[16rem] truncate">{chip.name}</span>
+                  <button
+                    type="button"
+                    className="-mr-1 inline-flex cursor-pointer rounded-full p-0.5 hover:bg-hover"
+                    aria-label={t.filters.remove(chip.name)}
+                    title={t.filters.remove(chip.name)}
+                    onClick={() => patchFilter(chip.clear)}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
               {filterActive && (
                 <Button size="sm" variant="ghost" onClick={() => patchFilter(EMPTY_TASK_FILTER)}>
                   <FilterX />
@@ -610,36 +598,91 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                 </Button>
               )}
             </div>
-            {filterActive && filteredTasks.length > 0 && (
-              <div
-                className="flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-line px-4 py-2 text-[12px] text-fg-3"
-                aria-live="polite"
-              >
-                <span className="lg-num text-fg-2">
-                  {t.filters.scope.requests(formatNumber(scope.count), formatNumber(scope.sessions))}
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  {t.filters.scope.problems}
-                  <span className={scope.problems > 0 ? "lg-num font-medium text-err" : "lg-num text-fg"}>
-                    {formatNumber(scope.problems)}
-                  </span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  {t.filters.scope.hitRate}
-                  <HitRate bps={scope.hitBps} thresholdBps={thresholdBps} />
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  {t.filters.scope.ttft}
-                  <Latency ms={scope.ttftP50Ms} kind="ttft" />
-                  <span className="text-fg-4">/</span>
-                  <Latency ms={scope.ttftP90Ms} kind="ttft" />
-                </span>
-                {usage && (
-                  <span className="inline-flex items-center gap-1.5">
-                    {t.filters.scope.cost}
-                    <Usd value={scope.costUsd} />
-                  </span>
-                )}
+            {filtersOpen && (
+              <div id={FILTER_PANEL_ID} role="group" aria-label={t.filters.panel}>
+                <div className="lg-toolbar lg-chiprow" role="group" aria-label={t.filters.harness}>
+                  {harnessIds.map((id) => {
+                    const meta = harnessMeta(id === UNKNOWN_HARNESS ? null : id);
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className="lg-chip lg-chip-plain"
+                        aria-pressed={filter.harness === id}
+                        title={t.filters.harnessHint(meta.label)}
+                        onClick={() => toggleHarness(id)}
+                      >
+                        <span className="lg-swatch" style={{ background: meta.color }} aria-hidden="true" />
+                        {meta.label}
+                        <span className="lg-seg-count">{facets.byHarness.get(id) ?? 0}</span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className="lg-chip"
+                    data-tone="err"
+                    aria-pressed={filter.problemsOnly}
+                    title={t.filters.problemsHint}
+                    onClick={() => patchFilter({ problemsOnly: !filter.problemsOnly })}
+                  >
+                    <CircleAlert />
+                    {t.filters.problems}
+                    <span className="lg-seg-count">{facets.problems}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="lg-chip"
+                    aria-pressed={filter.lowCacheOnly}
+                    title={t.filters.lowCacheHint}
+                    onClick={() => patchFilter({ lowCacheOnly: !filter.lowCacheOnly })}
+                  >
+                    <TrendingDown />
+                    {t.filters.lowCache(lowCachePct)}
+                    <span className="lg-seg-count">{facets.lowCache}</span>
+                  </button>
+                </div>
+                <div className="lg-toolbar">
+                  <Segmented<"all" | TaskProtocol>
+                    ariaLabel={t.protocolFilter}
+                    value={filter.protocol}
+                    onChange={(protocol) => patchFilter({ protocol })}
+                    options={[
+                      { value: "all", label: t.all, count: facets.anyProtocol },
+                      {
+                        value: "openai_responses",
+                        label: PROTOCOL_LABEL.openai_responses,
+                        count: facets.byProtocol.get("openai_responses") ?? 0,
+                      },
+                      {
+                        value: "anthropic_messages",
+                        label: PROTOCOL_LABEL.anthropic_messages,
+                        count: facets.byProtocol.get("anthropic_messages") ?? 0,
+                      },
+                    ]}
+                  />
+                  <Select
+                    ariaLabel={t.filters.provider}
+                    className="min-w-[155px] flex-[0.8]"
+                    value={filter.provider}
+                    onChange={(provider) => patchFilter({ provider })}
+                    options={providerOptions}
+                  />
+                  <Select
+                    ariaLabel={t.filters.session}
+                    className="min-w-[180px] flex-1"
+                    value={filter.session}
+                    onChange={(session) => patchFilter({ session })}
+                    options={sessionOptions}
+                  />
+                  <Select
+                    ariaLabel={t.filters.model}
+                    className="min-w-[180px] flex-1"
+                    value={filter.model}
+                    onChange={(model) => patchFilter({ model })}
+                    options={modelOptions}
+                  />
+                </div>
               </div>
             )}
           </>
@@ -655,23 +698,21 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                   <th>{t.col.harness}</th>
                   <th>{t.col.provider}</th>
                   <th>{t.col.model}</th>
-                  <th className="hide-sm">{t.col.session}</th>
-                  <th className="hide-sm">{t.col.activity}</th>
                   <th className="num">{t.col.hitRate}</th>
                   <th className="num hide-sm">{t.col.io}</th>
-                  <th className="num" title={t.ttftHeaderHint}>
-                    {t.col.ttft}
-                  </th>
                   <th className="num hide-sm">{t.col.elapsed}</th>
-                  {usage && <th className="num">{t.col.cost}</th>}
-                  {hasRowActions && <th className="num">{t.col.actions}</th>}
+                  <th>{t.col.status}</th>
                 </tr>
               </thead>
               <tbody>
                 {shownTasks.map((task) => {
                   const toolOutcome = outcomes.get(task.task_id);
-                  const hasTools = toolSummary !== undefined && (toolOutcome?.total ?? 0) > 0;
-                  const hasContext = capturedTasks.has(task.task_id);
+                  const hasOutcome =
+                    toolOutcome !== undefined && toolOutcome.failed + toolOutcome.rejected + toolOutcome.waiting > 0;
+                  const modelName =
+                    task.requested_model === task.resolved_model
+                      ? task.resolved_model
+                      : `${task.requested_model} → ${task.resolved_model}`;
                   return (
                     <tr
                       key={task.task_id}
@@ -720,43 +761,13 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                           <ProviderBadge id={task.provider_id} mode={task.optimization_mode} compact />
                         </button>
                       </td>
-                      <td className="text-[12px] text-fg">
-                        <ModelRoute task={task} />
-                      </td>
-                      <td className="hide-sm whitespace-nowrap">
-                        {task.session_id ? (
-                          <span className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              className="lg-cellfilter lg-num text-[12px]"
-                              aria-pressed={filter.session === task.session_id}
-                              title={t.filters.sessionHint}
-                              onClick={(ev) => {
-                                ev.stopPropagation();
-                                if (task.session_id) toggleSession(task.session_id);
-                              }}
-                              onKeyDown={(ev) => ev.stopPropagation()}
-                            >
-                              {shortId(task.session_id)}
-                            </button>
-                            {!task.session_reused && <Pill>{t.created}</Pill>}
-                          </span>
-                        ) : (
-                          <span className="text-fg-4">—</span>
-                        )}
-                      </td>
-                      <td className="hide-sm">
-                        <span className="inline-flex flex-wrap items-center gap-1.5">
-                          {task.phase !== "completed" && <PhasePill phase={task.phase} />}
-                          <ToolOutcome counts={toolOutcome} />
-                          <TaskActivity
-                            task={task}
-                            onOpenSpills={
-                              (task.spilled_tool_results ?? 0) > 0 && (toolSummary || hasContext)
-                                ? () => openTaskSpills(task.task_id)
-                                : undefined
-                            }
-                          />
+                      {/* One line: a long model route is cut with an ellipsis; the tooltip has it whole. */}
+                      <td className="w-full max-w-0 text-[12px] text-fg" title={modelName}>
+                        <span className="lg-num block truncate">
+                          {task.requested_model !== task.resolved_model && (
+                            <span className="text-fg-3">{task.requested_model} → </span>
+                          )}
+                          {task.resolved_model}
                         </span>
                       </td>
                       <td className="num whitespace-nowrap">
@@ -773,54 +784,19 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                           <span className="text-fg-4">—</span>
                         )}
                       </td>
-                      <td className="num whitespace-nowrap">
-                        <Latency ms={task.ttft_ms} kind="ttft" />
-                      </td>
                       <td className="num hide-sm whitespace-nowrap">
                         <Latency ms={task.elapsed_ms} kind="elapsed" />
                       </td>
-                      {usage && (
-                        <td className="num whitespace-nowrap">
-                          <Usd value={task.cost_usd} unpricedHint={task.usage !== null} />
-                        </td>
-                      )}
-                      {hasRowActions && (
-                        <td className="num whitespace-nowrap">
-                          <span className="lg-rowacts">
-                            {hasTools && (
-                              <button
-                                type="button"
-                                className="lg-rowact"
-                                title={t.sheet.rowTools}
-                                aria-label={t.sheet.rowTools}
-                                onClick={(ev) => {
-                                  ev.stopPropagation();
-                                  navigate("tools", task.task_id);
-                                }}
-                                onKeyDown={(ev) => ev.stopPropagation()}
-                              >
-                                <Wrench />
-                              </button>
-                            )}
-                            {hasContext && (
-                              <button
-                                type="button"
-                                className="lg-rowact"
-                                title={t.sheet.rowContext}
-                                aria-label={t.sheet.rowContext}
-                                onClick={(ev) => {
-                                  ev.stopPropagation();
-                                  navigate("context", task.task_id);
-                                }}
-                                onKeyDown={(ev) => ev.stopPropagation()}
-                              >
-                                <ScrollText />
-                              </button>
-                            )}
-                            {!hasTools && !hasContext && <span className="text-fg-4">—</span>}
+                      <td className="whitespace-nowrap">
+                        {task.phase !== "completed" || hasOutcome ? (
+                          <span className="inline-flex items-center gap-1.5">
+                            {task.phase !== "completed" && <PhasePill phase={task.phase} />}
+                            <ToolOutcome counts={toolOutcome} />
                           </span>
-                        </td>
-                      )}
+                        ) : (
+                          <span className="text-fg-4">—</span>
+                        )}
+                      </td>
                     </tr>
                   );
                 })}

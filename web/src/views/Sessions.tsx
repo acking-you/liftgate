@@ -1,7 +1,8 @@
 import * as React from "react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { CircleAlert, GitBranch, Layers, Library, LoaderCircle, Trash2 } from "lucide-react";
 import { AutoUpdateCard } from "@/components/AutoUpdateCard";
+import { CodeBlock } from "@/components/CodeBlock";
 import { CopyButton } from "@/components/CopyButton";
 import { routingHash } from "@/components/routing/nav";
 import {
@@ -22,7 +23,7 @@ import {
 } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
-import { formatBytes, formatNumber, formatSmartTime, formatUptime, shortId } from "@/lib/format";
+import { formatBytes, formatClock, formatNumber, formatSmartTime, formatUptime, shortId } from "@/lib/format";
 import { orchestratorModeLabel } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
 import { WIRE_BUDGET_BYTES } from "@/lib/stats";
@@ -74,6 +75,11 @@ export function SessionsView({ navigate }: ViewProps): React.JSX.Element {
   const pool = snapshot?.session_pool;
   const fleetAutoUpdate = snapshot?.auto_update;
   const sessions = pool?.sessions ?? [];
+  const stderr = acp?.recent_stderr;
+  const stderrLog = useMemo(
+    () => (stderr ?? []).map((e) => `[${formatClock(e.timestamp_unix_ms)}] ${e.line}`).join("\n"),
+    [stderr],
+  );
   const mcpBridge = snapshot?.mcp_tool_bridge_enabled ?? true;
   const visionOffload = snapshot?.vision_offload_enabled ?? false;
   const thresholdBps = snapshot?.cache_telemetry?.low_cache_threshold_bps ?? 5000;
@@ -182,6 +188,12 @@ export function SessionsView({ navigate }: ViewProps): React.JSX.Element {
           </div>
         </Card>
       </div>
+
+      {stderr && stderr.length > 0 && (
+        <Card title={t.stderr(stderr.length)}>
+          <CodeBlock code={stderrLog} language="text" title="stderr" tone="err" maxHeight={420} />
+        </Card>
+      )}
 
       {fleetAutoUpdate && fleetAutoUpdate.targets.length > 0 && (
         <AutoUpdateCard summary={fleetAutoUpdate} onOpenScheduler={() => navigate("scheduler")} />
