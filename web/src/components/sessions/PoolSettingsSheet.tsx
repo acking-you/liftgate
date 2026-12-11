@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CircleAlert } from "lucide-react";
 import { AutoUpdateCard } from "@/components/AutoUpdateCard";
 import { Card, Figure, KV, Note, Pill, SwitchRow, Tag } from "@/components/ui";
@@ -31,6 +31,10 @@ export function PoolSettingsSheet({
   const fleetAutoUpdate = snapshot?.auto_update;
   const mcpBridge = snapshot?.mcp_tool_bridge_enabled ?? true;
   const visionOffload = snapshot?.vision_offload_enabled ?? false;
+  // A switch that failed earlier is not news the next time the sheet opens.
+  useEffect(() => {
+    if (!open) setError(null);
+  }, [open]);
 
   const toggle = async (action: () => Promise<unknown>): Promise<void> => {
     setBusy(true);

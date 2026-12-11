@@ -65,8 +65,13 @@ export function Timeline({
   labelOf: (id: string) => string;
   whenOf: (ms: number) => string;
 }): React.JSX.Element {
-  const { m } = useI18n();
+  const { m, locale } = useI18n();
   const t = m.scheduler;
+  // Axis labels stay a bare HH:MM: with "Yesterday" in front they run into each other.
+  const hourFormat = useMemo(
+    () => new Intl.DateTimeFormat(locale, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    [locale],
+  );
   const [range, setRange] = useState<Range>("day");
   const { past, future, labelMinutes } = WINDOWS[range];
   const start = time - past;
@@ -207,7 +212,7 @@ export function Timeline({
                 className={cn("lg-num absolute top-0.5 -translate-x-1/2 whitespace-nowrap", i % 2 === 1 && "max-sm:hidden")}
                 style={{ left: pos(at) }}
               >
-                {whenOf(at)}
+                {hourFormat.format(base + at)}
               </span>
             ))}
             <span className="absolute top-0.5 -translate-x-1/2 font-medium whitespace-nowrap text-accent" style={{ left: pos(time) }}>
