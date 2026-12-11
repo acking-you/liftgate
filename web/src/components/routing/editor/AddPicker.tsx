@@ -14,7 +14,8 @@ type PickTab = "instances" | "graphs" | "fragments";
 
 /**
  * What to add to a stage: instances (unavailable ones too: they take part once signed in),
- * another graph in place, or a saved fragment. In replace mode, one instance.
+ * another graph in place, or a saved fragment. In replace mode, one instance; with `single`, one
+ * instance or another graph.
  */
 export function AddPicker({
   open,
@@ -25,6 +26,7 @@ export function AddPicker({
   current,
   present,
   replace,
+  single = false,
   onPick,
   onGraph,
   onFragment,
@@ -37,6 +39,8 @@ export function AddPicker({
   current: string;
   present: ReadonlySet<string>;
   replace: boolean;
+  /** Pick one instance at most. */
+  single?: boolean;
   onPick: (ids: string[]) => void;
   onGraph: (id: string) => void;
   onFragment: (name: string) => void;
@@ -100,12 +104,12 @@ export function AddPicker({
                     )}
                   >
                     <input
-                      type={replace ? "radio" : "checkbox"}
+                      type={replace || single ? "radio" : "checkbox"}
                       name="pick"
                       disabled={already}
                       checked={on}
                       onChange={() =>
-                        setPicked((p) => (replace ? [i.id] : p.includes(i.id) ? p.filter((x) => x !== i.id) : [...p, i.id]))
+                        setPicked((p) => (replace || single ? [i.id] : p.includes(i.id) ? p.filter((x) => x !== i.id) : [...p, i.id]))
                       }
                     />
                     <ProviderLogo provider={{ id: i.id, driver: i.driver as ProviderDriverKind }} size={18} />

@@ -72,6 +72,9 @@ export { useWhenLabel, WhenModal };
 
 type InspectorTab = "node" | "settings" | "groups" | "issues";
 
+/** A starting point an empty graph offers. */
+type Template = "single" | "weighted" | "fallback";
+
 const go = (hash: string): void => {
   window.location.hash = hash;
 };
@@ -127,7 +130,7 @@ export function GraphEditor({
   const [selected, setSelected] = useState<string[]>([]);
   const [sheetOpen, setSheetOpen] = useState(false);
   // What the add dialog adds to: a stage, a new stage below (neither), or the card it replaces.
-  const [picker, setPicker] = useState<{ stage: RouteNode | null; replace: RouteNode | null } | null>(null);
+  const [picker, setPicker] = useState<{ stage: RouteNode | null; replace: RouteNode | null; template?: Template } | null>(null);
   const [whenFor, setWhenFor] = useState<{ node: RouteNode; field: "when" | "failover"; stage: number } | null>(null);
   const [stats, setStats] = useState<FailureStats | null>(null);
   const [simulate, setSimulate] = useState(false);
@@ -288,6 +291,8 @@ export function GraphEditor({
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
+    // The header's buttons and menus keep their own keys: Delete there never removes cards.
+    if (e.target instanceof Element && e.target.closest("[data-editor-header]")) return;
     const mod = e.metaKey || e.ctrlKey;
     const key = e.key.toLowerCase();
     const arrows: Record<string, "left" | "right" | "up" | "down"> = {
@@ -318,7 +323,9 @@ export function GraphEditor({
       void (e.shiftKey ? draft.redo() : draft.undo());
     } else if (mod && e.key === "Enter") {
       e.preventDefault();
-      if (draft.view && draft.view.report.errors.length === 0) setCommitOpen(true);
+      // With errors, show them rather than a commit that cannot go through.
+      if (draft.view && draft.view.report.errors.length > 0 && panel) setInspector("issues");
+      else if (draft.view) setCommitOpen(true);
     } else if (e.key === "Backspace" || e.key === "Delete") {
       e.preventDefault();
       void removeSelected();
@@ -378,7 +385,13 @@ export function GraphEditor({
       const next = ids[0];
       if (pickReplace.id && next) void edit([{ op: "update", route, node: pickReplace.id, set: { instance: next } }]);
     } else if (pickStage) {
-      void edit(addMembersOps(graph, pickStage, ids));
+      const set: Record<string, unknown> = {};
+      const template = picker?.template;
+      const select = template === "weighted" ? "weighted" : template === "fallback" ? "priority" : null;
+      if (select && (pickStage.select ?? "weighted") !== select) set.select = select;
+      if (template === "fallback" && !pickStage.failover) set.failover = { errors: ["quota_exhausted", "rate_limited"] };
+      const setup: Op[] = pickStage.id && Object.keys(set).length > 0 ? [{ op: "update", route, node: pickStage.id, set }] : [];
+      void edit([...setup, ...addMembersOps(graph, pickStage, ids)]);
     } else {
       const stage: RouteNode = { kind: "pool", select: "priority", members: ids.map((instance) => ({ kind: "instance", instance })) };
       void edit(addStageNodeOps(graph, stage, { errors: ["quota_exhausted"] }));
@@ -412,28 +425,23 @@ export function GraphEditor({
   };
 
   const errors = draft.view?.report.errors.length ?? 0;
+  // The root cannot go, nor can an automatic member: Delete waits for something it can remove.
+  const removable = removeOps(graph, selected.map(targetOf).filter((x): x is NodeTarget => x !== null)).length > 0;
   const issueCount = errors + (draft.view?.report.warnings.length ?? 0);
   const first = stages[0]?.node;
-  const empty = stages.length === 1 && first?.kind === "pool" && stageMembers(first, instances).length === 0;
-  // A starting point for an empty graph: set how the first stage picks, then add to it. Primary
+  // A pool that adds every available instance is never empty, even before any is available.
+  const empty = stages.length === 1 && first?.kind === "pool" && !first.auto_members && stageMembers(first, instances).length === 0;
+  // A starting point for an empty graph opens the add dialog on the first stage; how the stage
+  // picks is set together with what is added, so closing the dialog changes nothing. Primary
   // and fallback also moves a request on to the next member when quota runs out or it is rate
   // limited: picking in order alone only chooses before the request is sent.
-  const startWith = async (select: "weighted" | "priority" | null): Promise<void> => {
-    if (!first) return;
-    const set: Record<string, unknown> = {};
-    if (select && (first.select ?? "weighted") !== select) set.select = select;
-    if (select === "priority" && !first.failover) set.failover = { errors: ["quota_exhausted", "rate_limited"] };
-    if (first.id && Object.keys(set).length > 0) {
-      const ok = await edit([{ op: "update", route, node: first.id, set }]);
-      if (!ok) return;
-    }
-    setPicker({ stage: first, replace: null });
+  const startWith = (template: Template): void => {
+    if (first) setPicker({ stage: first, replace: null, template });
   };
-
 
   const canvas = (
     <section className="lg-card min-w-0 outline-none focus-visible:ring-1 focus-visible:ring-accent" tabIndex={0} onKeyDown={onKeyDown} aria-label={graph.name || graph.id}>
-      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3">
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-4 py-3" data-editor-header>
         <div className="min-w-0 flex-1">{title}</div>
         <div className="flex flex-wrap items-center gap-1.5">
           <Segmented
@@ -490,9 +498,9 @@ export function GraphEditor({
             <div className="grid w-full max-w-2xl gap-2 sm:grid-cols-2">
               {(
                 [
-                  [w.tplSingle, w.tplSingleHint, () => void startWith(null), Plus],
-                  [w.tplWeighted, w.tplWeightedHint, () => void startWith("weighted"), Split],
-                  [w.tplFallback, w.tplFallbackHint, () => void startWith("priority"), ListOrdered],
+                  [w.tplSingle, w.tplSingleHint, () => startWith("single"), Plus],
+                  [w.tplWeighted, w.tplWeightedHint, () => startWith("weighted"), Split],
+                  [w.tplFallback, w.tplFallbackHint, () => startWith("fallback"), ListOrdered],
                   [w.tplOther, w.tplOtherHint, () => setPicker({ stage: first ?? null, replace: null }), BookmarkPlus],
                 ] as const
               ).map(([label, hint, onClick, Icon]) => (
@@ -696,7 +704,7 @@ export function GraphEditor({
                 [t.cut, Scissors, () => void copy().then(removeSelected), chosen.length === 0],
                 [t.duplicate, CopyPlus, () => void duplicate(), chosen.length === 0],
                 [t.saveFragment, BookmarkPlus, () => setSaveFrag(chosen.map((x) => x.node)), chosen.length === 0],
-                [w.remove, Trash2, () => void removeSelected(), false],
+                [w.remove, Trash2, () => void removeSelected(), !removable],
               ] as const
             ).map(([label, Icon, onClick, disabled]) => (
               <button
@@ -742,7 +750,7 @@ export function GraphEditor({
           </button>
         </div>
         {keysOpen && <p className="m-0 text-[11.5px] text-fg-3">{t.keys}</p>}
-        <DraftBar draft={draft} api={api} commitOpen={commitOpen} onCommitOpenChange={setCommitOpen} errors={errors} />
+        <DraftBar draft={draft} api={api} commitOpen={commitOpen} onCommitOpenChange={setCommitOpen} />
       </div>
     </section>
   );
@@ -835,6 +843,7 @@ export function GraphEditor({
         current={graph.id}
         present={pickPresent}
         replace={pickReplace !== null}
+        single={picker?.template === "single"}
         onPick={pickInstances}
         onGraph={pickGraph}
         onFragment={pickFragment}

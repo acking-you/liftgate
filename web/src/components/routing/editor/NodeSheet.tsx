@@ -72,8 +72,11 @@ export function NodeSheet({
   const route = graph.id;
   const stages = stagesOf(graph);
 
-  if (node && loadedFor !== (node.id ?? "")) {
-    setLoadedFor(node.id ?? "");
+  // The form follows the node: another node, and the same node after an undo, a redo or an edit
+  // elsewhere (a new draft version), so a save never writes back values the draft has left.
+  const loadKey = `${node?.id ?? ""}@${draft.view?.version ?? ""}`;
+  if (node && loadedFor !== loadKey) {
+    setLoadedFor(loadKey);
     setWeight(node.weight !== undefined ? String(node.weight) : "");
     const only = node.models?.only ?? [];
     const except = node.models?.except ?? [];
@@ -186,6 +189,17 @@ export function NodeSheet({
     label: mm.node.instance ?? (mm.node.route ? "route:" + mm.node.route : mm.node.id ?? ""),
     node: mm.auto || mm.node.kind !== "instance" ? null : mm.node,
   }));
+  const poolCoverage = (
+    <Coverage
+      api={api}
+      draft={draft}
+      graph={graph}
+      columns={columns}
+      by={{ members: members.map((mm) => mm.node) }}
+      sessionScope={sessionScope}
+      onEdit={onEdit}
+    />
+  );
   const heading = (
     <>
       {title} <span className="lg-num text-fg-3">{node?.instance ?? node?.route ?? node?.id}</span>
@@ -307,16 +321,14 @@ export function NodeSheet({
               { value: "coverage", label: m.routing.graph.coverage },
             ]}
           />
-          {poolTab === "coverage" ? (
-            <Coverage
-              api={api}
-              draft={draft}
-              graph={graph}
-              columns={columns}
-              by={{ members: members.map((mm) => mm.node) }}
-              sessionScope={sessionScope}
-              onEdit={onEdit}
-            />
+          {inline && poolTab === "coverage" && (
+            // The side panel is too narrow for the matrix: it opens wide, over the page.
+            <Sheet open onOpenChange={(o) => !o && setPoolTab("settings")} size="wide" title={heading}>
+              {poolCoverage}
+            </Sheet>
+          )}
+          {poolTab === "coverage" && !inline ? (
+            poolCoverage
           ) : (
             <>
               <div className="flex flex-col gap-1.5">

@@ -258,13 +258,10 @@ export function DraftBar({
   label,
   commitOpen,
   onCommitOpenChange,
-  errors = 0,
 }: {
   draft: Draft;
   api: RoutingApi;
   label?: string;
-  /** Errors in the draft: committing waits until they are fixed. */
-  errors?: number;
   commitOpen?: boolean;
   onCommitOpenChange?: (open: boolean) => void;
 }): React.JSX.Element {
@@ -276,6 +273,8 @@ export function DraftBar({
   const setCommitting = onCommitOpenChange ?? setOwnCommitOpen;
   const view = draft.view;
   const hint = label ?? t.graph.editHint;
+  // Committing waits until the draft's errors are fixed.
+  const errors = view?.report.errors.length ?? 0;
   return (
     <>
       {view ? (
