@@ -208,6 +208,7 @@ working directory.
 | `crates/liftgate-context-capture` | bounded full-context and failed-turn payload store (`context-captures/`) |
 | `crates/liftgate-resumable-sessions` | bounded owner-only ledger of cleanly completed ACP sessions (`resumable-sessions.json`) resumable via `session/resume` across idle reaps, `agy` upgrades and gateway restarts; no async runtime or HTTP |
 | `crates/liftgate-media-retention` | outbound multimodal retention pass keeping the 10 most recent media parts without mutating stored/hashed history |
+| `crates/liftgate-live-conversations` | bounded memory-only copy of watched turns (history, streamed answer and reasoning) behind the dashboard's Live page; nothing kept unless a page watches |
 | `crates/liftgate-provider-instances` | Shared instance defaults, managed state paths, how each Antigravity instance signs in (`AgySignIn`: the user's own sign-in, one of its own in its home, or none) and official Antigravity argument policy. No registry, terminal, HTTP or async dependencies. |
 | `crates/liftgate-agy-home` | The home of its own each isolated Antigravity instance runs in: `HOME` for every `agy` process; on macOS a keychain of its own, made that home's only and default keychain with `/usr/bin/security` and unlocked before every start; on Linux no D-Bus session bus; on Windows `USERPROFILE` and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so Windows Credential Manager is bypassed. agy then keeps the instance's sign-in apart from the user's. No async runtime or HTTP. |
 | `crates/liftgate-agy-instances` | Revisioned, cancel-safe lifecycle pool for AGY backends. |
@@ -277,7 +278,8 @@ liftgate-server            -> liftgate-provider-registry, liftgate-provider-http
                               liftgate-task-runner, liftgate-scheduler, liftgate-provider-stateful,
                               liftgate-tool-virtualizer, liftgate-tool-failures,
                               liftgate-usage-ledger, liftgate-quota-ledger, liftgate-context-capture,
-                              liftgate-media-retention, liftgate-login-runner, liftgate-pi-catalog,
+                              liftgate-media-retention, liftgate-live-conversations,
+                              liftgate-login-runner, liftgate-pi-catalog,
                               liftgate-omp-catalog, liftgate-pi-setup
 liftgate-core              -> liftgate-login-runner, liftgate-pi-catalog, liftgate-omp-catalog,
                               liftgate-pi-setup, liftgate-provider-stateful

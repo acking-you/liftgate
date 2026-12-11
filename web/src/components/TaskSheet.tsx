@@ -1,5 +1,14 @@
 import * as React from "react";
-import { ArrowRight, CircleAlert, LoaderCircle, Scissors, ScrollText, TrendingDown, Wrench } from "lucide-react";
+import {
+  ArrowRight,
+  CircleAlert,
+  LoaderCircle,
+  MessagesSquare,
+  Scissors,
+  ScrollText,
+  TrendingDown,
+  Wrench,
+} from "lucide-react";
 import { ProseBlock } from "@/components/CodeBlock";
 import { LiveOutput } from "@/components/LiveOutput";
 import { SegmentedBar } from "@/components/charts";
@@ -165,6 +174,7 @@ export function TaskSheet({
   onOpenContext,
   hasLowCache = false,
   onOpenLowCache,
+  onOpenConversation,
 }: {
   task: TaskSnapshot | null;
   thresholdBps: number;
@@ -183,6 +193,8 @@ export function TaskSheet({
   hasLowCache?: boolean;
   /** Jump to the low-cache diagnostic report for this turn. */
   onOpenLowCache?: (taskId: string) => void;
+  /** Read the turn's session as a chat on the Live conversations page. */
+  onOpenConversation?: (taskId: string) => void;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.overview.sheet;
@@ -195,7 +207,9 @@ export function TaskSheet({
   const canJumpTools = onOpenToolCalls !== undefined && toolCallCount > 0;
   const canJumpSpills = onOpenSpills !== undefined && spilledCount > 0;
   const canJumpLowCache = hasLowCache && onOpenLowCache !== undefined;
-  const hasJumps = canJumpContext || canJumpTools || canJumpSpills || canJumpLowCache;
+  const canJumpConversation = onOpenConversation !== undefined && task != null && !task.auxiliary_task;
+  const hasJumps =
+    canJumpConversation || canJumpContext || canJumpTools || canJumpSpills || canJumpLowCache;
   return (
     <Sheet
       open={task !== null}
@@ -231,6 +245,19 @@ export function TaskSheet({
             <section>
               <h3 className="lg-section-title">{t.jump}</h3>
               <div className="lg-jump">
+                {canJumpConversation && (
+                  <Button
+                    size="sm"
+                    title={t.openConversationHint}
+                    onClick={() => {
+                      onClose();
+                      onOpenConversation(task.task_id);
+                    }}
+                  >
+                    <MessagesSquare />
+                    {t.openConversation}
+                  </Button>
+                )}
                 {canJumpContext && (
                   <Button
                     size="sm"

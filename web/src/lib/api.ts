@@ -7,6 +7,8 @@ import type {
   ContextCaptureSummary,
   ContextCapturesResponse,
   GatewayTelemetrySnapshot,
+  LiveConversation,
+  LiveConversationList,
   LowCacheHitsResponse,
   LowCachePayloadDetailResponse,
   ModelPrice,
@@ -196,6 +198,11 @@ export interface GatewayClient {
   contextCaptureDetail(taskId: string): Promise<ContextCaptureDetailResponse>;
   updateContextCapture(update: ContextCaptureConfigUpdate): Promise<ContextCaptureSummary>;
   clearContextCaptures(): Promise<ContextCaptureSummary>;
+
+  /** Kept live conversations; each call keeps the gateway copying new turns for 30 s. */
+  liveConversations(): Promise<LiveConversationList>;
+  /** One kept turn's conversation; `history: false` leaves its messages out. */
+  liveConversation(taskId: string, history: boolean): Promise<LiveConversation>;
 
   launchers(): Promise<LauncherInventory>;
 
@@ -478,6 +485,16 @@ export class HttpGatewayClient implements GatewayClient {
 
   clearContextCaptures(): Promise<ContextCaptureSummary> {
     return this.request("/api/telemetry/context-captures/clear", { method: "POST" });
+  }
+
+  liveConversations(): Promise<LiveConversationList> {
+    return this.request("/api/telemetry/live-conversations");
+  }
+
+  liveConversation(taskId: string, history: boolean): Promise<LiveConversation> {
+    return this.request(
+      `/api/telemetry/live-conversations/${encodeURIComponent(taskId)}?history=${history ? "true" : "false"}`,
+    );
   }
 
   usage(range?: UsageRange): Promise<UsageResponse> {

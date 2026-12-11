@@ -7,6 +7,7 @@ import {
   CircleDollarSign,
   Gauge,
   Layers,
+  MessagesSquare,
   Sparkles,
   TrendingDown,
   Wrench,
@@ -23,6 +24,7 @@ import {
   taskTone,
 } from "@/components/TaskSheet";
 import {
+  Button,
   Card,
   EmptyState,
   HarnessBadge,
@@ -95,7 +97,17 @@ function latestOutput(task: TaskSnapshot): string {
   return text.length > 160 ? `…${text.slice(-160)}` : text;
 }
 
-function InFlight({ task, probe, onOpen }: { task: TaskSnapshot; probe: boolean; onOpen: () => void }): React.JSX.Element {
+function InFlight({
+  task,
+  probe,
+  onOpen,
+  onOpenChat,
+}: {
+  task: TaskSnapshot;
+  probe: boolean;
+  onOpen: () => void;
+  onOpenChat?: () => void;
+}): React.JSX.Element {
   const { m } = useI18n();
   return (
     <div
@@ -118,6 +130,21 @@ function InFlight({ task, probe, onOpen }: { task: TaskSnapshot; probe: boolean;
           </span>
         </span>
         <span className="flex items-center gap-2 text-[12px] text-fg-3">
+          {onOpenChat && (
+            <Button
+              size="sm"
+              variant="ghost"
+              title={m.overview.openChatHint}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                onOpenChat();
+              }}
+              onKeyDown={(ev) => ev.stopPropagation()}
+            >
+              <MessagesSquare />
+              {m.overview.openChat}
+            </Button>
+          )}
           <Latency ms={task.elapsed_ms} kind="elapsed" pending />
           {task.ttft_ms != null ? (
             <span className="flex items-center gap-1">
@@ -472,6 +499,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                     task={task}
                     probe={probeTasks.has(task.task_id)}
                     onOpen={() => openTask(task)}
+                    onOpenChat={task.auxiliary_task ? undefined : () => navigate("live", task.task_id)}
                   />
                 ))}
               </div>
@@ -767,6 +795,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
         onOpenContext={captureSummary ? (taskId) => navigate("context", taskId) : undefined}
         hasLowCache={selectedTask ? lowCacheTasks.has(selectedTask.task_id) : false}
         onOpenLowCache={(taskId) => navigate("cache", taskId)}
+        onOpenConversation={(taskId) => navigate("live", taskId)}
       />
     </>
   );

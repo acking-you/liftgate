@@ -1583,6 +1583,36 @@ static OPERATIONS: &[Operation] = &[
         ),
         &[path("task_id", "Task id.")],
     ),
+    op(
+        "live_conversations",
+        Get,
+        "/api/telemetry/live-conversations",
+        Tag::Telemetry,
+        Read,
+        "Live conversations",
+        "Running turns whose conversation is kept in memory for the dashboard. Each call keeps \
+         new turns copied for 30 seconds; nothing is written to disk.",
+    ),
+    with_params(
+        op(
+            "live_conversation_get",
+            Get,
+            "/api/telemetry/live-conversations/{task_id}",
+            Tag::Telemetry,
+            Read,
+            "One live conversation",
+            "The turn's kept messages (newest first within a budget) and the answer and \
+             reasoning streamed so far.",
+        ),
+        &[
+            path("task_id", "Task id."),
+            query(
+                "history",
+                ParamType::Boolean,
+                "`false` leaves the messages out (default `true`).",
+            ),
+        ],
+    ),
     destructive(op(
         "context_captures_clear",
         Post,

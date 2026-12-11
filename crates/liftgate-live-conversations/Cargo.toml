@@ -1,0 +1,15 @@
+[package]
+name = "liftgate-live-conversations"
+description = "Live conversations for the Liftgate dashboard: a bounded in-memory copy of each running turn's conversation, kept only while a dashboard watches"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+
+[dependencies]
+liftgate-types = { workspace = true }
+serde = { workspace = true }

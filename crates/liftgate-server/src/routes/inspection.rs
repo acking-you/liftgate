@@ -167,6 +167,63 @@ pub(super) async fn handle_get_context_capture_detail<B: AcpBackend>(
     }
 }
 
+/// Lists the live conversations kept now and keeps the gateway copying new turns for a while
+/// (the dashboard calls it while its live conversation page is open).
+pub(super) async fn handle_get_live_conversations<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !dashboard_origin_ok(&headers, state.config.api_key.is_some()) {
+        return forbidden_origin_response();
+    }
+    if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
+        return err.into_openai_response();
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(state.telemetry.watch_live_conversations()),
+    )
+        .into_response()
+}
+
+/// One kept live conversation; `?history=false` leaves its messages out.
+pub(super) async fn handle_get_live_conversation<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    Path(task_id): Path<String>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !dashboard_origin_ok(&headers, state.config.api_key.is_some()) {
+        return forbidden_origin_response();
+    }
+    if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
+        return err.into_openai_response();
+    }
+    let with_history = match query_param(&uri, "history") {
+        None | Some("true") => true,
+        Some("false") => false,
+        Some(_) => {
+            return telemetry_error(
+                StatusCode::BAD_REQUEST,
+                "invalid_request_error",
+                "`history` must be `true` or `false`".to_owned(),
+            );
+        }
+    };
+    let task_id = task_id.trim();
+    match state.telemetry.live_conversation(task_id, with_history) {
+        Some(conversation) => {
+            ([(header::CACHE_CONTROL, "no-store")], Json(conversation)).into_response()
+        }
+        None => telemetry_error(
+            StatusCode::NOT_FOUND,
+            "not_found_error",
+            format!("the conversation of `{task_id}` is not kept"),
+        ),
+    }
+}
+
 pub(super) async fn handle_get_usage<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,

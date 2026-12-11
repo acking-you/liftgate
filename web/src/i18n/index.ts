@@ -4,6 +4,7 @@ import catalog from "./catalog";
 import common from "./common";
 import context from "./context";
 import infra from "./infra";
+import live from "./live";
 import overview from "./overview";
 import providers from "./providers";
 import proxies from "./proxies";
@@ -18,6 +19,7 @@ const zh = {
   common: common.zh,
   shell: shell.zh,
   overview: overview.zh,
+  live: live.zh,
   usage: usage.zh,
   tools: tools.zh,
   catalog: catalog.zh,
@@ -37,6 +39,7 @@ const en: Messages = {
   common: common.en,
   shell: shell.en,
   overview: overview.en,
+  live: live.en,
   usage: usage.en,
   tools: tools.en,
   catalog: catalog.en,
