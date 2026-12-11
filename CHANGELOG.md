@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- The dashboard's **Live** page (`#/live`) follows running conversations as a chat: what was asked, the tools called and their results, reasoning, and the answer as it streams, one conversation per routing session with its turns. **Overview**'s in-flight cards and a request's sheet open it. The gateway keeps no new state on disk for it: only while the page is open (a 30-second watch the page renews) does each turn that starts keep a bounded in-memory copy (new crate `liftgate-live-conversations`; at most 12 turns, about 0.5 MiB of text and 0.75 MiB of images each, plus the last 128 KiB of the answer and of the reasoning), dropped when the next turn starts after the page closed. Endpoints `GET /api/telemetry/live-conversations` and `GET /api/telemetry/live-conversations/{task_id}`.
+- The dashboard's **Live** page (`#/live`) follows running conversations as a chat: what was asked, the tools called and their results, reasoning, and the answer as it streams, one conversation per routing session with its turns. **Overview**'s in-flight cards and a request's sheet open it. The gateway keeps no new state on disk for it: only while the page is open (a 30-second watch the page renews) does each turn that starts keep a bounded in-memory copy (new crate `liftgate-live-conversations`; at most 12 turns, about 0.5 MiB of text and 0.75 MiB of images each, plus the last 128 KiB of the answer and of the reasoning), dropped when the next turn starts after the page closed, or when the page opens again. Endpoints `GET /api/telemetry/live-conversations` and `GET /api/telemetry/live-conversations/{task_id}`.
 
 ## [0.3.28] - 2026-12-12
 

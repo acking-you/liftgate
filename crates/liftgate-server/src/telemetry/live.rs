@@ -1,7 +1,9 @@
 //! Live conversations: the dashboard's chat view of running turns.
 //!
 //! The store itself lives in `liftgate-live-conversations`; this module renews the dashboard's
-//! watch, copies new turns while it lasts and drops everything once it lapses.
+//! watch, copies new turns while it lasts and drops everything once it lapses. The watch's
+//! expiry is only acted on under the telemetry lock (when a turn begins and when the watch is
+//! renewed), so a lapsed watch's turns are cleared before a new watch can show them.
 
 use liftgate_live_conversations::{
     LiveConversation, LiveConversationList, LiveHistory, WATCH_WINDOW_MS,
@@ -15,7 +17,12 @@ impl TelemetryHub {
         self.live_watch_until_ms.load(Ordering::Relaxed) > now_ms
     }
 
-    fn renew_live_watch(&self, now_ms: u64) -> u64 {
+    /// Renews the watch under the telemetry lock. A watch that had lapsed starts again with an
+    /// empty store, so turns kept before it never come back.
+    fn renew_live_watch(&self, inner: &mut TelemetryInner, now_ms: u64) -> u64 {
+        if !self.live_watching(now_ms) {
+            inner.live_conversations.clear();
+        }
         let until = now_ms.saturating_add(WATCH_WINDOW_MS);
         self.live_watch_until_ms.fetch_max(until, Ordering::Relaxed);
         until
@@ -43,17 +50,17 @@ impl TelemetryHub {
     /// Renews the dashboard's watch and lists the kept turns, newest first.
     #[must_use]
     pub fn watch_live_conversations(&self) -> LiveConversationList {
-        let until = self.renew_live_watch(unix_timestamp_ms());
-        self.lock_inner().live_conversations.list(until)
+        let mut guard = self.lock_inner();
+        let until = self.renew_live_watch(&mut guard, unix_timestamp_ms());
+        guard.live_conversations.list(until)
     }
 
     /// The kept turn `task_id` (with its messages when `with_history`), renewing the watch.
     #[must_use]
     pub fn live_conversation(&self, task_id: &str, with_history: bool) -> Option<LiveConversation> {
-        let _ = self.renew_live_watch(unix_timestamp_ms());
-        self.lock_inner()
-            .live_conversations
-            .conversation(task_id, with_history)
+        let mut guard = self.lock_inner();
+        let _ = self.renew_live_watch(&mut guard, unix_timestamp_ms());
+        guard.live_conversations.conversation(task_id, with_history)
     }
 }
 
