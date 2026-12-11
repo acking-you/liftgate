@@ -29,17 +29,19 @@ export function ProviderTabs({
   const { snapshot } = useGateway();
   const { m } = useI18n();
   const t = m.shell.providerTabs;
-  const providers = snapshot?.providers ?? [];
-  // The Providers and Models views both take an instance id; the Proxies view takes none. Only
-  // an instance the gateway lists is carried: each view falls back to the same one without it.
-  const instance = view !== "proxies" && arg !== null && providers.some((p) => p.id === arg) ? arg : null;
+  const providers = snapshot?.providers;
+  // The Providers and Models views both take an instance id; the Proxies view takes none. An id
+  // is dropped only once a loaded snapshot lacks that instance (each view then falls back to the
+  // same one); before the first snapshot it is kept, so a saved link survives a slow start.
+  const instance =
+    view === "proxies" || arg === null || (providers !== undefined && !providers.some((p) => p.id === arg)) ? null : arg;
   return (
     <Tabs<ProviderTab>
       ariaLabel={t.aria}
       value={view}
       onChange={(next) => next !== view && navigate(next, next === "proxies" ? null : instance)}
       tabs={[
-        { value: "providers", label: t.instances, count: snapshot ? providers.length : undefined },
+        { value: "providers", label: t.instances, count: providers?.length },
         { value: "models", label: t.models },
         { value: "proxies", label: t.proxies },
       ]}
