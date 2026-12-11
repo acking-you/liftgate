@@ -366,17 +366,21 @@ async fn sign_in<H: SignInHost>(
     .await
 }
 
-/// A new instance's directory, made by its own sign-in: removed again unless the sign-in saved
-/// the instance, so nothing is left that a later instance could adopt.
+/// A new instance's directory, made by its own sign-in (`claim`): removed again unless the
+/// sign-in saved the instance, so nothing is left that a later instance could adopt, and only
+/// while it is still this sign-in's (a cancel may have removed it, and a retry made it again).
 struct NewInstanceDir<'a> {
     dir: Option<PathBuf>,
+    claim: String,
     reg: &'a liftgate_server::provider_runtime::ProviderRuntimeRegistry,
     id: ProviderId,
 }
 
 impl NewInstanceDir<'_> {
     fn keep(&mut self) {
-        self.dir = None;
+        if let Some(dir) = self.dir.take() {
+            liftgate_provider_instances::release_instance_dir(&dir);
+        }
     }
 }
 
@@ -386,7 +390,7 @@ impl Drop for NewInstanceDir<'_> {
         if let Some(dir) = self.dir.take()
             && self.reg.profile(&self.id).is_none()
         {
-            let _ = std::fs::remove_dir_all(dir);
+            liftgate_provider_instances::remove_claimed_instance_dir(&dir, &self.claim);
         }
     }
 }
@@ -446,6 +450,7 @@ impl<H: SignInHost> LoginRun<'_, H> {
         let dir = reg.resolved_data_dir(&profile);
         let mut made_dir = NewInstanceDir {
             dir: None,
+            claim: uuid::Uuid::new_v4().simple().to_string(),
             reg,
             id: id.clone(),
         };
@@ -454,8 +459,13 @@ impl<H: SignInHost> LoginRun<'_, H> {
         {
             // A new instance's directory is made by its own sign-in: one already there is
             // another sign-in's, of the same ID, that got there first.
+            // Only a directory the gateway chose is the sign-in's to remove, and so marked.
+            let removable = profile.uses_default_isolated_dir();
             let made = if self.new_instance {
-                liftgate_provider_instances::claim_instance_dir(dir)
+                liftgate_provider_instances::claim_instance_dir(
+                    dir,
+                    removable.then_some(made_dir.claim.as_str()),
+                )
             } else {
                 liftgate_provider_instances::ensure_instance_dir(dir)
             };
@@ -469,16 +479,16 @@ impl<H: SignInHost> LoginRun<'_, H> {
                     }
                 }
             })?;
-            if self.new_instance && profile.uses_default_isolated_dir() {
+            if self.new_instance && removable {
                 made_dir.dir = Some(dir.clone());
             }
         }
         let proxy = reg.effective_proxy_for(&profile);
-        let made_instance_dir = made_dir.dir.is_some();
+        let claim = made_dir.dir.is_some().then(|| made_dir.claim.clone());
         self.session.update(|status| {
             status.metrics.proxy_used = proxy.is_some();
             status.metrics.isolated_state_dir = dir.is_some();
-            status.made_instance_dir = made_instance_dir;
+            status.instance_dir_claim = claim;
         });
         // From here on the directory is this sign-in's to fill, or to remove when it fails.
         self.session.record(LoginState::SigningIn, None);

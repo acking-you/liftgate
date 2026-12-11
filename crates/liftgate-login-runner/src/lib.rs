@@ -188,6 +188,16 @@ impl ActiveLoginController {
         })
     }
 
+    /// Whether sign-in `id` runs in this process: until it has stopped and cleaned up after
+    /// itself.
+    #[must_use]
+    pub fn is_active(&self, id: &LoginSessionId) -> bool {
+        self.slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(id.as_str())
+    }
+
     /// Cancels a running sign-in at once.
     pub fn signal_cancel(&self, id: &LoginSessionId) {
         let tx = self

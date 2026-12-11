@@ -177,9 +177,10 @@ pub struct LoginStatus {
     pub driver: ProviderDriverKind,
     /// A new instance, created only once its sign-in succeeds.
     pub new_instance: bool,
-    /// The sign-in made the new instance's directory itself, so a cancel may remove it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub made_instance_dir: bool,
+    /// The claim on the new instance's directory its sign-in made: only while the directory
+    /// still carries it may a cancel remove it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_dir_claim: Option<String>,
     pub state: LoginState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -219,7 +220,7 @@ impl LoginStatus {
             provider_id: provider_id.as_str().to_owned(),
             driver,
             new_instance,
-            made_instance_dir: false,
+            instance_dir_claim: None,
             state: LoginState::Waiting,
             message: None,
             updated_at_unix_ms: now,

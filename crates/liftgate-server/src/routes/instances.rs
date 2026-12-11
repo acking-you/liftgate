@@ -504,39 +504,76 @@ pub(super) async fn handle_cancel_login<B: AcpBackend>(
     let (Some(id), Some(root)) = (LoginSessionId::parse(&session), registry.state_root()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Some(axum::Extension(ref login_ext)) = login {
+    if let Some(axum::Extension(login_ext)) = &login {
         login_ext.controller.signal_cancel(&id);
     }
-    let cancelled = tokio::task::spawn_blocking(move || {
-        let status = login::status(&root, &id)?;
-        if status.state.is_final() || status.state == LoginState::Testing {
-            return Some(status);
-        }
-        if login::cancel(&root, &id).is_err() {
-            return Some(status);
-        }
-        if status.made_instance_dir
-            && let Ok(provider) = ProviderId::try_new(&status.provider_id)
+    // Marked for a sign-in another process runs (a terminal's), unless it is past cancelling.
+    let marked = {
+        let (root, id) = (root.clone(), id.clone());
+        tokio::task::spawn_blocking(move || {
+            let status = login::status(&root, &id)?;
+            let stoppable = !(status.state.is_final() || status.state == LoginState::Testing);
+            Some(stoppable && login::cancel(&root, &id).is_ok())
+        })
+        .await
+    };
+    let marked = match marked {
+        Ok(Some(marked)) => marked,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let controller = login.as_ref().map(|axum::Extension(l)| &l.controller);
+    if marked && let Some(record) = wait_for_owner(&root, &id, controller).await {
+        // No sign-in concluded: its process is gone (the gateway restarted, its terminal
+        // closed). The directory it made goes too, while it still carries its claim: never one a
+        // retry of the same ID made since.
+        if let Some(claim) = record.instance_dir_claim
+            && let Ok(provider) = ProviderId::try_new(&record.provider_id)
             && registry.saved_on_disk(&provider) == Some(false)
         {
             let dir = liftgate_provider_instances::provider_instance_dir(&root, &provider);
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = tokio::task::spawn_blocking(move || {
+                liftgate_provider_instances::remove_claimed_instance_dir(&dir, &claim)
+            })
+            .await;
         }
-        login::status(&root, &id)
-    })
-    .await;
-    match cancelled {
-        Ok(Some(status)) => {
-            // Only a sign-in that exists frees the gate on starting the next.
-            if let Some(axum::Extension(login_ext)) = login
-                && let Ok(mut gate) = login_ext.gate.lock()
-            {
-                *gate = None;
-            }
-            Json(status).into_response()
-        }
+    }
+    // The start gate stays: a sign-in that ends frees it itself.
+    match tokio::task::spawn_blocking(move || login::status(&root, &id)).await {
+        Ok(Some(status)) => Json(status).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// How long a cancelled sign-in's owner gets to stop and clean up after itself.
+const OWNER_STOP: Duration = Duration::from_secs(5);
+
+/// Waits for the sign-in that owns session `id` to stop: one running in this gateway until it has
+/// left `controller` (it cleaned up and freed the start gate), one in a terminal until it recorded
+/// that it stopped (after cleaning up). The record as it stands when a sign-in not running here
+/// did not stop in time (its process is gone), else `None`.
+async fn wait_for_owner(
+    root: &std::path::Path,
+    id: &LoginSessionId,
+    controller: Option<&ActiveLoginController>,
+) -> Option<LoginStatus> {
+    let deadline = tokio::time::Instant::now() + OWNER_STOP;
+    loop {
+        let (r, i) = (root.to_path_buf(), id.clone());
+        let record = tokio::task::spawn_blocking(move || login::load(&r, &i))
+            .await
+            .ok()
+            .flatten()?;
+        let running_here = controller.is_some_and(|c| c.is_active(id));
+        if !running_here && record.state.is_final() {
+            return None;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // One still running here cleans up after itself whenever it stops.
+            return (!running_here).then_some(record);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 

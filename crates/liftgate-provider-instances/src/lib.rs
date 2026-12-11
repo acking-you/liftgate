@@ -252,15 +252,37 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
     }
 }
 
+/// The file in a new instance's directory naming the sign-in that made it, until that sign-in
+/// saves the instance.
+const SIGN_IN_CLAIM: &str = ".liftgate-sign-in";
+
 /// Makes a new instance's state directory (owner-only on Unix), failing with
 /// [`std::io::ErrorKind::AlreadyExists`] when it is there already: the sign-in that makes it is
-/// the only one that fills or removes it.
-pub fn claim_instance_dir(dir: &Path) -> std::io::Result<()> {
+/// the only one that fills or removes it. With `claim`, the directory is marked as that
+/// sign-in's until it saves the instance ([`release_instance_dir`]), so that only it removes it
+/// ([`remove_claimed_instance_dir`]).
+pub fn claim_instance_dir(dir: &Path, claim: Option<&str>) -> std::io::Result<()> {
     if let Some(parent) = dir.parent() {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::create_dir(dir)?;
-    ensure_instance_dir(dir)
+    ensure_instance_dir(dir)?;
+    match claim {
+        Some(claim) => std::fs::write(dir.join(SIGN_IN_CLAIM), claim),
+        None => Ok(()),
+    }
+}
+
+/// The sign-in saved its instance: the directory is the instance's, no sign-in's.
+pub fn release_instance_dir(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(SIGN_IN_CLAIM));
+}
+
+/// Removes `dir` while the sign-in `claim` still holds it, never a directory another sign-in of
+/// the same ID made since. Whether it did.
+pub fn remove_claimed_instance_dir(dir: &Path, claim: &str) -> bool {
+    let held = std::fs::read_to_string(dir.join(SIGN_IN_CLAIM)).is_ok_and(|held| held == claim);
+    held && std::fs::remove_dir_all(dir).is_ok()
 }
 
 /// Ensures `dir` exists (and sets `0700` permissions on Unix).
