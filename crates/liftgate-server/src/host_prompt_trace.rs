@@ -258,3 +258,49 @@ pub(crate) fn grok_trace(turn: GrokTurn) -> ProviderHostPromptTrace {
         effective_system_bytes: 0,
     }
 }
+
+/// One `pi --mode rpc` turn, as [`pi_trace`] describes it.
+#[derive(Clone, Copy)]
+pub(crate) struct PiTurn {
+    pub(crate) session_reused: bool,
+    pub(crate) has_session_prompt: bool,
+}
+
+/// `pi --mode rpc` runs with all host built-in tools, extensions, MCP servers, skills, templates,
+/// and `AGENTS.md`/`CLAUDE.md` discovery disabled, replacing the system prompt via `before_agent_start`
+/// and exposing caller tools directly through `pi.registerTool(...)`.
+pub(crate) fn pi_trace(turn: PiTurn) -> ProviderHostPromptTrace {
+    let mut suppressed_or_neutralized = vec![
+        "CLI flags off: --no-session, --no-builtin-tools, --no-extensions, --no-mcp, --no-skills, --no-prompt-templates, --no-context-files, --no-themes, --no-approve".to_owned(),
+    ];
+    if turn.has_session_prompt {
+        suppressed_or_neutralized.push(
+            "Default Pi coding-assistant prompt replaced (`before_agent_start` → `systemPrompt`)"
+                .to_owned(),
+        );
+    }
+    ProviderHostPromptTrace {
+        driver: ProviderDriverKind::PiRpc,
+        agent_name: Some("pi".to_owned()),
+        agent_version: None,
+        disposition: if turn.has_session_prompt {
+            HostSystemPromptDisposition::OverriddenByGateway
+        } else {
+            HostSystemPromptDisposition::BaseRetainedContextSuppressed
+        },
+        session_reused: turn.session_reused,
+        session_wire_field: if turn.has_session_prompt {
+            "/lg_sync + before_agent_start → systemPrompt"
+        } else {
+            "pi --mode rpc (default minimal prompt)"
+        }
+        .to_owned(),
+        host_components: vec![
+            "Liftgate RPC tool bridge extension (`pi.registerTool` + `ctx.ui.input` suspension)"
+                .to_owned(),
+        ],
+        suppressed_or_neutralized,
+        effective_system_prompt: None,
+        effective_system_bytes: 0,
+    }
+}

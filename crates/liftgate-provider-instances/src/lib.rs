@@ -22,7 +22,8 @@ pub fn own_sign_in(driver: ProviderDriverKind) -> ApiKeySource {
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
-        | ProviderDriverKind::CodeBuddyAcp => ApiKeySource::None,
+        | ProviderDriverKind::CodeBuddyAcp
+        | ProviderDriverKind::PiRpc => ApiKeySource::None,
         ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -122,7 +123,8 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         }
         ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
-        | ProviderDriverKind::CodeBuddyAcp => p.auth == ApiKeySource::None,
+        | ProviderDriverKind::CodeBuddyAcp
+        | ProviderDriverKind::PiRpc => p.auth == ApiKeySource::None,
         ProviderDriverKind::GrokBot => !matches!(p.auth, ApiKeySource::Env { .. }),
         ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
@@ -134,6 +136,27 @@ pub fn supports_native_login(p: &ProviderProfileConfig, state_root: Option<&Path
         && p.endpoint.as_deref().is_none_or(|endpoint| {
             Some(endpoint.trim().trim_end_matches('/')) == p.driver.default_endpoint()
         })
+}
+
+/// Whether the Web UI can sign `p` in interactively without opening any host terminal: either
+/// through [`supports_native_login`] (a managed headless CLI login) or by storing/verifying an
+/// API key in the gateway's owner-only vault.
+#[must_use]
+pub fn supports_web_login(p: &ProviderProfileConfig, state_root: Option<&Path>) -> bool {
+    match p.driver.family() {
+        ProviderFamily::StatelessHttp => true,
+        ProviderFamily::StatefulSession => {
+            if matches!(
+                p.driver,
+                ProviderDriverKind::AgyAcp | ProviderDriverKind::GrokBot
+            ) {
+                supports_native_login(p, state_root)
+            } else {
+                // Headless CLI sign-in or vault API-key sign-in for installation-launched CLIs.
+                uses_installation_launch(p, state_root) && p.endpoint.is_none()
+            }
+        }
+    }
 }
 
 enum DirArg<'a> {
@@ -213,12 +236,14 @@ pub fn detach_sign_in(profile: &mut ProviderProfileConfig) {
 /// The variables that point a CLI at an instance's state directory: `CODEX_HOME` for Codex;
 /// `GROK_HOME` for Grok Build, and `XDG_CONFIG_HOME` for the Grok CLIs before it;
 /// `CODEBUDDY_CONFIG_DIR` for CodeBuddy Code, which keeps its settings, sessions and sign-in there.
+/// `PI_CODING_AGENT_DIR` for Pi.
 #[must_use]
 pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static str] {
     match driver {
         ProviderDriverKind::CodexAppServer => &["CODEX_HOME"],
         ProviderDriverKind::GrokAcp => &["GROK_HOME", "XDG_CONFIG_HOME"],
         ProviderDriverKind::CodeBuddyAcp => &["CODEBUDDY_CONFIG_DIR"],
+        ProviderDriverKind::PiRpc => &["PI_CODING_AGENT_DIR"],
         ProviderDriverKind::AgyAcp
         | ProviderDriverKind::GrokBot
         | ProviderDriverKind::OpenAiResponses
@@ -227,15 +252,60 @@ pub const fn state_dir_vars(driver: ProviderDriverKind) -> &'static [&'static st
     }
 }
 
+/// The file in a new instance's directory naming the sign-in that made it, until that sign-in
+/// saves the instance.
+const SIGN_IN_CLAIM: &str = ".liftgate-sign-in";
+/// The lock, beside the instances' directories, that every claim and every removal of a claimed
+/// directory holds, across processes: a removal never interleaves with a claim of the same path.
+const CLAIMS_LOCK: &str = ".sign-in-claims.lock";
+
+fn lock_claims(dir: &Path) -> std::io::Result<std::fs::File> {
+    let parent = dir
+        .parent()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    std::fs::create_dir_all(parent)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(parent.join(CLAIMS_LOCK))?;
+    file.lock()?;
+    Ok(file)
+}
+
 /// Makes a new instance's state directory (owner-only on Unix), failing with
 /// [`std::io::ErrorKind::AlreadyExists`] when it is there already: the sign-in that makes it is
-/// the only one that fills or removes it.
-pub fn claim_instance_dir(dir: &Path) -> std::io::Result<()> {
-    if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+/// the only one that fills or removes it. With `claim`, the directory is marked as that
+/// sign-in's until it saves the instance ([`release_instance_dir`]), so that only it removes it
+/// ([`remove_claimed_instance_dir`]).
+pub fn claim_instance_dir(dir: &Path, claim: Option<&str>) -> std::io::Result<()> {
+    let _claims = lock_claims(dir)?;
     std::fs::create_dir(dir)?;
-    ensure_instance_dir(dir)
+    let marked = ensure_instance_dir(dir).and_then(|()| match claim {
+        Some(claim) => std::fs::write(dir.join(SIGN_IN_CLAIM), claim),
+        None => Ok(()),
+    });
+    if marked.is_err() {
+        // Made just now, under the lock: nothing else is in it.
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    marked
+}
+
+/// The sign-in saved its instance: the directory is the instance's, no sign-in's.
+pub fn release_instance_dir(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(SIGN_IN_CLAIM));
+}
+
+/// Removes `dir` while the sign-in `claim` still holds it, never a directory another sign-in of
+/// the same ID made since: the claim is checked and the directory removed under the lock every
+/// claim takes. Whether it did.
+pub fn remove_claimed_instance_dir(dir: &Path, claim: &str) -> bool {
+    let Ok(_claims) = lock_claims(dir) else {
+        return false;
+    };
+    let held = std::fs::read_to_string(dir.join(SIGN_IN_CLAIM)).is_ok_and(|held| held == claim);
+    held && std::fs::remove_dir_all(dir).is_ok()
 }
 
 /// Ensures `dir` exists (and sets `0700` permissions on Unix).

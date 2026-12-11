@@ -1212,7 +1212,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Providers,
             Immediate,
             "Sign an instance in",
-            "Opens the official sign-in in a terminal on the gateway's host, for a person.",
+            "Starts a headless interactive Web UI sign-in session without opening any host terminal.",
         ),
         Body::Fields(schema::login_body),
     )),
@@ -1224,9 +1224,24 @@ static OPERATIONS: &[Operation] = &[
             Tag::Providers,
             Read,
             "A sign-in's progress",
-            "Steps of a sign-in started with provider_login.",
+            "Live OAuth URL, device code, interactive prompt, and metrics of a sign-in session.",
         ),
         &[path("session", "Sign-in session id.")],
+    )),
+    no_tool(with_body(
+        with_params(
+            op(
+                "provider_login_input",
+                Post,
+                "/api/telemetry/providers/login/{session}/input",
+                Tag::Providers,
+                Immediate,
+                "Answer a sign-in prompt",
+                "Delivers a write-only authorization code, choice, or API key to an active sign-in session.",
+            ),
+            &[path("session", "Sign-in session id.")],
+        ),
+        Body::Fields(schema::login_input_body),
     )),
     no_tool(with_params(
         op(
@@ -1239,6 +1254,43 @@ static OPERATIONS: &[Operation] = &[
             "Stops a sign-in before it creates its instance.",
         ),
         &[path("session", "Sign-in session id.")],
+    )),
+    no_tool(op(
+        "provider_login_metrics",
+        Get,
+        "/api/telemetry/providers/login-metrics",
+        Tag::Providers,
+        Read,
+        "Sign-in metrics and diagnostics",
+        "Aggregated login success rates, phase latencies, failure stages, and recent sign-in attempts.",
+    )),
+    no_tool(with_params(
+        op(
+            "provider_pi_catalog",
+            Get,
+            "/api/telemetry/providers/pi-catalog",
+            Tag::Providers,
+            Read,
+            "Pi upstream authentication catalog",
+            "All Pi auth providers (Google AI Ultra, Codex, Claude, Copilot, Token Plans, APIs) and connected status.",
+        ),
+        &[query(
+            "provider_id",
+            ParamType::String,
+            "Optional Pi instance ID to inspect connected upstream providers.",
+        )],
+    )),
+    no_tool(with_body(
+        op(
+            "provider_pi_logout",
+            Post,
+            "/api/telemetry/providers/pi-logout",
+            Tag::Providers,
+            Immediate,
+            "Disconnect one Pi upstream provider",
+            "Runs `pi auth logout <upstream_provider>` in the instance's isolated agent directory.",
+        ),
+        Body::Fields(schema::pi_logout_body),
     )),
     op(
         "providers_reload",

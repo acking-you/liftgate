@@ -97,6 +97,18 @@ pub enum DialectSessionHandle {
         /// stand-in id (`codebuddy-default`) names.
         cli_model: Option<String>,
     },
+    PiRpc {
+        session_id: String,
+        active_provider: String,
+        active_model: String,
+        available_models: Vec<liftgate_pi_catalog::PiRpcModelDescriptor>,
+        /// The token and nonce `/lg_sync` needs.
+        sync: PiSync,
+        /// Whether the session's system prompt reached the bridge.
+        synced_system: bool,
+        /// The hash of the tool list the bridge last registered.
+        synced_tools: u64,
+    },
 }
 
 impl DialectSessionHandle {
@@ -104,7 +116,7 @@ impl DialectSessionHandle {
     pub fn remote_id(&self) -> &str {
         match self {
             Self::Codex { thread_id, .. } => thread_id,
-            Self::GrokAcp { session_id, .. } => session_id,
+            Self::GrokAcp { session_id, .. } | Self::PiRpc { session_id, .. } => session_id,
         }
     }
 
@@ -112,7 +124,7 @@ impl DialectSessionHandle {
     #[must_use]
     pub fn acp_models(&self) -> Vec<(String, Option<String>)> {
         match self {
-            Self::Codex { .. } => Vec::new(),
+            Self::Codex { .. } | Self::PiRpc { .. } => Vec::new(),
             Self::GrokAcp {
                 available_models,
                 model_names,
@@ -133,7 +145,9 @@ impl DialectSessionHandle {
     #[must_use]
     pub fn active_model(&self) -> &str {
         match self {
-            Self::Codex { active_model, .. } | Self::GrokAcp { active_model, .. } => active_model,
+            Self::Codex { active_model, .. }
+            | Self::GrokAcp { active_model, .. }
+            | Self::PiRpc { active_model, .. } => active_model,
         }
     }
 }
@@ -150,6 +164,8 @@ pub enum DialectTurnOutcome {
         prompt_rx: oneshot::Receiver<Result<Value, StatefulRpcError>>,
         pending_rpc: Vec<PendingRpcToolCall>,
     },
+    /// `pi --mode rpc` is paused inside `ctx.ui.input("__liftgate_tool_call__", ...)` awaiting `extension_ui_response`.
+    SuspendedPiTools { pending: Vec<PendingRpcToolCall> },
 }
 
 /// Executes a single turn over a spawned stateful stdio peer, streaming events to events_tx.
@@ -240,6 +256,9 @@ where
                 )
                 .await;
         }
+        DialectTurnOutcome::SuspendedPiTools { pending } => {
+            pi::abandon_pi_tools(peer, pending).await;
+        }
     }
     Ok(())
 }
@@ -314,17 +333,45 @@ pub async fn start_dialect_session(
     enable_native_web_search: bool,
     is_grok_native: bool,
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
-    start_dialect_session_with_auth(peer, input, enable_native_web_search, is_grok_native, None)
-        .await
+    start_dialect_session_with_auth(
+        peer,
+        input,
+        enable_native_web_search,
+        is_grok_native,
+        SessionCredentials::None,
+    )
+    .await
 }
 
-/// Initializes a newly-spawned `StdioRpcPeer` with optional in-memory API-key login (`codex app-server`).
+/// What opening a session needs beyond its input: a key to sign in with, or the token its
+/// process was started with.
+#[derive(Clone, Copy, Default)]
+pub enum SessionCredentials<'a> {
+    #[default]
+    None,
+    /// The API key `codex app-server` signs in with (`account/login/start`), held in memory.
+    CodexApiKey(&'a str),
+    /// The token Pi's bridge extension requires on `/lg_sync` (`LIFTGATE_PI_SYNC_TOKEN`).
+    PiSyncToken(&'a str),
+}
+
+impl std::fmt::Debug for SessionCredentials<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::None => "None",
+            Self::CodexApiKey(_) => "CodexApiKey(<redacted>)",
+            Self::PiSyncToken(_) => "PiSyncToken(<redacted>)",
+        })
+    }
+}
+
+/// Initializes a newly-spawned `StdioRpcPeer` and opens its session.
 pub async fn start_dialect_session_with_auth(
     peer: &StdioRpcPeer,
     input: &StatefulTurnInput,
     enable_native_web_search: bool,
     is_grok_native: bool,
-    api_key: Option<&str>,
+    credentials: SessionCredentials<'_>,
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
     match input.dialect {
         StatefulDialect::CodexAppServer => {
@@ -344,7 +391,10 @@ pub async fn start_dialect_session_with_auth(
                 )
                 .await?;
             peer.notify("initialized", &json!({})).await?;
-            if let Some(key) = api_key.map(str::trim).filter(|s| !s.is_empty()) {
+            if let SessionCredentials::CodexApiKey(key) = credentials
+                && !key.trim().is_empty()
+            {
+                let key = key.trim();
                 let _: Value = peer
                     .request(
                         "account/login/start",
@@ -600,6 +650,14 @@ pub async fn start_dialect_session_with_auth(
                 cli_model: current_model,
             })
         }
+        StatefulDialect::PiRpc => {
+            let SessionCredentials::PiSyncToken(token) = credentials else {
+                return Err(crate::pi::pi_protocol_error(
+                    "a pi session needs the sync token its process was started with",
+                ));
+            };
+            pi::start_pi_session(peer, input, token).await
+        }
     }
 }
 
@@ -765,6 +823,21 @@ where
             )
             .await
         }
+        DialectSessionHandle::PiRpc { .. } => {
+            pi::run_pi_turn(
+                peer,
+                handle,
+                custom_tool_names,
+                model,
+                effort,
+                first_turn_system_fallback,
+                prompt_text,
+                images,
+                events_tx,
+                on_tool_call,
+            )
+            .await
+        }
     }
 }
 
@@ -780,6 +853,7 @@ pub async fn resume_suspended_session_step<F, Fut>(
     suspended: DialectTurnOutcome,
     tool_outputs: &[ResumedToolOutput],
     trailing_user_note: Option<&str>,
+    dynamic_tools: &[StatefulClientToolSpec],
     events_tx: &mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
     external_mcp_suspend: &mut watch::Receiver<bool>,
     on_tool_call: &mut F,
@@ -834,9 +908,25 @@ where
             let mut scratch = AcpUsage::default();
             let baseline = match handle {
                 DialectSessionHandle::Codex { usage_baseline, .. } => usage_baseline,
-                DialectSessionHandle::GrokAcp { .. } => &mut scratch,
+                DialectSessionHandle::GrokAcp { .. } | DialectSessionHandle::PiRpc { .. } => {
+                    &mut scratch
+                }
             };
             pump_codex_turn_stream(peer, custom_tool_names, baseline, events_tx, on_tool_call).await
+        }
+        DialectTurnOutcome::SuspendedPiTools { pending } => {
+            pi::resume_pi_tools(
+                peer,
+                handle,
+                pending,
+                tool_outputs,
+                trailing_user_note,
+                dynamic_tools,
+                custom_tool_names,
+                events_tx,
+                on_tool_call,
+            )
+            .await
         }
         DialectTurnOutcome::SuspendedAcpPrompt {
             prompt_rx,
@@ -882,7 +972,7 @@ pub fn normalize_tool_call_stem(call_id: &str) -> &str {
         .unwrap_or(call_id)
 }
 
-fn find_matching_tool_output<'a>(
+pub(super) fn find_matching_tool_output<'a>(
     outputs: &'a [ResumedToolOutput],
     target_call_id: &str,
 ) -> Option<&'a ResumedToolOutput> {

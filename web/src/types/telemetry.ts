@@ -69,6 +69,7 @@ export type ProviderDriverKind =
   | "grok_acp"
   | "codebuddy_acp"
   | "grok_bot"
+  | "pi_rpc"
   | (string & {});
 
 export type ProviderFamily = "stateful_session" | "stateless_http" | (string & {});
@@ -77,6 +78,7 @@ export type UpstreamWireProtocol =
   | "acp_session"
   | "app_server_session"
   | "grok_bot_rpc"
+  | "pi_rpc_session"
   | "openai_responses"
   | "anthropic_messages"
   | "google_generate_content"
@@ -115,8 +117,10 @@ export interface ProviderTelemetrySummary {
   builtin?: boolean;
   /** Other instances signing in to the same account (same CLI login, variable or key). */
   shares_sign_in_with?: string[];
-  /** The gateway can open this instance's official CLI sign-in in a terminal on its host. */
+  /** The gateway can run this instance's official headless CLI sign-in. */
   native_login?: boolean;
+  /** The dashboard can run a zero-terminal Web UI sign-in session (CLI or vault key) for this instance. */
+  web_login?: boolean;
   /** The saved proxy it uses (`proxies.json`). */
   proxy_id?: string | null;
   /** A proxy URL of its own, masked. */
@@ -202,6 +206,85 @@ export interface ProviderDetail {
 /** Where a dashboard sign-in stands (`GET /api/telemetry/providers/login/{session}`). */
 export type LoginState = "waiting" | "signing_in" | "testing" | "ready" | "saved_unverified" | "disabled" | "failed" | "cancelled";
 
+export type LoginMethodKind = "cli_oauth" | "cli_device_code" | "api_key" | "env_var" | (string & {});
+
+export type LoginPromptKind = "auth_code" | "text" | "secret" | "select" | (string & {});
+
+export interface LoginPromptOption {
+  id: string;
+  label: string;
+  description?: string | null;
+}
+
+export interface LoginPrompt {
+  seq: number;
+  kind: LoginPromptKind;
+  message: string;
+  placeholder?: string | null;
+  allow_empty?: boolean;
+  options?: LoginPromptOption[];
+}
+
+export interface LoginNotice {
+  message: string;
+  link_label?: string | null;
+  link_url?: string | null;
+}
+
+export interface LoginPhaseTimings {
+  spawn_ms?: number | null;
+  challenge_ready_ms?: number | null;
+  user_interaction_ms?: number | null;
+  token_exchange_ms?: number | null;
+  verification_ms?: number | null;
+}
+
+export type LoginFailureStage =
+  | "preflight"
+  | "spawn"
+  | "challenge"
+  | "user_auth"
+  | "token_exchange"
+  | "sign_in_verify"
+  | "connectivity_probe"
+  | (string & {});
+
+export type LoginFailureKind =
+  | "binary_not_found"
+  | "provider_exists"
+  | "isolation_unavailable"
+  | "spawn_failed"
+  | "cli_exited_nonzero"
+  | "oauth_state_mismatch"
+  | "oauth_access_denied"
+  | "plan_not_entitled"
+  | "invalid_credentials"
+  | "network_or_proxy_error"
+  | "timed_out"
+  | "cancelled"
+  | "not_signed_in_after_cli"
+  | "probe_failed"
+  | "internal_error"
+  | (string & {});
+
+export interface LoginAttemptMetrics {
+  started_at_unix_ms?: number;
+  finished_at_unix_ms?: number | null;
+  total_duration_ms?: number | null;
+  phases?: LoginPhaseTimings;
+  prompts_shown?: number;
+  inputs_submitted?: number;
+  auth_url_emitted?: boolean;
+  device_code_emitted?: boolean;
+  proxy_used?: boolean;
+  isolated_state_dir?: boolean;
+  cli_exit_code?: number | null;
+  models_discovered?: number | null;
+  failure_stage?: LoginFailureStage | null;
+  failure_kind?: LoginFailureKind | null;
+  diagnostic?: string | null;
+}
+
 export interface LoginStatus {
   provider_id: string;
   driver: ProviderDriverKind;
@@ -210,6 +293,22 @@ export interface LoginStatus {
   state: LoginState;
   message?: string | null;
   updated_at_unix_ms: number;
+  method?: LoginMethodKind | null;
+  upstream_provider?: string | null;
+  auth_url?: string | null;
+  device_code?: string | null;
+  prompt?: LoginPrompt | null;
+  notices?: LoginNotice[];
+  metrics?: LoginAttemptMetrics;
+}
+
+export interface StartLoginRequest {
+  provider_id?: string;
+  driver?: ProviderDriverKind;
+  method?: LoginMethodKind;
+  upstream_provider?: string;
+  api_key?: string;
+  env_var?: string;
 }
 
 /** `POST /api/telemetry/providers/login` (`202`). */
@@ -218,6 +317,79 @@ export interface LoginStarted {
   session: string;
   provider_id: string;
   new_instance: boolean;
+}
+
+export interface LoginAttemptRecord {
+  session_id: string;
+  provider_id: string;
+  driver: ProviderDriverKind;
+  new_instance: boolean;
+  method?: LoginMethodKind | null;
+  upstream_provider?: string | null;
+  outcome: LoginState;
+  message?: string | null;
+  metrics: LoginAttemptMetrics;
+}
+
+export interface LoginDriverBreakdown {
+  driver: ProviderDriverKind;
+  total: number;
+  ready: number;
+  disabled: number;
+  failed: number;
+  cancelled: number;
+}
+
+export interface LoginUpstreamBreakdown {
+  upstream_provider: string;
+  total: number;
+  ready: number;
+  failed: number;
+}
+
+export interface LoginFailureBucket {
+  key: string;
+  count: number;
+}
+
+export interface LoginMetricsReport {
+  total_attempts: number;
+  ready_count: number;
+  disabled_count: number;
+  failed_count: number;
+  cancelled_count: number;
+  success_rate_bps: number;
+  median_duration_ms?: number | null;
+  p95_duration_ms?: number | null;
+  avg_challenge_ready_ms?: number | null;
+  avg_verification_ms?: number | null;
+  by_driver: LoginDriverBreakdown[];
+  by_upstream_provider: LoginUpstreamBreakdown[];
+  by_failure_stage: LoginFailureBucket[];
+  by_failure_kind: LoginFailureBucket[];
+  recent: LoginAttemptRecord[];
+}
+
+export type PiAuthCategory = "subscription" | "token_plan" | "platform_api" | "cloud";
+
+export interface PiAuthProviderEntry {
+  id: string;
+  name: string;
+  category: PiAuthCategory;
+  featured: boolean;
+  supports_oauth: boolean;
+  supports_headless_code: boolean;
+  supports_api_key: boolean;
+  login_label?: string | null;
+  env_var?: string | null;
+  hint?: string | null;
+  sample_models: string[];
+}
+
+export interface PiCatalogResponse {
+  pi_installed: boolean;
+  providers: PiAuthProviderEntry[];
+  connected_providers: string[];
 }
 
 /** `GET /api/telemetry/provider-templates`. */

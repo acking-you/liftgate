@@ -1,6 +1,6 @@
 use super::*;
 use crate::host_prompt_trace::{
-    CodeBuddyTurn, CodexTurn, GrokTurn, codebuddy_trace, codex_trace, grok_trace,
+    CodeBuddyTurn, CodexTurn, GrokTurn, PiTurn, codebuddy_trace, codex_trace, grok_trace, pi_trace,
 };
 
 pub(super) fn execute_stateful_dialect_turn(
@@ -17,6 +17,7 @@ pub(super) fn execute_stateful_dialect_turn(
         ProviderDriverKind::CodexAppServer => StatefulDialect::CodexAppServer,
         ProviderDriverKind::GrokAcp => StatefulDialect::GrokAcp,
         ProviderDriverKind::CodeBuddyAcp => StatefulDialect::CodeBuddyAcp,
+        ProviderDriverKind::PiRpc => StatefulDialect::PiRpc,
         _ => {
             let err = GatewayError::NotFound {
                 resource: resolved.profile.id.as_str().to_owned(),
@@ -43,7 +44,12 @@ pub(super) fn execute_stateful_dialect_turn(
     let effective_native_web_search =
         (req.enable_native_web_search || req.enable_native_web_fetch || codex_hosted_web)
             && resolved.capabilities.supports_native_web_search;
-    let (program, args) = stateful_command(&resolved, dialect, effective_native_web_search);
+    let (program, args) = stateful_command(
+        &resolved,
+        dialect,
+        effective_native_web_search,
+        telemetry.provider_registry().state_root().as_deref(),
+    );
     let live_catalog = telemetry
         .provider_registry()
         .catalog_for(&resolved.profile.id);
@@ -126,6 +132,11 @@ pub(super) fn execute_stateful_dialect_turn(
         env,
         env_remove,
         max_line_bytes: cfg.limits.max_line_bytes().get(),
+        framing: if dialect == StatefulDialect::PiRpc {
+            RpcFraming::PiJsonl
+        } else {
+            RpcFraming::JsonRpc
+        },
     };
 
     let proto_hint = match protocol {
@@ -213,7 +224,9 @@ pub(super) fn execute_stateful_dialect_turn(
                             sys_blocks.push(rules);
                         }
                     }
-                    StatefulDialect::GrokAcp | StatefulDialect::CodeBuddyAcp => {
+                    StatefulDialect::GrokAcp
+                    | StatefulDialect::CodeBuddyAcp
+                    | StatefulDialect::PiRpc => {
                         if let Some(rules) = build_native_api_bridge_rules(
                             &resolved.capabilities,
                             cat.orchestrator_contract(),
@@ -457,6 +470,10 @@ pub(super) fn execute_stateful_dialect_turn(
             StatefulDialect::CodeBuddyAcp => codebuddy_trace(CodeBuddyTurn {
                 args: &spawn_cfg.args,
                 loopback_mcp: use_loopback_mcp,
+                session_reused: initial_reused,
+                has_session_prompt: !session_prompt.is_empty(),
+            }),
+            StatefulDialect::PiRpc => pi_trace(PiTurn {
                 session_reused: initial_reused,
                 has_session_prompt: !session_prompt.is_empty(),
             }),
@@ -1016,7 +1033,8 @@ pub(super) fn execute_stateful_dialect_turn(
 
             let mut pending_ids: Vec<String> = match &fin.outcome {
                 DialectTurnOutcome::CompletedIdle => Vec::new(),
-                DialectTurnOutcome::SuspendedCodexTools { pending } => {
+                DialectTurnOutcome::SuspendedCodexTools { pending }
+                | DialectTurnOutcome::SuspendedPiTools { pending } => {
                     pending.iter().map(|p| p.call_id.clone()).collect()
                 }
                 DialectTurnOutcome::SuspendedAcpPrompt { pending_rpc, .. } => {

@@ -1,6 +1,10 @@
-//! Dashboard actions scoped to a driver or a single managed native login.
+//! Dashboard actions scoped to a driver, interactive Web UI sign-in sessions, login metrics,
+//! and Pi upstream auth management.
 use super::*;
-use crate::provider_runtime::login::{self, LoginSessionId, LoginState, LoginStatus};
+use crate::provider_runtime::login::{
+    self, LoginMethodKind, LoginSessionId, LoginState, LoginStatus,
+};
+use liftgate_login_runner::{ActiveLoginController, LoginInputError, LoginUserSubmission};
 use liftgate_types::provider::ProviderId;
 
 #[derive(Deserialize)]
@@ -111,32 +115,52 @@ pub(super) async fn handle_fork_provider<B: AcpBackend>(
     created_response(&state, forked, id.as_ref())
 }
 
-/// What the dashboard asks the installation's launcher to open in a terminal on the gateway
-/// host: `lg provider login` for one instance, reporting each step to a sign-in session.
+/// A dashboard sign-in the installation starts. Never logged: it may carry a key.
 pub struct LoginLaunch {
     pub provider_id: ProviderId,
     /// The driver of a new instance, created only once its sign-in succeeds.
     pub new_driver: Option<ProviderDriverKind>,
     pub session: LoginSessionId,
+    /// How the page asked to sign in (`cli_oauth`, `cli_device_code`, `api_key`, `env_var`).
+    pub method: Option<LoginMethodKind>,
+    /// Pi: the provider it signs in to; Grok: the account (`grok` or `cursor`).
+    pub upstream_provider: Option<String>,
+    /// The key the page sent, held in memory only (never in the session's file).
+    pub api_key: Option<String>,
+    /// The variable a key is read from (`env_var`).
+    pub env_var: Option<String>,
 }
 
-type LoginLauncher = dyn Fn(LoginLaunch) -> bool + Send + Sync;
+type LoginLauncher = dyn Fn(LoginLaunch, &ActiveLoginController) -> bool + Send + Sync;
 
-/// Installation-owned launcher. The HTTP request supplies only an instance identifier.
+/// Where the installation starts the dashboard's sign-ins, and the running ones the page's
+/// answers and cancels reach.
 #[derive(Clone)]
 pub struct DashboardLogin {
     launch: Arc<LoginLauncher>,
+    controller: ActiveLoginController,
+    /// When the last sign-in started: one may start every few seconds, or once one ends.
     gate: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
 }
+
 impl DashboardLogin {
-    /// Installs a launcher with a gateway-owned executable and working directory.
+    /// Installs `launch`, which starts a sign-in (registering it with the controller it is given
+    /// when it runs in this process) and says whether it started.
     pub fn install(
         router: Router,
-        launch: impl Fn(LoginLaunch) -> bool + Send + Sync + 'static,
+        launch: impl Fn(LoginLaunch, &ActiveLoginController) -> bool + Send + Sync + 'static,
     ) -> Router {
+        let gate: Arc<std::sync::Mutex<Option<std::time::Instant>>> = Arc::default();
+        let gate_for_end = Arc::clone(&gate);
+        let controller = ActiveLoginController::new().with_on_session_end(move || {
+            if let Ok(mut last) = gate_for_end.lock() {
+                *last = None;
+            }
+        });
         router.layer(axum::Extension(Self {
             launch: Arc::new(launch),
-            gate: Arc::default(),
+            controller,
+            gate,
         }))
     }
 }
@@ -163,6 +187,29 @@ struct Login {
     /// Signs in a new instance of this driver, created only once its sign-in succeeds.
     #[serde(default)]
     driver: Option<ProviderDriverKind>,
+    #[serde(default)]
+    method: Option<LoginMethodKind>,
+    #[serde(default)]
+    upstream_provider: Option<String>,
+    #[serde(default)]
+    api_key: Option<String>,
+    #[serde(default)]
+    env_var: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginInputPayload {
+    #[serde(default)]
+    prompt_seq: Option<u32>,
+    value: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PiLogoutPayload {
+    provider_id: String,
+    upstream_provider: String,
 }
 
 /// The instance a sign-in is for and whether it is new, or the response that refuses it.
@@ -208,10 +255,10 @@ fn run_the_command_on_the_host() -> Response {
         .into_response()
 }
 
-/// Opens `lg provider login` for an instance in a terminal on the gateway host and answers
-/// `202` with the sign-in session to follow. A new instance (`driver`) is created by that run
-/// only once its sign-in has succeeded; every run then tests the instance and disables it when
-/// the test fails.
+/// Starts a sign-in the page follows (`202` with its session): the gateway runs the CLI's own
+/// sign-in headless and relays its prompts (CodeBuddy's opens in a terminal on the host), or
+/// stores a key. A new instance (`driver`) is created only once its sign-in succeeds; every run
+/// then tests the instance and disables it when the test fails.
 pub(super) async fn handle_native_login<B: AcpBackend>(
     State(state): State<AppState<B>>,
     local: Option<axum::Extension<LocalDashboard>>,
@@ -221,7 +268,6 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
     if !local_login_origin(req.headers()) {
         return forbidden_origin_response();
     }
-    // The page is the dashboard's own, but only a loopback listener opens a terminal.
     let loopback = local.is_some_and(|axum::Extension(LocalDashboard(local))| local);
     let payload: Login = match read_authenticated_json_body(&state, req).await {
         Ok(p) => p,
@@ -232,11 +278,11 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         Err(response) => return response,
     };
     let registry = state.telemetry.provider_registry();
-    // Off the async workers: picking or checking an ID looks at the login directories on disk.
     let target = {
         let registry = Arc::clone(&registry);
+        let driver = payload.driver;
         tokio::task::spawn_blocking(move || {
-            login_target(&registry, requested, payload.driver).map_err(Box::new)
+            login_target(&registry, requested, driver).map_err(Box::new)
         })
     };
     let (profile, new_instance) = match target.await {
@@ -244,15 +290,69 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         Ok(Err(response)) => return *response,
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     };
+
+    let clean_upstream = payload
+        .upstream_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if profile.driver == ProviderDriverKind::PiRpc
+        && let Some(ref up) = clean_upstream
+        && !liftgate_pi_catalog::is_valid_pi_provider_slug(up)
+    {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "invalid_upstream_provider",
+            "invalid Pi upstream provider identifier".to_owned(),
+            None,
+        );
+    }
+
     let Some(axum::Extension(login)) = login.filter(|_| loopback) else {
         return run_the_command_on_the_host();
     };
     let Some(root) = registry.state_root() else {
         return run_the_command_on_the_host();
     };
-    if !liftgate_provider_instances::supports_native_login(&profile, Some(&root)) {
+
+    // A key or a variable for a driver that takes one; otherwise the CLI's own sign-in, which
+    // runs only the installation's own CLI in the instance's managed state.
+    let allowed = match payload.method {
+        Some(LoginMethodKind::ApiKey | LoginMethodKind::EnvVar)
+            if profile.driver != ProviderDriverKind::PiRpc =>
+        {
+            liftgate_provider_instances::supports_web_login(&profile, Some(&root))
+        }
+        _ => liftgate_provider_instances::supports_native_login(&profile, Some(&root)),
+    };
+    if !allowed {
         return run_the_command_on_the_host();
     }
+    let env_var = payload
+        .env_var
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty());
+    if payload
+        .api_key
+        .as_ref()
+        .is_some_and(|key| key.len() > login::MAX_LOGIN_ANSWER_BYTES)
+    {
+        return answer_too_large();
+    }
+    // Named every time, as `lg provider login --env VAR` names it: a vendor's variable taken by
+    // default would send its key wherever the instance points.
+    if payload.method == Some(LoginMethodKind::EnvVar) && env_var.is_none() {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "missing_env_var",
+            "name the environment variable the key is read from".to_owned(),
+            None,
+        );
+    }
+
     {
         let Ok(mut last) = login.gate.lock() else {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -262,24 +362,42 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         }
         *last = Some(std::time::Instant::now());
     }
+
+    let effective_upstream = match (profile.driver, clean_upstream) {
+        (ProviderDriverKind::PiRpc, None) => {
+            Some(liftgate_pi_catalog::DEFAULT_PI_AUTH_PROVIDER.to_owned())
+        }
+        (_, other) => other,
+    };
     let session = LoginSessionId::new();
-    let status = LoginStatus::waiting(&profile.id, profile.driver, new_instance);
+    let status = LoginStatus::waiting(&profile.id, profile.driver, new_instance)
+        .with_context(payload.method, effective_upstream.clone());
     let launch = LoginLaunch {
         provider_id: profile.id.clone(),
         new_driver: new_instance.then_some(profile.driver),
         session: session.clone(),
+        method: payload.method,
+        upstream_provider: effective_upstream,
+        api_key: payload
+            .api_key
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty()),
+        env_var,
     };
-    let (sid, saved) = (session.clone(), status.clone());
+    let (sid, saved) = (session.clone(), status);
     let opened = tokio::task::spawn_blocking(move || {
         login::sweep(&root);
         if login::save(&root, &sid, &saved).is_err() {
             return false;
         }
-        let opened = (login.launch)(launch);
+        let opened = (login.launch)(launch, &login.controller);
         if !opened {
-            let failed = saved.at(
-                LoginState::Failed,
-                Some("no terminal could be opened on the gateway host".to_owned()),
+            let message = "the sign-in could not start on the gateway host";
+            let mut failed = saved.at(LoginState::Failed, Some(message.to_owned()));
+            failed.metrics.set_failure(
+                login::LoginFailureStage::Spawn,
+                login::LoginFailureKind::SpawnFailed,
+                message,
             );
             let _ = login::save(&root, &sid, &failed);
         }
@@ -331,11 +449,49 @@ pub(super) async fn handle_login_status<B: AcpBackend>(
     }
 }
 
-/// Cancels a sign-in session. A new instance it was signing in is then never created, and the
-/// login directory its sign-in made is removed.
+/// Delivers write-only interactive prompt input (authorization code, callback URL, option ID, or
+/// secret) from the Web UI into a running headless sign-in session in memory.
+pub(super) async fn handle_login_input<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    Path(session): Path<String>,
+    login: Option<axum::Extension<DashboardLogin>>,
+    req: Request,
+) -> Response {
+    if !dashboard_origin_ok(req.headers(), state.config.api_key.is_some()) {
+        return forbidden_origin_response();
+    }
+    let payload: LoginInputPayload = match read_authenticated_json_body(&state, req).await {
+        Ok(p) => p,
+        Err(e) => return e.into_openai_response(),
+    };
+    if payload.value.len() > login::MAX_LOGIN_ANSWER_BYTES {
+        return answer_too_large();
+    }
+    let Some(id) = LoginSessionId::parse(&session) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(axum::Extension(login)) = login else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match login.controller.submit_input(
+        &id,
+        LoginUserSubmission {
+            prompt_seq: payload.prompt_seq,
+            value: payload.value,
+        },
+    ) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(LoginInputError::SessionInactive) => StatusCode::CONFLICT.into_response(),
+        Err(LoginInputError::QueueFull) => StatusCode::TOO_MANY_REQUESTS.into_response(),
+    }
+}
+
+/// Cancels a sign-in session. Terminates any active headless PTY child immediately, prevents a new
+/// instance from being created, removes its unclaimed login directory, and resets the launch gate.
 pub(super) async fn handle_cancel_login<B: AcpBackend>(
     State(state): State<AppState<B>>,
     Path(session): Path<String>,
+    login: Option<axum::Extension<DashboardLogin>>,
     req: Request,
 ) -> Response {
     if !dashboard_origin_ok(req.headers(), state.config.api_key.is_some()) {
@@ -348,35 +504,210 @@ pub(super) async fn handle_cancel_login<B: AcpBackend>(
     let (Some(id), Some(root)) = (LoginSessionId::parse(&session), registry.state_root()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let cancelled = tokio::task::spawn_blocking(move || {
-        let status = login::status(&root, &id)?;
-        // Done, or past the point where its instance exists: too late to cancel.
-        if status.state.is_final() || status.state == LoginState::Testing {
-            return Some(status);
-        }
-        if login::cancel(&root, &id).is_err() {
-            return Some(status);
-        }
-        // Only a sign-in under way has made its new instance's directory: one still waiting has
-        // made nothing, and a directory of that name is another sign-in's.
-        let made_dir = status.new_instance
-            && status.driver.uses_isolated_state_dir()
-            && status.state != LoginState::Waiting;
-        // Read from disk: the sign-in may have saved the instance a moment ago, before this
-        // gateway reloaded, and then takes it out again itself once it sees the cancel.
-        if made_dir
-            && let Ok(provider) = ProviderId::try_new(&status.provider_id)
+    if let Some(axum::Extension(login_ext)) = &login {
+        login_ext.controller.signal_cancel(&id);
+    }
+    // Marked for a sign-in another process runs (a terminal's), unless it is past cancelling.
+    let marked = {
+        let (root, id) = (root.clone(), id.clone());
+        tokio::task::spawn_blocking(move || {
+            let status = login::status(&root, &id)?;
+            let stoppable = !(status.state.is_final() || status.state == LoginState::Testing);
+            Some(stoppable && login::cancel(&root, &id).is_ok())
+        })
+        .await
+    };
+    let marked = match marked {
+        Ok(Some(marked)) => marked,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    let controller = login.as_ref().map(|axum::Extension(l)| &l.controller);
+    if marked && let Some(record) = wait_for_owner(&root, &id, controller).await {
+        // No sign-in concluded: its process is gone (the gateway restarted, its terminal
+        // closed). The directory it made goes too, while it still carries its claim: never one a
+        // retry of the same ID made since.
+        if let Some(claim) = record.instance_dir_claim
+            && let Ok(provider) = ProviderId::try_new(&record.provider_id)
             && registry.saved_on_disk(&provider) == Some(false)
         {
             let dir = liftgate_provider_instances::provider_instance_dir(&root, &provider);
-            let _ = std::fs::remove_dir_all(dir);
+            let _ = tokio::task::spawn_blocking(move || {
+                liftgate_provider_instances::remove_claimed_instance_dir(&dir, &claim)
+            })
+            .await;
         }
-        login::status(&root, &id)
-    })
-    .await;
-    match cancelled {
+    }
+    // The start gate stays: a sign-in that ends frees it itself.
+    match tokio::task::spawn_blocking(move || login::status(&root, &id)).await {
         Ok(Some(status)) => Json(status).into_response(),
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// How long a cancelled sign-in's owner gets to stop and clean up after itself.
+const OWNER_STOP: Duration = Duration::from_secs(5);
+
+/// Waits for the sign-in that owns session `id` to stop: one running in this gateway until it has
+/// left `controller` (it cleaned up and freed the start gate), one in a terminal until it recorded
+/// that it stopped (after cleaning up). The record as it stands when a sign-in not running here
+/// did not stop in time (its process is gone), else `None`.
+async fn wait_for_owner(
+    root: &std::path::Path,
+    id: &LoginSessionId,
+    controller: Option<&ActiveLoginController>,
+) -> Option<LoginStatus> {
+    let deadline = tokio::time::Instant::now() + OWNER_STOP;
+    loop {
+        let (r, i) = (root.to_path_buf(), id.clone());
+        let record = tokio::task::spawn_blocking(move || login::load(&r, &i))
+            .await
+            .ok()
+            .flatten()?;
+        let running_here = controller.is_some_and(|c| c.is_active(id));
+        if !running_here && record.state.is_final() {
+            return None;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // One still running here cleans up after itself whenever it stops.
+            return (!running_here).then_some(record);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// `413` for an answer or key longer than a sign-in takes.
+fn answer_too_large() -> Response {
+    error_response(
+        StatusCode::PAYLOAD_TOO_LARGE,
+        "invalid_request_error",
+        "answer_too_large",
+        format!(
+            "an answer or key is at most {} KiB",
+            login::MAX_LOGIN_ANSWER_BYTES / 1024
+        ),
+        None,
+    )
+}
+
+/// Aggregated login metrics & recent attempt diagnostics (`GET /api/telemetry/providers/login-metrics`).
+pub(super) async fn handle_login_metrics<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !dashboard_origin_ok(&headers, state.config.api_key.is_some()) {
+        return forbidden_origin_response();
+    }
+    if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
+        return err.into_openai_response();
+    }
+    let Some(root) = state.telemetry.provider_registry().state_root() else {
+        return (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(login::LoginMetricsReport::default()),
+        )
+            .into_response();
+    };
+    match tokio::task::spawn_blocking(move || login::metrics_report(&root)).await {
+        Ok(report) => (
+            [(axum::http::header::CACHE_CONTROL, "no-store")],
+            Json(report),
+        )
+            .into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The providers Pi signs in to (`pi auth login <provider>`), whether `pi` is installed, and,
+/// for `?provider_id=` naming a Pi instance, the providers it is signed in to.
+pub(super) async fn handle_pi_catalog<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    if !dashboard_origin_ok(&headers, state.config.api_key.is_some()) {
+        return forbidden_origin_response();
+    }
+    if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
+        return err.into_openai_response();
+    }
+    let registry = state.telemetry.provider_registry();
+    let instance = query_param(&uri, "provider_id")
+        .and_then(|raw| ProviderId::try_new(raw).ok())
+        .and_then(|id| registry.profile(&id))
+        .filter(|p| p.driver == ProviderDriverKind::PiRpc);
+    let command = instance.as_ref().and_then(|p| p.command.clone());
+    let pi_installed = tokio::task::spawn_blocking(move || {
+        liftgate_executable_path::resolve_pi_binary(command.as_deref()).is_some()
+    })
+    .await
+    .unwrap_or(false);
+    let signed_in = match &instance {
+        Some(profile) if pi_installed => registry
+            .pi_signed_in_providers(&profile.id)
+            .await
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    };
+    (
+        [(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "pi_installed": pi_installed,
+            "providers": liftgate_pi_catalog::PI_AUTH_PROVIDERS,
+            "connected_providers": signed_in,
+        })),
+    )
+        .into_response()
+}
+
+/// Signs a Pi instance out of one provider (`pi auth logout <provider>` in its own agent
+/// directory), and answers with the providers it is still signed in to.
+pub(super) async fn handle_pi_logout<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    req: Request,
+) -> Response {
+    if !dashboard_origin_ok(req.headers(), state.config.api_key.is_some()) {
+        return forbidden_origin_response();
+    }
+    let payload: PiLogoutPayload = match read_authenticated_json_body(&state, req).await {
+        Ok(p) => p,
+        Err(e) => return e.into_openai_response(),
+    };
+    let Ok(pid) = ProviderId::try_new(&payload.provider_id) else {
+        return invalid_provider_id_response();
+    };
+    let registry = state.telemetry.provider_registry();
+    match registry
+        .logout_pi_provider(&pid, payload.upstream_provider.trim())
+        .await
+    {
+        Ok(remaining) => {
+            state.telemetry.notify_change();
+            Json(json!({
+                "ok": true,
+                "provider_id": pid.as_str(),
+                "connected_providers": remaining,
+            }))
+            .into_response()
+        }
+        Err(err) => {
+            use crate::provider_runtime::ProviderProbeError as E;
+            let status = match &err {
+                E::NotPi { .. } | E::InvalidPiProvider { .. } => StatusCode::BAD_REQUEST,
+                E::Registry(
+                    liftgate_provider_registry::ProviderRegistryError::UnknownProvider { .. },
+                ) => StatusCode::NOT_FOUND,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            error_response(
+                status,
+                "api_error",
+                err.kind(),
+                liftgate_types::error::format_error_chain(&err),
+                None,
+            )
+        }
     }
 }

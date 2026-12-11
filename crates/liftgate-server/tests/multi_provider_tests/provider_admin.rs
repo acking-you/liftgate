@@ -199,6 +199,7 @@ async fn provider_crud_endpoints_validate_hide_secrets_and_reject_cross_origin_w
     assert_eq!(status, StatusCode::NOT_FOUND);
     let (status, templates) = read(
         router
+            .clone()
             .oneshot(call(
                 "GET",
                 "/api/telemetry/provider-templates",
@@ -213,6 +214,54 @@ async fn provider_crud_endpoints_validate_hide_secrets_and_reject_cross_origin_w
     assert_eq!(
         templates["templates"].as_array().map(Vec::len),
         Some(ProviderDriverKind::ALL.len())
+    );
+
+    // A sign-in's answers (which may be a key), its metrics and a Pi sign-out are the dashboard's
+    // alone: another site's page is refused before anything runs.
+    let session = "0123456789abcdef0123456789abcdef";
+    for (method, uri, body) in [
+        (
+            "POST",
+            format!("/api/telemetry/providers/login/{session}/input"),
+            json!({ "prompt_seq": 1, "value": "sk-secret-answer" }),
+        ),
+        (
+            "GET",
+            "/api/telemetry/providers/login-metrics".to_owned(),
+            Value::Null,
+        ),
+        (
+            "POST",
+            "/api/telemetry/providers/pi-logout".to_owned(),
+            json!({ "provider_id": "pi", "upstream_provider": "anthropic" }),
+        ),
+    ] {
+        let (status, _) = read(
+            router
+                .clone()
+                .oneshot(call(method, &uri, Some("https://evil.example"), body))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
+    }
+    // An answer for a session that is not running reaches nothing.
+    let (status, _) = read(
+        router
+            .oneshot(call(
+                "POST",
+                &format!("/api/telemetry/providers/login/{session}/input"),
+                Some("http://127.0.0.1:8787"),
+                json!({ "prompt_seq": 1, "value": "sk-secret-answer" }),
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::NOT_FOUND | StatusCode::CONFLICT),
+        "{status}"
     );
 }
 

@@ -13,6 +13,7 @@ const DRIVER_BRAND: Partial<Record<ProviderDriverKind, Brand>> = {
   grok_acp: "grok",
   grok_bot: "grok",
   codebuddy_acp: "codebuddy",
+  pi_rpc: "pi",
 };
 
 /** HTTP drivers show the vendor mark only for the vendor's own endpoint. */
@@ -28,6 +29,7 @@ const HARNESS_BRAND: Readonly<Record<string, Brand>> = {
   opencode: "opencode",
   omp: "omp",
   workbuddy: "workbuddy",
+  pi: "pi",
 };
 
 /** The vendor mark for a provider, or `null` for a custom or self-hosted endpoint. */

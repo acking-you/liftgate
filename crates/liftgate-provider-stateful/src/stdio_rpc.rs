@@ -158,6 +158,20 @@ pub struct StdioSpawnConfig {
     /// Inherited variables the child must not see.
     pub env_remove: Vec<String>,
     pub max_line_bytes: usize,
+    /// How the child frames its records on stdout.
+    pub framing: RpcFraming,
+}
+
+/// How a stdio child frames the records it writes, one JSON object per line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RpcFraming {
+    /// JSON-RPC 2.0 (`codex app-server`, ACP agents).
+    #[default]
+    JsonRpc,
+    /// Pi's RPC mode: `{"type": "response", "id", "success", "data" | "error"}` answers its
+    /// commands, and every other record (session events, extension UI requests) arrives as an
+    /// inbound message named by its `type`, the whole record as its params.
+    PiJsonl,
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,7 +226,23 @@ pub struct RpcInboundMessage {
     pub params: Value,
 }
 
-type PendingMap = Mutex<HashMap<u64, oneshot::Sender<Result<Value, StatefulRpcError>>>>;
+type Waiter = oneshot::Sender<Result<Value, StatefulRpcError>>;
+
+/// The requests waiting on a response, and whether the reader has stopped: once it has, no
+/// response will come, so a new request fails at once instead of waiting forever.
+#[derive(Default)]
+struct Pending {
+    reader_gone: bool,
+    waiters: HashMap<u64, Waiter>,
+}
+
+type PendingMap = Mutex<Pending>;
+
+fn lock_pending(pending: &PendingMap) -> std::sync::MutexGuard<'_, Pending> {
+    pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Active JSON-RPC 2.0 duplex session backed by either a child process or an async test stream.
 pub struct StdioRpcPeer {
@@ -252,7 +282,13 @@ impl StdioRpcPeer {
         let stdin = child.stdin.take().ok_or(StatefulRpcError::ChannelClosed)?;
         let stdout = child.stdout.take().ok_or(StatefulRpcError::ChannelClosed)?;
 
-        let mut peer = Self::from_io(stdout, stdin, cfg.max_line_bytes, Some(group_guard));
+        let mut peer = Self::from_io_with_framing(
+            stdout,
+            stdin,
+            cfg.max_line_bytes,
+            Some(group_guard),
+            cfg.framing,
+        );
         peer._tasks.spawn(async move {
             let _ = child.wait().await;
         });
@@ -263,7 +299,7 @@ impl StdioRpcPeer {
     #[must_use]
     pub fn from_io<R, W>(
         reader: R,
-        mut writer: W,
+        writer: W,
         max_line_bytes: usize,
         group_guard: Option<ProcessGroupGuard>,
     ) -> Self
@@ -271,9 +307,31 @@ impl StdioRpcPeer {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
+        Self::from_io_with_framing(
+            reader,
+            writer,
+            max_line_bytes,
+            group_guard,
+            RpcFraming::JsonRpc,
+        )
+    }
+
+    /// Constructs a peer over arbitrary async reader and writer streams, reading `framing`.
+    #[must_use]
+    pub fn from_io_with_framing<R, W>(
+        reader: R,
+        mut writer: W,
+        max_line_bytes: usize,
+        group_guard: Option<ProcessGroupGuard>,
+        framing: RpcFraming,
+    ) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (write_tx, mut write_rx) = mpsc::channel::<Bytes>(128);
         let (inbound_tx, inbound_rx) = mpsc::channel::<RpcInboundMessage>(256);
-        let pending: Arc<PendingMap> = Arc::new(Mutex::new(HashMap::new()));
+        let pending: Arc<PendingMap> = Arc::new(Mutex::new(Pending::default()));
         let cancel = CancellationToken::new();
         let cancel_writer = cancel.clone();
         let cancel_reader = cancel.clone();
@@ -312,6 +370,23 @@ impl StdioRpcPeer {
                         if trimmed.is_empty() {
                             continue;
                         }
+                        if framing == RpcFraming::PiJsonl {
+                            match pi_record(trimmed) {
+                                PiRecord::Response { id, outcome } => {
+                                    let waiter = lock_pending(&pending_reader).waiters.remove(&id);
+                                    if let Some(waiter) = waiter {
+                                        let _ = waiter.send(outcome);
+                                    }
+                                }
+                                PiRecord::Inbound(msg) => {
+                                    if inbound_tx.send(msg).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                PiRecord::Ignored => {}
+                            }
+                            continue;
+                        }
                         let Ok(frame) = serde_json::from_str::<RawRpcFrame>(trimmed) else {
                             continue;
                         };
@@ -327,10 +402,7 @@ impl StdioRpcPeer {
                         } else if let Some(id_val) = frame.id
                             && let Some(id_num) = id_val.as_u64()
                         {
-                            let tx_opt = match pending_reader.lock() {
-                                Ok(mut map) => map.remove(&id_num),
-                                Err(poisoned) => poisoned.into_inner().remove(&id_num),
-                            };
+                            let tx_opt = lock_pending(&pending_reader).waiters.remove(&id_num);
                             if let Some(waiter) = tx_opt {
                                 let outcome = if let Some(err) = frame.error {
                                     Err(rpc_error(&err))
@@ -343,11 +415,11 @@ impl StdioRpcPeer {
                     }
                 }
             }
-            let waiters: Vec<oneshot::Sender<Result<Value, StatefulRpcError>>> =
-                match pending_reader.lock() {
-                    Ok(mut map) => map.drain().map(|(_, w)| w).collect(),
-                    Err(poisoned) => poisoned.into_inner().drain().map(|(_, w)| w).collect(),
-                };
+            let waiters: Vec<Waiter> = {
+                let mut pending = lock_pending(&pending_reader);
+                pending.reader_gone = true;
+                pending.waiters.drain().map(|(_, w)| w).collect()
+            };
             for w in waiters {
                 let _ = w.send(Err(StatefulRpcError::ChannelClosed));
             }
@@ -364,10 +436,29 @@ impl StdioRpcPeer {
         }
     }
 
-    /// Returns `true` when the underlying child stdin channel has closed.
+    /// Returns `true` once the child can no longer answer: its stdin channel has closed, or its
+    /// output has ended (it exited, or its output broke).
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.tx.is_closed()
+        self.tx.is_closed() || lock_pending(&self.pending).reader_gone
+    }
+
+    /// Registers request `id`'s waiter, unless the reader has stopped.
+    fn register(
+        &self,
+        id: u64,
+    ) -> Result<oneshot::Receiver<Result<Value, StatefulRpcError>>, StatefulRpcError> {
+        let (tx, rx) = oneshot::channel();
+        let mut pending = lock_pending(&self.pending);
+        if pending.reader_gone {
+            return Err(StatefulRpcError::ChannelClosed);
+        }
+        pending.waiters.insert(id, tx);
+        Ok(rx)
+    }
+
+    fn unregister(&self, id: u64) {
+        lock_pending(&self.pending).waiters.remove(&id);
     }
 
     /// Dispatches a JSON-RPC 2.0 request and returns a `'static` response receiver so callers
@@ -378,15 +469,7 @@ impl StdioRpcPeer {
         params: &P,
     ) -> Result<oneshot::Receiver<Result<Value, StatefulRpcError>>, StatefulRpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        match self.pending.lock() {
-            Ok(mut map) => {
-                map.insert(id, tx);
-            }
-            Err(poisoned) => {
-                poisoned.into_inner().insert(id, tx);
-            }
-        }
+        let rx = self.register(id)?;
 
         let payload = serde_json::json!({
             "jsonrpc": "2.0",
@@ -397,14 +480,7 @@ impl StdioRpcPeer {
         let mut encoded = serde_json::to_vec(&payload)?;
         encoded.push(b'\n');
         if self.tx.send(Bytes::from(encoded)).await.is_err() {
-            match self.pending.lock() {
-                Ok(mut map) => {
-                    map.remove(&id);
-                }
-                Err(poisoned) => {
-                    poisoned.into_inner().remove(&id);
-                }
-            }
+            self.unregister(id);
             return Err(StatefulRpcError::ChannelClosed);
         }
         Ok(rx)
@@ -470,4 +546,98 @@ impl StdioRpcPeer {
         let mut guard = self.inbound_rx.lock().await;
         guard.try_recv().ok()
     }
+
+    /// Sends a Pi RPC command (`{"id", "type": command, ...fields}`) and awaits its `response`:
+    /// its `data`, or its `error` as a typed failure.
+    pub async fn pi_command(
+        &self,
+        command: &str,
+        fields: &Value,
+    ) -> Result<Value, StatefulRpcError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut record = fields.as_object().cloned().unwrap_or_default();
+        record.insert("id".to_owned(), Value::String(id.to_string()));
+        record.insert("type".to_owned(), Value::String(command.to_owned()));
+        let mut encoded = serde_json::to_vec(&Value::Object(record))?;
+        encoded.push(b'\n');
+
+        let rx = self.register(id)?;
+        if self.tx.send(Bytes::from(encoded)).await.is_err() {
+            self.unregister(id);
+            return Err(StatefulRpcError::ChannelClosed);
+        }
+        rx.await.map_err(|_| StatefulRpcError::ChannelClosed)?
+    }
+
+    /// Answers Pi's extension dialog `ui_id`: with `value`, or cancelled when `None`.
+    pub async fn send_pi_ui_response(
+        &self,
+        ui_id: &str,
+        value: Option<&str>,
+    ) -> Result<(), StatefulRpcError> {
+        let record = match value {
+            Some(value) => {
+                serde_json::json!({ "type": "extension_ui_response", "id": ui_id, "value": value })
+            }
+            None => {
+                serde_json::json!({ "type": "extension_ui_response", "id": ui_id, "cancelled": true })
+            }
+        };
+        let mut encoded = serde_json::to_vec(&record)?;
+        encoded.push(b'\n');
+        self.tx
+            .send(Bytes::from(encoded))
+            .await
+            .map_err(|_| StatefulRpcError::ChannelClosed)
+    }
+}
+
+/// One line of Pi's RPC output.
+enum PiRecord {
+    /// The answer to command `id`.
+    Response {
+        id: u64,
+        outcome: Result<Value, StatefulRpcError>,
+    },
+    Inbound(RpcInboundMessage),
+    /// Not a record (or an answer to no command of ours).
+    Ignored,
+}
+
+fn pi_record(line: &str) -> PiRecord {
+    let Ok(record) = serde_json::from_str::<Value>(line) else {
+        return PiRecord::Ignored;
+    };
+    let Some(kind) = record
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return PiRecord::Ignored;
+    };
+    if kind != "response" {
+        return PiRecord::Inbound(RpcInboundMessage {
+            id: record.get("id").cloned(),
+            method: kind,
+            params: record,
+        });
+    }
+    // The gateway's command ids are numbers sent as strings; a parse failure answers no command.
+    let Some(id) = record
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse().ok())
+    else {
+        return PiRecord::Ignored;
+    };
+    let outcome = if record.get("success").and_then(Value::as_bool) == Some(true) {
+        Ok(record.get("data").cloned().unwrap_or(Value::Null))
+    } else {
+        let text = record
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("pi refused the command");
+        Err(crate::pi::classify_pi_error(text))
+    };
+    PiRecord::Response { id, outcome }
 }

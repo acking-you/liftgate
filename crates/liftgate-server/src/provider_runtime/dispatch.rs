@@ -38,10 +38,10 @@ pub(crate) fn stateful_child_env(
     env
 }
 
-/// The driver's key variables, kept from the child of an instance that signs in in a directory of
-/// its own and has no key of its own: it never runs on a key exported for another instance or in
-/// the gateway's shell. The CLI's default state (the built-in instance) keeps the user's
-/// environment, as the CLI would in their shell.
+/// The driver's credential variables, kept from the child of an instance that signs in in a
+/// directory of its own and has no key of its own: it never runs on a key exported for another
+/// instance or in the gateway's shell. The CLI's default state (the built-in instance) keeps the
+/// user's environment, as the CLI would in their shell.
 pub(crate) fn inherited_key_envs(
     profile: &ProviderProfileConfig,
     api_key: Option<&str>,
@@ -52,7 +52,7 @@ pub(crate) fn inherited_key_envs(
     }
     profile
         .driver
-        .child_api_key_envs()
+        .credential_envs()
         .iter()
         .map(|name| (*name).to_owned())
         .collect()
@@ -327,7 +327,8 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
             }
             ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::CodeBuddyAcp => execute_stateful_dialect_turn(
+            | ProviderDriverKind::CodeBuddyAcp
+            | ProviderDriverKind::PiRpc => execute_stateful_dialect_turn(
                 self.telemetry,
                 self.cfg,
                 resolved,
@@ -372,6 +373,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
                 | ProviderDriverKind::CodexAppServer
                 | ProviderDriverKind::GrokAcp
                 | ProviderDriverKind::CodeBuddyAcp
+                | ProviderDriverKind::PiRpc
                 | ProviderDriverKind::GrokBot,
             ) => Ok(fallback),
         }
@@ -940,27 +942,33 @@ pub(super) fn stateful_command(
     resolved: &ResolvedRequestProvider,
     dialect: StatefulDialect,
     effective_native_web_search: bool,
+    state_root: Option<&Path>,
 ) -> (PathBuf, Vec<String>) {
-    let program = resolved
-        .profile
-        .command
-        .clone()
-        .or_else(|| {
-            resolved
-                .profile
-                .driver
-                .default_binary_name()
-                .and_then(which_in_path)
-        })
-        .unwrap_or_else(|| {
-            PathBuf::from(
+    let program = if matches!(dialect, StatefulDialect::PiRpc) {
+        liftgate_executable_path::resolve_pi_binary(resolved.profile.command.as_deref())
+            .unwrap_or_else(|| PathBuf::from("pi"))
+    } else {
+        resolved
+            .profile
+            .command
+            .clone()
+            .or_else(|| {
                 resolved
                     .profile
                     .driver
                     .default_binary_name()
-                    .unwrap_or("codex"),
-            )
-        });
+                    .and_then(which_in_path)
+            })
+            .unwrap_or_else(|| {
+                PathBuf::from(
+                    resolved
+                        .profile
+                        .driver
+                        .default_binary_name()
+                        .unwrap_or("codex"),
+                )
+            })
+    };
     let mut args = if resolved.profile.command_args.is_empty() {
         dialect.default_args_for_program(&program, effective_native_web_search)
     } else {
@@ -977,6 +985,10 @@ pub(super) fn stateful_command(
         // never mutating the caller's `~/.codex/auth.json` or OS keyring.
         args.push("-c".to_owned());
         args.push("cli_auth_credentials_store=\"ephemeral\"".to_owned());
+    }
+    if matches!(dialect, StatefulDialect::PiRpc) {
+        // Custom arguments too: without the bridge the caller's tools never reach the model.
+        args.extend(super::pi::bridge_args(state_root));
     }
 
     (program, args)

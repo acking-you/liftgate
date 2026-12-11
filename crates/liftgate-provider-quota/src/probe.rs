@@ -354,6 +354,7 @@ impl QuotaDriver {
             ProviderDriverKind::CodexAppServer => Some(Self::Codex(CodexRateLimits)),
             ProviderDriverKind::GrokAcp => Some(Self::Grok(GrokUsage)),
             ProviderDriverKind::GrokBot
+            | ProviderDriverKind::PiRpc
             | ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini

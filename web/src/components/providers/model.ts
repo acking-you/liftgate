@@ -98,6 +98,7 @@ export const CLI_DRIVERS: readonly ProviderDriverKind[] = [
   "codex_app_server",
   "grok_acp",
   "codebuddy_acp",
+  "pi_rpc",
   "grok_bot",
 ];
 /** Drivers of the vendors' own APIs: a new instance gets its own key. */
@@ -166,6 +167,7 @@ const CLI_COMMANDS: Readonly<Record<string, string>> = {
   codex_app_server: "codex",
   grok_acp: "grok",
   codebuddy_acp: "codebuddy",
+  pi_rpc: "pi",
 };
 
 /** What deleting an instance takes with it and what it leaves; the gateway decides the same way. */

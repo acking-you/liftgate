@@ -1,4 +1,4 @@
-//! Locate executables across platforms, including Antigravity installations outside PATH.
+//! Locate executables across platforms, including Antigravity and Pi installations outside PATH.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ pub fn resolve_agy_binary(explicit: Option<PathBuf>) -> Option<PathBuf> {
         return is_executable_file(&path).then(|| canonicalize_clean(&path));
     }
 
-    if let Some(found) = search_path_entries(split_expanded_path_var()) {
+    if let Some(found) = search_path_entries(split_expanded_path_var(), executable_names()) {
         return Some(found);
     }
 
@@ -30,6 +30,59 @@ pub fn resolve_agy_binary(explicit: Option<PathBuf>) -> Option<PathBuf> {
 
     None
 }
+
+/// Resolves the Pi coding agent CLI (`pi`): `explicit` when it names an executable file (or a
+/// program on `PATH`), else `PATH`, else the directories Pi's installers use, so a gateway started
+/// by `launchd`, `systemd` or a GUI launcher with a minimal `PATH` still finds it.
+#[must_use]
+pub fn resolve_pi_binary(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        if is_executable_file(path) {
+            return Some(path.to_path_buf());
+        }
+        // A bare name (`pi`, `pi-dev`) is looked up on `PATH`; a path that is not there is not.
+        let bare = path.components().count() == 1;
+        let name = path.to_str().filter(|_| bare)?;
+        return search_path_entries(split_expanded_path_var(), &[name]);
+    }
+    if let Some(found) = search_path_entries(split_expanded_path_var(), PI_EXECUTABLE_NAMES) {
+        return Some(found);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    PI_HOME_CANDIDATES
+        .iter()
+        .map(|parts| parts.iter().fold(home.clone(), |dir, part| dir.join(part)))
+        .find(|candidate| is_executable_file(candidate))
+}
+
+#[cfg(windows)]
+const PI_EXECUTABLE_NAMES: &[&str] = &["pi.exe", "pi.cmd", "pi.bat"];
+
+#[cfg(not(windows))]
+const PI_EXECUTABLE_NAMES: &[&str] = &["pi"];
+
+/// Where Pi's managed installer and the npm, Bun and pnpm global installs put `pi`, under the
+/// user's home.
+#[cfg(windows)]
+const PI_HOME_CANDIDATES: &[&[&str]] = &[
+    &[".pi", "agent", "bin", "pi.exe"],
+    &[".pi", "agent", "bin", "pi.cmd"],
+    &[".bun", "bin", "pi.exe"],
+    &[".local", "bin", "pi.exe"],
+    &["AppData", "Roaming", "npm", "pi.cmd"],
+];
+
+#[cfg(not(windows))]
+const PI_HOME_CANDIDATES: &[&[&str]] = &[
+    &[".pi", "agent", "bin", "pi"],
+    &[".local", "bin", "pi"],
+    &[".bun", "bin", "pi"],
+    &[".npm-global", "bin", "pi"],
+    &[".local", "share", "pnpm", "pi"],
+    &["Library", "pnpm", "pi"],
+];
 
 /// Splits the current `PATH` environment variable into directories, expanding `%VAR%` placeholders
 /// on Windows when unexpanded user/system registry entries are present.
@@ -94,12 +147,12 @@ pub fn expand_percent_env_vars(input: &str) -> String {
     out
 }
 
-fn search_path_entries(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+fn search_path_entries(dirs: impl IntoIterator<Item = PathBuf>, names: &[&str]) -> Option<PathBuf> {
     for dir in dirs {
         if dir.as_os_str().is_empty() {
             continue;
         }
-        for bin_name in executable_names() {
+        for bin_name in names {
             let candidate = dir.join(bin_name);
             if is_executable_file(&candidate) {
                 return Some(canonicalize_clean(&candidate));

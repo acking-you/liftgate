@@ -1,6 +1,6 @@
 import type * as React from "react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { GitBranch, Globe, Link2, Plus, Star } from "lucide-react";
+import { Activity, GitBranch, Globe, Link2, Plus, Star } from "lucide-react";
 import { LiftgateMark, ProviderLogo } from "@/components/Brand";
 import { Button, Dot } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
@@ -209,6 +209,7 @@ export function InstanceFlow({
   onSelect,
   onAdd,
   onAddProvider,
+  onOpenLoginMetrics,
 }: {
   providers: readonly ProviderTelemetrySummary[];
   lane: Lane;
@@ -220,6 +221,7 @@ export function InstanceFlow({
   onSelect: (id: string) => void;
   onAdd: (lane: Lane) => void;
   onAddProvider: () => void;
+  onOpenLoginMetrics?: () => void;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.providers;
@@ -298,10 +300,18 @@ export function InstanceFlow({
           </h2>
           <p className="lg-card-sub">{t.flow.sub}</p>
         </div>
-        <Button variant="primary" disabled={busy} onClick={onAddProvider}>
-          <Plus />
-          {t.page.add}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onOpenLoginMetrics && (
+            <Button variant="ghost" disabled={busy} onClick={onOpenLoginMetrics}>
+              <Activity />
+              {t.loginMetrics.openButton}
+            </Button>
+          )}
+          <Button variant="primary" disabled={busy} onClick={onAddProvider}>
+            <Plus />
+            {t.page.add}
+          </Button>
+        </div>
       </header>
       <LaneTabs groups={groups} value={lane} counts={counts} live={liveByLane} onChange={onLane} />
       <div

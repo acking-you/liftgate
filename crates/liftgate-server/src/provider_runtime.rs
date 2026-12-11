@@ -21,16 +21,16 @@ use liftgate_provider_registry::{normalize_tool_call_stem, push_affinity_key, wh
 use liftgate_provider_stateful::{
     adapters::{
         DialectTurnOutcome, DynamicToolDisposition, HostedWebActivity, ResumedToolOutput,
-        StatefulClientToolSpec, StatefulDialect, StatefulInputImage, StatefulStreamEvent,
-        StatefulTurnInput, alias_reserved_codex_tool_names, codex_tool_alias_note,
-        execute_session_turn_step, is_grok_cli_program, resume_suspended_session_step,
-        start_dialect_session_with_auth,
+        SessionCredentials, StatefulClientToolSpec, StatefulDialect, StatefulInputImage,
+        StatefulStreamEvent, StatefulTurnInput, alias_reserved_codex_tool_names,
+        codex_tool_alias_note, execute_session_turn_step, is_grok_cli_program,
+        resume_suspended_session_step, start_dialect_session_with_auth,
     },
     pool::{
         PooledDialectSession, StatefulCheckout, StatefulSessionPool, hash_conversation_prefix,
         hash_system_instructions, hash_tool_specs,
     },
-    stdio_rpc::{StatefulRpcError, StdioRpcPeer, StdioSpawnConfig},
+    stdio_rpc::{RpcFraming, StatefulRpcError, StdioRpcPeer, StdioSpawnConfig, UpstreamFailure},
 };
 use liftgate_route_graph::ErrorClass;
 use liftgate_routing::{Pick, Remember, Routed, SessionOutcome};
@@ -197,6 +197,35 @@ pub enum ProviderProbeError {
         #[source]
         source: GrokBotRuntimeError,
     },
+
+    #[error("`pi` of provider `{provider_id}` failed")]
+    Pi {
+        provider_id: String,
+        #[source]
+        source: StatefulRpcError,
+    },
+
+    #[error("provider `{provider_id}` is signed in to no provider in Pi")]
+    PiSignedOut { provider_id: String },
+
+    #[error("provider `{provider_id}` is not a Pi instance")]
+    NotPi { provider_id: String },
+
+    #[error("not a Pi sign-in provider for `{provider_id}`")]
+    InvalidPiProvider { provider_id: String },
+
+    #[error("`pi auth logout` of provider `{provider_id}` could not run")]
+    PiLogout {
+        provider_id: String,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("`pi auth logout` of provider `{provider_id}` failed (exit status {exit_code:?})")]
+    PiLogoutFailed {
+        provider_id: String,
+        exit_code: Option<i32>,
+    },
 }
 
 fn grok_bot_probe_error_kind(source: &GrokBotRuntimeError) -> &'static str {
@@ -252,6 +281,27 @@ impl ProviderProbeError {
                 PlatformApiError::Protocol { .. } => "protocol_error",
             },
             Self::GrokBot { source, .. } => grok_bot_probe_error_kind(source),
+            Self::Pi { source, .. } => match source {
+                StatefulRpcError::Spawn { .. } => "binary_not_found",
+                StatefulRpcError::Timeout { .. } => "timeout",
+                StatefulRpcError::RateLimited { .. } => "rate_limited",
+                StatefulRpcError::Upstream { kind, .. } => match kind {
+                    UpstreamFailure::AuthRequired => "authentication_failed",
+                    UpstreamFailure::QuotaExhausted => "quota_exhausted",
+                    UpstreamFailure::RateLimited => "rate_limited",
+                    UpstreamFailure::ContextOverflow | UpstreamFailure::InvalidRequest => {
+                        "invalid_request"
+                    }
+                    UpstreamFailure::Unavailable | UpstreamFailure::Connection => "upstream_error",
+                },
+                StatefulRpcError::ProcessGroup(_)
+                | StatefulRpcError::ChannelClosed
+                | StatefulRpcError::Json(_)
+                | StatefulRpcError::Rpc { .. } => "session_failed",
+            },
+            Self::PiSignedOut { .. } => "signed_out",
+            Self::NotPi { .. } | Self::InvalidPiProvider { .. } => "invalid_request",
+            Self::PiLogout { .. } | Self::PiLogoutFailed { .. } => "logout_failed",
         }
     }
 }
@@ -529,6 +579,10 @@ impl ProviderRuntimeRegistry {
                 report.models_discovered = Some(probed.models.len());
                 self.core.set_discovered_models(&profile.id, probed.models);
             }
+            ProviderDriverKind::PiRpc => {
+                self.probe_pi(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
+                    .await?;
+            }
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
             | ProviderDriverKind::GoogleGemini => {
@@ -571,15 +625,19 @@ impl ProviderRuntimeRegistry {
 }
 
 impl ProviderRuntimeRegistry {
-    /// Refreshes the live model catalog of every enabled HTTP provider whose credentials resolve
-    /// (best effort; failures keep the previous catalog). Pass `only` to refresh one provider.
+    /// Refreshes the live model catalog of every enabled HTTP or `PiRpc` provider whose credentials
+    /// resolve (best effort; failures keep the previous catalog). Pass `only` to refresh one provider.
     pub async fn refresh_http_catalogs(&self, only: Option<&ProviderId>) {
         let targets: Vec<ProviderId> = self
             .core
             .config_snapshot()
             .providers
             .iter()
-            .filter(|p| p.enabled && p.driver.family() == ProviderFamily::StatelessHttp)
+            .filter(|p| {
+                p.enabled
+                    && (p.driver.family() == ProviderFamily::StatelessHttp
+                        || p.driver == ProviderDriverKind::PiRpc)
+            })
             .filter(|p| only.is_none_or(|id| id == &p.id))
             .map(|p| p.id.clone())
             .collect();
@@ -614,6 +672,8 @@ mod stateful_turn;
 use stateful_turn::*;
 
 mod stateful_steps;
+
+mod pi;
 use stateful_steps::*;
 
 mod grok_bot_turn;

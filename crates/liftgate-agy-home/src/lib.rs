@@ -133,15 +133,27 @@ impl AgyHome {
     /// `USERPROFILE` on Windows), none of the user's own home or XDG variables, no session bus on
     /// Linux, and file token storage on Windows.
     pub fn apply_env(&self, cmd: &mut std::process::Command) {
-        for key in INHERITED {
+        let (set, remove) = self.env_overrides();
+        for key in remove {
             cmd.env_remove(key);
         }
-        cmd.env("HOME", &self.dir);
-        #[cfg(target_os = "windows")]
-        cmd.env("USERPROFILE", &self.dir);
-        for (key, value) in ISOLATION_ENV {
+        for (key, value) in set {
             cmd.env(key, value);
         }
+    }
+
+    /// Returns `(env_set, env_remove)` pairs isolating an `agy` child inside this home.
+    #[must_use]
+    pub fn env_overrides(&self) -> (Vec<(String, String)>, Vec<String>) {
+        let remove = INHERITED.iter().map(|k| (*k).to_owned()).collect();
+        let home_str = self.dir.display().to_string();
+        let mut set = vec![("HOME".to_owned(), home_str.clone())];
+        #[cfg(target_os = "windows")]
+        set.push(("USERPROFILE".to_owned(), home_str));
+        for (key, value) in ISOLATION_ENV {
+            set.push(((*key).to_owned(), (*value).to_owned()));
+        }
+        (set, remove)
     }
 
     /// Makes the home ready for `agy`: the directory, owner-only on Unix, and on macOS the home's

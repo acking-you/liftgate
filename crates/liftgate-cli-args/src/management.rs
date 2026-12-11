@@ -572,9 +572,21 @@ pub struct ProviderLoginArgs {
     #[arg(long, value_name = "VAR")]
     pub env: Option<String>,
 
-    /// Run the CLI's own interactive sign-in (`agy acp --login`, `codex login`, `grok login`, or `/login` in a `codebuddy` session) instead of storing an API key.
+    /// Run the CLI's own interactive sign-in (`agy acp --login`, `codex login`, `grok login`, `pi auth login`, or `/login` in a `codebuddy` session) instead of storing an API key.
     #[arg(long)]
     pub cli: bool,
+
+    /// For a Pi instance, the provider Pi signs in to (`pi auth login <provider>`: `google-ai-ultra`, `openai-codex`, `anthropic`, `github-copilot`, `deepseek`, …; default `google-ai-ultra`).
+    #[arg(long, value_name = "PROVIDER")]
+    pub pi_provider: Option<String>,
+
+    /// For a Pi instance, save an API key at Pi's own prompt (`pi auth login <provider> --api-key`).
+    #[arg(long)]
+    pub pi_api_key: bool,
+
+    /// Sign in without a browser on this computer: a device code (`codex login --device-auth`, `grok login --device-auth`) or Pi's `--no-browser` flow.
+    #[arg(long)]
+    pub no_browser: bool,
 
     /// Skip the test after signing in (a failing test disables the instance).
     #[arg(long)]

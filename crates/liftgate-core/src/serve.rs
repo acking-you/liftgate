@@ -482,58 +482,20 @@ async fn serve_inner(
             })
             .ok()
     });
-    let login_paths = state_paths.clone();
-    // Dashboard sign-ins run this installation's own `provider login` in a terminal, which signs
-    // the instance in, creates a new one only once that succeeds, tests it and reports back.
-    let login_exe = std::env::current_exe().ok();
-    let login_root = state_paths.root().to_path_buf();
-    // The sign-in runs the `agy` binary and the proxy this gateway runs the instance with.
-    let login_agy_bin = maybe_binary_path;
-    let login_registry = Arc::clone(&provider_registry);
-    let router = liftgate_server::routes::DashboardLogin::install(router, move |launch| {
-        let Some(exe) = login_exe.clone() else {
-            return false;
-        };
-        // The sign-in reads the saved proxies itself; only a start-up override is handed over.
-        let env_set = login_registry
-            .startup_proxy()
-            .map(|proxy| {
-                let value = proxy.map_or_else(|| "off".to_owned(), |p| p.as_str().to_owned());
-                ("LIFTGATE_GATEWAY_PROXY".to_owned(), value)
-            })
-            .into_iter()
-            .collect();
-        let mut args: Vec<std::ffi::OsString> = vec![
-            "--state-dir".into(),
-            login_root.clone().into_os_string(),
-            "provider".into(),
-            "login".into(),
-            launch.provider_id.as_str().into(),
-        ];
-        if let Some(driver) = launch.new_driver {
-            args.push("--driver".into());
-            args.push(driver.as_str().into());
-        }
-        // A dashboard sign-in is always the CLI's own (`agy` signs in no other way).
-        args.push("--cli".into());
-        if let Some(bin) = &login_agy_bin {
-            args.push("--agy-bin".into());
-            args.push(bin.clone().into_os_string());
-        }
-        args.push("--session".into());
-        args.push(launch.session.as_str().into());
-        let spec = crate::terminal::TerminalLaunchSpec {
-            title: format!("Liftgate · sign in {}", launch.provider_id),
-            program: exe,
-            args,
-            cwd: Some(login_cwd.clone()),
-            env_set,
-            env_remove: Vec::new(),
-            cleanup_files: Vec::new(),
-            hold_open_on_exit: true,
-        };
-        crate::terminal::spawn_in_system_terminal(&login_paths, &spec).is_ok()
-    });
+    // Dashboard sign-ins run in this gateway, headless, with the CLI's prompts on the page; only
+    // CodeBuddy's own sign-in (a session the person drives) opens in a terminal on this host.
+    let sign_ins = crate::provider_cmd::GatewaySignIns {
+        state_paths: state_paths.clone(),
+        app: app_state.clone(),
+        agy_bin: maybe_binary_path,
+        exe: std::env::current_exe().ok(),
+        terminal_cwd: login_cwd,
+        runtime: tokio::runtime::Handle::current(),
+    };
+    let router =
+        liftgate_server::routes::DashboardLogin::install(router, move |launch, running| {
+            sign_ins.start(launch, running)
+        });
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut bg_tasks = JoinSet::new();
     let shutdown_telemetry = Arc::clone(&telemetry);

@@ -389,8 +389,24 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             post(handle_native_login::<B>),
         )
         .route(
+            "/api/telemetry/providers/login-metrics",
+            get(handle_login_metrics::<B>),
+        )
+        .route(
             "/api/telemetry/providers/login/{session}",
             get(handle_login_status::<B>).delete(handle_cancel_login::<B>),
+        )
+        .route(
+            "/api/telemetry/providers/login/{session}/input",
+            post(handle_login_input::<B>),
+        )
+        .route(
+            "/api/telemetry/providers/pi-catalog",
+            get(handle_pi_catalog::<B>),
+        )
+        .route(
+            "/api/telemetry/providers/pi-logout",
+            post(handle_pi_logout::<B>),
         )
         .route(
             "/api/telemetry/providers/upsert",
@@ -720,8 +736,9 @@ use dashboard::*;
 mod instances;
 pub use instances::{DashboardLogin, LoginLaunch};
 use instances::{
-    handle_add_driver_instance, handle_cancel_login, handle_fork_provider, handle_login_status,
-    handle_native_login,
+    handle_add_driver_instance, handle_cancel_login, handle_fork_provider, handle_login_input,
+    handle_login_metrics, handle_login_status, handle_native_login, handle_pi_catalog,
+    handle_pi_logout,
 };
 mod providers;
 use providers::*;

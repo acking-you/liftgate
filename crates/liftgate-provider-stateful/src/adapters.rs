@@ -26,6 +26,8 @@ pub enum StatefulDialect {
     /// The official CodeBuddy Code CLI over ACP (`codebuddy --acp`): standard ACP without
     /// Grok's `_meta` session profile, with CodeBuddy's quota refusals and per-request credits.
     CodeBuddyAcp,
+    /// Pi coding agent (`pi --mode rpc`) JSONL session over stdio.
+    PiRpc,
 }
 
 impl StatefulDialect {
@@ -34,7 +36,7 @@ impl StatefulDialect {
     pub const fn is_acp(self) -> bool {
         match self {
             Self::GrokAcp | Self::CodeBuddyAcp => true,
-            Self::CodexAppServer => false,
+            Self::CodexAppServer | Self::PiRpc => false,
         }
     }
 }
@@ -309,6 +311,11 @@ impl StatefulDialect {
                 "stdio".to_owned(),
             ],
             Self::CodeBuddyAcp => crate::codebuddy::codebuddy_default_args(),
+            // The bridge (`-e`) is added by the gateway, which writes it under its state root.
+            Self::PiRpc => crate::pi::PI_RPC_ARGS
+                .iter()
+                .map(|&a| a.to_owned())
+                .collect(),
         }
     }
 
@@ -343,6 +350,7 @@ impl StatefulDialect {
             // Whatever the binary is called: `--tools ""` and `--strict-mcp-config` keep the CLI's
             // own tools and the user's MCP servers out of every session.
             Self::CodeBuddyAcp => Self::CodeBuddyAcp.default_args(),
+            Self::PiRpc => Self::PiRpc.default_args(),
         }
     }
 }
@@ -355,3 +363,6 @@ pub use session::*;
 
 mod events;
 use events::*;
+
+mod pi;
+pub use pi::PiSync;

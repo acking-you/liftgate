@@ -16,6 +16,7 @@ const DRIVER_LABELS: Readonly<Record<string, string>> = {
   grok_acp: "Grok ACP",
   codebuddy_acp: "CodeBuddy Code ACP",
   grok_bot: "Grok Bot",
+  pi_rpc: "Pi Agent",
 };
 
 const CANONICAL_DRIVER_ORDER: readonly string[] = [
@@ -27,6 +28,7 @@ const CANONICAL_DRIVER_ORDER: readonly string[] = [
   "grok_acp",
   "codebuddy_acp",
   "grok_bot",
+  "pi_rpc",
 ];
 
 const BUILTIN_IDS: ReadonlySet<string> = new Set([
@@ -37,6 +39,7 @@ const BUILTIN_IDS: ReadonlySet<string> = new Set([
   "codex-app-server",
   "grok-acp",
   "grok-bot",
+  "pi",
 ]);
 
 export function driverLabel(driver: ProviderDriverKind): string {
@@ -81,9 +84,10 @@ const KNOWN_PROVIDERS: Readonly<Record<string, ProviderMeta>> = {
   "codex-app-server": { id: "codex-app-server", label: "Codex App-Server", short: "codex", color: "#14b8a6" },
   "grok-acp": { id: "grok-acp", label: "Grok ACP", short: "grok", color: "#8b5cf6" },
   "grok-bot": { id: "grok-bot", label: "Grok Bot", short: "grok-bot", color: "#6366f1" },
+  pi: { id: "pi", label: "Pi Coding Agent", short: "pi", color: "#4f46e5" },
 };
 
-const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot"];
+const PROVIDER_ORDER = ["agy", "openai", "anthropic", "gemini", "codex-app-server", "grok-acp", "grok-bot", "pi"];
 
 /** Fallback swatches for custom providers, picked deterministically from the id. */
 const CUSTOM_COLORS = ["#64748b", "#e11d48", "#0ea5e9", "#a855f7", "#84cc16", "#f97316"];
@@ -170,17 +174,58 @@ const CLI_LOGIN_DRIVERS: ReadonlySet<string> = new Set(["codex_app_server", "gro
 
 /** `lg provider login <id>`, with `--cli` for a Codex, Grok, CodeBuddy or Grok Bot instance that signs in without a key. */
 export function loginCommand(id: string, driver: ProviderDriverKind, withoutKey: boolean): string {
+  if (driver === "pi_rpc") return `lg provider login ${id} --pi-provider <provider>`;
   const cliLogin = CLI_LOGIN_DRIVERS.has(driver) && withoutKey;
   return `lg provider login ${id}${cliLogin ? " --cli" : ""}`;
 }
 
 /**
- * Whether this kind of instance signs in through its CLI's login (Grok Bot: its Cursor sign-in),
- * which the gateway can open in a terminal.
+ * The `lg provider login` that does what a dashboard sign-in was asked to (the method, Pi's
+ * provider, the variable), for the gateway host when the page cannot run it.
  */
+export function signInCommand({
+  id,
+  driver,
+  isNew,
+  method,
+  upstream,
+  envVar,
+}: {
+  id: string;
+  driver: ProviderDriverKind;
+  isNew: boolean;
+  method: string;
+  upstream?: string;
+  envVar?: string;
+}): string {
+  const parts = ["lg provider login", id];
+  if (isNew) parts.push("--driver", driver);
+  if (driver === "pi_rpc") {
+    parts.push("--pi-provider", upstream || "<provider>");
+    if (method === "api_key") parts.push("--pi-api-key");
+    else if (method === "cli_device_code") parts.push("--no-browser");
+  } else if (method === "env_var") {
+    parts.push("--env", envVar || "<VAR>");
+  } else if (method === "cli_oauth" || method === "cli_device_code") {
+    if (CLI_LOGIN_DRIVERS.has(driver)) parts.push("--cli");
+    if (method === "cli_device_code") parts.push("--no-browser");
+  }
+  return parts.join(" ");
+}
+
+/** Whether this kind of instance signs in through its CLI's own account flow (Grok Bot: Cursor sign-in). */
 export function opensLoginTerminal(p: Pick<ProviderTelemetrySummary, "driver" | "auth_source">): boolean {
   if (p.driver === "grok_bot") return !p.auth_source.startsWith("env:");
-  return p.driver === "agy_acp" || (CLI_LOGIN_DRIVERS.has(p.driver) && p.auth_source === "cli/none");
+  return p.driver === "agy_acp" || p.driver === "pi_rpc" || (CLI_LOGIN_DRIVERS.has(p.driver) && p.auth_source === "cli/none");
+}
+
+/** Whether the dashboard can run this instance's sign-in itself, with no terminal. */
+export function supportsWebSignIn(
+  p: Pick<ProviderTelemetrySummary, "driver" | "auth_source" | "family" | "native_login" | "web_login">,
+): boolean {
+  if (p.web_login !== undefined) return p.web_login;
+  if (p.family === "stateless_http") return true;
+  return p.native_login ?? opensLoginTerminal(p);
 }
 
 /** How an instance signs in: its CLI's own login, a key, or nothing at all (a keyless endpoint). */

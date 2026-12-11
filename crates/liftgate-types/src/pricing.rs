@@ -516,7 +516,13 @@ pub const DEFAULT_PRICING: &[PricingFamily] = &[
 #[must_use]
 pub fn family_for_model(model_id: &str) -> Option<&'static PricingFamily> {
     let id = model_id.trim();
-    DEFAULT_PRICING.iter().find(|family| family.covers(id))
+    DEFAULT_PRICING
+        .iter()
+        .find(|family| family.covers(id))
+        .or_else(|| {
+            let (_, tail) = id.rsplit_once('/')?;
+            DEFAULT_PRICING.iter().find(|family| family.covers(tail))
+        })
 }
 
 /// Default family with pricing key `key`.

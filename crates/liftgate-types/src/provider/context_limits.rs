@@ -61,6 +61,25 @@ pub fn context_limits_for_driver(model_id: &str, driver: ProviderDriverKind) -> 
             }
         }
         ProviderDriverKind::GrokBot => (256_000, 217_600),
+        ProviderDriverKind::PiRpc => {
+            let tail = lower
+                .rsplit_once('/')
+                .map_or(lower.as_str(), |(_, rest)| rest);
+            if tail.starts_with("gemini-") {
+                (1_048_576, 890_000)
+            } else if tail.starts_with("gpt-")
+                || (tail.starts_with('o')
+                    && tail.chars().nth(1).is_some_and(|c| c.is_ascii_digit()))
+            {
+                openai_public_limits(tail)
+            } else if tail.starts_with("claude-") {
+                context_limits_for_driver(tail, ProviderDriverKind::AnthropicMessages)
+            } else if tail.starts_with("grok-") {
+                context_limits_for_driver(tail, ProviderDriverKind::GrokAcp)
+            } else {
+                (200_000, 170_000)
+            }
+        }
     }
 }
 

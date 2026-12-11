@@ -516,6 +516,7 @@ mod mutations;
 use mutations::*;
 
 mod login;
+pub(crate) use login::GatewaySignIns;
 use login::*;
 
 mod diagnostics;

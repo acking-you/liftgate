@@ -395,6 +395,7 @@ where
                 suspended,
                 &tool_outputs,
                 trailing_note.as_deref(),
+                dynamic_tools,
                 st_tx,
                 &mut external_mcp_suspend,
                 on_tool_call,
@@ -486,9 +487,9 @@ where
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
         let handle = match dialect {
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
-            StatefulDialect::CodexAppServer | StatefulDialect::CodeBuddyAcp => {
-                mcp_srv.register_session(cat)
-            }
+            StatefulDialect::CodexAppServer
+            | StatefulDialect::CodeBuddyAcp
+            | StatefulDialect::PiRpc => mcp_srv.register_session(cat),
         };
         if let Some(rules) = bridge_rules_for_mcp {
             handle.record_bridge_rules(rules);
@@ -513,17 +514,31 @@ where
         dynamic_tools: dynamic_tools.to_vec(),
     };
 
-    let peer = StdioRpcPeer::spawn(spawn_cfg)?;
-    let codex_api_key = spawn_cfg
-        .env
-        .iter()
-        .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()));
+    // A Pi process gets a token of its own: only this gateway can then `/lg_sync` its session.
+    let mut spawn_cfg = spawn_cfg.clone();
+    let pi_sync_token = (dialect == StatefulDialect::PiRpc).then(|| {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        spawn_cfg.env.push((
+            liftgate_pi_catalog::PI_RPC_SYNC_TOKEN_ENV.to_owned(),
+            token.clone(),
+        ));
+        token
+    });
+    let peer = StdioRpcPeer::spawn(&spawn_cfg)?;
+    let credentials = match &pi_sync_token {
+        Some(token) => SessionCredentials::PiSyncToken(token),
+        None => spawn_cfg
+            .env
+            .iter()
+            .find_map(|(k, v)| (k == "CODEX_API_KEY").then_some(v.as_str()))
+            .map_or(SessionCredentials::None, SessionCredentials::CodexApiKey),
+    };
     let mut handle = start_dialect_session_with_auth(
         &peer,
         &turn_input,
         enable_native_web_search,
         is_grok_native,
-        codex_api_key,
+        credentials,
     )
     .await?;
     let outcome = execute_session_turn_step(

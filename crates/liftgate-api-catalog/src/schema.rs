@@ -24,6 +24,7 @@ const DRIVERS: &[&str] = &[
     "grok_acp",
     "codebuddy_acp",
     "grok_bot",
+    "pi_rpc",
     "openai_responses",
     "anthropic_messages",
     "google_gemini",
@@ -473,7 +474,53 @@ pub(crate) fn login_body() -> Value {
         "type": "object",
         "properties": {
             "provider_id": { "type": "string" },
-            "driver": { "type": "string", "enum": DRIVERS, "description": "Sign in a new instance of this driver." }
+            "driver": { "type": "string", "enum": DRIVERS, "description": "Sign in a new instance of this driver." },
+            "method": {
+                "type": "string",
+                "enum": ["cli_oauth", "cli_device_code", "api_key", "env_var"],
+                "description": "Sign-in method selected in the Web UI."
+            },
+            "upstream_provider": {
+                "type": "string",
+                "description": "Upstream auth provider ID (for `pi_rpc`, e.g. `google-ai-ultra`, `openai-codex`, `github-copilot`; for `grok_acp`, `grok` or `cursor`)."
+            },
+            "api_key": {
+                "type": "string",
+                "description": "Write-only API key when signing in directly with a stored key."
+            },
+            "env_var": {
+                "type": "string",
+                "description": "Environment variable name when `method` is `env_var`."
+            }
+        }
+    })
+}
+
+pub(crate) fn login_input_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["value"],
+        "properties": {
+            "prompt_seq": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Sequence number of the active prompt being answered."
+            },
+            "value": {
+                "type": "string",
+                "description": "Write-only user input (authorization code, callback URL, selected option ID, or secret)."
+            }
+        }
+    })
+}
+
+pub(crate) fn pi_logout_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["provider_id", "upstream_provider"],
+        "properties": {
+            "provider_id": { "type": "string" },
+            "upstream_provider": { "type": "string" }
         }
     })
 }

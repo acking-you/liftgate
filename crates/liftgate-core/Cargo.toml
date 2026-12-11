@@ -11,6 +11,10 @@ repository.workspace = true
 default = []
 
 [dependencies]
+liftgate-agy-home = { workspace = true }
+liftgate-headless-pty = { workspace = true }
+liftgate-login-runner = { workspace = true }
+liftgate-pi-catalog = { workspace = true }
 liftgate-provider-instances = { workspace = true }
 liftgate-provider-quota = { workspace = true }
 liftgate-grok-bot-auth = { workspace = true }

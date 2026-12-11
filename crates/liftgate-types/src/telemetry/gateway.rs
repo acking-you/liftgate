@@ -179,6 +179,10 @@ pub struct ProviderTelemetrySummary {
     /// host (`agy acp --login`, or `codex login` without an API key, in a managed state location).
     #[serde(default)]
     pub native_login: bool,
+    /// Whether the dashboard can run a zero-terminal Web UI sign-in session (headless CLI login or
+    /// write-only vault key update + verification probe) for this instance.
+    #[serde(default)]
+    pub web_login: bool,
     /// Other instances that sign in to the same account: the same CLI login state, environment
     /// variable or stored key. Only which instances match is reported, never the credential.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

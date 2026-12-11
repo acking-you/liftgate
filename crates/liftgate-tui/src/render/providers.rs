@@ -249,7 +249,9 @@ fn provider_secret_input(
                         reg.profile(&id).map(|p| {
                             matches!(
                                 p.driver,
-                                ProviderDriverKind::AgyAcp | ProviderDriverKind::GrokBot
+                                ProviderDriverKind::AgyAcp
+                                | ProviderDriverKind::GrokBot
+                                | ProviderDriverKind::PiRpc
                             )
                         })
                     })
@@ -290,6 +292,7 @@ const fn signs_in_to_cursor(driver: ProviderDriverKind) -> bool {
         | ProviderDriverKind::CodexAppServer
         | ProviderDriverKind::GrokAcp
         | ProviderDriverKind::CodeBuddyAcp
+        | ProviderDriverKind::PiRpc
         | ProviderDriverKind::OpenAiResponses
         | ProviderDriverKind::AnthropicMessages
         | ProviderDriverKind::GoogleGemini => false,
@@ -349,6 +352,7 @@ fn render_provider_list(report: &ProviderListReport, bin: &str) {
             | ProviderDriverKind::CodexAppServer
             | ProviderDriverKind::GrokAcp
             | ProviderDriverKind::CodeBuddyAcp => "stdio session",
+            ProviderDriverKind::PiRpc => "stdio session",
             ProviderDriverKind::GrokBot => "Cursor RPC",
             ProviderDriverKind::OpenAiResponses
             | ProviderDriverKind::AnthropicMessages
@@ -508,10 +512,17 @@ fn render_provider_detail(report: &ProviderDetailReport) {
                     &format!("lg provider login {}", p.id),
                 );
             }
-            liftgate_types::provider::ProviderDriverKind::CodexAppServer => {
+            liftgate_types::provider::ProviderDriverKind::CodexAppServer
+            | liftgate_types::provider::ProviderDriverKind::GrokAcp => {
                 ui::cmd_hint(
                     "Sign in to this isolated instance",
                     &format!("lg provider login {} --cli", p.id),
+                );
+            }
+            liftgate_types::provider::ProviderDriverKind::PiRpc => {
+                ui::cmd_hint(
+                    "Sign in to this isolated Pi instance",
+                    &format!("lg provider login {} --pi-provider google-ai-ultra", p.id),
                 );
             }
             _ => {}

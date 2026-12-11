@@ -20,13 +20,15 @@ import type {
   ProviderProfile,
   ProviderTemplate,
   RemoveProviderResult,
+  LoginMetricsReport,
   LoginStarted,
   LoginStatus,
+  PiCatalogResponse,
+  StartLoginRequest,
   ProbeEvent,
   ProbeSpec,
   ProviderModelCard,
   SchedulerRunNow,
-  ProviderDriverKind,
   SessionToolCatalog,
   ToolCallDetail,
   ToolCallsResponse,
@@ -139,13 +141,17 @@ export interface GatewayClient {
   /** Copies an instance under a new ID that signs in to the same account. */
   forkProvider(providerId: string, fork?: { new_id?: string; display_name?: string }): Promise<{ provider_id: string }>;
   /**
-   * Opens `lg provider login` in a terminal on the gateway host for an instance, or for a new
-   * one of `driver` (created only once its sign-in succeeds); follow it with `loginStatus`.
+   * Starts the sign-in of an instance, or of a new one of `driver` (created only once its sign-in
+   * succeeds), which the gateway runs itself; follow it with `loginStatus`.
    */
-  startLogin(request: { provider_id?: string; driver?: ProviderDriverKind }): Promise<LoginStarted>;
+  startLogin(request: StartLoginRequest): Promise<LoginStarted>;
   loginStatus(session: string): Promise<LoginStatus>;
+  submitLoginInput(session: string, payload: { prompt_seq?: number; value: string }): Promise<{ ok: boolean }>;
   /** Cancels a sign-in; a new instance it was signing in is never created. */
-  cancelLogin(session: string): Promise<LoginStatus>;
+  cancelLogin(session: string, options?: { keepalive?: boolean }): Promise<LoginStatus>;
+  loginMetrics(): Promise<LoginMetricsReport>;
+  piCatalog(providerId?: string): Promise<PiCatalogResponse>;
+  piLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }>;
   /** Makes `providerId` the default for new sessions; running sessions keep their provider. */
   setActiveProvider(providerId: string): Promise<{ ok: boolean; active_provider: string }>;
   /** Applies a preset (`mode`) or a complete policy. */
@@ -333,13 +339,14 @@ export class HttpGatewayClient implements GatewayClient {
 
   private async request<T>(
     path: string,
-    init?: { method?: string; body?: unknown; headers?: Record<string, string> },
+    init?: { method?: string; body?: unknown; headers?: Record<string, string>; keepalive?: boolean },
   ): Promise<T> {
     const hasBody = init?.body !== undefined;
     const resp = await fetch(`${this.base}${path}`, {
       method: init?.method ?? "GET",
       headers: { ...this.headers(hasBody), ...init?.headers },
       body: hasBody ? JSON.stringify(init?.body) : undefined,
+      keepalive: init?.keepalive,
     });
     if (!resp.ok) throw await failureOf(resp);
     return (await resp.json()) as T;
@@ -550,14 +557,40 @@ export class HttpGatewayClient implements GatewayClient {
   forkProvider(providerId: string, fork: { new_id?: string; display_name?: string } = {}): Promise<{ provider_id: string }> {
     return this.request(`/api/telemetry/providers/${encodeURIComponent(providerId)}/fork`, { method: "POST", body: fork });
   }
-  startLogin(request: { provider_id?: string; driver?: ProviderDriverKind }): Promise<LoginStarted> {
+  startLogin(request: StartLoginRequest): Promise<LoginStarted> {
     return this.request("/api/telemetry/providers/login", { method: "POST", headers: { "X-Liftgate-Client": "dashboard" }, body: request });
   }
   loginStatus(session: string): Promise<LoginStatus> {
     return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}`, { headers: { "X-Liftgate-Client": "dashboard" } });
   }
-  cancelLogin(session: string): Promise<LoginStatus> {
-    return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}`, { method: "DELETE", headers: { "X-Liftgate-Client": "dashboard" } });
+  submitLoginInput(session: string, payload: { prompt_seq?: number; value: string }): Promise<{ ok: boolean }> {
+    return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}/input`, {
+      method: "POST",
+      headers: { "X-Liftgate-Client": "dashboard" },
+      body: payload,
+    });
+  }
+  /** `keepalive` lets the cancel outlive the page (sent while it unloads). */
+  cancelLogin(session: string, { keepalive = false }: { keepalive?: boolean } = {}): Promise<LoginStatus> {
+    return this.request(`/api/telemetry/providers/login/${encodeURIComponent(session)}`, {
+      method: "DELETE",
+      headers: { "X-Liftgate-Client": "dashboard" },
+      keepalive,
+    });
+  }
+  loginMetrics(): Promise<LoginMetricsReport> {
+    return this.request("/api/telemetry/providers/login-metrics", { headers: { "X-Liftgate-Client": "dashboard" } });
+  }
+  piCatalog(providerId?: string): Promise<PiCatalogResponse> {
+    const q = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : "";
+    return this.request(`/api/telemetry/providers/pi-catalog${q}`, { headers: { "X-Liftgate-Client": "dashboard" } });
+  }
+  piLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }> {
+    return this.request("/api/telemetry/providers/pi-logout", {
+      method: "POST",
+      headers: { "X-Liftgate-Client": "dashboard" },
+      body: { provider_id: providerId, upstream_provider: upstreamProvider },
+    });
   }
 
   setActiveProvider(providerId: string): Promise<{ ok: boolean; active_provider: string }> {

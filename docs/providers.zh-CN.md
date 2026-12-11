@@ -2,7 +2,7 @@
 
 Liftgate 最初是把 Google Antigravity 接到标准 API 之后。从 0.3.0 起，同一个网关可以把任意
 Harness 路由到**任意 Provider**：Antigravity、OpenAI / Anthropic / Gemini 官方平台 API、本地
-CLI Agent（`codex app-server`、`grok`、`codebuddy`）、Grok Bot（`grok-bot`，通过 Cursor 的
+CLI Agent（`codex app-server`、`grok`、`codebuddy`、`pi`）、Grok Bot（`grok-bot`，通过 Cursor 的
 `GrokBotService` Connect RPC），以及任何兼容 OpenAI、Anthropic 或 Gemini 协议的端点
 （vLLM、LM Studio、公司内部代理）。Harness 仍然只和 Liftgate 说 OpenAI Responses 或 Anthropic
 Messages；翻译、优化与转发都由 Liftgate 完成。
@@ -20,7 +20,7 @@ lg provider use anthropic        # 设为新会话的默认 Provider
 lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 ```
 
-监控面板的 **Provider**（`#/providers`）页面可交互式完成全部管理。标签按登录方式分为三组：**账号登录**（Antigravity、Codex、Grok、CodeBuddy、Grok Bot）、**官方 API Key**（OpenAI、Anthropic、Gemini 的官方端点）和**自定义**（你自己指定 URL 的实例，例如兼容 OpenAI 或 Anthropic 的服务）。每个标签展开它的**实例流向**：网关、这一类和每个实例连成一张图，实例正在处理请求时连线上有流动的圆点，默认实例和共用账号的实例都有标注。选中一个实例即可登录、复制启动命令和 SDK 地址、查看配置、客户端与额度，并设为默认、测试、Fork、编辑、停用或删除。**删除**会先弹出确认，列出会删掉的内容：实例本身、保存的密钥，以及它自己的登录目录（`~/.liftgate/providers/<id>`，等它不再有任何进程在运行后才删除）。还有其他实例在用的目录、任何不是它自己的目录都会保留，你本机 CLI 自己的登录也不会被碰。编辑器负责保存密钥（只写）、从端点实时模型目录中选择模型，以及把内置 Provider 恢复默认。**路由**（`#/routing`）页面展示最近每个请求去了哪个实例、由哪条规则决定。`lg top` 顶栏显示默认 Provider 与优化模式。
+监控面板的 **Provider**（`#/providers`）页面可交互式完成全部管理。标签按登录方式分为三组：**账号登录**（Antigravity、Codex、Grok、CodeBuddy、Pi、Grok Bot）、**官方 API Key**（OpenAI、Anthropic、Gemini 的官方端点）和**自定义**（你自己指定 URL 的实例，例如兼容 OpenAI 或 Anthropic 的服务）。每个标签展开它的**实例流向**：网关、这一类和每个实例连成一张图，实例正在处理请求时连线上有流动的圆点，默认实例和共用账号的实例都有标注。选中一个实例即可登录、复制启动命令和 SDK 地址、查看配置、客户端与额度，并设为默认、测试、Fork、编辑、停用或删除。**删除**会先弹出确认，列出会删掉的内容：实例本身、保存的密钥，以及它自己的登录目录（`~/.liftgate/providers/<id>`，等它不再有任何进程在运行后才删除）。还有其他实例在用的目录、任何不是它自己的目录都会保留，你本机 CLI 自己的登录也不会被碰。**登录**在网关内部运行该实例自己的登录，不打开终端窗口：页面显示 CLI 打印的链接、设备码或问题（Grok 的账号菜单按你的选择自动作答），把你的回答传回去；**取消**会停止它，并删掉它创建的内容。你在页面里输入的密钥（API Provider 或 Pi 的）只留在网关内存里，直到 CLI 或保险库收下：它不会出现在登录记录、日志或指标里，CLI 回显出来的部分也会被抹掉。CodeBuddy 自己的登录是一个需要你亲自操作的会话（`/login`），所以会在网关主机上打开终端。**登录诊断指标**列出最近的登录：每一步花了多久、失败的停在哪一步。编辑器负责保存密钥（只写）、从端点实时模型目录中选择模型，以及把内置 Provider 恢复默认。**路由**（`#/routing`）页面展示最近每个请求去了哪个实例、由哪条规则决定。`lg top` 顶栏显示默认 Provider 与优化模式。
 
 ## 添加第二个 Antigravity 登录
 
@@ -57,6 +57,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 | `grok-acp` | 本地 CLI 会话 | `grok agent stdio`（ACP） | `grok` CLI 自身登录，或保存/导出的 `XAI_API_KEY` |
 | `grok-bot` | 云端 RPC 会话 | `aiserver.v1.GrokBotService`（`api2.cursor.sh` Connect RPC） | Grok Bot 桌面应用的登录，或用 `lg provider login` 走 Cursor 浏览器登录 |
 | `codebuddy` | 本地 CLI 会话 | `codebuddy --acp`（CodeBuddy Code，ACP） | `codebuddy` CLI 自身登录（WorkBuddy / CodeBuddy 套餐），或保存的 `CODEBUDDY_API_KEY` |
+| `pi` | 本地 CLI 会话 | `pi --mode rpc`（Pi coding agent，JSONL RPC） | `pi auth login` 登录的任何账号：订阅（Google AI Ultra、ChatGPT、Claude、Copilot 等），或 Pi 自己保存的 API Key |
 
 **Grok Bot（`grok-bot`）。** Grok Bot 没有公开 API，也没有本地 CLI 服务，因此 Liftgate 像 Grok Bot
 桌面应用一样，通过 `https://api2.cursor.sh` 上的 `aiserver.v1.GrokBotService` Connect RPC 接入。Grok Bot
@@ -92,6 +93,21 @@ lg cx -P codebuddy                  # 用 CLI 当前选中的模型跑 Codex
 **就绪状态。** 每个 Provider 处于 `ready`（就绪）、`missing_credentials`（缺少密钥）或
 `disabled`（已停用）。`lg provider`、`lg top` 与面板都会显示；`lg top` 的 `p` 键和面板的
 「设为默认」只会选择就绪的 Provider，默认 Provider 不可用时面板会醒目提示。
+
+### Pi（`pi --mode rpc`）
+
+`pi` 实例通过 [Pi](https://pi.dev) 自己的 RPC 模式，提供 Pi 已登录账号下的模型。先在网关主机安装 `pi`（1.9 或更高），然后：
+
+```bash
+lg provider login pi --pi-provider anthropic   # Pi 自己的登录（`pi auth login anthropic`）
+lg provider login pi-2 --driver pi_rpc --pi-provider deepseek --pi-api-key
+lg cx -P pi                                    # 用 Pi 的模型跑 Codex
+```
+
+- **登录。** `--pi-provider` 指定 `pi auth login` 列出的某个 Provider（默认 `google-ai-ultra`）；`--pi-api-key` 在 Pi 自己的提示里保存密钥，而不是账号登录；`--no-browser` 改用 Pi 的设备码或复制授权码流程。在监控面板里从 Pi 的列表中选择即可。一个实例可以同时登录多个 Provider，面板会列出它们，**断开**会对其中一个执行 `pi auth logout`。内置 `pi` 使用你自己的 Pi（`~/.pi/agent`）；其他实例在各自的 `PI_CODING_AGENT_DIR` 中登录，并且不会继承网关环境里的各家 Provider 密钥变量。
+- **模型。** 模型目录就是 Pi 为该实例已登录账号列出的模型，Pi 里 Liftgate 自己的 `agy` Provider 会被排除。多个 Provider 都提供的同名模型，按 Pi 列表中订阅的顺序，第一个用原始 ID，其余用 `<provider>/<id>`。仍是驱动默认模型的实例，会改用它已登录账号里最合适的模型。Pi 没有列出的 ID 沿用会话当前的模型。
+- **工具与提示词。** Pi 自己的工具、扩展、MCP 服务、技能、提示模板、上下文文件和项目文件全部关闭。Liftgate 写入的桥接扩展（`~/.liftgate/pi/liftgate-bridge.mjs`）把 Harness 的工具和系统提示词注册到会话里；工具调用会在 Pi 中等待，直到 Harness 执行完毕。
+- **错误。** Pi 每次开始自动重试时都会在发出请求前被中止，所以 `429` 会立即返回（不会改动你的 Pi 设置）。Pi 只用文字报告失败，网关按它的措辞归类（套餐或余额用尽、限流、上下文溢出、登录、不可用），用于路由与故障转移。Pi 通过压缩上下文自行恢复的溢出不算错误。
 
 ## 每个请求如何选择 Provider
 
@@ -271,11 +287,11 @@ Liftgate 在转发前会改写 Harness 的流量。优化策略包含五个开�
 
 ## 两类 Provider 的内部差异
 
-| | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`grok-bot`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
+| | 有状态会话（`agy`、`codex-app-server`、`grok-acp`、`codebuddy`、`pi`、`grok-bot`） | HTTP API（`openai`、`anthropic`、`gemini`、自定义） |
 | --- | --- | --- |
 | 进程 / 传输 | 本地 CLI：每个会话一个受监管子进程（隔离空目录）；`grok-bot`：`api2.cursor.sh` 上的 Connect RPC 长连接，每个会话一个隐藏 Bot | 无子进程；HTTP 走纯 Rust HTTP/1.1，HTTPS 由 `curl` 从标准输入读取配置（含密钥） |
 | 复用 | 热会话池，只发送新一轮或工具结果 | 从 `~/.liftgate/continuations.json` 恢复 `previous_response_id` 历史 |
-| 工具 | `agy`/`grok`/`codebuddy`：本地回环 MCP（`mcp_lg_*`，CodeBuddy 为 `mcp__lg__*`）；`codex`：动态工具；`grok-bot`：反向桌面 MCP 服务（`lg`） | 原生 API 工具，无前缀 |
+| 工具 | `agy`/`grok`/`codebuddy`：本地回环 MCP（`mcp_lg_*`，CodeBuddy 为 `mcp__lg__*`）；`codex`：动态工具；`pi`：桥接扩展注册的工具，无前缀；`grok-bot`：反向桌面 MCP 服务（`lg`） | 原生 API 工具，无前缀 |
 | 网关本地工具 | 工具目录搜索与 Spill 读取 无需模型往返 | 同上，以 0-RTT 续接步骤在同一条客户端流中自动完成 |
 | 缓存 | 会话 KV | 隐式前缀缓存；Anthropic `cache_control` 断点自动对齐 |
 | 推理回放 | 会话内 | 工具续接时回放 Gemini thought signature 与 Anthropic 签名思考块 |

@@ -3,9 +3,15 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, CircleCheck } from "lucide-react";
 import { type EditorTarget, ProviderEditor } from "@/components/ProviderEditor";
 import { AddProviderSheet } from "@/components/providers/AddProviderSheet";
-import { DeleteInstanceDialog, ForkDialog, NewInstanceDialog } from "@/components/providers/InstanceDialogs";
+import {
+  DeleteInstanceDialog,
+  ForkDialog,
+  type SignInDialogTarget,
+  WebSignInDialog,
+} from "@/components/providers/InstanceDialogs";
 import { InstanceFlow } from "@/components/providers/InstanceFlow";
 import { InstancePanel } from "@/components/providers/InstancePanel";
+import { LoginMetricsSheet } from "@/components/providers/LoginMetricsPanel";
 import {
   type Lane,
   clientsByProvider,
@@ -20,7 +26,7 @@ import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { isBuiltinProvider, providerLoginCommand, providerReadiness, sortProviders } from "@/lib/provider";
-import type { ProviderDriverKind, ProviderTelemetrySummary, RemovedStateDir } from "@/types/telemetry";
+import type { ProviderTelemetrySummary, RemovedStateDir } from "@/types/telemetry";
 
 type Flash = { tone: "ok" | "err"; text: string; undoTo?: string };
 
@@ -44,7 +50,10 @@ export function ProvidersView({
   const [busy, setBusy] = useState(false);
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [adding, setAdding] = useState(false);
-  const [newDriver, setNewDriver] = useState<ProviderDriverKind | null>(null);
+  const [signInTarget, setSignInTarget] = useState<SignInDialogTarget | null>(null);
+  /** Counts finished sign-ins, so that what an instance's own sign-ins decide is read again. */
+  const [signIns, setSignIns] = useState(0);
+  const [metricsOpen, setMetricsOpen] = useState(false);
   const [forking, setForking] = useState<ProviderTelemetrySummary | null>(null);
   const [deleting, setDeleting] = useState<ProviderTelemetrySummary | null>(null);
   // The tab picked last; an instance in the URL decides instead, so it only matters without one.
@@ -109,7 +118,7 @@ export function ProvidersView({
   // endpoint or a URL of the person's choosing.
   const addInstance = (next: Lane): void => {
     if (next === "custom") setEditor({ kind: "new", initialDriver: "openai_responses", customEndpoint: true });
-    else if (signsInWithCli(next)) setNewDriver(next);
+    else if (signsInWithCli(next)) setSignInTarget({ kind: "new", driver: next });
     else setEditor({ kind: "new", initialDriver: next });
   };
   /** What the gateway did with a deleted instance's sign-in directory, as a flash. */
@@ -197,6 +206,7 @@ export function ProvidersView({
         onSelect={open}
         onAdd={addInstance}
         onAddProvider={() => setAdding(true)}
+        onOpenLoginMetrics={() => setMetricsOpen(true)}
       />
       {shown && (
         <InstancePanel
@@ -204,9 +214,13 @@ export function ProvidersView({
           p={shown}
           origin={client.origin}
           busy={busy}
+          signIns={signIns}
           usage={usage.get(shown.id)}
           clients={clients.get(shown.id) ?? []}
           onMakeDefault={() => makeDefault(shown.id, active?.id)}
+          onSignIn={(initialUpstream) =>
+            setSignInTarget({ kind: "existing", provider: shown, initialUpstream })
+          }
           onEdit={() => setEditor({ kind: "edit", id: shown.id })}
           onFork={() => setForking(shown)}
           onDelete={() => setDeleting(shown)}
@@ -229,7 +243,15 @@ export function ProvidersView({
           addInstance("custom");
         }}
       />
-      <NewInstanceDialog driver={newDriver} onClose={() => setNewDriver(null)} onCreated={reveal} />
+      <WebSignInDialog
+        target={signInTarget}
+        onClose={() => setSignInTarget(null)}
+        onCompleted={(id) => {
+          setSignIns((n) => n + 1);
+          reveal(id);
+        }}
+      />
+      <LoginMetricsSheet open={metricsOpen} onOpenChange={setMetricsOpen} />
       <ForkDialog
         source={forking}
         onClose={() => setForking(null)}

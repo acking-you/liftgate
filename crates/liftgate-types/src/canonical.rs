@@ -278,6 +278,7 @@ impl HostedWebPolicy {
             | D::CodexAppServer
             | D::GrokAcp
             | D::CodeBuddyAcp
+            | D::PiRpc
             | D::GrokBot => !self.offline_only && self.fetch == empty && self.search == empty,
         };
         if supported {

@@ -603,7 +603,9 @@ for raw in sys.stdin:
     let h2 = c2
         .provider_host_prompt
         .expect("turn 2 codex-app-server host prompt trace");
-    assert!(h2.session_reused);
+    // The mock exits after its tool call, so the pool drops the dead session and turn 2 starts a
+    // new one with the history restored.
+    assert!(!h2.session_reused);
     assert!(
         h2.suppressed_or_neutralized
             .iter()

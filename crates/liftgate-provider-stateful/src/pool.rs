@@ -73,6 +73,7 @@ impl PooledDialectSession {
             StatefulDialect::CodexAppServer => "codex",
             StatefulDialect::GrokAcp => "grok-acp",
             StatefulDialect::CodeBuddyAcp => "codebuddy-acp",
+            StatefulDialect::PiRpc => "pi-rpc",
         };
         let session_label = format!(
             "{dialect_tag}:{provider_id}:{}:#{slot_id}",

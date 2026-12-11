@@ -4,6 +4,7 @@ members = [
     "crates/liftgate-mcp-gateway",
     "crates/liftgate-api-catalog",
     "crates/liftgate-process-group",
+    "crates/liftgate-headless-pty",
     "crates/liftgate-acp-banners",
     "crates/liftgate-v4a",
     "crates/liftgate-ts-sdk-compact",
@@ -28,11 +29,13 @@ members = [
     "crates/liftgate-quota-ledger",
     "crates/liftgate-context-capture",
     "crates/liftgate-resumable-sessions",
+    "crates/liftgate-pi-catalog",
     "crates/liftgate-provider-stateful",
     "crates/liftgate-provider-http",
     "crates/liftgate-proxy-registry",
     "crates/liftgate-provider-registry",
     "crates/liftgate-login-sessions",
+    "crates/liftgate-login-runner",
     "crates/liftgate-agy-home",
     "crates/liftgate-provider-instances",
     "crates/liftgate-agy-instances",
@@ -66,7 +69,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.26"
+version = "0.3.27"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -77,6 +80,7 @@ liftgate-mcp-gateway = { path = "crates/liftgate-mcp-gateway" }
 liftgate-api-catalog = { path = "crates/liftgate-api-catalog" }
 indexmap = { version = "2.14.2", features = ["serde"] }
 liftgate-process-group = { path = "crates/liftgate-process-group" }
+liftgate-headless-pty = { path = "crates/liftgate-headless-pty" }
 liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
 liftgate-v4a = { path = "crates/liftgate-v4a" }
 liftgate-ts-sdk-compact = { path = "crates/liftgate-ts-sdk-compact" }
@@ -102,11 +106,13 @@ liftgate-usage-ledger = { path = "crates/liftgate-usage-ledger", default-feature
 liftgate-quota-ledger = { path = "crates/liftgate-quota-ledger", default-features = false }
 liftgate-context-capture = { path = "crates/liftgate-context-capture", default-features = false }
 liftgate-resumable-sessions = { path = "crates/liftgate-resumable-sessions", default-features = false }
+liftgate-pi-catalog = { path = "crates/liftgate-pi-catalog" }
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }
 liftgate-provider-http = { path = "crates/liftgate-provider-http", default-features = false }
 liftgate-proxy-registry = { path = "crates/liftgate-proxy-registry", default-features = false }
 liftgate-provider-registry = { path = "crates/liftgate-provider-registry", default-features = false }
 liftgate-login-sessions = { path = "crates/liftgate-login-sessions" }
+liftgate-login-runner = { path = "crates/liftgate-login-runner" }
 liftgate-agy-home = { path = "crates/liftgate-agy-home" }
 liftgate-provider-instances = { path = "crates/liftgate-provider-instances" }
 liftgate-agy-instances = { path = "crates/liftgate-agy-instances", default-features = false }

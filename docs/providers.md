@@ -3,7 +3,7 @@
 Liftgate started as a way to put Google Antigravity behind standard APIs. Since
 0.3.0 the same gateway can route any harness to **any provider**: Antigravity,
 the OpenAI, Anthropic and Gemini platform APIs, local CLI agents (`codex
-app-server`, `grok`, `codebuddy`), Grok Bot (`grok-bot`, over Cursor's `GrokBotService`
+app-server`, `grok`, `codebuddy`, `pi`), Grok Bot (`grok-bot`, over Cursor's `GrokBotService`
 Connect RPC), or any OpenAI-, Anthropic- or Gemini-compatible endpoint
 (vLLM, LM Studio, a company proxy). The harness keeps speaking OpenAI Responses
 or Anthropic Messages to Liftgate; Liftgate translates, optimizes, and forwards.
@@ -23,7 +23,7 @@ lg provider show anthropic       # capabilities, models, base URLs for SDKs
 
 The dashboard's **Providers** view (`#/providers`) manages everything
 interactively. Its tabs are grouped by how instances sign in: **Sign in**
-(Antigravity, Codex, Grok, CodeBuddy, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
+(Antigravity, Codex, Grok, CodeBuddy, Pi, Grok Bot), **Official API key** (OpenAI, Anthropic, Gemini at
 their own endpoints) and **Custom** (every instance on a URL of your choosing,
 such as an OpenAI- or Anthropic-compatible server). Each tab draws its
 **instance flow**: the gateway, the kind and every instance, with dots moving
@@ -34,7 +34,14 @@ the default, test, fork, edit, disable or delete it. **Delete** asks first and
 lists what goes: the instance, its stored key and its own sign-in directory
 (`~/.liftgate/providers/<id>`, deleted once nothing of it runs any more). A
 directory another instance still signs in with, or any directory that is not the
-instance's own, stays, and your own CLI sign-in is never touched. The editor stores keys (write-only), picks models from
+instance's own, stays, and your own CLI sign-in is never touched. **Sign in** runs the instance's own sign-in inside the gateway, with no terminal window: the
+page shows the link, device code or question the CLI prints (Grok's account menu answered as
+you chose), sends your answer back, and **Cancel** stops it and removes what it made. A key
+you type there, for an API provider or for Pi, stays in the gateway's memory until the CLI or
+the vault takes it: it is never in the sign-in's record, a log or the metrics, and what the
+CLI echoes of it is scrubbed. CodeBuddy's own sign-in, a session you drive (`/login`), opens a
+terminal on the gateway host instead. **Sign-in diagnostics** lists recent sign-ins: how long
+each step took and where a failed one stopped. The editor stores keys (write-only), picks models from
 the endpoint's live catalog and resets built-in providers. The **Routing** view (`#/routing`) shows which instance each
 recent request reached and which rule chose it. `lg top` shows the default
 provider and optimization mode in its header.
@@ -85,6 +92,7 @@ the account of both; a copied key is independent from then on. `lg provider add
 | `grok-acp` | local CLI session | `grok agent stdio` (ACP) | the `grok` CLI's own login, or a stored / exported `XAI_API_KEY` |
 | `grok-bot` | cloud RPC session | `aiserver.v1.GrokBotService` (`api2.cursor.sh` Connect RPC) | the Grok Bot desktop app's sign-in, or Cursor's browser login via `lg provider login` |
 | `codebuddy` | local CLI session | `codebuddy --acp` (CodeBuddy Code, ACP) | the `codebuddy` CLI's own login (a WorkBuddy / CodeBuddy plan), or a stored `CODEBUDDY_API_KEY` |
+| `pi` | local CLI session | `pi --mode rpc` (Pi coding agent, JSONL RPC) | whatever `pi auth login` signed in to: a subscription (Google AI Ultra, ChatGPT, Claude, Copilot, …) or an API key Pi keeps |
 
 **Grok Bot (`grok-bot`).** Grok Bot has no public API or local CLI server, so
 Liftgate speaks `aiserver.v1.GrokBotService` over Connect RPC on
@@ -133,6 +141,38 @@ lg cx -P codebuddy                  # Codex on the model the CLI has selected
   balance is not available.
 - **Credits.** The credits each request spent (`usage_update`) are recorded beside the
   tokens and shown on the **Usage** page; they are not priced.
+
+### Pi (`pi --mode rpc`)
+
+The `pi` instance serves the models of whatever [Pi](https://pi.dev) is signed in to, through
+Pi's own RPC mode. Install `pi` (1.9 or later) on the gateway host, then:
+
+```bash
+lg provider login pi --pi-provider anthropic   # Pi's own sign-in (`pi auth login anthropic`)
+lg provider login pi-2 --driver pi_rpc --pi-provider deepseek --pi-api-key
+lg cx -P pi                                    # Codex on Pi's models
+```
+
+- **Sign-in.** `--pi-provider` names one of the providers `pi auth login` lists (default
+  `google-ai-ultra`); `--pi-api-key` saves a key at Pi's own prompt instead of an account sign-in,
+  and `--no-browser` takes Pi's device-code or copy-code flow. In the dashboard, pick the
+  provider from Pi's list. One instance can be signed in to several providers; its panel lists
+  them, and **Disconnect** runs `pi auth logout` for one. The built-in `pi` uses your own Pi
+  (`~/.pi/agent`); any other instance signs in in its own `PI_CODING_AGENT_DIR`, without the
+  provider key variables of the gateway's environment.
+- **Models.** The catalog is what Pi lists for the instance's sign-ins, Liftgate's own `agy`
+  provider in Pi left out. A model several providers serve is listed under its bare id for the
+  first subscription (as Pi's provider list ranks them) and as `<provider>/<id>` for the others.
+  An instance that still has the driver's default models takes the best one its sign-ins serve.
+  An id Pi does not list keeps the session's model.
+- **Tools and prompt.** Pi's own tools, extensions, MCP servers, skills, prompt templates,
+  context files and project files are off. A bridge extension Liftgate writes
+  (`~/.liftgate/pi/liftgate-bridge.mjs`) registers the harness's tools and system prompt in the
+  session; a tool call waits in Pi until the harness ran the tool.
+- **Errors.** Each retry Pi starts is stopped before it sends anything, so a `429` comes back at
+  once (your Pi settings are never changed). Pi reports failures as text, and they are classed
+  from its wording (plan or balance used up, rate limit, context overflow, sign-in, unavailable)
+  for routing and failover. A context overflow Pi recovers from by compacting is not an error.
 
 **Readiness.** Each provider is `ready`, `missing_credentials` (its key source
 resolves to nothing), or `disabled`. `lg provider`, `lg top` and the dashboard
@@ -423,11 +463,11 @@ header). Changes never affect sessions already running.
 
 ## How providers differ under the hood
 
-| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `grok-bot`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
+| | Stateful sessions (`agy`, `codex-app-server`, `grok-acp`, `codebuddy`, `pi`, `grok-bot`) | HTTP APIs (`openai`, `anthropic`, `gemini`, custom) |
 | --- | --- | --- |
 | Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy`/`grok`/`codebuddy`: loopback MCP (`mcp_lg_*`, CodeBuddy `mcp__lg__*`); `codex`: dynamic tools; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
+| Tools | `agy`/`grok`/`codebuddy`: loopback MCP (`mcp_lg_*`, CodeBuddy `mcp__lg__*`); `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |
