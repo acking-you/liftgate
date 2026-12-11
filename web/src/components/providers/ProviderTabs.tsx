@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { Segmented } from "@/components/ui";
+import { Tabs } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import type { ViewId } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
@@ -29,21 +29,20 @@ export function ProviderTabs({
   const { snapshot } = useGateway();
   const { m } = useI18n();
   const t = m.shell.providerTabs;
-  const instances = snapshot?.providers?.length;
-  // The Providers and Models views both take an instance id; the Proxies view takes none.
-  const instance = view === "proxies" ? null : arg;
+  const providers = snapshot?.providers ?? [];
+  // The Providers and Models views both take an instance id; the Proxies view takes none. Only
+  // an instance the gateway lists is carried: each view falls back to the same one without it.
+  const instance = view !== "proxies" && arg !== null && providers.some((p) => p.id === arg) ? arg : null;
   return (
-    <div className="flex flex-wrap items-center gap-3">
-      <Segmented<ProviderTab>
-        ariaLabel={t.aria}
-        value={view}
-        onChange={(next) => next !== view && navigate(next, next === "proxies" ? null : instance)}
-        options={[
-          { value: "providers", label: t.instances, count: instances },
-          { value: "models", label: t.models },
-          { value: "proxies", label: t.proxies },
-        ]}
-      />
-    </div>
+    <Tabs<ProviderTab>
+      ariaLabel={t.aria}
+      value={view}
+      onChange={(next) => next !== view && navigate(next, next === "proxies" ? null : instance)}
+      tabs={[
+        { value: "providers", label: t.instances, count: snapshot ? providers.length : undefined },
+        { value: "models", label: t.models },
+        { value: "proxies", label: t.proxies },
+      ]}
+    />
   );
 }
