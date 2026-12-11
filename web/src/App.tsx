@@ -19,12 +19,11 @@ import {
   Play,
   ScrollText,
   Settings2,
-  Sparkles,
-  Waypoints,
   Wrench,
 } from "lucide-react";
 import { LiftgateMark } from "@/components/Brand";
 import { LocaleToggle } from "@/components/LocaleToggle";
+import { ProviderTabs, isProviderView } from "@/components/providers/ProviderTabs";
 import { ConnectionModal, ProbeModal } from "@/components/modals";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { Button, Dot, Note } from "@/components/ui";
@@ -73,12 +72,10 @@ const NAV: ReadonlyArray<{ group: "observe" | "infra"; items: ReadonlyArray<NavI
     group: "infra",
     items: [
       { id: "providers", icon: Network },
-      { id: "proxies", icon: Waypoints },
       { id: "routing", icon: Route },
       { id: "connect", icon: PlugZap },
       { id: "optimization", icon: SlidersHorizontal },
       { id: "sessions", icon: Layers },
-      { id: "models", icon: Sparkles },
     ],
   },
 ];
@@ -87,7 +84,9 @@ export function App(): React.JSX.Element {
   const { client, snapshot, connectionState, lastError, lowCacheRecords, toolCalls } = useGateway();
   const { m } = useI18n();
   const { view, arg, navigate } = useHashRoute();
-  const title = m.shell.views[view];
+  // Models and Proxies are tabs of the Providers page: one nav item and one title for all three.
+  const inProviders = isProviderView(view);
+  const title = m.shell.views[inProviders ? "providers" : view];
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(SIDEBAR_KEY) === "1";
@@ -148,15 +147,16 @@ export function App(): React.JSX.Element {
       stderrLines > 0
         ? { text: String(stderrLines), tone: "err", title: m.infra.sessions.stderr(stderrLines) }
         : { text: String(snapshot?.session_pool.sessions.length ?? 0) },
-    // Running probes, else the default instance's model count.
-    models: probing > 0 ? { text: String(probing), tone: "live", title: m.shell.probeRun.runningCount(probing) } : { text: String(snapshot?.available_models.length ?? 0) },
+    // Running probes (the Models tab's), else how many instances are ready.
     providers:
-      providers.length > 0
-        ? {
-            text: String(providers.filter((p) => providerReadiness(p) === "ready").length),
-            title: providers.map((p) => `${p.id}: ${providerReadiness(p)}`).join("\n"),
-          }
-        : undefined,
+      probing > 0
+        ? { text: String(probing), tone: "live", title: m.shell.probeRun.runningCount(probing) }
+        : providers.length > 0
+          ? {
+              text: String(providers.filter((p) => providerReadiness(p) === "ready").length),
+              title: providers.map((p) => `${p.id}: ${providerReadiness(p)}`).join("\n"),
+            }
+          : undefined,
   };
 
   // One status, worst news first: no stream, then a dead ACP process (only when the default
@@ -202,7 +202,7 @@ export function App(): React.JSX.Element {
                     key={item.id}
                     type="button"
                     className="lg-nav-item"
-                    aria-current={view === item.id ? "page" : undefined}
+                    aria-current={view === item.id || (item.id === "providers" && inProviders) ? "page" : undefined}
                     title={collapsed ? label : count?.title}
                     onClick={() => navigate(item.id)}
                   >
@@ -258,7 +258,7 @@ export function App(): React.JSX.Element {
                 type="button"
                 className="lg-provider-chip max-md:hidden"
                 data-mode={optMode}
-                aria-current={view === "providers" ? "page" : undefined}
+                aria-current={inProviders ? "page" : undefined}
                 title={m.shell.providerChip(activeProvider.id, m.shell.optShort[optMode])}
                 onClick={() => navigate("providers")}
               >
@@ -296,6 +296,7 @@ export function App(): React.JSX.Element {
             </Note>
           )}
 
+          {inProviders && <ProviderTabs view={view} arg={arg} navigate={navigate} />}
           {view === "overview" && <OverviewView arg={arg} navigate={navigate} />}
           {view === "scheduler" && <SchedulerView />}
           {view === "usage" && <UsageView arg={arg} navigate={navigate} />}

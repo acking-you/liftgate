@@ -21,6 +21,7 @@ const zh = {
     connect: "接入",
     optimization: "上下文优化",
   },
+  providerTabs: { aria: "Provider 分页", instances: "实例", models: "模型", proxies: "代理" },
   policyUnavailable: "当前网关尚未提供优化策略。",
   storage: {
     hint: "以下目录位于网关主机。使用同一状态目录启动应用，即可继续查看已保存的会话。",
@@ -95,7 +96,7 @@ const zh = {
     openTaskHint: "在概览里打开这轮对话的任务，实时查看它的阶段和输出",
     noTask: "网关建好任务后就可以在概览中查看",
     dismiss: "收起",
-    background: "关掉弹窗不会停止测试：在「模型」页或概览里可以继续查看。",
+    background: "关掉弹窗不会停止测试：在 Provider 页的「模型」标签或概览里可以继续查看。",
     runningCount: (n: number) => `${n} 个测试正在运行`,
   },
 
@@ -124,6 +125,7 @@ const en: ShellMessages = {
     connect: "Connect",
     optimization: "Context optimization",
   },
+  providerTabs: { aria: "Provider sections", instances: "Instances", models: "Models", proxies: "Proxies" },
   policyUnavailable: "The gateway has not reported an optimization policy.",
   storage: {
     hint: "These paths are on the gateway host. Launch the app with the same Liftgate state directory to return to saved sessions.",
@@ -199,7 +201,7 @@ const en: ShellMessages = {
     openTaskHint: "Open this turn's task in the Overview to follow its phase and output live",
     noTask: "Available once the gateway has started the task",
     dismiss: "Hide",
-    background: "Closing the dialog does not stop the test: follow it on the Models page or in the Overview.",
+    background: "Closing the dialog does not stop the test: follow it in the Models tab of Providers or in the Overview.",
     runningCount: (n) => (n === 1 ? "1 test running" : `${n} tests running`),
   },
 
