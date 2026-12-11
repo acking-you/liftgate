@@ -106,10 +106,19 @@ const zh = {
     eager: "声明 → Eager",
     wireSize: "Wire 体积",
     passthrough: "1:1 直通",
+    modeHint: "编排方式：这个 harness 的 CodeMode 编排器工具是哪一种（exec、REPL、eval 等），直通表示没有编排器。",
+    eagerHint: "客户端声明的工具数 → 一开始就直接挂给模型的工具数，其余折叠进 Hub 或只进检索索引。",
+    hubHint: "命名空间 Hub 数：每个 Hub 把一组工具折叠成一个，模型用 action 参数选具体工具。",
+    wireHint: "发给模型的工具定义总大小，占 Wire 预算的比例。",
+    passthroughHint: "工具按客户端声明一对一挂载，不做虚拟化。",
   },
   view: {
-    pick: "选择会话",
-    pickSub: "并排比较各 Harness 的工具虚拟化结果。",
+    pick: "所有会话",
+    pickSub: "并排比较各 Harness 的工具虚拟化结果，点一行切换会话。",
+    pickAria: "选择会话",
+    compareAll: (n: number) => `比较全部会话（${n}）`,
+    hideAll: "收起会话列表",
+    goneOption: (id: string) => `${id}（已不在会话池里）`,
     noSessions: "会话池里没有带工具的会话",
     noSessionsHint: "发起一次声明了工具的对话后，这里会列出它的虚拟化规划。",
     unsupported: "会话工具目录",
@@ -120,6 +129,26 @@ const zh = {
     failed: (error: string) => `读取工具目录失败：${error}`,
     unknownError: "未知错误",
     retry: "重试",
+  },
+  glossary: {
+    title: "术语",
+    sub: "这页用到的几个词。",
+    items: [
+      {
+        term: "CodeMode 编排器",
+        text: "模型写一段脚本，在一次调用里串起多个工具，中间结果不回到上下文。",
+      },
+      { term: "Wire 工具", text: "Liftgate 实际发给模型的工具定义，挂在 lg MCP 服务器上，体积计入 Wire 预算。" },
+      { term: "Eager", text: "会话一开始就直接挂给模型的工具；其余工具折叠进 Hub 或只进检索索引。" },
+      { term: "Hub", text: "命名空间 Hub（mcp_lg_ns__*）把一组工具折叠成一个，模型用 action 参数选具体工具。" },
+      { term: "Slack 回填", text: "Wire 预算还有余量时，把本来折叠的工具回填成直通工具。" },
+      {
+        term: "检索索引 · 0-RTT",
+        text: "没有挂载的工具只进检索索引。模型用 mcp_lg_search_client_tools 找到它，由网关本地应答，不多一次模型往返。",
+      },
+      { term: "1:1 直通", text: "工具按客户端声明一对一挂载，不做虚拟化。" },
+      { term: "桥接提示词", text: "新建会话时追加到系统提示词的编排器契约和桥接规则，告诉模型怎么用这些工具。" },
+    ],
   },
 };
 
@@ -235,10 +264,21 @@ const en: CatalogMessages = {
     eager: "Declared → eager",
     wireSize: "Wire size",
     passthrough: "1:1 direct",
+    modeHint:
+      "Orchestration: which CodeMode orchestrator tool this harness gets (exec, REPL, eval and so on); direct means none.",
+    eagerHint:
+      "Tools the client declares → tools mounted for the model from the start; the rest are folded behind hubs or only in the search index.",
+    hubHint: "Namespace hubs: each folds a group of tools into one, and the model picks a tool with its action argument.",
+    wireHint: "Total size of the tool definitions sent to the model, against the wire budget.",
+    passthroughHint: "Tools are mounted one-to-one as the client declares them, with no virtualization.",
   },
   view: {
-    pick: "Pick a session",
-    pickSub: "Compare how each harness's tools were virtualized.",
+    pick: "All sessions",
+    pickSub: "Compare how each harness's tools were virtualized; click a row to switch to that session.",
+    pickAria: "Pick a session",
+    compareAll: (n) => `Compare all sessions (${n})`,
+    hideAll: "Hide the session list",
+    goneOption: (id) => `${id} (no longer in the pool)`,
     noSessions: "No sessions with tools in the pool",
     noSessionsHint: "Start a conversation that declares tools and its virtualization plan shows up here.",
     unsupported: "session tool catalogs",
@@ -249,6 +289,38 @@ const en: CatalogMessages = {
     failed: (error) => `Could not load the tool catalog: ${error}`,
     unknownError: "unknown error",
     retry: "Retry",
+  },
+  glossary: {
+    title: "Terms",
+    sub: "The words this page uses.",
+    items: [
+      {
+        term: "CodeMode orchestrator",
+        text: "The model writes a script that chains several tools in one call; the intermediate results stay out of the context.",
+      },
+      {
+        term: "Wire tools",
+        text: "The tool definitions Liftgate actually sends to the model, mounted on the lg MCP server; their size counts against the wire budget.",
+      },
+      {
+        term: "Eager",
+        text: "Tools mounted for the model from the start of the session; the rest are folded behind hubs or only in the search index.",
+      },
+      {
+        term: "Hub",
+        text: "A namespace hub (mcp_lg_ns__*) folds a group of tools into one; the model picks a tool with its action argument.",
+      },
+      { term: "Slack backfill", text: "When the wire budget has room, tools that would be folded are mounted directly instead." },
+      {
+        term: "Search index · 0-RTT",
+        text: "Tools that are not mounted are only in the search index. The model finds them with mcp_lg_search_client_tools, which the gateway answers locally, with no extra model round trip.",
+      },
+      { term: "1:1 direct", text: "Tools are mounted one-to-one as the client declares them, with no virtualization." },
+      {
+        term: "Bridge prompts",
+        text: "The orchestrator contract and bridge rules appended to the system prompt when a session is created, telling the model how to use these tools.",
+      },
+    ],
   },
 };
 

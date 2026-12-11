@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   CalendarDays,
   ChevronLeft,
@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { type DayBar, DayBars, SegmentedBar } from "@/components/charts";
 import { QuotaPanel, QuotaStatus, useQuota } from "@/components/QuotaPanel";
-import { InstanceUsageTable } from "@/components/InstanceUsageTable";
+import { type BreakdownGroup, breakdownGroups, UsageBreakdownTable } from "@/components/UsageBreakdownTable";
 import { Modal } from "@/components/ui/dialog";
 import {
   Button,
@@ -25,7 +25,6 @@ import {
   EmptyState,
   Field,
   Loading,
-  Meter,
   Note,
   Pill,
   Segmented,
@@ -35,7 +34,6 @@ import {
   tabPanelProps,
   Tag,
   Unsupported,
-  Usd,
 } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
@@ -62,15 +60,13 @@ import {
   formatUsd,
 } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
-import { cacheShare, totalTokens } from "@/lib/stats";
+import { cacheShare, promptTokens, totalTokens } from "@/lib/stats";
 import type {
   ModelPrice,
   ModelPricingEntry,
-  ModelUsage,
   PricingResponse,
   UsageInterval,
   UsageSeriesResponse,
-  UsageTokens,
 } from "@/types/telemetry";
 import type { ViewProps } from "@/views/types";
 
@@ -123,7 +119,7 @@ function ModelIds({ entry }: { entry: ModelPricingEntry }): React.JSX.Element {
         <Tag key={effort}>{effort}</Tag>
       ))}
       {others.map((id) => (
-        <span key={id} className="lg-num text-[11.5px] text-fg-3">
+        <span key={id} className="lg-num text-[12px] text-fg-3">
           {id}
         </span>
       ))}
@@ -262,111 +258,6 @@ function PriceEditor({
   );
 }
 
-function ModelTable({
-  models,
-  pricing,
-  totalCost,
-  onSetPrice,
-}: {
-  models: ModelUsage[];
-  pricing: Map<string, ModelPricingEntry>;
-  totalCost: number;
-  onSetPrice: (entry: ModelPricingEntry) => void;
-}): React.JSX.Element {
-  const { m } = useI18n();
-  const t = m.usage;
-  const showWrite = models.some((row) => row.tokens.cache_write > 0);
-  const sum = models.reduce<UsageTokens>(
-    (acc, row) => ({
-      input: acc.input + row.tokens.input,
-      cached_input: acc.cached_input + row.tokens.cached_input,
-      cache_write: acc.cache_write + row.tokens.cache_write,
-      output: acc.output + row.tokens.output,
-      thought: acc.thought + row.tokens.thought,
-    }),
-    { input: 0, cached_input: 0, cache_write: 0, output: 0, thought: 0 },
-  );
-  const calls = models.reduce((acc, row) => acc + row.calls, 0);
-
-  return (
-    <div className="lg-table-wrap">
-      <table className="lg-table">
-        <thead>
-          <tr>
-            <th>{t.col.model}</th>
-            <th className="num">{t.col.calls}</th>
-            <th className="num hide-sm">{t.col.input}</th>
-            <th className="num hide-sm">{t.col.cached}</th>
-            {showWrite && <th className="num hide-sm">{t.col.write}</th>}
-            <th className="num hide-sm">{t.col.output}</th>
-            <th className="num">{t.col.total}</th>
-            <th className="num">{t.col.cost}</th>
-            <th className="hide-sm">{t.col.share}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {models.map((row) => {
-            const entry = pricing.get(row.pricing_key);
-            const share = row.cost_usd !== null && totalCost > 0 ? row.cost_usd / totalCost : 0;
-            return (
-              <tr key={row.model_id} data-tone={row.cost_usd === null ? "warn" : undefined}>
-                <td className="text-[12px]">
-                  <div className="lg-num text-fg">{row.model_id}</div>
-                  {entry?.label && <div className="text-[11.5px] text-fg-4">{entry.label}</div>}
-                </td>
-                <td className="num">
-                  {formatNumber(row.calls)}
-                  {row.auxiliary_calls > 0 && (
-                    <span className="text-fg-4" title={t.auxiliaryCalls(formatNumber(row.auxiliary_calls))}>
-                      {" "}
-                      · {formatNumber(row.auxiliary_calls)}
-                    </span>
-                  )}
-                </td>
-                <td className="num hide-sm">{formatCompact(row.tokens.input)}</td>
-                <td className="num hide-sm">{formatCompact(row.tokens.cached_input)}</td>
-                {showWrite && <td className="num hide-sm">{formatCompact(row.tokens.cache_write)}</td>}
-                <td className="num hide-sm">{formatCompact(row.tokens.output)}</td>
-                <td className="num">{formatCompact(totalTokens(row.tokens))}</td>
-                <td className="num whitespace-nowrap">
-                  {row.cost_usd === null && entry ? (
-                    <button type="button" className="lg-link" onClick={() => onSetPrice(entry)}>
-                      {t.setPrice}
-                    </button>
-                  ) : (
-                    <Usd value={row.cost_usd} unpricedHint />
-                  )}
-                </td>
-                <td className="hide-sm min-w-[120px]">
-                  <div className="flex items-center gap-2">
-                    <div className="flex-1">
-                      <Meter ratio={share} label={t.col.share} />
-                    </div>
-                    <span className="lg-num w-10 text-right text-[11.5px] text-fg-3">{formatPct(share)}</span>
-                  </div>
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-        <tfoot>
-          <tr>
-            <td className="font-medium text-fg">{t.totalRow}</td>
-            <td className="num font-medium">{formatNumber(calls)}</td>
-            <td className="num hide-sm">{formatCompact(sum.input)}</td>
-            <td className="num hide-sm">{formatCompact(sum.cached_input)}</td>
-            {showWrite && <td className="num hide-sm">{formatCompact(sum.cache_write)}</td>}
-            <td className="num hide-sm">{formatCompact(sum.output)}</td>
-            <td className="num font-medium">{formatCompact(totalTokens(sum))}</td>
-            <td className="num font-semibold text-fg">{formatUsd(totalCost)}</td>
-            <td className="hide-sm" />
-          </tr>
-        </tfoot>
-      </table>
-    </div>
-  );
-}
-
 function PricingTable({
   pricing,
   onEdit,
@@ -405,9 +296,9 @@ function PricingTable({
                       <Pill tone="warn">{t.noPrice}</Pill>
                     )}
                   </div>
-                  {entry.label && <div className="lg-num text-[11.5px] text-fg-4">{entry.key}</div>}
+                  {entry.label && <div className="lg-num text-[12px] text-fg-4">{entry.key}</div>}
                   {next && (
-                    <div className="mt-0.5 text-[11.5px] text-warn">
+                    <div className="mt-0.5 text-[12px] text-warn">
                       {t.upcoming(
                         dayKey(next.effective_from_unix_ms),
                         formatPrice(next.price.input),
@@ -773,6 +664,8 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
   } | null>(null);
   const [editing, setEditing] = useState<ModelPricingEntry | null>(null);
   const [banner, setBanner] = useState<Banner>(null);
+  const [group, setGroup] = useState<BreakdownGroup | null>(null);
+  const pricingRef = useRef<HTMLDivElement>(null);
 
   const pricing =
     override && override.key === key && pricingResource.data === override.base
@@ -806,9 +699,7 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
   const dim = stale ? "opacity-60 transition-opacity" : undefined;
 
   let costFoot: React.ReactNode = <span>{t.since(formatDateTime(since))}</span>;
-  if (totals && totals.unpriced_calls > 0) {
-    costFoot = <span className="text-warn">{t.unpricedCalls(formatNumber(totals.unpriced_calls))}</span>;
-  } else if (totals && period.day !== null) {
+  if (totals && period.day !== null) {
     const before = addDays(period.day, -1);
     const prev = series.data?.intervals.find((day) => day.start_unix_ms === before);
     // The date itself already sits next to the period picker.
@@ -825,9 +716,22 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
         ? t.period.span(formatDayMonth(range?.from ?? today, locale), formatDayMonth(today, locale))
         : null;
 
-  const cacheHit = totals ? cacheShare(totals.tokens) : null;
-  const saved = totals?.cache_savings_usd ?? null;
   const auxiliary = report?.models.reduce((acc, row) => acc + row.auxiliary_calls, 0) ?? 0;
+  // Models with no price in the price book: their calls count, their cost is unknown.
+  // The average cost is over the calls that have a price; the others have no cost to average.
+  const pricedCalls = totals ? totals.calls - totals.unpriced_calls : 0;
+  const unpricedModels = report?.models.filter((row) => row.cost_usd === null).length ?? 0;
+  const providers = report ? (report.providers ?? report.summary.by_provider ?? []) : [];
+  const groups = breakdownGroups(report?.models ?? [], providers);
+  const showGroups = report !== null && report.models.length > 0 && groups.length > 1;
+  // Instance × model when the gateway lists each instance's models, else per model as before.
+  const fallbackGroup: BreakdownGroup = groups.includes("pair")
+    ? "pair"
+    : groups.includes("model")
+      ? "model"
+      : "provider";
+  const shownGroup = group !== null && groups.includes(group) ? group : fallbackGroup;
+  const showPricing = (): void => pricingRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   return (
     <>
@@ -895,22 +799,39 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
               label={t.calls}
               icon={<Coins />}
               value={formatNumber(totals.calls)}
-              foot={<span>{auxiliary > 0 ? t.auxiliaryCalls(formatNumber(auxiliary)) : t.noAuxiliary}</span>}
-            />
-            <Stat
-              label={t.tokens}
-              value={formatCompact(totalTokens(totals.tokens))}
               foot={
-                <span>{totals.calls > 0 ? t.perCall(formatUsd(totals.cost_usd / totals.calls)) : "—"}</span>
+                <span>
+                  {pricedCalls > 0 ? t.perCall(formatUsd(totals.cost_usd / pricedCalls)) : "—"}
+                  {auxiliary > 0 && ` · ${t.auxiliaryCalls(formatNumber(auxiliary))}`}
+                </span>
               }
             />
             <Stat
-              label={t.cacheShare}
-              value={formatPct(cacheHit, 1)}
-              foot={<span>{saved !== null && saved > 0 ? t.saved(formatUsd(saved)) : "—"}</span>}
-            >
-              <Meter ratio={cacheHit ?? 0} label={t.cacheShare} />
-            </Stat>
+              label={t.tokensInOut}
+              value={formatCompact(promptTokens(totals.tokens))}
+              unit={`/ ${formatCompact(totals.tokens.output)}`}
+              foot={<span>{t.cachedInput(formatCompact(totals.tokens.cached_input))}</span>}
+            />
+            <Stat
+              label={t.unpriced}
+              icon={<CircleAlert />}
+              value={
+                <span className={totals.unpriced_calls > 0 ? "text-warn" : undefined}>
+                  {formatNumber(totals.unpriced_calls)}
+                </span>
+              }
+              foot={
+                totals.unpriced_calls > 0 ? (
+                  <span>
+                    {unpricedModels > 0 ? t.unpricedModels(unpricedModels) : t.unpricedSome}{" "}
+                    <span className="text-accent">{t.unpricedSet}</span>
+                  </span>
+                ) : (
+                  <span>{t.unpricedNone}</span>
+                )
+              }
+              onClick={totals.unpriced_calls > 0 ? showPricing : undefined}
+            />
           </StatGrid>
         </div>
       )}
@@ -960,38 +881,41 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
         </Card>
       )}
 
-      {report && (report.providers ?? report.summary.by_provider ?? []).length > 0 && (
-        <Card flush title={t.byProvider} sub={t.byProviderSub} className={dim}>
-          <InstanceUsageTable
-            providers={report.providers ?? report.summary.by_provider ?? []}
-            totalCost={report.summary.cost_usd}
-          />
-        </Card>
-      )}
-
       <Card
         flush
-        title={t.byModel}
-        sub={t.byModelSub}
+        title={t.breakdown}
+        sub={t.breakdownSub}
         className={dim}
         actions={
-          summary.calls > 0 ? (
-            <ConfirmButton
-              label={t.reset}
-              confirmLabel={t.resetConfirm}
-              icon={<RotateCcw />}
-              onConfirm={() => {
-                void client.resetUsage().then(
-                  async () => {
-                    setBanner({ tone: "ok", text: t.resetDone });
-                    await refresh();
-                    usage.reload();
-                    series.reload();
-                  },
-                  (err: unknown) => setBanner({ tone: "err", text: errorMessage(err) }),
-                );
-              }}
-            />
+          showGroups || summary.calls > 0 ? (
+            <>
+              {showGroups && (
+                <Segmented<BreakdownGroup>
+                  value={shownGroup}
+                  onChange={setGroup}
+                  ariaLabel={t.groupAria}
+                  options={groups.map((value) => ({ value, label: t.group[value] }))}
+                />
+              )}
+              {summary.calls > 0 && (
+                <ConfirmButton
+                  label={t.reset}
+                  confirmLabel={t.resetConfirm}
+                  icon={<RotateCcw />}
+                  onConfirm={() => {
+                    void client.resetUsage().then(
+                      async () => {
+                        setBanner({ tone: "ok", text: t.resetDone });
+                        await refresh();
+                        usage.reload();
+                        series.reload();
+                      },
+                      (err: unknown) => setBanner({ tone: "err", text: errorMessage(err) }),
+                    );
+                  }}
+                />
+              )}
+            </>
           ) : undefined
         }
       >
@@ -1006,24 +930,27 @@ function UsagePage({ arg, navigate }: ViewProps): React.JSX.Element {
             <EmptyState icon={<Coins />} title={t.empty} hint={t.emptyHint} />
           )
         ) : (
-          <ModelTable
+          <UsageBreakdownTable
+            group={shownGroup}
             models={report.models}
+            providers={providers}
             pricing={byKey}
-            totalCost={report.summary.cost_usd}
             onSetPrice={setEditing}
           />
         )}
       </Card>
 
-      <Card flush title={t.pricing} sub={pricing ? t.pricingSub(pricing.defaults_as_of) : undefined}>
-        {pricing ? (
-          <PricingTable pricing={pricing} onEdit={setEditing} />
-        ) : pricingResource.status === "error" ? (
-          <FetchError error={pricingResource.error} onRetry={pricingResource.reload} />
-        ) : (
-          <Loading />
-        )}
-      </Card>
+      <div ref={pricingRef} className="scroll-mt-4">
+        <Card flush title={t.pricing} sub={pricing ? t.pricingSub(pricing.defaults_as_of) : undefined}>
+          {pricing ? (
+            <PricingTable pricing={pricing} onEdit={setEditing} />
+          ) : pricingResource.status === "error" ? (
+            <FetchError error={pricingResource.error} onRetry={pricingResource.reload} />
+          ) : (
+            <Loading />
+          )}
+        </Card>
+      </div>
 
       <PriceEditor
         entry={editing}
