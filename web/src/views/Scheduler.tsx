@@ -46,6 +46,8 @@ export function SchedulerView(): React.JSX.Element {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Bumped by every save, so a poll that started earlier cannot overwrite its answer. */
   const serial = useRef(0);
+  /** The gateway client the page is showing now, so a request that outlives a switch publishes nothing. */
+  const live = useRef(client);
 
   const publish = useCallback((report: SchedulerReport) => {
     const received = performance.now();
@@ -55,6 +57,7 @@ export function SchedulerView(): React.JSX.Element {
   }, []);
 
   useEffect(() => {
+    live.current = client;
     setSample(null);
     setFocus("");
     let pending = false;
@@ -97,11 +100,13 @@ export function SchedulerView(): React.JSX.Element {
   const runNow = useCallback(
     async (id: string) => {
       const { run } = await client.runSchedulerJob(id);
+      // The page moved to another gateway while the run started: its rows are not this one's.
+      if (live.current !== client) return run;
       // Show the queued run at once instead of at the next poll.
       const version = ++serial.current;
       try {
         const report = await client.scheduler();
-        if (version === serial.current) publish(report);
+        if (version === serial.current && live.current === client) publish(report);
       } catch {
         /* The next poll brings it. */
       }
