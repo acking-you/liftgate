@@ -6,7 +6,7 @@ import { Dot, EmptyState, Note, Select } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { errorMessage } from "@/lib/api";
 import { type RoutingApi, sessionsReached } from "@/lib/routing";
-import type { Apply, ChangesetSummary, ConfigDiff, DraftDiff, GraphDiff, Overview, ValidationReport } from "@/types/routing";
+import type { Apply, ChangesetSummary, ConfigDiff, DraftDiff, GraphDiff, Issue, Overview, ValidationReport } from "@/types/routing";
 import type { Draft } from "./draft";
 import { authorLabel } from "./labels";
 
@@ -63,24 +63,33 @@ function DraftDiffView({ diff }: { diff: DraftDiff }): React.JSX.Element {
   );
 }
 
-export function Issues({ report, onPick }: { report: ValidationReport; onPick?: (node: string) => void }): React.JSX.Element | null {
+export function Issues({
+  report,
+  onPick,
+  pickable,
+}: {
+  report: ValidationReport;
+  /** Opens what an issue is about. */
+  onPick?: (issue: Issue) => void;
+  /** Which issues `onPick` can open; the rest are plain text. */
+  pickable?: (issue: Issue) => boolean;
+}): React.JSX.Element | null {
   const { m } = useI18n();
   if (report.errors.length === 0 && report.warnings.length === 0) return null;
   const line = (i: ValidationReport["errors"][number]) =>
     [m.routing.issues[i.code] ?? i.code.replaceAll("_", " "), i.detail, i.route && `route:${i.route}`, i.node].filter(Boolean).join(" · ");
-  // An issue that names a node can select it, when the editor asks.
-  const item = (i: ValidationReport["errors"][number], key: string, tone: "err" | "warn") => {
+  // An issue can open what it is about, when the editor can show it.
+  const item = (i: Issue, key: string, tone: "err" | "warn") => {
     const text = (
       <>
         <Dot tone={tone} /> {line(i)}
       </>
     );
     const color = tone === "err" ? "text-err" : "text-fg-3";
-    const node = i.node;
     return (
       <li key={key} className={`flex items-center gap-2 text-[12.5px] ${color}`}>
-        {onPick && node ? (
-          <button type="button" className="flex items-start gap-2 rounded-md text-left hover:underline" onClick={() => onPick(node)}>
+        {onPick && (pickable?.(i) ?? true) ? (
+          <button type="button" className="flex items-start gap-2 rounded-md text-left hover:underline" onClick={() => onPick(i)}>
             {text}
           </button>
         ) : (

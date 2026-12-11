@@ -50,6 +50,7 @@ import type {
   GraphDiff,
   GraphSummary,
   InstanceView,
+  Issue,
   Op,
   OpEffectView,
   RouteGraph,
@@ -227,9 +228,14 @@ export function GraphEditor({
     if (panel) setInspector("node");
     else setSheetOpen(true);
   };
-  // An issue that names a node selects it.
-  const pickIssue = (id: string): void => {
-    if (targetOf(id)) openNode(id);
+  // An issue that names a node in this graph selects it; one in another graph (the draft can
+  // change several) opens that graph, where node ids may repeat ours.
+  const issueHere = (issue: Issue): boolean => !issue.route || issue.route === graph.id;
+  const pickable = (issue: Issue): boolean => (issueHere(issue) ? !!issue.node && targetOf(issue.node) !== null : panel && !!issue.route);
+  const pickIssue = (issue: Issue): void => {
+    if (!issueHere(issue)) {
+      if (panel && issue.route) go(routingHash("graphs", issue.route));
+    } else if (issue.node && targetOf(issue.node)) openNode(issue.node);
   };
 
   // The selected nodes as a fragment; a paste gives them new ids.
@@ -390,7 +396,7 @@ export function GraphEditor({
     void edit([{ op: "paste", route, library: name, at, axis }]);
   };
 
-  // How each member of a stage shares it: a part of the requests (by weight) or a place in line (in order).
+  // How each member of a stage shares it: a part of the base weights (by weight) or a place in line (in order).
   const shareOf = (pool: RouteNode, list: readonly Member[]): { share: Map<string, number>; order: Map<string, number> } => {
     const share = new Map<string, number>();
     const order = new Map<string, number>();
@@ -409,11 +415,16 @@ export function GraphEditor({
   const issueCount = errors + (draft.view?.report.warnings.length ?? 0);
   const first = stages[0]?.node;
   const empty = stages.length === 1 && first?.kind === "pool" && stageMembers(first, instances).length === 0;
-  // A starting point for an empty graph: set how the first stage picks, then add to it.
+  // A starting point for an empty graph: set how the first stage picks, then add to it. Primary
+  // and fallback also moves a request on to the next member when quota runs out or it is rate
+  // limited: picking in order alone only chooses before the request is sent.
   const startWith = async (select: "weighted" | "priority" | null): Promise<void> => {
     if (!first) return;
-    if (select && first.id && (first.select ?? "weighted") !== select) {
-      const ok = await edit([{ op: "update", route, node: first.id, set: { select } }]);
+    const set: Record<string, unknown> = {};
+    if (select && (first.select ?? "weighted") !== select) set.select = select;
+    if (select === "priority" && !first.failover) set.failover = { errors: ["quota_exhausted", "rate_limited"] };
+    if (first.id && Object.keys(set).length > 0) {
+      const ok = await edit([{ op: "update", route, node: first.id, set }]);
       if (!ok) return;
     }
     setPicker({ stage: first, replace: null });
@@ -468,7 +479,7 @@ export function GraphEditor({
           </div>
         )}
         {draft.error && <Note tone="err">{draft.error}</Note>}
-        {!panel && draft.view && <Issues report={draft.view.report} onPick={pickIssue} />}
+        {!panel && draft.view && <Issues report={draft.view.report} onPick={pickIssue} pickable={pickable} />}
 
         {empty ? (
           <div className="flex flex-col items-center gap-4 rounded-2xl border border-dashed border-line px-4 py-10 text-center">
@@ -806,7 +817,7 @@ export function GraphEditor({
                 (draft.view && issueCount > 0 ? (
                   <>
                     <p className="m-0 text-[12px] text-fg-3">{w.issuesHint}</p>
-                    <Issues report={draft.view.report} onPick={pickIssue} />
+                    <Issues report={draft.view.report} onPick={pickIssue} pickable={pickable} />
                   </>
                 ) : (
                   <p className="m-0 text-[12.5px] text-fg-3">{w.noIssues}</p>

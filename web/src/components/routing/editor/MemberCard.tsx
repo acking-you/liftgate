@@ -64,7 +64,10 @@ function OrderBadge({ order }: { order: number | undefined }): React.JSX.Element
   );
 }
 
-/** The share of a stage's requests a member gets, as a bar and a percentage. */
+/**
+ * A member's part of its stage's base weights, as a bar and a percentage. It is the configured
+ * split, not traffic: the requested model, per-model weights and cooldowns decide what it gets.
+ */
 function ShareBar({ share }: { share: number | undefined }): React.JSX.Element | null {
   const { m } = useI18n();
   if (share === undefined) return null;
@@ -74,15 +77,15 @@ function ShareBar({ share }: { share: number | undefined }): React.JSX.Element |
       <span className="h-1 flex-1 overflow-hidden rounded-full bg-sunken">
         <span className="block h-full rounded-full bg-accent-solid" style={{ width: `${pct}%` }} />
       </span>
-      <span className="lg-num w-9 text-right text-[11px] text-fg-3">{pct}%</span>
+      <span className="lg-num shrink-0 text-right text-[11px] text-fg-3">{m.routing.workspace.weightSplit(pct)}</span>
     </span>
   );
 }
 
 /**
  * One member: an instance, another graph in place, or a group (collapsed or open). `share` is
- * the part of the stage's requests it gets (stages that split by weight); `order` its place in
- * a stage that picks in order.
+ * its part of the stage's base weights (stages that split by weight); `order` its place in a
+ * stage that picks in order.
  */
 export function MemberCard({
   member,
