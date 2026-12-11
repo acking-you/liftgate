@@ -40,6 +40,7 @@ export function NodeSheet({
   onEditFailover,
   onSaveFragment,
   onOpenGraph,
+  inline = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -55,7 +56,9 @@ export function NodeSheet({
   onSaveFragment: (node: RouteNode) => void;
   /** Opens the graph a graph node stands for. */
   onOpenGraph: (route: string) => void;
-}): React.JSX.Element {
+  /** Shown in place, in the editor's side panel, instead of a sheet over the page. */
+  inline?: boolean;
+}): React.JSX.Element | null {
   const { m } = useI18n();
   const t = m.routing.node;
   const node = target?.node;
@@ -69,8 +72,11 @@ export function NodeSheet({
   const route = graph.id;
   const stages = stagesOf(graph);
 
-  if (node && loadedFor !== (node.id ?? "")) {
-    setLoadedFor(node.id ?? "");
+  // The form follows the node: another node, or new stored values for the fields it edits (an
+  // undo, say), so a save never writes back values the draft has left. Other edits keep what was typed.
+  const loadKey = `${node?.id ?? ""}@${JSON.stringify([node?.weight, node?.models, node?.model_weights])}`;
+  if (node && loadedFor !== loadKey) {
+    setLoadedFor(loadKey);
     setWeight(node.weight !== undefined ? String(node.weight) : "");
     const only = node.models?.only ?? [];
     const except = node.models?.except ?? [];
@@ -183,17 +189,24 @@ export function NodeSheet({
     label: mm.node.instance ?? (mm.node.route ? "route:" + mm.node.route : mm.node.id ?? ""),
     node: mm.auto || mm.node.kind !== "instance" ? null : mm.node,
   }));
-  return (
-    <Sheet
-      open={open}
-      onOpenChange={onOpenChange}
-      size={poolTab === "coverage" && node?.kind === "pool" ? "wide" : undefined}
-      title={
-        <>
-          {title} <span className="lg-num text-fg-3">{node?.instance ?? node?.route ?? node?.id}</span>
-        </>
-      }
-    >
+  const poolCoverage = (
+    <Coverage
+      api={api}
+      draft={draft}
+      graph={graph}
+      columns={columns}
+      by={{ members: members.map((mm) => mm.node) }}
+      sessionScope={sessionScope}
+      onEdit={onEdit}
+    />
+  );
+  const heading = (
+    <>
+      {title} <span className="lg-num text-fg-3">{node?.instance ?? node?.route ?? node?.id}</span>
+    </>
+  );
+  const body = (
+    <>
       {node && node.kind === "instance" && (
         <div className="flex flex-col gap-4">
           <label className="flex flex-col gap-1">
@@ -308,16 +321,14 @@ export function NodeSheet({
               { value: "coverage", label: m.routing.graph.coverage },
             ]}
           />
-          {poolTab === "coverage" ? (
-            <Coverage
-              api={api}
-              draft={draft}
-              graph={graph}
-              columns={columns}
-              by={{ members: members.map((mm) => mm.node) }}
-              sessionScope={sessionScope}
-              onEdit={onEdit}
-            />
+          {inline && poolTab === "coverage" && (
+            // The side panel is too narrow for the matrix: it opens wide, over the page.
+            <Sheet open onOpenChange={(o) => !o && setPoolTab("settings")} size="wide" title={heading}>
+              {poolCoverage}
+            </Sheet>
+          )}
+          {poolTab === "coverage" && !inline ? (
+            poolCoverage
           ) : (
             <>
               <div className="flex flex-col gap-1.5">
@@ -440,6 +451,20 @@ export function NodeSheet({
           </div>
         </div>
       )}
+    </>
+  );
+  if (inline) {
+    if (!open || !node) return null;
+    return (
+      <div className="flex flex-col gap-4">
+        <h3 className="m-0 flex flex-wrap items-center gap-2 text-[14px] font-semibold text-fg">{heading}</h3>
+        {body}
+      </div>
+    );
+  }
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange} size={poolTab === "coverage" && node?.kind === "pool" ? "wide" : undefined} title={heading}>
+      {body}
     </Sheet>
   );
 }

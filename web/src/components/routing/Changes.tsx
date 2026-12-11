@@ -6,7 +6,7 @@ import { Dot, EmptyState, Note, Select } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
 import { errorMessage } from "@/lib/api";
 import { type RoutingApi, sessionsReached } from "@/lib/routing";
-import type { Apply, ChangesetSummary, ConfigDiff, DraftDiff, GraphDiff, Overview, ValidationReport } from "@/types/routing";
+import type { Apply, ChangesetSummary, ConfigDiff, DraftDiff, GraphDiff, Issue, Overview, ValidationReport } from "@/types/routing";
 import type { Draft } from "./draft";
 import { authorLabel } from "./labels";
 
@@ -63,23 +63,45 @@ function DraftDiffView({ diff }: { diff: DraftDiff }): React.JSX.Element {
   );
 }
 
-export function Issues({ report }: { report: ValidationReport }): React.JSX.Element | null {
+export function Issues({
+  report,
+  onPick,
+  pickable,
+}: {
+  report: ValidationReport;
+  /** Opens what an issue is about. */
+  onPick?: (issue: Issue) => void;
+  /** Which issues `onPick` can open; the rest are plain text. */
+  pickable?: (issue: Issue) => boolean;
+}): React.JSX.Element | null {
   const { m } = useI18n();
   if (report.errors.length === 0 && report.warnings.length === 0) return null;
   const line = (i: ValidationReport["errors"][number]) =>
     [m.routing.issues[i.code] ?? i.code.replaceAll("_", " "), i.detail, i.route && `route:${i.route}`, i.node].filter(Boolean).join(" · ");
+  // An issue can open what it is about, when the editor can show it.
+  const item = (i: Issue, key: string, tone: "err" | "warn") => {
+    const text = (
+      <>
+        <Dot tone={tone} /> {line(i)}
+      </>
+    );
+    const color = tone === "err" ? "text-err" : "text-fg-3";
+    return (
+      <li key={key} className={`flex items-center gap-2 text-[12.5px] ${color}`}>
+        {onPick && (pickable?.(i) ?? true) ? (
+          <button type="button" className="flex items-start gap-2 rounded-md text-left hover:underline" onClick={() => onPick(i)}>
+            {text}
+          </button>
+        ) : (
+          text
+        )}
+      </li>
+    );
+  };
   return (
     <ul className="m-0 flex list-none flex-col gap-1 p-0">
-      {report.errors.map((i, n) => (
-        <li key={`e${n}`} className="flex items-center gap-2 text-[12.5px] text-err">
-          <Dot tone="err" /> {line(i)}
-        </li>
-      ))}
-      {report.warnings.map((i, n) => (
-        <li key={`w${n}`} className="flex items-center gap-2 text-[12.5px] text-fg-3">
-          <Dot tone="warn" /> {line(i)}
-        </li>
-      ))}
+      {report.errors.map((i, n) => item(i, `e${n}`, "err"))}
+      {report.warnings.map((i, n) => item(i, `w${n}`, "warn"))}
     </ul>
   );
 }
@@ -251,6 +273,8 @@ export function DraftBar({
   const setCommitting = onCommitOpenChange ?? setOwnCommitOpen;
   const view = draft.view;
   const hint = label ?? t.graph.editHint;
+  // The commit dialog checks the draft again; the bar only says how many errors it had.
+  const errors = view?.report.errors.length ?? 0;
   return (
     <>
       {view ? (
@@ -260,6 +284,7 @@ export function DraftBar({
             <span className="font-medium text-fg">{t.graph.draft(view.ops)}</span>
             <span className="text-fg-3">· {t.graph.base(view.base_revision)}</span>
             {view.stale && <span className="text-warn">· {t.changes.stale}</span>}
+            {errors > 0 && <span className="text-err">· {t.workspace.errors(errors)}</span>}
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
             <button type="button" className="lg-btn" data-size="sm" data-variant="ghost" disabled={!view.can_undo || draft.busy} onClick={() => void draft.undo()} title={t.graph.undo}>
