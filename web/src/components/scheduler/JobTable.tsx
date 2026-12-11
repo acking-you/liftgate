@@ -1,15 +1,18 @@
-import type * as React from "react";
-import { useEffect, useRef, useState } from "react";
-import { ChevronRight } from "lucide-react";
-import { Button, Card, Dot, Segmented, Switch, Tag } from "@/components/ui";
+import * as React from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronRight, LoaderCircle, Play } from "lucide-react";
+import { Button, Card, Dot, EmptyState, Segmented, Switch, Tag } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
+import { formatDurationMs } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { Details, Edit, Policy, SchedulerReport } from "@/types/scheduler";
-import { deadlineKind, isProblem, type Job, type JobRow, jobState, outcomeTone, progress, reasonsOf } from "./model";
+import type { SchedulerRunNow } from "@/types/telemetry";
+import { deadlineKind, isOutcome, isProblem, type Job, type JobRow, jobState, outcomeTone, reasonsOf, runDurations } from "./model";
 
-const TONE_TEXT = { ok: "text-fg-3", neutral: "text-fg-3", warn: "text-warn", err: "text-err" } as const;
+const TONE_TEXT = { ok: "text-ok", neutral: "text-fg-3", warn: "text-warn", err: "text-err" } as const;
+const FLASH_TEXT = { ok: "text-fg-3", warn: "text-warn", err: "text-err" } as const;
 
 /** Per-target statuses saved by the updater, in the scheduler's vocabulary. */
 const TARGET_STATUS: Readonly<Record<string, string>> = {
@@ -42,28 +45,6 @@ function Why({ tone, lines }: { tone: ReturnType<typeof outcomeTone>; lines: rea
         </p>
       ))}
     </div>
-  );
-}
-
-function NextRun({ job, time }: { job: Job; time: number }): React.JSX.Element {
-  const { m } = useI18n();
-  const t = m.scheduler;
-  const state = jobState(job);
-  if (state !== "waiting" || job.due === null) {
-    return <span className={cn("text-[12px]", state === "running" ? "text-accent" : "text-fg-3")}>{t.jobs.state[state]}</span>;
-  }
-  const kind = deadlineKind(job);
-  const ratio = progress(job, time) ?? 0;
-  return (
-    <span className="flex min-w-0 flex-col gap-1">
-      <span className="lg-num truncate text-[12px] text-fg-2">
-        {kind && <span className="mr-1.5 text-fg-4">{t.jobs.kind[kind]}</span>}
-        {t.jobs.in(t.span(job.due - time))}
-      </span>
-      <span className="block h-[3px] overflow-hidden rounded-full bg-line" aria-hidden="true">
-        <span className="block h-full rounded-full bg-accent-solid" style={{ width: `${ratio * 100}%` }} />
-      </span>
-    </span>
   );
 }
 
@@ -324,16 +305,43 @@ function JobPanel({
   );
 }
 
-/** Every scheduled job on one line; the selected one opens its schedule, editor and results. */
-export function JobList({
+/** When the job runs next, as a clock time and how long until then. */
+function NextRun({ job, time, whenOf }: { job: Job; time: number; whenOf: (ms: number) => string }): React.JSX.Element {
+  const { m } = useI18n();
+  const t = m.scheduler;
+  const state = jobState(job);
+  if (state !== "waiting" || job.due === null) {
+    return <span className={cn(state === "running" ? "text-accent" : "text-fg-3")}>{t.jobs.state[state]}</span>;
+  }
+  const kind = deadlineKind(job);
+  return (
+    <span className="flex min-w-0 flex-col">
+      <span className="lg-num whitespace-nowrap text-fg">
+        {kind && <span className="mr-1.5 text-fg-4">{t.jobs.kind[kind]}</span>}
+        {whenOf(job.due)}
+      </span>
+      <span className="lg-num whitespace-nowrap text-[12px] text-fg-3">{t.jobs.in(t.span(job.due - time))}</span>
+    </span>
+  );
+}
+
+type Flash = { tone: "ok" | "warn" | "err"; text: string };
+
+/**
+ * One row per job: what it is, when it runs, when next, how its last run went (a failure's
+ * reason in full) and how long it took. A row opens its schedule editor and results.
+ */
+export function JobTable({
   report,
   rows,
   time,
   focus,
   setFocus,
   timeOf,
+  whenOf,
   readOnly,
   onSave,
+  onRun,
 }: {
   report: SchedulerReport;
   rows: readonly JobRow[];
@@ -341,60 +349,179 @@ export function JobList({
   focus: string;
   setFocus: (id: string) => void;
   timeOf: (ms: number) => string;
+  /** A clock time, with the day when it is not today. */
+  whenOf: (ms: number) => string;
   /** Why edits are off, if they are. */
   readOnly: string | null;
   onSave: (edit: Edit) => Promise<void>;
+  onRun: (id: string) => Promise<SchedulerRunNow>;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.scheduler;
   const labelOf = useJobLabel();
-  const list = useRef<HTMLUListElement>(null);
+  const table = useRef<HTMLTableSectionElement>(null);
+  const [starting, setStarting] = useState("");
+  const [flash, setFlash] = useState<{ id: string } & Flash>();
   useEffect(() => {
     if (!focus) return;
-    list.current?.querySelector(`[data-job="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    table.current?.querySelector(`[data-job="${CSS.escape(focus)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [focus]);
+  useEffect(() => {
+    if (!flash) return;
+    const timer = window.setTimeout(() => setFlash(undefined), 6000);
+    return () => window.clearTimeout(timer);
+  }, [flash]);
+  const { events } = report.wheel;
+  // How long each job's newest finished run took, when its start is still in the history.
+  const took = useMemo(() => {
+    const durations = runDurations(events);
+    const out = new Map<string, number>();
+    for (const e of events) {
+      const ms = durations.get(e.seq);
+      if (ms !== undefined) out.set(e.id, ms);
+      else if (isOutcome(e.kind)) out.delete(e.id);
+    }
+    return out;
+  }, [events]);
   const running = rows.filter(([, j]) => j.running !== null).length;
   const queued = rows.filter(([, j]) => j.queued).length;
+  const failing = rows.filter(([, j]) => outcomeTone(j.last) === "err").length;
+
+  const run = async (id: string) => {
+    setStarting(id);
+    setFlash(undefined);
+    try {
+      const result = await onRun(id);
+      setFlash({ id, tone: result === "queued" || result === "pending" ? "ok" : "warn", text: t.jobs.run[result] });
+    } catch (e) {
+      setFlash({ id, tone: "err", text: errorMessage(e) });
+    } finally {
+      setStarting("");
+    }
+  };
+
   return (
-    <Card title={t.jobs.title} sub={t.jobs.sub(rows.length, running, queued)} flush>
-      <ul ref={list} className="m-0 list-none p-0">
-        {rows.map(([id, job]) => {
-          const open = id === focus;
-          const state = jobState(job);
-          const tone = outcomeTone(job.last);
-          const why = isProblem(job.last) ? reasonsOf(job.details) : [];
-          const targets = targetsText(job.details, t.term);
-          return (
-            <li key={id} data-job={id} className="scroll-mt-20 border-t border-line first:border-t-0">
-              <button
-                type="button"
-                aria-expanded={open}
-                onClick={() => setFocus(open ? "" : id)}
-                className="grid w-full grid-cols-[auto_minmax(0,1fr)_minmax(6.5rem,9rem)_minmax(4.5rem,auto)_auto] items-center gap-3 px-4 py-2.5 text-left transition-colors hover:bg-hover aria-expanded:bg-hover"
-              >
-                <Dot tone={state === "running" ? "accent" : state === "paused" ? "neutral" : tone} live={state === "running"} />
-                <span className="min-w-0">
-                  <span className="block truncate text-[13px] font-medium text-fg">{labelOf(id)}</span>
-                  {why.length > 0 && (
-                    <span className={cn("block truncate text-[12px]", TONE_TEXT[tone])} title={why.map(t.reason).join("\n")}>
-                      {t.reason(why[0] ?? "")}
-                    </span>
-                  )}
-                </span>
-                <NextRun job={job} time={time} />
-                <span className={cn("truncate text-right text-[12px]", job.last ? TONE_TEXT[tone] : "text-fg-4")} title={targets || undefined}>
-                  {job.last ? t.term(job.last) : "—"}
-                </span>
-                <ChevronRight
-                  aria-hidden="true"
-                  className={cn("size-3.5 text-fg-4 transition-transform duration-150", open && "rotate-90")}
-                />
-              </button>
-              {open && <JobPanel id={id} job={job} report={report} timeOf={timeOf} readOnly={readOnly} onSave={onSave} />}
-            </li>
-          );
-        })}
-      </ul>
+    <Card title={t.jobs.title} sub={t.jobs.sub(rows.length, running, queued, failing)} flush>
+      {rows.length === 0 ? (
+        <EmptyState title={t.jobs.empty} />
+      ) : (
+        <div className="lg-table-wrap">
+          <table className="lg-table text-[13px]">
+            <thead>
+              <tr>
+                <th>{t.jobs.col.job}</th>
+                <th className="hide-sm">{t.jobs.col.schedule}</th>
+                <th>{t.jobs.col.next}</th>
+                <th>{t.jobs.col.last}</th>
+                <th className="num hide-sm">{t.jobs.col.duration}</th>
+                <th>
+                  <span className="sr-only">{t.jobs.col.actions}</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody ref={table}>
+              {rows.map(([id, job]) => {
+                const open = id === focus;
+                const state = jobState(job);
+                const tone = outcomeTone(job.last);
+                const why = isProblem(job.last) ? reasonsOf(job.details) : [];
+                const targets = targetsText(job.details, t.term);
+                const { period_secs, jitter_secs } = job.policy;
+                const ms = took.get(id);
+                const panelId = `lg-job-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+                const blocked = readOnly ?? (job.policy.enabled ? null : t.jobs.run.paused);
+                const shown = flash?.id === id ? flash : undefined;
+                return (
+                  <React.Fragment key={id}>
+                    <tr
+                      data-job={id}
+                      data-tone={tone === "err" ? "err" : undefined}
+                      className={cn("scroll-mt-20", open && "[&>td]:bg-hover")}
+                    >
+                      <td className="min-w-[11rem]">
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          aria-controls={open ? panelId : undefined}
+                          title={t.jobs.details(labelOf(id))}
+                          onClick={() => setFocus(open ? "" : id)}
+                          className="flex w-full min-w-0 items-center gap-2 rounded-md text-left focus-visible:outline-2 focus-visible:outline-accent-solid"
+                        >
+                          <ChevronRight
+                            aria-hidden="true"
+                            className={cn("size-3.5 flex-none text-fg-4 transition-transform duration-150", open && "rotate-90")}
+                          />
+                          <Dot tone={state === "running" ? "accent" : state === "paused" ? "neutral" : tone} live={state === "running"} />
+                          <span className="min-w-0 truncate font-medium text-fg">{labelOf(id)}</span>
+                        </button>
+                      </td>
+                      <td className="hide-sm text-fg-2">
+                        {job.policy.enabled
+                          ? t.jobs.schedule(t.span(period_secs * 1000), jitter_secs ? t.span(jitter_secs * 1000) : null)
+                          : t.jobs.state.paused}
+                      </td>
+                      <td>
+                        <NextRun job={job} time={time} whenOf={whenOf} />
+                      </td>
+                      <td className="min-w-[12rem]">
+                        {job.last ? (
+                          <span className="flex min-w-0 flex-col">
+                            <span className="flex flex-wrap items-baseline gap-x-2">
+                              <span className={cn("font-medium", TONE_TEXT[tone])}>{t.term(job.last)}</span>
+                              {job.last_at != null && (
+                                <span className="text-[12px] text-fg-4" title={timeOf(job.last_at)}>
+                                  {t.jobs.ago(t.roughSpan(Math.max(0, time - job.last_at)))}
+                                </span>
+                              )}
+                            </span>
+                            {why.length > 0 ? (
+                              <span className={cn("text-[12.5px] [overflow-wrap:anywhere]", TONE_TEXT[tone])}>
+                                {why.map(t.reason).join(" · ")}
+                              </span>
+                            ) : (
+                              targets && <span className="truncate text-[12px] text-fg-3">{targets}</span>
+                            )}
+                          </span>
+                        ) : (
+                          <span className="text-fg-4">{t.jobs.never}</span>
+                        )}
+                      </td>
+                      <td className="num hide-sm">{ms !== undefined ? formatDurationMs(ms) : "—"}</td>
+                      <td className="whitespace-nowrap text-right">
+                        <Button
+                          size="sm"
+                          aria-label={`${t.jobs.runNow}: ${labelOf(id)}`}
+                          title={blocked ?? t.jobs.runNowHint}
+                          disabled={blocked !== null || starting !== "" || state === "running" || state === "queued"}
+                          onClick={() => void run(id)}
+                        >
+                          {starting === id ? <LoaderCircle className="lg-spin" /> : <Play />}
+                          <span className="max-md:hidden">{t.jobs.runNow}</span>
+                        </Button>
+                        <span className="sr-only" aria-live="polite">
+                          {shown?.text ?? ""}
+                        </span>
+                        {shown && (
+                          <span className={cn("mt-1 block max-w-[14rem] whitespace-normal text-left text-[12px]", FLASH_TEXT[shown.tone])} aria-hidden="true">
+                            {shown.text}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                    {open && (
+                      <tr data-detail="true">
+                        <td colSpan={6} id={panelId} style={{ padding: 0 }}>
+                          <JobPanel id={id} job={job} report={report} timeOf={timeOf} readOnly={readOnly} onSave={onSave} />
+                        </td>
+                      </tr>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </Card>
   );
 }

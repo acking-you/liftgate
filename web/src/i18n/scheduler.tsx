@@ -133,25 +133,37 @@ const zh = {
   invalid: "scheduler.json 无效：自动升级、额度预热和设置修改已停用。修复后重启网关。",
   warmupOff: "额度预热已关闭（LIFTGATE_QUOTA_WARMUP=0），额度只在查看时读取。",
   readOnly: "演示数据不可修改",
-  wheel: {
-    title: "时间轮",
-    sub: (levels: number, slots: number, tick: string, workers: number) =>
-      `${levels} 层 · 首层 ${slots} 槽 · 每格 ${tick} · 最多同时执行 ${workers} 个`,
-    settings: "时间轮设置",
-    aria: "时间轮各层与任务所在的槽",
-    perSlot: (span: string) => `${span}/槽`,
-    cursor: "当前位置",
-    upgrade: "升级网关后可查看各层槽位。",
-    focus: (address: string, due: string) => `${address} · ${due}`,
-    route: "入轮后的下移路径",
-    failing: "上次失败",
+  geometry: (levels: number, slots: number, tick: string, workers: number) =>
+    `时间轮 ${levels} 层 · 首层 ${slots} 槽 · 每格 ${tick} · 最多同时执行 ${workers} 个`,
+  day: {
+    yesterday: (time: string) => `昨天 ${time}`,
+    tomorrow: (time: string) => `明天 ${time}`,
+  },
+  status: {
+    running: (n: number) => `${n} 个任务执行中`,
+    next: (job: string, when: string, wait: string) => `下一次：${job} · ${when}（${wait}）`,
+    idle: "没有等待执行的任务",
   },
   jobs: {
     title: "任务",
-    sub: (n: number, running: number, queued: number) =>
-      [`${n} 个`, running ? `${running} 个执行中` : "", queued ? `${queued} 个排队` : ""].filter(Boolean).join(" · "),
+    sub: (n: number, running: number, queued: number, failing: number) =>
+      [`${n} 个`, running ? `${running} 个执行中` : "", queued ? `${queued} 个排队` : "", failing ? `${failing} 个上次失败` : ""]
+        .filter(Boolean)
+        .join(" · "),
+    col: { job: "任务", schedule: "什么时候跑", next: "下次运行", last: "上次结果", duration: "耗时", actions: "操作" },
+    details: (job: string) => `${job}：调度设置和结果`,
+    empty: "调度器里还没有任务。",
     state: { running: "执行中", queued: "排队中", paused: "已暂停", waiting: "" },
     in: (span: string) => `${span}后`,
+    ago: (span: string) => `${span}前`,
+    runNow: "立即运行",
+    runNowHint: "现在就运行一次，下次运行时间不变",
+    run: {
+      queued: "已排队，有空闲的执行位就开始。",
+      pending: "已经在排队或运行。",
+      paused: "这个任务已暂停，先启用它。",
+      unknown: "调度器里没有这个任务。",
+    },
     kind: { retry: "重试", initial: "首次" },
     never: "尚未执行",
     schedule: (period: string, jitter: string | null) => (jitter ? `每 ${period}，另加最多 ${jitter} 随机延迟` : `每 ${period}`),
@@ -189,10 +201,24 @@ const zh = {
     clear: "清除筛选",
     empty: "还没有记录。",
     noFailures: "最近没有失败。",
-    replay: "在时间轮上回放",
+  },
+  timeline: {
+    title: (past: string, next: string) => `过去 ${past}和接下来 ${next}`,
+    range: "时间范围",
+    sub: "每条竖线是一次运行：红色失败，黄色暂缓，浅色是计划中的运行（随机延迟会让实际时间稍晚）。",
+    now: "现在",
+    started: (when: string) => `调度器 ${when} 启动`,
+    rolledOut: (when: string) => `网关只保留最近的调度事件，${when} 之前的运行已滚出（每个任务的上次结果仍会标出）。`,
+    every: (span: string) => `每 ${span}`,
+    planned: (when: string) => `计划 ${when}`,
+    runningSince: (when: string) => `${when} 开始执行`,
+    lane: (job: string, runs: number, failed: number) => `${job}：这段时间 ${runs} 次运行，${failed} 次失败`,
+    select: (job: string) => `在任务表中展开 ${job}`,
+    failures: "失败的运行",
+    noFailures: "这段时间没有失败的运行。",
   },
   settings: {
-    title: "时间轮设置",
+    title: "调度器设置",
     description: "修改刻度或槽数时，所有任务按原截止时间重新放置。",
     tick: "每格时长（毫秒）",
     tickHint: "250–5000",
@@ -213,26 +239,42 @@ const en: SchedulerMessages = {
   invalid: "scheduler.json is invalid, so auto-update, quota warming and edits are off. Repair it and restart the gateway.",
   warmupOff: "Quota warming is off (LIFTGATE_QUOTA_WARMUP=0); quota is read only when viewed.",
   readOnly: "Demo data is read-only",
-  wheel: {
-    title: "Timing wheel",
-    sub: (levels, slots, tick, workers) => `${levels} levels · ${slots} slots on the first · ${tick} per tick · up to ${workers} at once`,
-    settings: "Wheel settings",
-    aria: "Wheel levels and the slot of each job",
-    perSlot: (span) => `${span}/slot`,
-    cursor: "Current position",
-    upgrade: "Update the gateway to see the wheel's slots.",
-    focus: (address, due) => `${address} · ${due}`,
-    route: "Moves since this job was scheduled",
-    failing: "Last run failed",
+  geometry: (levels, slots, tick, workers) =>
+    `Timing wheel: ${levels} levels · ${slots} slots on the first · ${tick} per tick · up to ${workers} at once`,
+  day: {
+    yesterday: (time) => `Yesterday ${time}`,
+    tomorrow: (time) => `Tomorrow ${time}`,
+  },
+  status: {
+    running: (n) => `${n} ${n === 1 ? "job" : "jobs"} running`,
+    next: (job, when, wait) => `Next: ${job} · ${when} (${wait})`,
+    idle: "No job is waiting to run",
   },
   jobs: {
     title: "Jobs",
-    sub: (n, running, queued) =>
-      [`${n} ${n === 1 ? "job" : "jobs"}`, running ? `${running} running` : "", queued ? `${queued} queued` : ""]
+    sub: (n, running, queued, failing) =>
+      [
+        `${n} ${n === 1 ? "job" : "jobs"}`,
+        running ? `${running} running` : "",
+        queued ? `${queued} queued` : "",
+        failing ? `${failing} failed last time` : "",
+      ]
         .filter(Boolean)
         .join(" · "),
+    col: { job: "Job", schedule: "When it runs", next: "Next run", last: "Last result", duration: "Took", actions: "Actions" },
+    details: (job) => `${job}: schedule and results`,
+    empty: "The scheduler has no jobs yet.",
     state: { running: "Running", queued: "Queued", paused: "Paused", waiting: "" },
     in: (span) => `in ${span}`,
+    ago: (span) => `${span} ago`,
+    runNow: "Run now",
+    runNowHint: "Run it once now; the next scheduled run stays",
+    run: {
+      queued: "Queued; it starts as soon as a worker is free.",
+      pending: "Already queued or running.",
+      paused: "This job is paused; enable it first.",
+      unknown: "The scheduler has no such job.",
+    },
     kind: { retry: "Retry", initial: "First" },
     never: "Not run yet",
     schedule: (period, jitter) => (jitter ? `Every ${period}, plus up to ${jitter} at random` : `Every ${period}`),
@@ -270,10 +312,25 @@ const en: SchedulerMessages = {
     clear: "Clear filter",
     empty: "Nothing recorded yet.",
     noFailures: "No failures recently.",
-    replay: "Replay on the wheel",
+  },
+  timeline: {
+    title: (past, next) => `The last ${past} and the next ${next}`,
+    range: "Time range",
+    sub: "Each line is a run: red failed, amber deferred, pale ones are planned (a random delay can make them a little later).",
+    now: "Now",
+    started: (when) => `Scheduler started ${when}`,
+    rolledOut: (when) =>
+      `The gateway keeps only its latest scheduler events, so runs before ${when} have rolled out (each job's last result is still marked).`,
+    every: (span) => `Every ${span}`,
+    planned: (when) => `Planned ${when}`,
+    runningSince: (when) => `Running since ${when}`,
+    lane: (job, runs, failed) => `${job}: ${runs} ${runs === 1 ? "run" : "runs"} in this window, ${failed} failed`,
+    select: (job) => `Open ${job} in the job table`,
+    failures: "Failed runs",
+    noFailures: "No failed runs in this window.",
   },
   settings: {
-    title: "Wheel settings",
+    title: "Scheduler settings",
     description: "Changing the tick or slot count re-places every job by its original deadline.",
     tick: "Tick length (ms)",
     tickHint: "250–5000",

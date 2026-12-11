@@ -767,13 +767,15 @@ as diffs, gateway-local 0-RTT replies and preflight rejections included), each
 session's tool catalog (how client tools were virtualized onto `lg`, client vs.
 wire definitions, and context composition), opt-in full-context captures, the
 session pool (idle or MCP-suspended sessions can be closed by hand, and the
-Hybrid MCP Tool Bridge and `>=300k` vision offload can be toggled live), the
+Hybrid MCP Tool Bridge and `>=300k` vision offload can be toggled live from its
+settings), the
 providers (each driver's instances wired from the gateway with
 their live requests, readiness, sign-in, forks that share an account,
 connectivity tests, quota, the default provider and the optimization policy; the
 model catalog and outbound proxies are tabs of the same page), how recent requests
 were routed, the background scheduler (quota warming, idle-session cleanup and
-auto-update, with next runs and why a run failed) and the last lines of `agy`
+auto-update in one table with next runs, last results and why a run failed, a
+timeline of recent and planned runs, and **Run now**) and the last lines of `agy`
 stderr (on the session pool page, when there are any). A usage view prices every request
 from its model's API price (defaults follow each provider's published standard
 price and can be overridden per model) and totals tokens and cost per model, for

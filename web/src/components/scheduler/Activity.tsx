@@ -25,7 +25,7 @@ export function Activity({
 }: {
   wheel: Wheel;
   focus: string;
-  /** A row was chosen: select its job and replay its move, if it has one. */
+  /** A row was chosen: select its job. */
   onSelect: (event: SchedulerEvent) => void;
   labelOf: (id: string) => string;
   timeOf: (ms: number) => string;
@@ -90,7 +90,6 @@ export function Activity({
                 <button
                   type="button"
                   onClick={() => onSelect(e)}
-                  title={moved ? t.activity.replay : undefined}
                   className={cn(
                     "grid w-full grid-cols-[4.25rem_minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-left text-[12.5px] transition-colors hover:bg-hover sm:grid-cols-[4.75rem_minmax(7rem,13rem)_minmax(0,1fr)_auto]",
                     e.id !== "" && e.id === focus && "bg-hover",
