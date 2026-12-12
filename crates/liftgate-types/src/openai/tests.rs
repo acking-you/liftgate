@@ -146,7 +146,8 @@ fn agents_sdk_responses_bodies_are_accepted() -> Result<(), Box<dyn std::error::
                 "role": "user",
                 "content": [
                     { "type": "input_text", "text": "What is in this picture?" },
-                    { "type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo=", "detail": "auto" }
+                    { "type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgo=", "detail": "auto" },
+                    { "type": "input_image", "image_url": "data:image/png;base64,/9j/4AAQSkZJRgAB" }
                 ]
             },
             {
@@ -178,8 +179,13 @@ fn agents_sdk_responses_bodies_are_accepted() -> Result<(), Box<dyn std::error::
     };
     assert!(parts().any(|part| matches!(
         part,
-        CanonicalPart::ImageBase64 { media_type, data }
+        CanonicalPart::ImageBase64 { media_type, data, .. }
             if media_type == "image/png" && data == "iVBORw0KGgo="
+    )));
+    assert!(parts().any(|part| matches!(
+        part,
+        CanonicalPart::ImageBase64 { media_type, data, .. }
+            if media_type == "image/jpeg" && data == "/9j/4AAQSkZJRgAB"
     )));
     assert!(parts().any(|part| matches!(
         part,

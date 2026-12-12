@@ -509,7 +509,10 @@ for raw in sys.stdin:
                     json!({
                         "model": "gpt-5.4",
                         "stream": false,
-                        "input": "Inspect README.md",
+                        "input": [{"role":"user","content":[
+                            {"type":"input_text","text":"Inspect README.md"},
+                            {"type":"input_image","image_url":"data:image/png;base64,/9j/4AAQSkZJRgAB"}
+                        ]}],
                         "tools": [{
                             "type": "function",
                             "name": "read_file",
@@ -567,6 +570,11 @@ for raw in sys.stdin:
         .expect("capture io")
         .expect("turn 1 capture")
         .payload;
+    assert!(c1.request.messages.iter().flat_map(|m| &m.parts).any(|p| matches!(
+        p,
+        liftgate_types::telemetry::CapturedFullPart::Image { media_type, declared_media_type, .. }
+            if media_type == "image/jpeg" && declared_media_type.as_deref() == Some("image/png")
+    )));
     let h1 = c1
         .provider_host_prompt
         .expect("turn 1 codex-app-server host prompt trace");

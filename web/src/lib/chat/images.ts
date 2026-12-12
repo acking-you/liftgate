@@ -16,6 +16,18 @@ export function isChatImage(file: File): boolean {
   return ACCEPTED.has(file.type);
 }
 
+// Clipboard adapters sometimes label re-encoded JPEG bytes as PNG. Use the
+// binary header for both preview and wire data without reading the file twice.
+async function imageType(file: File): Promise<string> {
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const prefix = String.fromCharCode(...header);
+  if (prefix.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (prefix.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (prefix.startsWith("GIF87a") || prefix.startsWith("GIF89a")) return "image/gif";
+  if (prefix.startsWith("RIFF") && prefix.slice(8) === "WEBP") return "image/webp";
+  return file.type;
+}
+
 function readDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -47,7 +59,8 @@ export function dataUrlBytes(dataUrl: string): number {
  * to a 2048px edge (and re-encoded as JPEG unless they are PNGs that stay small).
  */
 export async function readChatImage(file: File): Promise<ChatImage> {
-  const original = await readDataUrl(file);
+  const type = await imageType(file);
+  const original = await readDataUrl(type === file.type ? file : file.slice(0, file.size, type));
   const image = await loadImage(original);
   const width = image.naturalWidth;
   const height = image.naturalHeight;
@@ -55,9 +68,9 @@ export async function readChatImage(file: File): Promise<ChatImage> {
   const name = file.name || "image";
   const fits = Math.max(width, height) <= MAX_EDGE;
   // GIFs within the edge keep their frames up to a size; past it they go as a still.
-  const keep = file.type === "image/gif" ? KEEP_GIF_BYTES : KEEP_BYTES;
+  const keep = type === "image/gif" ? KEEP_GIF_BYTES : KEEP_BYTES;
   if (fits && file.size <= keep) {
-    return { id, mediaType: file.type, dataUrl: original, name, bytes: file.size, width, height };
+    return { id, mediaType: type, dataUrl: original, name, bytes: file.size, width, height };
   }
   const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
   const w = Math.max(1, Math.round(width * scale));
@@ -67,12 +80,12 @@ export async function readChatImage(file: File): Promise<ChatImage> {
   canvas.height = h;
   const context = canvas.getContext("2d");
   if (!context) {
-    return { id, mediaType: file.type, dataUrl: original, name, bytes: file.size, width, height };
+    return { id, mediaType: type, dataUrl: original, name, bytes: file.size, width, height };
   }
   context.drawImage(image, 0, 0, w, h);
   let mediaType = "image/png";
   let dataUrl = canvas.toDataURL(mediaType);
-  if (file.type !== "image/png" || dataUrlBytes(dataUrl) > KEEP_BYTES) {
+  if (type !== "image/png" || dataUrlBytes(dataUrl) > KEEP_BYTES) {
     mediaType = "image/jpeg";
     // JPEG has no alpha: paint transparent areas white rather than black.
     context.globalCompositeOperation = "destination-over";

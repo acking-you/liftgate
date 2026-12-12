@@ -1506,7 +1506,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Settings,
             Immediate,
             "Local dashboard assistant",
-            "Same-origin loopback dashboard only. Discover local harnesses, stream a turn or decide one pending proposal.",
+            "Same-origin loopback dashboard only. Discover local harnesses, stream a native turn or return a requested page of this topic's history.",
         ),
         Body::Document(schema::any_object),
     )),
@@ -1644,7 +1644,7 @@ static OPERATIONS: &[Operation] = &[
         Tag::Telemetry,
         Read,
         "Captured contexts",
-        "Full-context and failed-turn captures.",
+        "Full-context and failed-turn captures, newest first. Use a task_id from this index to inspect a turn.",
     ),
     with_params(
         op(

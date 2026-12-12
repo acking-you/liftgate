@@ -69,6 +69,7 @@ pub(super) fn launch_env_set(
 
 pub(super) fn command_from_terminal_spec(spec: &TerminalLaunchSpec) -> Command {
     let mut cmd = Command::new(&spec.program);
+    cmd.env_remove("LG_ASSISTANT_SEGMENT");
     cmd.args(&spec.args);
     if let Some(ref cwd) = spec.cwd {
         cmd.current_dir(cwd);

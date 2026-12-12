@@ -14,6 +14,8 @@ export type Memory = {
 export type Turn = Selection & {
   id: string;
   at: number;
+  segment?: string;
+  resumed?: boolean;
   user: string;
   answer: string;
   evidence: Evidence[];
@@ -21,9 +23,15 @@ export type Turn = Selection & {
   actions: { tool: string; status?: number; awaiting?: boolean }[];
   error?: string;
 };
-export type Topic = { id: string; title: string; turns: Turn[] };
+export type Topic = {
+  id: string;
+  title: string;
+  turns: Turn[];
+  selection?: Selection & { segment: string };
+};
 export type Workspace = Selection & {
   revision: number;
+  nativeAccess?: boolean;
   topics: Topic[];
   active: string;
   memory: Memory[];
@@ -109,22 +117,44 @@ export function activeMemories(data: Workspace): Memory[] {
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated);
 }
 
-/** A new process receives only this topic's recent visible text, active notes and
- * the current explicit attachments. Never re-send historical attachments or tool bodies. */
-export function buildPrompt(topic: Topic, memory: Memory[], user: string, evidence: Evidence[]): string {
-  const size = (value: string) => new TextEncoder().encode(value).length;
-  const now = { preferences: memory.map((item) => item.text), evidence, user };
-  let budget = 120 * 1024 - size(JSON.stringify(now));
-  if (budget < 0) throw new Error("prompt_limit");
-  const recent = [];
-  for (const turn of topic.turns.slice(-12).reverse()) {
-    if (turn.error) continue;
-    const item = { user: turn.user, assistant: turn.answer, harness: turn.harness, model: turn.model };
-    budget -= size(JSON.stringify(item));
-    if (budget < 0) break;
-    recent.unshift(item);
+/** The CLI resumes its own transcript. Only the new turn enters its prompt. */
+export function buildPrompt(memory: Memory[], user: string, evidence: Evidence[], previous: number): string {
+  const prompt = JSON.stringify({
+    preferences: memory.map((item) => item.text),
+    evidence,
+    earlierTurnsAvailableViaHistory: previous || undefined,
+    user,
+  });
+  if (new TextEncoder().encode(prompt).length > 120 * 1024) throw new Error("prompt_limit");
+  return prompt;
+}
+
+/** Read only the current topic, including legacy messages. Never reattach old evidence,
+ * unrelated imported sessions or the user's disabled memories. */
+export function historyPage(topic: Topic, turn: number | null, offset: number) {
+  const turns = topic.turns;
+  if (!Number.isSafeInteger(offset) || offset < 0) return { error: "Invalid history offset" };
+  if (turn != null) {
+    const entry = turns[turn - 1];
+    if (!entry) return { error: "Unknown turn", total: turns.length };
+    const { user, answer, actions, error, harness, model, at } = entry;
+    const text = JSON.stringify({ user, answer, actions, error });
+    let end = Math.min(text.length, offset + 12000);
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
+    return { turn, at, harness, model, text: text.slice(offset, end), next_offset: end < text.length ? end : null };
   }
-  return JSON.stringify({ recent, ...now });
+  const recent = turns.slice().reverse().slice(offset, offset + 12).map((entry, index) => ({
+    turn: turns.length - offset - index,
+    at: entry.at,
+    harness: entry.harness,
+    model: entry.model,
+    user: entry.user.slice(0, 220),
+    answer: entry.answer.slice(0, 360),
+    error: entry.error,
+  }));
+  return {
+    total: turns.length, turns: recent, next_offset: offset + recent.length < turns.length ? offset + recent.length : null,
+  };
 }
 
 export function download(name: string, text: string) {

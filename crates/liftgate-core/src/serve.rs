@@ -481,6 +481,20 @@ async fn serve_inner(
             })
             .ok()
     });
+    let router = match std::env::current_exe() {
+        Ok(program) => liftgate_server::routes::with_assistant_launcher(
+            router,
+            program,
+            state_paths.root().to_path_buf(),
+        ),
+        Err(error) => {
+            tracing::warn!(
+                ?error,
+                "could not locate the CLI for the dashboard assistant"
+            );
+            router
+        }
+    };
     // Dashboard sign-ins run in this gateway, headless, with the CLI's prompts and links on the
     // page and no terminal window on this host.
     let sign_ins = crate::provider_cmd::GatewaySignIns {

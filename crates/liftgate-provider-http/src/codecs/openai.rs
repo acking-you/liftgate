@@ -56,7 +56,9 @@ pub(super) fn build_openai_responses_request(
                         }));
                     }
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     msg_parts.push(json!({
                         "type": "input_image",
                         "image_url": format!("data:{media_type};base64,{data}"),

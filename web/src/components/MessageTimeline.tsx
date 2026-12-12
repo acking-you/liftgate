@@ -37,7 +37,7 @@ function excerptOf(part: CapturedFullPart): string {
     case "tool_result":
       return part.output.slice(0, 120).replace(/\s+/g, " ");
     case "image":
-      return part.media_type;
+      return part.declared_media_type ? part.declared_media_type + " → " + part.media_type : part.media_type;
   }
 }
 
@@ -92,7 +92,7 @@ function searchableText(part: CapturedFullPart, toolNames: ReadonlyMap<string, s
       text = `${toolNames.get(part.call_id) ?? toolNames.get(stripCallPrefix(part.call_id)) ?? ""}\n${part.call_id}\n${part.output}`;
       break;
     case "image":
-      text = part.media_type;
+      text = excerptOf(part);
       break;
   }
   const lowered = text.toLowerCase();
@@ -180,6 +180,7 @@ function PartView({
       body = (
         <ImagePreview
           mediaType={part.media_type}
+          declaredMediaType={part.declared_media_type}
           data={part.data}
           base64Bytes={part.base64_bytes}
         />

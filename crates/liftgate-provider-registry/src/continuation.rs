@@ -64,9 +64,9 @@ fn scrub_continuation_for_disk(entry: &StoredResponseContinuation) -> StoredResp
                 .parts
                 .iter()
                 .map(|part| match part {
-                    CanonicalPart::ImageBase64 { media_type, data }
-                        if data.len() > MAX_PERSISTED_IMAGE_BASE64_BYTES =>
-                    {
+                    CanonicalPart::ImageBase64 {
+                        media_type, data, ..
+                    } if data.len() > MAX_PERSISTED_IMAGE_BASE64_BYTES => {
                         CanonicalPart::Text(format!(
                             "[omitted persisted image ({media_type}, {} bytes)]",
                             data.len()
@@ -97,9 +97,9 @@ fn estimate_continuation_disk_bytes(entry: &StoredResponseContinuation) -> usize
                 signature,
             } => thinking.len().saturating_add(signature.len()),
             CanonicalPart::RedactedThinking { data } => data.len(),
-            CanonicalPart::ImageBase64 { media_type, data } => {
-                media_type.len().saturating_add(data.len())
-            }
+            CanonicalPart::ImageBase64 {
+                media_type, data, ..
+            } => media_type.len().saturating_add(data.len()),
             CanonicalPart::ToolCall {
                 call_id,
                 name,

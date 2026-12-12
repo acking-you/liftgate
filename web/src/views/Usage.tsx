@@ -53,6 +53,7 @@ import {
 } from "@/lib/days";
 import {
   formatCompact,
+  formatCredits,
   formatDateTime,
   formatNumber,
   formatPct,
@@ -427,11 +428,6 @@ function formatMetric(metric: Metric, value: number): string {
 }
 
 /** The smallest 1-1.5-2-2.5-3-4-5-6-8 × 10ⁿ at or above `value`, for a tidy top gridline. */
-/** Credits arrive in thousandths; show up to three decimals without trailing zeros. */
-function formatCredits(milli: number): string {
-  return (milli / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
-}
-
 function niceCeil(value: number): number {
   if (!(value > 0)) return 0;
   const magnitude = 10 ** Math.floor(Math.log10(value));

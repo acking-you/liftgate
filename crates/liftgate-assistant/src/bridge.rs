@@ -1,5 +1,5 @@
 //! Turn-scoped loopback capability. No client-supplied URL, authentication or routing
-//! header is forwarded. The child never sees the dashboard's key.
+//! header is forwarded to gateway operations. Native model traffic goes through lg.
 
 use std::{
     path::Path,
@@ -11,14 +11,14 @@ use std::{
 };
 
 use axum::{
-    Json, Router,
+    Router,
     body::{Body, to_bytes},
     extract::Request,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::{net::TcpListener, sync::Semaphore};
 use tokio_util::{
     sync::{CancellationToken, DropGuard},
@@ -26,7 +26,7 @@ use tokio_util::{
 };
 use tower::ServiceExt;
 
-use crate::{Assistant, Events, Failure, harness::Harness, tools};
+use crate::{Assistant, Events, Failure, tools};
 
 pub(super) struct Context {
     pub owner: Assistant,
@@ -35,51 +35,44 @@ pub(super) struct Context {
     pub scope: String,
     pub stop: CancellationToken,
     token: String,
-    model: String,
-    harness: Harness,
+    pub results: tokio::sync::Mutex<tools::Results>,
     requests: Semaphore,
-    pub review: Semaphore,
+    pub history: Semaphore,
 }
 
 pub(super) struct Relay {
     state: Arc<Context>,
     endpoint: String,
-    // Cancellation closes the listener, idle connections and outstanding approvals.
+    // Cancellation closes the listener, idle connections and in-flight reads.
     _shutdown: DropGuard,
     _server: TaskTracker,
 }
 
 impl Relay {
-    pub async fn start(
-        owner: &Assistant,
-        harness: Harness,
-        model: &str,
-        events: &Events,
-    ) -> Result<Self, Failure> {
+    pub async fn start(owner: &Assistant, scope: String, events: &Events) -> Result<Self, Failure> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
-        let endpoint = format!("http://{}", listener.local_addr()?);
+        let endpoint = format!("http://{}/mcp", listener.local_addr()?);
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(|_| Failure::Supervision)?;
         let token = u128::from_ne_bytes(bytes);
-        let turn = uuid::Uuid::new_v4().simple().to_string();
         let stop = CancellationToken::new();
         let state = Arc::new(Context {
             owner: owner.clone(),
             events: events.clone(),
             ready: AtomicBool::new(false),
-            scope: format!("{}/{turn}", harness.id()),
+            scope,
             stop: stop.clone(),
             token: format!("{token:032x}"),
-            model: model.to_owned(),
-            harness,
+            results: tokio::sync::Mutex::default(),
             requests: Semaphore::new(8),
-            review: Semaphore::new(1),
+            history: Semaphore::new(1),
         });
         let weak = Arc::downgrade(&state);
         let shutdown = stop.clone().drop_guard();
         let server = TaskTracker::new();
         server.spawn(async move {
-            let app = Router::new().fallback(post(move |request| incoming(weak.clone(), request)));
+            let app =
+                Router::new().route("/mcp", post(move |request| incoming(weak.clone(), request)));
             let _ = axum::serve(listener, app)
                 .with_graceful_shutdown(stop.cancelled_owned())
                 .await;
@@ -104,6 +97,16 @@ impl Relay {
         let home = home.to_string_lossy();
         if text.contains(&self.state.token) {
             text = text.replace(&self.state.token, "[redacted]");
+        }
+        if let Some(key) = self
+            .state
+            .owner
+            .key
+            .as_deref()
+            .filter(|key| !key.is_empty())
+            && text.contains(key)
+        {
+            text = text.replace(key, "[redacted]");
         }
         if text.contains(home.as_ref()) {
             text = text.replace(home.as_ref(), "[workspace]");
@@ -130,21 +133,7 @@ async fn incoming(weak: Weak<Context>, request: Request) -> Response {
     let Ok(_permit) = ctx.requests.try_acquire() else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let path = request.uri().path().to_owned();
-    let mcp = path == "/mcp";
-    if !mcp
-        && !matches!(
-            (ctx.harness, path.as_str()),
-            (Harness::Codex | Harness::Pi | Harness::Omp, "/v1/responses")
-                | (
-                    Harness::Opencode,
-                    "/v1/messages" | "/v1/messages/count_tokens"
-                )
-        )
-    {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let limit = if mcp { 128 * 1024 } else { 4 * 1024 * 1024 };
+    let limit = 2 * 1024 * 1024;
     let Ok(Ok(raw)) = tokio::time::timeout(
         Duration::from_secs(10),
         to_bytes(request.into_body(), limit),
@@ -153,70 +142,17 @@ async fn incoming(weak: Weak<Context>, request: Request) -> Response {
     else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
-    let Ok(mut message) = serde_json::from_slice::<Value>(&raw) else {
+    let Ok(message) = serde_json::from_slice::<Value>(&raw) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     if ctx.stop.is_cancelled() || ctx.events.is_closed() {
         return StatusCode::GONE.into_response();
     }
-    if mcp {
-        return tools::handle(&ctx, &message).await;
-    }
-    // Only this turn's MCP server should be visible to the model, even when a CLI
-    // advertises other built-in tools in spite of a noninteractive/read-only mode.
-    let Some(body) = message.as_object_mut() else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    body.insert("model".into(), Value::String(ctx.model.clone()));
-    if let Some(offered) = body.get_mut("tools") {
-        let Some(list) = offered.as_array_mut() else {
-            return StatusCode::BAD_REQUEST.into_response();
-        };
-        list.retain_mut(allowed_tool);
-    }
-    if !path.ends_with("/count_tokens") {
-        if !ctx.ready.load(Ordering::Acquire) {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":{"message":"Liftgate MCP not ready"}})),
-            )
-                .into_response();
-        }
-        let _ = ctx.events.try_send(json!({"kind":"working"}));
-    }
-    ctx.forward("POST", &path, Some(&message), None).await
-}
-
-fn allowed_tool(tool: &mut Value) -> bool {
-    let Some(name) = tool.get("name").and_then(Value::as_str) else {
-        return false;
-    };
-    if name == "mcp__liftgate" && tool.get("type").and_then(Value::as_str) == Some("namespace") {
-        let Some(members) = tool.get_mut("tools").and_then(Value::as_array_mut) else {
-            return false;
-        };
-        members.retain(|member| {
-            member
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(tools::allowed)
-        });
-        return !members.is_empty();
-    }
-    name.strip_prefix("mcp__liftgate__")
-        .or_else(|| name.strip_prefix("liftgate_"))
-        .or_else(|| name.strip_prefix("lg_"))
-        .is_some_and(tools::allowed)
+    tools::handle(&ctx, &message).await
 }
 
 impl Context {
-    pub async fn forward(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<&Value>,
-        version: Option<u64>,
-    ) -> Response {
+    pub async fn forward(&self, method: &str, path: &str, body: Option<&Value>) -> Response {
         if self.stop.is_cancelled() || self.events.is_closed() {
             return StatusCode::GONE.into_response();
         }
@@ -229,9 +165,6 @@ impl Context {
             .header("x-liftgate-launch", &self.scope);
         if let Some(key) = self.owner.key.as_deref() {
             builder = builder.header("x-api-key", key);
-        }
-        if let Some(v) = version {
-            builder = builder.header(header::IF_MATCH, format!("\"v{v}\""));
         }
         let payload = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
         let Ok(request) = builder.body(payload) else {
@@ -247,47 +180,44 @@ impl Context {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{http::HeaderMap, routing::get};
-    use std::sync::atomic::AtomicUsize;
+    use axum::{Json, http::HeaderMap, routing::get};
+    use serde_json::json;
     use tokio::sync::mpsc;
 
-    /// Exercise the same JSON-RPC endpoint as the four CLIs, without any local
-    /// installation, model request, file or credential. A proposal is not a write.
+    /// A real JSON-RPC exchange: the CLI has its own token and cannot choose
+    /// the gateway identity or launch, even for a direct change.
     #[tokio::test]
-    async fn reviewed_mcp_calls_are_scoped_single_use_and_bound_to_state()
+    async fn native_mcp_uses_the_gateway_catalog_and_agent_authority()
     -> Result<(), Box<dyn std::error::Error>> {
-        let writes = Arc::new(AtomicUsize::new(0));
-        let revision = Arc::new(AtomicUsize::new(8));
-        let read = Arc::clone(&revision);
-        let changed = Arc::clone(&writes);
-        let gateway = Router::new().route(
-            "/api/telemetry/pricing",
-            get(move || async move {
-                Json(json!({"revision":read.load(Ordering::SeqCst),"entries":[{"key":"demo"}]}))
-            })
-            .post(
-                move |headers: HeaderMap, Json(body): Json<Value>| async move {
-                    assert_eq!(
-                        headers
-                            .get("x-liftgate-client")
-                            .and_then(|h| h.to_str().ok()),
-                        Some("agent")
-                    );
-                    assert_eq!(
-                        headers.get(header::IF_MATCH).and_then(|h| h.to_str().ok()),
-                        Some("\"v9\"")
-                    );
-                    assert_eq!(body, json!({"key":"demo"}));
-                    changed.fetch_add(1, Ordering::SeqCst);
-                    Json(json!({"ok":true}))
-                },
-            ),
-        );
+        let gateway = Router::new()
+            .route("/api/telemetry/pricing", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(headers.get("x-liftgate-client").and_then(|h| h.to_str().ok()),Some("agent"));
+                assert_eq!(headers.get("x-liftgate-launch").and_then(|h| h.to_str().ok()),Some("codex/ltest"));
+                assert_eq!(headers.get("x-api-key").and_then(|h| h.to_str().ok()),Some("fixture"));
+                assert_eq!(body,json!({"key":"demo"}));
+                Json(json!({"applied":true}))
+            }))
+            .route("/api/traces", get(|uri: axum::http::Uri| async move {
+                if uri.query().is_some_and(|query| query.contains("status=rejected")) {
+                    Json(json!([{"id":"tr_2","started_ms":102,"result":{"status":"rejected"}}]))
+                } else {
+                    Json(json!([{"id":"tr_1","task":"t1","started_ms":100}]))
+                }
+            }))
+            .route("/api/telemetry/context-captures",get(|| async {
+                Json(json!({"records":[{"task_id":"t1","recorded_at_unix_ms":101,"error":"Invalid image"}]}))
+            }))
+            .route("/api/telemetry/context-captures/t1",get(|| async {
+                Json(json!({"record":{"task_id":"t1"},"payload":{
+                    "messages":[{"parts":[{"media_type":"image/jpeg","declared_media_type":"image/png","base64_bytes":1024}]}],
+                    "outbound_acp_prompt_blocks":[{"mime_type":"image/png","data":"/9j/4AAQSkZJRgAB"}
+                ]}}))
+            }));
         let owner = Assistant::new(gateway, Some("fixture".into()));
-        let (send, mut events) = mpsc::channel(8);
-        let relay = Relay::start(&owner, Harness::Codex, "chosen", &send).await?;
-        let invoke = |method: &'static str, name: &'static str| {
-            let msg = json!({"id":1,"jsonrpc":"2.0","method":method,"params":{"name":name,"arguments":{"key":"demo"}}});
+        let (send, _events) = mpsc::channel(16);
+        let relay = Relay::start(&owner, "codex/ltest".into(), &send).await?;
+        let invoke = |method: &'static str, name: &'static str, args: Value| {
+            let msg = json!({"id":1,"jsonrpc":"2.0","method":method,"params":{"name":name,"arguments":args}});
             let request = Request::builder()
                 .uri("/mcp")
                 .method("POST")
@@ -295,75 +225,69 @@ mod tests {
                     header::AUTHORIZATION,
                     format!("Bearer {}", relay.state.token),
                 )
+                .header("x-liftgate-client", "dashboard")
+                .header("x-liftgate-launch", "wrong")
                 .body(Body::from(msg.to_string()));
             let weak = Arc::downgrade(&relay.state);
-            async move { Ok::<_, axum::http::Error>(incoming(weak, request?).await) }
-        };
-        let denied = incoming(
-            Arc::downgrade(&relay.state),
-            Request::builder()
-                .uri("/mcp")
-                .header("x-api-key", "fixture")
-                .body(Body::empty())?,
-        )
-        .await;
-        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
-        let list = to_bytes(invoke("tools/list", "").await?.into_body(), 512 * 1024).await?;
-        let visible = std::str::from_utf8(&list)?;
-        assert!(visible.contains("liftgate_pricing_set"));
-        assert!(visible.contains("cached_input") && visible.contains("cache_write"));
-        assert!(!visible.contains("liftgate_provider_remove"));
-        assert!(!visible.contains(&relay.state.token));
-        assert_eq!(
-            events.recv().await.ok_or("missing ready")?.get("kind"),
-            Some(&json!("ready"))
-        );
-        let refused = to_bytes(
-            invoke("tools/call", "liftgate_provider_remove")
-                .await?
-                .into_body(),
-            4096,
-        )
-        .await?;
-        assert!(
-            serde_json::from_slice::<Value>(&refused)?
-                .get("error")
-                .is_some()
-        );
-        for expected in [403, 412, 200] {
-            let mut call = std::pin::pin!(invoke("tools/call", "liftgate_pricing_set"));
-            let review = tokio::select! {
-                v = events.recv() => v.ok_or("missing review")?,
-                _ = &mut call => return Err("proposal returned without review".into()),
-            };
-            assert_eq!(review.get("kind"), Some(&json!("review")));
-            assert_eq!(review.pointer("/before/entry/key"), Some(&json!("demo")));
-            assert_eq!(writes.load(Ordering::SeqCst), 0);
-            if expected == 412 {
-                revision.fetch_add(1, Ordering::SeqCst);
+            async move {
+                let bytes =
+                    to_bytes(incoming(weak, request?).await.into_body(), 512 * 1024).await?;
+                Ok::<_, Box<dyn std::error::Error>>(serde_json::from_slice::<Value>(&bytes)?)
             }
-            let decision =
-                json!({"action":"decide","id":review.get("id"),"approve":expected != 403})
-                    .to_string();
-            assert_eq!(
-                owner.handle(decision.as_bytes()).await.status(),
-                StatusCode::OK
-            );
-            assert_eq!(
-                owner.handle(decision.as_bytes()).await.status(),
-                StatusCode::CONFLICT
-            );
-            let reply = to_bytes(call.await?.into_body(), 4096).await?;
-            assert_eq!(
-                serde_json::from_slice::<Value>(&reply)?.pointer("/result/isError"),
-                Some(&json!(expected != 200))
-            );
-            assert_eq!(
-                events.recv().await.ok_or("missing outcome")?.get("status"),
-                Some(&json!(expected))
+        };
+        for request in [
+            Request::builder().header("x-api-key", "fixture"),
+            Request::builder()
+                .header("x-api-key", &relay.state.token)
+                .header(header::ORIGIN, "http://localhost"),
+        ] {
+            let denied = incoming(
+                Arc::downgrade(&relay.state),
+                request.uri("/mcp").body(Body::empty())?,
+            )
+            .await;
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        }
+        let list = invoke("tools/list", "", json!({})).await?;
+        let names = list
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .ok_or("missing tools")?;
+        for op in liftgate_api_catalog::operations()
+            .iter()
+            .filter(|op| op.tool)
+        {
+            assert!(
+                names
+                    .iter()
+                    .any(|entry| entry.get("name").and_then(Value::as_str)
+                        == Some(op.tool_name().as_str()))
             );
         }
-        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert!(!list.to_string().contains(&relay.state.token));
+        let diagnosis = invoke("tools/call", "liftgate_diagnose", json!({})).await?;
+        assert_eq!(
+            diagnosis.pointer("/result/structuredContent/recent/requests/0/trace_id"),
+            Some(&json!("tr_1"))
+        );
+        assert_eq!(
+            diagnosis.pointer("/result/structuredContent/capture/images/0/mismatch"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            diagnosis.pointer("/result/structuredContent/capture/images/1/mismatch"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            diagnosis.pointer("/result/structuredContent/recent/unlinked_traces/0/trace_id"),
+            Some(&json!("tr_2"))
+        );
+        assert!(!diagnosis.to_string().contains("/9j/"));
+        let write = invoke("tools/call", "liftgate_pricing_set", json!({"key":"demo"})).await?;
+        assert_eq!(
+            write.pointer("/result/structuredContent/applied"),
+            Some(&json!(true))
+        );
         Ok(())
     }
 }

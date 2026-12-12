@@ -3,6 +3,7 @@ import { evidence, maxAttachment } from "../src/lib/assistant/evidence";
 import {
   activeMemories,
   buildPrompt,
+  historyPage,
   empty,
   newTopic,
   putTopic,
@@ -43,14 +44,21 @@ test("private attachments and out-of-scope notes stay out of the next harness re
   });
   topic.turns = [turn("codex"), { ...turn("pi"), error: "stopped" }, turn("omp")];
   const current = [{ label: "current", text: "issue" }];
-  const message = JSON.parse(buildPrompt(topic, activeMemories(data), "next", current));
+  const message = JSON.parse(buildPrompt(activeMemories(data), "next", current, topic.turns.length));
   expect(message).toEqual({
-    recent: ["codex", "omp"].map((harness) => ({ harness, model: "test", user: harness, assistant: "ok" })),
+    earlierTurnsAvailableViaHistory: 3,
     preferences: ["here", "global"],
     user: "next",
     evidence: current,
   });
+  // A requested history page includes earlier client text without replaying private attachments.
+  const history = JSON.stringify(historyPage(topic, null, 0));
+  expect(history).toContain("codex");
+  expect(history).toContain("omp");
+  expect(history).not.toContain("old artifact");
+  expect(JSON.stringify(historyPage(topic, 1, 0))).not.toContain("old artifact");
   const next = putTopic(data, newTopic());
+  expect(JSON.stringify(historyPage(topicOf(next), null, 0))).not.toContain("codex");
   expect(activeMemories(next).map((item) => item.text)).toEqual(["global"]);
 });
 

@@ -9,6 +9,7 @@ import {
   Layers,
   MessagesSquare,
   Sparkles,
+  ScrollText,
   TrendingDown,
   Wrench,
 } from "lucide-react";
@@ -19,6 +20,7 @@ import {
   ModelRoute,
   PhasePill,
   TaskActivity,
+  TaskCharge,
   TaskSheet,
   ToolOutcome,
   taskTone,
@@ -663,25 +665,26 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
         {shownTasks.length === 0 ? (
           <EmptyState icon={<Activity />} title={recentTasks.length > 0 ? t.filters.noMatch : t.noRequests} />
         ) : (
-          <div className="lg-table-wrap">
+          <div className="lg-table-wrap lg-requests">
             <table className="lg-table">
               <thead>
                 <tr>
                   <th>{t.col.time}</th>
-                  <th>{t.col.harness}</th>
-                  <th>{t.col.provider}</th>
-                  <th>{t.col.model}</th>
+                  <th>{t.col.harness} / {t.col.provider}</th>
+                  <th>{t.col.model} · {t.sheet.activity}</th>
                   <th className="num">{t.col.hitRate}</th>
-                  <th className="num hide-sm">{t.col.io}</th>
-                  <th className="num hide-sm">{t.col.elapsed}</th>
-                  <th>{t.col.status}</th>
+                  <th className="num">{t.col.io}</th>
+                  <th className="num" title={t.sheet.ttft}>TTFT</th>
+                  <th className="num">{t.col.elapsed}</th>
+                  <th className="num" title={t.col.chargeHint}>{t.sheet.cost}</th>
+                  <th className="num">{t.col.actions}</th>
                 </tr>
               </thead>
               <tbody>
                 {shownTasks.map((task) => {
                   const toolOutcome = outcomes.get(task.task_id);
-                  const hasOutcome =
-                    toolOutcome !== undefined && toolOutcome.failed + toolOutcome.rejected + toolOutcome.waiting > 0;
+                  const hasTools = !!toolSummary && (toolOutcome?.total ?? 0) > 0;
+                  const hasContext = capturedTasks.has(task.task_id);
                   const modelName =
                     task.requested_model === task.resolved_model
                       ? task.resolved_model
@@ -697,10 +700,26 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                         if (ev.key === "Enter") openTask(task);
                       }}
                     >
-                      <td className="lg-num whitespace-nowrap text-[12px] text-fg-3">
-                        {formatClock(task.started_at_unix_ms)}
+                      <td className="lg-req-time">
+                        <span className="lg-num">{formatClock(task.started_at_unix_ms)}</span>
+                        {task.session_id && (
+                          <button
+                            type="button"
+                            className="lg-cellfilter lg-num text-fg-3"
+                            aria-pressed={filter.session === task.session_id}
+                            title={t.filters.sessionHint + " · " + task.session_id}
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              patchFilter({ session: filter.session === task.session_id ? "all" : task.session_id ?? "all" });
+                            }}
+                            onKeyDown={(ev) => ev.stopPropagation()}
+                          >
+                            {shortId(task.session_id)}
+                            {!task.session_reused && <span className="ml-1 text-accent-fg">{t.created}</span>}
+                          </button>
+                        )}
                       </td>
-                      <td className="whitespace-nowrap text-[12px] text-fg-2">
+                      <td className="lg-req-source">
                         <button
                           type="button"
                           className="lg-cellfilter"
@@ -714,13 +733,6 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                         >
                           <HarnessBadge id={task.harness_profile} />
                         </button>
-                        {probeTasks.has(task.task_id) && (
-                          <span className="ml-1.5 inline-flex">
-                            <Tag>{t.probeTag}</Tag>
-                          </span>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap text-[12px] text-fg-2">
                         <button
                           type="button"
                           className="lg-cellfilter"
@@ -734,19 +746,26 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                           <ProviderBadge id={task.provider_id} mode={task.optimization_mode} compact />
                         </button>
                       </td>
-                      {/* One line: a long model route is cut with an ellipsis; the tooltip has it whole. */}
-                      <td className="w-full max-w-0 text-[12px] text-fg" title={modelName}>
-                        <span className="lg-num block truncate">
-                          {task.requested_model !== task.resolved_model && (
-                            <span className="text-fg-3">{task.requested_model} → </span>
-                          )}
-                          {task.resolved_model}
-                        </span>
+                      <td className="lg-req-model">
+                        <span className="lg-num block truncate text-fg" title={modelName}>{modelName}</span>
+                        <div className="mt-1 flex flex-wrap items-center gap-1 empty:hidden">
+                          {probeTasks.has(task.task_id) && <Tag>{t.probeTag}</Tag>}
+                          {task.phase !== "completed" && <PhasePill phase={task.phase} />}
+                          <ToolOutcome counts={toolOutcome} />
+                          <TaskActivity
+                            task={task}
+                            onOpenSpills={
+                              (task.spilled_tool_results ?? 0) > 0 && (toolSummary || hasContext)
+                                ? () => openTaskSpills(task.task_id)
+                                : undefined
+                            }
+                          />
+                        </div>
                       </td>
-                      <td className="num whitespace-nowrap">
+                      <td className="num" data-label={t.col.hitRate}>
                         <HitRate bps={taskHitBps(task)} thresholdBps={thresholdBps} />
                       </td>
-                      <td className="num hide-sm whitespace-nowrap">
+                      <td className="num" data-label={t.col.io}>
                         {task.usage ? (
                           <>
                             {formatNumber(taskPromptTokens(task))}
@@ -757,18 +776,49 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                           <span className="text-fg-4">—</span>
                         )}
                       </td>
-                      <td className="num hide-sm whitespace-nowrap">
+                      <td className="num" data-label="TTFT" title={t.sheet.ttft}>
+                        <Latency ms={task.ttft_ms} kind="ttft" />
+                      </td>
+                      <td className="num" data-label={t.col.elapsed}>
                         <Latency ms={task.elapsed_ms} kind="elapsed" />
                       </td>
-                      <td className="whitespace-nowrap">
-                        {task.phase !== "completed" || hasOutcome ? (
-                          <span className="inline-flex items-center gap-1.5">
-                            {task.phase !== "completed" && <PhasePill phase={task.phase} />}
-                            <ToolOutcome counts={toolOutcome} />
-                          </span>
-                        ) : (
-                          <span className="text-fg-4">—</span>
-                        )}
+                      <td className="num" data-label={t.sheet.cost}>
+                        <TaskCharge task={task} />
+                      </td>
+                      <td className="num lg-req-actions">
+                        <span className="lg-rowacts">
+                          {hasTools && (
+                            <button
+                              type="button"
+                              className="lg-rowact"
+                              title={t.col.toolCalls}
+                              aria-label={t.col.toolCalls}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                navigate("tools", task.task_id);
+                              }}
+                              onKeyDown={(ev) => ev.stopPropagation()}
+                            >
+                              <Wrench />
+                            </button>
+                          )}
+                          {hasContext && (
+                            <button
+                              type="button"
+                              className="lg-rowact"
+                              title={t.col.fullContext}
+                              aria-label={t.col.fullContext}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                navigate("context", task.task_id);
+                              }}
+                              onKeyDown={(ev) => ev.stopPropagation()}
+                            >
+                              <ScrollText />
+                            </button>
+                          )}
+                          {!hasTools && !hasContext && <span className="text-fg-4">—</span>}
+                        </span>
                       </td>
                     </tr>
                   );

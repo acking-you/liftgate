@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.31] - 2026-12-13
+
+### Changed
+
+- **Liftgate Assistant now runs with native permissions.** Enable it once in Assistant settings on the local dashboard. It starts the regular optimized Codex, Pi, Oh My Pi or OpenCode launcher in a persistent Liftgate workspace. Native bypass allows commands and file changes anywhere your account can access, without a prompt per action. The dashboard still requires a local, same-origin connection and gateway authentication. [How sessions and access work](https://github.com/acking-you/liftgate/blob/v0.3.31/docs/assistant-console.zh-CN.md).
+- Keep the native session and routing scope when sending another message or changing models. Switching harnesses prompts before starting another session. The assistant can look up earlier turns of the same topic on demand.
+- The assistant gets the full gateway MCP catalog plus recent failure diagnosis, browser topic history and paged inspection of large results. Attach a page with its address, visible structure and selected request information. Investigate failures without finding a trace ID first.
+- **Recent requests** shows TTFT, duration, tokens, cache hit rate, estimated USD or reported credits, session filters, tool activity and direct links to tool calls and context. Chat, Live and the assistant share GitHub-flavored Markdown. Loading indicators cover first paint, view changes and initial data requests.
+
+### Fixed
+
+- Full context rolls forward in completion order at both storage limits. Old failures and tool errors no longer displace new successful requests. A single oversized record cannot empty the window.
+- Web chat and both gateway protocols check image signatures so JPEG data mislabeled as PNG reaches the provider with the correct type. When the gateway corrects an incoming image, its capture records both types even without preview bytes.
+- The CLI consumes its own `--mcp` option before forwarding arguments to a harness.
+
 ## [0.3.30] - 2026-12-12
 
 ### Added

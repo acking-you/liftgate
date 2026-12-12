@@ -176,6 +176,22 @@ impl<B: AcpBackend> Clone for AppState<B> {
 type InspectLaunchers =
     Arc<dyn Fn(bool) -> Option<liftgate_launcher_history::LauncherInventory> + Send + Sync>;
 
+/// Install the local CLI explicitly. Embedded HTTP servers do not automatically
+/// inherit permission to execute their own program as a Liftgate CLI.
+pub fn with_assistant_launcher(
+    router: Router,
+    program: std::path::PathBuf,
+    root: std::path::PathBuf,
+) -> Router {
+    router.layer(axum::Extension(liftgate_assistant::Launcher {
+        program,
+        root,
+    }))
+}
+
+#[derive(Clone, Copy)]
+struct DashboardEndpoint(std::net::SocketAddr);
+
 /// Only a loopback-bound listener serves local conversation titles or runs the assistant.
 #[derive(Clone, Copy)]
 struct LocalDashboard(bool);
@@ -687,8 +703,19 @@ async fn local_assistant(
     if let Err(error) = check_auth(headers, key) {
         return error.into_openai_response();
     }
+    let Some(launcher) = req
+        .extensions()
+        .get::<liftgate_assistant::Launcher>()
+        .cloned()
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let Some(DashboardEndpoint(endpoint)) = req.extensions().get::<DashboardEndpoint>().copied()
+    else {
+        return forbidden_origin_response();
+    };
     match axum::body::to_bytes(req.into_body(), 256 * 1024).await {
-        Ok(bytes) => assistant.handle(&bytes).await,
+        Ok(bytes) => assistant.handle(launcher, endpoint, &bytes).await,
         Err(_) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
     }
 }
@@ -744,9 +771,10 @@ pub async fn serve_router(
 ) -> std::io::Result<()> {
     use axum::serve::ListenerExt;
 
-    let router = router.layer(axum::Extension(LocalDashboard(
-        listener.local_addr()?.ip().is_loopback(),
-    )));
+    let endpoint = listener.local_addr()?;
+    let router = router
+        .layer(axum::Extension(LocalDashboard(endpoint.ip().is_loopback())))
+        .layer(axum::Extension(DashboardEndpoint(endpoint)));
     let listener = listener.tap_io(|tcp_stream| {
         let _ = tcp_stream.set_nodelay(true);
     });

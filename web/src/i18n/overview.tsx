@@ -95,6 +95,11 @@ const zh = {
     io: "输入 / 输出",
     elapsed: "耗时",
     status: "状态",
+    actions: "查看",
+    credits: (amount: string) => amount + " 积分",
+    toolCalls: "查看本轮工具调用",
+    fullContext: "查看本轮完整上下文",
+    chargeHint: "美元按模型定价估算，积分来自服务商实际报告",
   },
   phase: {
     initializing_session: "初始化会话",
@@ -261,6 +266,11 @@ const en: OverviewMessages = {
     io: "Input / output",
     elapsed: "Duration",
     status: "Status",
+    actions: "Inspect",
+    credits: (amount) => amount + " credits",
+    toolCalls: "Inspect this turn’s tool calls",
+    fullContext: "Open this turn’s full context",
+    chargeHint: "USD is estimated from model pricing. Credits are reported by the provider.",
   },
   phase: {
     initializing_session: "Starting session",

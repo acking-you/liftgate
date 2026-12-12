@@ -1,30 +1,14 @@
-/** Only explicit, human-selected evidence leaves the browser. */
+/** The assistant can request earlier turns of the active topic over its own SSE channel. */
 export type Harness = { id: string; supported: boolean };
 export type Selection = { harness: string; model: string };
 export type Evidence = { label: string; text: string };
-export type Proposal = {
-  kind: "review";
-  id: string;
-  tool: string;
-  effect: string;
-  before: unknown;
-  args: unknown;
-  seconds: number;
-};
-export type Outcome = {
-  kind: "outcome";
-  id: string;
-  tool: string;
-  status: number;
-  awaiting: boolean;
-  after: unknown;
-};
 export type AssistantEvent =
   | { kind: "ready"; count: number }
   | { kind: "working" }
   | { kind: "tool"; tool: string }
-  | Proposal
-  | Outcome
+  | { kind: "session"; resumed: boolean }
+  | { kind: "history"; id: string; turn: number | null; offset: number }
+  | { kind: "outcome"; tool: string; status: number; awaiting: boolean }
   | { kind: "text"; text: string }
   | { kind: "done" }
   | { kind: "error"; code: string };
@@ -47,10 +31,10 @@ export type FailureEntry = {
 export type AssistantApi = {
   inspect: () => Promise<{ harnesses: Harness[] }>;
   run: (
-    turn: Selection & { prompt: string },
+    turn: Selection & { prompt: string; access: "native"; segment: string; resume: boolean },
     signal: AbortSignal,
-    onEvent: (event: AssistantEvent) => void,
+    onEvent: (event: AssistantEvent) => void | Promise<void>,
   ) => Promise<void>;
-  decide: (id: string, approve: boolean) => Promise<{ accepted: boolean }>;
+  history: (id: string, page: unknown, signal: AbortSignal) => Promise<{ accepted: boolean }>;
   failures: () => Promise<{ entries: FailureEntry[] }>;
 };

@@ -146,20 +146,3 @@ export function buildChat(
   }
   return items;
 }
-
-export type ChatSegment = { kind: "text"; text: string } | { kind: "code"; code: string; lang: string };
-
-/** Splits Markdown-style fenced code blocks out of a reply, so they render as code. */
-export function splitFences(text: string): ChatSegment[] {
-  const segments: ChatSegment[] = [];
-  const fence = /^```([\w+-]*)[^\n]*\n([\s\S]*?)(?:^```[ \t]*$|(?![\s\S]))/gm;
-  let last = 0;
-  for (const match of text.matchAll(fence)) {
-    const start = match.index ?? 0;
-    if (start > last) segments.push({ kind: "text", text: text.slice(last, start) });
-    segments.push({ kind: "code", lang: match[1] ?? "", code: (match[2] ?? "").replace(/\n$/, "") });
-    last = start + match[0].length;
-  }
-  if (last < text.length) segments.push({ kind: "text", text: text.slice(last) });
-  return segments.filter((s) => s.kind === "code" || s.text.trim().length > 0);
-}

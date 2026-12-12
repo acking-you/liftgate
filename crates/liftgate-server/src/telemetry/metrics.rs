@@ -222,7 +222,9 @@ pub(super) fn measure_messages(
                     m.reasoning_part_count = m.reasoning_part_count.saturating_add(1);
                     m.reasoning_bytes = m.reasoning_bytes.saturating_add(data.len());
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     has_conversational_part = true;
                     m.image_part_count = m.image_part_count.saturating_add(1);
                     m.image_bytes = m

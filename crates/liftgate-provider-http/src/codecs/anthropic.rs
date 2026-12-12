@@ -114,7 +114,9 @@ pub(super) fn build_anthropic_messages_request(
                         );
                     }
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     push_block(
                         CanonicalRole::User,
                         json!({

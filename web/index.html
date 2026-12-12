@@ -15,6 +15,13 @@
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='t' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23f4f8fe'/%3E%3Cstop offset='1' stop-color='%23dae6f8'/%3E%3C/linearGradient%3E%3ClinearGradient id='b' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%234b91ed'/%3E%3Cstop offset='1' stop-color='%232463bd'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='0.5' y='0.5' width='63' height='63' rx='14' fill='url(%23t)' stroke='%230f1115' stroke-opacity='0.1'/%3E%3Crect x='15' y='28' width='9' height='23' rx='2.5' fill='%2317345f'/%3E%3Crect x='40' y='28' width='9' height='23' rx='2.5' fill='%2317345f'/%3E%3Crect x='10' y='14' width='44' height='8' rx='2.5' fill='url(%23b)'/%3E%3C/svg%3E"
     />
     <style>
+      #lg-boot { position: fixed; inset: 0; display: grid; place-items: center; background: #f5f6f8; }
+      [data-theme="dark"] #lg-boot { background: #14161a; }
+      #lg-boot::after { content: ""; width: 24px; height: 24px; border-radius: 50%; border: 3px solid #4484de35; border-top-color: #4484de; }
+      @media (prefers-reduced-motion: no-preference) {
+        #lg-boot::after { animation: lg-start .8s linear infinite; }
+      }
+      @keyframes lg-start { to { transform: rotate(360deg); } }
       html[data-theme-transition]::view-transition-group(root),
       html[data-theme-transition]::view-transition-old(root),
       html[data-theme-transition]::view-transition-new(root) {
@@ -195,7 +202,7 @@
     </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><div id="lg-boot" role="status" aria-label="Liftgate"></div></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -271,15 +271,13 @@
     margin: 12px 0 0;
   }
   .lg-assistant-intro p,
-  .lg-assistant-page p,
-  .lg-assistant-review p {
+  .lg-assistant-page p {
     margin: 0;
     line-height: 1.65;
     font-size: 13px;
     color: var(--lg-fg-3);
   }
   .lg-assistant-entry,
-  .lg-assistant-review,
   .lg-assistant-page > details {
     background: var(--lg-raised);
     border-radius: 12px;
@@ -294,13 +292,6 @@
   }
   .lg-assistant-page details .lg-assistant-choice {
     margin-top: 8px;
-  }
-  .lg-assistant-review {
-    border-color: var(--lg-accent);
-    margin: 8px 0;
-  }
-  .lg-assistant-review p {
-    margin: 10px 0;
   }
   .lg-assistant :not(.lg-md) > pre {
     background: var(--lg-canvas);

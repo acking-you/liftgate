@@ -260,13 +260,13 @@ function Reader({
   );
 }
 
-/** A client or model switch starts another read-only segment. Returning to a
- * previous client later must never splice its earlier and later responses together. */
+/** Preserve native session boundaries. Legacy turns have no segment id. */
 function segments(topic: Topic) {
   const list: (Transcript & { id: string; model: string; at: number })[] = [];
+  let previousSegment: string | undefined;
   for (const turn of topic.turns) {
     let group = list.at(-1);
-    if (!group || group.harness !== turn.harness || group.model !== turn.model) {
+    if (!group || previousSegment !== turn.segment || group.harness !== turn.harness || (!turn.segment && group.model !== turn.model)) {
       group = {
         id: turn.id,
         model: turn.model,
@@ -277,7 +277,11 @@ function segments(topic: Topic) {
         partial: false,
       };
       list.push(group);
+    } else if (group.model !== turn.model) {
+      group.rows.push({ role: "document", text: group.model + " → " + turn.model });
+      group.model = turn.model;
     }
+    previousSegment = turn.segment;
     group.rows.push({ role: "user", text: turn.user });
     for (const action of turn.actions) {
       const failed = (action.status ?? 200) >= 400;

@@ -76,6 +76,10 @@ pub enum CanonicalPart {
     ImageBase64 {
         media_type: String,
         data: String,
+        /// Capture-only label if the bytes contradicted the incoming MIME.
+        /// Providers and persisted continuations use only the corrected type.
+        #[serde(skip)]
+        declared_media_type: Option<Box<str>>,
     },
     Reasoning(String),
     SignedThinking {
@@ -98,7 +102,41 @@ pub enum CanonicalPart {
     },
 }
 
+/// Identify a base64 image from at most twelve decoded bytes. ACP validates the
+/// binary signature even when a client re-encodes an image but keeps its MIME label.
+#[must_use]
+pub fn image_signature(data: &str) -> Option<&'static str> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut header = [0_u8; 12];
+    let encoded = data.trim_start().as_bytes();
+    let prefix = encoded.get(..16).unwrap_or(encoded);
+    let size = STANDARD.decode_slice(prefix, &mut header).ok()?;
+    let bytes = header.get(..size)?;
+    match bytes {
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        _ if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some("image/png"),
+        _ if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => Some("image/gif"),
+        _ if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => Some("image/webp"),
+        _ => None,
+    }
+}
+
 impl CanonicalPart {
+    pub(crate) fn inline_image(mut media_type: String, data: String) -> Self {
+        let declared_media_type = image_signature(&data)
+            .filter(|actual| *actual != media_type)
+            .map(|actual| {
+                let mut original = std::mem::replace(&mut media_type, actual.to_owned());
+                original.truncate(original.floor_char_boundary(128));
+                original.into_boxed_str()
+            });
+        Self::ImageBase64 {
+            media_type,
+            data,
+            declared_media_type,
+        }
+    }
+
     /// Estimates heap bytes retained by this content part.
     #[must_use]
     pub fn estimated_heap_bytes(&self) -> usize {
@@ -109,7 +147,14 @@ impl CanonicalPart {
                 signature,
             } => thinking.len().saturating_add(signature.len()),
             Self::RedactedThinking { data } => data.len(),
-            Self::ImageBase64 { media_type, data } => media_type.len().saturating_add(data.len()),
+            Self::ImageBase64 {
+                media_type,
+                data,
+                declared_media_type,
+            } => media_type
+                .len()
+                .saturating_add(data.len())
+                .saturating_add(declared_media_type.as_deref().map_or(0, str::len)),
             Self::ToolCall {
                 call_id,
                 name,

@@ -274,6 +274,9 @@ pub struct TaskSnapshot {
     /// Cost of `usage` in USD at the model's price, `None` while unknown or unpriced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// Provider-reported credits in thousandths, independent of token pricing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_milli: Option<std::num::NonZeroU64>,
 }
 
 mod cache;

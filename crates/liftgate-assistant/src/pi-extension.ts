@@ -1,7 +1,6 @@
-// Loaded from the assistant's temporary home by Pi and Oh My Pi. They share
+// Loaded alongside the normal lg pi / lg omp provider extension. They share
 // registerTool but not a common native MCP transport in headless mode.
 export default async function assistant(pi) {
-  pi.registerProvider("agy", JSON.parse(process.env.LG_ASSISTANT_PROVIDER));
   let sequence = 0;
   async function request(method, params, signal) {
     const notification = method.startsWith("notifications/");
@@ -13,7 +12,7 @@ export default async function assistant(pi) {
         Accept: "application/json, text/event-stream",
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: notification ? undefined : ++sequence, method, params }),
-      signal: signal ?? AbortSignal.timeout(10000),
+      signal: signal ?? AbortSignal.timeout(20000),
     });
     if (!reply.ok) throw new Error("Liftgate MCP " + reply.status);
     if (notification) return;

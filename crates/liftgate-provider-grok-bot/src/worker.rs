@@ -1048,9 +1048,9 @@ fn tool_results(delta: &[CanonicalMessage]) -> HashMap<&str, (&str, bool, Vec<Im
                     ));
                     last = Some(call_id.as_str());
                 }
-                CanonicalPart::ImageBase64 { media_type, data }
-                    if message.role == CanonicalRole::User =>
-                {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } if message.role == CanonicalRole::User => {
                     if let Some(entry) = last.and_then(|id| results.get_mut(id)) {
                         entry.2.push(Image {
                             media_type: media_type.clone(),
@@ -1078,12 +1078,12 @@ fn trailing_user_input(delta: &[CanonicalMessage]) -> (Option<String>, Vec<Image
         for part in &message.parts {
             match part {
                 CanonicalPart::Text(text) if !text.trim().is_empty() => notes.push(text.trim()),
-                CanonicalPart::ImageBase64 { media_type, data } if !has_results => {
-                    images.push(Image {
-                        media_type: media_type.clone(),
-                        data_base64: data.clone(),
-                    })
-                }
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } if !has_results => images.push(Image {
+                    media_type: media_type.clone(),
+                    data_base64: data.clone(),
+                }),
                 _ => {}
             }
         }

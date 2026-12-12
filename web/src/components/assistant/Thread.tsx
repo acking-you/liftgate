@@ -1,105 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { ArrowUp, Bookmark, FileText, Paperclip, Square, X } from "lucide-react";
-import { Button, Dot, Note, Pill } from "@/components/ui";
+import { Button, Dot, Note } from "@/components/ui";
 import { CopyButton } from "@/components/CopyButton";
 import { Markdown } from "@/components/chat/Markdown";
 import { useI18n } from "@/lib/i18n";
 import { harnessMeta } from "@/lib/harness";
 import { formatSmartTime } from "@/lib/format";
 import type { AssistantState } from "@/lib/assistant/useAssistant";
-import type { Proposal } from "@/types/assistant";
 import type { Turn } from "@/lib/assistant/workspace";
 import { Portrait } from "./Companion";
-
-const fields = (value: unknown) =>
-  typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-
-/** Use the server's review snapshot, never a possibly stale local price catalog. */
-function PriceChange({ review }: { review: Proposal }) {
-  const { m } = useI18n();
-  const args = fields(review.args);
-  const entry = fields(fields(review.before).entry);
-  const before = fields(entry.custom_price ?? entry.default_price);
-  const next = fields(args.price ?? entry.default_price);
-  const { input, cached, write, output } = m.usage.pcol;
-  const labels = { input, cached_input: cached, cache_write: write, output };
-  const show = (v: unknown) => (typeof v === "number" ? "$" + v : "—");
-  return (
-    <table className="mb-2 w-full table-fixed text-right text-xs">
-      <caption className="pb-2 text-left font-medium">
-        {String(args.key ?? "")} · {args.price == null ? m.usage.editor.restore : m.usage.custom}
-      </caption>
-      <thead className="text-fg-3">
-        <tr>
-          <th className="text-left">{m.usage.pricing}</th>
-          <th>{m.assistant.before}</th>
-          <th>{m.assistant.nextValue}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {Object.entries(labels).map(([key, label]) => (
-          <tr key={key}>
-            <th className="py-1.5 text-left font-normal text-fg-2">{label}</th>
-            <td className="lg-num">{show(before[key])}</td>
-            <td className={before[key] === next[key] ? "lg-num" : "lg-num font-medium text-accent"}>
-              {show(next[key])}
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function Review({ state }: { state: AssistantState }) {
-  const t = useI18n().m.assistant;
-  const { review, pending, decide } = state;
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(timer);
-  }, []);
-  if (!review) return null;
-  const remaining = Math.max(0, Math.ceil((review.expires - now) / 1000));
-  const hint =
-    review.tool === "pricing_set"
-      ? t.pricing
-      : review.effect === "commit"
-        ? t.commit
-        : review.effect === "draft"
-          ? t.draftOnly
-          : t.immediate;
-  return (
-    <div className="lg-assistant-review">
-      <div className="flex flex-wrap items-center gap-2">
-        <Pill tone="warn">{t.review}</Pill>
-        <code>{review.tool}</code>
-        <span className="ml-auto text-xs">{remaining ? remaining + "s" : t.expired}</span>
-      </div>
-      <p>{hint}</p>
-      {review.tool === "pricing_set" && <PriceChange review={review} />}
-      <details className="mb-3" open={review.tool !== "pricing_set"}>
-        <summary className="mb-2 text-xs text-fg-3">{t.raw}</summary>
-        {review.before != null && (
-          <>
-            <strong>{t.before}</strong>
-            <pre>{JSON.stringify(review.before, null, 2)}</pre>
-          </>
-        )}
-        <strong>{t.args}</strong>
-        <pre>{JSON.stringify(review.args, null, 2)}</pre>
-      </details>
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button disabled={!remaining || pending} onClick={() => void decide(false)}>
-          {t.reject}
-        </Button>
-        <Button variant="primary" disabled={!remaining || pending} onClick={() => void decide(true)}>
-          {pending ? t.pending : t.approve}
-        </Button>
-      </div>
-    </div>
-  );
-}
 
 type Tools = { remember: (value: string) => void; issue: (value: string) => void };
 function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: boolean }) {
@@ -125,11 +34,12 @@ function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: 
         <span className="size-2 rounded-full" style={{ background: harnessMeta(turn.harness).color }} />
         <strong>{harnessMeta(turn.harness).label}</strong>
         <span className="lg-clip">{turn.model}</span>
+        {turn.resumed != null && <span>{turn.resumed ? t.resumed : t.fresh}</span>}
         <span className="ml-auto">{formatSmartTime(turn.at)}</span>
       </div>
       {turn.actions.length > 0 && (
         <details className="mb-2 text-xs text-fg-3" open={active || undefined}>
-          <summary>MCP · {turn.actions.length}</summary>
+          <summary>{t.nativeTools} · {turn.actions.length}</summary>
           {turn.actions.map(({ tool, status, awaiting }, i) => (
             <div key={i} className="py-1">
               <code>{tool}</code> ·{" "}
@@ -138,7 +48,7 @@ function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: 
                   {t.waiting} ↗
                 </a>
               ) : status === undefined ? (
-                t.read
+                t.invoked
               ) : status === 403 ? (
                 t.rejected
               ) : status === 412 ? (
@@ -206,7 +116,7 @@ type Props = Tools & {
 export function Thread({ state, configure, remember, issue, attachPage, mini, edit }: Props) {
   const { m } = useI18n();
   const t = m.assistant;
-  const { topic, active, draft, change, notes, configured, busy, review, outcome, stage } = state;
+  const { topic, active, draft, change, notes, configured, busy, stage } = state;
   const area = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -220,8 +130,8 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
   }, [topic?.id, mini, active?.id]);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && (follow.current || review)) el.scrollTop = el.scrollHeight;
-  }, [topic?.id, topic?.turns.length, mini, active, stage, review, outcome]);
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [topic?.id, topic?.turns.length, mini, active, stage]);
   const submit = () => {
     follow.current = true;
     void state.send();
@@ -244,7 +154,7 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
               <h2>{t.start}</h2>
               <p>{t.intro}</p>
               <div className="flex flex-wrap justify-center gap-2">
-                {[t.suggestRoute, t.suggestPrice].map((text) => (
+                {[t.diagnose, t.suggestRoute, t.suggestPrice].map((text) => (
                   <Button
                     key={text}
                     size="sm"
@@ -268,21 +178,12 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
               issue={issue}
             />
           ))}
-          {outcome && outcome.after != null && (
-            <details className="my-2 text-xs text-fg-3">
-              <summary>
-                {t.after} · {outcome.tool}
-              </summary>
-              <pre>{JSON.stringify(outcome.after, null, 2)}</pre>
-            </details>
-          )}
-          {active && !review && (
+          {active && (
             <div className="flex items-center gap-2 py-3 text-xs text-fg-3" role="status">
               <Dot tone="accent" live />
               {!stage ? t.attaching : stage === "ready" ? t.mcp : t.running}
             </div>
           )}
-          {review && <Review key={review.id} state={state} />}
         </div>
       </div>
       <div className="lg-assistant-footer">

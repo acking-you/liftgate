@@ -248,7 +248,9 @@ fn feed_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
                     hasher.update(b"\x1d");
                 }
             }
-            CanonicalPart::ImageBase64 { media_type, data } => {
+            CanonicalPart::ImageBase64 {
+                media_type, data, ..
+            } => {
                 hasher.update(b"img:");
                 hasher.update(media_type.as_bytes());
                 hasher.update(b":");
@@ -309,7 +311,9 @@ fn feed_dialogue_message_hash(hasher: &mut Sha256, msg: &CanonicalMessage) {
                     hasher.update(b"\x1d");
                 }
             }
-            CanonicalPart::ImageBase64 { media_type, data } => {
+            CanonicalPart::ImageBase64 {
+                media_type, data, ..
+            } => {
                 hasher.update(b"img:");
                 hasher.update(media_type.as_bytes());
                 hasher.update(b":");

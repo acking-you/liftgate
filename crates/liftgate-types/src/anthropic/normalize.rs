@@ -170,10 +170,10 @@ pub fn normalize_anthropic_request_with_policy(
                                 && !source.media_type.is_empty()
                                 && !source.data.is_empty()
                             {
-                                parts.push(CanonicalPart::ImageBase64 {
-                                    media_type: source.media_type,
-                                    data: source.data,
-                                });
+                                parts.push(CanonicalPart::inline_image(
+                                    source.media_type,
+                                    source.data,
+                                ));
                             } else {
                                 return Err(ProtocolError::UnsupportedImageUrl);
                             }
@@ -233,10 +233,10 @@ pub fn normalize_anthropic_request_with_policy(
                                                     && !src.media_type.is_empty()
                                                     && !src.data.is_empty()
                                                 {
-                                                    image_parts.push(CanonicalPart::ImageBase64 {
-                                                        media_type: src.media_type,
-                                                        data: src.data,
-                                                    });
+                                                    image_parts.push(CanonicalPart::inline_image(
+                                                        src.media_type,
+                                                        src.data,
+                                                    ));
                                                 } else {
                                                     return Err(ProtocolError::UnsupportedImageUrl);
                                                 }

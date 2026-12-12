@@ -61,6 +61,15 @@ impl ActiveGatewayTarget {
     /// knows the harness and launch of every request, and `/api/sessions/self` finds them.
     #[must_use]
     pub fn with_launch(mut self, harness: &str) -> Self {
+        // An assistant re-enters the CLI on each turn, but its routing session
+        // and MCP calls must use one stable launch for the whole native thread.
+        if let Some(segment) = std::env::var("LG_ASSISTANT_SEGMENT")
+            .ok()
+            .and_then(|s| uuid::Uuid::try_parse(&s).ok())
+        {
+            self.launch = Some(format!("{harness}/l{}", segment.simple()));
+            return self;
+        }
         let random = uuid::Uuid::new_v4().simple().to_string();
         let id = random.get(..12).unwrap_or(random.as_str());
         self.launch = Some(format!("{harness}/l{id}"));

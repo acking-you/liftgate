@@ -78,7 +78,7 @@ pub struct ContextCaptureSummary {
     pub stored_records: usize,
     #[serde(default)]
     pub stored_bytes: u64,
-    /// Completed turns left uncaptured because earlier captures were still being written
+    /// Completed turns skipped when the write queue was full or one payload exceeded the disk limit
     /// (reset when captures are cleared).
     #[serde(default)]
     pub skipped_records: u64,
