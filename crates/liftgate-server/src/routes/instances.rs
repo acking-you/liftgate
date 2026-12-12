@@ -166,7 +166,7 @@ impl DashboardLogin {
     }
 }
 
-fn local_login_origin(headers: &HeaderMap) -> bool {
+pub(super) fn local_login_origin(headers: &HeaderMap) -> bool {
     let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     let Some(host) = get("host") else {
         return false;
@@ -701,23 +701,9 @@ async fn cli_catalog<B: AcpBackend>(
         }
         _ => Ok(Vec::new()),
     };
-    let setup = found.and_then(Result::err).map(|setup| {
-        let (pi_install, pi_install_alt) = setup.pi_install_commands();
-        let (omp_install, omp_install_alt) = setup.omp_install_commands();
-        json!({
-            "pi_version": setup.pi_version.map(|v| v.to_string()),
-            "min_pi_version": liftgate_pi_setup::PI_MIN_VERSION.to_string(),
-            "node_version": setup.node_version.map(|v| v.to_string()),
-            "min_node_version": liftgate_pi_setup::PI_MIN_NODE_VERSION.to_string(),
-            "node_runs_pi": setup.node_runs_pi(),
-            "omp_installed": setup.omp.is_some(),
-            "node_upgrade_command": setup.node_upgrade_command,
-            "pi_install_command": pi_install,
-            "pi_install_command_alt": pi_install_alt,
-            "omp_install_command": omp_install,
-            "omp_install_command_alt": omp_install_alt,
-        })
-    });
+    let setup = found
+        .and_then(Result::err)
+        .map(|setup| pi_setup_json(&setup));
     let mut body = json!({
         "installed": installed,
         "setup": setup,
@@ -732,6 +718,25 @@ async fn cli_catalog<B: AcpBackend>(
         Json(body),
     )
         .into_response()
+}
+
+/// What this host lacks to run Pi or Oh My Pi, and the commands that install it.
+pub(super) fn pi_setup_json(setup: &liftgate_pi_setup::PiSetup) -> Value {
+    let (pi_install, pi_install_alt) = setup.pi_install_commands();
+    let (omp_install, omp_install_alt) = setup.omp_install_commands();
+    json!({
+        "pi_version": setup.pi_version.map(|v| v.to_string()),
+        "min_pi_version": liftgate_pi_setup::PI_MIN_VERSION.to_string(),
+        "node_version": setup.node_version.map(|v| v.to_string()),
+        "min_node_version": liftgate_pi_setup::PI_MIN_NODE_VERSION.to_string(),
+        "node_runs_pi": setup.node_runs_pi(),
+        "omp_installed": setup.omp.is_some(),
+        "node_upgrade_command": setup.node_upgrade_command,
+        "pi_install_command": pi_install,
+        "pi_install_command_alt": pi_install_alt,
+        "omp_install_command": omp_install,
+        "omp_install_command_alt": omp_install_alt,
+    })
 }
 
 /// Signs a Pi instance out of one provider (`pi auth logout <provider>` in its own agent

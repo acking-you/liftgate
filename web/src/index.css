@@ -245,6 +245,15 @@
   }
 }
 
+@keyframes lg-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(290%);
+  }
+}
+
 @keyframes lg-spin {
   to {
     transform: rotate(360deg);
@@ -1141,6 +1150,19 @@
     border-radius: 3px;
     background: var(--lg-s1);
     transition: width 300ms var(--lg-ease);
+  }
+
+  /* Progress whose amount is unknown: a band that sweeps across. */
+  .lg-meter[data-indeterminate="true"] > span {
+    width: 35%;
+    animation: lg-sweep 1.3s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .lg-meter[data-indeterminate="true"] > span {
+      width: 100%;
+      animation: lg-pulse 1.6s ease-in-out infinite;
+    }
   }
 
   .lg-meter[data-tone="warn"] {

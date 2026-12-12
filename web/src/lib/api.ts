@@ -25,7 +25,11 @@ import type {
   LoginMetricsReport,
   LoginStarted,
   LoginStatus,
+  CliInstallJob,
+  CliInstallMethod,
+  CliSetupResponse,
   PiCatalogResponse,
+  ProviderDriverKind,
   StartLoginRequest,
   ProbeEvent,
   ProbeSpec,
@@ -53,11 +57,14 @@ export type StreamConnectionState = "connecting" | "live" | "reconnecting";
 
 export class ApiError extends Error {
   readonly status: number;
+  /** The gateway's `error.code`, when it gave one. */
+  readonly code: string | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -154,6 +161,17 @@ export interface GatewayClient {
   /** Cancels a sign-in; a new instance it was signing in is never created. */
   cancelLogin(session: string, options?: { keepalive?: boolean }): Promise<LoginStatus>;
   loginMetrics(): Promise<LoginMetricsReport>;
+  /** Whether `driver`'s CLI runs on the gateway host, and how to install it. */
+  cliSetup(driver: ProviderDriverKind, providerId?: string): Promise<CliSetupResponse>;
+  /** Installs `driver`'s CLI on the gateway host by `method` (`202` with the install). */
+  startCliInstall(
+    driver: ProviderDriverKind,
+    method: CliInstallMethod,
+    providerId?: string,
+  ): Promise<{ job: CliInstallJob }>;
+  /** The current or last install. */
+  cliInstallStatus(): Promise<{ job: CliInstallJob | null }>;
+  cancelCliInstall(): Promise<{ cancelled: boolean }>;
   piCatalog(providerId?: string): Promise<PiCatalogResponse>;
   piLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }>;
   ompCatalog(providerId?: string): Promise<PiCatalogResponse>;
@@ -611,6 +629,32 @@ export class HttpGatewayClient implements GatewayClient {
   loginMetrics(): Promise<LoginMetricsReport> {
     return this.request("/api/telemetry/providers/login-metrics", { headers: { "X-Liftgate-Client": "dashboard" } });
   }
+  cliSetup(driver: ProviderDriverKind, providerId?: string): Promise<CliSetupResponse> {
+    const q = providerId ? `&provider_id=${encodeURIComponent(providerId)}` : "";
+    return this.request(`/api/telemetry/providers/cli-setup?driver=${encodeURIComponent(driver)}${q}`, {
+      headers: { "X-Liftgate-Client": "dashboard" },
+    });
+  }
+  startCliInstall(
+    driver: ProviderDriverKind,
+    method: CliInstallMethod,
+    providerId?: string,
+  ): Promise<{ job: CliInstallJob }> {
+    return this.request("/api/telemetry/providers/cli-install", {
+      method: "POST",
+      headers: { "X-Liftgate-Client": "dashboard" },
+      body: { driver, method, ...(providerId ? { provider_id: providerId } : {}) },
+    });
+  }
+  cliInstallStatus(): Promise<{ job: CliInstallJob | null }> {
+    return this.request("/api/telemetry/providers/cli-install", { headers: { "X-Liftgate-Client": "dashboard" } });
+  }
+  cancelCliInstall(): Promise<{ cancelled: boolean }> {
+    return this.request("/api/telemetry/providers/cli-install", {
+      method: "DELETE",
+      headers: { "X-Liftgate-Client": "dashboard" },
+    });
+  }
   piCatalog(providerId?: string): Promise<PiCatalogResponse> {
     const q = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : "";
     return this.request(`/api/telemetry/providers/pi-catalog${q}`, { headers: { "X-Liftgate-Client": "dashboard" } });
@@ -821,11 +865,13 @@ export class HttpGatewayClient implements GatewayClient {
 /** The gateway's error message for a failed response, or its status line. */
 async function failureOf(resp: Response): Promise<ApiError> {
   let detail = `HTTP ${resp.status}`;
+  let code: string | undefined;
   try {
-    const body = (await resp.json()) as { error?: { message?: string } };
+    const body = (await resp.json()) as { error?: { message?: string; code?: string } };
     if (body.error?.message) detail = body.error.message;
+    if (typeof body.error?.code === "string") code = body.error.code;
   } catch {
     // Non-JSON error body: the status line is all we have.
   }
-  return new ApiError(resp.status, detail);
+  return new ApiError(resp.status, detail, code);
 }

@@ -33,6 +33,7 @@ members = [
     "crates/liftgate-pi-catalog",
     "crates/liftgate-omp-catalog",
     "crates/liftgate-pi-setup",
+    "crates/liftgate-cli-install",
     "crates/liftgate-provider-stateful",
     "crates/liftgate-provider-http",
     "crates/liftgate-proxy-registry",
@@ -113,6 +114,7 @@ liftgate-resumable-sessions = { path = "crates/liftgate-resumable-sessions", def
 liftgate-pi-catalog = { path = "crates/liftgate-pi-catalog" }
 liftgate-omp-catalog = { path = "crates/liftgate-omp-catalog" }
 liftgate-pi-setup = { path = "crates/liftgate-pi-setup" }
+liftgate-cli-install = { path = "crates/liftgate-cli-install" }
 liftgate-provider-stateful = { path = "crates/liftgate-provider-stateful", default-features = false }
 liftgate-provider-http = { path = "crates/liftgate-provider-http", default-features = false }
 liftgate-proxy-registry = { path = "crates/liftgate-proxy-registry", default-features = false }

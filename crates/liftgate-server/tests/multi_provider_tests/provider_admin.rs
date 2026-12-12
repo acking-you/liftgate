@@ -240,6 +240,16 @@ async fn provider_crud_endpoints_validate_hide_secrets_and_reject_cross_origin_w
             "/api/telemetry/providers/omp-logout".to_owned(),
             json!({ "provider_id": "omp", "upstream_provider": "anthropic" }),
         ),
+        (
+            "POST",
+            "/api/telemetry/providers/cli-install".to_owned(),
+            json!({ "driver": "codex_app_server", "method": "npm" }),
+        ),
+        (
+            "DELETE",
+            "/api/telemetry/providers/cli-install".to_owned(),
+            Value::Null,
+        ),
     ] {
         let (status, _) = read(
             router
@@ -251,6 +261,21 @@ async fn provider_crud_endpoints_validate_hide_secrets_and_reject_cross_origin_w
         .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}");
     }
+    // The gateway installs a CLI only for a dashboard it serves on a loopback listener, which
+    // this router (served by no listener) is not: nothing runs.
+    let mut install = call(
+        "POST",
+        "/api/telemetry/providers/cli-install",
+        Some("http://127.0.0.1:8787"),
+        json!({ "driver": "codex_app_server", "method": "npm" }),
+    );
+    install.headers_mut().insert(
+        "x-liftgate-client",
+        axum::http::HeaderValue::from_static("dashboard"),
+    );
+    let (status, body) = read(router.clone().oneshot(install).await.unwrap()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["error"]["code"], "install_on_the_host");
     // An answer for a session that is not running reaches nothing.
     let (status, _) = read(
         router

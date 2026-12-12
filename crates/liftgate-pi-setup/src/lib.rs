@@ -23,10 +23,14 @@ pub const PI_MIN_NODE_VERSION: Version = Version::new(22, 19, 0);
 const PI_PACKAGE: &str = "@earendil-works/pi-coding-agent";
 /// The package Pi was published as before 1.9, whose versions are all older.
 const PI_LEGACY_PACKAGE: &str = "@mariozechner/pi-coding-agent";
-const PI_NPM_INSTALL: &str = "npm install -g @earendil-works/pi-coding-agent@latest";
-const PI_BUN_INSTALL: &str = "bun install -g @earendil-works/pi-coding-agent@latest";
-const OMP_BUN_INSTALL: &str = "bun install -g @oh-my-pi/pi-coding-agent";
-const OMP_STANDALONE_INSTALL: &str = if cfg!(windows) {
+/// Installs Pi from npm.
+pub const PI_NPM_INSTALL: &str = "npm install -g @earendil-works/pi-coding-agent@latest";
+/// Installs Pi with Bun (it still runs on Node.js).
+pub const PI_BUN_INSTALL: &str = "bun install -g @earendil-works/pi-coding-agent@latest";
+/// Installs Oh My Pi with Bun.
+pub const OMP_BUN_INSTALL: &str = "bun install -g @oh-my-pi/pi-coding-agent";
+/// Oh My Pi's own installer.
+pub const OMP_STANDALONE_INSTALL: &str = if cfg!(windows) {
     "irm https://omp.sh/install.ps1 | iex"
 } else {
     "curl -fsSL https://omp.sh/install | sh"
@@ -132,8 +136,7 @@ impl PiSetup {
             pi,
             pi_version,
             omp,
-            node_version: find_on_path(NODE_NAMES)
-                .and_then(|node| printed_version(&node, NODE_VERSION_TIMEOUT)),
+            node_version: node_on_path(),
             bun: find_on_path(BUN_NAMES).is_some(),
             node_upgrade_command: node_upgrade_command(),
         }
@@ -215,6 +218,12 @@ impl PiSetup {
             self.node_upgrade_command
         )
     }
+}
+
+/// The version of the Node.js on `PATH`, when it prints one within a moment. Blocking.
+#[must_use]
+pub fn node_on_path() -> Option<Version> {
+    find_on_path(NODE_NAMES).and_then(|node| printed_version(&node, NODE_VERSION_TIMEOUT))
 }
 
 /// The `cli` an instance runs (`explicit` being its configured command), or what the host has

@@ -515,6 +515,28 @@ pub(crate) fn login_input_body() -> Value {
     })
 }
 
+pub(crate) fn cli_install_body() -> Value {
+    json!({
+        "type": "object",
+        "required": ["driver", "method"],
+        "properties": {
+            "driver": {
+                "type": "string",
+                "enum": ["codex_app_server", "grok_acp", "codebuddy_acp", "pi_rpc", "omp_rpc"]
+            },
+            "method": {
+                "type": "string",
+                "enum": ["npm", "bun", "brew", "script"],
+                "description": "One of the methods `cli-setup` lists for the driver."
+            },
+            "provider_id": {
+                "type": "string",
+                "description": "The instance it is for, whose proxy the install goes through."
+            }
+        }
+    })
+}
+
 pub(crate) fn pi_logout_body() -> Value {
     json!({
         "type": "object",

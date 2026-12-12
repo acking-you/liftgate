@@ -24,6 +24,7 @@ import type {
   CatalogToolEntry,
   CatalogToolTier,
   CatalogWireTool,
+  CliTool,
   ContextCaptureConfigUpdate,
   ContextCaptureDetailResponse,
   LiveConversation,
@@ -2672,6 +2673,33 @@ export function createDemoClient(): GatewayClient {
         by_failure_kind: [{ key: "oauth_state_mismatch", count: 1 }],
         recent: [],
       });
+    },
+    cliSetup(driver) {
+      const tools: Partial<Record<ProviderDriverKind, CliTool>> = {
+        codex_app_server: "codex",
+        grok_acp: "grok",
+        codebuddy_acp: "code_buddy",
+        omp_rpc: "omp",
+      };
+      const tool = tools[driver] ?? "pi";
+      return wait({
+        driver,
+        tool,
+        program: tool === "code_buddy" ? "codebuddy" : tool,
+        installed: true,
+        plans: [],
+        can_install: false,
+        proxy: { source: "direct" as const },
+      });
+    },
+    startCliInstall() {
+      return Promise.reject(new Error("The demo gateway installs nothing."));
+    },
+    cliInstallStatus() {
+      return wait({ job: null });
+    },
+    cancelCliInstall() {
+      return wait({ cancelled: false });
     },
     piCatalog() {
       return wait({
