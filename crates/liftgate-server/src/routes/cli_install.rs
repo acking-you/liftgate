@@ -38,8 +38,9 @@ const fn cli_tool(driver: ProviderDriverKind) -> Option<CliTool> {
     }
 }
 
-/// The secrets an installer must not see: the gateway's key and shutdown token, every driver's
-/// key variables, and the variables instances are set to read their keys from.
+/// The secrets an installer must not see: the gateway's key (also as `AGY_GATEWAY_API_KEY`) and
+/// shutdown token, the client variables Liftgate strips from its children, every driver's key
+/// variables, and the variables instances are set to read their keys from.
 fn key_envs<B: AcpBackend>(state: &AppState<B>) -> Vec<String> {
     let mut keys: Vec<String> = [
         "LIFTGATE_API_KEY",
@@ -48,6 +49,7 @@ fn key_envs<B: AcpBackend>(state: &AppState<B>) -> Vec<String> {
         "LIFTGATE_SHUTDOWN_TOKEN",
     ]
     .into_iter()
+    .chain(crate::platform::CLIENT_ENV_VARS_TO_STRIP.iter().copied())
     .chain(ProviderDriverKind::ALL.iter().flat_map(|driver| {
         driver
             .credential_envs()

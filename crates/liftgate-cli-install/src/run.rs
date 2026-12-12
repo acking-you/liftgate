@@ -97,7 +97,8 @@ impl InstallProxy {
             }
         }
         hidden.retain(|piece| piece.chars().count() >= SHORTEST);
-        hidden.sort_unstable();
+        // Longest first, so a whole address or `user:password` goes before the user name inside it.
+        hidden.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         hidden.dedup();
         hidden
     }
