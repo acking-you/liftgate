@@ -150,6 +150,10 @@ jobs:
     name: Build (${{ matrix.platform.name }})
     needs: prepare
     runs-on: ${{ matrix.platform.os }}
+    env:
+      # rust-toolchain.toml takes precedence over rustup's default. Use the
+      # toolchain that owns the target stdlib even when Forge isn't installed.
+      RUSTUP_TOOLCHAIN: "1.100.1"
     strategy:
       fail-fast: false
       matrix:
