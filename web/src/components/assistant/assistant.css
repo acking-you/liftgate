@@ -1,5 +1,53 @@
 @layer theme, base, components, utilities;
 @layer components {
+  /* The floating character has its own scale. Keep header portraits compact. */
+  .lg-main { --lg-companion-size: min(176px, 36vw, 32dvh); }
+  .lg-main:has(> [data-companion-size=compact]) { --lg-companion-size: min(120px, 29vw, 26dvh); }
+  .lg-main:has(> [data-companion-size=large]) { --lg-companion-size: min(224px, 44vw, 38dvh); }
+  .lg-companion-notice {
+    position: fixed;
+    z-index: 36;
+    right: 14px;
+    bottom: max(14px, env(safe-area-inset-bottom));
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    padding: 10px 12px 10px 16px;
+    width: max-content;
+    max-width: min(380px, 100vw - 28px);
+    box-shadow: 0 6px 28px #10294b24;
+    background: var(--lg-raised);
+    border: 1px solid var(--lg-line);
+    border-radius: 14px;
+    font-size: 13px;
+  }
+  .lg-companion-settings {
+    display: grid;
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: 14px;
+    background: var(--lg-canvas);
+  }
+  .lg-companion-sizes {
+    display: flex;
+    border-radius: 10px;
+    gap: 2px;
+    background: var(--lg-hover);
+    padding: 3px;
+  }
+  .lg-companion-sizes button {
+    border-radius: 7px;
+    padding: 5px 12px;
+    font-size: 12px;
+    color: var(--lg-fg-3);
+  }
+  .lg-companion-sizes button:hover { color: var(--lg-fg); }
+  .lg-companion-sizes [aria-pressed=true] {
+    background: var(--lg-raised);
+    color: var(--lg-accent);
+    box-shadow: 0 1px 4px #10294b18;
+    font-weight: 600;
+  }
   .lg-companion {
     position: fixed;
     z-index: 34;
@@ -9,8 +57,8 @@
     display: block;
     width: 0.75em;
     height: 1em;
-    font-size: 72px;
-    border-radius: 26px;
+    font-size: var(--lg-companion-size);
+    border-radius: 45%;
     background: transparent;
     touch-action: none;
     user-select: none;
@@ -26,12 +74,12 @@
   .lg-companion:not([data-dragging])::before {
     content: "";
     position: absolute;
-    bottom: 2%;
-    width: 60%;
-    height: 7%;
-    left: 20%;
+    bottom: 0;
+    width: 70%;
+    height: 8%;
+    left: 15%;
     border-radius: 50%;
-    background: radial-gradient(ellipse, #2157a344, transparent 72%);
+    background: radial-gradient(ellipse, #23366560, #395d9220 43%, transparent 72%);
   }
   .lg-portrait {
     position: relative;
@@ -47,7 +95,7 @@
     position: absolute;
     display: block;
     width: 4em;
-    height: 3em;
+    height: 5em;
     max-width: none;
     max-height: none;
   }
@@ -64,7 +112,29 @@
   }
   .lg-main[data-view="chat"] .lg-companion {
     /* Explicit drag coordinates take precedence over this default. */
-    bottom: min(calc(100dvh - var(--lg-top-h) - 90px), calc(var(--lg-chat-dock-height, 141px) + 4px));
+    bottom: min(calc(100dvh - 1em - 8px), calc(var(--lg-chat-dock-height, 141px) + 4px));
+  }
+  /* Keep the last message and action row clear of the default resting spot. */
+  .lg-main:not([data-view="chat"], [data-view="live"]):has(> [data-companion-size]) {
+    padding-bottom: calc(var(--lg-companion-size) + 24px + env(safe-area-inset-bottom));
+  }
+  @container (950px < width <= 1050px) {
+    .lg-main:has(> [data-companion-size]:not([data-placed])) .lg-requests .lg-table :is(th, td) {
+      padding-inline: 5px;
+    }
+  }
+  @container (width > 950px) {
+    .lg-main:has(> [data-companion-size]:not([data-placed])) .lg-requests .lg-table :is(th, td):last-child {
+      padding-right: max(18px, calc(var(--lg-companion-size) * .75 - max(0px, (100vw - var(--lg-side-w) - 1640px) / 2)));
+    }
+  }
+  .lg-main:has(> [data-companion-size]) .lg-live-column {
+    padding-bottom: max(36px, calc(var(--lg-companion-size) - 28px));
+  }
+  @container web-log (max-width: 1100px) {
+    .lg-main:has(> [data-companion-size]) .lg-chat-column:not(:has(.lg-chat-hero)) {
+      padding-bottom: calc(var(--lg-companion-size) + 12px);
+    }
   }
   .lg-main:has(.lg-chat-pop) .lg-companion {
     visibility: hidden;
@@ -422,9 +492,6 @@
     }
     .lg-assistant-tabs button {
       padding-block: 5px;
-    }
-    .lg-main[data-view="chat"] .lg-companion {
-      font-size: 56px;
     }
   }
   @container assistant-thread (max-height: 420px) {

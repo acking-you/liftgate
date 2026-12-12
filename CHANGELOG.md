@@ -15,7 +15,7 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - **Live conversations** groups requests by conversation. Search, follow the newest turn or pause on a specific reply. Inspect reasoning, Markdown, tool results, TTFT and cost together. Missing live copies fall back to an existing capture or preview without enabling capture.
-- Liftgate Assistant has a smaller illustrated full-body companion. She waves, reacts to dragging and shows progress and completion. The mini window opens near her saved position and shares drafts with the full page. The animations respect reduced motion.
+- Liftgate Assistant has a 2.5D companion who looks toward the pointer, waves, reacts to dragging and shows progress. Choose one of three sizes or hide her without interrupting a running turn. Restore her in **Chat → Liftgate Assistant → Assistant settings**. The mini window opens near her saved position and shares drafts with the full page. The animations respect reduced motion.
 
 ### Fixed
 

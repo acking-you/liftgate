@@ -4,6 +4,7 @@ import {
   History,
   MessagesSquare,
   Download,
+  EyeOff,
   FileSearch,
   Maximize2,
   MessageSquarePlus,
@@ -14,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { LiftgateMark } from "@/components/Brand";
-import { Button, HarnessBadge, Loading, Note } from "@/components/ui";
+import { Button, HarnessBadge, Loading, Note, SwitchRow } from "@/components/ui";
 import { Modal } from "@/components/ui/dialog";
 import { CopyButton } from "@/components/CopyButton";
 import { useGateway } from "@/hooks/gateway";
@@ -28,7 +29,7 @@ import { useAssistant, type AssistantState } from "@/lib/assistant/useAssistant"
 import { download, newTopic, putTopic } from "@/lib/assistant/workspace";
 import type { Evidence } from "@/types/assistant";
 import type { ViewProps } from "@/views/types";
-import { Companion, Portrait, type Anchor, type Pose } from "./Companion";
+import { Companion, CompanionSize, Portrait, useCompanionPreferences, type Anchor, type Pose } from "./Companion";
 import { Attachments, Thread } from "./Thread";
 import "./assistant.css";
 
@@ -63,7 +64,11 @@ type Tab = "dialogue" | "memory" | "history" | "report" | "settings";
 const tabs = { history: History, memory: BookOpen, report: FileSearch, settings: Settings2 } as const;
 const settings = Object.keys(tabs) as (keyof typeof tabs)[];
 
-function Settings({ state, close }: { state: AssistantState; close: () => void }) {
+function Settings({ state, close, preference }: {
+  state: AssistantState;
+  close: () => void;
+  preference: ReturnType<typeof useCompanionPreferences>;
+}) {
   const { client } = useGateway();
   const t = useI18n().m.assistant;
   const { data, harnesses, loading, update, busy } = state;
@@ -86,6 +91,11 @@ function Settings({ state, close }: { state: AssistantState; close: () => void }
   return (
     <div className="lg-assistant-page">
       <h2>{t.settings}</h2>
+      <div className="lg-companion-settings">
+        <SwitchRow title={t.showCompanion} hint={t.companionHint} checked={!preference.hidden}
+          onChange={(shown) => preference.change({ hidden: !shown })} />
+        {!preference.hidden && <CompanionSize labels={t.companionSize} preference={preference} />}
+      </div>
       <p>{t.configHint}</p>
       <h3>{t.select}</h3>
       {loading ? (
@@ -255,6 +265,13 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
   const { snapshot, client } = useGateway();
   const full = view === "chat" && arg === "assistant";
   const [mini, setMini] = useState(false);
+  const preference = useCompanionPreferences();
+  const [offerUndo, setOfferUndo] = useState(false);
+  useEffect(() => {
+    if (!offerUndo) return;
+    const timer = window.setTimeout(() => setOfferUndo(false), 6500);
+    return () => window.clearTimeout(timer);
+  }, [offerUndo]);
   const anchor = useRef<Anchor | null>(null);
   const [tab, setTab] = useState<Tab>("dialogue");
   const [seed, setSeed] = useState("");
@@ -362,8 +379,20 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
       }),
     [client, full],
   );
+  if (!visible && preference.hidden) {
+    if (!offerUndo) return null;
+    return (
+      <div className="lg-companion-notice" role="status">
+        <span>{t.companionHidden}</span>
+        <Button size="sm" onClick={() => {
+          preference.change({ hidden: false });
+          setOfferUndo(false);
+        }}>{t.undoHide}</Button>
+      </div>
+    );
+  }
   if (!visible)
-    return <Companion label={t.open} pose={pose} open={(point) => {
+    return <Companion label={t.open} pose={pose} size={preference.size} open={(point) => {
       anchor.current = point;
       setMini(true);
     }} />;
@@ -396,6 +425,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
     <section
       className={"lg-assistant " + (full ? "is-full" : "is-mini")}
       data-pose={pose}
+      data-companion-size={full || preference.hidden ? undefined : preference.size}
       style={full || !anchor.current ? undefined : anchor.current as CSSProperties}
       role={full ? "region" : "dialog"}
       aria-label={m.chat.assistant}
@@ -439,6 +469,16 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
         >
           {full ? <Minimize2 /> : <Maximize2 />}
         </Button>
+        {!full && !preference.hidden && (
+          <Button size="sm" variant="ghost" icon aria-label={t.hideCompanion} title={t.hideCompanion}
+            onClick={() => {
+              preference.change({ hidden: true });
+              setOfferUndo(true);
+              close(false);
+            }}>
+            <EyeOff />
+          </Button>
+        )}
         <Button size="sm" variant="ghost" icon aria-label={t.close} onClick={() => close(false)}>
           <X />
         </Button>
@@ -497,7 +537,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
             issue={(value) => setReport(redact(value))}
           />
         )}
-        {full && tab === "settings" && <Settings key={data?.active} state={state} close={dialogue} />}
+        {full && tab === "settings" && <Settings key={data?.active} state={state} close={dialogue} preference={preference} />}
         {full && (
           <>
             <Panel visible={tab === "history"}>

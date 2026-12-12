@@ -4,7 +4,9 @@
 
 **网页对话**（`#/chat`）直接通过网关与模型交谈。可以发图片、选择模型重试、比较两次回复，或为本次发送启用联网。是否进行检索和返回来源由上游决定。点击“查看本轮”可在实时对话中查看该请求。
 
-**Liftgate 助手**（`#/chat/assistant`）使用网关主机上安装的客户端。点击右下角的小助手打开对话小窗。悬停时她会招手，拖动或用方向键可以移动她，点展开进入独立页。小窗和独立页共享草稿和当前会话。收起窗口或切换控制台页面时，助手会继续工作。
+**Liftgate 助手**（`#/chat/assistant`）使用网关主机上安装的客户端。点击右下角的 2.5D 小助手打开对话小窗。鼠标靠近时她会转头，悬停时会招手。拖动或用方向键可以移动她，点展开进入独立页。小窗和独立页共享草稿和当前会话。
+
+**调整大小或隐藏**　进入「对话 → Liftgate 助手 → 助手设置」，选择小号、标准或大号（桌面高度分别为 120、176、224 像素，小屏会自动缩小）。也可以点小窗右上角的隐藏按钮，误点后可立即撤销。要重新显示，在助手设置中打开悬浮助手开关。这些偏好保存在本浏览器中。收起、隐藏或切换页面都不会中断运行中的助手。
 
 1. 使用本机回环地址打开网关自带的控制台。演示模式、单独托管的前端和对外监听的网关不能启动助手。
 2. 在“助手设置”中选择已安装的 Codex、Pi、Oh My Pi 或 OpenCode 和网关模型。
@@ -48,6 +50,6 @@
 
 以下截图和动图录自演示环境，使用模拟数据。
 
-- 助手　[悬停与拖动](assets/assistant/motion.gif) · [小窗](assets/assistant/companion.png) · [独立页](assets/assistant/assistant.png) · [深色主题](assets/assistant/assistant-dark.png) · [诊断与 Issue](assets/assistant/diagnosis.png) · [切换客户端](assets/assistant/sessions.png)
+- 助手　[悬停与拖动](assets/assistant/motion.gif) · [大小与显示](assets/assistant/appearance.png) · [小窗](assets/assistant/companion.png) · [独立页](assets/assistant/assistant.png) · [深色主题](assets/assistant/assistant-dark.png) · [诊断与 Issue](assets/assistant/diagnosis.png) · [切换客户端](assets/assistant/sessions.png)
 - 观测　[最近的请求](assets/assistant/requests.png) · [内置工具与来源](assets/assistant/provider-tool.png) · [实时对话](assets/assistant/live.png) · [移动端](assets/assistant/mobile.png) · [页面加载](assets/assistant/loading.png)
 - 操作　[从实例发起对话](assets/assistant/instance.png) · [网页对话](assets/assistant/chat.png) · [接入检测](assets/assistant/connect.png) · [自动更新](assets/assistant/updates.png) · [调度与回放](assets/assistant/scheduler.png)

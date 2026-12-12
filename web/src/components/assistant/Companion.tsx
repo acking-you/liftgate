@@ -1,15 +1,71 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import portrait from "./companion.webp";
 
 const positionKey = "lg_assistant_position";
+const preferenceKey = "lg_assistant_companion";
+const sizes = ["compact", "standard", "large"] as const;
+type Size = (typeof sizes)[number];
+type Preferences = { size: Size; hidden: boolean };
+
+function preferences(): Preferences {
+  try {
+    const value = JSON.parse(localStorage.getItem(preferenceKey) ?? "null");
+    return {
+      size: value?.size === "compact" || value?.size === "large" ? value.size : "standard",
+      hidden: value?.hidden === true,
+    };
+  } catch {
+    return { size: "standard", hidden: false };
+  }
+}
+
+/** A browser preference, independent of native access, the topic and the gateway. */
+export function useCompanionPreferences() {
+  const [current, setCurrent] = useState(preferences);
+  useEffect(() => {
+    const update = (event: StorageEvent) => {
+      if (!event.key || event.key === preferenceKey) setCurrent(preferences());
+    };
+    window.addEventListener("storage", update);
+    return () => window.removeEventListener("storage", update);
+  }, []);
+  const change = (patch: Partial<Preferences>) => {
+    const next = { ...current, ...patch };
+    setCurrent(next);
+    try { localStorage.setItem(preferenceKey, JSON.stringify(next)); } catch { /* current tab only */ }
+  };
+  return { ...current, change };
+}
+
+export function CompanionSize({ labels, preference }: {
+  labels: Record<Size | "label", string>;
+  preference: ReturnType<typeof useCompanionPreferences>;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2" role="group" aria-label={labels.label}>
+      <strong className="font-medium">{labels.label}</strong>
+      <div className="lg-companion-sizes">
+        {sizes.map((size) => (
+          <button key={size} type="button" aria-pressed={size === preference.size}
+            onClick={() => preference.change({ size })}>{labels[size]}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 const frames = {
   idle: 0, blink: 1, wave: 2, wink: 3,
   lifted: 4, left: 5, right: 6, land: 7,
   working: 8, review: 9, done: 10, error: 11,
+  lookNW: 12, lookN: 13, lookNE: 14, lookW: 15,
+  lookE: 16, lookSW: 17, lookS: 18, lookSE: 19,
 };
 type Frame = keyof typeof frames;
 export type Pose = "idle" | "working" | "review" | "done" | "error";
 type Step = readonly [frame: Frame, duration: number, jump?: number];
+// Rendered from the same camera, with the boots aligned across all eight angles.
+const views: Frame[] = ["lookE", "lookSE", "lookS", "lookSW", "lookW", "lookNW", "lookN", "lookNE"];
 const hello: Step[][] = [
   [["wave", 165], ["wink", 225], ["wave", 150], ["wink", 185], ["wave", 280]],
   [["blink", 110], ["done", 360, -9], ["wink", 250], ["wave", 210]],
@@ -53,6 +109,7 @@ function mount(button: HTMLButtonElement) {
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let raf = 0,
     timer = 0,
+    lookFrame = 0,
     greeting = 0,
     nextHover = 0;
   let drag: Drag | null = null;
@@ -73,6 +130,7 @@ function mount(button: HTMLButtonElement) {
       position = [clamp(left - 8, w) / w, clamp(top - 8, h) / h];
     }
     if (position) {
+      button.dataset.placed = "true";
       button.style.left = Math.round(8 + clamp(position[0] ?? 1, 1) * w) + "px";
       button.style.top = Math.round(8 + clamp(position[1] ?? 1, 1) * h) + "px";
     }
@@ -94,6 +152,8 @@ function mount(button: HTMLButtonElement) {
   }
   function halt() {
     cancelAnimationFrame(raf);
+    cancelAnimationFrame(lookFrame);
+    raf = lookFrame = 0;
     clearTimeout(timer);
     delete button.dataset.frame;
     button.style.removeProperty("--frame-x");
@@ -155,6 +215,29 @@ function mount(button: HTMLButtonElement) {
   const listeners = new AbortController();
   const options = { signal: listeners.signal };
   const reset = () => (drag?.moved ? pickup() : rest());
+  // A short glance when the pointer passes nearby. No permanent animation
+  // loop, and greetings, drag physics and work states always take priority.
+  window.addEventListener("pointermove", (ev) => {
+    if (ev.pointerType !== "mouse" || ev.buttons || lookFrame || raf || drag ||
+        restPose !== "idle" || reduced.matches || document.hidden) return;
+    lookFrame = requestAnimationFrame(() => {
+      lookFrame = 0;
+      const box = button.getBoundingClientRect();
+      const dx = ev.clientX - (box.left + box.width * 0.5);
+      const dy = ev.clientY - (box.top + box.height * 0.39);
+      const distance = Math.hypot(dx, dy);
+      if (distance > box.height * 1.75 || distance < box.height * 0.24) {
+        if (button.dataset.frame?.startsWith("look")) rest();
+        return;
+      }
+      const direction = Math.round(Math.atan2(dy, dx) * 4 / Math.PI);
+      const frame = views[(direction + 8) % 8];
+      if (!frame || button.dataset.frame === frame) return;
+      clearTimeout(timer);
+      paint(frame);
+      timer = window.setTimeout(rest, 1600);
+    });
+  }, { ...options, passive: true });
   const greet = () => {
     if (drag || performance.now() < nextHover || restPose !== "idle") return;
     nextHover = performance.now() + 530;
@@ -256,6 +339,8 @@ function mount(button: HTMLButtonElement) {
     },
     options,
   );
+  const resize = new ResizeObserver(() => place());
+  resize.observe(button);
   window.addEventListener("resize", () => place(), options);
   document.addEventListener("visibilitychange", reset, options);
   reduced.addEventListener("change", reset, options);
@@ -271,6 +356,7 @@ function mount(button: HTMLButtonElement) {
     },
     dispose() {
       halt();
+      resize.disconnect();
       listeners.abort();
     },
   };
@@ -281,7 +367,12 @@ export interface Anchor {
   "--companion-y": number;
 }
 
-export function Companion({ label, pose, open }: { label: string; pose: Pose; open: (anchor: Anchor) => void }) {
+export function Companion({ label, pose, size, open }: {
+  label: string;
+  pose: Pose;
+  size: Size;
+  open: (anchor: Anchor) => void;
+}) {
   const button = useRef<HTMLButtonElement>(null);
   const motion = useRef<ReturnType<typeof mount> | null>(null);
   useLayoutEffect(() => {
@@ -293,6 +384,7 @@ export function Companion({ label, pose, open }: { label: string; pose: Pose; op
     <button
       type="button"
       className="lg-companion"
+      data-companion-size={size}
       ref={button}
       aria-label={label}
       aria-haspopup="dialog"
