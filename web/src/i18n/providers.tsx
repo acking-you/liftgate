@@ -198,7 +198,7 @@ const zh = {
       blockedNode: (found: string | null, needed: string) =>
         found ? `需要 Node.js ${needed} 或更高（本机是 ${found}）` : `需要 Node.js ${needed} 或更高（未检测到）`,
       runOnHostOnly: "在网关主机上执行以下任一命令：",
-      remoteHint: "一键安装只在网关本机用 localhost 打开控制台时可用。",
+      remoteHint: "一键安装只在网关监听 127.0.0.1 或 localhost、并在网关本机打开控制台时可用。",
       proxy: {
         liftgate: (host: string) => `下载会走 Liftgate 设置的代理 ${host}`,
         environment: (host: string) => `下载会走网关环境变量里的代理 ${host}`,
@@ -225,14 +225,14 @@ const zh = {
       failedSpawn: "安装命令没能启动。",
       failedLost: "网关没能得知安装命令的结果，请重新检测。",
       failedTimedOut: "安装超过 15 分钟，已停止。",
-      failedNotFound: "安装命令已完成，但网关还是找不到它。打开新终端确认一下，或重启 Liftgate 后重新检测。",
+      failedNotFound: "安装命令已完成，但网关还是找不到能用的版本。可能是 PATH 里排在前面的旧版本挡住了它。打开新终端确认一下，或重启 Liftgate 后重新检测。",
       cancelled: "已取消安装。",
       loadFailed: (reason: string) => `没能检测本机是否装有它：${reason}`,
       startErrors: {
         install_running: "另一个安装还在进行，等它结束后再试。",
         install_blocked: "这台主机现在跑不了这个安装命令，请重新检测。",
         no_shell: "这台主机上找不到能运行安装命令的 shell。",
-        install_on_the_host: "一键安装只能在网关本机打开的控制台里用，请在网关主机上执行上面的命令。",
+        install_on_the_host: "一键安装需要网关只监听本机地址（127.0.0.1 或 localhost），并在网关本机打开控制台。请在网关主机上执行上面的命令。",
       } as Record<string, string>,
       cancelFailed: (reason: string) => `没能取消安装：${reason}`,
     },
@@ -756,7 +756,7 @@ const en: ProvidersMessages = {
       blockedNode: (found, needed) =>
         found ? `Needs Node.js ${needed} or later (this host has ${found})` : `Needs Node.js ${needed} or later (none found)`,
       runOnHostOnly: "Run one of these on the gateway host:",
-      remoteHint: "One-click install works when the dashboard is opened on the gateway host at localhost.",
+      remoteHint: "One-click install works when the gateway listens on 127.0.0.1 or localhost and the dashboard is opened on the gateway host.",
       proxy: {
         liftgate: (host) => `Downloads go through Liftgate's proxy ${host}`,
         environment: (host) => `Downloads go through the proxy in the gateway's environment, ${host}`,
@@ -785,14 +785,14 @@ const en: ProvidersMessages = {
       failedSpawn: "The install command could not start.",
       failedLost: "The gateway lost track of the install command. Re-check to see whether it worked.",
       failedTimedOut: "The install ran past 15 minutes and was stopped.",
-      failedNotFound: "The install finished, but the gateway still can't find it. Check in a new terminal, or restart Liftgate and Re-check.",
+      failedNotFound: "The install finished, but the gateway still can't find a version it can use. An older one earlier on PATH may be in the way. Check in a new terminal, or restart Liftgate and Re-check.",
       cancelled: "Install cancelled.",
       loadFailed: (reason) => `Couldn't check whether this host has it: ${reason}`,
       startErrors: {
         install_running: "Another install is still running. Try again once it ends.",
         install_blocked: "This host can't run that install command right now. Re-check.",
         no_shell: "This host has no shell to run the install command in.",
-        install_on_the_host: "One-click install works only in a dashboard opened on the gateway host. Run the command above there.",
+        install_on_the_host: "One-click install needs a gateway listening only on 127.0.0.1 or localhost, with the dashboard opened on its host. Run the command above there.",
       },
       cancelFailed: (reason) => `Couldn't cancel the install: ${reason}`,
     },

@@ -236,8 +236,9 @@ export function WebSignInDialog({
     };
   }, [openKey, driver, existingId, client]);
 
-  // The providers Pi or Oh My Pi signs in to, and whether the host can run it: read when the
-  // dialog opens and on **Re-check**, which must not reset what the person has typed.
+  // The providers Pi or Oh My Pi signs in to: read when the dialog opens and again after an
+  // install, which must not reset what the person has typed. Whether the host can run the CLI is
+  // the setup card's to check.
   useEffect(() => {
     if (!target || (driver !== "pi_rpc" && driver !== "omp_rpc")) return;
     let cancelled = false;

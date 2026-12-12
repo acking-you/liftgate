@@ -100,7 +100,7 @@ Outside the Rust workspace:
 - `web/` is the real-time observability dashboard (TypeScript, Bun, Vite, React 19, Tailwind CSS v4, Radix Dialog). Release builds embed `web/dist` via `crates/liftgate-core/build.rs`, and `liftgate` serves it at `/`.
 - `run-gateway.{ps1,cmd,sh}` build `web/dist` (when Bun is present) and `liftgate` (`--release --locked`), then start the gateway.
 
-Child supervision (`crates/liftgate-process-group/src/lib.rs`, re-exported by the stateful provider and server): a Win32 Job Object (`KILL_ON_JOB_CLOSE`) on Windows; `process_group(0)` + `killpg` on Unix, plus `prctl(PR_SET_PDEATHSIG, SIGTERM)` on Linux; all backed by a chained panic hook. Every stateful provider child (`agy`, `codex app-server`, `grok`, `codebuddy`, `pi`, `omp`) runs in the isolated empty session directory (`GatewayRuntimeConfig::isolated_session_cwd`), never in the gateway's working directory.
+Child supervision (`crates/liftgate-process-group/src/lib.rs`, re-exported by the stateful provider and server): a Win32 Job Object (`KILL_ON_JOB_CLOSE`) on Windows; `process_group(0)` (or `setsid` for the CLI installer, which must have no terminal) + `killpg` on Unix, plus `prctl(PR_SET_PDEATHSIG, SIGTERM)` on Linux; all backed by a chained panic hook. Every stateful provider child (`agy`, `codex app-server`, `grok`, `codebuddy`, `pi`, `omp`) runs in the isolated empty session directory (`GatewayRuntimeConfig::isolated_session_cwd`), never in the gateway's working directory.
 
 ## Invariants
 
