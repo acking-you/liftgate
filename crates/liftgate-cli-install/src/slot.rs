@@ -1,6 +1,5 @@
 //! The one install the gateway runs at a time.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use tokio::sync::watch;
@@ -43,7 +42,6 @@ impl Job {
 /// Holds the current or last install.
 pub struct InstallSlot {
     job: Mutex<Option<Job>>,
-    next_id: AtomicU64,
 }
 
 impl Default for InstallSlot {
@@ -57,7 +55,6 @@ impl InstallSlot {
     pub const fn new() -> Self {
         Self {
             job: Mutex::new(None),
-            next_id: AtomicU64::new(1),
         }
     }
 
@@ -87,7 +84,9 @@ impl InstallSlot {
         if job.as_ref().is_some_and(Job::running) {
             return Err(StartError::Busy);
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Not a counter: one a restarted gateway would count again, so a Cancel meant for the
+        // last process's install could stop this one.
+        let id = uuid::Uuid::new_v4().to_string();
         let first = InstallSnapshot::starting(id, tool, method, plan.command, &proxy);
         let (tx, rx) = watch::channel(first.clone());
         let cancel = CancellationToken::new();
@@ -132,7 +131,7 @@ impl InstallSlot {
 
     /// Stops install `id` if it is the one running (`false`: it is not, as when it ended and
     /// another started before the request came).
-    pub fn cancel(&self, id: u64) -> bool {
+    pub fn cancel(&self, id: &str) -> bool {
         let job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
         match job.as_ref() {
             Some(job) if job.running() && job.snapshot.borrow().id == id => {
@@ -152,7 +151,7 @@ mod tests {
     async fn cancel_stops_only_the_install_it_names() {
         let slot = InstallSlot::new();
         let replacement = InstallSnapshot::starting(
-            2,
+            "run-b".to_owned(),
             CliTool::Codex,
             InstallMethod::Npm,
             "npm install -g @openai/codex",
@@ -167,10 +166,10 @@ mod tests {
             started: std::time::Instant::now(),
         });
 
-        // A late Cancel for install 1, which ended before install 2 started.
-        assert!(!slot.cancel(1));
+        // A late Cancel for install A, which ended before install B started.
+        assert!(!slot.cancel("run-a"));
         assert!(!cancel.is_cancelled());
-        assert!(slot.cancel(2));
+        assert!(slot.cancel("run-b"));
         assert!(cancel.is_cancelled());
     }
 }

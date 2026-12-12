@@ -1322,7 +1322,7 @@ static OPERATIONS: &[Operation] = &[
             required: true,
             ..query(
                 "id",
-                ParamType::Integer,
+                ParamType::String,
                 "The install to stop (its `id`): a later one that replaced it is left running.",
             )
         }],

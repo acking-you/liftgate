@@ -437,7 +437,8 @@ export type CliInstallFailure =
   | { kind: "not_found" };
 
 export interface CliInstallJob {
-  id: number;
+  /** Names this run alone, across gateway restarts too. */
+  id: string;
   tool: CliTool;
   method: CliInstallMethod;
   command: string;

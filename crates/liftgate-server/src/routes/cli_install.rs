@@ -308,7 +308,7 @@ pub(super) async fn handle_cancel_cli_install<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    let Some(id) = query_param(&uri, "id").and_then(|id| id.parse::<u64>().ok()) else {
+    let Some(id) = query_param(&uri, "id").filter(|id| !id.is_empty()) else {
         return error_response(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",

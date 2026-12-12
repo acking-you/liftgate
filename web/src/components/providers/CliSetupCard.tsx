@@ -87,13 +87,13 @@ export function CliSetupCard({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   // The install a Cancel was sent for: another one that replaces it has its own button.
-  const [cancellingId, setCancellingId] = useState<number | null>(null);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const wasInstalled = useRef<boolean | null>(null);
   /** Bumped by every install started and every change of driver: an answer to an older request
    * must not undo what a newer one set. */
   const generation = useRef(0);
   /** The install this card saw running: a finished one is shown only then. */
-  const [watched, setWatched] = useState<number | null>(null);
+  const [watched, setWatched] = useState<string | null>(null);
   const announce = useRef(onInstalled);
   announce.current = onInstalled;
 
@@ -183,8 +183,6 @@ export function CliSetupCard({
     (plan: CliInstallPlan) => {
       generation.current += 1;
       const mine = generation.current;
-      // A gateway that restarted numbers its installs from 1 again.
-      setCancellingId(null);
       setStarting(true);
       setError(null);
       client
@@ -205,10 +203,6 @@ export function CliSetupCard({
 
   // The install takes a moment to stop after the gateway answers: Cancel stays pressed until then.
   const cancelling = running && cancellingId !== null && cancellingId === jobId;
-  // Once that install has stopped, the id may name another (a restarted gateway counts from 1).
-  useEffect(() => {
-    if (!running) setCancellingId(null);
-  }, [running]);
   // Stops the install this card shows, never one that has since replaced it.
   const cancel = useCallback(() => {
     if (jobId === undefined) return;

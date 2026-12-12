@@ -200,7 +200,8 @@ pub enum InstallFailure {
 /// A run as the page follows it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct InstallSnapshot {
-    pub id: u64,
+    /// Names this run alone, across gateway restarts too (a random UUID).
+    pub id: String,
     pub tool: CliTool,
     pub method: InstallMethod,
     pub command: &'static str,
@@ -224,7 +225,7 @@ pub struct InstallSnapshot {
 
 impl InstallSnapshot {
     pub(crate) fn starting(
-        id: u64,
+        id: String,
         tool: CliTool,
         method: InstallMethod,
         command: &'static str,
