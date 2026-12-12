@@ -1,5 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage, isUnsupported } from "@/lib/api";
+
+/** The shell tracks first loads only. Live refreshes keep the last snapshot visible. */
+export const PageLoads = createContext<React.Dispatch<React.SetStateAction<number>> | null>(null);
+
+export function usePageLoad(pending: boolean): void {
+  const update = useContext(PageLoads);
+  useLayoutEffect(() => {
+    if (!pending || !update) return;
+    update((count) => count + 1);
+    return () => update((count) => count - 1);
+  }, [pending, update]);
+}
 
 export type ResourceStatus = "idle" | "loading" | "ready" | "unsupported" | "error";
 
@@ -70,6 +82,8 @@ export function useResource<T>(load: (() => Promise<T>) | null, key: string | ob
   }, [key, nonce, enabled]);
 
   const reload = useCallback(() => setNonce((n) => n + 1), []);
+
+  usePageLoad(enabled && (state.key !== key || state.status === "loading"));
 
   // A key change is visible one render before the effect resets state.
   if (state.key !== key) {

@@ -1,25 +1,73 @@
 //! Decode just the completed replies from the CLI's JSON lines. Pick the wire format
 //! once per child. Pi and Oh My Pi share the same response format.
-use std::path::Path;
+use std::sync::Arc;
 
+use liftgate_assistant_sessions::{Harness, Session};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 
-use crate::{Events, Failure, bridge::Relay, harness::Harness};
+use crate::{Events, Failure, bridge::Relay};
 
-const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
+const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
+const MAX_LINE: u64 = 8 * 1024 * 1024;
 const MAX_ANSWER: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 struct Header<'a> {
     #[serde(rename = "type")]
     kind: &'a str,
+    id: Option<&'a str>,
+    thread_id: Option<&'a str>,
+    #[serde(rename = "sessionID")]
+    session_id: Option<&'a str>,
+    #[serde(rename = "toolName")]
+    tool: Option<&'a str>,
+    #[serde(borrow, alias = "part")]
+    item: Option<Activity<'a>>,
+}
+
+#[derive(Deserialize)]
+struct Activity<'a> {
+    #[serde(rename = "type")]
+    kind: Option<&'a str>,
+    tool: Option<&'a str>,
+}
+
+impl Header<'_> {
+    // Surface native actions too. Do not copy command lines, tool arguments or
+    // paths to the browser. The relay already reports each Liftgate operation.
+    fn native_tool(&self) -> Option<&str> {
+        let name = match self.kind {
+            "tool_execution_start" => self.tool?,
+            "item.started" => self.item.as_ref()?.kind.filter(|kind| {
+                matches!(
+                    *kind,
+                    "command_execution"
+                        | "file_change"
+                        | "web_search"
+                        | "collab_tool_call"
+                        | "tool_call"
+                )
+            })?,
+            "tool_use" => self.item.as_ref()?.tool?,
+            _ => return None,
+        };
+        (!name.is_empty()
+            && name.len() <= 128
+            && !name.starts_with("lg_liftgate_")
+            && !name.starts_with("liftgate_")
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)))
+        .then_some(name)
+    }
 }
 
 trait Reply: DeserializeOwned {
     const EVENT: &'static str;
     const FAILED: Option<&'static str> = None;
+    fn session<'a>(header: &Header<'a>) -> Option<&'a str>;
     fn texts(self) -> Result<impl Iterator<Item = String> + Send, Failure>;
 }
 
@@ -37,6 +85,12 @@ struct Codex {
 
 impl Reply for Codex {
     const EVENT: &'static str = "item.completed";
+    fn session<'a>(header: &Header<'a>) -> Option<&'a str> {
+        (header.kind == "thread.started")
+            .then_some(header.thread_id)
+            .flatten()
+    }
+
     // Codex can recover from an intermediate "error" by reconnecting.
     const FAILED: Option<&'static str> = Some("turn.failed");
 
@@ -55,6 +109,10 @@ struct OpenCode {
 }
 
 impl Reply for OpenCode {
+    fn session<'a>(header: &Header<'a>) -> Option<&'a str> {
+        header.session_id
+    }
+
     const EVENT: &'static str = "text";
     const FAILED: Option<&'static str> = Some("error");
 
@@ -78,6 +136,10 @@ struct Message {
 }
 
 impl Reply for Pi {
+    fn session<'a>(header: &Header<'a>) -> Option<&'a str> {
+        (header.kind == "session").then_some(header.id).flatten()
+    }
+
     const EVENT: &'static str = "message_end";
 
     fn texts(self) -> Result<impl Iterator<Item = String>, Failure> {
@@ -101,7 +163,7 @@ impl Reply for Pi {
 
 pub(super) struct Output<'a> {
     pub relay: &'a Relay,
-    pub home: &'a Path,
+    pub session: Arc<Session>,
     pub events: &'a Events,
 }
 
@@ -121,23 +183,42 @@ impl Output<'_> {
     async fn collect<T: Reply>(self, stdout: impl AsyncRead + Unpin) -> Result<bool, Failure> {
         // Bound the entire stream, including an unterminated last line.
         let mut output = BufReader::new(stdout.take(MAX_OUTPUT + 1));
+        let mut bound = false;
         let mut line = Vec::new();
         let mut total = 0;
         let mut bytes = 0;
         loop {
             line.clear();
-            let read = output.read_until(b'\n', &mut line).await?;
+            let read = (&mut output)
+                .take(MAX_LINE + 1)
+                .read_until(b'\n', &mut line)
+                .await?;
             if read == 0 {
-                return Ok(bytes != 0);
+                return Ok(bound && bytes != 0);
             }
             total += read as u64;
-            if total > MAX_OUTPUT {
+            if total > MAX_OUTPUT || read as u64 > MAX_LINE {
                 return Err(Failure::Limit);
             }
             // Skip progress, tool output and partial deltas without building a JSON tree.
             let Ok(header) = serde_json::from_slice::<Header<'_>>(&line) else {
                 continue;
             };
+            if !bound && let Some(native) = T::session(&header) {
+                let session = self.session.clone();
+                let native = native.to_owned();
+                tokio::task::spawn_blocking(move || session.bind(&native))
+                    .await
+                    .map_err(|_| Failure::Supervision)??;
+                bound = true;
+                self.events
+                    .send(json!({"kind":"session","resumed":self.session.native().is_some()}))
+                    .await
+                    .map_err(|_| Failure::Closed)?;
+            }
+            if let Some(tool) = header.native_tool() {
+                let _ = self.events.try_send(json!({"kind":"tool","tool":tool}));
+            }
             if T::FAILED == Some(header.kind) {
                 return Err(Failure::Child);
             }
@@ -156,7 +237,7 @@ impl Output<'_> {
                     return Err(Failure::NoTools);
                 }
                 let mut event = json!({"kind":"text"});
-                event["text"] = Value::String(self.relay.clean(text, self.home));
+                event["text"] = Value::String(self.relay.clean(text, self.session.workspace()));
                 self.events.send(event).await.map_err(|_| Failure::Closed)?;
             }
         }

@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ChevronRight, PlugZap, Search } from "lucide-react";
+import { ChevronRight, LoaderCircle, PlugZap, Search } from "lucide-react";
 import { formatDurationMs, formatUsd } from "@/lib/format";
 import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
@@ -406,7 +406,12 @@ export function Unsupported({
 
 export function Loading({ label }: { label?: string }): React.JSX.Element {
   const { m } = useI18n();
-  return <div className="px-4 py-10 text-center text-[12.5px] text-fg-3">{label ?? m.common.loading}</div>;
+  return (
+    <div role="status" className="flex items-center justify-center gap-2 px-4 py-10 text-[12.5px] text-fg-3">
+      <LoaderCircle className="lg-spin size-4" aria-hidden="true" />
+      {label ?? m.common.loading}
+    </div>
+  );
 }
 
 /* ---------- Layout helpers ---------- */

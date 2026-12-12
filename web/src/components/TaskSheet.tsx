@@ -28,6 +28,7 @@ import {
   Usd,
 } from "@/components/ui";
 import {
+  formatCredits,
   formatNumber,
   formatSmartTime,
   protocolPath,
@@ -147,6 +148,20 @@ export function ToolOutcome({ counts }: { counts: ToolOutcomeCounts | undefined 
         </Pill>
       )}
     </>
+  );
+}
+
+/** Credits are a provider charge, never converted into an estimated dollar amount. */
+export function TaskCharge({ task }: { task: TaskSnapshot }): React.JSX.Element {
+  const { m } = useI18n();
+  const credits = task.credits_milli ?? 0;
+  return (
+    <span className="inline-flex flex-wrap justify-end gap-x-1.5" title={m.overview.col.chargeHint}>
+      {(credits === 0 || task.cost_usd != null) && (
+        <Usd value={task.cost_usd} unpricedHint={task.usage != null} />
+      )}
+      {credits > 0 && <span className="lg-num">{m.overview.col.credits(formatCredits(credits))}</span>}
+    </span>
   );
 }
 
@@ -323,7 +338,7 @@ export function TaskSheet({
               value={<HitRate bps={taskHitBps(task)} thresholdBps={thresholdBps} digits={2} />}
             />
             <Figure label={t.output} value={usage ? formatNumber(usage.outputTokens) : "—"} sub="tokens" />
-            <Figure label={t.cost} value={<Usd value={task.cost_usd} unpricedHint={usage !== null} />} />
+            <Figure label={t.cost} value={<TaskCharge task={task} />} />
           </div>
 
           {usage && taskPromptTokens(task) > 0 && (

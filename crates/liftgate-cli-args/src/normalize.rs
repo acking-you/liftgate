@@ -346,6 +346,7 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
                 ]
             } else {
                 &[
+                    "--mcp",
                     "--no-bypass",
                     "--code-mode",
                     "--code-mode-only",
@@ -375,12 +376,13 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
                     "--wait",
                 ]
             } else {
-                &["--no-bypass", "--no-code-mode"]
+                &["--mcp", "--no-bypass", "--no-code-mode"]
             }
         }
         HarnessSubcommand::ClaudeDesktop => &["--restart-app", "--restore", "-w", "--wait"],
         HarnessSubcommand::WorkBuddy => &["--restart", "--restart-app"],
         HarnessSubcommand::Opencode => &[
+            "--mcp",
             "--no-bypass",
             "--full-code-mode",
             "--code-mode-only",
@@ -388,12 +390,15 @@ fn harness_bool_flags(kind: HarnessSubcommand, is_desktop_mode: bool) -> &'stati
             "--no-code-mode",
         ],
         HarnessSubcommand::Omp => &[
+            "--mcp",
             "--no-bypass",
             "--full-code-mode",
             "--code-mode-only",
             "--no-code-mode",
         ],
-        HarnessSubcommand::Pi | HarnessSubcommand::Dsh => &["--no-bypass", "--no-code-mode"],
+        HarnessSubcommand::Pi | HarnessSubcommand::Dsh => {
+            &["--mcp", "--no-bypass", "--no-code-mode"]
+        }
     }
 }
 

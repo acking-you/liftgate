@@ -98,7 +98,36 @@ pub enum CanonicalPart {
     },
 }
 
+/// Identify a base64 image from at most twelve decoded bytes. ACP validates the
+/// binary signature even when a client re-encodes an image but keeps its MIME label.
+#[must_use]
+pub fn image_signature(data: &str) -> Option<&'static str> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let mut header = [0_u8; 12];
+    let encoded = data.trim_start().as_bytes();
+    let prefix = encoded.get(..16).unwrap_or(encoded);
+    let size = STANDARD.decode_slice(prefix, &mut header).ok()?;
+    let bytes = header.get(..size)?;
+    match bytes {
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        _ if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Some("image/png"),
+        _ if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") => Some("image/gif"),
+        _ if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") => Some("image/webp"),
+        _ => None,
+    }
+}
+
 impl CanonicalPart {
+    pub(crate) fn inline_image(mut media_type: String, data: String) -> Self {
+        if let Some(actual) = image_signature(&data)
+            && actual != media_type
+        {
+            media_type.clear();
+            media_type.push_str(actual);
+        }
+        Self::ImageBase64 { media_type, data }
+    }
+
     /// Estimates heap bytes retained by this content part.
     #[must_use]
     pub fn estimated_heap_bytes(&self) -> usize {

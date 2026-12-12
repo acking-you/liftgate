@@ -1,7 +1,8 @@
 import * as React from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowDown, BotMessageSquare, Brain, CircleAlert, Info, MessagesSquare, PanelRight, ScrollText } from "lucide-react";
-import { CodeBlock, ProseBlock } from "@/components/CodeBlock";
+import { Markdown } from "@/components/chat/Markdown";
+import { ProseBlock } from "@/components/CodeBlock";
 import { ImagePreview } from "@/components/RichContent";
 import { ModelRoute, PhasePill } from "@/components/TaskSheet";
 import { ToolGlyph, ToolInputView, ToolOutputView } from "@/components/ToolExchange";
@@ -10,9 +11,8 @@ import { useGateway } from "@/hooks/gateway";
 import { previewEvidence, taskEvidence } from "@/lib/assistant/evidence";
 import { ApiError, errorMessage } from "@/lib/api";
 import { formatBytes, formatNumber, formatSmartTime } from "@/lib/format";
-import type { CodeLanguage } from "@/lib/highlight";
 import { useI18n } from "@/lib/i18n";
-import { type ChatItem, type LiveThread, buildChat, groupThreads, isContextText, splitFences } from "@/lib/live";
+import { type ChatItem, type LiveThread, buildChat, groupThreads, isContextText } from "@/lib/live";
 import { classifyTool, outputReportsFailure } from "@/lib/toolcalls";
 import type { LiveConversation, TaskSnapshot } from "@/types/telemetry";
 import type { ViewProps } from "@/views/types";
@@ -25,38 +25,6 @@ const POLL_MS = 1000;
 const WATCH_MS = 10_000;
 /** Turns of one conversation looked at for a kept copy, newest first. */
 const LOOKBACK_TURNS = 4;
-
-function codeLanguage(lang: string): CodeLanguage {
-  const l = lang.toLowerCase();
-  if (["js", "jsx", "ts", "tsx", "javascript", "typescript", "mjs"].includes(l)) return "js";
-  if (["py", "python"].includes(l)) return "py";
-  if (["sh", "bash", "zsh", "shell", "console", "shellscript"].includes(l)) return "sh";
-  if (l === "json" || l === "jsonc") return "json";
-  if (["xml", "html", "svg"].includes(l)) return "xml";
-  return "text";
-}
-
-/** A reply with its fenced code blocks shown as code and the rest as wrapped text. */
-function ChatText({ text, live = false }: { text: string; live?: boolean }): React.JSX.Element {
-  const segments = useMemo(() => splitFences(text), [text]);
-  return (
-    <div className="flex min-w-0 flex-col gap-2">
-      {segments.map((seg, i) =>
-        seg.kind === "code" ? (
-          <CodeBlock key={i} code={seg.code} language={codeLanguage(seg.lang)} maxHeight={360} />
-        ) : (
-          <p key={i} className="m-0 whitespace-pre-wrap break-words text-[13.5px] leading-[1.65] text-fg">
-            {seg.text.replace(/^\n+|\n+$/g, "")}
-            {live && i === segments.length - 1 && <span className="lg-caret" aria-hidden="true" />}
-          </p>
-        ),
-      )}
-      {live && (segments.length === 0 || segments[segments.length - 1]?.kind === "code") && (
-        <span className="lg-caret" aria-hidden="true" />
-      )}
-    </div>
-  );
-}
 
 function ToolRow({ item }: { item: Extract<ChatItem, { kind: "tool" }> }): React.JSX.Element {
   const { m } = useI18n();
@@ -102,12 +70,16 @@ function Reasoning({ text, live = false }: { text: string; live?: boolean }): Re
           <Brain className="h-3.5 w-3.5 flex-none text-fg-3" />
           <span className="flex-none font-medium text-fg-2">{live ? m.live.thinkingLive : m.live.thinking}</span>
           {live && <Dot tone="accent" live />}
-          <span className="lg-clip min-w-0 flex-1 text-[11.5px] text-fg-4">{text.slice(-140).replace(/\s+/g, " ")}</span>
+          <span className="lg-clip min-w-0 flex-1 text-[11.5px] text-fg-4">
+            {text.slice(-140).replace(/(?:^|\n)#{1,6}\s+|\*\*|__|`/g, " ").replace(/\s+/g, " ")}
+          </span>
         </>
       }
       meta={formatBytes(text.length)}
     >
-      <ProseBlock text={text} title={m.live.thinking} maxHeight={280} />
+      <div className="lg-md-reasoning">
+        <Markdown text={text} />
+      </div>
     </Disclosure>
   );
 }
@@ -156,7 +128,7 @@ function ChatRow({ item }: { item: ChatItem }): React.JSX.Element {
         </div>
       );
     case "assistant":
-      return <ChatText text={item.text} />;
+      return <Markdown text={item.text} />;
     case "reasoning":
       return <Reasoning text={item.text} />;
     case "image":
@@ -498,7 +470,7 @@ export function LiveView({ arg, navigate }: ViewProps): React.JSX.Element {
                 <ChatRow key={`${kept?.task_id ?? ""}:${item.id}`} item={item} />
               ))}
 
-              {previousAnswer && <ChatText text={previousAnswer} />}
+              {previousAnswer && <Markdown text={previousAnswer} />}
               {!currentKept && keptTask && keptTask.client_tool_calls.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-fg-3">
                   <span>{t.calledTools}</span>
@@ -518,7 +490,10 @@ export function LiveView({ arg, navigate }: ViewProps): React.JSX.Element {
                   {reasoning && <Reasoning text={reasoning} live={live && output.length === 0} />}
                   {outputDropped && output && <span className="text-[11.5px] text-fg-4">{t.outputDropped}…</span>}
                   {output ? (
-                    <ChatText text={output} live={live} />
+                    <div className="min-w-0">
+                      <Markdown text={output} />
+                      {live && <span className="lg-caret" aria-hidden="true" />}
+                    </div>
                   ) : live ? (
                     <p className="m-0 flex items-center gap-2 text-[12.5px] text-fg-3">
                       <Dot tone="accent" live />

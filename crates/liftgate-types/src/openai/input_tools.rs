@@ -270,7 +270,7 @@ pub(super) fn convert_message_content(
                             let url = img.as_url();
                             if url.starts_with("data:") {
                                 let (media_type, data) = parse_base64_data_url(url)?;
-                                out.push(CanonicalPart::ImageBase64 { media_type, data });
+                                out.push(CanonicalPart::inline_image(media_type, data));
                             } else {
                                 return Err(ProtocolError::UnsupportedImageUrl);
                             }
@@ -379,8 +379,7 @@ fn extract_tool_output_payload(
                             if let Some(url) = raw_url {
                                 if url.starts_with("data:") {
                                     let (media_type, data) = parse_base64_data_url(url)?;
-                                    image_parts
-                                        .push(CanonicalPart::ImageBase64 { media_type, data });
+                                    image_parts.push(CanonicalPart::inline_image(media_type, data));
                                 } else {
                                     return Err(ProtocolError::UnsupportedImageUrl);
                                 }
@@ -394,10 +393,10 @@ fn extract_tool_output_payload(
                                 .unwrap_or_default();
                             let data = src.get("data").and_then(Value::as_str).unwrap_or_default();
                             if src_type == "base64" && !media_type.is_empty() && !data.is_empty() {
-                                image_parts.push(CanonicalPart::ImageBase64 {
-                                    media_type: media_type.to_owned(),
-                                    data: data.to_owned(),
-                                });
+                                image_parts.push(CanonicalPart::inline_image(
+                                    media_type.to_owned(),
+                                    data.to_owned(),
+                                ));
                             } else {
                                 return Err(ProtocolError::UnsupportedImageUrl);
                             }

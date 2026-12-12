@@ -617,6 +617,8 @@ export interface TaskSnapshot {
   cache_hit_rate_bps?: number | null;
   /** Cost in USD at the model's current price; absent while unknown or unpriced. */
   cost_usd?: number | null;
+  /** Provider-reported charge, in thousandths of one credit. */
+  credits_milli?: number;
 }
 
 export type LowCacheHitReason =
@@ -1230,7 +1232,7 @@ export interface ContextCaptureSummary {
   max_total_bytes: number;
   stored_records: number;
   stored_bytes: number;
-  /** Turns skipped because earlier captures were still being written; reset by clearing. */
+  /** Skipped because writes fell behind or a single payload exceeded the limit. */
   skipped_records?: number;
   capture_dir?: string | null;
 }

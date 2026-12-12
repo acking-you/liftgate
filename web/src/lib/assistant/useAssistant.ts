@@ -2,10 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useGateway } from "@/hooks/gateway";
 import { ApiError } from "@/lib/api";
 import { chatGatewayOf } from "@/lib/chat/store";
-import type { AssistantEvent, Evidence, Harness, Outcome, Proposal } from "@/types/assistant";
+import type { AssistantEvent, Evidence, Harness } from "@/types/assistant";
 import {
   activeMemories,
   buildPrompt,
+  historyPage,
   load,
   newId,
   putTopic,
@@ -40,9 +41,6 @@ export function useAssistant(visible: boolean) {
   const [saving, setSaving] = useState(false);
   const [active, setActive] = useState<Turn>();
   const [stage, setStage] = useState<AssistantEvent["kind"]>();
-  const [review, setReview] = useState<Proposal & { expires: number }>();
-  const [pending, setPending] = useState(false);
-  const [outcome, setOutcome] = useState<Outcome>();
   const run = useRef<AbortController | null>(null);
   const locked = useRef(false);
   const mounted = useRef(false);
@@ -53,7 +51,6 @@ export function useAssistant(visible: boolean) {
   const notes = data ? activeMemories(data) : [];
 
   useEffect(() => {
-    setOutcome(undefined);
     setError("");
   }, [topic?.id]);
 
@@ -132,20 +129,29 @@ export function useAssistant(visible: boolean) {
     }
   };
   const update = async (next: Workspace) => {
-    if (!run.current && !active) return store(next);
+    if (run.current || active) return;
+    // Returning to a topic restores its selection, independent of other topics.
+    const current = topicOf(next).selection;
+    return store(current ? { ...next, harness: current.harness, model: current.model } : next);
   };
-  const configured = !!data?.model && !!harnesses?.some((h) => h.supported && h.id === data.harness);
+  const configured = !!data?.nativeAccess && !!data.model && !!harnesses?.some((h) => h.supported && h.id === data.harness);
   const send = async () => {
     const user = draft.text.trim();
     if (!api || !topic || !data || !user || !configured || run.current || active || locked.current) return;
     const controller = new AbortController();
     run.current = controller;
     const memory = notes.filter((n) => !draft.omit.includes(n.id));
+    const selection = topic.selection ?? {
+      harness: data.harness, model: data.model, segment: crypto.randomUUID(),
+    };
+    const { harness, model, segment } = selection;
+    const resume = topic.turns.some((item) => item.segment === segment && item.resumed !== undefined);
     let turn: Turn = {
       id: newId(),
       at: Date.now(),
-      harness: data.harness,
-      model: data.model,
+      harness,
+      model,
+      segment,
       user,
       answer: "",
       evidence: draft.evidence,
@@ -155,35 +161,42 @@ export function useAssistant(visible: boolean) {
     const record = (base: Workspace, entry: Turn) =>
       putTopic(base, {
         ...topic,
+        selection,
         title: topic.title || user.slice(0, 44),
         turns: [...topic.turns, entry],
       });
     let started: Workspace | undefined;
     setError("");
-    setOutcome(undefined);
     setStage(undefined);
     try {
-      const prompt = buildPrompt(topic, memory, user, draft.evidence);
+      const prompt = buildPrompt(memory, user, draft.evidence, topic.turns.length);
       // Claim the next revision before dispatch. A stale tab must never send.
       started = await store(record(data, { ...turn, error: "interrupted" }));
       if (!started) return;
       if (controller.signal.aborted) throw new Error("stopped");
       change(blank());
       setActive(turn);
-      await api.run({ harness: data.harness, model: data.model, prompt }, controller.signal, (event) => {
+      await api.run({ harness, model, prompt, segment, resume, access: "native" }, controller.signal, async (event) => {
         if (controller.signal.aborted) return;
         setStage(event.kind);
-        if (event.kind === "review") {
-          setReview({ ...event, expires: Date.now() + event.seconds * 1000 });
-          setPending(false);
+        if (event.kind === "session") turn = { ...turn, resumed: event.resumed };
+        if (event.kind === "history") {
+          // The tool has its own timeout. A late browser reply must not tear
+          // down the SSE stream and stop an otherwise healthy native session.
+          const page = historyPage(topic, event.turn, event.offset);
+          void api.history(event.id, page, controller.signal).catch(() => {
+            if (!controller.signal.aborted && run.current === controller) setError("assistant_history_expired");
+          });
+          return;
         }
         if (event.kind === "outcome") {
-          setReview(undefined);
-          setOutcome(event);
-          turn = {
-            ...turn,
-            actions: [...turn.actions, { tool: event.tool, status: event.status, awaiting: event.awaiting }],
-          };
+          const actions = turn.actions.slice();
+          const action = { tool: event.tool, status: event.status, awaiting: event.awaiting };
+          let index = actions.length - 1;
+          while (index >= 0 && (actions[index]?.tool !== event.tool || actions[index]?.status !== undefined)) index--;
+          if (index < 0) actions.push(action);
+          else actions[index] = action;
+          turn = { ...turn, actions };
         }
         if (event.kind === "text") turn = { ...turn, answer: [turn.answer, event.text].filter(Boolean).join("\n\n") };
         if (event.kind === "tool") turn = { ...turn, actions: [...turn.actions, { tool: event.tool }] };
@@ -194,23 +207,12 @@ export function useAssistant(visible: boolean) {
       if (started) turn = { ...turn, error: code };
       else setError(code);
     } finally {
-      setReview(undefined);
       if (started && mounted.current) {
         const next = record(started, turn);
         if (!(await store(next))) setData(next); // Leave the unsaved reply available for export.
       }
       run.current = null;
       setActive(undefined);
-    }
-  };
-  const decide = async (approve: boolean) => {
-    if (!api || !review || pending) return;
-    setPending(true);
-    try {
-      await api.decide(review.id, approve);
-    } catch (err) {
-      setError(errorCode(err));
-      setPending(false);
     }
   };
   return {
@@ -229,10 +231,6 @@ export function useAssistant(visible: boolean) {
     send,
     active,
     stage,
-    review,
-    decide,
-    pending,
-    outcome,
     error,
     setError,
     saving,

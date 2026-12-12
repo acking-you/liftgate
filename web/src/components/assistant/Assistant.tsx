@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { Button, HarnessBadge, Note } from "@/components/ui";
+import { Button, HarnessBadge, Loading, Note } from "@/components/ui";
 import { Modal } from "@/components/ui/dialog";
 import { CopyButton } from "@/components/CopyButton";
 import { useGateway } from "@/hooks/gateway";
@@ -20,6 +20,7 @@ import { useI18n } from "@/lib/i18n";
 import { useChatModels } from "@/lib/chat/models";
 import { harnessMeta } from "@/lib/harness";
 import { evidence, maxAttachment, onEvidence, redact, taskEvidence } from "@/lib/assistant/evidence";
+import { pageEvidence } from "@/lib/assistant/page";
 import { useAssistant, type AssistantState } from "@/lib/assistant/useAssistant";
 import { download, newTopic, putTopic } from "@/lib/assistant/workspace";
 import type { Evidence } from "@/types/assistant";
@@ -44,8 +45,8 @@ function Panel({ visible, children }: { visible: boolean; children: React.ReactN
     <Activity mode={visible ? "visible" : "hidden"}>
       <Suspense
         fallback={
-          <div className="lg-assistant-page" role="status">
-            …
+          <div className="lg-assistant-page">
+            <Loading />
           </div>
         }
       >
@@ -63,12 +64,22 @@ function Settings({ state, close }: { state: AssistantState; close: () => void }
   const { client } = useGateway();
   const t = useI18n().m.assistant;
   const { data, harnesses, loading, update, busy } = state;
+  const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [selected, select] = useState(data?.harness ?? "");
   const [picked, pick] = useState(data?.model ?? "");
   const models = useChatModels(client, null);
   const ready = harnesses?.filter((h) => h.supported);
   const harness = ready?.some((h) => h.id === selected) ? selected : ready?.[0]?.id;
   const model = models.models?.find((m) => m.id === picked)?.id ?? models.models?.[0]?.id;
+  const topic = state.topic;
+  const previous = topic?.selection?.harness ?? topic?.turns.at(-1)?.harness;
+  const switching = !!previous && !!harness && previous !== harness && !!topic?.turns.length;
+  const save = async () => {
+    if (!data || !topic || !model || !harness) return;
+    const segment = topic.selection?.harness === harness ? topic.selection.segment : crypto.randomUUID();
+    const selection = { model, harness, segment };
+    if (await update(putTopic({ ...data, nativeAccess: true }, { ...topic, selection }))) close();
+  };
   return (
     <div className="lg-assistant-page">
       <h2>{t.settings}</h2>
@@ -123,17 +134,44 @@ function Settings({ state, close }: { state: AssistantState; close: () => void }
         </select>
       </label>
       {models.error && <Note tone="warn">{models.error}</Note>}
+      <Note tone="warn">
+        <strong className="block">{t.access}</strong>
+        {t.nativeHint}
+      </Note>
       <p>{t.stay}</p>
+      {!topic?.selection && !!topic?.turns.length && <Note>{t.legacy}</Note>}
       <Button
         variant="primary"
         className="self-start"
-        disabled={busy || !model || !harness || !data}
-        onClick={async () => {
-          if (data && model && harness && (await update({ ...data, model, harness }))) close();
-        }}
+        disabled={busy || !model || !harness || !data || loading}
+        onClick={() => switching ? setConfirmSwitch(true) : void save()}
       >
-        {t.confirmNew}
+        {!data?.nativeAccess ? t.enableNative : switching ? t.switchAction : t.confirmNew}
       </Button>
+      {data?.nativeAccess && (
+        <Button
+          className="self-start"
+          disabled={busy}
+          onClick={async () => {
+            if (await update({ ...data, nativeAccess: false })) close();
+          }}
+        >
+          {t.disableNative}
+        </Button>
+      )}
+      {switching && (
+        <Modal
+          open={confirmSwitch}
+          onOpenChange={setConfirmSwitch}
+          title={t.switchTitle}
+          description={t.switching(harnessMeta(previous).label, harnessMeta(harness).label)}
+        >
+          <div className="flex justify-end gap-2 p-4">
+            <Button onClick={() => setConfirmSwitch(false)}>{t.cancel}</Button>
+            <Button variant="primary" disabled={busy} onClick={() => void save()}>{t.switchAction}</Button>
+          </div>
+        </Modal>
+      )}
     </div>
   );
 }
@@ -219,10 +257,11 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
   const [preview, setPreview] = useState<Evidence>();
   const [report, setReport] = useState<string>();
   const [editing, setEditing] = useState<number>();
+  const previousPage = useRef<Evidence | null>(null);
   const previous = useRef<Route & { top: number }>({ view: "chat", arg: null, top: 0 });
   const visible = mini || full;
   const state = useAssistant(visible);
-  const { data, active, review, error, storageError, draft, change, configured } = state;
+  const { data, active, error, storageError, draft, change, configured } = state;
   const [celebrate, setCelebrate] = useState(false);
   const finished = state.stage === "done";
   useEffect(() => {
@@ -234,7 +273,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
     const timer = window.setTimeout(() => setCelebrate(false), 2200);
     return () => clearTimeout(timer);
   }, [finished]);
-  const pose: Pose = review
+  const pose: Pose = preview || report
     ? "review"
     : active
       ? "working"
@@ -246,6 +285,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
 
   useEffect(() => {
     if (full) return;
+    previousPage.current = null;
     const update = () => {
       previous.current = { view, arg, top: window.scrollY };
     };
@@ -253,9 +293,30 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
     window.addEventListener("scroll", update, { passive: true });
     return () => window.removeEventListener("scroll", update);
   }, [view, arg, full]);
+  const capturePage = (source: Route, capture: boolean) => {
+    const task = [...(snapshot?.active_tasks ?? []), ...(snapshot?.recent_tasks ?? [])].find(
+      (v) => v.task_id === source.arg || (v.routing_session && "thread:" + v.routing_session === source.arg),
+    );
+    const label = m.shell.views[source.view];
+    const details = task && snapshot
+      ? taskEvidence(task, snapshot.gateway_version)
+      : evidence(label, {
+          page: source.view,
+          selection: source.arg,
+          version: snapshot?.gateway_version,
+          provider: snapshot?.active_provider,
+          optimization: snapshot?.optimization_mode,
+        });
+    return pageEvidence(source, label, details, capture);
+  };
   const show = (next: Tab) => {
     setTab(next);
-    if (!full) navigate("chat", "assistant");
+    if (!full) {
+      // Once expanded, the previous view is unmounted. Keep one in-memory
+      // snapshot for the paperclip, without adding it to any prompt.
+      previousPage.current = capturePage({ view, arg }, true);
+      navigate("chat", "assistant");
+    }
     setMini(false);
   };
   const close = (small: boolean) => {
@@ -287,9 +348,6 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  useEffect(() => {
-    if (review) setTab("dialogue");
-  }, [review]);
   useEffect(
     () =>
       onEvidence(client, (item) => {
@@ -301,24 +359,13 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
     [client, full],
   );
   if (!visible)
-    return <Companion label={review ? t.review + " · " + t.open : t.open} pose={pose} open={() => setMini(true)} />;
+    return <Companion label={t.open} pose={pose} open={() => setMini(true)} />;
 
   const attachPage = () => {
-    const source = full ? previous.current : { view, arg };
-    const task = [...(snapshot?.active_tasks ?? []), ...(snapshot?.recent_tasks ?? [])].find(
-      (v) => v.task_id === source.arg || (v.routing_session && "thread:" + v.routing_session === source.arg),
-    );
-    setPreview(
-      task && snapshot
-        ? taskEvidence(task, snapshot.gateway_version)
-        : evidence(m.shell.views[source.view], {
-            page: source.view,
-            selection: source.arg,
-            version: snapshot?.gateway_version,
-            provider: snapshot?.active_provider,
-            optimization: snapshot?.optimization_mode,
-          }),
-    );
+    setEditing(undefined);
+    setPreview(full
+      ? previousPage.current ?? capturePage(previous.current, false)
+      : capturePage({ view, arg }, true));
   };
   const configure = () => show("settings");
   const dialogue = () => setTab("dialogue");
@@ -389,7 +436,6 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
         <nav className="lg-assistant-tabs">
           <button aria-pressed={tab === "dialogue"} onClick={dialogue}>
             {t.dialogue}
-            {review ? " •" : ""}
           </button>
           {settings.map((name) => {
             const Icon = tabs[name];
@@ -514,10 +560,20 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
             value={report}
             onChange={(ev) => setReport(ev.target.value)}
           />
-          <div className="mt-2 flex items-center justify-end gap-2">
+          <p className="mt-2 text-xs text-fg-3">{t.handoffHint}</p>
+          <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
             <CopyButton value={report} title={t.copy} />
-            <Button variant="primary" onClick={() => download("liftgate-issue.md", report)}>
-              {t.download}
+            <Button onClick={() => download("liftgate-issue.md", report)}>{t.download}</Button>
+            <Button
+              variant="primary"
+              disabled={!report.trim() || state.busy}
+              onClick={() => {
+                change({ text: [draft.text, t.publishPrompt, report].filter(Boolean).join("\n\n") });
+                setReport(undefined);
+                dialogue();
+              }}
+            >
+              {t.handoff}
             </Button>
           </div>
         </Modal>

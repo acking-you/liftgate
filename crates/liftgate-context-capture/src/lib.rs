@@ -6,7 +6,7 @@
 //! list cheap to serve, and both a record-count and a disk quota evict the oldest captures.
 //!
 //! Failed turns are captured by default even while full capture is off, together with their
-//! error and tool calls, and are evicted only after every successful capture is gone.
+//! error and tool calls. Both kinds roll off in turn-completion order.
 //!
 //! Payloads are written off the async workers. Each completed turn first takes a
 //! [`CaptureTicket`]: its sequence keeps the index in turn order however the writers finish, and
@@ -43,7 +43,7 @@ pub struct ContextCaptureConfig {
     /// Capture every completed turn (`false` by default).
     pub enabled: bool,
     /// Capture failed turns, with their request and tool calls, even when `enabled` is off
-    /// (`true` by default). Failures share the quota and are evicted after successful captures.
+    /// (`true` by default). Failures share the same FIFO quota as successful captures.
     pub capture_failures: bool,
     pub max_records: ContextCaptureRecordLimit,
     pub max_disk: ContextCaptureDiskMib,
@@ -334,8 +334,13 @@ impl ContextCaptureStore {
         ticket.generation == self.generation
     }
 
-    /// Counts a completed turn that was not captured because earlier captures were still being
-    /// written.
+    /// A single payload larger than the entire budget must not displace the window.
+    #[must_use]
+    pub fn fits(&self, bytes: u64) -> bool {
+        bytes <= self.max_disk.bytes()
+    }
+
+    /// Counts turns skipped because the write queue was full or one payload exceeded the quota.
     pub const fn note_skipped(&mut self) {
         self.skipped_records = self.skipped_records.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
@@ -347,6 +352,11 @@ impl ContextCaptureStore {
     pub fn commit(&mut self, ticket: CaptureTicket, record: ContextCaptureRecord) -> CaptureCommit {
         if !self.accepts(ticket) {
             return CaptureCommit::Stale;
+        }
+        // The budget can shrink while the file is being written.
+        if !self.fits(record.payload_bytes) {
+            self.note_skipped();
+            return CaptureCommit::Stored(vec![record]);
         }
         let seq = ticket.seq;
         if let Some(pos) = self
@@ -383,14 +393,8 @@ impl ContextCaptureStore {
         while self.records.len() > self.max_records.get()
             || (self.stored_bytes > self.max_disk.bytes() && !self.records.is_empty())
         {
-            // Failed turns (and turns with tool errors) are the rarer, more valuable captures:
-            // evict clean successes first.
-            let victim = self
-                .records
-                .iter()
-                .position(|c| c.record.error.is_none() && c.record.tool_error_count.is_none())
-                .unwrap_or(0);
-            let Some(old) = self.records.remove(victim) else {
+            // Reserve establishes FIFO order even if payload writes finish out of order.
+            let Some(old) = self.records.pop_front() else {
                 break;
             };
             self.stored_bytes = self.stored_bytes.saturating_sub(old.record.payload_bytes);

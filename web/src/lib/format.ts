@@ -139,3 +139,8 @@ export function formatPrice(usd: number | null | undefined): string {
   const fixed = usd.toFixed(4).replace(/0{1,2}$/, "");
   return `$${fixed}`;
 }
+
+/** Credits arrive in thousandths; show up to three decimals without trailing zeros. */
+export function formatCredits(milli: number): string {
+  return (milli / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 });
+}

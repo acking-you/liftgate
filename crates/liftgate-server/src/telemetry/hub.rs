@@ -426,6 +426,7 @@ impl TelemetryHub {
             usage: None,
             cache_hit_rate_bps: None,
             cost_usd: None,
+            credits_milli: None,
         };
 
         let (capturing, pending_failure_flush, owner) = {
@@ -881,12 +882,24 @@ impl TelemetryHub {
             }
         };
         drop(payload);
+        record.payload_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+        {
+            let mut guard = self.lock_inner();
+            if !guard.context_store.accepts(ticket) {
+                return;
+            }
+            if !guard.context_store.fits(record.payload_bytes) {
+                guard.context_store.note_skipped();
+                drop(guard);
+                self.notify_change();
+                return;
+            }
+        }
         let payload_path = dir.join(file_name);
         if let Err(err) = write_bytes_atomic_private(&payload_path, &bytes) {
             tracing::warn!(error = ?err, "failed to write full-context capture");
             return;
         }
-        record.payload_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         let committed = {
             let mut guard = self.lock_inner();
             match guard.context_store.commit(ticket, record) {

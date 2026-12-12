@@ -158,9 +158,9 @@ export function Diagnostics({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <Button variant="primary" title={!count ? t.noEvidence : ""} disabled={!count} onClick={prepare}>
+        <Button variant="primary" onClick={prepare}>
           <FileText />
-          {t.draft} · {count}
+          {t.draft}{count ? " · " + count : ""}
         </Button>
       </div>
       {children}

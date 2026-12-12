@@ -142,15 +142,17 @@ impl ActiveTaskGuard {
                 task.elapsed_ms = elapsed_ms;
                 task.stop_reason = Some(stop_reason);
                 task.usage = Some(usage);
+                let credits_milli = self
+                    .credits_milli
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                task.credits_milli = std::num::NonZeroU64::new(credits_milli);
                 task.cache_hit_rate_bps = turn_hit_bps;
                 guard.usage.record_with_provider(
                     &task.provider_id,
                     &task.resolved_model,
                     task.auxiliary_task.is_some(),
                     UsageTokens {
-                        credits_milli: self
-                            .credits_milli
-                            .load(std::sync::atomic::Ordering::Relaxed),
+                        credits_milli,
                         ..UsageTokens::from_acp(&usage)
                     },
                     now_ms,
@@ -628,6 +630,7 @@ impl ActiveTaskGuard {
                     );
                     usage_prepared = guard.usage.prepare_persist();
                 }
+                task.credits_milli = std::num::NonZeroU64::new(credits_milli);
                 task.phase = TaskPhase::Failed;
                 task.finished_at_unix_ms = Some(now_ms);
                 task.elapsed_ms = now_ms.saturating_sub(task.started_at_unix_ms);

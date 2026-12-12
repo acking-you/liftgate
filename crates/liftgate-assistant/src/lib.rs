@@ -1,5 +1,5 @@
 //! Dashboard assistant. Only the loopback dashboard route can enter this subsystem.
-//! One short-lived child, relay and approval channel per turn. The client owns history.
+//! Each supervised native invocation resumes its durable segment. Browser history stays in IndexedDB.
 #![forbid(unsafe_code)]
 
 mod bridge;
@@ -9,6 +9,8 @@ mod tools;
 
 use std::{
     convert::Infallible,
+    net::SocketAddr,
+    path::PathBuf,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -23,11 +25,13 @@ use axum::{
         sse::{Event, KeepAlive},
     },
 };
+use liftgate_assistant_sessions::Harness;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio_stream::Stream;
+use uuid::Uuid;
 
 struct TurnStream {
     events: mpsc::Receiver<Value>,
@@ -44,14 +48,30 @@ impl Stream for TurnStream {
     }
 }
 
-const TURN_LIMIT: Duration = Duration::from_secs(300);
+const TURN_LIMIT: Duration = Duration::from_secs(1800);
 const MAX_PROMPT_BYTES: usize = 128 * 1024;
 type Events = mpsc::Sender<Value>;
-type Decisions = Arc<Mutex<Option<Pending>>>;
-
 struct Pending {
-    id: String,
-    decision: oneshot::Sender<bool>,
+    id: Uuid,
+    page: oneshot::Sender<Value>,
+}
+
+/// Provided by the executable that owns the gateway. The browser cannot choose
+/// the program to start, the state root, or the HTTP endpoint.
+#[derive(Clone)]
+pub struct Launcher {
+    pub program: PathBuf,
+    pub root: PathBuf,
+}
+
+struct Turn {
+    launcher: Launcher,
+    endpoint: SocketAddr,
+    harness: Harness,
+    model: String,
+    prompt: String,
+    segment: Uuid,
+    resume: bool,
 }
 
 /// Shared only by the local dashboard of one gateway, never exposed through MCP.
@@ -61,7 +81,7 @@ pub struct Assistant {
     key: Option<Arc<str>>,
     permit: Arc<Semaphore>,
     discovery: Arc<Semaphore>,
-    decisions: Decisions,
+    history: Arc<Mutex<Option<Pending>>>,
 }
 
 #[derive(Deserialize)]
@@ -69,18 +89,30 @@ pub struct Assistant {
 enum Request {
     Inspect,
     Run {
-        harness: harness::Harness,
+        access: Access,
+        harness: Harness,
+        segment: Uuid,
+        resume: bool,
         model: String,
         prompt: String,
     },
-    Decide {
-        id: String,
-        approve: bool,
+    History {
+        id: Uuid,
+        page: Value,
     },
+}
+
+// Clients from before native access must explicitly upgrade and opt in.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Access {
+    Native,
 }
 
 #[derive(Debug, thiserror::Error)]
 enum Failure {
+    #[error(transparent)]
+    Session(#[from] liftgate_assistant_sessions::SessionError),
     #[error("not_installed")]
     Unavailable,
     #[error("assistant_io")]
@@ -114,12 +146,12 @@ impl Assistant {
             key,
             permit: Arc::new(Semaphore::new(1)),
             discovery: Arc::new(Semaphore::new(4)),
-            decisions: Arc::default(),
+            history: Arc::default(),
         }
     }
 
     /// Caller authenticates, checks listener and browser origin, and bounds the request body.
-    pub async fn handle(&self, body: &[u8]) -> Response {
+    pub async fn handle(&self, launcher: Launcher, endpoint: SocketAddr, body: &[u8]) -> Response {
         let Ok(request) = serde_json::from_slice::<Request>(body) else {
             return error(StatusCode::BAD_REQUEST, "invalid_assistant_request");
         };
@@ -144,24 +176,28 @@ impl Assistant {
                     ),
                 }
             }
-            Request::Decide { id, approve } => {
+            Request::History { id, page } => {
                 let pending = self
-                    .decisions
+                    .history
                     .lock()
                     .await
                     .take_if(|pending| pending.id == id);
-                if pending.is_some_and(|p| p.decision.send(approve).is_ok()) {
+                if pending.is_some_and(|p| p.page.send(page).is_ok()) {
                     Json(json!({"accepted":true})).into_response()
                 } else {
-                    error(StatusCode::CONFLICT, "assistant_approval_expired")
+                    error(StatusCode::CONFLICT, "assistant_history_expired")
                 }
             }
             Request::Run {
+                access: Access::Native,
+                segment,
+                resume,
                 harness,
                 model,
                 prompt,
             } => {
-                if prompt.trim().is_empty()
+                if !endpoint.ip().is_loopback()
+                    || prompt.trim().is_empty()
                     || prompt.len() > MAX_PROMPT_BYTES
                     || !valid_model(&model)
                 {
@@ -174,15 +210,15 @@ impl Assistant {
                 let owner = self.clone();
                 let mut worker = JoinSet::new();
                 worker.spawn(async move {
-                    // Dropping the turn closes its relay, kills the whole child group and
-                    // drops the pending approval receiver. No detached turns on disconnect.
+                    // Dropping the stream closes the relay and kills the entire child group.
+                    let turn = Turn { launcher, endpoint, harness, model, prompt, segment, resume };
                     let result = tokio::select! {
                         biased;
                         () = send.closed() => Err(Failure::Closed),
-                        result = tokio::time::timeout(TURN_LIMIT, harness::run(&owner, harness, model, prompt, &send)) =>
+                        result = tokio::time::timeout(TURN_LIMIT, harness::run(&owner, turn, &send)) =>
                             result.unwrap_or(Err(Failure::Timeout)),
                     };
-                    owner.decisions.lock().await.take();
+                    owner.history.lock().await.take();
                     let event = match result {
                         Ok(()) => json!({"kind":"done"}),
                         Err(failure) => json!({"kind":"error","code":failure.to_string()}),

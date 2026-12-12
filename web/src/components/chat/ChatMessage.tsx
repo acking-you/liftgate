@@ -50,7 +50,7 @@ function Reasoning({ text, live }: { text: string; live: boolean }): React.JSX.E
         <ChevronRight />
         <span>{live ? m.chat.message.thinking : m.chat.message.thought}</span>
       </button>
-      {shown && <div className="lg-chat-reasoning-body">{text}</div>}
+      {shown && <div className="lg-chat-reasoning-body"><Markdown text={text} /></div>}
     </div>
   );
 }

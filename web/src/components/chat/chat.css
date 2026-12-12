@@ -479,6 +479,50 @@
     overflow-wrap: anywhere;
   }
 
+  .lg-md-reasoning {
+    max-height: 320px;
+    overflow: auto;
+    padding: 10px 14px;
+    background: var(--lg-sunken);
+    border-radius: 8px;
+  }
+
+  :is(.lg-chat-reasoning-body, .lg-md-reasoning) .lg-md {
+    font-size: 12.5px;
+    color: var(--lg-fg-2);
+    white-space: normal;
+  }
+
+  .lg-md .lg-md-task { list-style: none; }
+  .lg-md .lg-md-task input[type="checkbox"] {
+    margin: 0 7px 0 -20px;
+    appearance: none;
+    width: 13px;
+    height: 13px;
+    border-radius: 3px;
+    border: 1px solid var(--lg-line-strong);
+    vertical-align: -1px;
+  }
+  .lg-md .lg-md-task input:checked {
+    background: var(--lg-accent);
+    border-color: var(--lg-accent);
+  }
+  .lg-md .lg-md-task input:checked::after {
+    content: "";
+    display: block;
+    margin: 1px 0 0 3px;
+    width: 5px;
+    height: 8px;
+    border: solid white;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
+  }
+
+  .lg-md blockquote > :last-child { margin-bottom: 0; }
+  .lg-md li::marker { color: var(--lg-fg-3); }
+  .lg-md li > p:first-child { margin-top: 0; }
+  .lg-md blockquote .lg-md-h { margin-top: 6px; }
+
   .lg-md > :first-child {
     margin-top: 0;
   }
@@ -594,6 +638,7 @@
   .lg-md-table th,
   .lg-md-table td {
     padding: 7px 12px;
+    min-width: 6.5rem;
     border-bottom: 1px solid var(--lg-line);
     text-align: left;
     vertical-align: top;

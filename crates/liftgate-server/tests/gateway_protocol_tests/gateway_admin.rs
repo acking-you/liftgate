@@ -74,7 +74,12 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
 async fn assistant_requires_the_local_dashboard_origin_and_gateway_key()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    let app = test_app_with_key(Arc::new(MockAcpBackend::new(vec![])), 30, Some("demo-only"));
+    let root = std::env::temp_dir().join("liftgate-inspection-only");
+    let app = liftgate_server::routes::with_assistant_launcher(
+        test_app_with_key(Arc::new(MockAcpBackend::new(vec![])), 30, Some("demo-only")),
+        root.join("unused-launcher"),
+        root,
+    );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let local = format!("http://{address}");
@@ -86,19 +91,36 @@ async fn assistant_requires_the_local_dashboard_origin_and_gateway_key()
             let _ = shutdown.await;
         },
     ));
-    for (from, client, key, status) in [
+    let inspect = r#"{"action":"inspect"}"#;
+    // Even an authenticated dashboard cannot inadvertently start a native
+    // turn without the new explicit access field.
+    let unconfirmed = r#"{"action":"run","harness":"codex","model":"demo","prompt":"hello","resume":false,"segment":"54627657-c300-4069-9cac-59ed024b189b"}"#;
+    for (from, client, key, body, status) in [
         (
             "https://example.org",
             "dashboard-assistant",
             "demo-only",
+            inspect,
             403,
         ),
-        (local.as_str(), "agent", "demo-only", 403),
-        (local.as_str(), "dashboard-assistant", "other", 401),
-        (local.as_str(), "dashboard-assistant", "demo-only", 200),
+        (local.as_str(), "agent", "demo-only", inspect, 403),
+        (local.as_str(), "dashboard-assistant", "other", inspect, 401),
+        (
+            local.as_str(),
+            "dashboard-assistant",
+            "demo-only",
+            unconfirmed,
+            400,
+        ),
+        (
+            local.as_str(),
+            "dashboard-assistant",
+            "demo-only",
+            inspect,
+            200,
+        ),
     ] {
         let mut socket = tokio::net::TcpStream::connect(address).await?;
-        let body = r#"{"action":"inspect"}"#;
         let request = format!(
             "POST /api/assistant HTTP/1.1\r\nHost: {address}\r\nOrigin: {from}\r\nX-Liftgate-Client: {client}\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()

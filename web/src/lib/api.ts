@@ -827,8 +827,8 @@ export class HttpGatewayClient implements GatewayClient {
     inspect: () => this.request("/api/assistant", {
       method: "POST", body: { action: "inspect" }, headers: { "X-Liftgate-Client": "dashboard-assistant" },
     }),
-    decide: (id, approve) => this.request("/api/assistant", {
-      method: "POST", body: { action: "decide", id, approve }, headers: { "X-Liftgate-Client": "dashboard-assistant" },
+    history: (id, page, signal) => this.request("/api/assistant", {
+      method: "POST", body: { action: "history", id, page }, signal, headers: { "X-Liftgate-Client": "dashboard-assistant" },
     }),
     failures: () => this.request("/api/telemetry/tool-failures?limit=100"),
     run: async (turn, signal, onEvent) => {
@@ -853,7 +853,7 @@ export class HttpGatewayClient implements GatewayClient {
           for (const frame of frames) {
             const event = JSON.parse(frame.data) as AssistantEvent;
             if (event.kind === "error") throw new Error(event.code);
-            onEvent(event);
+            await onEvent(event);
             if (event.kind === "done") return;
           }
         }

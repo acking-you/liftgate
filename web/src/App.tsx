@@ -29,7 +29,8 @@ import { LocaleToggle } from "@/components/LocaleToggle";
 import { ProviderTabs, isProviderView } from "@/components/providers/ProviderTabs";
 import { ConnectionModal, ProbeModal } from "@/components/modals";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { Button, Dot, Note } from "@/components/ui";
+import { PageLoads, usePageLoad } from "@/hooks/useResource";
+import { Button, Dot, Loading, Note } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { type ViewId, useHashRoute } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
@@ -40,6 +41,18 @@ import { useRunningProbes } from "@/lib/probes";
 import { isFailure } from "@/lib/toolcalls";
 import { ChatView } from "@/views/Chat";
 import { OverviewView } from "@/views/Overview";
+
+function PageSkeleton() {
+  usePageLoad(true);
+  return (
+    <div>
+      <Loading />
+      <div className="lg-skeleton" aria-hidden="true">
+        <span /><span /><span />
+      </div>
+    </div>
+  );
+}
 
 // Keep the startup path to the shell, overview and conversation. Other views load on first use.
 const CacheView = React.lazy(() => import("@/views/Cache").then((m) => ({ default: m.CacheView })));
@@ -98,7 +111,10 @@ export function App(): React.JSX.Element {
   const { client, snapshot, connectionState, lastError, lowCacheRecords, toolCalls } = useGateway();
   const { m } = useI18n();
   const { view, arg, navigate } = useHashRoute();
-  // Models and Proxies are tabs of the Providers page: one nav item and one title for all three.
+  const [loads, setLoads] = useState(0);
+  const page = view === "chat" && arg === "assistant" ? "assistant" : view;
+  const busy = loads > 0 || (!snapshot && !lastError);
+  // Models and Proxies share the Providers nav item and title.
   const inProviders = isProviderView(view);
   const title = view === "chat" && arg === "assistant" ? m.chat.assistant : m.shell.views[inProviders ? "providers" : view];
   const [collapsed, setCollapsed] = useState<boolean>(() => {
@@ -245,6 +261,7 @@ export function App(): React.JSX.Element {
 
       <div className="min-w-0">
         <header className="lg-top">
+          <span key={page} className="lg-route-progress" data-pending={busy} aria-hidden="true" />
           <Button
             variant="ghost"
             icon
@@ -305,7 +322,7 @@ export function App(): React.JSX.Element {
           </div>
         </header>
 
-        <main className="lg-main" data-view={view}>
+        <main className="lg-main" data-view={view} aria-busy={busy}>
           {client.demo && (
             <Note tone="accent" icon={<FlaskConical />}>
               {m.shell.demoNote(<code>?demo</code>)}
@@ -317,32 +334,34 @@ export function App(): React.JSX.Element {
             </Note>
           )}
 
-          <React.Suspense fallback={<div className="lg-hint" role="status">{m.common.loading}</div>}>
-            {inProviders && <ProviderTabs view={view} arg={arg} navigate={navigate} />}
-            {view === "chat" && arg !== "assistant" && <ChatView arg={arg} navigate={navigate} />}
-            {view === "overview" && <OverviewView arg={arg} navigate={navigate} />}
-            {view === "live" && <LiveView arg={arg} navigate={navigate} />}
-            {view === "scheduler" && <SchedulerView />}
-            {view === "usage" && <UsageView arg={arg} navigate={navigate} />}
-            {view === "tools" && <ToolCallsView arg={arg} navigate={navigate} />}
-            {view === "catalog" && <CatalogView arg={arg} navigate={navigate} />}
-            {view === "context" && <ContextView arg={arg} navigate={navigate} />}
-            {view === "cache" && <CacheView arg={arg} navigate={navigate} />}
-            {view === "sessions" && <SessionsView arg={arg} navigate={navigate} />}
-            {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
-            {view === "proxies" && <ProxiesView />}
-            {view === "routing" && <RoutingView />}
-            {view === "connect" && <ConnectView arg={arg} navigate={navigate} />}
-            {view === "optimization" && <OptimizationView />}
-            {view === "providers" && (
-              <ProvidersView
-                selectedId={arg}
-                open={(id) => navigate("providers", id)}
-                close={() => navigate("providers")}
-                openTask={(taskId) => navigate("overview", taskId)}
-              />
-            )}
-          </React.Suspense>
+          <PageLoads value={setLoads}>
+            <React.Suspense key={page} fallback={<PageSkeleton />}>
+              {inProviders && <ProviderTabs view={view} arg={arg} navigate={navigate} />}
+              {view === "chat" && arg !== "assistant" && <ChatView arg={arg} navigate={navigate} />}
+              {view === "overview" && <OverviewView arg={arg} navigate={navigate} />}
+              {view === "live" && <LiveView arg={arg} navigate={navigate} />}
+              {view === "scheduler" && <SchedulerView />}
+              {view === "usage" && <UsageView arg={arg} navigate={navigate} />}
+              {view === "tools" && <ToolCallsView arg={arg} navigate={navigate} />}
+              {view === "catalog" && <CatalogView arg={arg} navigate={navigate} />}
+              {view === "context" && <ContextView arg={arg} navigate={navigate} />}
+              {view === "cache" && <CacheView arg={arg} navigate={navigate} />}
+              {view === "sessions" && <SessionsView arg={arg} navigate={navigate} />}
+              {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
+              {view === "proxies" && <ProxiesView />}
+              {view === "routing" && <RoutingView />}
+              {view === "connect" && <ConnectView arg={arg} navigate={navigate} />}
+              {view === "optimization" && <OptimizationView />}
+              {view === "providers" && (
+                <ProvidersView
+                  selectedId={arg}
+                  open={(id) => navigate("providers", id)}
+                  close={() => navigate("providers")}
+                  openTask={(taskId) => navigate("overview", taskId)}
+                />
+              )}
+            </React.Suspense>
+          </PageLoads>
           <Assistant key={client.demo ? "demo" : client.origin} view={view} arg={arg} navigate={navigate} />
         </main>
       </div>
