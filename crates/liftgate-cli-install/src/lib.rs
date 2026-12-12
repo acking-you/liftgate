@@ -11,13 +11,14 @@ mod slot;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use liftgate_executable_path::{find_on_path, resolve_omp_binary};
 use liftgate_pi_setup::{
     OMP_BUN_INSTALL, OMP_STANDALONE_INSTALL, PI_BUN_INSTALL, PI_MIN_NODE_VERSION, PI_NPM_INSTALL,
     PiCli, Version,
 };
+use liftgate_process_group::{ProcessGroupGuard, configure_command_session};
 use serde::{Deserialize, Serialize};
 
 pub use run::{
@@ -450,49 +451,52 @@ const NPM_PREFIX_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The global prefix `npm` says it installs under (`npm prefix -g`), which every configuration of
 /// its (`.npmrc` variables included) has decided; nothing when it does not say within
-/// [`NPM_PREFIX_TIMEOUT`], when it is stopped.
+/// [`NPM_PREFIX_TIMEOUT`]. Called off the async workers (as [`locate`] is): it waits for npm.
 fn npm_prefix(npm: &Path) -> Option<PathBuf> {
+    let probe = ask_npm_prefix(npm.to_path_buf());
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => runtime.block_on(probe),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?
+            .block_on(probe),
+    }
+}
+
+/// [`npm_prefix`]: npm runs in a process group of its own, which is ended however the probe ends,
+/// so nothing it started outlives it or keeps its output open.
+async fn ask_npm_prefix(npm: PathBuf) -> Option<PathBuf> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
     /// How much of what it prints is read.
     const MAX_BYTES: u64 = 4096;
-    let mut cmd = std::process::Command::new(npm);
+    let mut cmd = tokio::process::Command::new(&npm);
     cmd.args(["prefix", "-g"])
         // Where the install runs, so a project's `.npmrc` counts no more for one than the other.
         .current_dir(home_dir().unwrap_or_else(std::env::temp_dir))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        /// No console window flashes up.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    configure_command_session(&mut cmd);
     let mut child = cmd.spawn().ok()?;
-    let deadline = Instant::now() + NPM_PREFIX_TIMEOUT;
-    // Read on a thread of its own: a read waits on anything npm left running with the pipe open,
-    // which no deadline here could end.
+    // Dropped, it ends the group; without it the child is killed as it is dropped.
+    let group = ProcessGroupGuard::attach(&child).ok()?;
     let stdout = child.stdout.take()?;
-    let (said, heard) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut printed = String::new();
-        let read = stdout.take(MAX_BYTES).read_to_string(&mut printed);
-        let _ = said.send(read.map(|_| printed));
-    });
-    let printed = heard.recv_timeout(NPM_PREFIX_TIMEOUT).ok();
-    let exited_well = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
-            Ok(None) | Err(_) => break false,
-        }
-    };
-    if !exited_well {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-    let prefix = PathBuf::from(printed?.ok()?.trim());
+    let said = tokio::time::timeout(NPM_PREFIX_TIMEOUT, async {
+        // Its one line, not the end of its output: something npm left running may hold that.
+        let mut line = String::new();
+        BufReader::new(stdout.take(MAX_BYTES))
+            .read_line(&mut line)
+            .await
+            .ok()?;
+        child.wait().await.ok()?.success().then_some(line)
+    })
+    .await
+    .ok()
+    .flatten();
+    group.terminate_now();
+    drop(group);
+    let prefix = PathBuf::from(said?.trim());
     prefix.is_absolute().then_some(prefix)
 }
 
@@ -579,6 +583,46 @@ mod tests {
         );
         // Unset, it stays as written, which is no absolute path.
         assert_eq!(npmrc_prefix("prefix=${NOPE}/x\n", &home, var), None);
+    }
+
+    /// An npm that answers and leaves a process holding its output: the answer is taken at once,
+    /// and the process is gone with the probe.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn npm_prefix_ends_what_npm_left_running() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("lg-npm-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let npm = root.join("npm");
+        let pid_file = root.join("left.pid");
+        let setup = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&root)?;
+            std::fs::write(
+                &npm,
+                format!(
+                    "#!/bin/sh\necho /opt/npm-global\nsleep 30 &\necho $! > '{}'\n",
+                    pid_file.display()
+                ),
+            )?;
+            std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755))
+        };
+        assert!(setup().is_ok());
+
+        let started = std::time::Instant::now();
+        assert_eq!(npm_prefix(&npm), Some(PathBuf::from("/opt/npm-global")));
+        assert!(started.elapsed() < NPM_PREFIX_TIMEOUT);
+
+        let left = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", left.trim()))
+                .is_ok_and(|stat| !stat.contains(") Z "))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!left.trim().is_empty() && !alive(), "pid {left}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

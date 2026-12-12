@@ -86,7 +86,8 @@ export function CliSetupCard({
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  // The install a Cancel was sent for: another one that replaces it has its own button.
+  const [cancellingId, setCancellingId] = useState<number | null>(null);
   const wasInstalled = useRef<boolean | null>(null);
   /** Bumped by every install started and every change of driver: an answer to an older request
    * must not undo what a newer one set. */
@@ -201,17 +202,24 @@ export function CliSetupCard({
   );
 
   // The install takes a moment to stop after the gateway answers: Cancel stays pressed until then.
-  useEffect(() => {
-    if (!running) setCancelling(false);
-  }, [running]);
+  const cancelling = running && cancellingId !== null && cancellingId === jobId;
   // Stops the install this card shows, never one that has since replaced it.
   const cancel = useCallback(() => {
     if (jobId === undefined) return;
-    setCancelling(true);
-    client.cancelCliInstall(jobId).catch((e: unknown) => {
-      setCancelling(false);
-      setError(t.cancelFailed(errorMessage(e)));
-    });
+    setCancellingId(jobId);
+    client
+      .cancelCliInstall(jobId)
+      .then(({ cancelled }) => {
+        // It had ended, or another install took its place: show what runs now.
+        if (!cancelled) {
+          setCancellingId((id) => (id === jobId ? null : id));
+          setCheckSeq((n) => n + 1);
+        }
+      })
+      .catch((e: unknown) => {
+        setCancellingId((id) => (id === jobId ? null : id));
+        setError(t.cancelFailed(errorMessage(e)));
+      });
   }, [client, jobId, t]);
 
   if (!setup || setup.driver !== driver) {
@@ -248,8 +256,10 @@ export function CliSetupCard({
   const piNeedsNode = setup.tool === "pi" && !!piSetup && !piSetup.node_runs_pi;
   // An install that just ended off `PATH` says so itself.
   const offPathShown = shown?.state === "succeeded" && !shown.on_path;
-  // The host has it now, but this instance still runs a command that is missing.
-  const hostOnly = !setup.installed && !!setup.configured_command;
+  // The host has it now, but this instance still runs a command that is missing: known only
+  // once the setup was looked at again after the install ended (it may have made that command).
+  const lookedAfter = !!shown && setup.job?.id === shown.id && setup.job.state !== "running";
+  const hostOnly = lookedAfter && !setup.installed && !!setup.configured_command;
   const hostOnlyShown = hostOnly && shown?.state === "succeeded";
 
   return (
@@ -426,11 +436,11 @@ function InstallProgress({
   const failure = job.failure;
   const outcome =
     job.state === "succeeded"
-      ? hostOnly
-        ? t.succeededHostOnly(job.installed_path ?? "")
-        : job.on_path
-          ? t.succeeded(job.installed_path ?? "")
-          : t.succeededOffPath(job.installed_path ?? "")
+      ? !job.on_path
+        ? t.succeededOffPath(job.installed_path ?? "")
+        : hostOnly
+          ? t.succeededHostOnly(job.installed_path ?? "")
+          : t.succeeded(job.installed_path ?? "")
       : job.state === "cancelled"
         ? t.cancelled
         : !failure

@@ -190,7 +190,7 @@ const zh = {
       configuredMissing: (cmd: string) =>
         `此实例配置的命令是 ${cmd}，网关找不到它。下面的安装会放到默认位置；装好后请在实例设置里清空自定义命令，或改成新路径。`,
       hostHasIt: (path: string) =>
-        `网关主机上已有 ${path}，但这个实例不会用它。在实例设置里清空自定义命令，或改成这个路径。`,
+        `网关已能在 ${path} 找到它，但这个实例配置了别的命令，不会用它。在实例设置里清空自定义命令，或改成这个路径。`,
       offPath: (path: string) =>
         `已在 ${path} 找到它，但所在目录不在网关的 PATH 里。把这个目录加入 PATH 后重启 Liftgate，或在实例设置里把命令设为这个路径。`,
       methods: { npm: "npm", bun: "Bun", brew: "Homebrew", script: "官方安装脚本" },
@@ -753,7 +753,7 @@ const en: ProvidersMessages = {
       configuredMissing: (cmd) =>
         `This instance is set to run ${cmd}, which the gateway can't find. An install below goes to its default place; afterwards clear the instance's custom command or point it at the new path.`,
       hostHasIt: (path) =>
-        `The gateway host has ${path}, but this instance doesn't use it. Clear the instance's custom command or point it at this path.`,
+        `The gateway finds it at ${path}, but this instance is set to run another command and doesn't use it. Clear the instance's custom command or point it at this path.`,
       offPath: (path) =>
         `Found at ${path}, but that directory is not on the gateway's PATH. Add it to PATH and restart Liftgate, or set the instance's command to this path.`,
       methods: { npm: "npm", bun: "Bun", brew: "Homebrew", script: "Official install script" },

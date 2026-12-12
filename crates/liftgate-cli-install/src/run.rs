@@ -276,25 +276,27 @@ pub(crate) struct Run {
 }
 
 /// Has a script's download (`irm`) go through the proxy the variables name, or not run: Windows
-/// PowerShell 5.1 takes the system proxy instead and only an `http://` one, PowerShell 7 the
-/// variables' `http://` or SOCKS one.
+/// PowerShell 5.1 takes the system proxy instead and only an `http://` one, PowerShell 7.2 and
+/// later (.NET 6) the variables' `http://` or SOCKS one, PowerShell 7.0 and 7.1 only `http://`.
+/// A proxy written without a scheme (`host:port`) is an `http://` one, as .NET and npm read it.
 const POWERSHELL_PROXY: &str = "$lgProxy = @($env:HTTPS_PROXY, $env:https_proxy, \
 $env:ALL_PROXY, $env:all_proxy, $env:HTTP_PROXY, $env:http_proxy) | Where-Object { $_ } | \
 Select-Object -First 1; \
-$lgUri = $null; try { $lgUri = [Uri]$lgProxy } catch { }; \
+if ($lgProxy -and $lgProxy -notmatch '://') { $lgProxy = 'http://' + $lgProxy }; \
+$lgUri = $null; try { $lgUri = [Uri]$lgProxy; if (-not $lgUri.IsAbsoluteUri) { $lgUri = $null } } \
+catch { $lgUri = $null }; \
+$lgSchemes = @('http'); \
+if ($PSVersionTable.PSVersion -ge [version]'7.2') { $lgSchemes = @('http', 'socks4', 'socks4a', 'socks5') }; \
+if (-not $lgUri -or $lgSchemes -notcontains $lgUri.Scheme) { Write-Output ('This PowerShell \
+downloads only through a proxy of the kind ' + ($lgSchemes -join ', ') + ', and the chosen one \
+is not, so nothing was downloaded.'); exit 1 }; \
 if ($PSVersionTable.PSVersion.Major -lt 6) { \
-if (-not $lgUri -or $lgUri.Scheme -ne 'http') { Write-Output 'Windows PowerShell 5.1 downloads \
-only through an http:// proxy, and the chosen one is not, so nothing was downloaded. Install \
-with npm, or from PowerShell 7.'; exit 1 }; \
 try { $lgWeb = New-Object System.Net.WebProxy(($lgUri.Scheme + '://' + $lgUri.Authority)); \
 if ($lgUri.UserInfo) { $lgUser, $lgPass = $lgUri.UserInfo.Split(':', 2); \
 $lgWeb.Credentials = New-Object System.Net.NetworkCredential(\
 [Uri]::UnescapeDataString($lgUser), [Uri]::UnescapeDataString([string]$lgPass)) }; \
 [System.Net.WebRequest]::DefaultWebProxy = $lgWeb } \
-catch { Write-Output 'The chosen proxy could not be set up, so nothing was downloaded.'; exit 1 } \
-} elseif (-not $lgUri -or @('http', 'socks4', 'socks4a', 'socks5') -notcontains $lgUri.Scheme) { \
-Write-Output 'PowerShell downloads only through an http:// or SOCKS proxy, and the chosen one is \
-not, so nothing was downloaded.'; exit 1 }; ";
+catch { Write-Output 'The chosen proxy could not be set up, so nothing was downloaded.'; exit 1 } }; ";
 
 /// Has a script's download (`irm`) go direct, not through the system proxy.
 const POWERSHELL_DIRECT: &str = "try { if ($PSVersionTable.PSVersion.Major -lt 6) { \
@@ -592,6 +594,10 @@ mod tests {
         assert_eq!((said.as_str(), code), ("ran", Some(0)));
         let http = InstallProxy::Liftgate("http://user:p%40ss@127.0.0.1:9".to_owned());
         let (said, code) = ran(&script(http)).await;
+        assert_eq!((said.as_str(), code), ("ran", Some(0)));
+        // Written without a scheme, as an environment may have it: an `http://` one.
+        let bare = InstallProxy::Environment("127.0.0.1:9".to_owned());
+        let (said, code) = ran(&script(bare)).await;
         assert_eq!((said.as_str(), code), ("ran", Some(0)));
         let socks = InstallProxy::Liftgate("socks5://127.0.0.1:9".to_owned());
         let (said, code) = ran(&script(socks)).await;
