@@ -86,13 +86,14 @@ export function CliSetupCard({
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  // The install a Cancel was sent for: another one that replaces it has its own button.
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const wasInstalled = useRef<boolean | null>(null);
   /** Bumped by every install started and every change of driver: an answer to an older request
    * must not undo what a newer one set. */
   const generation = useRef(0);
   /** The install this card saw running: a finished one is shown only then. */
-  const [watched, setWatched] = useState<number | null>(null);
+  const [watched, setWatched] = useState<string | null>(null);
   const announce = useRef(onInstalled);
   announce.current = onInstalled;
 
@@ -201,16 +202,25 @@ export function CliSetupCard({
   );
 
   // The install takes a moment to stop after the gateway answers: Cancel stays pressed until then.
-  useEffect(() => {
-    if (!running) setCancelling(false);
-  }, [running]);
+  const cancelling = running && cancellingId !== null && cancellingId === jobId;
+  // Stops the install this card shows, never one that has since replaced it.
   const cancel = useCallback(() => {
-    setCancelling(true);
-    client.cancelCliInstall().catch((e: unknown) => {
-      setCancelling(false);
-      setError(t.cancelFailed(errorMessage(e)));
-    });
-  }, [client, t]);
+    if (jobId === undefined) return;
+    setCancellingId(jobId);
+    client
+      .cancelCliInstall(jobId)
+      .then(({ cancelled }) => {
+        // It had ended, or another install took its place: show what runs now.
+        if (!cancelled) {
+          setCancellingId((id) => (id === jobId ? null : id));
+          setCheckSeq((n) => n + 1);
+        }
+      })
+      .catch((e: unknown) => {
+        setCancellingId((id) => (id === jobId ? null : id));
+        setError(t.cancelFailed(errorMessage(e)));
+      });
+  }, [client, jobId, t]);
 
   if (!setup || setup.driver !== driver) {
     if (!loadError) return null;
@@ -246,6 +256,11 @@ export function CliSetupCard({
   const piNeedsNode = setup.tool === "pi" && !!piSetup && !piSetup.node_runs_pi;
   // An install that just ended off `PATH` says so itself.
   const offPathShown = shown?.state === "succeeded" && !shown.on_path;
+  // The host has it now, but this instance still runs a command that is missing: known only
+  // once the setup was looked at again after the install ended (it may have made that command).
+  const lookedAfter = !!shown && setup.job?.id === shown.id && setup.job.state !== "running";
+  const hostOnly = lookedAfter && !setup.installed && !!setup.configured_command;
+  const hostOnlyShown = hostOnly && shown?.state === "succeeded";
 
   return (
     <div
@@ -265,6 +280,9 @@ export function CliSetupCard({
           </div>
           <p className="m-0">{t.intro}</p>
           {setup.configured_command && <p className="m-0 text-warn">{t.configuredMissing(setup.configured_command)}</p>}
+          {setup.configured_command && setup.host_path && !hostOnlyShown && (
+            <p className="m-0 text-warn">{t.hostHasIt(setup.host_path)}</p>
+          )}
           {setup.found_off_path && !offPathShown && <p className="m-0 text-warn">{t.offPath(setup.found_off_path)}</p>}
 
           {piNeedsNode && piSetup && (
@@ -314,7 +332,7 @@ export function CliSetupCard({
         </>
       )}
 
-      {shown && <InstallProgress job={shown} onCancel={cancel} cancelling={cancelling} />}
+      {shown && <InstallProgress job={shown} hostOnly={hostOnly} onCancel={cancel} cancelling={cancelling} />}
 
       {error && (
         <Note tone="err" icon={<CircleAlert />}>
@@ -372,21 +390,26 @@ function ProxyLine({ proxy }: { proxy: CliInstallProxy }): React.JSX.Element {
   return (
     <span className="inline-flex items-center gap-1">
       <Globe className="size-3.5 shrink-0" aria-hidden="true" />
-      {proxy.source === "direct" || !proxy.host
-        ? t.direct
-        : proxy.source === "liftgate"
-          ? t.liftgate(proxy.host)
-          : t.environment(proxy.host)}
+      {proxy.source === "unset"
+        ? t.unset
+        : proxy.source === "direct" || !proxy.host
+          ? t.direct
+          : proxy.source === "liftgate"
+            ? t.liftgate(proxy.host)
+            : t.environment(proxy.host)}
     </span>
   );
 }
 
 function InstallProgress({
   job,
+  hostOnly,
   onCancel,
   cancelling,
 }: {
   job: CliInstallJob;
+  /** The instance's configured command is missing, so a success here is the host's only. */
+  hostOnly: boolean;
   onCancel: () => void;
   cancelling: boolean;
 }): React.JSX.Element {
@@ -413,9 +436,11 @@ function InstallProgress({
   const failure = job.failure;
   const outcome =
     job.state === "succeeded"
-      ? job.on_path
-        ? t.succeeded(job.installed_path ?? "")
-        : t.succeededOffPath(job.installed_path ?? "")
+      ? !job.on_path
+        ? t.succeededOffPath(job.installed_path ?? "")
+        : hostOnly
+          ? t.succeededHostOnly(job.installed_path ?? "")
+          : t.succeeded(job.installed_path ?? "")
       : job.state === "cancelled"
         ? t.cancelled
         : !failure
@@ -429,7 +454,7 @@ function InstallProgress({
                 : failure.kind === "lost"
                   ? t.failedLost
                   : t.failedNotFound;
-  const tone = job.state === "succeeded" ? (job.on_path ? "text-ok" : "text-warn") : job.state === "cancelled" ? "text-fg-2" : "text-err";
+  const tone = job.state === "succeeded" ? (job.on_path && !hostOnly ? "text-ok" : "text-warn") : job.state === "cancelled" ? "text-fg-2" : "text-err";
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">

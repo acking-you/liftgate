@@ -189,6 +189,8 @@ const zh = {
       intro: "这个实例要用它来运行。选一种方式安装，装好后回到这里重新检测即可。",
       configuredMissing: (cmd: string) =>
         `此实例配置的命令是 ${cmd}，网关找不到它。下面的安装会放到默认位置；装好后请在实例设置里清空自定义命令，或改成新路径。`,
+      hostHasIt: (path: string) =>
+        `网关已能在 ${path} 找到它，但这个实例配置了别的命令，不会用它。在实例设置里清空自定义命令，或改成这个路径。`,
       offPath: (path: string) =>
         `已在 ${path} 找到它，但所在目录不在网关的 PATH 里。把这个目录加入 PATH 后重启 Liftgate，或在实例设置里把命令设为这个路径。`,
       methods: { npm: "npm", bun: "Bun", brew: "Homebrew", script: "官方安装脚本" },
@@ -203,6 +205,7 @@ const zh = {
         liftgate: (host: string) => `下载会走 Liftgate 设置的代理 ${host}`,
         environment: (host: string) => `下载会走网关环境变量里的代理 ${host}`,
         direct: "下载直连，不经过代理",
+        unset: "Liftgate 没有设置代理，下载按安装工具自己的设置进行",
       },
       stages: {
         checking: "准备中",
@@ -218,6 +221,8 @@ const zh = {
       output: "安装输出",
       noOutput: "还没有输出。",
       succeeded: (path: string) => `已安装：${path}`,
+      succeededHostOnly: (path: string) =>
+        `已安装到网关主机：${path}。这个实例配置的命令仍然找不到，在实例设置里清空自定义命令或改成这个路径后才能用。`,
       succeededOffPath: (path: string) =>
         `已安装到 ${path}，但这个目录不在网关的 PATH 里。把它加入 PATH 后重启 Liftgate，或在实例设置里把命令设为这个路径。`,
       failedExited: (code: number | null) =>
@@ -747,6 +752,8 @@ const en: ProvidersMessages = {
       intro: "This instance runs it. Pick a way to install it, then Re-check here.",
       configuredMissing: (cmd) =>
         `This instance is set to run ${cmd}, which the gateway can't find. An install below goes to its default place; afterwards clear the instance's custom command or point it at the new path.`,
+      hostHasIt: (path) =>
+        `The gateway finds it at ${path}, but this instance is set to run another command and doesn't use it. Clear the instance's custom command or point it at this path.`,
       offPath: (path) =>
         `Found at ${path}, but that directory is not on the gateway's PATH. Add it to PATH and restart Liftgate, or set the instance's command to this path.`,
       methods: { npm: "npm", bun: "Bun", brew: "Homebrew", script: "Official install script" },
@@ -761,6 +768,7 @@ const en: ProvidersMessages = {
         liftgate: (host) => `Downloads go through Liftgate's proxy ${host}`,
         environment: (host) => `Downloads go through the proxy in the gateway's environment, ${host}`,
         direct: "Downloads go direct, through no proxy",
+        unset: "Liftgate sets no proxy, so the installer's own settings apply",
       },
       stages: {
         checking: "Preparing",
@@ -776,6 +784,8 @@ const en: ProvidersMessages = {
       output: "Install output",
       noOutput: "No output yet.",
       succeeded: (path) => `Installed: ${path}`,
+      succeededHostOnly: (path) =>
+        `Installed on the gateway host: ${path}. This instance's configured command is still missing, so clear its custom command or point it at this path before it can run.`,
       succeededOffPath: (path) =>
         `Installed to ${path}, but that directory is not on the gateway's PATH. Add it to PATH and restart Liftgate, or set the instance's command to this path.`,
       failedExited: (code) =>

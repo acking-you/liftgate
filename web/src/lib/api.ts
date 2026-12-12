@@ -171,7 +171,7 @@ export interface GatewayClient {
   ): Promise<{ job: CliInstallJob }>;
   /** The current or last install. */
   cliInstallStatus(): Promise<{ job: CliInstallJob | null }>;
-  cancelCliInstall(): Promise<{ cancelled: boolean }>;
+  cancelCliInstall(id: string): Promise<{ cancelled: boolean }>;
   piCatalog(providerId?: string): Promise<PiCatalogResponse>;
   piLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }>;
   ompCatalog(providerId?: string): Promise<PiCatalogResponse>;
@@ -649,8 +649,8 @@ export class HttpGatewayClient implements GatewayClient {
   cliInstallStatus(): Promise<{ job: CliInstallJob | null }> {
     return this.request("/api/telemetry/providers/cli-install", { headers: { "X-Liftgate-Client": "dashboard" } });
   }
-  cancelCliInstall(): Promise<{ cancelled: boolean }> {
-    return this.request("/api/telemetry/providers/cli-install", {
+  cancelCliInstall(id: string): Promise<{ cancelled: boolean }> {
+    return this.request(`/api/telemetry/providers/cli-install?id=${encodeURIComponent(id)}`, {
       method: "DELETE",
       headers: { "X-Liftgate-Client": "dashboard" },
     });

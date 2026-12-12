@@ -145,24 +145,38 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
     let instance = instance_of(&state, query_param(&uri, "provider_id"), driver);
     let configured = instance.as_ref().and_then(|p| p.command.clone());
     let proxy = install_proxy(&state, instance.as_ref());
+    // Read before looking: an install this shows as ended ended before the look, which the
+    // dashboard takes as the look after it.
+    let job = INSTALL.snapshot().filter(|job| job.tool == tool);
     // Off the async workers: it looks on `PATH` and asks `node` (and `pi`) for versions.
     let looked = tokio::task::spawn_blocking(move || {
-        let found = match tool {
+        // Where the provider looks for it, as it starts it, and where this host has it when the
+        // instance's own command is not there.
+        let (found, host) = match tool {
             CliTool::Pi | CliTool::Omp => {
                 let cli = if tool == CliTool::Pi {
                     PiCli::Pi
                 } else {
                     PiCli::Omp
                 };
-                liftgate_pi_setup::require_cli(cli, configured.as_deref())
-                    .map_err(|setup| Some(super::instances::pi_setup_json(&setup)))
+                let found = liftgate_pi_setup::require_cli(cli, configured.as_deref())
+                    .map_err(|setup| Some(super::instances::pi_setup_json(&setup)));
+                let host = (found.is_err() && configured.is_some())
+                    .then(|| liftgate_pi_setup::require_cli(cli, None).ok())
+                    .flatten();
+                (found, host)
             }
-            // Where the provider looks for it, as it starts it.
-            CliTool::Codex | CliTool::Grok | CliTool::CodeBuddy => configured
-                .as_deref()
-                .and_then(|command| command.to_str())
-                .map_or_else(|| which_in_path(tool.program()), which_in_path)
-                .ok_or(None),
+            CliTool::Codex | CliTool::Grok | CliTool::CodeBuddy => {
+                let configured = configured
+                    .as_deref()
+                    .map(|command| command.to_string_lossy());
+                let cli = liftgate_cli_install::instance_cli(
+                    tool.program(),
+                    configured.as_deref(),
+                    which_in_path,
+                );
+                (cli.found.ok_or(None), cli.host)
+            }
         };
         // How to install it, only when it is not there.
         let (off_path, plans) = if found.is_err() {
@@ -177,13 +191,12 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
         } else {
             (None, Vec::new())
         };
-        (found, off_path, plans)
+        (found, host, off_path, plans)
     })
     .await;
-    let Ok((found, off_path, plans)) = looked else {
+    let Ok((found, host, off_path, plans)) = looked else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let job = INSTALL.snapshot().filter(|job| job.tool == tool);
     let (path, pi_setup) = match found {
         Ok(path) => (Some(path), None),
         Err(setup) => (None, setup),
@@ -197,6 +210,7 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
             "installed": path.is_some(),
             "path": path.as_deref().map(shown),
             "configured_command": instance.and_then(|p| p.command).as_deref().map(shown),
+            "host_path": host.as_deref().map(shown),
             "found_off_path": off_path.as_deref().map(shown),
             "plans": plans,
             "can_install": installs_here(local.as_ref(), &headers),
@@ -281,11 +295,12 @@ pub(super) async fn handle_cli_install_status<B: AcpBackend>(
         .into_response()
 }
 
-/// Stops the running install and whatever it started
-/// (`DELETE /api/telemetry/providers/cli-install`).
+/// Stops install `id` and whatever it started, when it is the one running
+/// (`DELETE /api/telemetry/providers/cli-install?id=`).
 pub(super) async fn handle_cancel_cli_install<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Response {
     if !dashboard_origin_ok(&headers, state.config.api_key.is_some()) {
         return forbidden_origin_response();
@@ -293,7 +308,16 @@ pub(super) async fn handle_cancel_cli_install<B: AcpBackend>(
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    Json(json!({ "cancelled": INSTALL.cancel() })).into_response()
+    let Some(id) = query_param(&uri, "id").filter(|id| !id.is_empty()) else {
+        return error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "missing_install_id",
+            "id must name the install to stop".to_owned(),
+            None,
+        );
+    };
+    Json(json!({ "cancelled": INSTALL.cancel(id) })).into_response()
 }
 
 fn unknown_driver() -> Response {

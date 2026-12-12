@@ -1,6 +1,5 @@
 //! The one install the gateway runs at a time.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use tokio::sync::watch;
@@ -43,7 +42,6 @@ impl Job {
 /// Holds the current or last install.
 pub struct InstallSlot {
     job: Mutex<Option<Job>>,
-    next_id: AtomicU64,
 }
 
 impl Default for InstallSlot {
@@ -57,7 +55,6 @@ impl InstallSlot {
     pub const fn new() -> Self {
         Self {
             job: Mutex::new(None),
-            next_id: AtomicU64::new(1),
         }
     }
 
@@ -87,13 +84,16 @@ impl InstallSlot {
         if job.as_ref().is_some_and(Job::running) {
             return Err(StartError::Busy);
         }
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        // Not a counter: one a restarted gateway would count again, so a Cancel meant for the
+        // last process's install could stop this one.
+        let id = uuid::Uuid::new_v4().to_string();
         let first = InstallSnapshot::starting(id, tool, method, plan.command, &proxy);
         let (tx, rx) = watch::channel(first.clone());
         let cancel = CancellationToken::new();
         let task = tokio::spawn(run::run(
             Run {
                 tool,
+                method,
                 command: plan.command,
                 shell,
                 proxy,
@@ -129,15 +129,47 @@ impl InstallSlot {
         })
     }
 
-    /// Stops the running install, if any (`false`: none was running).
-    pub fn cancel(&self) -> bool {
+    /// Stops install `id` if it is the one running (`false`: it is not, as when it ended and
+    /// another started before the request came).
+    pub fn cancel(&self, id: &str) -> bool {
         let job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
         match job.as_ref() {
-            Some(job) if job.running() => {
+            Some(job) if job.running() && job.snapshot.borrow().id == id => {
                 job.cancel.cancel();
                 true
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancel_stops_only_the_install_it_names() {
+        let slot = InstallSlot::new();
+        let replacement = InstallSnapshot::starting(
+            "run-b".to_owned(),
+            CliTool::Codex,
+            InstallMethod::Npm,
+            "npm install -g @openai/codex",
+            &InstallProxy::Direct,
+        );
+        let (_tx, snapshot) = watch::channel(replacement);
+        let cancel = CancellationToken::new();
+        *slot.job.lock().unwrap_or_else(PoisonError::into_inner) = Some(Job {
+            snapshot,
+            cancel: cancel.clone(),
+            task: tokio::spawn(std::future::pending()),
+            started: std::time::Instant::now(),
+        });
+
+        // A late Cancel for install A, which ended before install B started.
+        assert!(!slot.cancel("run-a"));
+        assert!(!cancel.is_cancelled());
+        assert!(slot.cancel("run-b"));
+        assert!(cancel.is_cancelled());
     }
 }

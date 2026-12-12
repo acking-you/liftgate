@@ -422,7 +422,8 @@ export interface CliInstallPlan {
 
 /** The proxy downloads go through; never a user or password. */
 export interface CliInstallProxy {
-  source: "liftgate" | "environment" | "direct";
+  /** `unset`: Liftgate sets no proxy, so the installer's own settings apply. */
+  source: "liftgate" | "environment" | "direct" | "unset";
   host?: string | null;
 }
 
@@ -436,7 +437,8 @@ export type CliInstallFailure =
   | { kind: "not_found" };
 
 export interface CliInstallJob {
-  id: number;
+  /** Names this run alone, across gateway restarts too. */
+  id: string;
   tool: CliTool;
   method: CliInstallMethod;
   command: string;
@@ -466,6 +468,8 @@ export interface CliSetupResponse {
   configured_command?: string | null;
   /** Found only in a directory that is not on the gateway's `PATH`. */
   found_off_path?: string | null;
+  /** The host's own copy, when the instance's configured command is missing. */
+  host_path?: string | null;
   /** The runnable ones first. */
   plans: CliInstallPlan[];
   /** Whether the gateway installs for this page (its own dashboard on a loopback address). */

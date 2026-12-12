@@ -10,12 +10,15 @@ mod slot;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
 
 use liftgate_executable_path::{find_on_path, resolve_omp_binary};
 use liftgate_pi_setup::{
     OMP_BUN_INSTALL, OMP_STANDALONE_INSTALL, PI_BUN_INSTALL, PI_MIN_NODE_VERSION, PI_NPM_INSTALL,
     PiCli, Version,
 };
+use liftgate_process_group::{ProcessGroupGuard, configure_command_session};
 use serde::{Deserialize, Serialize};
 
 pub use run::{
@@ -318,17 +321,57 @@ pub fn locate(tool: CliTool) -> Located {
     if let Some(found) = ready {
         return Located::Ready(found);
     }
-    // Only directories off `PATH`: what is on it was looked at above (a `pi` found there but too
-    // old is not one installed elsewhere).
     let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|path| std::env::split_paths(&path).collect())
         .unwrap_or_default();
-    install_dirs(tool)
-        .into_iter()
+    off_path(tool, install_dirs(tool), &path_dirs)
+}
+
+/// The first `tool` in `dirs` that is not on `path_dirs` (what is on it was looked at already)
+/// and that its provider could run: a `pi` older than Pi's provider takes is not one.
+fn off_path(tool: CliTool, dirs: Vec<PathBuf>, path_dirs: &[PathBuf]) -> Located {
+    dirs.into_iter()
         .filter(|dir| !path_dirs.contains(dir))
         .flat_map(|dir| executable_names(tool).map(move |name| dir.join(name)))
-        .find(|candidate| liftgate_executable_path::is_executable_file(candidate))
+        .filter(|candidate| liftgate_executable_path::is_executable_file(candidate))
+        .find(|candidate| match tool {
+            CliTool::Pi => liftgate_pi_setup::require_cli(PiCli::Pi, Some(candidate)).is_ok(),
+            CliTool::Codex | CliTool::Grok | CliTool::CodeBuddy | CliTool::Omp => true,
+        })
         .map_or(Located::Missing, Located::OffPath)
+}
+
+/// Where an instance's CLI is (`found`): its own command when it has one, else the program on
+/// `PATH`. When its own command is not there, `host` is where this host has the program, which
+/// the instance does not run until its command changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstanceCli {
+    pub found: Option<PathBuf>,
+    pub host: Option<PathBuf>,
+}
+
+/// [`InstanceCli`] for `program` and the instance's `configured` command, `which` looking a
+/// command up as the provider does.
+pub fn instance_cli(
+    program: &str,
+    configured: Option<&str>,
+    which: impl Fn(&str) -> Option<PathBuf>,
+) -> InstanceCli {
+    match configured {
+        None => InstanceCli {
+            found: which(program),
+            host: None,
+        },
+        Some(command) => {
+            let found = which(command);
+            let host = if found.is_none() {
+                which(program)
+            } else {
+                None
+            };
+            InstanceCli { found, host }
+        }
+    }
 }
 
 fn executable_names(tool: CliTool) -> impl Iterator<Item = String> {
@@ -387,10 +430,79 @@ fn home_dir() -> Option<PathBuf> {
         .filter(|home| home.is_dir())
 }
 
-/// The directory `npm install -g` puts programs in, as npm works it out without running it:
-/// the prefix the environment or `~/.npmrc` sets, else the one of the `node` on `PATH`
-/// (`<prefix>/bin`; the prefix itself on Windows).
+/// The directory `npm install -g` puts programs in: as npm itself says, else as it works it out.
 fn npm_global_bin() -> Option<PathBuf> {
+    let prefix = find_on_path(if cfg!(windows) {
+        &["npm.cmd", "npm.exe"]
+    } else {
+        &["npm"]
+    })
+    .and_then(|npm| npm_prefix(&npm))
+    .or_else(guessed_npm_prefix)?;
+    Some(if cfg!(windows) {
+        prefix
+    } else {
+        prefix.join("bin")
+    })
+}
+
+/// How long npm may take to say its prefix.
+const NPM_PREFIX_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The global prefix `npm` says it installs under (`npm prefix -g`), which every configuration of
+/// its (`.npmrc` variables included) has decided; nothing when it does not say within
+/// [`NPM_PREFIX_TIMEOUT`]. Called off the async workers (as [`locate`] is): it waits for npm.
+fn npm_prefix(npm: &Path) -> Option<PathBuf> {
+    let probe = ask_npm_prefix(npm.to_path_buf());
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => runtime.block_on(probe),
+        Err(_) => tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?
+            .block_on(probe),
+    }
+}
+
+/// [`npm_prefix`]: npm runs in a process group of its own, which is ended however the probe ends,
+/// so nothing it started outlives it or keeps its output open.
+async fn ask_npm_prefix(npm: PathBuf) -> Option<PathBuf> {
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+    /// How much of what it prints is read.
+    const MAX_BYTES: u64 = 4096;
+    let mut cmd = tokio::process::Command::new(&npm);
+    cmd.args(["prefix", "-g"])
+        // Where the install runs, so a project's `.npmrc` counts no more for one than the other.
+        .current_dir(home_dir().unwrap_or_else(std::env::temp_dir))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    configure_command_session(&mut cmd);
+    let mut child = cmd.spawn().ok()?;
+    // Dropped, it ends the group; without it the child is killed as it is dropped.
+    let group = ProcessGroupGuard::attach(&child).ok()?;
+    let stdout = child.stdout.take()?;
+    let said = tokio::time::timeout(NPM_PREFIX_TIMEOUT, async {
+        // Its one line, not the end of its output: something npm left running may hold that.
+        let mut line = String::new();
+        BufReader::new(stdout.take(MAX_BYTES))
+            .read_line(&mut line)
+            .await
+            .ok()?;
+        child.wait().await.ok()?.success().then_some(line)
+    })
+    .await
+    .ok()
+    .flatten();
+    group.terminate_now();
+    drop(group);
+    let prefix = PathBuf::from(said?.trim());
+    prefix.is_absolute().then_some(prefix)
+}
+
+/// The global prefix as npm works it out, for a host where npm could not be asked: the
+/// environment's, else `~/.npmrc`'s, else the one of the `node` on `PATH`.
+fn guessed_npm_prefix() -> Option<PathBuf> {
     /// How much of `~/.npmrc` is read.
     const NPMRC_MAX_BYTES: u64 = 64 * 1024;
     let from_env = ["npm_config_prefix", "NPM_CONFIG_PREFIX"]
@@ -405,15 +517,7 @@ fn npm_global_bin() -> Option<PathBuf> {
             .take(NPMRC_MAX_BYTES)
             .read_to_string(&mut text)
             .ok()?;
-        let value = text.lines().rev().find_map(|line| {
-            let (key, value) = line.split_once('=')?;
-            (key.trim() == "prefix").then(|| value.trim().trim_matches(['"', '\'']).to_owned())
-        })?;
-        let prefix = match value.strip_prefix("~/") {
-            Some(rest) => home.join(rest),
-            None => PathBuf::from(value),
-        };
-        prefix.is_absolute().then_some(prefix)
+        npmrc_prefix(&text, &home, |name| std::env::var(name).ok())
     };
     // On Windows npm's own default (`%APPDATA%\npm`) is among the directories already.
     let from_node = || {
@@ -424,10 +528,166 @@ fn npm_global_bin() -> Option<PathBuf> {
         let node = find_on_path(&["node"])?;
         Some(node.parent()?.parent()?.to_path_buf())
     };
-    let prefix = from_env.or_else(from_npmrc).or_else(from_node)?;
-    Some(if cfg!(windows) {
-        prefix
-    } else {
-        prefix.join("bin")
-    })
+    from_env.or_else(from_npmrc).or_else(from_node)
+}
+
+/// The `prefix` an `.npmrc` sets, with `${VAR}` replaced by `var(VAR)` and a leading `~/` by
+/// `home`, as npm reads it; nothing when that is not an absolute path.
+fn npmrc_prefix(text: &str, home: &Path, var: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let value = text.lines().rev().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "prefix").then(|| value.trim().trim_matches(['"', '\'']).to_owned())
+    })?;
+    let mut expanded = String::with_capacity(value.len());
+    let mut rest = value.as_str();
+    while let Some(start) = rest.find("${") {
+        let (before, after) = rest.split_at(start);
+        expanded.push_str(before);
+        let after = after.get(2..)?;
+        let end = after.find('}')?;
+        // npm leaves an unset variable as it is written.
+        let name = after.get(..end)?;
+        match var(name) {
+            Some(value) => expanded.push_str(&value),
+            None => {
+                expanded.push_str("${");
+                expanded.push_str(name);
+                expanded.push('}');
+            }
+        }
+        rest = after.get(end + 1..)?;
+    }
+    expanded.push_str(rest);
+    let prefix = match expanded.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(expanded),
+    };
+    prefix.is_absolute().then_some(prefix)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn npmrc_prefix_expands_variables() {
+        let home = std::env::temp_dir();
+        let var = |name: &str| (name == "HOME").then(|| home.display().to_string());
+        assert_eq!(
+            npmrc_prefix("prefix=${HOME}/custom-bin-prefix\n", &home, var),
+            Some(home.join("custom-bin-prefix"))
+        );
+        assert_eq!(
+            npmrc_prefix("prefix = ~/.npm-global\n", &home, var),
+            Some(home.join(".npm-global"))
+        );
+        // Unset, it stays as written, which is no absolute path.
+        assert_eq!(npmrc_prefix("prefix=${NOPE}/x\n", &home, var), None);
+    }
+
+    /// An npm that answers and leaves a process holding its output: the answer is taken at once,
+    /// and the process is gone with the probe.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn npm_prefix_ends_what_npm_left_running() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("lg-npm-probe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let npm = root.join("npm");
+        let pid_file = root.join("left.pid");
+        let setup = || -> std::io::Result<()> {
+            std::fs::create_dir_all(&root)?;
+            std::fs::write(
+                &npm,
+                format!(
+                    "#!/bin/sh\necho /opt/npm-global\nsleep 30 &\necho $! > '{}'\n",
+                    pid_file.display()
+                ),
+            )?;
+            std::fs::set_permissions(&npm, std::fs::Permissions::from_mode(0o755))
+        };
+        assert!(setup().is_ok());
+
+        let started = std::time::Instant::now();
+        assert_eq!(npm_prefix(&npm), Some(PathBuf::from("/opt/npm-global")));
+        assert!(started.elapsed() < NPM_PREFIX_TIMEOUT);
+
+        let left = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        let alive = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", left.trim()))
+                .is_ok_and(|stat| !stat.contains(") Z "))
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while alive() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!left.trim().is_empty() && !alive(), "pid {left}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn instance_cli_tells_the_host_from_the_instance() {
+        let stub = PathBuf::from("/opt/stub/bin/codex");
+        let which = |command: &str| (command == "codex").then(|| stub.clone());
+        // The instance runs the default command, which this host has.
+        assert_eq!(
+            instance_cli("codex", None, which),
+            InstanceCli {
+                found: Some(stub.clone()),
+                host: None
+            }
+        );
+        // Its own command is missing: the host has Codex, which the instance does not run.
+        assert_eq!(
+            instance_cli("codex", Some("/missing/codex"), which),
+            InstanceCli {
+                found: None,
+                host: Some(stub)
+            }
+        );
+    }
+
+    /// A `pi` installed off `PATH` whose package is older than Pi's provider takes.
+    #[cfg(unix)]
+    #[test]
+    fn an_outdated_pi_off_path_is_not_found() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let root = std::env::temp_dir().join(format!("lg-pi-shim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let package = root.join("lib/node_modules/@earendil-works/pi-coding-agent");
+        let bin = root.join("bin");
+        let setup = || -> std::io::Result<()> {
+            std::fs::create_dir_all(package.join("dist"))?;
+            std::fs::create_dir_all(&bin)?;
+            let script = package.join("dist/cli.js");
+            std::fs::write(&script, "#!/bin/sh\necho 1.0.0\n")?;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+            symlink(&script, bin.join("pi"))
+        };
+        let write_version = |version: &str| {
+            std::fs::write(
+                package.join("package.json"),
+                format!(r#"{{"name":"@earendil-works/pi-coding-agent","version":"{version}"}}"#),
+            )
+        };
+        assert!(setup().is_ok());
+
+        assert!(write_version("1.0.0").is_ok());
+        assert_eq!(
+            off_path(CliTool::Pi, vec![bin.clone()], &[]),
+            Located::Missing
+        );
+
+        assert!(write_version("99.0.0").is_ok());
+        assert_eq!(
+            off_path(CliTool::Pi, vec![bin.clone()], &[]),
+            Located::OffPath(bin.join("pi"))
+        );
+        // On `PATH` it was looked at already, and is not one installed elsewhere.
+        assert_eq!(
+            off_path(CliTool::Pi, vec![bin.clone()], std::slice::from_ref(&bin)),
+            Located::Missing
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
