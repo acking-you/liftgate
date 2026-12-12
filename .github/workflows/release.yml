@@ -249,7 +249,7 @@ jobs:
           targets: ${{ matrix.platform.target }}
 
       - name: Set up Forge
-        if: matrix.platform.target != 'aarch64-pc-windows-msvc'
+        if: runner.os != 'Windows'
         uses: ./.github/actions/setup-forge
 
       - name: Configure target linker & cross-compilation toolchain
@@ -259,7 +259,7 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: release-forge-0.2.0-${{ matrix.platform.target }}
+          key: release-${{ runner.os == 'Windows' && 'cargo' || 'forge-0.2.0' }}-${{ matrix.platform.target }}
           cache-workspace-crates: true
           # Do not spend runner time uploading per-PR release caches.
           save-if: ${{ github.event_name != 'pull_request' }}
@@ -278,9 +278,10 @@ jobs:
             aarch64-unknown-linux-gnu|aarch64-unknown-linux-musl|aarch64-apple-darwin)
               echo "Forge native codegen: $target"
               set -- forge build ;;
-            aarch64-pc-windows-msvc)
-              # The pinned Forge release has no Windows ARM64 host binary.
-              echo "Native Windows ARM64 runner with Cargo/LLVM: $target"
+            *-pc-windows-msvc)
+              # Forge re-expands rustc's arguments past the Windows process
+              # limit for liftgate-tui. Let Cargo pass long argument lists.
+              echo "Windows MSVC with Cargo/LLVM: $target"
               set -- cargo build ;;
             *)
               # Keep baseline x86 CPU support and unsupported architectures.
