@@ -387,8 +387,8 @@ impl ActiveTaskGuard {
                 );
                 return None;
             };
-            // Client tools are in the conversation. A provider's private tools otherwise
-            // disappear as soon as the in-memory ledger rolls over.
+            // take_owned_task finalizes provider tools unconditionally. A capture
+            // snapshots the ledger before that, so it needs the same status now.
             guard.tool_calls.finish_provider_calls(&self.task_id);
             let tool_calls = guard.tool_calls.details_for_task(
                 &self.task_id,

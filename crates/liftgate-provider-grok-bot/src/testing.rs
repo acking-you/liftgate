@@ -37,6 +37,8 @@ pub enum Reply {
     Text(String),
     /// Settlement arrives, but the watch misses the message. Only a transcript read has it.
     TranscriptOnly(String),
+    /// The preview is the only text delivered before settlement.
+    PreviewOnly(String),
     /// Calls a harness tool over desktop MCP, then answers `then` once it gets the result.
     ToolCall {
         name: String,
@@ -439,6 +441,19 @@ fn answer(state: &State, msg: &SendUserMessageRequest, reply: Reply) {
         Reply::Text(text) => finish_reply(state, agent_id, &msg.message_id, &text),
         Reply::TranscriptOnly(text) => {
             transcript_reply(state, agent_id, &msg.message_id, &text, false);
+        }
+        Reply::PreviewOnly(text) => {
+            transcript(
+                state,
+                TranscriptWatchPayload::ReplyPreview(ReplyPreview {
+                    agent_id: agent_id.to_owned(),
+                    entry_id: format!("partial-{}", msg.message_id),
+                    seq: 1,
+                    text,
+                    ..Default::default()
+                }),
+            );
+            transcript(state, live(agent_id, false, Some(&msg.message_id)));
         }
         Reply::XmlReply { first, template } => {
             watch_reply(state, agent_id, &first);

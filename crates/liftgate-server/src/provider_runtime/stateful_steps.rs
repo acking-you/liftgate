@@ -81,6 +81,7 @@ impl HostedWebCalls {
                 };
                 let _ = events_tx
                     .send(TurnEvent::WebSearch {
+                        first,
                         call_id: format!("ws_{resp_stem}_{seq}"),
                         status: status.to_owned(),
                         query,

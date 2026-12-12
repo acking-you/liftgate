@@ -364,9 +364,13 @@ async fn forward_tool_activity(
         state.halted_post_tool_runaway = true;
         return true;
     }
-    let search = state.seen_search_ids.contains(&id) || is_acp_web_search(&kind, &name, &title);
-    let fetch = state.seen_fetch_ids.contains(&id) || is_acp_web_fetch(&kind, &name);
+    let known_search = state.seen_search_ids.contains(&id);
+    let known_fetch = state.seen_fetch_ids.contains(&id);
+    let search = known_search || is_acp_web_search(&kind, &name, &title);
+    let fetch = known_fetch || is_acp_web_fetch(&kind, &name);
     if (initial || search || fetch)
+        && !known_search
+        && !known_fetch
         && !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await
     {
         return false;
@@ -400,7 +404,7 @@ async fn forward_tool_activity(
         id
     };
     if search {
-        let first = !state.seen_search_ids.contains(&id);
+        let first = !known_search;
         let active = state.active_searches.remove(&id);
         let already_ended = !first && active.is_none();
         let query = extract_acp_search_query(input, args, &title).or_else(|| active.flatten());
@@ -426,6 +430,7 @@ async fn forward_tool_activity(
         return send_cancel_safe(
             events_tx,
             TurnEvent::WebSearch {
+                first,
                 call_id: id,
                 status,
                 query,

@@ -89,6 +89,9 @@ pub enum TurnEvent {
     ThoughtSignature(String),
     RedactedThinking(String),
     WebSearch {
+        /// Only a new search ends the preceding commentary. Its status can
+        /// arrive after the assistant has already streamed the final answer.
+        first: bool,
         call_id: String,
         status: String,
         query: Option<String>,

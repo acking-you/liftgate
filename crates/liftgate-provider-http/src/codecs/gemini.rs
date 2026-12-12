@@ -1,3 +1,5 @@
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use super::*;
 use liftgate_provider_activity::{Activity, Report, project};
 use liftgate_provider_stateful::adapters::HostedWebActivity;
@@ -570,6 +572,26 @@ fn gemini_text_event(thought: bool, text: String) -> NativeStreamEvent {
     }
 }
 
+/// Keep query text readable without retaining the whole upstream array.
+fn search_queries(queries: &[Value]) -> Option<String> {
+    let mut joined = String::new();
+    for query in queries
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+    {
+        if !joined.is_empty() {
+            joined.push_str(" | ");
+        }
+        joined.push_str(&liftgate_provider_activity::bounded(query));
+        if joined.len() >= 16 * 1024 {
+            return Some(liftgate_provider_activity::bounded(&joined));
+        }
+    }
+    (!joined.is_empty()).then_some(joined)
+}
+
 pub(super) async fn decode_gemini_sse(
     rx: &mut mpsc::Receiver<Result<SseFrame, PlatformApiError>>,
     tx: &mpsc::Sender<Result<NativeStreamEvent, PlatformApiError>>,
@@ -583,7 +605,8 @@ pub(super) async fn decode_gemini_sse(
     // Without tool context circulation, Google reports search only in grounding metadata.
     // Hold its latest summary until completion so a streamed toolCall is never counted twice.
     let mut grounding_queries = None;
-    let mut searches = Vec::<String>::new();
+    let mut saw_search = false;
+    let mut searches = Vec::<u64>::new();
     let mut sources = None;
     let mut code_seq = 0_u64;
     // Gemini may restart call numbering on each HTTP step of the same turn.
@@ -639,21 +662,13 @@ pub(super) async fn decode_gemini_sse(
             .and_then(Value::as_array)
             .and_then(|a| a.first())
         {
-            if searches.is_empty()
+            if !saw_search
                 && let Some(queries) = cand
                     .pointer("/groundingMetadata/webSearchQueries")
                     .and_then(Value::as_array)
+                    .and_then(|q| search_queries(q))
             {
-                let queries = queries
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::trim)
-                    .filter(|q| !q.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                if !queries.is_empty() {
-                    grounding_queries = Some(queries);
-                }
+                grounding_queries = Some(queries);
             }
             if let Some(chunks) = cand.pointer("/groundingMetadata/groundingChunks") {
                 if let Some(answer) = pending_answer.as_mut()
@@ -718,45 +733,36 @@ pub(super) async fn decode_gemini_sse(
                             .and_then(Value::as_str)
                             .is_some_and(|t| t.starts_with("GOOGLE_SEARCH"))
                     {
-                        let id = tc
-                            .get("id")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .map(|id| format!("gemini-{step}-search-{id}"))
-                            .unwrap_or_else(|| {
-                                format!("gemini-{step}-search-index-{}", searches.len())
-                            });
-                        if searches.contains(&id) {
-                            continue;
+                        // Search evidence is independent of the optional activity budget.
+                        // Keep only hashes of upstream ids. Identical anonymous notifications
+                        // have no distinct identity beyond their query list.
+                        saw_search = true;
+                        if searches.len() < 128 {
+                            let query = tc
+                                .pointer("/args/queries")
+                                .and_then(Value::as_array)
+                                .and_then(|q| search_queries(q));
+                            let mut key = DefaultHasher::new();
+                            let id = tc
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty());
+                            id.hash(&mut key);
+                            if id.is_none() {
+                                query.hash(&mut key);
+                            }
+                            let key = key.finish();
+                            if !searches.contains(&key) {
+                                let id = format!("gemini-{step}-search-{}", searches.len());
+                                searches.push(key);
+                                let event = NativeStreamEvent::HostedWeb(
+                                    HostedWebActivity::Search { id, query },
+                                    Report::Pending,
+                                );
+                                let _ = tx.send(Ok(event)).await;
+                            }
                         }
-                        if searches.len() >= 128 || id.len() > 512 {
-                            return Err(PlatformApiError::Protocol {
-                                message: "Gemini search activity exceeds the per-step limit".into(),
-                            });
-                        }
-                        searches.push(id.clone());
-                        let queries = tc
-                            .get("args")
-                            .and_then(|a| a.get("queries"))
-                            .and_then(Value::as_array)
-                            .map(|qs| {
-                                qs.iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|q| !q.is_empty())
-                                    .collect::<Vec<_>>()
-                                    .join(" | ")
-                            })
-                            .unwrap_or_default();
-                        let _ = tx
-                            .send(Ok(NativeStreamEvent::HostedWeb(
-                                HostedWebActivity::Search {
-                                    id,
-                                    query: (!queries.is_empty()).then_some(queries),
-                                },
-                                Report::Pending,
-                            )))
-                            .await;
                     }
                     if let Some(code) = part.get("executableCode") {
                         code_seq = code_seq.saturating_add(1);
@@ -880,13 +886,14 @@ pub(super) async fn decode_gemini_sse(
     };
     // Grounding sources describe the whole answer. Do not attribute all of them to
     // every search when Gemini made several separate calls.
-    for id in &searches {
+    for index in 0..searches.len() {
+        let id = format!("gemini-{step}-search-{index}");
         let output = if searches.len() == 1 {
             sources.take()
         } else {
             None
         };
-        let event = Activity::update(id, Report::Completed(output));
+        let event = Activity::update(&id, Report::Completed(output));
         let _ = tx.send(Ok(NativeStreamEvent::ProviderTool(event))).await;
     }
     let search_event = |query: String, sources| {
@@ -899,19 +906,19 @@ pub(super) async fn decode_gemini_sse(
         )
     };
     if let Some(answer) = pending_answer {
-        if searches.is_empty() && grounding_queries.is_none() && answer.sources.is_empty() {
+        if !saw_search && grounding_queries.is_none() && answer.sources.is_empty() {
             return Err(PlatformApiError::Protocol {
                 message: "Gemini completed without evidence of the required Google Search"
                     .to_owned(),
             });
         }
-        if searches.is_empty() {
+        if !saw_search {
             let query = grounding_queries.take().unwrap_or_default();
             let _ = tx.send(Ok(search_event(query, sources.take()))).await;
         }
         answer.emit(tx).await;
     }
-    let grounding_query = grounding_queries.filter(|_| searches.is_empty());
+    let grounding_query = grounding_queries.filter(|_| !saw_search);
     if !saw_tool_call && (grounding_query.is_some() || !url_reads.is_empty()) {
         let _ = tx.send(Ok(NativeStreamEvent::AnswerComplete)).await;
     }

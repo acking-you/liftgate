@@ -199,6 +199,8 @@ struct OpenEntry {
     sent: String,
     /// The preview includes a call whose arguments must come from a final row.
     held_tool: bool,
+    /// A later preview may follow a different, already finalized entry.
+    awaiting_text: bool,
 }
 
 /// Entries kept: a withdrawn or unfinished entry is forgotten once this many are newer.
@@ -228,10 +230,15 @@ impl Previews {
         }
         entry.seq = Some(seq);
         entry.held_tool = suffix.starts_with("<agy_tool_call_") && !withdrawn;
+        entry.awaiting_text = !withdrawn && !text.trim().is_empty();
         if withdrawn {
             return None;
         }
         advance(&mut entry.sent, text)
+    }
+
+    pub(crate) fn awaiting_text(&self) -> bool {
+        self.open.iter().any(|entry| entry.awaiting_text)
     }
 
     pub(crate) fn awaiting_tool(&self) -> bool {
@@ -271,6 +278,7 @@ impl Previews {
         let mut delta = advance(&mut entry.sent, prose).unwrap_or_default();
         if streaming {
             entry.held_tool |= suffix.starts_with("<agy_tool_call_");
+            entry.awaiting_text |= !prose.trim().is_empty();
         } else {
             delta.push_str(suffix);
             self.open.retain(|e| !matches_id(&e.id));

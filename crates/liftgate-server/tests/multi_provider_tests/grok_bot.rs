@@ -146,6 +146,24 @@ async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
     assert_eq!(mock.bots_created(), 1);
     assert_eq!(mock.sent().len(), 2);
 
+    // A preview alone must not become a successful, resumable reply.
+    mock.reply([Reply::PreviewOnly("Partial text".into())]);
+    let (status, partial) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model": "grok-bot-auto",
+            "previous_response_id": third["id"],
+            "input": "Finish that thought.",
+            "tools": tools,
+            "stream": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{partial}");
+    assert_eq!(partial["error"]["code"], "upstream_error");
+    assert_eq!(mock.sent().len(), 3);
+
     // A bot without the desktop plugin replies with text and two adjacent XML calls.
     // In the first call the JS contains literal newlines and unescaped regex quotes.
     let xml = MockGrokBot::start().await;

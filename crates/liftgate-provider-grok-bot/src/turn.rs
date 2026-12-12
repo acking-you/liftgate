@@ -347,8 +347,10 @@ impl Driver {
 
     /// News after the settlement: the turn waits for a quiet moment again.
     fn quiet(&mut self) {
-        if self.settled.is_some() && self.suspended.is_empty() {
-            self.grace = Some(Instant::now() + SETTLE_GRACE);
+        if let Some(at) = self.settled
+            && self.suspended.is_empty()
+        {
+            self.grace = Some((Instant::now() + SETTLE_GRACE).min(at + SETTLE_MAX));
         }
     }
 
@@ -583,11 +585,17 @@ impl Driver {
         self.turn.previews.awaiting_tool()
             || (self.calls.is_empty()
                 && self.local_results.is_empty()
-                && (!self.replied || self.streaming || self.missing_reply()))
+                && (!self.replied
+                    || self.streaming
+                    || self.turn.previews.awaiting_text()
+                    || self.missing_reply()))
     }
 
     async fn settle(&mut self) -> Result<Option<GrokBotStopReason>, End> {
-        if self.needs_readback() && self.settled.is_some_and(|at| at.elapsed() < SETTLE_MAX) {
+        if self.needs_readback()
+            && let Some(at) = self.settled
+            && at.elapsed() < SETTLE_MAX
+        {
             if self.readbacks < 3 {
                 self.read_back_reply().await?;
                 if self.handle_queued().await? || self.settled.is_none() || self.coalesce.is_some()
@@ -596,7 +604,8 @@ impl Driver {
                 }
             }
             if self.needs_readback() {
-                self.grace = Some(Instant::now() + SETTLE_GRACE * u32::from(self.readbacks.max(1)));
+                let delay = SETTLE_GRACE * 2_u32.pow(u32::from(self.readbacks.min(3)));
+                self.grace = Some((Instant::now() + delay).min(at + SETTLE_MAX));
                 return Ok(None);
             }
         }
@@ -682,14 +691,16 @@ impl Driver {
             parser.finish_framed(&mut self.parsed);
             self.flush_parsed().await?;
         }
-        if self.turn.previews.awaiting_tool() || self.missing_reply() {
+        // A preview is useful to the reader but cannot be committed as a complete
+        // assistant turn, even if it includes a full sentence.
+        if self.needs_readback() {
             return Err(End::Failed(
                 GrokBotRuntimeError::Incomplete {
                     rpc: rpc::LIST_TRANSCRIPT_ENTRIES,
                     missing: if self.turn.previews.awaiting_tool() {
                         "a final transcript row for a previewed tool call"
                     } else {
-                        "an assistant reply after the turn settled"
+                        "a final assistant reply after the turn settled"
                     },
                 },
                 false,
