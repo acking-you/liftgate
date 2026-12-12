@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronUp,
+  BotMessageSquare,
   CircleAlert,
   FilterX,
   LoaderCircle,
@@ -35,6 +36,7 @@ import {
   Switch,
   Unsupported,
 } from "@/components/ui";
+import { evidence, previewEvidence, toolEvidence } from "@/lib/assistant/evidence";
 import { useGateway } from "@/hooks/gateway";
 import { useRevisionResource } from "@/hooks/useResource";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
@@ -660,20 +662,31 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
   const position =
     selectedIndex >= 0 ? `${selectedIndex + 1} / ${pageRecords.length}` : undefined;
   const inspector = selected ? (
-    <ToolCallInspector
-      key={selected.call_id}
-      record={selected}
-      position={position}
-      onPrev={selectedIndex > 0 ? () => move(-1) : undefined}
-      onNext={selectedIndex >= 0 && selectedIndex < pageRecords.length - 1 ? () => move(1) : undefined}
-      onOpenCatalog={(sessionId) => navigate("catalog", sessionId)}
-      onFilterSession={(sessionId) => patchFilter({ session: sessionId })}
-      onOpenContextSpills={
-        captures.data?.records.some((r) => r.task_id === selected.result_task_id && (r.spill_count ?? 0) > 0)
-          ? (taskId) => navigate("context", `${taskId}:spills`)
-          : undefined
-      }
-    />
+    <>
+      <Button size="sm" variant="ghost" className="mb-2" onClick={async () => {
+        const { call_id, task_id, error_kind, status, wire_tool_name } = selected;
+        const item = await toolEvidence(client, selected).catch(() =>
+          evidence(wire_tool_name, { call_id, task_id, error_kind, status }));
+        if (previewEvidence(client, item)) setSheetOpen(false);
+      }}>
+        <BotMessageSquare />
+        {m.chat.assistant}
+      </Button>
+      <ToolCallInspector
+        key={selected.call_id}
+        record={selected}
+        position={position}
+        onPrev={selectedIndex > 0 ? () => move(-1) : undefined}
+        onNext={selectedIndex >= 0 && selectedIndex < pageRecords.length - 1 ? () => move(1) : undefined}
+        onOpenCatalog={(sessionId) => navigate("catalog", sessionId)}
+        onFilterSession={(sessionId) => patchFilter({ session: sessionId })}
+        onOpenContextSpills={
+          captures.data?.records.some((r) => r.task_id === selected.result_task_id && (r.spill_count ?? 0) > 0)
+            ? (taskId) => navigate("context", `${taskId}:spills`)
+            : undefined
+        }
+      />
+    </>
   ) : null;
 
   // The stream sits above the cards that filter it; bring it back into view.

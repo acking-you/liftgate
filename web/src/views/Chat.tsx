@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUp, ImagePlus, MessageSquarePlus, MessagesSquare, Paperclip, Settings2, Square, Trash2, X } from "lucide-react";
+import { ArrowUp, Globe, ImagePlus, MessageSquarePlus, MessagesSquare, Paperclip, Settings2, Square, Trash2, X } from "lucide-react";
 import { ChatMessage } from "@/components/chat/ChatMessage";
 import { ChatSettingsDialog } from "@/components/chat/ChatSettings";
 import { TargetPicker, targetFor } from "@/components/chat/TargetPicker";
@@ -112,6 +112,9 @@ function ConversationList({
   );
 }
 
+// Keep drafts in memory only, including images. Keyed remounts isolate late attachment reads.
+const drafts = new Map<string, { text: string; images: ChatImage[] }>();
+
 function Composer({
   busy,
   ready,
@@ -126,25 +129,24 @@ function Composer({
   canSend: (images: readonly ChatImage[]) => string | null;
   onSend: (text: string, images: ChatImage[]) => void;
   onStop: () => void;
-  /** A new value clears the draft (another conversation was opened). */
   resetKey: string;
 }): React.JSX.Element {
   const { m } = useI18n();
   const t = m.chat.composer;
-  const [text, setText] = useState("");
-  const [images, setImages] = useState<ChatImage[]>([]);
+  const [text, setText] = useState(drafts.get(resetKey)?.text ?? "");
+  const [images, setImages] = useState<ChatImage[]>(drafts.get(resetKey)?.images ?? []);
   const [notice, setNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const area = useRef<HTMLTextAreaElement | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const dragDepth = useRef(0);
 
-  useEffect(() => {
-    setText("");
-    setImages([]);
-    setNotice(null);
-    area.current?.focus();
-  }, [resetKey]);
+  useEffect(() => { area.current?.focus(); }, []);
+  useLayoutEffect(() => {
+    drafts.delete(resetKey);
+    if (text || images.length) drafts.set(resetKey, { text, images });
+    while (drafts.size > 8) drafts.delete(drafts.keys().next().value ?? "");
+  }, [text, images, resetKey]);
 
   useLayoutEffect(() => {
     const el = area.current;
@@ -183,6 +185,7 @@ function Composer({
       setNotice(blocked);
       return;
     }
+    drafts.delete(resetKey);
     onSend(body, images);
     setText("");
     setImages([]);
@@ -307,6 +310,7 @@ function Composer({
 export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
   const { client, snapshot } = useGateway();
   const { m } = useI18n();
+  const draftKey = JSON.stringify([chatGatewayOf(client), arg]);
   const t = m.chat;
   const state = useChatState();
   const providers = snapshot?.providers ?? [];
@@ -321,6 +325,22 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
   const [railError, setRailError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const follow = useRef(true);
+  const dock = useRef<HTMLDivElement>(null);
+
+  // Keep the unpositioned companion clear of the model picker and multiline drafts.
+  useLayoutEffect(() => {
+    const el = dock.current;
+    const main = el?.closest<HTMLElement>(".lg-main");
+    if (!el || !main) return;
+    const resize = new ResizeObserver(() => {
+      main.style.setProperty("--lg-chat-dock-height", el.offsetHeight + "px");
+    });
+    resize.observe(el);
+    return () => {
+      resize.disconnect();
+      main.style.removeProperty("--lg-chat-dock-height");
+    };
+  }, []);
 
   // A link to a chat that is gone (evicted, or another browser's) opens a new one.
   useEffect(() => {
@@ -477,10 +497,13 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
           >
             <MessagesSquare />
           </button>
-          <TargetPicker client={client} providers={providers} target={target} onChange={changeTarget} />
+          <strong className="shrink-0 text-sm">{t.web}</strong>
+          <button className="lg-btn shrink-0" data-size="sm" onClick={() => navigate("chat", "assistant")}>
+            {t.assistant} ↗
+          </button>
           <span className="lg-chat-route lg-clip">{routeNote}</span>
           {conversation && (
-            <span className="lg-num ml-auto flex-none text-[12px] text-fg-4">
+            <span className="lg-num ml-auto flex-none text-[12px] text-fg-4 max-md:hidden">
               {t.messages(conversation.messages.length, state.settings.maxMessages)}
             </span>
           )}
@@ -518,7 +541,7 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
           </div>
         </div>
 
-        <div className="lg-chat-dock">
+        <div className="lg-chat-dock" ref={dock}>
           {conversation && !owned && (
             <div className="lg-chat-gateway" role="status">
               <span>
@@ -529,13 +552,22 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
               </button>
             </div>
           )}
+          <div className="mx-auto mb-2 flex max-w-[780px] items-center gap-2">
+            <TargetPicker client={client} providers={providers} target={target}
+              onChange={(next) => changeTarget({ ...next, search: target?.search })} />
+            <button className="lg-btn shrink-0" data-size="sm" data-variant={target?.search ? "primary" : "ghost"}
+              title={t.searchHint} disabled={!target || busy || !owned} aria-pressed={!!target?.search} onClick={() => target && changeTarget({...target, search: !target.search})}>
+              <Globe />{t.search}
+            </button>
+          </div>
           <Composer
+            key={draftKey}
             busy={busy}
             ready={state.loaded && owned}
             canSend={canSend}
             onSend={send}
             onStop={() => conversation && stopChat(conversation.id)}
-            resetKey={conversation?.id ?? "new"}
+            resetKey={draftKey}
           />
         </div>
       </section>

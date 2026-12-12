@@ -15,6 +15,7 @@ test-support = [
 ]
 
 [dependencies]
+liftgate-assistant.workspace = true
 liftgate-provider-instances = { workspace = true }
 liftgate-proxy-env.workspace = true
 liftgate-executable-path.workspace = true

@@ -226,21 +226,24 @@ export function GatewayProvider({
     setLowCacheLoading(true);
     try {
       const data = await client.lowCacheHits();
+      if (activeClient.current !== client) return;
       setLowCacheRecords(data.records ?? []);
       fetchedCacheRevision.current = data.summary?.revision ?? -1;
     } catch {
       // The snapshot stream already surfaces connectivity problems.
     } finally {
-      setLowCacheLoading(false);
+      if (activeClient.current === client) setLowCacheLoading(false);
     }
   }, [client]);
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
-      setSnapshot(await client.snapshot());
+      const next = await client.snapshot();
+      if (activeClient.current !== client) return;
+      setSnapshot(next);
       setLastError(null);
     } catch (err) {
-      setLastError(errorMessage(err));
+      if (activeClient.current === client) setLastError(errorMessage(err));
     }
   }, [client]);
 
@@ -251,6 +254,7 @@ export function GatewayProvider({
     toolSyncQueued.current = false;
     toolFullReload.current = false;
     setSnapshot(null);
+    setLowCacheLoading(false);
     setLowCacheRecords([]);
     setToolCallMap(new Map());
     setToolCallsStatus("loading");

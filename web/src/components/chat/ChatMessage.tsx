@@ -93,12 +93,20 @@ export const ChatMessage = memo(function ChatMessage({
   const answeredBy = message.instance ?? target?.instance ?? null;
   const meta: string[] = [];
   if (target) meta.push(`${modelName ?? target.model}${answeredBy ? ` @ ${answeredBy}` : ""}`);
+  if (message.firstTokenMs !== undefined) meta.push("TTFT " + formatDurationMs(message.firstTokenMs));
   if (message.usage) meta.push(t.tokens(formatCompact(message.usage.input), formatCompact(message.usage.output)));
   if (message.durationMs !== undefined && !streaming) meta.push(formatDurationMs(message.durationMs));
 
   return (
     <div className="lg-chat-row" data-role="assistant">
       <div className="lg-chat-reply">
+        {(message.searched || target?.search) && <div className="mb-2 flex flex-wrap gap-2 text-xs text-fg-3">
+          {message.searched ? m.chat.webActivity :
+            streaming ? m.chat.enabled : m.chat.noneReported}
+          {message.sources?.map((url, i) => <a key={url} className="text-accent" href={url} target="_blank" rel="noopener noreferrer" title={url}>
+            {i + 1} · {new URL(url).hostname}
+          </a>)}
+        </div>}
         {reasoning !== "" && <Reasoning text={reasoning} live={streaming && !hasText} />}
         {hasText && <Markdown text={message.text} />}
         {streaming && !hasText && reasoning === "" && <div className="lg-chat-waiting">{t.waiting}</div>}
@@ -122,9 +130,18 @@ export const ChatMessage = memo(function ChatMessage({
             </div>
           </div>
         )}
+        {message.previous && (
+          <details className="my-2 rounded-lg border border-line px-3 py-2">
+            <summary className="cursor-pointer text-xs text-fg-3">{m.chat.compare} · {message.previous.model}</summary>
+            <Markdown text={message.previous.text} />
+          </details>
+        )}
         {!streaming && (
           <div className="lg-chat-meta">
             {meta.length > 0 && <span className="lg-num lg-clip">{meta.join(" · ")}</span>}
+            {message.taskId && <a className="shrink-0 text-accent" href={"#/live/" + encodeURIComponent(message.taskId)} title={message.taskId}>
+              {m.chat.inspect} ↗
+            </a>}
             <span className="lg-chat-actions">
               {hasText && <CopyButton value={message.text} title={t.copy} />}
               {last && (
@@ -134,7 +151,7 @@ export const ChatMessage = memo(function ChatMessage({
                   data-size="sm"
                   data-variant="ghost"
                   data-icon="true"
-                  title={message.status === "error" ? t.retry : t.regenerate}
+                  title={m.chat.tryAgain}
                   aria-label={message.status === "error" ? t.retry : t.regenerate}
                   disabled={busy}
                   onClick={onRegenerate}

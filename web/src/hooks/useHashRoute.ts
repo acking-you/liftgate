@@ -35,7 +35,7 @@ export interface Route {
 const MOVED: ReadonlyMap<string, { view: ViewId; keepArg: boolean; defaultArg?: string }> = new Map([
   ["agents", { view: "connect", keepArg: true, defaultArg: "connect" }],
   ["launchers", { view: "connect", keepArg: false }],
-  ["diagnostics", { view: "connect", keepArg: false }],
+  ["diagnostics", { view: "connect", keepArg: false, defaultArg: "check" }],
 ]);
 
 function hashOf(view: ViewId, arg?: string | null): string {
@@ -48,7 +48,7 @@ function parseHash(hash: string): Route & { canonical: string | null } {
   const name = match?.[1];
   const moved = name === undefined ? undefined : MOVED.get(name);
   const view = moved?.view ?? VIEW_IDS.find((id) => id === name) ?? "overview";
-  const rawArg = moved && !moved.keepArg ? undefined : (match?.[2] ?? moved?.defaultArg);
+  const rawArg = (moved && !moved.keepArg ? undefined : match?.[2]) ?? moved?.defaultArg;
   let arg: string | null = null;
   if (rawArg) {
     try {

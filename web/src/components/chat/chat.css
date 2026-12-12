@@ -6,7 +6,7 @@
   /* The page fills the window under the top bar; the message list scrolls, the composer stays. */
   .lg-main[data-view="chat"] {
     max-width: none;
-    height: calc(100svh - var(--lg-top-h));
+    height: calc(100dvh - var(--lg-top-h));
     padding: 0;
     gap: 0;
   }
@@ -132,6 +132,7 @@
 
   /* ---------- Main column ---------- */
   .lg-chat-main {
+    container: chat / size;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -155,6 +156,7 @@
   }
 
   .lg-chat-scroll {
+    container: web-log / size;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
@@ -198,6 +200,32 @@
     max-width: 420px;
     margin: 0;
     font-size: 13px;
+  }
+
+  @container web-log (max-height: 295px) {
+    .lg-chat-column:has(.lg-chat-hero) {
+      justify-content: center;
+      min-height: 100%;
+      padding-block: 6px;
+    }
+    .lg-chat-hero {
+      padding-top: 0;
+    }
+  }
+  @container web-log (max-height: 150px) {
+    .lg-chat-hero svg,
+    .lg-chat-hero p {
+      display: none;
+    }
+    .lg-chat-hero h2 {
+      font-size: 14px;
+    }
+  }
+
+  @container web-log (max-width: 480px) and (max-height: 235px) {
+    .lg-chat-hero {
+      padding-inline: 62px;
+    }
   }
 
   .lg-chat-dropped {
@@ -604,7 +632,7 @@
 
   .lg-chat-composer:focus-within {
     border-color: color-mix(in srgb, var(--lg-accent) 55%, var(--lg-line-strong));
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--lg-accent) 14%, transparent), 0 4px 18px -10px rgba(15, 17, 21, 0.18);
+    box-shadow: 0 3px 18px -8px color-mix(in srgb, var(--lg-accent) 22%, transparent);
   }
 
   .lg-chat-composer[data-dragging="true"] {
@@ -635,12 +663,13 @@
 
   .lg-chat-attachments {
     display: flex;
-    flex-wrap: wrap;
+    overflow-x: auto;
     gap: 8px;
-    padding: 2px 0 8px;
+    padding: 7px;
   }
 
   .lg-chat-attachment {
+    flex: none;
     position: relative;
     width: 56px;
     height: 56px;
@@ -686,12 +715,65 @@
     padding: 2px 0;
     border: 0;
     outline: none;
+    /* The composer owns the focus ring for the text area and its toolbar. */
+    box-shadow: none;
     resize: none;
     background: transparent;
     color: var(--lg-fg);
     font: inherit;
     font-size: 14px;
     line-height: 1.6;
+  }
+
+  /* Keep both the last message and the send button reachable with a long draft. */
+  .lg-chat-main .lg-chat-input {
+    max-height: clamp(28px, calc(100cqh - 250px), 240px);
+  }
+  .lg-chat-main .lg-chat-attachments + .lg-chat-input {
+    max-height: clamp(28px, calc(100cqh - 320px), 240px);
+  }
+  @container chat (max-height: 355px) {
+    .lg-chat-head {
+      min-height: 36px;
+      padding-block: 4px;
+    }
+    .lg-chat-dock {
+      padding-bottom: 5px;
+    }
+    .lg-chat-composer {
+      display: grid;
+      align-items: end;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 6px;
+      padding: 5px 6px 5px 12px;
+    }
+    .lg-chat-attachments {
+      grid-column: 1 / -1;
+    }
+    .lg-chat-attachment {
+      width: 32px;
+      height: 32px;
+    }
+    .lg-chat-composer-bar {
+      margin-top: 0;
+    }
+    .lg-chat-composer-note {
+      max-width: 18vw;
+    }
+    .lg-chat-input {
+      min-height: 32px;
+    }
+  }
+
+  @container chat (max-height: 270px) and (min-width: 425px) {
+    .lg-chat-composer:has(.lg-chat-attachments) {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+    }
+    .lg-chat-attachments {
+      grid-column: auto;
+      max-width: 25cqw;
+    }
   }
 
   .lg-chat-input::placeholder {
@@ -817,6 +899,18 @@
     font-weight: 500;
   }
 
+  @container chat (max-width: 490px) {
+    .lg-chat-target-tag:not([data-pinned]),
+    .lg-chat-target-effort {
+      display: none;
+    }
+    .lg-chat-target-tag[data-pinned] {
+      max-width: 36%;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+  }
+
   .lg-chat-target-tag[data-pinned="true"] {
     background: var(--lg-sunken);
     color: var(--lg-fg-2);
@@ -838,14 +932,14 @@
 
   .lg-chat-pop {
     position: absolute;
-    top: calc(100% + 6px);
+    bottom: calc(100% + 6px);
     left: 0;
     z-index: 35;
     display: flex;
     flex-direction: column;
     /* Room right of the sidebar, the rail and the picker's own inset. */
     width: clamp(340px, calc(100vw - var(--lg-side-w) - 268px - 44px), 640px);
-    max-height: min(560px, calc(100svh - var(--lg-top-h) - 120px));
+    max-height: min(560px, calc(65svh - var(--lg-top-h)));
     border: 1px solid var(--lg-line-strong);
     border-radius: 12px;
     background: var(--lg-raised);
@@ -976,6 +1070,7 @@
     .lg-chat-pop {
       position: fixed;
       top: calc(var(--lg-top-h) + 56px);
+      bottom: auto;
       left: 10px;
       right: 10px;
       width: auto;
@@ -986,7 +1081,7 @@
       padding: 8px 12px;
     }
 
-    .lg-chat-route {
+    .lg-chat-head .lg-chat-route {
       display: none;
     }
 

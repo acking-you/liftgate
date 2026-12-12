@@ -668,9 +668,18 @@ impl TelemetryHub {
 
     /// Sets (`Some`) or clears (`None`) the custom price of a pricing key and persists the price
     /// book.
-    pub fn set_custom_price(&self, key: &str, price: Option<ModelPrice>) -> PriceUpdate {
+    /// Returns `None` if the book changed since the caller inspected it.
+    pub fn set_custom_price(
+        &self,
+        key: &str,
+        price: Option<ModelPrice>,
+        expected: Option<u64>,
+    ) -> Option<PriceUpdate> {
         let (outcome, prepared) = {
             let mut guard = self.lock_inner();
+            if expected.is_some_and(|v| v != guard.pricing.revision()) {
+                return None;
+            }
             let outcome = guard.pricing.set(key, price);
             let prepared = if outcome == PriceUpdate::Changed {
                 guard.pricing.prepare_persist()
@@ -698,7 +707,7 @@ impl TelemetryHub {
         if outcome == PriceUpdate::Changed {
             self.notify_change();
         }
-        outcome
+        Some(outcome)
     }
 
     /// Drops all recorded usage and starts counting again now.

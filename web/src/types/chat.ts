@@ -13,6 +13,7 @@ export interface ChatModel {
 
 /** Where a turn goes: an instance's own route, or the default graph (`instance: null`). */
 export interface ChatTarget {
+  search?: boolean;
   instance: string | null;
   model: string;
   effort: string | null;
@@ -52,6 +53,9 @@ export interface ChatMessage {
   target?: ChatTarget;
   /** The gateway task (response id) of the turn. */
   taskId?: string;
+  previous?: { model: string; text: string };
+  searched?: boolean;
+  sources?: string[];
   /** The instance that answered, once the gateway's task list names it. */
   instance?: string;
   usage?: ChatUsage;
@@ -97,6 +101,7 @@ export interface ChatRequest {
 }
 
 export type ChatEvent =
+  | { kind: "web"; sources: string[] }
   | { kind: "task"; taskId: string }
   | { kind: "text"; delta: string }
   | { kind: "reasoning"; delta: string }

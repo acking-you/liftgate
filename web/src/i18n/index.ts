@@ -1,3 +1,4 @@
+import assistant from "./assistant";
 import agents from "./agents";
 import cache from "./cache";
 import catalog from "./catalog";
@@ -32,6 +33,7 @@ const zh = {
   routing: routing.zh,
   scheduler: scheduler.zh,
   agents: agents.zh,
+  assistant: assistant.zh,
   chat: chat.zh,
 };
 
@@ -53,6 +55,7 @@ const en: Messages = {
   routing: routing.en,
   scheduler: scheduler.en,
   agents: agents.en,
+  assistant: assistant.en,
   chat: chat.en,
 };
 

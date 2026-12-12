@@ -196,9 +196,15 @@ fn initialize(params: &Value, version: &str) -> Value {
 /// Every tool.
 #[must_use]
 pub fn tools() -> Vec<Value> {
+    tools_matching(|_| true)
+}
+
+/// Build schemas only for the MCP tools visible to this caller. Callers with a
+/// restricted catalog must enforce the same predicate when executing a tool.
+pub fn tools_matching(visible: impl Fn(&Operation) -> bool) -> Vec<Value> {
     operations()
         .iter()
-        .filter(|op| op.tool)
+        .filter(|op| op.tool && visible(op))
         .map(|op| {
             let description = if op.description.is_empty() {
                 op.summary.to_owned()

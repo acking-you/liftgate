@@ -184,6 +184,27 @@ crashing the gateway never leaves children behind. Stateful agents run in the
 same isolated empty directory as `agy` sessions, never in the gateway's own
 working directory.
 
+## Dashboard assistant
+
+Browser chat uses the normal Responses endpoint. The optional assistant uses a
+separate local control route, `POST /api/assistant`, only on a loopback listener
+with the embedded dashboard's exact origin, client header and normal gateway
+authentication. The assistant endpoint is excluded from the MCP catalog.
+
+One turn starts a supervised Codex, Pi, Oh My Pi or OpenCode CLI in a fresh
+private home. A temporary loopback relay gives the client access to its selected
+model and an allowlist of management tools. The relay forwards through the
+existing gateway router as an agent. The child receives a turn-scoped relay
+token, never the gateway key. A write waits for one operator decision and
+rechecks the displayed state. Routing keeps draft versions and the existing
+agent review policy. A pricing update can match the book revision under lock.
+Stopping a turn closes the relay and terminates the process group.
+
+The browser stores topics, optional session copies and memory per gateway in
+IndexedDB. It sends recent conversation text, enabled notes and only the
+excerpts selected for that turn. Exported native sessions stay read-only.
+See the [dashboard walkthrough](assistant-console.zh-CN.md).
+
 ## Workspace
 
 | Path | Owns |
@@ -221,6 +242,7 @@ working directory.
 | `crates/liftgate-session-registry` | routing sessions (`ses_` ids, aliases, launch scope, per-graph routes) and `session-affinity.json` |
 | `crates/liftgate-state-file` | lenient and strict JSON state reads, owner-only atomic writes and owner-only directories |
 | `crates/liftgate-api-catalog` | every HTTP operation declared once; the agent guide, OpenAPI document, `llms.txt` and MCP tools are generated from it |
+| `crates/liftgate-assistant` | Dashboard client discovery, supervised temporary CLI runs, turn-scoped model and MCP relay, and one-time operator decisions. |
 | `crates/liftgate-mcp-gateway` | MCP JSON-RPC for `POST /mcp` and `lg mcp`: tools are the operations of the catalog, run through the gateway's own router |
 | `crates/liftgate-provider-stateful` | cross-platform process-tree supervision (`job.rs`), `StdioRpcPeer` (JSON-RPC 2.0 and Pi's and Oh My Pi's JSONL records), the stateful session pool, the `codex app-server` dialect, the `grok` / `codebuddy` ACP dialects (with CodeBuddy's quota refusals and credits) the `pi --mode rpc` dialect (its bridge sync, suspended tool calls and failures classed from Pi's wording) and the `omp --mode rpc` dialect, which streams as Pi does and takes the caller's tools as host tools |
 | `crates/liftgate-pi-catalog` | the providers `pi auth login` signs in to, which listed Pi model serves a requested id (never Liftgate's own `agy` provider in Pi), and the bridge extension a Pi session loads; no async runtime, HTTP or I/O |

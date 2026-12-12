@@ -176,7 +176,7 @@ impl<B: AcpBackend> Clone for AppState<B> {
 type InspectLaunchers =
     Arc<dyn Fn(bool) -> Option<liftgate_launcher_history::LauncherInventory> + Send + Sync>;
 
-/// Only a loopback-bound listener serves local Codex conversation titles.
+/// Only a loopback-bound listener serves local conversation titles or runs the assistant.
 #[derive(Clone, Copy)]
 struct LocalDashboard(bool);
 
@@ -621,6 +621,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         control_routes.layer(DefaultBodyLimit::max(CONTROL_ROUTE_BODY_LIMIT_BYTES));
     let turn_routes = turn_routes.layer(DefaultBodyLimit::disable());
 
+    let assistant_key = state.config.api_key.clone();
     let mcp_state = state.clone();
     let app = control_routes
         .merge(turn_routes)
@@ -629,16 +630,67 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         .with_state(state);
     let scoped = app.clone();
     let operations = app.clone();
-    app.route(
-        "/l/{harness}/{launch}/{*rest}",
-        axum::routing::any(move |req: Request| forward_launch_scope(scoped.clone(), req)),
-    )
-    .route(
-        "/mcp",
-        axum::routing::any(move |req: Request| {
-            handle_mcp(mcp_state.clone(), operations.clone(), req)
+    let gateway = app
+        .route(
+            "/l/{harness}/{launch}/{*rest}",
+            axum::routing::any(move |req: Request| forward_launch_scope(scoped.clone(), req)),
+        )
+        .route(
+            "/mcp",
+            axum::routing::any(move |req: Request| {
+                handle_mcp(mcp_state.clone(), operations.clone(), req)
+            }),
+        );
+    let assistant = liftgate_assistant::Assistant::new(gateway.clone(), assistant_key.clone());
+    gateway.route(
+        "/api/assistant",
+        post(move |req: Request| {
+            let assistant = assistant.clone();
+            let key = assistant_key.clone();
+            async move {
+                let mut response = local_assistant(assistant, key.as_deref(), req).await;
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                response
+            }
         }),
     )
+}
+
+/// Launching a local process requires the embedded dashboard on this exact loopback
+/// origin. In particular a separately hosted UI cannot opt itself in via CORS.
+async fn local_assistant(
+    assistant: liftgate_assistant::Assistant,
+    key: Option<&str>,
+    req: Request,
+) -> Response {
+    let headers = req.headers();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    if !req
+        .extensions()
+        .get::<LocalDashboard>()
+        .is_some_and(|local| local.0)
+        || !is_loopback_host(&authority_host(host))
+        || !dashboard_origin_ok(headers, key.is_some())
+        || origin != Some(format!("http://{host}").as_str())
+        || !headers
+            .get("x-liftgate-client")
+            .is_some_and(|v| v == "dashboard-assistant")
+    {
+        return forbidden_origin_response();
+    }
+    if let Err(error) = check_auth(headers, key) {
+        return error.into_openai_response();
+    }
+    match axum::body::to_bytes(req.into_body(), 256 * 1024).await {
+        Ok(bytes) => assistant.handle(&bytes).await,
+        Err(_) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+    }
 }
 
 /// `/l/<harness>/<launch>/<rest>`: the launch scope a launcher gives the harness it starts. The

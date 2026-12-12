@@ -1,3 +1,4 @@
+import type { AssistantApi, AssistantEvent } from "@/types/assistant";
 import type {
   AutoUpdateChange,
   AutoUpdateTelemetrySummary,
@@ -131,6 +132,7 @@ export interface LauncherStorage {
 
 /** Everything the dashboard asks of a gateway; the dev-only demo backend implements it too. */
 export interface GatewayClient {
+  readonly assistant?: AssistantApi;
   /** True when the data is synthetic (dev demo mode). */
   readonly demo: boolean;
   /** Origin harnesses should be pointed at, used by the integration snippets. */
@@ -139,7 +141,7 @@ export interface GatewayClient {
   readonly routing: RoutingApi | null;
 
   subscribe(handlers: SnapshotHandlers): () => void;
-  snapshot(): Promise<GatewayTelemetrySnapshot>;
+  snapshot(signal?: AbortSignal): Promise<GatewayTelemetrySnapshot>;
 
   lowCacheHits(): Promise<LowCacheHitsResponse>;
   lowCacheHitDetail(taskId: string): Promise<LowCachePayloadDetailResponse>;
@@ -377,7 +379,7 @@ export class HttpGatewayClient implements GatewayClient {
 
   private async request<T>(
     path: string,
-    init?: { method?: string; body?: unknown; headers?: Record<string, string>; keepalive?: boolean },
+    init?: { method?: string; body?: unknown; headers?: Record<string, string>; keepalive?: boolean; signal?: AbortSignal; cache?: RequestCache },
   ): Promise<T> {
     const hasBody = init?.body !== undefined;
     const resp = await fetch(`${this.base}${path}`, {
@@ -385,6 +387,8 @@ export class HttpGatewayClient implements GatewayClient {
       headers: { ...this.headers(hasBody), ...init?.headers },
       body: hasBody ? JSON.stringify(init?.body) : undefined,
       keepalive: init?.keepalive,
+      signal: init?.signal,
+      cache: init?.cache,
     });
     if (!resp.ok) throw await failureOf(resp);
     return (await resp.json()) as T;
@@ -447,8 +451,8 @@ export class HttpGatewayClient implements GatewayClient {
     };
   }
 
-  snapshot(): Promise<GatewayTelemetrySnapshot> {
-    return this.request("/api/telemetry/snapshot");
+  snapshot(signal?: AbortSignal): Promise<GatewayTelemetrySnapshot> {
+    return this.request("/api/telemetry/snapshot", { signal, cache: "no-store" });
   }
 
   lowCacheHits(): Promise<LowCacheHitsResponse> {
@@ -818,6 +822,46 @@ export class HttpGatewayClient implements GatewayClient {
   async chatModels(instance: string | null): Promise<ChatModel[]> {
     return chatModelsOf(await this.request<unknown>(chatPath(instance, "/v1/codex-models")));
   }
+
+  readonly assistant: AssistantApi = {
+    inspect: () => this.request("/api/assistant", {
+      method: "POST", body: { action: "inspect" }, headers: { "X-Liftgate-Client": "dashboard-assistant" },
+    }),
+    decide: (id, approve) => this.request("/api/assistant", {
+      method: "POST", body: { action: "decide", id, approve }, headers: { "X-Liftgate-Client": "dashboard-assistant" },
+    }),
+    failures: () => this.request("/api/telemetry/tool-failures?limit=100"),
+    run: async (turn, signal, onEvent) => {
+      const response = await fetch(this.base + "/api/assistant", {
+        method: "POST",
+        headers: { ...this.headers(true), Accept: "text/event-stream", "X-Liftgate-Client": "dashboard-assistant" },
+        body: JSON.stringify({ action: "run", ...turn }),
+        signal,
+      });
+      if (!response.ok) throw await failureOf(response);
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("assistant_disconnected");
+      const decoder = new TextDecoder();
+      let pending = "";
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) throw new Error("assistant_disconnected");
+          const { rest, frames } = splitSseFrames(pending + decoder.decode(value, { stream: true }));
+          pending = rest;
+          if (pending.length > MAX_SSE_PENDING_CHARS) throw new Error("assistant_limit");
+          for (const frame of frames) {
+            const event = JSON.parse(frame.data) as AssistantEvent;
+            if (event.kind === "error") throw new Error(event.code);
+            onEvent(event);
+            if (event.kind === "done") return;
+          }
+        }
+      } finally {
+        await reader.cancel().catch(() => undefined);
+      }
+    },
+  };
 
   async streamChat(request: ChatRequest, signal: AbortSignal, onEvent: (event: ChatEvent) => void): Promise<void> {
     const resp = await fetch(`${this.base}${chatPath(request.target.instance, "/v1/responses")}`, {

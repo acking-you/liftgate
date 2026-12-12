@@ -1,0 +1,25 @@
+[package]
+name = "liftgate-assistant"
+description = "Local, isolated dashboard assistant and reviewed MCP bridge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-api-catalog.workspace = true
+liftgate-harness.workspace = true
+liftgate-mcp-gateway.workspace = true
+liftgate-process-group.workspace = true
+liftgate-state-file.workspace = true
+axum.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
+tokio-stream.workspace = true
+tokio-util = { workspace = true, features = ["rt"] }
+tower = { workspace = true, features = ["util"] }
+uuid.workspace = true

@@ -332,6 +332,11 @@ function runTurn(client: GatewayClient, conversationId: string, replyId: string)
   const onEvent = (event: ChatEvent): void => {
     if (ended) return;
     switch (event.kind) {
+      case "web":
+        patchMessage(conversationId, replyId, (msg) => ({
+          ...msg, searched: true, sources: [...new Set([...(msg.sources ?? []), ...event.sources])].slice(0, 16),
+        }), false);
+        return;
       case "task":
         patchMessage(conversationId, replyId, (msg) => ({ ...msg, taskId: event.taskId }), false);
         return;
@@ -452,6 +457,7 @@ export function sendChatMessage(
       };
   commit([conversation, ...state.conversations.filter((c) => c.id !== conversation.id)], [conversation.id], true);
   runTurn(client, conversation.id, answer.id);
+  if (target.search) setChatTarget(conversation.id, { ...target, search: false });
   return conversation.id;
 }
 
@@ -462,15 +468,20 @@ export function regenerateChat(client: GatewayClient, conversationId: string, ta
   ownedOrThrow(conversation, client);
   writeJson(TARGET_KEY, target);
   const messages = [...conversation.messages];
+  const previous = messages.at(-1);
   while (messages.length > 0 && messages[messages.length - 1]?.role === "assistant") messages.pop();
   if (messages.length === 0) return;
   const answer = reply(target);
+  if (previous?.role === "assistant") {
+    answer.previous = previous.text ? { text: previous.text, model: previous.target?.model ?? "" } : previous.previous;
+  }
   commit(
     [{ ...conversation, target, updatedAt: Date.now(), messages: [...messages, answer] }, ...state.conversations.filter((c) => c.id !== conversationId)],
     [conversationId],
     true,
   );
   runTurn(client, conversationId, answer.id);
+  if (target.search) setChatTarget(conversationId, { ...target, search: false });
 }
 
 export function stopChat(conversationId: string): void {

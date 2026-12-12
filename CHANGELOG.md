@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.30] - 2026-12-12
+
+### Added
+
+- A draggable pixel companion opens **Liftgate Assistant** on any dashboard page. Expand it to choose a locally installed Codex, Pi, Oh My Pi or OpenCode client and a gateway model. Topics, editable memory and optional read-only session copies live in this browser. Switch clients without handing over a native session.
+- The local assistant uses a temporary workspace and a scoped set of Liftgate MCP tools. Review each proposed configuration, routing or price change before it runs. Select excerpts from requests, tool failures, session exports and public GitHub source to prepare a Markdown issue locally. [Setup and limits](https://github.com/acking-you/liftgate/blob/v0.3.30/docs/assistant-console.zh-CN.md).
+- Ordinary browser chat has optional provider-hosted web search for one turn, source links when available, drafts and last-answer comparison. **Live** can follow a conversation or stay on a specific request. **Connect** guides the first request and verifies it against new traffic.
+- **Scheduler** shows timer buckets, dispatcher order, occupied workers and failures. Step through a job's recent events independently of the live sample. The job table and configuration remain available.
+
+### Fixed
+
+- Opening the old Diagnostics link takes you to the connection check. Starting a check uses a fresh gateway snapshot, and delayed tool previews stay with the connection that produced them.
+
 ## [0.3.29] - 2026-12-12
 
 ### Added

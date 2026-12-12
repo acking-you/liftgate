@@ -69,3 +69,71 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
     std::fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn assistant_requires_the_local_dashboard_origin_and_gateway_key()
+-> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let app = test_app_with_key(Arc::new(MockAcpBackend::new(vec![])), 30, Some("demo-only"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let local = format!("http://{address}");
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let service = tokio::spawn(liftgate_server::routes::serve_router(
+        listener,
+        app,
+        async {
+            let _ = shutdown.await;
+        },
+    ));
+    for (from, client, key, status) in [
+        (
+            "https://example.org",
+            "dashboard-assistant",
+            "demo-only",
+            403,
+        ),
+        (local.as_str(), "agent", "demo-only", 403),
+        (local.as_str(), "dashboard-assistant", "other", 401),
+        (local.as_str(), "dashboard-assistant", "demo-only", 200),
+    ] {
+        let mut socket = tokio::net::TcpStream::connect(address).await?;
+        let body = r#"{"action":"inspect"}"#;
+        let request = format!(
+            "POST /api/assistant HTTP/1.1\r\nHost: {address}\r\nOrigin: {from}\r\nX-Liftgate-Client: {client}\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        socket.write_all(request.as_bytes()).await?;
+        let mut reply = String::new();
+        socket.take(32768).read_to_string(&mut reply).await?;
+        assert!(
+            reply.starts_with(&format!("HTTP/1.1 {status} ")),
+            "expected {status}"
+        );
+        assert!(
+            reply
+                .to_ascii_lowercase()
+                .contains("cache-control: no-store")
+        );
+        assert!(!reply.contains("demo-only"));
+        if status == 200 {
+            let (_, payload) = reply.split_once("\r\n\r\n").ok_or("missing body")?;
+            let discovered = serde_json::from_str::<Value>(payload)?;
+            let commands = discovered
+                .get("harnesses")
+                .and_then(Value::as_array)
+                .ok_or("missing commands")?;
+            for command in commands {
+                let fields = command.as_object().ok_or("expected descriptor")?;
+                assert!(
+                    fields
+                        .keys()
+                        .all(|key| matches!(key.as_str(), "id" | "supported"))
+                );
+            }
+        }
+    }
+    let _ = stop.send(());
+    service.await??;
+    Ok(())
+}
