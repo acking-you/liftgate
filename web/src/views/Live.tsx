@@ -426,7 +426,7 @@ export function LiveView({ arg, navigate }: ViewProps): React.JSX.Element {
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => previewEvidence(taskEvidence(current, snapshot?.gateway_version ?? ""))}
+                  onClick={() => previewEvidence(client, taskEvidence(current, snapshot?.gateway_version ?? ""))}
                 >
                   <BotMessageSquare />
                   {m.chat.assistant}

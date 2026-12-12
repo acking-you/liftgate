@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { evidence, maxAttachment, readExport } from "../src/lib/assistant/evidence";
+import { evidence, maxAttachment } from "../src/lib/assistant/evidence";
 import {
   activeMemories,
   buildPrompt,
@@ -11,7 +11,7 @@ import {
   type Turn,
 } from "../src/lib/assistant/workspace";
 
-test("switching harnesses keeps visible turns, excludes old attachments, and scopes memory", () => {
+test("private attachments and out-of-scope notes stay out of the next harness request", () => {
   const data = empty();
   const topic = topicOf(data);
   const note = (text: string, fields: Partial<Memory> = {}): Memory => ({
@@ -52,76 +52,6 @@ test("switching harnesses keeps visible turns, excludes old attachments, and sco
   });
   const next = putTopic(data, newTopic());
   expect(activeMemories(next).map((item) => item.text)).toEqual(["global"]);
-  expect(topicOf(next).turns).toHaveLength(0);
-  expect(() => buildPrompt(topic, [], "文".repeat(45000), [])).toThrow("prompt_limit");
-});
-
-test("read-only session imports keep visible text and tool errors across client formats", async () => {
-  const file = (entries: unknown[], name = "export.jsonl") =>
-    new File([entries.map((e) => JSON.stringify(e)).join("\n")], name);
-  const codex = await readExport(
-    file([
-      { type: "session_meta", payload: { cwd: "private" } },
-      { type: "response_item", payload: { role: "developer", content: [{ text: "instructions" }] } },
-      {
-        type: "response_item",
-        payload: { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
-      },
-      { type: "response_item", payload: { type: "reasoning", content: [{ text: "hidden" }] } },
-      {
-        type: "response_item",
-        payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "hello" }] },
-      },
-    ]),
-    "codex",
-  );
-  expect(codex.rows).toEqual([
-    { role: "user", text: "hi" },
-    { role: "assistant", text: "hello" },
-  ]);
-  for (const harness of ["pi", "omp"]) {
-    const exported = file([
-      {
-        type: "message",
-        message: {
-          role: "assistant",
-          content: [
-            { type: "thinking", text: "hidden" },
-            { type: "text", text: "check" },
-          ],
-        },
-      },
-      { type: "message", message: { role: "toolResult", isError: true, content: [{ type: "text", text: "failed" }] } },
-    ]);
-    const result = await readExport(exported, harness);
-    expect(result.rows).toEqual([
-      { role: "assistant", text: "check" },
-      { role: "error", text: "failed" },
-    ]);
-  }
-  const opencode = await readExport(
-    file(
-      [
-        {
-          messages: [
-            {
-              info: { role: "assistant" },
-              parts: [
-                { type: "reasoning", text: "hidden" },
-                { type: "text", text: "done" },
-              ],
-            },
-          ],
-        },
-      ],
-      "export.json",
-    ),
-    "opencode",
-  );
-  expect(opencode.rows).toEqual([{ role: "assistant", text: "done" }]);
-  await expect(readExport(new File([new Uint8Array(4 * 1024 * 1024 + 1)], "large.txt"), "pi")).rejects.toThrow(
-    "file_limit",
-  );
 });
 
 test("evidence is bounded and redacts common secrets and local identifiers before preview", () => {

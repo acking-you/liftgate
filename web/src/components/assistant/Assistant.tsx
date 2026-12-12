@@ -19,7 +19,7 @@ import type { Route } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
 import { useChatModels } from "@/lib/chat/models";
 import { harnessMeta } from "@/lib/harness";
-import { evidence, maxAttachment, redact, taskEvidence } from "@/lib/assistant/evidence";
+import { evidence, maxAttachment, onEvidence, redact, taskEvidence } from "@/lib/assistant/evidence";
 import { useAssistant, type AssistantState } from "@/lib/assistant/useAssistant";
 import { download, newTopic, putTopic } from "@/lib/assistant/workspace";
 import type { Evidence } from "@/types/assistant";
@@ -290,17 +290,16 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
   useEffect(() => {
     if (review) setTab("dialogue");
   }, [review]);
-  useEffect(() => {
-    const add = (event: Event) => {
-      if (!(event instanceof CustomEvent)) return;
-      setEditing(undefined);
-      setTab("dialogue");
-      setPreview(event.detail as Evidence);
-      if (!full) setMini(true);
-    };
-    window.addEventListener("liftgate:evidence", add);
-    return () => window.removeEventListener("liftgate:evidence", add);
-  }, [full]);
+  useEffect(
+    () =>
+      onEvidence(client, (item) => {
+        setEditing(undefined);
+        setTab("dialogue");
+        setPreview(item);
+        if (!full) setMini(true);
+      }),
+    [client, full],
+  );
   if (!visible)
     return <Companion label={review ? t.review + " · " + t.open : t.open} pose={pose} open={() => setMini(true)} />;
 

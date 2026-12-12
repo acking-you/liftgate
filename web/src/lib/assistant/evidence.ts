@@ -37,9 +37,23 @@ export function evidence(label: string, value: unknown): Evidence {
   };
 }
 
-/** Opens an editable local preview. The user still chooses whether to attach and send. */
-export function previewEvidence(item: Evidence) {
-  window.dispatchEvent(new CustomEvent("liftgate:evidence", { detail: item }));
+// The client object represents a single connection lifetime, even if a later
+// connection uses the same URL. Never forward a late result to its successor.
+const previews = new WeakMap<GatewayClient, (item: Evidence) => void>();
+
+export function onEvidence(client: GatewayClient, preview: (item: Evidence) => void) {
+  previews.set(client, preview);
+  return () => {
+    if (previews.get(client) === preview) previews.delete(client);
+  };
+}
+
+/** Opens a preview on the originating gateway. The user still chooses what to send. */
+export function previewEvidence(client: GatewayClient, item: Evidence): boolean {
+  const preview = previews.get(client);
+  if (!preview) return false;
+  preview(item);
+  return true;
 }
 
 export function taskEvidence(task: TaskSnapshot, version: string): Evidence {

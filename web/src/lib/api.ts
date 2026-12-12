@@ -141,7 +141,7 @@ export interface GatewayClient {
   readonly routing: RoutingApi | null;
 
   subscribe(handlers: SnapshotHandlers): () => void;
-  snapshot(): Promise<GatewayTelemetrySnapshot>;
+  snapshot(signal?: AbortSignal): Promise<GatewayTelemetrySnapshot>;
 
   lowCacheHits(): Promise<LowCacheHitsResponse>;
   lowCacheHitDetail(taskId: string): Promise<LowCachePayloadDetailResponse>;
@@ -379,7 +379,7 @@ export class HttpGatewayClient implements GatewayClient {
 
   private async request<T>(
     path: string,
-    init?: { method?: string; body?: unknown; headers?: Record<string, string>; keepalive?: boolean },
+    init?: { method?: string; body?: unknown; headers?: Record<string, string>; keepalive?: boolean; signal?: AbortSignal; cache?: RequestCache },
   ): Promise<T> {
     const hasBody = init?.body !== undefined;
     const resp = await fetch(`${this.base}${path}`, {
@@ -387,6 +387,8 @@ export class HttpGatewayClient implements GatewayClient {
       headers: { ...this.headers(hasBody), ...init?.headers },
       body: hasBody ? JSON.stringify(init?.body) : undefined,
       keepalive: init?.keepalive,
+      signal: init?.signal,
+      cache: init?.cache,
     });
     if (!resp.ok) throw await failureOf(resp);
     return (await resp.json()) as T;
@@ -449,8 +451,8 @@ export class HttpGatewayClient implements GatewayClient {
     };
   }
 
-  snapshot(): Promise<GatewayTelemetrySnapshot> {
-    return this.request("/api/telemetry/snapshot");
+  snapshot(signal?: AbortSignal): Promise<GatewayTelemetrySnapshot> {
+    return this.request("/api/telemetry/snapshot", { signal, cache: "no-store" });
   }
 
   lowCacheHits(): Promise<LowCacheHitsResponse> {

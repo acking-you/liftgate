@@ -667,8 +667,7 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
         const { call_id, task_id, error_kind, status, wire_tool_name } = selected;
         const item = await toolEvidence(client, selected).catch(() =>
           evidence(wire_tool_name, { call_id, task_id, error_kind, status }));
-        setSheetOpen(false);
-        previewEvidence(item);
+        if (previewEvidence(client, item)) setSheetOpen(false);
       }}>
         <BotMessageSquare />
         {m.chat.assistant}

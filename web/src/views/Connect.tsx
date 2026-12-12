@@ -610,11 +610,36 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
   const guide = useResource(() => client.guide(), client);
   const launchers = useResource(() => client.launchers(), client);
   const section = arg === "check" ? "check" : arg ? "developer" : "quick";
-  const [watch, setWatch] = useState<{ since: number; until: number; harness: string; hit?: TaskSnapshot } | null>(
-    null,
-  );
-  useEffect(() => setWatch(null), [client, selected]);
-  // Compare gateway time to gateway time. A directory or a cached session is not a live check.
+  type Watch = { since: number; until: number; harness: string; hit?: TaskSnapshot };
+  const [check, setCheck] = useState<Watch | "arming" | "failed" | null>(null);
+  const pending = React.useRef<AbortController | null>(null);
+  const watch = typeof check === "object" ? check : null;
+  useEffect(() => {
+    setCheck(null);
+    return () => {
+      pending.current?.abort();
+      pending.current = null;
+    };
+  }, [client, selected]);
+
+  // A displayed heartbeat can predate the click by several seconds. Start both
+  // ends of the window at a fresh gateway timestamp, independent of browser time.
+  const arm = async () => {
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
+    const timeout = window.setTimeout(() => request.abort(), 10_000);
+    setCheck("arming");
+    try {
+      const { generated_at_unix_ms: since } = await client.snapshot(request.signal);
+      if (pending.current === request) setCheck({ harness: selected.id, since, until: since + 120_000 });
+    } catch {
+      if (pending.current === request) setCheck("failed");
+    } finally {
+      window.clearTimeout(timeout);
+      if (pending.current === request) pending.current = null;
+    }
+  };
   useEffect(() => {
     if (!watch || watch.hit || !snapshot || watch.harness !== selected.id) return;
     const hit = [...snapshot.active_tasks, ...snapshot.recent_tasks].find(
@@ -624,7 +649,7 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
         task.started_at_unix_ms <= watch.until &&
         task.harness_profile === watch.harness,
     );
-    if (hit) setWatch((value) => (value === watch ? { ...watch, hit } : value));
+    if (hit) setCheck((value) => (value === watch ? { ...watch, hit } : value));
   }, [watch, snapshot, selected]);
   const prefix = launchers.data?.command_prefix ?? "lg";
   const hit = watch?.hit;
@@ -705,6 +730,10 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
                     <>
                       <Dot tone="ok" /> {t.received} · {hit.resolved_model} {hit.provider_id}
                     </>
+                  ) : check === "arming" ? (
+                    t.arming
+                  ) : check === "failed" ? (
+                    t.watchFailed
                   ) : watch ? (
                     <>
                       <Dot tone={expired ? "warn" : "accent"} live={!expired} /> {expired ? t.noTurn : t.wait}
@@ -719,19 +748,8 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
                       {m.chat.inspect} ↗
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    disabled={!snapshot}
-                    onClick={() =>
-                      snapshot &&
-                      setWatch({
-                        harness: selected.id,
-                        since: snapshot.generated_at_unix_ms,
-                        until: snapshot.generated_at_unix_ms + 120_000,
-                      })
-                    }
-                  >
-                    {watch ? t.restart : t.listen}
+                  <Button size="sm" disabled={!snapshot || check === "arming"} onClick={() => void arm()}>
+                    {check ? t.restart : t.listen}
                   </Button>
                   {expired && !hit && (
                     <Button size="sm" onClick={() => navigate("connect", "check")}>

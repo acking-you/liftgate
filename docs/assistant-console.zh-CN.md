@@ -9,6 +9,12 @@
 3. **连接本机能力。** 检测可用客户端，按选择的 Harness 和模型在隔离目录发起对话。只注入受限管理工具，路由、价格和设置变更先审阅。选取请求、失败记录与源码证据生成可脱敏的 Issue 草稿。
 4. **验证与交付。** 验证本机访问、进程退出、跨 Harness 历史、网页搜索、配置审阅、桌面和窄屏。运行仓库检查，在同一 PR 记录支持范围与限制。
 
+## 界面预览
+
+以下截图使用演示数据和模拟模型响应。可点击查看大图。
+
+[助手小窗](assets/assistant/companion.png) · [跨客户端对话与价格审阅](assets/assistant/review.png) · [网页对话](assets/assistant/chat.png) · [实时对话](assets/assistant/live.png) · [接入检测](assets/assistant/connect.png) · [调度与回放](assets/assistant/scheduler.png)
+
 ## 使用与边界
 
 - **网页对话**（`#/chat`）直接走网关。联网只对本次发送生效，是否实际检索和返回来源由上游决定。重试可改选模型并对照上一次回复。点击“查看本轮”可固定到该请求，切回“跟随最新”继续观察。
