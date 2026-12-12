@@ -1108,6 +1108,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-cli-install"
+version = "0.3.28"
+dependencies = [
+ "liftgate-executable-path",
+ "liftgate-pi-setup",
+ "liftgate-process-group",
+ "liftgate-proxy-env",
+ "liftgate-transfer-progress",
+ "serde",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "liftgate-cli-ui"
 version = "0.3.28"
 dependencies = [
@@ -1645,6 +1661,7 @@ dependencies = [
  "liftgate-acp-banners",
  "liftgate-agy-instances",
  "liftgate-api-catalog",
+ "liftgate-cli-install",
  "liftgate-context-capture",
  "liftgate-desktop-catalog",
  "liftgate-executable-path",

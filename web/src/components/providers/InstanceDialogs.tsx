@@ -13,11 +13,11 @@ import { cn } from "@/lib/utils";
 import type {
   LoginMethodKind,
   PiAuthProviderEntry,
-  PiSetup,
   ProviderDriverKind,
   ProviderTelemetrySummary,
   RemovedStateDir,
 } from "@/types/telemetry";
+import { CLI_INSTALL_DRIVERS, CliSetupCard } from "./CliSetupCard";
 import { FALLBACK_PI_PROVIDERS, PiProviderPicker } from "./PiProviderPicker";
 import { removalPlan } from "./model";
 import { SignInProgress, isFinalLogin, useLoginStatus } from "./SignInProgress";
@@ -177,8 +177,6 @@ export function WebSignInDialog({
 
   const [piProviders, setPiProviders] = useState<readonly PiAuthProviderEntry[]>(FALLBACK_PI_PROVIDERS);
   const [piConnected, setPiConnected] = useState<readonly string[]>([]);
-  const [piInstalled, setPiInstalled] = useState(true);
-  const [piSetup, setPiSetup] = useState<PiSetup | null>(null);
   const [catalogCheckSeq, setCatalogCheckSeq] = useState(0);
   useEffect(() => {
     if (!target || !driver) return;
@@ -244,8 +242,6 @@ export function WebSignInDialog({
     if (!target || (driver !== "pi_rpc" && driver !== "omp_rpc")) return;
     let cancelled = false;
     // The other CLI's answer says nothing of this one.
-    setPiInstalled(true);
-    setPiSetup(null);
     setPiConnected([]);
     const catalog =
       driver === "omp_rpc" ? client.ompCatalog(existingId ?? undefined) : client.piCatalog(existingId ?? undefined);
@@ -254,8 +250,6 @@ export function WebSignInDialog({
         if (cancelled) return;
         setPiProviders(res.providers.length > 0 ? res.providers : FALLBACK_PI_PROVIDERS);
         setPiConnected(res.connected_providers);
-        setPiInstalled(res.installed);
-        setPiSetup(res.setup ?? null);
       })
       .catch(() => {});
     return () => {
@@ -445,6 +439,15 @@ export function WebSignInDialog({
             <p className="m-0 text-[12.5px] text-fg-2">{t.addInstance.body}</p>
           </div>
 
+          {CLI_INSTALL_DRIVERS.includes(driver) && (
+            <CliSetupCard
+              driver={driver}
+              providerId={existingId ?? undefined}
+              onInstalled={() => setCatalogCheckSeq((n) => n + 1)}
+              onSwitchToOmp={driver === "pi_rpc" ? onSwitchToOmp : undefined}
+            />
+          )}
+
           {isNew && (
             <Field label={t.addInstance.id} htmlFor="lg-new-instance-id" hint={t.editor.idHint}>
               <input
@@ -462,11 +465,8 @@ export function WebSignInDialog({
 
           {(driver === "pi_rpc" || driver === "omp_rpc") && (
             <PiProviderPicker
-              driver={driver === "omp_rpc" ? "omp_rpc" : "pi_rpc"}
               providers={piProviders}
               connectedProviders={piConnected}
-              piInstalled={piInstalled}
-              setup={piSetup}
               selectedId={upstreamProvider}
               method={method}
               onSelectProvider={(nextId, defaultMethod) => {
@@ -474,8 +474,6 @@ export function WebSignInDialog({
                 setMethod(defaultMethod);
               }}
               onChangeMethod={setMethod}
-              onSwitchToOmp={driver === "pi_rpc" ? onSwitchToOmp : undefined}
-              onRecheck={() => setCatalogCheckSeq((n) => n + 1)}
             />
           )}
 

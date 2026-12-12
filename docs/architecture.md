@@ -226,6 +226,7 @@ working directory.
 | `crates/liftgate-pi-catalog` | the providers `pi auth login` signs in to, which listed Pi model serves a requested id (never Liftgate's own `agy` provider in Pi), and the bridge extension a Pi session loads; no async runtime, HTTP or I/O |
 | `crates/liftgate-omp-catalog` | what Oh My Pi (`omp --mode rpc`) has beyond Pi, which it is a fork of: the providers `omp login` signs in to, how its models rank, and the bridge extension and settings overlay its sessions start with; no async runtime, HTTP or I/O |
 | `crates/liftgate-pi-setup` | whether the host can run `pi` (1.9 or later, on Node.js 22.19 or later) and `omp`, and the commands that install them, for sign-in errors and the dashboard |
+| `crates/liftgate-cli-install` | the official install commands of `codex`, `grok`, `codebuddy`, `pi` and `omp`, which of them the host can run, and the one supervised install the dashboard starts (progress, cancel, Liftgate's proxy or the environment's) |
 | `crates/liftgate-login-sessions` | dashboard sign-in sessions under `<state root>/logins/` (what the page shows, never an answer), cancel marks, and the bounded `metrics.json` ledger of how sign-ins went, secrets redacted |
 | `crates/liftgate-headless-pty` | a child on a pseudo-terminal no window shows (`openpty`, Windows ConPTY), stopped with everything it started, its output bounded and decoded across reads |
 | `crates/liftgate-login-runner` | a CLI's own sign-in run headless for the dashboard: links, device codes, menus and prompts parsed into the sign-in session, the page's answers typed back from memory, typed secrets scrubbed from what is kept, and the running sign-ins answers and cancels reach |
@@ -280,13 +281,15 @@ liftgate-server            -> liftgate-provider-registry, liftgate-provider-http
                               liftgate-usage-ledger, liftgate-quota-ledger, liftgate-context-capture,
                               liftgate-media-retention, liftgate-live-conversations,
                               liftgate-login-runner, liftgate-pi-catalog,
-                              liftgate-omp-catalog, liftgate-pi-setup
+                              liftgate-omp-catalog, liftgate-pi-setup, liftgate-cli-install
 liftgate-core              -> liftgate-login-runner, liftgate-pi-catalog, liftgate-omp-catalog,
                               liftgate-pi-setup, liftgate-provider-stateful
 liftgate-login-runner      -> liftgate-headless-pty, liftgate-login-sessions, liftgate-state-file
 liftgate-provider-stateful -> liftgate-pi-catalog, liftgate-omp-catalog
 liftgate-omp-catalog       -> liftgate-pi-catalog
 liftgate-pi-setup          -> liftgate-executable-path
+liftgate-cli-install       -> liftgate-pi-setup, liftgate-executable-path, liftgate-process-group,
+                              liftgate-proxy-env, liftgate-transfer-progress
 liftgate-provider-grok-bot -> liftgate-grok-bot-auth, liftgate-grok-bot-proto,
                               liftgate-http-transport, liftgate-provider-stateful, liftgate-route-graph,
                               liftgate-tool-parser, liftgate-tool-virtualizer

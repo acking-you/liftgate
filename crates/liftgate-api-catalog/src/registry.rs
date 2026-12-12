@@ -1266,6 +1266,59 @@ static OPERATIONS: &[Operation] = &[
     )),
     no_tool(with_params(
         op(
+            "provider_cli_setup",
+            Get,
+            "/api/telemetry/providers/cli-setup",
+            Tag::Providers,
+            Read,
+            "Whether a driver's CLI runs on the host",
+            "Where the gateway finds the CLI a driver runs (Codex, Grok Build, CodeBuddy Code, Pi, Oh My Pi), the install commands its publisher documents and which of them the host can run, the proxy an install goes through, and the current install.",
+        ),
+        &[
+            query(
+                "driver",
+                ParamType::String,
+                "`codex_app_server`, `grok_acp`, `codebuddy_acp`, `pi_rpc` or `omp_rpc`.",
+            ),
+            query(
+                "provider_id",
+                ParamType::String,
+                "Optional instance ID, whose configured command and proxy are used.",
+            ),
+        ],
+    )),
+    no_tool(with_body(
+        op(
+            "provider_cli_install",
+            Post,
+            "/api/telemetry/providers/cli-install",
+            Tag::Providers,
+            Immediate,
+            "Install a driver's CLI on the host",
+            "Runs one documented install command on the gateway host through the proxy Liftgate uses (the gateway's own dashboard on a loopback address only, one install at a time).",
+        ),
+        Body::Fields(schema::cli_install_body),
+    )),
+    no_tool(op(
+        "provider_cli_install_status",
+        Get,
+        "/api/telemetry/providers/cli-install",
+        Tag::Providers,
+        Read,
+        "An install's progress",
+        "The current or last install: its stage, percentage, last lines of output and outcome.",
+    )),
+    no_tool(op(
+        "provider_cli_install_cancel",
+        Delete,
+        "/api/telemetry/providers/cli-install",
+        Tag::Providers,
+        Immediate,
+        "Cancel an install",
+        "Stops the running install and every process it started.",
+    )),
+    no_tool(with_params(
+        op(
             "provider_pi_catalog",
             Get,
             "/api/telemetry/providers/pi-catalog",

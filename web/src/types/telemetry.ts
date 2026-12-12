@@ -404,6 +404,75 @@ export interface PiSetup {
   omp_install_command_alt: string;
 }
 
+/** An agent CLI the gateway can install (`GET /api/telemetry/providers/cli-setup`). */
+export type CliTool = "codex" | "grok" | "code_buddy" | "pi" | "omp";
+export type CliInstallMethod = "npm" | "bun" | "brew" | "script";
+
+/** What the host lacks to run an install command. */
+export type CliInstallBlocked =
+  | { kind: "missing"; program: string }
+  | { kind: "node_too_old"; found?: string | null; needed: string };
+
+export interface CliInstallPlan {
+  method: CliInstallMethod;
+  /** The command its publisher documents, run as shown. */
+  command: string;
+  blocked?: CliInstallBlocked | null;
+}
+
+/** The proxy downloads go through; never a user or password. */
+export interface CliInstallProxy {
+  source: "liftgate" | "environment" | "direct";
+  host?: string | null;
+}
+
+export type CliInstallState = "running" | "succeeded" | "failed" | "cancelled";
+export type CliInstallStage = "checking" | "downloading" | "verifying" | "extracting" | "testing" | "installing";
+export type CliInstallFailure =
+  | { kind: "spawn" }
+  | { kind: "exited"; code?: number | null }
+  | { kind: "timed_out" }
+  | { kind: "not_found" };
+
+export interface CliInstallJob {
+  id: number;
+  tool: CliTool;
+  method: CliInstallMethod;
+  command: string;
+  state: CliInstallState;
+  stage: CliInstallStage;
+  /** The last percentage the installer printed in this stage. */
+  percent?: number | null;
+  proxy: CliInstallProxy;
+  /** Its last lines of output. */
+  log: string[];
+  started_at_ms: number;
+  finished_at_ms?: number | null;
+  installed_path?: string | null;
+  /** Whether the CLI landed where the provider looks for it. */
+  on_path: boolean;
+  failure?: CliInstallFailure | null;
+}
+
+export interface CliSetupResponse {
+  driver: ProviderDriverKind;
+  tool: CliTool;
+  program: string;
+  installed: boolean;
+  path?: string | null;
+  configured_command?: string | null;
+  /** Found only in a directory that is not on the gateway's `PATH`. */
+  found_off_path?: string | null;
+  /** The runnable ones first. */
+  plans: CliInstallPlan[];
+  /** Whether the gateway installs for this page (its own dashboard on a loopback address). */
+  can_install: boolean;
+  proxy: CliInstallProxy;
+  job?: CliInstallJob | null;
+  /** Pi and Oh My Pi: what the host lacks to run them. */
+  pi_setup?: PiSetup | null;
+}
+
 export interface PiCatalogResponse {
   /** Whether the host can run the CLI (`pi` 1.9 or later, or `omp`). */
   installed: boolean;

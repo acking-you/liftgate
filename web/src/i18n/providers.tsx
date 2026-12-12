@@ -187,6 +187,50 @@ const zh = {
       installOmpCmdLabel: "在网关主机执行以下任一命令安装 Oh My Pi（无需升级 Node.js）：",
       altCmdLabel: "备选安装命令：",
     },
+    cliSetup: {
+      missingTitle: (name: string, program: string) => `本机尚未安装 ${name}（\`${program}\`）`,
+      intro: "这个实例要用它来运行。选一种方式安装，装好后回到这里重新检测即可。",
+      configuredMissing: (cmd: string) =>
+        `此实例配置的命令是 ${cmd}，网关找不到它。下面的安装会放到默认位置；装好后请在实例设置里清空自定义命令，或改成新路径。`,
+      offPath: (path: string) =>
+        `已在 ${path} 找到它，但所在目录不在网关的 PATH 里。把这个目录加入 PATH 后重启 Liftgate，或在实例设置里把命令设为这个路径。`,
+      methods: { npm: "npm", bun: "Bun", brew: "Homebrew", script: "官方安装脚本" },
+      recommended: "推荐",
+      install: "安装",
+      blockedMissing: (program: string) => `需要先装好 ${program}`,
+      blockedNode: (found: string | null, needed: string) =>
+        found ? `需要 Node.js ${needed} 或更高（本机是 ${found}）` : `需要 Node.js ${needed} 或更高（未检测到）`,
+      runOnHost: "或在网关主机上执行以下任一命令：",
+      runOnHostOnly: "在网关主机上执行以下任一命令：",
+      remoteHint: "一键安装只在网关本机用 localhost 打开控制台时可用。",
+      proxy: {
+        liftgate: (host: string) => `下载会走 Liftgate 设置的代理 ${host}`,
+        environment: (host: string) => `下载会走网关环境变量里的代理 ${host}`,
+        direct: "Liftgate 没有设置代理，下载会直连",
+      },
+      stages: {
+        checking: "准备中",
+        downloading: "下载中",
+        verifying: "校验中",
+        extracting: "解压中",
+        installing: "安装中",
+        testing: "确认安装结果",
+      },
+      elapsed: (seconds: number) => (seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`),
+      installing: (method: string) => `正在用 ${method} 安装`,
+      cancel: "取消安装",
+      output: "安装输出",
+      noOutput: "还没有输出。",
+      succeeded: (path: string) => `已安装：${path}`,
+      succeededOffPath: (path: string) =>
+        `已安装到 ${path}，但这个目录不在网关的 PATH 里。把它加入 PATH 后重启 Liftgate，或在实例设置里把命令设为这个路径。`,
+      failedExited: (code: number | null) =>
+        code === null ? "安装命令被中断了。展开输出可查看原因，也可以换一种方式。" : `安装命令失败（退出码 ${code}）。展开输出可查看原因，也可以换一种方式。`,
+      failedSpawn: "安装命令没能启动。",
+      failedTimedOut: "安装超过 15 分钟，已停止。",
+      failedNotFound: "安装命令已完成，但网关还是找不到它。打开新终端确认一下，或重启 Liftgate 后重新检测。",
+      cancelled: "已取消安装。",
+    },
   },
   signIn: {
     waiting: "正在后台准备隔离环境与认证会话…",
@@ -695,6 +739,52 @@ const en: ProvidersMessages = {
       installPiCmdLabel: "Install Pi on the gateway host:",
       installOmpCmdLabel: "Install Oh My Pi on the gateway host (works with any or no Node.js):",
       altCmdLabel: "Alternative install command:",
+    },
+    cliSetup: {
+      missingTitle: (name, program) => `${name} (\`${program}\`) is not installed on this host`,
+      intro: "This instance runs it. Pick a way to install it, then Re-check here.",
+      configuredMissing: (cmd) =>
+        `This instance is set to run ${cmd}, which the gateway can't find. An install below goes to its default place; afterwards clear the instance's custom command or point it at the new path.`,
+      offPath: (path) =>
+        `Found at ${path}, but that directory is not on the gateway's PATH. Add it to PATH and restart Liftgate, or set the instance's command to this path.`,
+      methods: { npm: "npm", bun: "Bun", brew: "Homebrew", script: "Official install script" },
+      recommended: "Recommended",
+      install: "Install",
+      blockedMissing: (program) => `Needs ${program} first`,
+      blockedNode: (found, needed) =>
+        found ? `Needs Node.js ${needed} or later (this host has ${found})` : `Needs Node.js ${needed} or later (none found)`,
+      runOnHost: "Or run one of these on the gateway host:",
+      runOnHostOnly: "Run one of these on the gateway host:",
+      remoteHint: "One-click install works when the dashboard is opened on the gateway host at localhost.",
+      proxy: {
+        liftgate: (host) => `Downloads go through Liftgate's proxy ${host}`,
+        environment: (host) => `Downloads go through the proxy in the gateway's environment, ${host}`,
+        direct: "Liftgate has no proxy set, so downloads go direct",
+      },
+      stages: {
+        checking: "Preparing",
+        downloading: "Downloading",
+        verifying: "Verifying",
+        extracting: "Extracting",
+        installing: "Installing",
+        testing: "Checking the install",
+      },
+      elapsed: (seconds) => (seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`),
+      installing: (method) => `Installing with ${method}`,
+      cancel: "Cancel install",
+      output: "Install output",
+      noOutput: "No output yet.",
+      succeeded: (path) => `Installed: ${path}`,
+      succeededOffPath: (path) =>
+        `Installed to ${path}, but that directory is not on the gateway's PATH. Add it to PATH and restart Liftgate, or set the instance's command to this path.`,
+      failedExited: (code) =>
+        code === null
+          ? "The install command was interrupted. Open the output to see why, or try another way."
+          : `The install command failed (exit code ${code}). Open the output to see why, or try another way.`,
+      failedSpawn: "The install command could not start.",
+      failedTimedOut: "The install ran past 15 minutes and was stopped.",
+      failedNotFound: "The install finished, but the gateway still can't find it. Check in a new terminal, or restart Liftgate and Re-check.",
+      cancelled: "Install cancelled.",
     },
   },
   signIn: {

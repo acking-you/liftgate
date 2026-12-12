@@ -1,0 +1,20 @@
+[package]
+name = "liftgate-cli-install"
+description = "The official installers of the agent CLIs Liftgate drives, run with their progress through Liftgate's proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-executable-path = { workspace = true }
+liftgate-pi-setup = { workspace = true }
+liftgate-process-group = { workspace = true }
+liftgate-proxy-env = { workspace = true }
+liftgate-transfer-progress = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }

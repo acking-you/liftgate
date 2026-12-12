@@ -409,6 +409,16 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             post(handle_login_input::<B>),
         )
         .route(
+            "/api/telemetry/providers/cli-setup",
+            get(handle_cli_setup::<B>),
+        )
+        .route(
+            "/api/telemetry/providers/cli-install",
+            get(handle_cli_install_status::<B>)
+                .post(handle_start_cli_install::<B>)
+                .delete(handle_cancel_cli_install::<B>),
+        )
+        .route(
             "/api/telemetry/providers/pi-catalog",
             get(handle_pi_catalog::<B>),
         )
@@ -755,6 +765,11 @@ use instances::{
     handle_add_driver_instance, handle_cancel_login, handle_fork_provider, handle_login_input,
     handle_login_metrics, handle_login_status, handle_native_login, handle_omp_catalog,
     handle_omp_logout, handle_pi_catalog, handle_pi_logout,
+};
+mod cli_install;
+use cli_install::{
+    handle_cancel_cli_install, handle_cli_install_status, handle_cli_setup,
+    handle_start_cli_install,
 };
 mod providers;
 use providers::*;

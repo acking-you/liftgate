@@ -25,7 +25,11 @@ import type {
   LoginMetricsReport,
   LoginStarted,
   LoginStatus,
+  CliInstallJob,
+  CliInstallMethod,
+  CliSetupResponse,
   PiCatalogResponse,
+  ProviderDriverKind,
   StartLoginRequest,
   ProbeEvent,
   ProbeSpec,
@@ -154,6 +158,17 @@ export interface GatewayClient {
   /** Cancels a sign-in; a new instance it was signing in is never created. */
   cancelLogin(session: string, options?: { keepalive?: boolean }): Promise<LoginStatus>;
   loginMetrics(): Promise<LoginMetricsReport>;
+  /** Whether `driver`'s CLI runs on the gateway host, and how to install it. */
+  cliSetup(driver: ProviderDriverKind, providerId?: string): Promise<CliSetupResponse>;
+  /** Installs `driver`'s CLI on the gateway host by `method` (`202` with the install). */
+  startCliInstall(
+    driver: ProviderDriverKind,
+    method: CliInstallMethod,
+    providerId?: string,
+  ): Promise<{ job: CliInstallJob }>;
+  /** The current or last install. */
+  cliInstallStatus(): Promise<{ job: CliInstallJob | null }>;
+  cancelCliInstall(): Promise<{ cancelled: boolean }>;
   piCatalog(providerId?: string): Promise<PiCatalogResponse>;
   piLogout(providerId: string, upstreamProvider: string): Promise<{ ok: boolean; connected_providers: string[] }>;
   ompCatalog(providerId?: string): Promise<PiCatalogResponse>;
@@ -610,6 +625,32 @@ export class HttpGatewayClient implements GatewayClient {
   }
   loginMetrics(): Promise<LoginMetricsReport> {
     return this.request("/api/telemetry/providers/login-metrics", { headers: { "X-Liftgate-Client": "dashboard" } });
+  }
+  cliSetup(driver: ProviderDriverKind, providerId?: string): Promise<CliSetupResponse> {
+    const q = providerId ? `&provider_id=${encodeURIComponent(providerId)}` : "";
+    return this.request(`/api/telemetry/providers/cli-setup?driver=${encodeURIComponent(driver)}${q}`, {
+      headers: { "X-Liftgate-Client": "dashboard" },
+    });
+  }
+  startCliInstall(
+    driver: ProviderDriverKind,
+    method: CliInstallMethod,
+    providerId?: string,
+  ): Promise<{ job: CliInstallJob }> {
+    return this.request("/api/telemetry/providers/cli-install", {
+      method: "POST",
+      headers: { "X-Liftgate-Client": "dashboard" },
+      body: { driver, method, ...(providerId ? { provider_id: providerId } : {}) },
+    });
+  }
+  cliInstallStatus(): Promise<{ job: CliInstallJob | null }> {
+    return this.request("/api/telemetry/providers/cli-install", { headers: { "X-Liftgate-Client": "dashboard" } });
+  }
+  cancelCliInstall(): Promise<{ cancelled: boolean }> {
+    return this.request("/api/telemetry/providers/cli-install", {
+      method: "DELETE",
+      headers: { "X-Liftgate-Client": "dashboard" },
+    });
   }
   piCatalog(providerId?: string): Promise<PiCatalogResponse> {
     const q = providerId ? `?provider_id=${encodeURIComponent(providerId)}` : "";
