@@ -500,8 +500,16 @@ pub(super) async fn decode_openai_sse(
             }
             "response.completed" | "response.incomplete" => {
                 if let Some(items) = val.pointer("/response/output").and_then(Value::as_array) {
+                    // The terminal snapshot can be the first mention of a search.
+                    // It describes the preceding answer. A real client tool round,
+                    // however, still needs its normal commentary boundary.
+                    let mut answer_open = !saw_tool_call;
                     for item in items {
                         if let Some(event) = hosted_output(item, true, &mut saw_anonymous) {
+                            if answer_open && matches!(event, NativeStreamEvent::HostedWeb(..)) {
+                                let _ = tx.send(Ok(NativeStreamEvent::AnswerComplete)).await;
+                                answer_open = false;
+                            }
                             let _ = tx.send(Ok(event)).await;
                         }
                     }

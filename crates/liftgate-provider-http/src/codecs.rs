@@ -118,8 +118,8 @@ pub enum NativeStreamEvent {
         url: String,
         content: Value,
     },
-    /// The answer text is complete; the web activity that follows was reported as metadata
-    /// about it (Gemini grounding and URL context), not run between its sentences.
+    /// The answer text is complete. A Responses snapshot or Gemini grounding
+    /// metadata can describe hosted activity after the last text delta.
     AnswerComplete,
     Usage(AcpUsage),
     Completed {

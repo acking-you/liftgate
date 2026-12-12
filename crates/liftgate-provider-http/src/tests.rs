@@ -170,25 +170,29 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
     while let Some(ev) = rx.recv().await {
         events.push(ev.expect("event ok"));
     }
-    assert!(events.contains(&NativeStreamEvent::ReasoningDelta("Plan".to_owned())));
     use liftgate_provider_activity::Report;
     use liftgate_provider_stateful::adapters::HostedWebActivity;
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, NativeStreamEvent::ProviderTool(tool)
-        if tool.id == "ws1" && tool.report == Report::Pending))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, NativeStreamEvent::HostedWeb(
-        HostedWebActivity::Fetch {id, url, pattern:Some(p)}, Report::Completed(None)
-    ) if id == "ws1" && url == "https://example.org/docs" && p == "release"))
-    );
-    assert!(events.iter().any(|e| matches!(e, NativeStreamEvent::HostedWeb(
-        HostedWebActivity::Search {id, query:Some(q)}, Report::Completed(Some(result))
-    ) if id == "ws2" && q == "release notes" && result.contains("example.org/release") && !result.contains("opaque"))));
+    assert!(events.contains(&NativeStreamEvent::ReasoningDelta("Plan".to_owned())));
+    assert!(events.contains(&NativeStreamEvent::TextDelta("Checking files.".to_owned())));
+    assert!(!events.contains(&NativeStreamEvent::AnswerComplete));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        NativeStreamEvent::ProviderTool(tool)
+            if tool.id == "ws1" && tool.report == Report::Pending
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        NativeStreamEvent::HostedWeb(
+            HostedWebActivity::Fetch { id, url, pattern: Some(p) }, Report::Completed(None)
+        ) if id == "ws1" && url == "https://example.org/docs" && p == "release"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        NativeStreamEvent::HostedWeb(
+            HostedWebActivity::Search { id, query: Some(q) }, Report::Completed(Some(result))
+        ) if id == "ws2" && q == "release notes"
+            && result.contains("example.org/release") && !result.contains("opaque")
+    )));
     assert!(events.iter().any(|e| matches!(e, NativeStreamEvent::ToolCall { name, is_custom: false, .. } if name == "read_file")));
     assert!(events.iter().any(
         |e| matches!(e, NativeStreamEvent::ToolCall { name, is_custom: true, .. } if name == "exec")
