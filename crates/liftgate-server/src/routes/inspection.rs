@@ -376,14 +376,38 @@ pub(super) async fn handle_set_model_price<B: AcpBackend>(
     }
     let telemetry = Arc::clone(&state.telemetry);
     let price = parsed.price;
+    let expected = if let Some(header) = headers.get(header::IF_MATCH) {
+        let Some(revision) = header
+            .to_str()
+            .ok()
+            .and_then(|raw| raw.strip_prefix("\"v"))
+            .and_then(|value| value.strip_suffix('"'))
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            return telemetry_error(
+                StatusCode::PRECONDITION_FAILED,
+                "invalid_revision",
+                "Expected a price book revision".to_owned(),
+            );
+        };
+        Some(revision)
+    } else {
+        None
+    };
     let outcome =
-        tokio::task::spawn_blocking(move || telemetry.set_custom_price(&key, price)).await;
+        tokio::task::spawn_blocking(move || telemetry.set_custom_price(&key, price, expected))
+            .await;
     match outcome {
-        Ok(PriceUpdate::Changed | PriceUpdate::Unchanged) => {
+        Ok(None) => telemetry_error(
+            StatusCode::PRECONDITION_FAILED,
+            "stale_revision",
+            "Price book changed during review".to_owned(),
+        ),
+        Ok(Some(PriceUpdate::Changed | PriceUpdate::Unchanged)) => {
             let catalog = state.backend.available_models();
             Json(state.telemetry.pricing_report(&catalog)).into_response()
         }
-        Ok(PriceUpdate::Full) => telemetry_error(
+        Ok(Some(PriceUpdate::Full)) => telemetry_error(
             StatusCode::BAD_REQUEST,
             "invalid_request_error",
             "too many custom prices; remove one before adding another".to_owned(),

@@ -472,6 +472,10 @@ impl Serialize for Agenda {
             levels: u8,
             geometry_seq: u64,
             jobs: &'a IndexMap<Arc<str>, Job>,
+            // Jobs are in registration order, which can differ from dispatch
+            // order. Replaced jobs also occupy a worker until they finish.
+            queue: &'a VecDeque<Arc<str>>,
+            occupied: usize,
             events: &'a VecDeque<Event>,
         }
         Snapshot {
@@ -480,6 +484,8 @@ impl Serialize for Agenda {
             levels: self.timers.levels(),
             geometry_seq: self.geometry_seq,
             jobs: &self.jobs,
+            queue: &self.queue,
+            occupied: self.active.len(),
             events: &self.history.events,
         }
         .serialize(s)

@@ -1069,6 +1069,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-assistant"
+version = "0.3.29"
+dependencies = [
+ "axum",
+ "getrandom",
+ "liftgate-api-catalog",
+ "liftgate-harness",
+ "liftgate-mcp-gateway",
+ "liftgate-process-group",
+ "liftgate-state-file",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tower",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-auto-update"
 version = "0.3.29"
 dependencies = [
@@ -1662,6 +1683,7 @@ dependencies = [
  "liftgate-acp-banners",
  "liftgate-agy-instances",
  "liftgate-api-catalog",
+ "liftgate-assistant",
  "liftgate-cli-install",
  "liftgate-context-capture",
  "liftgate-desktop-catalog",

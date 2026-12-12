@@ -25,10 +25,46 @@ export function chatRequestBody(request: ChatRequest): Record<string, unknown> {
     return { role: "user", content };
   });
   const body: Record<string, unknown> = { model: request.target.model, stream: true, store: false, input };
+  if (request.target.search) {
+    body.tools = [{ type: "web_search" }];
+    body.include = ["web_search_call.action.sources"];
+  }
   const system = request.system.trim();
   if (system.length > 0) body.instructions = system;
   if (request.target.effort) body.reasoning = { effort: request.target.effort, summary: "auto" };
   return body;
+}
+
+function webEvents(output: unknown): ChatEvent[] {
+  if (!Array.isArray(output)) return [];
+  const urls = new Set<string>();
+  let searched = false;
+  const add = (value: unknown) => {
+    if (typeof value !== "string" || value.length > 2048 || urls.size >= 16) return;
+    try {
+      const url = new URL(value);
+      if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) urls.add(url.href);
+    } catch {
+      // Ignore malformed citations without losing the answer.
+    }
+  };
+  for (const raw of output) {
+    const item = obj(raw);
+    if (item.type === "web_search_call") {
+      searched = true;
+      const action = obj(item.action);
+      add(action.url);
+      if (Array.isArray(action.sources)) for (const source of action.sources) add(obj(source).url);
+    }
+    if (!Array.isArray(item.content)) continue;
+    for (const part of item.content) {
+      const notes = obj(part).annotations;
+      if (Array.isArray(notes)) for (const note of notes) {
+        if (obj(note).type === "url_citation") add(obj(note).url);
+      }
+    }
+  }
+  return searched || urls.size ? [{ kind: "web", sources: [...urls] }] : [];
 }
 
 /** What one frame of the gateway's `/v1/responses` stream says about a chat turn. */
@@ -42,6 +78,10 @@ export function chatEvents(frame: SseFrame): ChatEvent[] {
   }
   const type = str(body.type) ?? frame.event;
   switch (type) {
+    case "response.web_search_call.searching":
+      return [{ kind: "web", sources: [] }];
+    case "response.output_item.done":
+      return webEvents([body.item]);
     case "response.created": {
       const id = str(obj(body.response).id);
       return id ? [{ kind: "task", taskId: id }] : [];
@@ -63,7 +103,7 @@ export function chatEvents(frame: SseFrame): ChatEvent[] {
       const usage = obj(response.usage);
       const input = num(usage.input_tokens);
       const output = num(usage.output_tokens);
-      const events: ChatEvent[] = [];
+      const events = webEvents(response.output);
       if (input !== null || output !== null) events.push({ kind: "usage", usage: { input: input ?? 0, output: output ?? 0 } });
       // An incomplete reply keeps its text, but says why it stopped short.
       events.push(

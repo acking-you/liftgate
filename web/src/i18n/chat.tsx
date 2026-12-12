@@ -1,4 +1,14 @@
 const zh = {
+  web: "网页对话",
+  assistant: "Liftgate 助手",
+  search: "联网搜索",
+  searchHint: "允许模型使用上游的网页搜索，仅本轮有效。",
+  webActivity: "联网活动",
+  enabled: "已允许联网",
+  noneReported: "未收到搜索记录",
+  inspect: "查看本轮",
+  compare: "上次回答",
+  tryAgain: "用当前选择重新回答",
   newChat: "新对话",
   conversations: "对话",
   showList: "对话列表",
@@ -112,6 +122,16 @@ const zh = {
 };
 
 const en: typeof zh = {
+  web: "Web chat",
+  assistant: "Liftgate Assistant",
+  search: "Search web",
+  searchHint: "Allow provider-hosted web search for this turn.",
+  webActivity: "Web activity",
+  enabled: "Web enabled",
+  noneReported: "No search reported",
+  inspect: "Inspect turn",
+  compare: "Previous answer",
+  tryAgain: "Regenerate with the current selection",
   newChat: "New chat",
   conversations: "Chats",
   showList: "Chat list",

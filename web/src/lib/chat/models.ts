@@ -13,12 +13,12 @@ const FRESH_MS = 60_000;
 const cache = new Map<string, Entry>();
 const pending = new Map<string, Promise<void>>();
 
-function keyOf(instance: string | null): string {
-  return instance ?? "";
+function keyOf(client: GatewayClient, instance: string | null): string {
+  return JSON.stringify([client.demo, client.origin, instance]);
 }
 
 function load(client: GatewayClient, instance: string | null): Promise<void> {
-  const key = keyOf(instance);
+  const key = keyOf(client, instance);
   const running = pending.get(key);
   if (running) return running;
   const promise = client
@@ -43,7 +43,7 @@ export function useChatModels(
   instance: string | null,
   enabled = true,
 ): { models: ChatModel[] | null; error: string | null; loading: boolean } {
-  const key = keyOf(instance);
+  const key = keyOf(client, instance);
   const [, setTick] = useState(0);
   const entry = cache.get(key);
 

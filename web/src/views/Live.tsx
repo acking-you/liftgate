@@ -1,17 +1,18 @@
 import * as React from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Brain, CircleAlert, Info, MessagesSquare, PanelRight, ScrollText } from "lucide-react";
+import { ArrowDown, BotMessageSquare, Brain, CircleAlert, Info, MessagesSquare, PanelRight, ScrollText } from "lucide-react";
 import { CodeBlock, ProseBlock } from "@/components/CodeBlock";
 import { ImagePreview } from "@/components/RichContent";
 import { ModelRoute, PhasePill } from "@/components/TaskSheet";
 import { ToolGlyph, ToolInputView, ToolOutputView } from "@/components/ToolExchange";
 import { Button, Disclosure, Dot, EmptyState, HarnessBadge, Latency, Note, Pill, Tag } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
+import { previewEvidence, taskEvidence } from "@/lib/assistant/evidence";
 import { ApiError, errorMessage } from "@/lib/api";
 import { formatBytes, formatNumber, formatSmartTime } from "@/lib/format";
 import type { CodeLanguage } from "@/lib/highlight";
 import { useI18n } from "@/lib/i18n";
-import { type ChatItem, type LiveThread, buildChat, groupThreads, splitFences } from "@/lib/live";
+import { type ChatItem, type LiveThread, buildChat, groupThreads, isContextText, splitFences } from "@/lib/live";
 import { classifyTool, outputReportsFailure } from "@/lib/toolcalls";
 import type { LiveConversation, TaskSnapshot } from "@/types/telemetry";
 import type { ViewProps } from "@/views/types";
@@ -184,6 +185,7 @@ function useKeptTurn(thread: LiveThread | null): {
   const key = thread?.key ?? null;
 
   useEffect(() => {
+    setError(null);
     cache.current.clear();
     missing.current.clear();
     if (key === null) return;
@@ -247,7 +249,9 @@ function ThreadRow({
 }): React.JSX.Element {
   const { m } = useI18n();
   const task = thread.newest;
-  const prompt = thread.turns.find((t) => t.prompt_preview.trim())?.prompt_preview ?? "";
+  const prompt = [...thread.turns].reverse().find(({ prompt_preview: text }) =>
+    !isContextText(text, false) && !/^\s*(?:\[|<)?(?:tool[_ -]?(?:result|output)|function_call_output)\b/i.test(text),
+  )?.prompt_preview;
   return (
     <button
       type="button"
@@ -286,9 +290,27 @@ export function LiveView({ arg, navigate }: ViewProps): React.JSX.Element {
     () => groupThreads([...(snapshot?.active_tasks ?? []), ...(snapshot?.recent_tasks ?? [])]),
     [snapshot],
   );
-  const selected = (arg ? threads.find((th) => th.turns.some((turn) => turn.task_id === arg)) : undefined) ?? threads[0] ?? null;
-  const running = threads.filter((th) => th.running);
-  const finished = threads.filter((th) => !th.running).slice(0, 12);
+  const [query, setQuery] = useState("");
+  const filter = query.trim().toLowerCase();
+  const visible = filter
+    ? threads.filter((th) =>
+        th.turns.some((turn) =>
+          [turn.prompt_preview, turn.task_id, turn.provider_id, turn.harness_profile, turn.resolved_model, th.key].some(
+            (value) => value?.toLowerCase().includes(filter),
+          ),
+        ),
+      )
+    : threads;
+  // The rail follows a session. A task deep link must stay pinned even as new turns arrive.
+  const followKey = arg?.startsWith("thread:") ? arg.slice(7) : null;
+  const thread = arg
+    ? threads.find((th) => (followKey ? th.key === followKey : th.turns.some((turn) => turn.task_id === arg)))
+    : threads[0];
+  const pinned = !followKey && arg ? thread?.turns.find((turn) => turn.task_id === arg) : null;
+  const selected =
+    pinned && thread ? { ...thread, key: "turn:" + pinned.task_id, newest: pinned, turns: [pinned] } : (thread ?? null);
+  const running = visible.filter((th) => th.running);
+  const finished = visible.filter((th) => !th.running).slice(0, filter ? 60 : 12);
 
   // While the page is open the gateway keeps copying new turns; it stops 30 s after we leave.
   useEffect(() => {
@@ -315,7 +337,9 @@ export function LiveView({ arg, navigate }: ViewProps): React.JSX.Element {
   const live = current !== null && current.finished_at_unix_ms === null;
   const output = currentKept ? (kept?.output ?? "") : (current?.output_tail ?? current?.output_preview ?? "");
   const reasoning = currentKept ? (kept?.reasoning ?? "") : "";
-  const outputDropped = currentKept ? (kept?.output_dropped_bytes ?? 0) > 0 : current?.output_tail != null && (current?.output_chars ?? 0) > output.length;
+  const outputDropped = currentKept
+    ? (kept?.output_dropped_bytes ?? 0) > 0
+    : current?.output_tail != null && (current?.output_chars ?? 0) > output.length;
   // A previous turn's copy ends with what it was asked; its answer streamed separately.
   const previousAnswer = !currentKept && kept ? kept.output : "";
   const showCurrentAnswer = current !== null && (currentKept ? true : live || output.length > 0);
@@ -331,43 +355,66 @@ export function LiveView({ arg, navigate }: ViewProps): React.JSX.Element {
 
   return (
     <div className="grid min-w-0 gap-4 lg:grid-cols-[300px_minmax(0,1fr)]">
-      <nav className="lg-card flex min-w-0 flex-col gap-1 p-2 lg:max-h-[calc(100vh-150px)] lg:overflow-y-auto" aria-label={t.railAria}>
+      <nav
+        className="lg-card flex min-w-0 flex-col gap-1 p-2 [&>*]:shrink-0 max-h-[35svh] overflow-y-auto lg:max-h-[calc(100vh-150px)]"
+        aria-label={t.railAria}
+      >
+        <input
+          className="lg-input w-full shrink-0"
+          type="search"
+          value={query}
+          placeholder={t.intent}
+          aria-label={t.intent}
+          onChange={(ev) => setQuery(ev.target.value)}
+        />
+        {threads.length > 0 && !visible.length && <EmptyState title={t.noMatch} />}
         {threads.length === 0 ? (
           <EmptyState icon={<MessagesSquare />} title={t.empty} hint={t.emptyHint} />
         ) : (
           <>
             {running.length > 0 && <div className="lg-nav-label px-2 pt-1">{t.running}</div>}
             {running.map((th) => (
-              <ThreadRow key={th.key} thread={th} selected={th.key === selected?.key} onSelect={() => navigate("live", th.newest.task_id)} />
+              <ThreadRow
+                key={th.key}
+                thread={th}
+                selected={th.key === thread?.key}
+                onSelect={() => navigate("live", "thread:" + th.key)}
+              />
             ))}
             {finished.length > 0 && <div className="lg-nav-label px-2 pt-2">{t.recent}</div>}
             {finished.map((th) => (
-              <ThreadRow key={th.key} thread={th} selected={th.key === selected?.key} onSelect={() => navigate("live", th.newest.task_id)} />
+              <ThreadRow
+                key={th.key}
+                thread={th}
+                selected={th.key === thread?.key}
+                onSelect={() => navigate("live", "thread:" + th.key)}
+              />
             ))}
           </>
         )}
       </nav>
 
-      <section className="lg-card flex min-h-[520px] min-w-0 flex-col lg:h-[calc(100vh-150px)]">
+      <section className="lg-card flex h-[82svh] min-h-[500px] min-w-0 flex-col lg:h-[calc(100vh-150px)]">
         {current === null ? (
-          <div className="flex flex-1 items-center justify-center p-6">
-            <EmptyState icon={<MessagesSquare />} title={t.empty} hint={t.emptyHint} />
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6">
+            <EmptyState icon={<MessagesSquare />} title={arg ? t.expired : t.empty} hint={arg ?? t.emptyHint} />
+            {arg && <Button onClick={() => navigate("live")}>{t.browse}</Button>}
           </div>
         ) : (
           <>
             <header className="lg-card-head flex-wrap gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <PhasePill phase={current.phase} />
-                {current.harness_profile && <HarnessBadge id={current.harness_profile} className="text-[12.5px] text-fg-2" />}
+                {current.harness_profile && (
+                  <HarnessBadge id={current.harness_profile} className="text-[12.5px] text-fg-2" />
+                )}
                 <span className="text-[12.5px] text-fg-2">
                   <ModelRoute task={current} />
                 </span>
                 <span className="flex items-center gap-1 text-[12px] text-fg-3">
                   <Latency ms={current.elapsed_ms} kind="elapsed" pending={live} />
                 </span>
-                {current.usage && (
-                  <Tag>{formatNumber(current.usage.totalTokens)} tok</Tag>
-                )}
+                {current.usage && <Tag>{formatNumber(current.usage.totalTokens)} tok</Tag>}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {!following && (
@@ -376,16 +423,56 @@ export function LiveView({ arg, navigate }: ViewProps): React.JSX.Element {
                     {t.jumpLatest}
                   </Button>
                 )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => previewEvidence(taskEvidence(current, snapshot?.gateway_version ?? ""))}
+                >
+                  <BotMessageSquare />
+                  {m.chat.assistant}
+                </Button>
                 <Button size="sm" variant="ghost" onClick={() => navigate("overview", current.task_id)}>
                   <PanelRight />
                   {t.details}
                 </Button>
               </div>
             </header>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line px-4 py-2 text-xs text-fg-3">
+              <select
+                className="lg-input max-w-full sm:max-w-56"
+                aria-label={t.turn}
+                value={pinned?.task_id ?? ""}
+                onChange={(ev) => navigate("live", ev.target.value || "thread:" + thread?.key)}
+              >
+                <option value="">{t.follow}</option>
+                {thread?.turns.map((turn) => (
+                  <option key={turn.task_id} value={turn.task_id}>
+                    {new Date(turn.started_at_unix_ms).toLocaleTimeString()} · {turn.task_id}
+                  </option>
+                ))}
+              </select>
+              {current.route_graph && (
+                <span className="lg-clip">
+                  {current.route_graph} → {current.provider_id ?? "…"}
+                </span>
+              )}
+              <span>
+                TTFT <Latency ms={current.ttft_ms} kind="ttft" />
+              </span>
+              <span>
+                {t.calls} {current.client_tool_calls.length}
+              </span>
+              {current.native_web_searches > 0 && (
+                <span>
+                  {t.search} {current.native_web_searches}
+                </span>
+              )}
+            </div>
+            {current.error_message && <Note tone="err">{current.error_message}</Note>}
 
             <div
               ref={scroller}
-              className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4"
+              className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4 [&>*]:shrink-0"
               onScroll={(ev) => {
                 const el = ev.currentTarget;
                 const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
@@ -421,9 +508,7 @@ export function LiveView({ arg, navigate }: ViewProps): React.JSX.Element {
                 </div>
               )}
 
-              {!currentKept && (
-                <Note icon={<Info />}>{kept ? t.previousTurn : t.notKept}</Note>
-              )}
+              {!currentKept && <Note icon={<Info />}>{kept ? t.previousTurn : t.notKept}</Note>}
               {!currentKept && current.prompt_preview.trim() && (
                 <ChatRow item={{ kind: "user", id: "current", texts: [current.prompt_preview], images: [] }} />
               )}

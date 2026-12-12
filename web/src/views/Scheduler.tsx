@@ -1,12 +1,13 @@
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CircleAlert, Settings2 } from "lucide-react";
+import { Engine } from "@/components/scheduler/Engine";
 import { Activity } from "@/components/scheduler/Activity";
 import { JobTable, useJobLabel } from "@/components/scheduler/JobTable";
 import { type JobRow, jobState, type SchedulerEvent } from "@/components/scheduler/model";
 import { Timeline } from "@/components/scheduler/Timeline";
 import { WheelSettings } from "@/components/scheduler/WheelSettings";
-import { Button, Card, Dot, Loading, Note } from "@/components/ui";
+import { Button, Card, Dot, Loading, Note, Segmented } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -42,6 +43,7 @@ export function SchedulerView(): React.JSX.Element {
   const [sample, setSample] = useState<Sample | null>(null);
   const [error, setError] = useState("");
   const [clock, setClock] = useState(0);
+  const [mode, setMode] = useState<"engine" | "jobs">("engine");
   const [focus, setFocus] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Bumped by every save, so a poll that started earlier cannot overwrite its answer. */
@@ -124,12 +126,22 @@ export function SchedulerView(): React.JSX.Element {
     [locale],
   );
   const dateFormat = useMemo(
-    () => new Intl.DateTimeFormat(locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }),
+    () =>
+      new Intl.DateTimeFormat(locale, {
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }),
     [locale],
   );
   const base = sample?.base ?? 0;
   /** Scheduler time as a local clock time with seconds, for the event log and job details. */
-  const timeOf = useCallback((ms: number) => (valid(base + ms) ? clockFormat.format(base + ms) : "—"), [clockFormat, base]);
+  const timeOf = useCallback(
+    (ms: number) => (valid(base + ms) ? clockFormat.format(base + ms) : "—"),
+    [clockFormat, base],
+  );
   /** Scheduler time as a local `HH:MM`, named yesterday or tomorrow, or dated, when not today. */
   const whenOf = useCallback(
     (ms: number) => {
@@ -145,7 +157,17 @@ export function SchedulerView(): React.JSX.Element {
   );
 
   if (!sample) {
-    return <Card>{error ? <Note tone="err" icon={<CircleAlert />}>{error}</Note> : <Loading label={t.connecting} />}</Card>;
+    return (
+      <Card>
+        {error ? (
+          <Note tone="err" icon={<CircleAlert />}>
+            {error}
+          </Note>
+        ) : (
+          <Loading label={t.connecting} />
+        )}
+      </Card>
+    );
   }
 
   const { report } = sample;
@@ -156,10 +178,13 @@ export function SchedulerView(): React.JSX.Element {
   const time = report.now + (error ? 0 : Math.min(Math.max(clock - sample.received, 0), MAX_EXTRAPOLATION_MS));
   // A fixed order, so a row never moves under its Run now button when a deadline passes.
   const rows: JobRow[] = Object.entries(wheel.jobs).sort(([a], [b]) => a.localeCompare(b));
-  const running = rows.filter(([, j]) => jobState(j) === "running").length;
+  const running = wheel.occupied ?? rows.filter(([, j]) => jobState(j) === "running").length;
   const next = rows
     .filter(([, j]) => jobState(j) === "waiting" && j.due !== null)
-    .reduce<JobRow | undefined>((best, row) => (best === undefined || (row[1].due ?? Infinity) < (best[1].due ?? Infinity) ? row : best), undefined);
+    .reduce<JobRow | undefined>(
+      (best, row) => (best === undefined || (row[1].due ?? Infinity) < (best[1].due ?? Infinity) ? row : best),
+      undefined,
+    );
   const nextDue = next?.[1].due ?? null;
 
   const select = (event: SchedulerEvent) => {
@@ -208,18 +233,43 @@ export function SchedulerView(): React.JSX.Element {
       )}
       {!warmup && <Note>{t.warmupOff}</Note>}
 
-      <JobTable
-        report={report}
-        rows={rows}
-        time={time}
-        focus={focus}
-        setFocus={setFocus}
-        timeOf={timeOf}
-        whenOf={whenOf}
-        readOnly={readOnly}
-        onSave={save}
-        onRun={runNow}
-      />
+      <div className="flex">
+        <Segmented
+          value={mode}
+          onChange={setMode}
+          ariaLabel={t.wheel}
+          options={[
+            { value: "engine", label: t.engine },
+            { value: "jobs", label: t.manage },
+          ]}
+        />
+      </div>
+
+      <div hidden={mode !== "engine"}>
+        <Engine
+          wheel={wheel}
+          rows={rows}
+          time={time}
+          focus={focus}
+          setFocus={setFocus}
+          labelOf={labelOf}
+          timeOf={timeOf}
+        />
+      </div>
+      <div hidden={mode !== "jobs"}>
+        <JobTable
+          report={report}
+          rows={rows}
+          time={time}
+          focus={focus}
+          setFocus={setFocus}
+          timeOf={timeOf}
+          whenOf={whenOf}
+          readOnly={readOnly}
+          onSave={save}
+          onRun={runNow}
+        />
+      </div>
 
       {rows.length > 0 && (
         <Timeline

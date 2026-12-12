@@ -60,6 +60,18 @@ test("a chat turn is a stateless streamed Responses request", () => {
   });
 
   const frame = (data: unknown) => ({ event: "", data: JSON.stringify(data) });
+  const web = chatRequestBody({ target: { ...target, search: true }, sessionId: "s", system: "", turns: [] });
+  expect(web.tools).toEqual([{ type: "web_search" }]);
+  expect(web.include).toEqual(["web_search_call.action.sources"]);
+  const url = "https://example.org/docs";
+  const output = [
+    { type: "web_search_call", action: { sources: [{ url }, { url: "javascript:void(0)" }] } },
+    { content: [{ annotations: [{ type: "url_citation", url }, { type: "url_citation", url: "bad" }] }] },
+  ];
+  expect(chatEvents(frame({ type: "response.completed", response: { output } }))).toEqual([
+    { kind: "web", sources: [url] },
+    { kind: "done" },
+  ]);
   expect(chatEvents(frame({ type: "response.output_text.delta", delta: "hi" }))).toEqual([{ kind: "text", delta: "hi" }]);
   expect(
     chatEvents(frame({ type: "response.completed", response: { usage: { input_tokens: 9, output_tokens: 2 } } })),

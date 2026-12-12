@@ -1,9 +1,9 @@
 import * as React from "react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Eye, EyeOff, Layers, Network, RefreshCw } from "lucide-react";
 import { AgentAccess, agentTabOf } from "@/components/AgentAccess";
 import { CopyButton } from "@/components/CopyButton";
-import { Button, Card, Dot, HarnessBadge, Note, Pill, Tag, type Tone } from "@/components/ui";
+import { Button, Card, Dot, HarnessBadge, Note, Pill, Segmented, Tag, type Tone } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { type Resource, useResource } from "@/hooks/useResource";
 import type { LauncherInventory, LauncherStorage } from "@/lib/api";
@@ -609,18 +609,26 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
   const [selected, setSelected] = useState<HarnessEntry>(HARNESSES[0] ?? { id: "codex", launchers: ["cx", "cxa"] });
   const guide = useResource(() => client.guide(), client);
   const launchers = useResource(() => client.launchers(), client);
-  const agentRef = useRef<HTMLElement | null>(null);
-
-  // A link to one of the agent tabs (also the old Agents view's) opens at that section, once
-  // the shell has scrolled the new view to the top, and again when the launcher list arrives and
-  // pushes the section down.
-  const initialArg = useRef(arg);
-  const launchersLoaded = launchers.data !== null;
+  const section = arg === "check" ? "check" : arg ? "developer" : "quick";
+  const [watch, setWatch] = useState<{ since: number; until: number; harness: string; hit?: TaskSnapshot } | null>(
+    null,
+  );
+  useEffect(() => setWatch(null), [client, selected]);
+  // Compare gateway time to gateway time. A directory or a cached session is not a live check.
   useEffect(() => {
-    if (!initialArg.current) return;
-    const frame = window.requestAnimationFrame(() => agentRef.current?.scrollIntoView({ block: "start" }));
-    return () => window.cancelAnimationFrame(frame);
-  }, [launchersLoaded]);
+    if (!watch || watch.hit || !snapshot || watch.harness !== selected.id) return;
+    const hit = [...snapshot.active_tasks, ...snapshot.recent_tasks].find(
+      (task) =>
+        !task.auxiliary_task &&
+        task.started_at_unix_ms > watch.since &&
+        task.started_at_unix_ms <= watch.until &&
+        task.harness_profile === watch.harness,
+    );
+    if (hit) setWatch((value) => (value === watch ? { ...watch, hit } : value));
+  }, [watch, snapshot, selected]);
+  const prefix = launchers.data?.command_prefix ?? "lg";
+  const hit = watch?.hit;
+  const expired = watch && snapshot && snapshot.generated_at_unix_ms > watch.until;
 
   const sessions = snapshot?.session_pool.sessions;
   const recent = snapshot?.recent_tasks;
@@ -643,33 +651,132 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
     <>
       <GatewayStrip showKey={showKey} onToggleKey={() => setShowKey((v) => !v)} t={t} />
 
-      <HarnessCard
-        launchers={launchers}
-        activity={activity}
-        status={status}
-        selected={selected}
-        onSelect={setSelected}
-        showKey={showKey}
-        onOpenSessions={() => navigate("sessions")}
-      />
-
-      <section ref={agentRef} className="flex min-w-0 scroll-mt-4 flex-col gap-3">
-        <SectionHead title={t.agent.title} sub={t.agent.sub} />
-        <AgentAccess
-          guide={guide}
-          tab={agentTabOf(arg)}
-          onTab={(next) => navigate("connect", next === "connect" ? null : next)}
-          onOpenRouting={() => navigate("routing")}
+      <div className="flex">
+        <Segmented
+          value={section}
+          ariaLabel={t.gateway}
+          onChange={(next) => navigate("connect", next === "quick" ? null : next === "developer" ? "connect" : "check")}
+          options={[
+            { value: "quick", label: t.quick },
+            { value: "developer", label: t.developer },
+            { value: "check", label: t.check.title },
+          ]}
         />
-      </section>
+      </div>
+      {section === "quick" && (
+        <>
+          <Card title={t.start} sub={t.harness.sub}>
+            <div className="grid gap-5 lg:grid-cols-3">
+              <div className="flex min-w-0 flex-col gap-3">
+                <strong className="text-[13px]">01 · {t.choose}</strong>
+                <div className="flex flex-wrap gap-1">
+                  {HARNESSES.map((item) => (
+                    <Button
+                      key={item.id}
+                      size="sm"
+                      variant={item === selected ? "primary" : "ghost"}
+                      aria-pressed={item === selected}
+                      onClick={() => setSelected(item)}
+                    >
+                      {harnessMeta(item.id).label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex min-w-0 flex-col gap-3">
+                <strong className="text-[13px]">02 · {t.launch}</strong>
+                {selected.launchers.map((launcher) => (
+                  <div
+                    className="flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-1.5"
+                    key={launcher}
+                  >
+                    <code className="lg-clip">
+                      {prefix} {launcher}
+                    </code>
+                    <span className="ml-auto text-xs text-fg-3">{t.harness.variant[launcher]}</span>
+                    <CopyButton value={prefix + " " + launcher} />
+                  </div>
+                ))}
+              </div>
+              <div className="flex min-w-0 flex-col items-start gap-3">
+                <strong className="text-[13px]">03 · {t.verify}</strong>
+                <span className="text-xs text-fg-3" role="status">
+                  {hit ? (
+                    <>
+                      <Dot tone="ok" /> {t.received} · {hit.resolved_model} {hit.provider_id}
+                    </>
+                  ) : watch ? (
+                    <>
+                      <Dot tone={expired ? "warn" : "accent"} live={!expired} /> {expired ? t.noTurn : t.wait}
+                    </>
+                  ) : (
+                    t.checkHint
+                  )}
+                </span>
+                <div className="flex flex-wrap gap-1">
+                  {hit && (
+                    <Button size="sm" onClick={() => navigate("live", hit.task_id)}>
+                      {m.chat.inspect} ↗
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    disabled={!snapshot}
+                    onClick={() =>
+                      snapshot &&
+                      setWatch({
+                        harness: selected.id,
+                        since: snapshot.generated_at_unix_ms,
+                        until: snapshot.generated_at_unix_ms + 120_000,
+                      })
+                    }
+                  >
+                    {watch ? t.restart : t.listen}
+                  </Button>
+                  {expired && !hit && (
+                    <Button size="sm" onClick={() => navigate("connect", "check")}>
+                      {t.check.title}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </Card>
+          <details className="min-w-0">
+            <summary className="mb-3 cursor-pointer text-[13px] font-medium text-fg-2">{t.advanced}</summary>
+            <HarnessCard
+              launchers={launchers}
+              activity={activity}
+              status={status}
+              selected={selected}
+              onSelect={setSelected}
+              showKey={showKey}
+              onOpenSessions={() => navigate("sessions")}
+            />
+          </details>
+        </>
+      )}
+      {section === "developer" && (
+        <section className="flex min-w-0 scroll-mt-4 flex-col gap-3">
+          <SectionHead title={t.agent.title} sub={t.agent.sub} />
+          <AgentAccess
+            guide={guide}
+            tab={agentTabOf(arg)}
+            onTab={(next) => navigate("connect", next)}
+            onOpenRouting={() => navigate("routing")}
+          />
+        </section>
+      )}
 
-      <SelfCheck
-        guide={guide}
-        launchers={launchers}
-        detected={detected}
-        onOpenSessions={() => navigate("sessions")}
-        onOpenProviders={() => navigate("providers")}
-      />
+      {section === "check" && (
+        <SelfCheck
+          guide={guide}
+          launchers={launchers}
+          detected={detected}
+          onOpenSessions={() => navigate("sessions")}
+          onOpenProviders={() => navigate("providers")}
+        />
+      )}
     </>
   );
 }

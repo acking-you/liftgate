@@ -616,12 +616,23 @@ pub(crate) fn reset_totals_body() -> Value {
 }
 
 pub(crate) fn price_body() -> Value {
+    let rate = json!({ "type": "number", "minimum": 0, "maximum": 10_000 });
     json!({
         "type": "object",
         "required": ["key"],
         "properties": {
             "key": { "type": "string", "description": "Model (pricing key)." },
-            "price": { "type": "object", "description": "USD per million tokens; absent clears the price." }
+            "price": {
+                "type": "object",
+                "description": "USD per million tokens. Omit the object to clear a custom price.",
+                "required": ["input", "cached_input", "cache_write", "output"],
+                "properties": {
+                    "input": rate,
+                    "cached_input": rate,
+                    "cache_write": rate,
+                    "output": rate
+                }
+            }
         }
     })
 }

@@ -23,6 +23,9 @@ export interface SchedulerReport {
     cursor: number;
     levels?: number;
     geometry_seq?: number;
+    /** Dispatcher order and occupied workers, including runs of replaced jobs. */
+    queue?: string[];
+    occupied?: number;
     config: Geometry & {
       defaults: Record<string, Policy>;
       overrides: Record<string, Policy>;

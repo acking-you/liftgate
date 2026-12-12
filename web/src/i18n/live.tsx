@@ -1,4 +1,11 @@
 const zh = {
+  expired: "这轮请求已不在网关的近期记录中",
+  turn: "选择请求",
+  browse: "浏览近期对话",
+  calls: "工具调用",
+  search: "网页搜索",
+  intent: "查找对话、模型或请求",
+  noMatch: "没有匹配的对话",
   railAria: "对话列表",
   running: "正在运行",
   recent: "刚结束",
@@ -33,6 +40,13 @@ const zh = {
 export type LiveMessages = typeof zh;
 
 const en: LiveMessages = {
+  expired: "This turn is no longer in the gateway’s recent activity",
+  turn: "Select request",
+  browse: "Browse recent conversations",
+  calls: "Tool calls",
+  search: "Web searches",
+  intent: "Find a conversation, model or request",
+  noMatch: "No matching conversations",
   railAria: "Conversations",
   running: "Running",
   recent: "Just finished",

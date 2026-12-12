@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/liftgate-assistant",
     "crates/liftgate-mcp-gateway",
     "crates/liftgate-api-catalog",
     "crates/liftgate-process-group",
@@ -80,6 +81,8 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
+liftgate-assistant = { path = "crates/liftgate-assistant" }
+getrandom = { version = "0.4.3", default-features = false }
 liftgate-mcp-gateway = { path = "crates/liftgate-mcp-gateway" }
 liftgate-api-catalog = { path = "crates/liftgate-api-catalog" }
 indexmap = { version = "2.14.2", features = ["serde"] }

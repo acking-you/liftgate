@@ -10,8 +10,7 @@ const notices = readFileSync(fileURLToPath(new URL("./THIRD_PARTY_NOTICES.txt", 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
-    // One bundle (both UI languages included) embedded in the gateway binary and served
-    // from loopback, so the default 500 kB warning is noise here.
+    // The shell includes both UI languages. Secondary views load on demand from the same binary.
     chunkSizeWarningLimit: 900,
     // Minification drops comments, so the notices for vendored material go in after it, once.
     rolldownOptions: { output: { postBanner: (chunk) => (chunk.isEntry ? `/*!\n${notices}*/` : "") } },

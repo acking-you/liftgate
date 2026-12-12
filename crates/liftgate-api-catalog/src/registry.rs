@@ -1470,7 +1470,7 @@ static OPERATIONS: &[Operation] = &[
             Tag::Settings,
             Immediate,
             "Change a background job's policy",
-            "Takes effect at once.",
+            "Takes effect at once. Send one edit tagged by type. For group or task supply id and policy (enabled, period_secs and jitter_secs). For reset supply the task id. For wheel supply tick_ms, slots and concurrency.",
         ),
         Body::Document(schema::any_object),
     ),
@@ -1498,6 +1498,18 @@ static OPERATIONS: &[Operation] = &[
         ),
         Body::Document(schema::any_object),
     ),
+    no_tool(with_body(
+        op(
+            "assistant",
+            Post,
+            "/api/assistant",
+            Tag::Settings,
+            Immediate,
+            "Local dashboard assistant",
+            "Same-origin loopback dashboard only. Discover local harnesses, stream a turn or decide one pending proposal.",
+        ),
+        Body::Document(schema::any_object),
+    )),
     op(
         "launchers_list",
         Get,

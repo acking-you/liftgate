@@ -35,7 +35,7 @@ export interface Route {
 const MOVED: ReadonlyMap<string, { view: ViewId; keepArg: boolean; defaultArg?: string }> = new Map([
   ["agents", { view: "connect", keepArg: true, defaultArg: "connect" }],
   ["launchers", { view: "connect", keepArg: false }],
-  ["diagnostics", { view: "connect", keepArg: false }],
+  ["diagnostics", { view: "connect", keepArg: false, defaultArg: "check" }],
 ]);
 
 function hashOf(view: ViewId, arg?: string | null): string {
