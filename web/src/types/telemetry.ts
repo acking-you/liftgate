@@ -731,7 +731,7 @@ export type CapturedFullPart =
       text: string;
     }
   | { kind: "reasoning"; bytes: number; text: string }
-  | { kind: "image"; media_type: string; base64_bytes: number; data?: string | null }
+  | { kind: "image"; media_type: string; declared_media_type?: string; base64_bytes: number; data?: string | null }
   | {
       kind: "tool_call";
       call_id: string;

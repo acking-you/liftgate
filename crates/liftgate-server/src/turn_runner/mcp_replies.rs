@@ -13,7 +13,9 @@ pub(super) fn delta_messages_to_vision_blocks(delta: &[CanonicalMessage]) -> Vec
                         text: output.clone(),
                     });
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     blocks.push(AcpPromptBlock::Image {
                         data: data.clone(),
                         mime_type: media_type.clone(),
@@ -334,7 +336,9 @@ pub(super) fn build_mcp_tool_replies_with_policy(
                         followup_texts.push(trimmed.to_owned());
                     }
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     followup_images.push((media_type.clone(), data.clone()));
                 }
                 CanonicalPart::Reasoning(_)

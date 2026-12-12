@@ -50,7 +50,9 @@ pub(crate) fn render(messages: &[CanonicalMessage]) -> (String, Vec<Image>) {
         for part in &single.parts {
             match part {
                 CanonicalPart::Text(t) if !t.is_empty() => texts.push(t.as_str()),
-                CanonicalPart::ImageBase64 { media_type, data } => images.push(Image {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => images.push(Image {
                     media_type: media_type.clone(),
                     data_base64: data.clone(),
                 }),
@@ -90,7 +92,9 @@ pub(crate) fn render(messages: &[CanonicalMessage]) -> (String, Vec<Image>) {
                     "<user>\n{}</user>",
                     tool_result(call_id, *is_error, output)
                 ),
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     images.push(Image {
                         media_type: media_type.clone(),
                         data_base64: data.clone(),

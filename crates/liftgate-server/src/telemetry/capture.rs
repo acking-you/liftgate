@@ -126,7 +126,9 @@ fn summarize_message_inline(
             CanonicalPart::RedactedThinking { data } => {
                 part_kinds.push(format!("redacted_thinking({}B)", data.len()));
             }
-            CanonicalPart::ImageBase64 { media_type, data } => {
+            CanonicalPart::ImageBase64 {
+                media_type, data, ..
+            } => {
                 part_kinds.push(format!("image:{media_type}({}B)", data.len()));
             }
             CanonicalPart::ToolCall {
@@ -299,9 +301,14 @@ pub(super) fn build_full_request_payload(
                         text: "[redacted_thinking]".to_owned(),
                     });
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type,
+                    data,
+                    declared_media_type,
+                } => {
                     parts.push(CapturedFullPart::Image {
                         media_type: media_type.clone(),
+                        declared_media_type: declared_media_type.clone(),
                         base64_bytes: data.len(),
                         data: bound_image_data(
                             media_type,

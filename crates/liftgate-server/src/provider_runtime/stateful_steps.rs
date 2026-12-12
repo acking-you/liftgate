@@ -151,7 +151,9 @@ pub(super) fn format_stateful_prompt_slice(
         for part in &single.parts {
             match part {
                 CanonicalPart::Text(t) if !t.is_empty() => text_blocks.push(t.as_str()),
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     turn_images.push(StatefulInputImage {
                         media_type: media_type.clone(),
                         data: data.clone(),
@@ -221,7 +223,9 @@ pub(super) fn format_stateful_prompt_slice(
                         "<user>\n<tool_result call_id=\"{call_id}\" is_error=\"{effective_err}\">\n{out_ref}\n</tool_result>\n</user>\n"
                     ));
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     let img_idx = turn_images.len() + 1;
                     turn_images.push(StatefulInputImage {
                         media_type: media_type.clone(),
@@ -269,9 +273,9 @@ fn extract_resumed_tool_outputs(
                 {
                     notes.push(t.trim());
                 }
-                CanonicalPart::ImageBase64 { media_type, data }
-                    if msg.role == CanonicalRole::User =>
-                {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } if msg.role == CanonicalRole::User => {
                     trailing_images.push(StatefulInputImage {
                         media_type: media_type.clone(),
                         data: data.clone(),

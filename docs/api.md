@@ -53,6 +53,10 @@ without the `/v1` prefix, and every client route also answers under
 | `POST /api/admin/providers/reload` | re-read `providers.json` / `credentials.json` after an out-of-process edit (`lg provider` calls it) |
 | `POST /api/admin/shutdown` | graceful shutdown for managed background daemons (requires `x-liftgate-shutdown-token`) |
 
+Captured image parts use `media_type` for the format sent to the provider. If
+the original request specified a different format, `declared_media_type` records
+that label even when the image exceeded the capture preview limit.
+
 ## Local dashboard assistant
 
 `POST /api/assistant` is a control route of the embedded dashboard. It requires a

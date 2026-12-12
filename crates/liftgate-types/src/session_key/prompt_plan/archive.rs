@@ -624,7 +624,9 @@ pub(super) fn render_parts_into<S: TruncationSpillSink>(
                     }
                 }
             }
-            CanonicalPart::ImageBase64 { media_type, data } => {
+            CanonicalPart::ImageBase64 {
+                media_type, data, ..
+            } => {
                 if limits.emit_images {
                     if !text_acc.is_empty() {
                         blocks.push(AcpPromptBlock::Text {

@@ -16,7 +16,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - Full context rolls forward in completion order at both storage limits. Old failures and tool errors no longer displace new successful requests. A single oversized record cannot empty the window.
-- Web chat and both gateway protocols check image signatures so JPEG data mislabeled as PNG reaches the provider with the correct type.
+- Web chat and both gateway protocols check image signatures so JPEG data mislabeled as PNG reaches the provider with the correct type. When the gateway corrects an incoming image, its capture records both types even without preview bytes.
 - The CLI consumes its own `--mcp` option before forwarding arguments to a harness.
 
 ## [0.3.30] - 2026-12-12

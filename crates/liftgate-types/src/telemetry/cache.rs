@@ -286,7 +286,11 @@ pub enum CapturedFullPart {
         text: String,
     },
     Image {
+        /// Effective type for rendering. A corrected image also preserves the
+        /// original declaration even when its preview exceeds the image budget.
         media_type: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        declared_media_type: Option<Box<str>>,
         base64_bytes: usize,
         /// Bounded base64 preview; absent on older captures or images over the preview cap.
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -350,7 +350,9 @@ pub fn hash_conversation_prefix(messages: &[CanonicalMessage]) -> u64 {
                     10u8.hash(&mut hasher);
                     stable.trim().hash(&mut hasher);
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     11u8.hash(&mut hasher);
                     media_type.hash(&mut hasher);
                     data.len().hash(&mut hasher);

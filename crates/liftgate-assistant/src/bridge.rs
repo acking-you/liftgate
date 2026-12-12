@@ -208,8 +208,9 @@ mod tests {
                 Json(json!({"records":[{"task_id":"t1","recorded_at_unix_ms":101,"error":"Invalid image"}]}))
             }))
             .route("/api/telemetry/context-captures/t1",get(|| async {
-                Json(json!({"record":{"task_id":"t1"},"payload":{"outbound_acp_prompt_blocks":[
-                    {"mime_type":"image/png","data":"/9j/4AAQSkZJRgAB"}
+                Json(json!({"record":{"task_id":"t1"},"payload":{
+                    "messages":[{"parts":[{"media_type":"image/jpeg","declared_media_type":"image/png","base64_bytes":1024}]}],
+                    "outbound_acp_prompt_blocks":[{"mime_type":"image/png","data":"/9j/4AAQSkZJRgAB"}
                 ]}}))
             }));
         let owner = Assistant::new(gateway, Some("fixture".into()));
@@ -271,6 +272,10 @@ mod tests {
         );
         assert_eq!(
             diagnosis.pointer("/result/structuredContent/capture/images/0/mismatch"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            diagnosis.pointer("/result/structuredContent/capture/images/1/mismatch"),
             Some(&json!(true))
         );
         assert_eq!(

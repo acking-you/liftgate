@@ -200,7 +200,13 @@ fn convert_message(
         }
         // A part's fixed cost and its copied metadata are paid before anything is copied.
         let metadata = match part {
-            CanonicalPart::ImageBase64 { media_type, .. } => media_type.len(),
+            CanonicalPart::ImageBase64 {
+                media_type,
+                declared_media_type,
+                ..
+            } => media_type
+                .len()
+                .saturating_add(declared_media_type.as_deref().map_or(0, str::len)),
             CanonicalPart::ToolCall { call_id, name, .. } => {
                 call_id.len().saturating_add(name.len())
             }
@@ -253,8 +259,13 @@ fn convert_part(part: &CanonicalPart, budget: &mut Budget) -> CapturedFullPart {
             bytes: data.len(),
             text: "[redacted_thinking]".to_owned(),
         },
-        CanonicalPart::ImageBase64 { media_type, data } => CapturedFullPart::Image {
+        CanonicalPart::ImageBase64 {
+            media_type,
+            data,
+            declared_media_type,
+        } => CapturedFullPart::Image {
             media_type: clip(media_type, METADATA_BYTES),
+            declared_media_type: declared_media_type.clone(),
             base64_bytes: data.len(),
             data: bound_image(media_type, data, &mut budget.image),
         },

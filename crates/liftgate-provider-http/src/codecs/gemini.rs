@@ -181,7 +181,9 @@ pub(super) fn build_google_gemini_request(
                         push_part(role, json!({ "text": t }), &mut contents);
                     }
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     push_part(
                         "user",
                         json!({

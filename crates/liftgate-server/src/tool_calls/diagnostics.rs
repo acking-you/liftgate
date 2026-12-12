@@ -72,7 +72,9 @@ pub fn trailing_tool_results(messages: &[CanonicalMessage]) -> Vec<ObservedToolR
                         images: Vec::new(),
                     });
                 }
-                CanonicalPart::ImageBase64 { media_type, data } => {
+                CanonicalPart::ImageBase64 {
+                    media_type, data, ..
+                } => {
                     if let Some(result) = attach_to.and_then(|idx| out.get_mut(idx)) {
                         result.images.push(ToolOutputImage::probe(media_type, data));
                     }

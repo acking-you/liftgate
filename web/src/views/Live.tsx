@@ -97,7 +97,13 @@ function ChatRow({ item }: { item: ChatItem }): React.JSX.Element {
               </p>
             ))}
             {item.images.map((img, i) => (
-              <ImagePreview key={i} mediaType={img.media_type} data={img.data} base64Bytes={img.base64_bytes} />
+              <ImagePreview
+                key={i}
+                mediaType={img.media_type}
+                declaredMediaType={img.declared_media_type}
+                data={img.data}
+                base64Bytes={img.base64_bytes}
+              />
             ))}
           </div>
         </div>
@@ -132,7 +138,14 @@ function ChatRow({ item }: { item: ChatItem }): React.JSX.Element {
     case "reasoning":
       return <Reasoning text={item.text} />;
     case "image":
-      return <ImagePreview mediaType={item.part.media_type} data={item.part.data} base64Bytes={item.part.base64_bytes} />;
+      return (
+        <ImagePreview
+          mediaType={item.part.media_type}
+          declaredMediaType={item.part.declared_media_type}
+          data={item.part.data}
+          base64Bytes={item.part.base64_bytes}
+        />
+      );
     case "tool":
       return <ToolRow item={item} />;
   }

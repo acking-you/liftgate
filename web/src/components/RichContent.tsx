@@ -27,6 +27,7 @@ import { type FetchedPage, type WebInput, type WebMode, type WebSource, hostOf, 
  */
 export function ImagePreview({
   mediaType,
+  declaredMediaType,
   data,
   base64Bytes,
   width,
@@ -34,6 +35,7 @@ export function ImagePreview({
   label,
 }: {
   mediaType: string;
+  declaredMediaType?: string;
   data?: string | null;
   base64Bytes: number;
   width?: number | null;
@@ -57,6 +59,7 @@ export function ImagePreview({
         <span className="lg-clip">{title}</span>
       </div>
       <div className="lg-num mt-0.5 text-[12px] text-fg-3">
+        {declaredMediaType && <span className="text-warn break-all">{declaredMediaType} → </span>}
         {mediaType}
         {dims ? ` · ${dims}` : ""}
       </div>

@@ -76,6 +76,10 @@ pub enum CanonicalPart {
     ImageBase64 {
         media_type: String,
         data: String,
+        /// Capture-only label if the bytes contradicted the incoming MIME.
+        /// Providers and persisted continuations use only the corrected type.
+        #[serde(skip)]
+        declared_media_type: Option<Box<str>>,
     },
     Reasoning(String),
     SignedThinking {
@@ -119,13 +123,18 @@ pub fn image_signature(data: &str) -> Option<&'static str> {
 
 impl CanonicalPart {
     pub(crate) fn inline_image(mut media_type: String, data: String) -> Self {
-        if let Some(actual) = image_signature(&data)
-            && actual != media_type
-        {
-            media_type.clear();
-            media_type.push_str(actual);
+        let declared_media_type = image_signature(&data)
+            .filter(|actual| *actual != media_type)
+            .map(|actual| {
+                let mut original = std::mem::replace(&mut media_type, actual.to_owned());
+                original.truncate(original.floor_char_boundary(128));
+                original.into_boxed_str()
+            });
+        Self::ImageBase64 {
+            media_type,
+            data,
+            declared_media_type,
         }
-        Self::ImageBase64 { media_type, data }
     }
 
     /// Estimates heap bytes retained by this content part.
@@ -138,7 +147,14 @@ impl CanonicalPart {
                 signature,
             } => thinking.len().saturating_add(signature.len()),
             Self::RedactedThinking { data } => data.len(),
-            Self::ImageBase64 { media_type, data } => media_type.len().saturating_add(data.len()),
+            Self::ImageBase64 {
+                media_type,
+                data,
+                declared_media_type,
+            } => media_type
+                .len()
+                .saturating_add(data.len())
+                .saturating_add(declared_media_type.as_deref().map_or(0, str::len)),
             Self::ToolCall {
                 call_id,
                 name,

@@ -252,6 +252,8 @@ impl Report {
 struct Block<'a> {
     #[serde(alias = "mime_type")]
     media_type: Option<&'a str>,
+    declared_media_type: Option<String>,
+    base64_bytes: Option<usize>,
     data: Option<&'a RawValue>,
 }
 
@@ -282,28 +284,36 @@ struct Detail<'a> {
 #[must_use]
 pub fn inspect_capture(bytes: &[u8]) -> Option<Value> {
     let detail = serde_json::from_slice::<Detail<'_>>(bytes).ok()?;
-    let mut images = Vec::new();
-    let mut collect = |side: &str, block: &Block<'_>| {
-        if images.len() >= 24 {
-            return;
-        }
-        if let (Some(declared), Some(data)) = (block.media_type, block.data)
-            && let Some(encoded) = data
-                .get()
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-        {
-            let signature = image_signature(encoded);
-            images.push(json!({"side":side,"declared":declared,"detected":signature,
-                "mismatch":signature.is_some_and(|mime| mime != declared),"base64_bytes":encoded.len()}));
-        }
+    let describe = |side: &str, block: &Block<'_>| {
+        let effective = block.media_type?;
+        let declared = block.declared_media_type.as_deref().unwrap_or(effective);
+        let data = block
+            .data
+            .and_then(|raw| raw.get().strip_prefix('"')?.strip_suffix('"'));
+        // Old captures only have the label and a preview. A new correction
+        // records both types even when the preview itself was over budget.
+        let detected = data
+            .and_then(image_signature)
+            .or_else(|| block.declared_media_type.as_ref().map(|_| effective));
+        let size = block.base64_bytes.or_else(|| data.map(str::len));
+        Some(json!({"side":side,"declared":declared,"detected":detected,
+            "mismatch":detected.is_some_and(|mime| mime != declared),"base64_bytes":size}))
     };
-    for block in detail.payload.messages.iter().flat_map(|m| &m.parts) {
-        collect("input", block);
-    }
-    for block in &detail.payload.outbound_acp_prompt_blocks {
-        collect("outbound", block);
-    }
+    let input = detail
+        .payload
+        .messages
+        .iter()
+        .rev()
+        .flat_map(|m| &m.parts)
+        .filter_map(|block| describe("input", block))
+        .take(12);
+    let outbound = detail
+        .payload
+        .outbound_acp_prompt_blocks
+        .iter()
+        .filter_map(|block| describe("outbound", block))
+        .take(12);
+    let images = input.chain(outbound).collect::<Vec<_>>();
     #[derive(Deserialize)]
     struct Meta<'a> {
         task_id: &'a str,

@@ -179,12 +179,12 @@ fn agents_sdk_responses_bodies_are_accepted() -> Result<(), Box<dyn std::error::
     };
     assert!(parts().any(|part| matches!(
         part,
-        CanonicalPart::ImageBase64 { media_type, data }
+        CanonicalPart::ImageBase64 { media_type, data, .. }
             if media_type == "image/png" && data == "iVBORw0KGgo="
     )));
     assert!(parts().any(|part| matches!(
         part,
-        CanonicalPart::ImageBase64 { media_type, data }
+        CanonicalPart::ImageBase64 { media_type, data, .. }
             if media_type == "image/jpeg" && data == "/9j/4AAQSkZJRgAB"
     )));
     assert!(parts().any(|part| matches!(
