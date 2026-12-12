@@ -107,6 +107,10 @@ pub struct ToolCallRecord {
     /// `true` for CodeMode orchestrators (`exec`, `execute`, `eval`, `REPL`).
     #[serde(default)]
     pub is_orchestrator: bool,
+    /// Statically visible call sites inside a Code Mode script, by tool. These
+    /// are not runtime counts: the caller executes the script outside Liftgate.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub nested_tool_sites: std::collections::BTreeMap<String, u32>,
     /// Script language when it is known (`js`, `py`).
     #[serde(default)]
     pub code_language: Option<String>,

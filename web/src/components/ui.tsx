@@ -287,8 +287,10 @@ export function Select({
   onChange,
   options,
   ariaLabel,
+  disabled,
   className,
 }: {
+  disabled?: boolean;
   value: string;
   onChange: (value: string) => void;
   options: ReadonlyArray<{ value: string; label: string }>;
@@ -299,6 +301,7 @@ export function Select({
     <select
       className={cn("lg-input", className)}
       aria-label={ariaLabel}
+      disabled={disabled}
       value={value}
       onChange={(e) => onChange(e.target.value)}
     >

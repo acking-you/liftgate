@@ -162,7 +162,7 @@ pub(crate) fn xml_nonce(session_id: &str) -> String {
 /// Describes `tools` and how to call them as XML, for bots without the desktop MCP plugin.
 pub(crate) fn xml_catalog(tools: &[ToolInfo], nonce: &str) -> String {
     let mut out = format!(
-        "<client_tools>\nCall client tools by emitting one or more blocks exactly like\n<agy_tool_call_{nonce}>\n{{\"name\":\"<tool_name>\",\"arguments\":{{...}}}}\n</agy_tool_call_{nonce}>\nand stop right after the closing tag; the host answers with <tool_result>. Do NOT call cloud sandbox, shell, file, status or plugin-catalog tools instead.\n\nTools:\n"
+        "<client_tools>\nCall client tools by emitting one or more blocks exactly like\n<agy_tool_call_{nonce}>\n{{\"name\":\"<tool_name>\",\"arguments\":{{...}}}}\n</agy_tool_call_{nonce}>\nUse strict JSON. Escape all newlines, double quotes and backslashes inside strings, including JavaScript code. Keep prose outside the blocks and stop after the last closing tag. The host answers with <tool_result>. Do NOT call cloud sandbox, shell, file, status or plugin-catalog tools instead.\n\nTools:\n"
     );
     for tool in tools {
         let mut line = format!("- {}", tool.name);

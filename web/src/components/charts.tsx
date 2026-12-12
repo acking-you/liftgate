@@ -157,7 +157,7 @@ export function RankedBars({
           <>
             <span
               className="min-w-0 flex-none truncate text-[12.5px] text-fg-2"
-              style={{ width: labelWidth }}
+              style={{ width: labelWidth, maxWidth: "min(62%, 100% - 140px)" }}
               title={row.hint}
             >
               {row.label}

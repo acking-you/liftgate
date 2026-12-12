@@ -240,6 +240,9 @@ pub struct TaskSnapshot {
     /// turn binds a session; `None` while initializing or on gateways that predate attribution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_profile: Option<String>,
+    /// Active tool contract, including turns that did not invoke the orchestrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auxiliary_task: Option<AuxiliaryTaskKind>,
     pub phase: TaskPhase,

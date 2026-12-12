@@ -450,11 +450,11 @@ fn canonicalize_tool_args(raw: &str) -> String {
 
 #[derive(Deserialize)]
 struct WebFetchArgsExtract {
-    #[serde(default)]
+    #[serde(default, alias = "Url", alias = "URL", alias = "href")]
     pub(super) url: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "Pattern", alias = "prompt")]
     pub(super) pattern: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "Query")]
     pub(super) query: Option<String>,
 }
 
@@ -475,21 +475,6 @@ fn extract_web_fetch_target(arguments: &str) -> Option<(String, Option<String>)>
         return Some((trimmed.to_owned(), None));
     }
     None
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AcpToolStatusKind {
-    InProgress,
-    Completed,
-    Failed,
-}
-
-pub(super) fn classify_acp_tool_status(status: &str) -> AcpToolStatusKind {
-    match status.trim().to_ascii_lowercase().as_str() {
-        "completed" => AcpToolStatusKind::Completed,
-        "failed" | "error" | "cancelled" | "canceled" | "rejected" => AcpToolStatusKind::Failed,
-        _ => AcpToolStatusKind::InProgress,
-    }
 }
 
 pub(super) fn is_acp_web_search(kind: &str, name: &str, title: &str) -> bool {
@@ -581,13 +566,13 @@ pub(super) fn extract_acp_lg_mcp_tool_name<'a>(
 
 #[derive(Deserialize)]
 struct SearchQueryExtract {
-    #[serde(default)]
+    #[serde(default, alias = "Query")]
     pub(super) query: Option<String>,
     #[serde(default)]
     q: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "searchQuery", alias = "SearchQuery")]
     search_query: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "Queries")]
     queries: Vec<String>,
 }
 
@@ -602,7 +587,16 @@ pub(super) fn extract_acp_search_query(
                 .query
                 .or(parsed.q)
                 .or(parsed.search_query)
-                .or_else(|| parsed.queries.into_iter().next())
+                .or_else(|| {
+                    let queries = parsed
+                        .queries
+                        .into_iter()
+                        .filter(|q| !q.trim().is_empty())
+                        .take(24)
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    (!queries.is_empty()).then_some(queries)
+                })
                 .map(|s| s.trim().to_owned())
                 .filter(|s| !s.is_empty());
             if resolved.is_some() {

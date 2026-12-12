@@ -20,7 +20,7 @@ import type {
 import { CLI_INSTALL_DRIVERS, CliSetupCard } from "./CliSetupCard";
 import { FALLBACK_PI_PROVIDERS, PiProviderPicker } from "./PiProviderPicker";
 import { removalPlan } from "./model";
-import { SignInProgress, isFinalLogin, useLoginStatus } from "./SignInProgress";
+import { SignInProgress, isFinalLogin, reserveCodeBuddyTab, useLoginStatus } from "./SignInProgress";
 
 export type SignInDialogTarget =
   | { kind: "new"; driver: ProviderDriverKind }
@@ -169,6 +169,18 @@ export function WebSignInDialog({
   const session = step.kind === "session" ? step.session : null;
   const status = useLoginStatus(session);
   const announced = useRef<string | null>(null);
+  const pendingTab = useRef<((url?: string) => void) | null>(null);
+  useEffect(() => {
+    if (!status || !pendingTab.current) return;
+    const done = isFinalLogin(status.state) || status.state === "testing";
+    if (!done && !status.auth_url) return;
+    pendingTab.current(done ? undefined : status.auth_url ?? undefined);
+    pendingTab.current = null;
+  }, [status]);
+  useEffect(() => () => {
+    pendingTab.current?.();
+    pendingTab.current = null;
+  }, [openKey]);
 
   const [method, setMethod] = useState<LoginMethodKind>("cli_oauth");
   const [upstreamProvider, setUpstreamProvider] = useState<string>("google-ai-ultra");
@@ -278,6 +290,8 @@ export function WebSignInDialog({
   }, [cancellable, session]);
   useEffect(() => {
     const abandon = (): void => {
+      pendingTab.current?.();
+      pendingTab.current = null;
       const left = live.current;
       live.current = null;
       if (left) void client.cancelLogin(left, { keepalive: true }).catch(() => {});
@@ -314,6 +328,11 @@ export function WebSignInDialog({
       ((driver === "grok_acp" || driver === "codebuddy_acp") && method === "cli_oauth")
         ? upstreamProvider || undefined
         : undefined;
+    if (!client.demo && driver === "codebuddy_acp" && upstream === "external") {
+      pendingTab.current = reserveCodeBuddyTab(
+        t.addInstance.methods.codebuddy_intl, t.signIn.gettingLink, t.signIn.linkWait,
+      );
+    }
     await run(
       () =>
         client.startLogin({
@@ -332,6 +351,8 @@ export function WebSignInDialog({
       {
         stale: (started) => void client.cancelLogin(started.session).catch(() => {}),
         failed: (e) => {
+          pendingTab.current?.();
+          pendingTab.current = null;
           if (!(e instanceof ApiError && e.status === 422)) return false;
           setApiKey("");
           setStep({

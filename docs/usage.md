@@ -759,6 +759,11 @@ Messages client at `http://127.0.0.1:8787` ([API](api.md)).
 
 ## Dashboard
 
+- **Overview** shows request latency, TTFT, price or credits and the tools each turn used. A CodeMode badge identifies the active contract. Counts beside a script's tools refer to recognizable call sites in the script. Loops, branches and dynamic calls can change what actually ran.
+- In **Live conversations**, search for a conversation and pick a turn. Scroll up to pause following, then jump back to the latest turn. Expand a provider action to see its query, outcome and any sources the provider sent. Watching is read-only and does not enable full-context capture.
+- Open **Providers** and choose **Chat** on an instance to start an independent browser chat with that endpoint. The assistant is available across the dashboard. Drag her or focus her and use the arrow keys to move her. Open the mini window and expand it to manage the local harness, model, history and memory.
+- **Auto-update** (`#/updates`) lets you enable individual clients, set the check interval and see the last outcome. The link to **Scheduler** opens the corresponding job. A manual run still respects the idle checks.
+
 Liftgate serves the observability dashboard directly at `http://127.0.0.1:8787/`
 (embedded inside release binaries at compile time, or opened via `liftgate ui`):
 in-flight and recent turns with their token counts and cache hit rates, every

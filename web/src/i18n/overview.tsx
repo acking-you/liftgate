@@ -113,7 +113,7 @@ const zh = {
     cancelled: "已取消",
   },
   activity: {
-    tools: { label: "工具", hint: "客户端工具调用次数" },
+    tools: { label: "工具", hint: "客户端、网关和 Provider 的工具调用总数，不另计脚本内的调用位置" },
     searches: { label: "搜索", hint: "原生联网搜索" },
     fetches: { label: "抓取", hint: "原生网页抓取" },
     vision: { label: "视觉卸载", hint: "由视觉子会话旁路处理的图像" },
@@ -122,11 +122,11 @@ const zh = {
   },
   outcome: {
     failed: (n: number) => `失败 ${n}`,
-    failedHint: "工具调用报错、脚本异常，或结果一直没有回传",
+    failedHint: "工具调用报错或脚本异常",
     rejected: (n: number) => `拦截 ${n}`,
     rejectedHint: "被网关预检拒绝或调用了已禁用的工具",
     waiting: (n: number) => `等待 ${n}`,
-    waitingHint: "等待客户端回传结果",
+    waitingHint: "等待工具返回结果",
   },
   sheet: {
     elapsed: "总耗时",
@@ -284,7 +284,7 @@ const en: OverviewMessages = {
     cancelled: "Cancelled",
   },
   activity: {
-    tools: { label: "Tools", hint: "Client tool calls" },
+    tools: { label: "Tools", hint: "Client, gateway and provider calls, excluding static call sites in scripts" },
     searches: { label: "Search", hint: "Native web searches" },
     fetches: { label: "Fetch", hint: "Native page fetches" },
     vision: { label: "Vision", hint: "Images handled by the vision sub-session" },
@@ -293,11 +293,11 @@ const en: OverviewMessages = {
   },
   outcome: {
     failed: (n) => `${n} failed`,
-    failedHint: "Tool errors, script exceptions, or results that never came back",
+    failedHint: "Tool errors or script exceptions",
     rejected: (n) => `${n} rejected`,
     rejectedHint: "Rejected by gateway preflight or calls to disabled tools",
     waiting: (n) => `${n} waiting`,
-    waitingHint: "Waiting for the client to send the result back",
+    waitingHint: "Waiting for the tool result",
   },
   sheet: {
     elapsed: "Duration",

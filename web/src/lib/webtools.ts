@@ -42,6 +42,17 @@ function firstString(obj: Record<string, unknown>, keys: readonly string[]): [st
   return null;
 }
 
+/** Keep a provider query, URL, code excerpt or failure readable without a detail fetch. */
+export function activityPreview(raw: string): string {
+  const input = parseWebInput(raw);
+  if (input?.url && input.prompt) return input.prompt + " · " + input.url;
+  if (input) return input.query || input.url || "";
+  if (raw === "{}") return "";
+  const fields = parseObject(raw);
+  if (!fields) return raw;
+  return firstString(fields, ["message", "error_code", "title", "code", "path", "file_path", "filePath", "filename"])?.[1] ?? raw;
+}
+
 function scalarText(value: unknown): string | null {
   if (typeof value === "string") return value;
   if (typeof value === "number" || typeof value === "boolean") return String(value);
@@ -104,7 +115,7 @@ const MAX_SOURCES = 60;
 export function hostOf(url: string): string | null {
   try {
     const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || parsed.username || parsed.password) return null;
     return parsed.hostname.replace(/^www\./, "");
   } catch {
     return null;
@@ -210,6 +221,16 @@ export function parseWebOutput(text: string): WebOutput {
   if (pages.length === 0 && (whole.startsWith("{") || whole.startsWith("["))) {
     const parsed = tryJson(whole);
     if (parsed !== undefined) collectJson(parsed, sources, 0);
+    // A provider often returns just the links already shown as cards.
+    // Keep the JSON under Raw, but never hide other fields or long excerpts.
+    if (parsed && typeof parsed === "object" && Object.keys(parsed).length === 1) {
+      const links = (parsed as Record<string, unknown>).sources;
+      if (Array.isArray(links) && links.length > 0 && links.length === sources.items.length &&
+          links.every((entry) => entry && typeof entry.url === "string" &&
+            Object.keys(entry).every((key) => key === "url" || key === "title"))) {
+        body = "";
+      }
+    }
   }
   for (const match of body.matchAll(JSON_ARRAY_RE)) {
     const parsed = tryJson(match[0]);

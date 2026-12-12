@@ -76,6 +76,7 @@ import {
   taskHarness,
   taskProvider,
 } from "@/lib/taskfilter";
+import { ToolTrail } from "@/components/ToolTrail";
 import { isFailure, toolOutcomesByTask } from "@/lib/toolcalls";
 import type { TaskProtocol, TaskSnapshot } from "@/types/telemetry";
 import type { ViewProps } from "@/views/types";
@@ -179,6 +180,7 @@ function InFlight({
           {m.overview.inFlightChars(formatNumber(task.thought_chars), formatNumber(task.output_chars))}
         </span>
         <TaskActivity task={task} />
+        <ToolTrail task={task} />
       </div>
     </div>
   );
@@ -761,6 +763,7 @@ export function OverviewView({ arg, navigate }: ViewProps): React.JSX.Element {
                             }
                           />
                         </div>
+                        <ToolTrail task={task} />
                       </td>
                       <td className="num" data-label={t.col.hitRate}>
                         <HitRate bps={taskHitBps(task)} thresholdBps={thresholdBps} />

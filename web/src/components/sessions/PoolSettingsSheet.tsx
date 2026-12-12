@@ -28,7 +28,6 @@ export function PoolSettingsSheet({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const acp = snapshot?.acp_process;
-  const fleetAutoUpdate = snapshot?.auto_update;
   const mcpBridge = snapshot?.mcp_tool_bridge_enabled ?? true;
   const visionOffload = snapshot?.vision_offload_enabled ?? false;
   // A switch that failed earlier is not news the next time the sheet opens.
@@ -131,9 +130,7 @@ export function PoolSettingsSheet({
         )}
       </Card>
 
-      {fleetAutoUpdate && fleetAutoUpdate.targets.length > 0 && (
-        <AutoUpdateCard summary={fleetAutoUpdate} onOpenScheduler={onOpenScheduler} />
-      )}
+      <AutoUpdateCard onOpenScheduler={onOpenScheduler} />
     </Sheet>
   );
 }

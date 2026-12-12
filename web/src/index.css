@@ -441,7 +441,7 @@
     width: 100%;
     max-width: 1640px;
     margin: 0 auto;
-    padding: 20px 24px 56px;
+    padding: 20px 24px max(94px, calc(82px + env(safe-area-inset-bottom)));
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -517,7 +517,7 @@
     }
 
     .lg-main {
-      padding: 14px 14px 48px;
+      padding: 14px 14px max(94px, calc(82px + env(safe-area-inset-bottom)));
     }
   }
 
@@ -2195,8 +2195,9 @@
 
   .lg-callgroup {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 4px 10px;
     padding: 7px 16px;
     border-bottom: 1px solid var(--lg-line);
     background: var(--lg-sunken);
@@ -3170,6 +3171,42 @@
     margin-block: 0;
   }
   .lg-req-time .lg-cellfilter { color: var(--lg-fg-3); font-size: 11px; }
+  .lg-tool-trail, .lg-tool-sites {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    min-width: 0;
+    max-width: 100%;
+    font-size: 11.5px;
+    line-height: 17px;
+    white-space: normal;
+  }
+  .lg-tool-trail { margin-top: 4px; }
+  .lg-tool-sites { flex-basis: 100%; column-gap: 9px; }
+  .lg-tool-bit {
+    display: inline-flex;
+    min-width: 0;
+    max-width: 100%;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--lg-hover);
+    color: var(--lg-fg-2);
+    white-space: nowrap;
+    text-decoration: none;
+  }
+  .lg-tool-bit > svg { width: 12px; height: 12px; flex: none; }
+  .lg-tool-bit > span:first-of-type { min-width: 0; }
+  .lg-tool-bit > span:first-of-type:has(~ span) { flex-shrink: 0; max-width: 70%; }
+  .lg-tool-trail b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .lg-tool-bit[data-kind="hosted"] { background: var(--lg-ok-soft); color: var(--lg-ok-fg); }
+  .lg-tool-bit[data-kind="incomplete"] { background: var(--lg-warn-soft); color: var(--lg-warn-fg); }
+  .lg-tool-bit[data-kind="pending"], .lg-tool-bit[data-kind="code"] { background: var(--lg-accent-soft); color: var(--lg-accent-fg); }
+  .lg-tool-bit[data-kind="error"] { background: var(--lg-err-soft); color: var(--lg-err-fg); }
+  a.lg-tool-bit:hover { box-shadow: inset 0 0 0 1px currentColor; }
+
   .lg-req-model { width: 100%; min-width: 156px; max-width: 0; }
 
   @container (max-width: 950px) {

@@ -45,6 +45,16 @@ export function isContextText(text: string, flagged: boolean): boolean {
   return /^<([a-z][\w-]*)[\s>][\s\S]*<\/\1>$/i.test(trimmed);
 }
 
+export function isToolPreview(text: string): boolean {
+  return /^\s*(?:\[|<)?(?:tool[_ -]?(?:result|output)|function_call_output)\b/i.test(text);
+}
+
+/** The first real prompt makes a better session title than a tool acknowledgement. */
+export function threadTitle(thread: LiveThread): string {
+  return [...thread.turns].reverse().find(({prompt_preview: text}) =>
+    !isContextText(text, false) && !isToolPreview(text))?.prompt_preview.trim() ?? "";
+}
+
 export type ToolState = "pending" | "ok" | "failed";
 
 /** A row of the transcript. Tool results are folded into the call they answer. */

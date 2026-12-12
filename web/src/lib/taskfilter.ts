@@ -49,7 +49,7 @@ export function taskProvider(task: TaskSnapshot): string {
 
 export function isTaskProblem(task: TaskSnapshot, tools?: ToolOutcomeCounts): boolean {
   if (task.phase === "failed" || task.phase === "cancelled") return true;
-  return tools !== undefined && tools.failed + tools.rejected > 0;
+  return tools !== undefined && tools.failed + tools.rejected + tools.incomplete > 0;
 }
 
 export function isTaskLowCache(task: TaskSnapshot, thresholdBps: number): boolean {

@@ -106,14 +106,17 @@ pub enum NativeStreamEvent {
         is_custom: bool,
         thought_signature: Option<String>,
     },
-    HostedWeb(liftgate_provider_stateful::adapters::HostedWebActivity),
+    HostedWeb(
+        liftgate_provider_stateful::adapters::HostedWebActivity,
+        liftgate_provider_activity::Report,
+    ),
+    /// Provider-side lifecycle or result. Never becomes a caller-executed tool.
+    ProviderTool(liftgate_provider_activity::Activity),
     /// The upstream Messages result, or URL Context metadata if the provider omits the document.
     HostedFetchResult {
+        id: String,
         url: String,
         content: Value,
-    },
-    WebSearch {
-        query: String,
     },
     /// The answer text is complete; the web activity that follows was reported as metadata
     /// about it (Gemini grounding and URL context), not run between its sentences.

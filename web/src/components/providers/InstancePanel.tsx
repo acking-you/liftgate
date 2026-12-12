@@ -9,6 +9,7 @@ import {
   KeyRound,
   Link2,
   LogIn,
+  MessageSquarePlus,
   Pencil,
   Play,
   Plus,
@@ -349,9 +350,12 @@ export function InstancePanel({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <a className="lg-btn" data-variant="primary" data-size="sm"
+            href={"#/chat/instance:" + encodeURIComponent(p.id)} title={m.chat.route.pinned(p.id)}>
+            <MessageSquarePlus />{t.openChat}
+          </a>
           {!p.active && (
             <Button
-              variant="primary"
               size="sm"
               disabled={busy || blocked !== null}
               title={blocked ? t.setDefaultBlocked[blocked] : undefined}

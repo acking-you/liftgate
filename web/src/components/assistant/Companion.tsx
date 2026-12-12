@@ -1,77 +1,35 @@
-import { useEffect, useRef } from "react";
-import frames from "./motion.webp";
-import poses from "./status.webp";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import portrait from "./companion.webp";
 
-type Step = readonly [frame: number, duration: number, jump?: number];
-const hello: Step[][] = [
-  [
-    [1, 105],
-    [2, 110],
-    [3, 120],
-    [2, 125],
-    [3, 130],
-    [1, 100],
-    [4, 170],
-    [5, 180],
-    [14, 230],
-  ],
-  [
-    [4, 135],
-    [5, 125, 2],
-    [6, 250, -7],
-    [7, 90],
-    [13, 105, -1],
-    [14, 300],
-    [15, 95],
-  ],
-  [
-    [15, 95],
-    [1, 110],
-    [3, 155],
-    [2, 140],
-    [3, 145],
-    [4, 135],
-    [5, 150],
-    [14, 210],
-  ],
-];
-const land: Step[] = [
-  [8, 55, -2],
-  [12, 110],
-  [13, 110, -2],
-  [7, 80],
-  [14, 245],
-  [15, 90],
-];
-const done: Step[] = [
-  [4, 110],
-  [5, 95, 2],
-  [6, 260, -9],
-  [7, 90],
-  [5, 75],
-  [6, 200, -5],
-  [12, 110],
-  [14, 240],
-];
-// Optical centers differ slightly between poses, especially while kicking.
-const centers = [174, 488, 801, 1112, 174, 488, 801, 1114, 174, 480, 799, 1115, 174, 487, 801, 1114];
 const positionKey = "lg_assistant_position";
-
+const frames = {
+  idle: 0, blink: 1, wave: 2, wink: 3,
+  lifted: 4, left: 5, right: 6, land: 7,
+  working: 8, review: 9, done: 10, error: 11,
+};
+type Frame = keyof typeof frames;
 export type Pose = "idle" | "working" | "review" | "done" | "error";
-const poseIndex = { idle: 0, working: 1, review: 2, done: 3, error: 4 };
+type Step = readonly [frame: Frame, duration: number, jump?: number];
+const hello: Step[][] = [
+  [["wave", 165], ["wink", 225], ["wave", 150], ["wink", 185], ["wave", 280]],
+  [["blink", 110], ["done", 360, -9], ["wink", 250], ["wave", 210]],
+  [["wave", 180], ["wink", 270, -4], ["wave", 225], ["blink", 95]],
+];
+const land: Step[] = [["lifted", 60], ["land", 155, 3], ["done", 325, -5], ["blink", 90]];
+const done: Step[] = [["blink", 95], ["done", 365, -10], ["wink", 135], ["done", 290, -5]];
 
-export function Portrait({ pose }: { pose: Pose }) {
-  const index = poseIndex[pose];
+// One cell is 1em square. Keep the full height and trim the transparent sides.
+const x = (frame: Frame) => -(frames[frame] % 4) - 0.125 + "em";
+const y = (frame: Frame) => -Math.floor(frames[frame] / 4) + "em";
+
+export function Portrait({ pose }: { pose: Frame }) {
   return (
-    <span className="lg-assistant-sprite" aria-hidden>
+    <span className="lg-portrait" aria-hidden>
       <img
-        src={poses}
+        src={portrait}
         alt=""
         draggable={false}
-        style={{
-          left: -((index % 3) + (index % 3 === 2 ? 0.13 : 0.14)) + "em",
-          top: index > 2 ? "-1em" : 0,
-        }}
+        style={{ left: "var(--frame-x, " + x(pose) + ")", top: "var(--frame-y, " + y(pose) + ")" }}
       />
     </span>
   );
@@ -126,22 +84,30 @@ function mount(button: HTMLButtonElement) {
       /* optional */
     }
   }
-  function paint(index: number, dy = 0, tilt = 0) {
-    button.dataset.frame = String(index);
-    button.style.setProperty("--sx", 0.375 - (centers[index] ?? 174) / 313.5 + "em");
-    button.style.setProperty("--sy", -([0, 314, 627, 940][index >> 2] ?? 0) / 313.5 + "em");
+  function paint(frame: Frame, dy = 0, tilt = 0) {
+    if (button.dataset.frame !== frame) {
+      button.dataset.frame = frame;
+      button.style.setProperty("--frame-x", x(frame));
+      button.style.setProperty("--frame-y", y(frame));
+    }
     button.style.setProperty("--lift", "translate(" + -tilt * 0.1 + "px," + dy + "px) rotate(" + tilt + "deg)");
   }
   function halt() {
     cancelAnimationFrame(raf);
     clearTimeout(timer);
     delete button.dataset.frame;
+    button.style.removeProperty("--frame-x");
+    button.style.removeProperty("--frame-y");
+    button.style.removeProperty("--lift");
   }
   function rest() {
     halt();
-    if (document.hidden || restPose !== "idle") return;
-    paint(0);
-    if (!reduced.matches) timer = window.setTimeout(() => play([[15, 105]]), 3900 + Math.random() * 3600);
+    if (document.hidden || reduced.matches) return;
+    if (restPose === "idle") {
+      timer = window.setTimeout(() => play([["blink", 115]]), 3900 + Math.random() * 3600);
+    } else if (restPose === "working") {
+      timer = window.setTimeout(() => play([["review", 2100]]), 3100);
+    }
   }
   function play(steps: Step[]) {
     halt();
@@ -149,9 +115,9 @@ function mount(button: HTMLButtonElement) {
     const start = performance.now();
     const animate = (now: number) => {
       let t = Math.max(0, now - start);
-      for (const [index, duration, height = 0] of steps) {
+      for (const [frame, duration, height = 0] of steps) {
         if (t < duration) {
-          paint(index, index === 6 ? 4 * (t / duration) * (1 - t / duration) * height : height);
+          paint(frame, height < 0 ? 4 * (t / duration) * (1 - t / duration) * height : height);
           raf = requestAnimationFrame(animate);
           return;
         }
@@ -163,7 +129,7 @@ function mount(button: HTMLButtonElement) {
   }
   function pickup() {
     halt();
-    if (reduced.matches) return paint(8);
+    if (reduced.matches) return paint("lifted");
     let last = performance.now(),
       phase = 0,
       tilt = 0,
@@ -180,22 +146,8 @@ function mount(button: HTMLButtonElement) {
       const target = 3.8 * Math.sin(beat * Math.PI * 2) + Math.tanh(vx / 600) * 10;
       spin += (190 * (target - tilt) - 19 * spin) * dt;
       tilt += spin * dt;
-      const lead = vx < -110 ? 11 : 9;
-      const index =
-        beat < 0.14
-          ? 8
-          : beat < 0.35
-            ? lead
-            : beat < 0.48
-              ? 10
-              : beat < 0.61
-                ? 8
-                : beat < 0.82
-                  ? 20 - lead
-                  : beat < 0.93
-                    ? 10
-                    : 8;
-      paint(index, -2.5 + Math.sin(beat * 4 * Math.PI) * 1.45 - Math.tanh(vy / 550) * 2.3, tilt);
+      const frame = beat < 0.14 || (beat >= 0.5 && beat < 0.64) ? "lifted" : beat < 0.5 ? "left" : "right";
+      paint(frame, -2.5 + Math.sin(beat * 4 * Math.PI) * 1.45 - Math.tanh(vy / 550) * 2.3, tilt);
       raf = requestAnimationFrame(swing);
     };
     raf = requestAnimationFrame(swing);
@@ -324,10 +276,15 @@ function mount(button: HTMLButtonElement) {
   };
 }
 
-export function Companion({ label, pose, open }: { label: string; pose: Pose; open: () => void }) {
+export interface Anchor {
+  "--companion-x": number;
+  "--companion-y": number;
+}
+
+export function Companion({ label, pose, open }: { label: string; pose: Pose; open: (anchor: Anchor) => void }) {
   const button = useRef<HTMLButtonElement>(null);
   const motion = useRef<ReturnType<typeof mount> | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (button.current) motion.current = mount(button.current);
     return () => motion.current?.dispose();
   }, []);
@@ -339,11 +296,19 @@ export function Companion({ label, pose, open }: { label: string; pose: Pose; op
       ref={button}
       aria-label={label}
       aria-haspopup="dialog"
-      onClick={open}
+      data-pose={pose}
+      onClick={(ev) => {
+        const rect = ev.currentTarget.getBoundingClientRect();
+        const fraction = (n: number, max: number) => Math.max(0, Math.min(1, (n - 8) / Math.max(1, max - 16)));
+        open({
+          "--companion-x": fraction(rect.left, innerWidth - rect.width),
+          "--companion-y": fraction(rect.top, innerHeight - rect.height),
+        });
+      }}
     >
-      <Portrait pose={pose} />
-      <span className="lg-assistant-sprite lg-companion-frames" aria-hidden>
-        <img alt="" src={frames} draggable={false} />
+      <span className="lg-companion-entry" aria-hidden>
+        <Portrait pose={pose} />
+        <span className="lg-glints"><i /><i /><i /></span>
       </span>
     </button>
   );

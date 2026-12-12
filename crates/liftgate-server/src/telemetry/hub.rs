@@ -77,6 +77,7 @@ impl TelemetryInner {
             return None;
         }
         self.task_owners.remove(task_id);
+        self.tool_calls.finish_provider_calls(task_id);
         self.live_conversations.finish(task_id);
         self.active_tasks.remove(task_id)
     }
@@ -180,6 +181,25 @@ impl TelemetryHub {
     pub fn set_auto_update_summary(&self, summary: AutoUpdateTelemetrySummary) {
         self.lock_inner().auto_update = Some(summary);
         self.notify_change();
+    }
+
+    /// Updates the idle indicator between sweeps without republishing all target versions.
+    pub fn update_fleet_idle_status(&self, busy: Option<&str>) {
+        let mut guard = self.lock_inner();
+        if let Some(summary) = &mut guard.auto_update
+            && summary.busy_reason.as_deref() != busy
+        {
+            summary.idle_ready = busy.is_none();
+            summary.busy_reason = busy.map(str::to_owned);
+            drop(guard);
+            self.notify_change();
+        }
+    }
+
+    /// Counts active turns without cloning or pricing task history.
+    #[must_use]
+    pub fn active_request_count(&self) -> usize {
+        self.lock_inner().active_tasks.len()
     }
 
     /// Returns the most recently published idle auto-update fleet summary, if available.
@@ -404,6 +424,7 @@ impl TelemetryHub {
             session_id: None,
             session_reused: false,
             harness_profile: None,
+            orchestrator_mode: None,
             auxiliary_task,
             phase: TaskPhase::InitializingSession,
             started_at_unix_ms: now_ms,
@@ -445,7 +466,9 @@ impl TelemetryHub {
             let pending_flush = guard.tool_calls.take_pending_failure_flush();
             guard.next_task_owner = guard.next_task_owner.wrapping_add(1);
             let owner = guard.next_task_owner;
-            guard.task_owners.insert(task_id.clone(), owner);
+            if guard.task_owners.insert(task_id.clone(), owner).is_some() {
+                guard.tool_calls.finish_provider_calls(&task_id);
+            }
             guard.active_tasks.insert(task_id.clone(), snapshot);
             guard.metrics.active_requests = guard.active_tasks.len();
             self.sync_live_conversation(&mut guard, &task_id, live_history, now_ms);

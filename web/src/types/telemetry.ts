@@ -593,6 +593,7 @@ export interface TaskSnapshot {
   session_reused: boolean;
   /** Harness profile (`codex`, `claude-code`, …); absent until attributed or on older gateways. */
   harness_profile?: string | null;
+  orchestrator_mode?: string | null;
   auxiliary_task?: string | null;
   phase: TaskPhase;
   started_at_unix_ms: number;
@@ -1061,6 +1062,8 @@ export interface ToolCallRecord {
   client_tool_name?: string | null;
   /** True for CodeMode orchestrators (`exec` / `execute` / `eval` / `REPL`). */
   is_orchestrator: boolean;
+  /** Static Code Mode call sites, not runtime invocations. */
+  nested_tool_sites?: Record<string, number>;
   code_language?: string | null;
   status: ToolCallStatus;
   error_kind?: ToolCallErrorKind | null;

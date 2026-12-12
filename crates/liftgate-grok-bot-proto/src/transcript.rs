@@ -20,7 +20,7 @@ pub struct SendMessageEntry {
     pub id: String,
     /// `true` while the reply is still being written.
     pub streaming: bool,
-    /// The reply text, when the message is plain text (`message.type` empty or `"text"`).
+    /// Text or markdown sent as the reply. Other message types remain opaque.
     pub text: Option<String>,
 }
 
@@ -31,20 +31,23 @@ pub struct ToolCallEntry {
     pub name: String,
     pub tool_call_id: Option<String>,
     pub args: Option<Value>,
+    pub status: Option<String>,
+    pub failed: bool,
+    pub output: Option<Value>,
 }
 
 impl TranscriptBody {
     /// Parses an entry body; only invalid JSON is an error.
     pub fn parse(body: &[u8]) -> Result<Self, serde_json::Error> {
-        let value: Value = serde_json::from_slice(body)?;
+        let mut value: Value = serde_json::from_slice(body)?;
         let str_of = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
         Ok(match value.get("kind").and_then(Value::as_str) {
             Some("send-message") => {
                 let message = value.get("message");
                 let message_type = message.and_then(|m| m.get("type")).and_then(Value::as_str);
-                let text = matches!(message_type, None | Some("" | "text"))
-                    .then(|| message.and_then(|m| str_of(m, "content")))
-                    .flatten();
+                let text = message
+                    .filter(|_| matches!(message_type, None | Some("" | "text" | "markdown")))
+                    .and_then(|m| str_of(m, "content").or_else(|| str_of(m, "text")));
                 Self::SendMessage(SendMessageEntry {
                     id: str_of(&value, "id").unwrap_or_default(),
                     streaming: value
@@ -54,12 +57,26 @@ impl TranscriptBody {
                     text,
                 })
             }
-            Some("tool-call") => Self::ToolCall(ToolCallEntry {
-                id: str_of(&value, "id").unwrap_or_default(),
-                name: str_of(&value, "name").unwrap_or_default(),
-                tool_call_id: str_of(&value, "toolCallId"),
-                args: value.get("args").cloned(),
-            }),
+            Some("tool-call") => {
+                let error = value
+                    .get_mut("error")
+                    .filter(|v| !v.is_null() && v.as_bool() != Some(false))
+                    .map(Value::take);
+                Self::ToolCall(ToolCallEntry {
+                    id: str_of(&value, "id").unwrap_or_default(),
+                    name: str_of(&value, "name").unwrap_or_default(),
+                    tool_call_id: str_of(&value, "toolCallId"),
+                    args: value.get_mut("args").map(Value::take),
+                    status: str_of(&value, "status"),
+                    failed: error.is_some()
+                        || value.get("isError").and_then(Value::as_bool) == Some(true),
+                    output: error.or_else(|| {
+                        ["result", "output"].into_iter().find_map(|key| {
+                            value.get_mut(key).filter(|v| !v.is_null()).map(Value::take)
+                        })
+                    }),
+                })
+            }
             _ => Self::Other,
         })
     }

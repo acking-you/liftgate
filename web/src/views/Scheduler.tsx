@@ -1,6 +1,6 @@
 import type * as React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CircleAlert, Settings2 } from "lucide-react";
+import { CircleAlert, RefreshCw, Settings2 } from "lucide-react";
 import { Engine } from "@/components/scheduler/Engine";
 import { Activity } from "@/components/scheduler/Activity";
 import { JobTable, useJobLabel } from "@/components/scheduler/JobTable";
@@ -11,6 +11,7 @@ import { Button, Card, Dot, Loading, Note, Segmented } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import type { ViewProps } from "@/views/types";
 import type { Edit, SchedulerReport } from "@/types/scheduler";
 
 /** A report, when it arrived (`performance.now()`), and the wall clock at scheduler time 0. */
@@ -35,7 +36,7 @@ const midnight = (ms: number): number => {
  * hours and the next 4 as a timeline, and the event log. The wheel's own settings sit behind the
  * settings button.
  */
-export function SchedulerView(): React.JSX.Element {
+export function SchedulerView({ arg, navigate }: ViewProps): React.JSX.Element {
   const { client } = useGateway();
   const { m, locale } = useI18n();
   const t = m.scheduler;
@@ -43,8 +44,8 @@ export function SchedulerView(): React.JSX.Element {
   const [sample, setSample] = useState<Sample | null>(null);
   const [error, setError] = useState("");
   const [clock, setClock] = useState(0);
-  const [mode, setMode] = useState<"engine" | "jobs">("engine");
-  const [focus, setFocus] = useState("");
+  const [mode, setMode] = useState<"engine" | "jobs">(arg ? "jobs" : "engine");
+  const [focus, setFocus] = useState(arg ?? "");
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Bumped by every save, so a poll that started earlier cannot overwrite its answer. */
   const serial = useRef(0);
@@ -61,7 +62,7 @@ export function SchedulerView(): React.JSX.Element {
   useEffect(() => {
     live.current = client;
     setSample(null);
-    setFocus("");
+    setFocus(arg ?? "");
     let pending = false;
     const poll = async () => {
       if (document.hidden || pending) return;
@@ -88,7 +89,7 @@ export function SchedulerView(): React.JSX.Element {
       window.clearInterval(frame);
       document.removeEventListener("visibilitychange", poll);
     };
-  }, [client, publish]);
+  }, [arg, client, publish]);
 
   const save = useCallback(
     async (edit: Edit) => {
@@ -209,8 +210,10 @@ export function SchedulerView(): React.JSX.Element {
             </span>
           )}
         </span>
+        <Button className="ml-auto" onClick={() => navigate("updates")}>
+          <RefreshCw />{m.shell.views.updates}
+        </Button>
         <Button
-          className="ml-auto"
           aria-haspopup="dialog"
           title={readOnly ?? undefined}
           disabled={readOnly !== null}

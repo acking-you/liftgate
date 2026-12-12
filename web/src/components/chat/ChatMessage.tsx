@@ -1,6 +1,7 @@
 import * as React from "react";
 import { memo, useState } from "react";
 import { ChevronRight, CircleAlert, RotateCcw } from "lucide-react";
+import { ProviderActivity } from "@/components/ProviderActivity";
 import { CopyButton } from "@/components/CopyButton";
 import { Markdown } from "@/components/chat/Markdown";
 import { Modal } from "@/components/ui/dialog";
@@ -100,10 +101,15 @@ export const ChatMessage = memo(function ChatMessage({
   return (
     <div className="lg-chat-row" data-role="assistant">
       <div className="lg-chat-reply">
-        {(message.searched || target?.search) && <div className="mb-2 flex flex-wrap gap-2 text-xs text-fg-3">
+        <ProviderActivity taskId={message.taskId} fallback={(message.searched || target?.search) && (
+          <div className="mb-2 flex flex-wrap gap-2 text-xs text-fg-3">
+            {message.queries?.map((query) => <span key={query} className="lg-tool-bit" data-kind="hosted">{query}</span>)}
           {message.searched ? m.chat.webActivity :
             streaming ? m.chat.enabled : m.chat.noneReported}
-          {message.sources?.map((url, i) => <a key={url} className="text-accent" href={url} target="_blank" rel="noopener noreferrer" title={url}>
+          </div>
+        )} />
+        {!!message.sources?.length && <div className="my-2 flex flex-wrap gap-2 text-xs text-fg-3">
+          {message.sources.map((url, i) => <a key={url} className="text-accent" href={url} target="_blank" rel="noopener noreferrer" title={url}>
             {i + 1} · {new URL(url).hostname}
           </a>)}
         </div>}

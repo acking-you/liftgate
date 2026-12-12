@@ -626,8 +626,6 @@ pub(super) fn execute_stateful_dialect_turn(
         // CodeBuddy credits: the latest report of each request, plus reports that name none.
         let mut credits_by_request: HashMap<String, u64> = HashMap::new();
         let mut credits_unkeyed = 0u64;
-        let mut seen_hosted_web: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
         let mut stop_reason = "end_turn".to_owned();
         let mut rpc_err: Option<StatefulRpcError> = None;
         let mut assistant_reasoning = String::new();
@@ -636,7 +634,7 @@ pub(super) fn execute_stateful_dialect_turn(
         let mut parked_mcp_calls: Vec<ParkedMcpCall> = Vec::new();
         let mut mcp_coalesce_deadline: Option<tokio::time::Instant> = None;
         let mut mcp_call_seq = 0u64;
-        let mut hosted_web_seq = 0u64;
+        let mut web = HostedWebCalls::default();
         let mut zero_rtt_count = 0usize;
         let resp_stem = response_id_stem(&response_id_for_store).to_owned();
 
@@ -830,33 +828,20 @@ pub(super) fn execute_stateful_dialect_turn(
                                     })
                                     .await;
                             }
-                            StatefulStreamEvent::HostedWeb(activity) => {
-                                let should_record = activity.id().is_empty()
-                                    || seen_hosted_web.insert(activity.id().to_owned());
-                                if should_record {
-                                    let emits_to_client = match &activity {
-                                        HostedWebActivity::Search { .. } => client_emits_web_search,
-                                        HostedWebActivity::Fetch { .. } => {
-                                            client_emits_web_fetch
-                                                || (matches!(
-                                                    protocol,
-                                                    TaskProtocol::OpenaiResponses
-                                                ) && client_emits_web_search)
-                                        }
-                                    };
-                                    if emits_to_client {
-                                        any_client_event_emitted.store(true, Ordering::Release);
-                                    }
-                                    record_hosted_web_activity(
-                                        &task_guard,
-                                        &events_tx,
-                                        &resp_stem,
-                                        &mut hosted_web_seq,
-                                        activity,
-                                        None,
-                                    )
-                                    .await;
+                            StatefulStreamEvent::ProviderTool(tool) => {
+                                web.update(&task_guard, &events_tx, &resp_stem, tool).await;
+                            }
+                            StatefulStreamEvent::HostedWeb(activity, report) => {
+                                let emits_to_client = match &activity {
+                                    HostedWebActivity::Search { .. } => client_emits_web_search,
+                                    HostedWebActivity::Fetch { .. } => client_emits_web_fetch
+                                        || (matches!(protocol, TaskProtocol::OpenaiResponses)
+                                            && client_emits_web_search),
+                                };
+                                if emits_to_client {
+                                    any_client_event_emitted.store(true, Ordering::Release);
                                 }
+                                web.record(&task_guard, &events_tx, &resp_stem, activity, report, None).await;
                             }
                             StatefulStreamEvent::Usage(u) => {
                                 // Per model call: a turn may span several calls (gateway-local

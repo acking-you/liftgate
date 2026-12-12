@@ -1,4 +1,6 @@
 use super::*;
+use liftgate_provider_activity::{Activity, Phase, Report, bounded, project_raw};
+use liftgate_types::acp::AcpToolCall;
 
 /// Reconciles `PromptTurnResult.usage` (which `agy acp` sums across all internal `search_web` /
 /// retry sub-calls inside a single `session/prompt` RPC) with true single-window context occupancy
@@ -205,20 +207,12 @@ pub(super) fn is_meaningful_acp_step_activity(
     match upd {
         SessionUpdatePayload::AgentThoughtChunk { content }
         | SessionUpdatePayload::AgentMessageChunk { content } => !content.text.is_empty(),
-        SessionUpdatePayload::ToolCall { .. } | SessionUpdatePayload::Error { .. } => true,
-        SessionUpdatePayload::ToolCallUpdate {
-            tool_call_id,
-            name,
-            kind,
-            title,
-            ..
-        } => {
-            state.active_searches.contains_key(tool_call_id)
-                || state.seen_search_ids.contains(tool_call_id)
-                || state.active_fetches.contains_key(tool_call_id)
-                || state.seen_fetch_ids.contains(tool_call_id)
-                || is_acp_web_search(kind, name, title)
-                || is_acp_web_fetch(kind, name)
+        SessionUpdatePayload::ToolCall(_) | SessionUpdatePayload::Error { .. } => true,
+        SessionUpdatePayload::ToolCallUpdate(call) => {
+            state.seen_search_ids.contains(&call.tool_call_id)
+                || state.seen_fetch_ids.contains(&call.tool_call_id)
+                || is_acp_web_search(&call.kind, &call.name, &call.title)
+                || is_acp_web_fetch(&call.kind, &call.name)
         }
         SessionUpdatePayload::UsageUpdate { .. } | SessionUpdatePayload::Unknown => false,
     }
@@ -277,296 +271,21 @@ pub(super) async fn forward_acp_update(
             }
             true
         }
-        SessionUpdatePayload::ToolCall {
-            tool_call_id,
-            name,
-            status,
-            kind,
-            title,
-            args,
-            raw_input,
-        } => {
+        SessionUpdatePayload::ToolCall(call) => {
             if let Some(open_name) = state.take_open_streamed_tool_name() {
                 tracing::warn!(
                     tool = %open_name,
-                    acp_tool = %name,
-                    acp_kind = %kind,
+                    acp_tool = %call.name,
+                    acp_kind = %call.kind,
                     "aborting active streamed XML tool call interrupted by native ACP tool call before closing tag"
                 );
                 state.truncated_tool_abort = Some(open_name);
                 return true;
             }
-            if let Some(mcp_bare) =
-                extract_acp_lg_mcp_tool_name(&name, raw_input.as_deref(), args.as_deref())
-            {
-                if matches!(
-                    mcp_bare.as_ref(),
-                    READ_CONTEXT_SPILL_MCP_NAME | SEARCH_CLIENT_TOOLS_MCP_NAME
-                ) {
-                    task_guard.mark_thinking_ttft();
-                } else {
-                    task_guard.mark_calling_client_tool();
-                }
-                return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel)
-                    .await;
-            }
-            if state.emitted_client_tool {
-                tracing::info!(
-                    acp_tool = %name,
-                    acp_kind = %kind,
-                    "short-circuiting post-tool native ACP tool call because XML tool call was already captured"
-                );
-                state.tainted_session = true;
-                state.halted_post_tool_runaway = true;
-                return true;
-            }
-            if !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await {
-                return false;
-            }
-            if is_acp_web_search(&kind, &name, &title) {
-                state.start_web_search(&tool_call_id);
-                if state.seen_search_ids.insert(tool_call_id.clone()) {
-                    task_guard.record_web_search();
-                }
-                let query = extract_acp_search_query(raw_input.as_deref(), args.as_deref(), &title);
-                let phase = classify_acp_tool_status(&status);
-                let normalized_status = match phase {
-                    AcpToolStatusKind::Completed => "completed".to_owned(),
-                    AcpToolStatusKind::Failed => "failed".to_owned(),
-                    AcpToolStatusKind::InProgress => {
-                        if !tool_call_id.is_empty() {
-                            state
-                                .active_searches
-                                .insert(tool_call_id.clone(), query.clone());
-                        }
-                        status
-                    }
-                };
-                return send_cancel_safe(
-                    events_tx,
-                    TurnEvent::WebSearch {
-                        call_id: tool_call_id,
-                        status: normalized_status,
-                        query,
-                    },
-                    cancel,
-                )
-                .await;
-            }
-            if is_acp_web_fetch(&kind, &name) {
-                if state.split_web_fetch {
-                    state.flush_text_part();
-                }
-                if state.seen_fetch_ids.insert(tool_call_id.clone()) {
-                    task_guard.record_web_fetch();
-                }
-                let (extracted_url, pattern) =
-                    extract_acp_fetch_target(raw_input.as_deref(), args.as_deref(), &title);
-                let url = extracted_url.unwrap_or_default();
-                let phase = classify_acp_tool_status(&status);
-                if phase == AcpToolStatusKind::InProgress {
-                    if !tool_call_id.is_empty() {
-                        state.active_fetches.insert(
-                            tool_call_id.clone(),
-                            ActiveWebFetch {
-                                url: url.clone(),
-                                pattern: pattern.clone(),
-                                emitted_start: true,
-                            },
-                        );
-                    }
-                    return send_cancel_safe(
-                        events_tx,
-                        TurnEvent::WebFetchStart {
-                            call_id: tool_call_id,
-                            url,
-                            pattern,
-                        },
-                        cancel,
-                    )
-                    .await;
-                }
-                if !send_cancel_safe(
-                    events_tx,
-                    TurnEvent::WebFetchStart {
-                        call_id: tool_call_id.clone(),
-                        url: url.clone(),
-                        pattern: pattern.clone(),
-                    },
-                    cancel,
-                )
-                .await
-                {
-                    return false;
-                }
-                let outcome = match phase {
-                    AcpToolStatusKind::Completed | AcpToolStatusKind::InProgress => {
-                        WebFetchOutcome::Success {
-                            url,
-                            title: (!title.trim().is_empty()).then(|| title.trim().to_owned()),
-                            media_type: "text/html".to_owned(),
-                            content: String::new(),
-                        }
-                    }
-                    AcpToolStatusKind::Failed => WebFetchOutcome::Error {
-                        url,
-                        error_code: "url_not_accessible",
-                        message: if title.trim().is_empty() {
-                            format!("native ACP web fetch ended with status `{status}`")
-                        } else {
-                            title.trim().to_owned()
-                        },
-                    },
-                };
-                return send_cancel_safe(
-                    events_tx,
-                    TurnEvent::WebFetchComplete {
-                        call_id: tool_call_id,
-                        pattern,
-                        outcome,
-                    },
-                    cancel,
-                )
-                .await;
-            }
-            true
+            forward_tool_activity(call, true, task_guard, state, events_tx, cancel).await
         }
-        SessionUpdatePayload::ToolCallUpdate {
-            tool_call_id,
-            name,
-            status,
-            kind,
-            title,
-            args,
-            raw_input,
-        } => {
-            if extract_acp_lg_mcp_tool_name(&name, raw_input.as_deref(), args.as_deref()).is_some()
-            {
-                return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel)
-                    .await;
-            }
-            let new_query = extract_acp_search_query(raw_input.as_deref(), args.as_deref(), &title);
-            let is_known_search = state.active_searches.contains_key(&tool_call_id)
-                || state.seen_search_ids.contains(&tool_call_id)
-                || is_acp_web_search(&kind, &name, &title);
-            if is_known_search {
-                if !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await {
-                    return false;
-                }
-                state.start_web_search(&tool_call_id);
-                if !tool_call_id.is_empty() && state.seen_search_ids.insert(tool_call_id.clone()) {
-                    task_guard.record_web_search();
-                }
-                let phase = classify_acp_tool_status(&status);
-                let (normalized_status, merged_query) = match phase {
-                    AcpToolStatusKind::Completed => {
-                        let prev = state.active_searches.remove(&tool_call_id).flatten();
-                        ("completed".to_owned(), new_query.or(prev))
-                    }
-                    AcpToolStatusKind::Failed => {
-                        let prev = state.active_searches.remove(&tool_call_id).flatten();
-                        ("failed".to_owned(), new_query.or(prev))
-                    }
-                    AcpToolStatusKind::InProgress => {
-                        let entry = state
-                            .active_searches
-                            .entry(tool_call_id.clone())
-                            .or_default();
-                        if new_query.is_some() {
-                            entry.clone_from(&new_query);
-                        }
-                        (status, entry.clone())
-                    }
-                };
-                return send_cancel_safe(
-                    events_tx,
-                    TurnEvent::WebSearch {
-                        call_id: tool_call_id,
-                        status: normalized_status,
-                        query: merged_query,
-                    },
-                    cancel,
-                )
-                .await;
-            }
-            let is_known_fetch = state.active_fetches.contains_key(&tool_call_id)
-                || state.seen_fetch_ids.contains(&tool_call_id)
-                || is_acp_web_fetch(&kind, &name);
-            if is_known_fetch {
-                if !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await {
-                    return false;
-                }
-                if !tool_call_id.is_empty() && state.seen_fetch_ids.insert(tool_call_id.clone()) {
-                    task_guard.record_web_fetch();
-                }
-                let (new_url, new_pat) =
-                    extract_acp_fetch_target(raw_input.as_deref(), args.as_deref(), &title);
-                let phase = classify_acp_tool_status(&status);
-                if phase != AcpToolStatusKind::InProgress {
-                    let pending = state
-                        .active_fetches
-                        .remove(&tool_call_id)
-                        .unwrap_or_default();
-                    let resolved_url = new_url.unwrap_or(pending.url);
-                    let resolved_pat = new_pat.or(pending.pattern);
-                    if !pending.emitted_start {
-                        if state.split_web_fetch {
-                            state.flush_text_part();
-                        }
-                        if !send_cancel_safe(
-                            events_tx,
-                            TurnEvent::WebFetchStart {
-                                call_id: tool_call_id.clone(),
-                                url: resolved_url.clone(),
-                                pattern: resolved_pat.clone(),
-                            },
-                            cancel,
-                        )
-                        .await
-                        {
-                            return false;
-                        }
-                    }
-                    let outcome = match phase {
-                        AcpToolStatusKind::Completed | AcpToolStatusKind::InProgress => {
-                            WebFetchOutcome::Success {
-                                url: resolved_url,
-                                title: (!title.trim().is_empty()).then(|| title.trim().to_owned()),
-                                media_type: "text/html".to_owned(),
-                                content: String::new(),
-                            }
-                        }
-                        AcpToolStatusKind::Failed => WebFetchOutcome::Error {
-                            url: resolved_url,
-                            error_code: "url_not_accessible",
-                            message: if title.trim().is_empty() {
-                                format!("native ACP web fetch ended with status `{status}`")
-                            } else {
-                                title.trim().to_owned()
-                            },
-                        },
-                    };
-                    return send_cancel_safe(
-                        events_tx,
-                        TurnEvent::WebFetchComplete {
-                            call_id: tool_call_id,
-                            pattern: resolved_pat,
-                            outcome,
-                        },
-                        cancel,
-                    )
-                    .await;
-                }
-                let entry = state.active_fetches.entry(tool_call_id).or_default();
-                if let Some(u) = new_url {
-                    entry.url = u;
-                }
-                if new_pat.is_some() {
-                    entry.pattern = new_pat;
-                }
-                return true;
-            }
-            true
+        SessionUpdatePayload::ToolCallUpdate(call) => {
+            forward_tool_activity(call, false, task_guard, state, events_tx, cancel).await
         }
         SessionUpdatePayload::AgentMessageChunk { content } => {
             state.step_text_chars = state
@@ -602,6 +321,205 @@ pub(super) async fn forward_acp_update(
         }
         SessionUpdatePayload::Unknown => true,
     }
+}
+
+/// The initial frame can already be terminal. Later frames often contain only an id and
+/// status. Use the same input for the dashboard and client after merging each partial frame.
+async fn forward_tool_activity(
+    call: AcpToolCall,
+    initial: bool,
+    task_guard: &ActiveTaskGuard,
+    state: &mut TurnStreamState,
+    events_tx: &mpsc::Sender<TurnEvent>,
+    cancel: &CancellationToken,
+) -> bool {
+    let AcpToolCall {
+        tool_call_id: id,
+        name,
+        status,
+        kind,
+        title,
+        args,
+        raw_input,
+        raw_output,
+        content,
+    } = call;
+    let (input, args) = (raw_input.as_deref(), args.as_deref());
+    if let Some(mcp_bare) = extract_acp_lg_mcp_tool_name(&name, input, args) {
+        if initial {
+            if matches!(
+                mcp_bare.as_ref(),
+                READ_CONTEXT_SPILL_MCP_NAME | SEARCH_CLIENT_TOOLS_MCP_NAME
+            ) {
+                task_guard.mark_thinking_ttft();
+            } else {
+                task_guard.mark_calling_client_tool();
+            }
+        }
+        return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await;
+    }
+    if initial && state.emitted_client_tool {
+        tracing::info!(acp_tool = %name, acp_kind = %kind, "short-circuiting post-tool native ACP tool call because XML tool call was already captured");
+        state.tainted_session = true;
+        state.halted_post_tool_runaway = true;
+        return true;
+    }
+    let search = state.seen_search_ids.contains(&id) || is_acp_web_search(&kind, &name, &title);
+    let fetch = state.seen_fetch_ids.contains(&id) || is_acp_web_fetch(&kind, &name);
+    if (initial || search || fetch)
+        && !emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await
+    {
+        return false;
+    }
+    let output = raw_output
+        .as_deref()
+        .and_then(project_raw)
+        .or_else(|| content.as_deref().and_then(project_raw));
+    let mut report = Report::from_status(&status, output);
+    if matches!(report, Report::Failed(None)) && !title.trim().is_empty() {
+        report = Report::Failed(Some(bounded(&title)));
+    }
+    let phase = report.phase();
+    // ACP ids are required. Do not merge unrelated malformed empty ids, or grow
+    // the in-flight search/fetch maps without bound on a misbehaving stream.
+    const MAX_WEB_CALLS: usize = 256;
+    if (search || fetch)
+        && (id.len() > 512
+            || (state.seen_search_ids.len() + state.seen_fetch_ids.len() >= MAX_WEB_CALLS
+                && !state.seen_search_ids.contains(&id)
+                && !state.seen_fetch_ids.contains(&id)))
+    {
+        return true;
+    }
+    let id = if id.is_empty() {
+        if !initial && name.is_empty() && !search && !fetch {
+            return true;
+        }
+        uuid::Uuid::new_v4().to_string()
+    } else {
+        id
+    };
+    if search {
+        let first = !state.seen_search_ids.contains(&id);
+        let active = state.active_searches.remove(&id);
+        let already_ended = !first && active.is_none();
+        let query = extract_acp_search_query(input, args, &title).or_else(|| active.flatten());
+        task_guard.observe_provider_tool(Activity::search(&id, query.as_deref(), report));
+        if already_ended {
+            return true;
+        }
+        if first {
+            state.start_web_search(&id);
+            state.seen_search_ids.insert(id.clone());
+            task_guard.record_web_search();
+        }
+        let status = match phase {
+            Phase::Completed => "completed".to_owned(),
+            Phase::Failed => "failed".to_owned(),
+            Phase::InProgress => {
+                state
+                    .active_searches
+                    .insert(id.clone(), query.as_deref().map(bounded));
+                status
+            }
+        };
+        return send_cancel_safe(
+            events_tx,
+            TurnEvent::WebSearch {
+                call_id: id,
+                status,
+                query,
+            },
+            cancel,
+        )
+        .await;
+    }
+    if fetch {
+        let first = state.seen_fetch_ids.insert(id.clone());
+        if first {
+            task_guard.record_web_fetch();
+        }
+        let (new_url, new_pattern) = extract_acp_fetch_target(input, args, &title);
+        let pending = state.active_fetches.remove(&id).unwrap_or_default();
+        let url = new_url.unwrap_or(pending.url);
+        let pattern = new_pattern.or(pending.pattern);
+        task_guard.observe_provider_tool(Activity::fetch(&id, &url, pattern.as_deref(), report));
+        if !first && !pending.emitted_start {
+            return true;
+        }
+        if first {
+            if state.split_web_fetch {
+                state.flush_text_part();
+            }
+            if !send_cancel_safe(
+                events_tx,
+                TurnEvent::WebFetchStart {
+                    call_id: id.clone(),
+                    url: url.clone(),
+                    pattern: pattern.clone(),
+                },
+                cancel,
+            )
+            .await
+            {
+                return false;
+            }
+        }
+        let outcome = match phase {
+            Phase::InProgress => {
+                state.active_fetches.insert(
+                    id,
+                    ActiveWebFetch {
+                        url: bounded(&url),
+                        pattern: pattern.as_deref().map(bounded),
+                        emitted_start: true,
+                    },
+                );
+                return true;
+            }
+            Phase::Completed => WebFetchOutcome::Success {
+                url,
+                title: (!title.trim().is_empty()).then(|| title.trim().to_owned()),
+                media_type: "text/html".to_owned(),
+                content: String::new(),
+            },
+            Phase::Failed => WebFetchOutcome::Error {
+                url,
+                error_code: "url_not_accessible",
+                message: if title.trim().is_empty() {
+                    format!("native ACP web fetch ended with status `{status}`")
+                } else {
+                    title.trim().to_owned()
+                },
+            },
+        };
+        return send_cancel_safe(
+            events_tx,
+            TurnEvent::WebFetchComplete {
+                call_id: id,
+                pattern,
+                outcome,
+            },
+            cancel,
+        )
+        .await;
+    }
+    // An anonymous update may be the tail of a resumed MCP call. Only a named provider
+    // tool (or an initial frame with a kind) may start a new record.
+    let tool = if name.is_empty() && initial {
+        &kind
+    } else {
+        &name
+    };
+    let arguments = input
+        .and_then(project_raw)
+        .or_else(|| args.and_then(project_raw))
+        .or_else(|| {
+            (initial && !title.is_empty())
+                .then(|| serde_json::json!({"title": bounded(&title)}).to_string())
+        });
+    task_guard.observe_provider_tool(Activity::new(&id, tool, arguments, report));
+    true
 }
 
 pub(super) fn format_update_error_detail(message: &str, error: Option<&RawValue>) -> String {

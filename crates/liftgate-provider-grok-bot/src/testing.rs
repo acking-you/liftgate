@@ -12,13 +12,14 @@ use liftgate_grok_bot_proto::{
     messages::{
         Agent, AgentLiveState, AgentStateFrame, CreateAgentResponse, DeleteAgentRequest,
         DesktopMcpOpFrame, Empty, GetRuntimeCapabilitiesResponse, GetSandAccessStatusResponse,
-        GetSandUsageStatusResponse, IssueCredentialResponse, PendingRequests,
-        PollUserComputerResponse, QueuedUserComputerRequest, ReplyPreview, RuntimeCapabilities,
-        SandAccessState, SendUserMessageRequest, SendUserMessageResponse,
-        SubmitUserComputerResponsesRequest, SubmitUserComputerResponsesResponse, TranscriptEntry,
-        TranscriptRows, TranscriptWatchFrame, TranscriptWatchPayload, TurnSettlement,
-        UserComputerEvent, UserComputerEventPayload, UserComputerRequestFrame,
-        UserComputerRequestPayload, UserComputerResponseFrame, UserMessageDelivery,
+        GetSandUsageStatusResponse, IssueCredentialResponse, ListTranscriptEntriesRequest,
+        ListTranscriptEntriesResponse, PendingRequests, PollUserComputerResponse,
+        QueuedUserComputerRequest, ReplyPreview, RuntimeCapabilities, SandAccessState,
+        SendUserMessageRequest, SendUserMessageResponse, SubmitUserComputerResponsesRequest,
+        SubmitUserComputerResponsesResponse, TranscriptEntry, TranscriptRows, TranscriptWatchFrame,
+        TranscriptWatchPayload, TurnSettlement, UserComputerEvent, UserComputerEventPayload,
+        UserComputerRequestFrame, UserComputerRequestPayload, UserComputerResponseFrame,
+        UserMessageDelivery,
     },
 };
 use liftgate_types::provider::ProviderId;
@@ -34,16 +35,18 @@ use crate::config::GrokBotInstanceConfig;
 #[derive(Clone, Debug)]
 pub enum Reply {
     Text(String),
+    /// Settlement arrives, but the watch misses the message. Only a transcript read has it.
+    TranscriptOnly(String),
     /// Calls a harness tool over desktop MCP, then answers `then` once it gets the result.
     ToolCall {
         name: String,
         args: Value,
         then: String,
     },
-    /// Writes an XML tool call into its reply, as bots without the `lg` plugin do.
-    XmlToolCall {
-        name: String,
-        args: Value,
+    /// A normal message, then an XML call preview whose final row arrives only on readback.
+    XmlReply {
+        first: String,
+        template: String,
     },
 }
 
@@ -63,6 +66,7 @@ impl Drop for MockGrokBot {
 #[derive(Default)]
 struct State {
     replies: Mutex<Vec<Reply>>,
+    last_row: Mutex<Option<(String, TranscriptEntry)>>,
     sent: Mutex<Vec<SendUserMessageRequest>>,
     submitted: Mutex<Vec<UserComputerResponseFrame>>,
     deleted: Mutex<Vec<String>>,
@@ -249,6 +253,27 @@ async fn serve(socket: TcpStream, state: Arc<State>) {
             let body = br#"{"code":"unimplemented","message":"plugins are not available"}"#;
             respond(&mut stream, 501, "application/json", body).await;
         }
+        "ListGrokBotTranscriptEntries" => {
+            let Ok(list) = ListTranscriptEntriesRequest::decode(req.body.as_slice()) else {
+                return respond(&mut stream, 400, "application/json", b"{}").await;
+            };
+            let entries = state
+                .last_row
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(id, _)| *id == list.agent_id)
+                .map(|(_, entry)| entry.clone())
+                .collect();
+            unary(
+                &mut stream,
+                &ListTranscriptEntriesResponse {
+                    entries,
+                    generation: 1,
+                },
+            )
+            .await;
+        }
         "DeleteGrokBotAgent" => {
             if let Ok(req) = DeleteAgentRequest::decode(req.body.as_slice()) {
                 state.deleted.lock().expect("lock").push(req.id);
@@ -412,23 +437,19 @@ fn answer(state: &State, msg: &SendUserMessageRequest, reply: Reply) {
     transcript(state, live(agent_id, true, None));
     match reply {
         Reply::Text(text) => finish_reply(state, agent_id, &msg.message_id, &text),
-        Reply::XmlToolCall { name, args } => {
+        Reply::TranscriptOnly(text) => {
+            transcript_reply(state, agent_id, &msg.message_id, &text, false);
+        }
+        Reply::XmlReply { first, template } => {
+            watch_reply(state, agent_id, &first);
             let session = msg
                 .mcp_config_json
                 .as_deref()
                 .and_then(|cfg| serde_json::from_str::<Value>(cfg).ok())
                 .and_then(|cfg| session_of(&cfg["mcpServers"][MCP_SERVER_ID]).map(str::to_owned))
                 .unwrap_or_default();
-            let nonce: String = session
-                .chars()
-                .filter(char::is_ascii_alphanumeric)
-                .map(|c| c.to_ascii_lowercase())
-                .take(8)
-                .collect();
-            let call = json!({ "name": name, "arguments": args });
-            let text =
-                format!("Let me check.\n<agy_tool_call_{nonce}>\n{call}\n</agy_tool_call_{nonce}>");
-            finish_reply(state, agent_id, &msg.message_id, &text);
+            let text = template.replace("$nonce", &crate::prompt::xml_nonce(&session));
+            transcript_reply(state, agent_id, &msg.message_id, &text, true);
         }
         Reply::ToolCall { name, args, then } => {
             let n = state.seq.fetch_add(1, Ordering::AcqRel) + 1;
@@ -477,9 +498,47 @@ fn answer(state: &State, msg: &SendUserMessageRequest, reply: Reply) {
 
 /// Streams `text` as a preview and a final row, then settles the run started by `nonce`.
 fn finish_reply(state: &State, agent_id: &str, nonce: &str, text: &str) {
+    watch_reply(state, agent_id, text);
+    transcript(state, live(agent_id, false, Some(nonce)));
+}
+
+fn transcript_reply(state: &State, agent_id: &str, nonce: &str, text: &str, preview: bool) {
+    let seq = state.seq.fetch_add(1, Ordering::AcqRel) + 1;
+    let id = format!("entry-{seq}");
+    if preview {
+        transcript(
+            state,
+            TranscriptWatchPayload::ReplyPreview(ReplyPreview {
+                agent_id: agent_id.to_owned(),
+                entry_id: id.clone(),
+                seq: 1,
+                text: text.to_owned(),
+                ..Default::default()
+            }),
+        );
+    }
+    let body =
+        json!({"kind": "send-message", "id": id, "message": {"type": "text", "content": text}});
+    let entry = TranscriptEntry {
+        seq,
+        updated_seq: seq,
+        body: Some(Bytes::from(body.to_string())),
+        ..Default::default()
+    };
+    *state
+        .last_row
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((agent_id.to_owned(), entry));
+    transcript(state, live(agent_id, false, Some(nonce)));
+}
+
+fn watch_reply(state: &State, agent_id: &str, text: &str) {
     let seq = state.seq.fetch_add(1, Ordering::AcqRel) + 1;
     let entry_id = format!("entry-{seq}");
-    let half: String = text.chars().take(text.chars().count() / 2).collect();
+    let half = text.split_once("<agy_tool_call_").map_or_else(
+        || text.chars().take(text.chars().count() / 2).collect(),
+        |(first, _)| format!("{first}<agy_tool_c"),
+    );
     transcript(
         state,
         TranscriptWatchPayload::ReplyPreview(ReplyPreview {
@@ -493,7 +552,7 @@ fn finish_reply(state: &State, agent_id: &str, nonce: &str, text: &str) {
     );
     let body = json!({
         "kind": "send-message",
-        "id": entry_id,
+        "id": format!("message-{seq}"),
         "streaming": false,
         "message": { "type": "text", "content": text },
     });
@@ -505,12 +564,12 @@ fn finish_reply(state: &State, agent_id: &str, nonce: &str, text: &str) {
             entries: vec![TranscriptEntry {
                 seq,
                 body: Some(Bytes::from(body.to_string())),
-                updated_seq: seq,
+                updated_seq: seq.saturating_add(100),
+                entry_id: Some(entry_id),
                 ..TranscriptEntry::default()
             }],
             replay: false,
             session_id: String::new(),
         }),
     );
-    transcript(state, live(agent_id, false, Some(nonce)));
 }

@@ -48,11 +48,11 @@ fn is_preceded_by_member_dot_except_globalthis(src: &str, ident_pos: usize) -> b
     true
 }
 
-fn collect_prefixed_nested_tool_spans(
+fn visit_nested_tools(
     src: &str,
     base_offset: usize,
     depth: usize,
-    spans: &mut Vec<(usize, usize)>,
+    visit: &mut impl FnMut(usize, &str, &str),
 ) {
     if depth > MAX_JS_TEMPLATE_NESTING {
         return;
@@ -92,12 +92,12 @@ fn collect_prefixed_nested_tool_spans(
                 }
             }
             '`' => {
-                collect_prefixed_nested_tool_spans_in_template(
+                visit_nested_tools_in_template(
                     src,
                     pos,
                     base_offset,
                     depth.saturating_add(1),
-                    spans,
+                    visit,
                 );
                 match skip_js_template_literal_checked(src, pos) {
                     JsScanOutcome::Closed(end) | JsScanOutcome::Unclosed(end) => pos = end,
@@ -140,12 +140,11 @@ fn collect_prefixed_nested_tool_spans(
                                 if closed
                                     && let Some(inner) = src
                                         .get(target_pos.saturating_add(1)..qend.saturating_sub(1))
-                                    && inner.starts_with("mcp_lg_")
-                                    && inner.len() > 7
-                                    && !is_gateway_virtual_mcp_name(inner)
+                                    && let Some(rest) = src
+                                        .get(qend..)
+                                        .and_then(|tail| tail.trim_start().strip_prefix(']'))
                                 {
-                                    let abs_start = base_offset.saturating_add(target_pos + 1);
-                                    spans.push((abs_start, abs_start + 7));
+                                    visit(base_offset.saturating_add(target_pos + 1), inner, rest);
                                     pos = qend;
                                     regex_allowed = false;
                                     continue;
@@ -156,16 +155,14 @@ fn collect_prefixed_nested_tool_spans(
                             && is_js_ident_start(mch)
                         {
                             let (member_word, mend) = scan_js_ident(src, target_pos);
-                            if member_word.starts_with("mcp_lg_")
-                                && member_word.len() > 7
-                                && !is_gateway_virtual_mcp_name(member_word)
-                            {
-                                let abs_start = base_offset.saturating_add(target_pos);
-                                spans.push((abs_start, abs_start + 7));
-                                pos = mend;
-                                regex_allowed = false;
-                                continue;
-                            }
+                            visit(
+                                base_offset.saturating_add(target_pos),
+                                member_word,
+                                src.get(mend..).unwrap_or_default(),
+                            );
+                            pos = mend;
+                            regex_allowed = false;
+                            continue;
                         }
                     }
                 }
@@ -184,12 +181,12 @@ fn collect_prefixed_nested_tool_spans(
     }
 }
 
-fn collect_prefixed_nested_tool_spans_in_template(
+fn visit_nested_tools_in_template(
     src: &str,
     open_tick_pos: usize,
     base_offset: usize,
     depth: usize,
-    spans: &mut Vec<(usize, usize)>,
+    visit: &mut impl FnMut(usize, &str, &str),
 ) {
     if depth > MAX_JS_TEMPLATE_NESTING {
         return;
@@ -222,13 +219,13 @@ fn collect_prefixed_nested_tool_spans_in_template(
                 JsScanOutcome::Closed(after_brace) => {
                     let expr_end = after_brace.saturating_sub(1);
                     if let Some(expr_slice) = src.get(expr_start..expr_end)
-                        && expr_slice.contains("mcp_lg_")
+                        && expr_slice.contains("tools")
                     {
-                        collect_prefixed_nested_tool_spans(
+                        visit_nested_tools(
                             expr_slice,
                             base_offset.saturating_add(expr_start),
                             depth,
-                            spans,
+                            visit,
                         );
                     }
                     pos = after_brace;
@@ -245,8 +242,12 @@ pub(super) fn rewrite_prefixed_nested_tool_calls(src: &str) -> Cow<'_, str> {
     if !src.contains("mcp_lg_") {
         return Cow::Borrowed(src);
     }
-    let mut spans = Vec::new();
-    collect_prefixed_nested_tool_spans(src, 0, 0, &mut spans);
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    visit_nested_tools(src, 0, 0, &mut |start, name, _| {
+        if name.starts_with("mcp_lg_") && name.len() > 7 && !is_gateway_virtual_mcp_name(name) {
+            spans.push((start, start.saturating_add(7)));
+        }
+    });
     if spans.is_empty() {
         return Cow::Borrowed(src);
     }
@@ -262,4 +263,26 @@ pub(super) fn rewrite_prefixed_nested_tool_calls(src: &str) -> Cow<'_, str> {
         out.push_str(tail);
     }
     Cow::Owned(out)
+}
+
+/// Visits static call sites such as `tools.read()` and `tools["read"]?.()` in source
+/// order, ignoring string literals, comments and property reads. The harness owns
+/// execution, so a loop counts once and a dynamic lookup cannot be attributed.
+pub fn for_each_tool_call(src: &str, mut visit: impl FnMut(&str)) {
+    if !src.contains("tools") {
+        return;
+    }
+    visit_nested_tools(src, 0, 0, &mut |_, name, tail| {
+        let tail = tail.trim_start();
+        let tail = tail.strip_prefix("?.").map_or(tail, str::trim_start);
+        if tail.starts_with('(')
+            && !name.is_empty()
+            && name.len() <= 128
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'$' | b':'))
+        {
+            visit(name);
+        }
+    });
 }

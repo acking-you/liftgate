@@ -189,6 +189,7 @@ mod runtime_shims;
 use runtime_shims::*;
 
 mod nested_calls;
+pub use nested_calls::for_each_tool_call;
 use nested_calls::*;
 
 mod shell_interpolation;

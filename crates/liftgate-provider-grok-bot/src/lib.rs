@@ -94,7 +94,7 @@ pub enum GrokBotStreamEvent {
         patch_repaired: bool,
     },
     /// The bot's own web search or fetch.
-    HostedWeb(HostedWebActivity),
+    HostedWeb(HostedWebActivity, liftgate_provider_activity::Report),
     /// A tool call answered locally (tool search, a disabled tool).
     ZeroRttLocalTool {
         kind: LocalReplyKind,

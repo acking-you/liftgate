@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { ArrowUp, Bookmark, FileText, Paperclip, Square, X } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Coins, FileText, Paperclip, Route, ScanSearch, Settings2, Square, X } from "lucide-react";
+import { HarnessLogo } from "@/components/Brand";
 import { Button, Dot, Note } from "@/components/ui";
 import { CopyButton } from "@/components/CopyButton";
 import { Markdown } from "@/components/chat/Markdown";
@@ -31,17 +32,17 @@ function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: 
         </details>
       )}
       <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-fg-3">
-        <span className="size-2 rounded-full" style={{ background: harnessMeta(turn.harness).color }} />
+        <HarnessLogo id={turn.harness} size={18} />
         <strong>{harnessMeta(turn.harness).label}</strong>
         <span className="lg-clip">{turn.model}</span>
         {turn.resumed != null && <span>{turn.resumed ? t.resumed : t.fresh}</span>}
         <span className="ml-auto">{formatSmartTime(turn.at)}</span>
       </div>
       {turn.actions.length > 0 && (
-        <details className="mb-2 text-xs text-fg-3" open={active || undefined}>
+        <details className="lg-assistant-actions" open={active || undefined}>
           <summary>{t.nativeTools} · {turn.actions.length}</summary>
           {turn.actions.map(({ tool, status, awaiting }, i) => (
-            <div key={i} className="py-1">
+            <div key={i} data-state={awaiting ? "waiting" : status == null ? "called" : status >= 300 ? "failed" : "done"}>
               <code>{tool}</code> ·{" "}
               {awaiting ? (
                 <a href="#/routing" className="text-accent">
@@ -105,6 +106,23 @@ export function Attachments({ state, edit }: { state: AssistantState; edit: (ind
   );
 }
 
+function WelcomePortrait({label}: {label: string}) {
+  const [hello, setHello] = useState(false);
+  useEffect(() => {
+    if (!hello) return;
+    const timer = window.setTimeout(() => setHello(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [hello]);
+  return (
+    <button className="lg-gate" type="button" aria-label={label} data-hello={hello}
+      onClick={() => setHello(true)}>
+      <span className="lg-gate-arch" aria-hidden="true" />
+      <span className="lg-glints" aria-hidden="true"><i /><i /><i /></span>
+      <Portrait pose={hello ? "done" : "wave"} />
+    </button>
+  );
+}
+
 type Props = Tools & {
   edit: (index: number) => void;
   state: AssistantState;
@@ -125,9 +143,11 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
     }
   }, [mini, topic?.id]);
   const follow = useRef(true);
+  const [scrolled, setScrolled] = useState(false);
   useLayoutEffect(() => {
     follow.current = true;
-  }, [topic?.id, mini, active?.id]);
+    setScrolled(false);
+  }, [topic?.id, mini]);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && follow.current) el.scrollTop = el.scrollHeight;
@@ -145,26 +165,28 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
         onScroll={(e) => {
           const el = e.currentTarget;
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+          setScrolled(!follow.current);
         }}
       >
         <div className="lg-assistant-column">
           {!topic?.turns.length && (
             <div className="lg-assistant-intro">
-              <Portrait pose="idle" />
+              <WelcomePortrait label={t.greet} />
               <h2>{t.start}</h2>
               <p>{t.intro}</p>
-              <div className="flex flex-wrap justify-center gap-2">
-                {[t.diagnose, t.suggestRoute, t.suggestPrice].map((text) => (
-                  <Button
-                    key={text}
-                    size="sm"
-                    onClick={() => {
-                      change({ text });
-                      area.current?.focus();
-                    }}
-                  >
-                    {text}
-                  </Button>
+              <div className="lg-assistant-ideas">
+                {[
+                  { text: t.diagnose, Icon: ScanSearch },
+                  { text: t.suggestRoute, Icon: Route },
+                  { text: t.suggestPrice, Icon: Coins },
+                ].map(({text, Icon}) => (
+                  <button key={text} type="button" onClick={() => {
+                    const prompt = [draft.text.trimEnd(), text].filter(Boolean).join("\n");
+                    if (prompt.length <= 20_000) change({text: prompt});
+                    area.current?.focus();
+                  }}>
+                    <Icon /><span>{text}</span><ArrowUpRight />
+                  </button>
                 ))}
               </div>
             </div>
@@ -186,10 +208,18 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
           )}
         </div>
       </div>
+      {scrolled && !!topic?.turns.length && (
+        <button type="button" className="lg-btn lg-assistant-jump" data-size="sm" onClick={() => {
+          const el = scroller.current;
+          if (el) el.scrollTop = el.scrollHeight;
+          follow.current = true;
+          setScrolled(false);
+        }}><ArrowDown />{m.live.jumpLatest}</button>
+      )}
       <div className="lg-assistant-footer">
         {!configured && !state.loading && (
-          <button className="mb-2 text-left text-xs text-accent" onClick={configure}>
-            {t.blocked} ↗
+          <button className="lg-assistant-config" onClick={configure}>
+            <Settings2 /> {t.blocked} <ArrowUpRight />
           </button>
         )}
         <Attachments state={state} edit={edit} />

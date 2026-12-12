@@ -1,6 +1,8 @@
-import { Activity, lazy, Suspense, useEffect, useRef, useState } from "react";
+import { type CSSProperties, Activity, lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
+  History,
+  MessagesSquare,
   Download,
   FileSearch,
   Maximize2,
@@ -11,6 +13,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { LiftgateMark } from "@/components/Brand";
 import { Button, HarnessBadge, Loading, Note } from "@/components/ui";
 import { Modal } from "@/components/ui/dialog";
 import { CopyButton } from "@/components/CopyButton";
@@ -25,7 +28,7 @@ import { useAssistant, type AssistantState } from "@/lib/assistant/useAssistant"
 import { download, newTopic, putTopic } from "@/lib/assistant/workspace";
 import type { Evidence } from "@/types/assistant";
 import type { ViewProps } from "@/views/types";
-import { Companion, Portrait, type Pose } from "./Companion";
+import { Companion, Portrait, type Anchor, type Pose } from "./Companion";
 import { Attachments, Thread } from "./Thread";
 import "./assistant.css";
 
@@ -57,7 +60,7 @@ function Panel({ visible, children }: { visible: boolean; children: React.ReactN
 }
 
 type Tab = "dialogue" | "memory" | "history" | "report" | "settings";
-const tabs = { history: BookOpen, memory: BookOpen, report: FileSearch, settings: Settings2 } as const;
+const tabs = { history: History, memory: BookOpen, report: FileSearch, settings: Settings2 } as const;
 const settings = Object.keys(tabs) as (keyof typeof tabs)[];
 
 function Settings({ state, close }: { state: AssistantState; close: () => void }) {
@@ -252,6 +255,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
   const { snapshot, client } = useGateway();
   const full = view === "chat" && arg === "assistant";
   const [mini, setMini] = useState(false);
+  const anchor = useRef<Anchor | null>(null);
   const [tab, setTab] = useState<Tab>("dialogue");
   const [seed, setSeed] = useState("");
   const [preview, setPreview] = useState<Evidence>();
@@ -359,7 +363,10 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
     [client, full],
   );
   if (!visible)
-    return <Companion label={t.open} pose={pose} open={() => setMini(true)} />;
+    return <Companion label={t.open} pose={pose} open={(point) => {
+      anchor.current = point;
+      setMini(true);
+    }} />;
 
   const attachPage = () => {
     setEditing(undefined);
@@ -388,11 +395,15 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
   return (
     <section
       className={"lg-assistant " + (full ? "is-full" : "is-mini")}
+      data-pose={pose}
+      style={full || !anchor.current ? undefined : anchor.current as CSSProperties}
       role={full ? "region" : "dialog"}
       aria-label={m.chat.assistant}
     >
       <header className="lg-assistant-header">
-        <Portrait pose={pose} />
+        {state.topic?.turns.length || (full && tab !== "dialogue") ? <Portrait pose={pose} /> : (
+          <span className="lg-assistant-mark"><LiftgateMark size={23} /></span>
+        )}
         <div className="mr-auto min-w-0">
           <strong>{m.chat.assistant}</strong>
           <button
@@ -435,7 +446,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
       {full && (
         <nav className="lg-assistant-tabs">
           <button aria-pressed={tab === "dialogue"} onClick={dialogue}>
-            {t.dialogue}
+            <MessagesSquare />{t.dialogue}
           </button>
           {settings.map((name) => {
             const Icon = tabs[name];
@@ -469,7 +480,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
           </Button>
         </Note>
       )}
-      {client.demo && !full && <p className="mx-4 mt-2">{t.demo}</p>}
+      {client.demo && !full && <p className="lg-assistant-demo">{t.demo}</p>}
       <div className="lg-assistant-body">
         {full && tab === "dialogue" && <Topics state={state} show={show} tab={tab} />}
         {(!full || tab === "dialogue") && (

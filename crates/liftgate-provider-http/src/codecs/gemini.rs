@@ -1,4 +1,6 @@
 use super::*;
+use liftgate_provider_activity::{Activity, Report, project};
+use liftgate_provider_stateful::adapters::HostedWebActivity;
 
 // ============================================================================
 // 3. Google Gemini API (/v1beta/models/{model}:streamGenerateContent?alt=sse)
@@ -581,7 +583,11 @@ pub(super) async fn decode_gemini_sse(
     // Without tool context circulation, Google reports search only in grounding metadata.
     // Hold its latest summary until completion so a streamed toolCall is never counted twice.
     let mut grounding_queries = None;
-    let mut saw_search_invocation = false;
+    let mut searches = Vec::<String>::new();
+    let mut sources = None;
+    let mut code_seq = 0_u64;
+    // Gemini may restart call numbering on each HTTP step of the same turn.
+    let step = NEXT_GEMINI_CALL_SEQ.fetch_add(1, Ordering::Relaxed);
     // URL Context metadata likewise describes the whole answer: `(url, retrieved)`.
     let mut url_reads: Vec<(String, bool)> = Vec::new();
     const MAX_URL_READS: usize = 64;
@@ -633,7 +639,7 @@ pub(super) async fn decode_gemini_sse(
             .and_then(Value::as_array)
             .and_then(|a| a.first())
         {
-            if !saw_search_invocation
+            if searches.is_empty()
                 && let Some(queries) = cand
                     .pointer("/groundingMetadata/webSearchQueries")
                     .and_then(Value::as_array)
@@ -649,12 +655,15 @@ pub(super) async fn decode_gemini_sse(
                     grounding_queries = Some(queries);
                 }
             }
-            if let Some(answer) = pending_answer.as_mut()
-                && let Some(chunks) = cand
-                    .pointer("/groundingMetadata/groundingChunks")
-                    .and_then(Value::as_array)
-            {
-                answer.record_sources(chunks);
+            if let Some(chunks) = cand.pointer("/groundingMetadata/groundingChunks") {
+                if let Some(answer) = pending_answer.as_mut()
+                    && let Some(chunks) = chunks.as_array()
+                {
+                    answer.record_sources(chunks);
+                }
+                if let Some(projected) = project(chunks) {
+                    sources = Some(projected);
+                }
             }
             if let Some(metadata) = cand
                 .pointer("/urlContextMetadata/urlMetadata")
@@ -709,7 +718,23 @@ pub(super) async fn decode_gemini_sse(
                             .and_then(Value::as_str)
                             .is_some_and(|t| t.starts_with("GOOGLE_SEARCH"))
                     {
-                        saw_search_invocation = true;
+                        let id = tc
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(|id| format!("gemini-{step}-search-{id}"))
+                            .unwrap_or_else(|| {
+                                format!("gemini-{step}-search-index-{}", searches.len())
+                            });
+                        if searches.contains(&id) {
+                            continue;
+                        }
+                        if searches.len() >= 128 || id.len() > 512 {
+                            return Err(PlatformApiError::Protocol {
+                                message: "Gemini search activity exceeds the per-step limit".into(),
+                            });
+                        }
+                        searches.push(id.clone());
                         let queries = tc
                             .get("args")
                             .and_then(|a| a.get("queries"))
@@ -724,8 +749,34 @@ pub(super) async fn decode_gemini_sse(
                             })
                             .unwrap_or_default();
                         let _ = tx
-                            .send(Ok(NativeStreamEvent::WebSearch { query: queries }))
+                            .send(Ok(NativeStreamEvent::HostedWeb(
+                                HostedWebActivity::Search {
+                                    id,
+                                    query: (!queries.is_empty()).then_some(queries),
+                                },
+                                Report::Pending,
+                            )))
                             .await;
+                    }
+                    if let Some(code) = part.get("executableCode") {
+                        code_seq = code_seq.saturating_add(1);
+                        let tool = Activity::new(
+                            &format!("gemini-{step}-code-{code_seq}"),
+                            "code_execution",
+                            project(code),
+                            Report::Pending,
+                        );
+                        let _ = tx.send(Ok(NativeStreamEvent::ProviderTool(tool))).await;
+                    }
+                    if let Some(result) = part.get("codeExecutionResult") {
+                        let failed = result
+                            .get("outcome")
+                            .and_then(Value::as_str)
+                            .is_some_and(|v| v != "OUTCOME_OK");
+                        let report = Report::finished(failed, project(result));
+                        let tool =
+                            Activity::update(&format!("gemini-{step}-code-{code_seq}"), report);
+                        let _ = tx.send(Ok(NativeStreamEvent::ProviderTool(tool))).await;
                     }
                     if let Some(fc) = part.get("functionCall") {
                         if require_search {
@@ -827,37 +878,59 @@ pub(super) async fn decode_gemini_sse(
             message: "Gemini SSE stream ended before terminal finishReason".to_owned(),
         });
     };
+    // Grounding sources describe the whole answer. Do not attribute all of them to
+    // every search when Gemini made several separate calls.
+    for id in &searches {
+        let output = if searches.len() == 1 {
+            sources.take()
+        } else {
+            None
+        };
+        let event = Activity::update(id, Report::Completed(output));
+        let _ = tx.send(Ok(NativeStreamEvent::ProviderTool(event))).await;
+    }
+    let search_event = |query: String, sources| {
+        NativeStreamEvent::HostedWeb(
+            HostedWebActivity::Search {
+                id: String::new(),
+                query: (!query.is_empty()).then_some(query),
+            },
+            Report::Completed(sources),
+        )
+    };
     if let Some(answer) = pending_answer {
-        if !saw_search_invocation && grounding_queries.is_none() && answer.sources.is_empty() {
+        if searches.is_empty() && grounding_queries.is_none() && answer.sources.is_empty() {
             return Err(PlatformApiError::Protocol {
                 message: "Gemini completed without evidence of the required Google Search"
                     .to_owned(),
             });
         }
-        if !saw_search_invocation {
+        if searches.is_empty() {
             let query = grounding_queries.take().unwrap_or_default();
-            let _ = tx.send(Ok(NativeStreamEvent::WebSearch { query })).await;
+            let _ = tx.send(Ok(search_event(query, sources.take()))).await;
         }
         answer.emit(tx).await;
     }
-    let grounding_query = grounding_queries.filter(|_| !saw_search_invocation);
+    let grounding_query = grounding_queries.filter(|_| searches.is_empty());
     if !saw_tool_call && (grounding_query.is_some() || !url_reads.is_empty()) {
         let _ = tx.send(Ok(NativeStreamEvent::AnswerComplete)).await;
     }
     if let Some(query) = grounding_query {
-        let _ = tx.send(Ok(NativeStreamEvent::WebSearch { query })).await;
+        let _ = tx.send(Ok(search_event(query, sources.take()))).await;
     }
     for (url, retrieved) in url_reads {
         let event = if retrieved {
             NativeStreamEvent::HostedWeb(
-                liftgate_provider_stateful::adapters::HostedWebActivity::Fetch {
+                HostedWebActivity::Fetch {
                     id: String::new(),
                     url,
                     pattern: None,
                 },
+                Report::Completed(None),
             )
         } else {
             NativeStreamEvent::HostedFetchResult {
+                id: String::new(),
                 url,
                 content: json!({"type": "web_fetch_tool_result_error", "error_code": "url_not_accessible"}),
             }

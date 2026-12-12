@@ -148,13 +148,36 @@ impl ToolBridge {
                 }),
             };
         }
-        let is_custom = self
+        let Some(spec) = self
             .client_tools
             .iter()
-            .any(|t| t.name == name && matches!(t.kind, CanonicalToolKind::Custom { .. }));
-        let arguments_json = match (is_custom, args.get("input").and_then(Value::as_str)) {
-            (true, Some(input)) => input.to_owned(),
-            _ => args.to_string(),
+            .find(|t| t.name == name)
+            .filter(|_| self.listed.iter().any(|tool| tool.name == name))
+        else {
+            return ToolCallOutcome::Local {
+                result: DesktopMcpResult::text("Use one of the listed tools.".to_owned(), true),
+                kind: LocalReplyKind::DisabledTool,
+            };
+        };
+        let is_custom = matches!(spec.kind, CanonicalToolKind::Custom { .. });
+        let arguments_json = if is_custom {
+            let input = args.get("input").or_else(|| {
+                (name == "exec" && args.as_object().is_some_and(|m| m.len() == 1))
+                    .then(|| args.get("code"))
+                    .flatten()
+            });
+            let Some(text) = input.and_then(Value::as_str) else {
+                return ToolCallOutcome::Local {
+                    result: DesktopMcpResult::text(
+                        "Provide the tool's string input.".to_owned(),
+                        true,
+                    ),
+                    kind: LocalReplyKind::PreflightError,
+                };
+            };
+            text.to_owned()
+        } else {
+            args.to_string()
         };
         ToolCallOutcome::Client(ClientToolCall {
             call_id,
@@ -270,7 +293,7 @@ pub(crate) fn hosted_web_from_activity(act: &AgentLiveActivity) -> Option<Hosted
 }
 
 /// The bot's web search or fetch, from a transcript `tool-call` row.
-pub(crate) fn hosted_web_from_row(call: &ToolCallEntry) -> Option<HostedWebActivity> {
+pub(crate) fn hosted_web_from_row(call: &ToolCallEntry, seq: u64) -> Option<HostedWebActivity> {
     let name = call.name.trim().to_ascii_lowercase();
     let arg = |key: &str| {
         call.args
@@ -286,8 +309,7 @@ pub(crate) fn hosted_web_from_row(call: &ToolCallEntry) -> Option<HostedWebActiv
         .as_deref()
         .filter(|id| !id.trim().is_empty())
         .or_else(|| (!call.id.trim().is_empty()).then_some(call.id.as_str()))
-        .unwrap_or("hosted_web")
-        .to_owned();
+        .map_or_else(|| format!("web-row-{seq}"), str::to_owned);
     if WEB_SEARCH_TOOLS.contains(&name.as_str()) {
         return Some(HostedWebActivity::Search {
             id,

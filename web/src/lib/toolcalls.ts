@@ -6,7 +6,13 @@ import {
   guessScriptLanguage,
   normalizeLanguage,
 } from "@/lib/highlight";
-import type { ToolCallRecord, ToolCallRoute } from "@/types/telemetry";
+import type { TaskSnapshot, ToolCallRecord, ToolCallRoute } from "@/types/telemetry";
+
+/** The task keeps counters after ledger eviction. Never add static CodeMode sites to calls. */
+export function taskToolCount(task: TaskSnapshot, observed = 0): number {
+  return Math.max(observed,
+    task.client_tool_calls.length + task.native_web_searches + task.native_web_fetches + (task.zero_rtt_mcp_ops ?? 0));
+}
 
 export type ToolKind = "orchestrator" | "patch" | "shell" | "file" | "search" | "web" | "other";
 
@@ -18,12 +24,14 @@ export function routeLabel(route: ToolCallRoute): string {
   return msg().tools.route[route];
 }
 
-export type RouteGroup = "client" | "unwrapped" | "local";
+export type RouteGroup = "client" | "unwrapped" | "local" | "provider";
 
 export function routeGroup(route: ToolCallRoute): RouteGroup {
   switch (route) {
     case "client_roundtrip":
       return "client";
+    case "provider_hosted":
+      return "provider";
     case "namespace_hub":
     case "generic_dispatcher":
       return "unwrapped";
@@ -119,8 +127,9 @@ export function isFailure(rec: ToolCallRecord): boolean {
 /** How a turn's tool calls ended, for the at-a-glance pills beside each request. */
 export interface ToolOutcomeCounts {
   total: number;
-  /** Errors, script exceptions, and calls whose result never came back. */
+  /** Only explicit errors and script exceptions. */
   failed: number;
+  incomplete: number;
   /** Rejected by gateway preflight or aimed at a disabled tool. */
   rejected: number;
   /** Still waiting for the client's result. */
@@ -132,9 +141,10 @@ export function toolOutcomesByTask(
 ): ReadonlyMap<string, ToolOutcomeCounts> {
   const out = new Map<string, ToolOutcomeCounts>();
   for (const rec of records) {
-    const counts = out.get(rec.task_id) ?? { total: 0, failed: 0, rejected: 0, waiting: 0 };
+    const counts = out.get(rec.task_id) ?? { total: 0, failed: 0, incomplete: 0, rejected: 0, waiting: 0 };
     counts.total += 1;
-    if (rec.status === "error" || rec.status === "abandoned") counts.failed += 1;
+    if (rec.status === "error") counts.failed += 1;
+    else if (rec.status === "abandoned") counts.incomplete += 1;
     else if (rec.status === "preflight_rejected") counts.rejected += 1;
     else if (rec.status === "pending") counts.waiting += 1;
     out.set(rec.task_id, counts);
@@ -379,6 +389,7 @@ export interface ToolCallFilter {
   harness: string;
   kind: ToolKind | "all";
   session: string;
+  providerOnly: boolean;
   errorsOnly: boolean;
   spilledOnly: boolean;
 }
@@ -388,6 +399,7 @@ export const EMPTY_FILTER: ToolCallFilter = {
   harness: "all",
   kind: "all",
   session: "all",
+  providerOnly: false,
   errorsOnly: false,
   spilledOnly: false,
 };
@@ -398,7 +410,7 @@ export function isFilterActive(f: ToolCallFilter): boolean {
     f.harness !== "all" ||
     f.kind !== "all" ||
     f.session !== "all" ||
-    !!f.resultTask || f.errorsOnly ||
+    !!f.resultTask || f.providerOnly || f.errorsOnly ||
     f.spilledOnly
   );
 }
@@ -407,6 +419,7 @@ export function filterToolCalls(records: ToolCallRecord[], f: ToolCallFilter): T
   const q = f.query.trim().toLowerCase();
   return records.filter((rec) => {
     if (f.resultTask && rec.result_task_id !== f.resultTask) return false;
+    if (f.providerOnly && rec.route !== "provider_hosted") return false;
     if (f.errorsOnly && !isFailure(rec)) return false;
     if (f.spilledOnly && !rec.output_spilled) return false;
     if (f.harness !== "all" && rec.harness_profile !== f.harness) return false;

@@ -387,15 +387,15 @@ impl ActiveTaskGuard {
                 );
                 return None;
             };
-            let tool_calls = if error.is_some() || tool_errors > 0 {
-                guard.tool_calls.details_for_task(
-                    &self.task_id,
-                    MAX_FAILURE_TOOL_CALLS,
-                    MAX_FAILURE_TOOL_CALL_BYTES,
-                )
-            } else {
-                (Vec::new(), false)
-            };
+            // Client tools are in the conversation. A provider's private tools otherwise
+            // disappear as soon as the in-memory ledger rolls over.
+            guard.tool_calls.finish_provider_calls(&self.task_id);
+            let tool_calls = guard.tool_calls.details_for_task(
+                &self.task_id,
+                MAX_FAILURE_TOOL_CALLS,
+                MAX_FAILURE_TOOL_CALL_BYTES,
+                error.is_none() && tool_errors == 0,
+            );
             // Reserved now, in completion order; the blocking writer may finish later.
             (
                 slot,

@@ -118,4 +118,75 @@ async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
             .as_ref()
             .is_some_and(|r| r.result_json.contains("[workspace]"))
     );
+
+    // The next turn settles before its assistant row reaches the watch. It must recover
+    // that message once, without re-sending the user message or starting another bot.
+    mock.reply([Reply::TranscriptOnly("Recovered reply.".into())]);
+    let (status, third) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model": "grok-bot-auto",
+            "previous_response_id": second["id"],
+            "input": "And then?",
+            "tools": tools,
+            "stream": false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{third}");
+    assert_eq!(
+        third["output"]
+            .to_string()
+            .matches("Recovered reply.")
+            .count(),
+        1,
+        "{third}"
+    );
+    assert_eq!(mock.bots_created(), 1);
+    assert_eq!(mock.sent().len(), 2);
+
+    // A bot without the desktop plugin replies with text and two adjacent XML calls.
+    // In the first call the JS contains literal newlines and unescaped regex quotes.
+    let xml = MockGrokBot::start().await;
+    xml.without_plugins();
+    xml.reply([Reply::XmlReply { first: "准备检查。".into(), template:r#"我来看看。<agy_tool_call_$nonce>
+{"name":"exec","arguments":{"code":"const rows = await tools.read_file({path:'a'});
+text(rows.match(/"[a-z_]+":/g).join('\\n'));"}}
+</agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"b"}}</agy_tool_call_$nonce>"#.into()}]);
+    let (router, _) = build_test_router(grok_bot_registry(&[("grok-bot", &xml)]), None);
+    let (status, turn) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto","input":"Read two files","stream":false,
+            "tools":[{"type":"custom","name":"exec","format":{"type":"text"}}, tools[0]],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{turn}");
+    let output = turn["output"].to_string();
+    assert!(
+        output.contains("准备检查。")
+            && output.matches("我来看看。").count() == 1
+            && !output.contains("agy_tool_call"),
+        "{turn}"
+    );
+    let calls: Vec<_> = turn["output"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|i| i["type"] == "function_call" || i["type"] == "custom_tool_call")
+        .collect();
+    let [exec, read] = calls.as_slice() else {
+        panic!("expected exactly two tool calls in {turn}");
+    };
+    assert_eq!(exec["name"], "exec");
+    assert_eq!(
+        exec["input"],
+        r#"const rows = await tools.read_file({path:'a'});
+text(rows.match(/"[a-z_]+":/g).join('\n'));"#
+    );
+    assert_eq!(read["name"], "read_file");
+    assert_eq!(read["arguments"], r#"{"path":"b"}"#);
 }

@@ -4,6 +4,7 @@ import {
   CircleAlert,
   CircleDollarSign,
   Timer,
+  RefreshCw,
   FlaskConical,
   Gauge,
   Layers,
@@ -65,6 +66,7 @@ const RoutingView = React.lazy(() => import("@/views/Routing").then((m) => ({ de
 const OptimizationView = React.lazy(() => import("@/views/Optimization").then((m) => ({ default: m.OptimizationView })));
 const ProvidersView = React.lazy(() => import("@/views/Providers").then((m) => ({ default: m.ProvidersView })));
 const ProxiesView = React.lazy(() => import("@/views/Proxies").then((m) => ({ default: m.ProxiesView })));
+const UpdatesView = React.lazy(() => import("@/components/AutoUpdateCard").then((m) => ({ default: m.AutoUpdateCard })));
 const SessionsView = React.lazy(() => import("@/views/Sessions").then((m) => ({ default: m.SessionsView })));
 const ToolCallsView = React.lazy(() => import("@/views/ToolCalls").then((m) => ({ default: m.ToolCallsView })));
 const SchedulerView = React.lazy(() => import("@/views/Scheduler").then((m) => ({ default: m.SchedulerView })));
@@ -101,6 +103,7 @@ const NAV: ReadonlyArray<{ group: "use" | "observe" | "infra"; items: ReadonlyAr
       { id: "providers", icon: Network },
       { id: "routing", icon: Route },
       { id: "connect", icon: PlugZap },
+      { id: "updates", icon: RefreshCw },
       { id: "optimization", icon: SlidersHorizontal },
       { id: "sessions", icon: Layers },
     ],
@@ -337,15 +340,16 @@ export function App(): React.JSX.Element {
           <PageLoads value={setLoads}>
             <React.Suspense key={page} fallback={<PageSkeleton />}>
               {inProviders && <ProviderTabs view={view} arg={arg} navigate={navigate} />}
-              {view === "chat" && arg !== "assistant" && <ChatView arg={arg} navigate={navigate} />}
+              {view === "chat" && arg !== "assistant" && <ChatView key={arg?.startsWith("instance:") ? arg : "chat"} arg={arg} navigate={navigate} />}
               {view === "overview" && <OverviewView arg={arg} navigate={navigate} />}
               {view === "live" && <LiveView arg={arg} navigate={navigate} />}
-              {view === "scheduler" && <SchedulerView />}
+              {view === "scheduler" && <SchedulerView key={arg} arg={arg} navigate={navigate} />}
               {view === "usage" && <UsageView arg={arg} navigate={navigate} />}
               {view === "tools" && <ToolCallsView arg={arg} navigate={navigate} />}
               {view === "catalog" && <CatalogView arg={arg} navigate={navigate} />}
               {view === "context" && <ContextView arg={arg} navigate={navigate} />}
               {view === "cache" && <CacheView arg={arg} navigate={navigate} />}
+              {view === "updates" && <UpdatesView onOpenScheduler={() => navigate("scheduler", "auto-update")} />}
               {view === "sessions" && <SessionsView arg={arg} navigate={navigate} />}
               {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
               {view === "proxies" && <ProxiesView />}

@@ -65,21 +65,17 @@ impl ChildGroupSupervisor for ServerProcessGroupSupervisor {
 #[must_use]
 pub fn evaluate_idle_gate(
     state_paths: &StatePaths,
-    live_client: &LiveAcpClient,
+    live_client: Option<&LiveAcpClient>,
     pool: &SessionPool,
     telemetry: &TelemetryHub,
     empty_pool_cooldown_ms: u64,
     warm_pool_cooldown_ms: u64,
 ) -> IdleGateEvaluation {
-    let (metrics, _, _, _) = telemetry.snapshot_tasks();
-    if metrics.active_requests > 0 {
-        return IdleGateEvaluation::Busy(format!(
-            "{} active HTTP turn(s) in flight",
-            metrics.active_requests
-        ));
+    let active = telemetry.active_request_count();
+    if active > 0 {
+        return IdleGateEvaluation::Busy(format!("{active} active HTTP turn(s) in flight"));
     }
-    let (rpc_in_flight, prompt_streams) = live_client.active_activity_counts();
-    if rpc_in_flight > 0 || prompt_streams > 0 {
+    if live_client.is_some_and(|client| client.active_activity_counts() != (0, 0)) {
         return IdleGateEvaluation::Busy("active ACP session stream".to_owned());
     }
     let (active_leases, idle_sessions) = pool.idle_and_active_counts();
@@ -350,6 +346,11 @@ impl UpdateJob for ScheduledFleet {
     fn refresh_period(&self) -> Option<u32> {
         let mut fleet = self.fleet.try_lock().ok()?;
         let period = fleet.refresh(&self.backend, self.overrides, &self.opts);
+        // Settings may stay unchanged for hours while the gateway becomes busy or idle.
+        let gate = self.backend.evaluate_idle_gate(&self.opts);
+        self.backend
+            .telemetry
+            .update_fleet_idle_status(gate.busy_reason());
         Some(delay_secs(Duration::from_secs(period)))
     }
 
@@ -405,7 +406,7 @@ fn apply_fleet_change(state_paths: &StatePaths, change: &FleetChange) -> Result<
 
 pub(crate) fn scheduled_fleet(
     state_paths: StatePaths,
-    live_client: Arc<LiveAcpClient>,
+    live_client: Option<Arc<LiveAcpClient>>,
     pool: Arc<SessionPool>,
     telemetry: Arc<TelemetryHub>,
     overrides: AutoUpdateCliOverrides,
@@ -466,7 +467,7 @@ struct CoreFleetUpdateBackend {
     state_paths: StatePaths,
     settings_file: PathBuf,
     ledger_file: PathBuf,
-    live_client: Arc<LiveAcpClient>,
+    live_client: Option<Arc<LiveAcpClient>>,
     pool: Arc<SessionPool>,
     telemetry: Arc<TelemetryHub>,
     supervisor: ServerProcessGroupSupervisor,
@@ -489,13 +490,15 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
     }
 
     fn sync_agy_auto_update_flag(&self, enabled: bool) {
-        self.live_client.set_auto_update_enabled(enabled);
+        if let Some(client) = &self.live_client {
+            client.set_auto_update_enabled(enabled);
+        }
     }
 
     fn evaluate_idle_gate(&self, opts: &FleetAutoUpdateOptions) -> IdleGateEvaluation {
         evaluate_idle_gate(
             &self.state_paths,
-            &self.live_client,
+            self.live_client.as_deref(),
             &self.pool,
             &self.telemetry,
             opts.empty_pool_cooldown_ms,
@@ -530,7 +533,7 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
     ) -> (SingleTargetRunResult, Option<PathBuf>) {
         execute_idle_lg_pass(
             &self.state_paths,
-            &self.live_client,
+            self.live_client.as_deref(),
             &self.pool,
             &self.telemetry,
             opts,
@@ -539,14 +542,17 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
     }
 
     async fn run_idle_agy_pass(&self, opts: &FleetAutoUpdateOptions) -> SingleTargetRunResult {
-        execute_idle_agy_pass(
-            &self.state_paths,
-            &self.live_client,
-            &self.pool,
-            &self.telemetry,
-            opts,
-        )
-        .await
+        let Some(client) = &self.live_client else {
+            return SingleTargetRunResult {
+                target: AutoUpdateTarget::Agy,
+                status: AutoUpdateLastOutcome::NotInstalled,
+                previous_version: None,
+                current_version: None,
+                latest_version: None,
+                note: "Gateway started without agy".to_owned(),
+            };
+        };
+        execute_idle_agy_pass(&self.state_paths, client, &self.pool, &self.telemetry, opts).await
     }
 
     fn handoff_self_upgrade(
@@ -755,9 +761,9 @@ async fn run_manual_agy_target(
 
 async fn execute_idle_lg_pass(
     state_paths: &StatePaths,
-    live_client: &Arc<LiveAcpClient>,
-    pool: &Arc<SessionPool>,
-    telemetry: &Arc<TelemetryHub>,
+    live_client: Option<&LiveAcpClient>,
+    pool: &SessionPool,
+    telemetry: &TelemetryHub,
     opts: &FleetAutoUpdateOptions,
 ) -> (SingleTargetRunResult, Option<PathBuf>) {
     let cur_ver = env!("CARGO_PKG_VERSION").to_owned();
@@ -786,21 +792,14 @@ async fn execute_idle_lg_pass(
         ..UpgradeArgs::default()
     };
 
-    let paths_ref = state_paths.clone();
-    let client_ref = Arc::clone(live_client);
-    let pool_ref = Arc::clone(pool);
-    let tel_ref = Arc::clone(telemetry);
-    let empty_cd = opts.empty_pool_cooldown_ms;
-    let warm_cd = opts.warm_pool_cooldown_ms;
-
-    match upgrade::stage_and_install_upgrade_if_idle(&paths_ref, &upg_args, &current_exe, || {
+    match upgrade::stage_and_install_upgrade_if_idle(state_paths, &upg_args, &current_exe, || {
         evaluate_idle_gate(
-            &paths_ref,
-            &client_ref,
-            &pool_ref,
-            &tel_ref,
-            empty_cd,
-            warm_cd,
+            state_paths,
+            live_client,
+            pool,
+            telemetry,
+            opts.empty_pool_cooldown_ms,
+            opts.warm_pool_cooldown_ms,
         )
         .is_idle()
     })
@@ -1004,7 +1003,7 @@ async fn execute_idle_agy_pass(
         move || {
             evaluate_idle_gate(
                 &paths_ref,
-                &client_ref,
+                Some(&client_ref),
                 &pool_ref,
                 &tel_ref,
                 empty_cd,

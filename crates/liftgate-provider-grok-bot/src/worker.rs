@@ -272,7 +272,7 @@ impl Worker {
             fingerprint: ctx.fingerprint,
             tools: Arc::clone(&ctx.tools),
             message_id,
-            baseline_seq: session.transcript_seq,
+            transcript: session.transcript,
             previews: session.previews,
             turns: session.turns,
             ephemeral: false,
@@ -326,7 +326,10 @@ impl Worker {
             fingerprint: ctx.fingerprint,
             tools: Arc::clone(&ctx.tools),
             message_id,
-            baseline_seq,
+            transcript: crate::warm::TranscriptPosition {
+                seq: baseline_seq,
+                ..Default::default()
+            },
             previews: Previews::default(),
             turns: 0,
             ephemeral: req.ephemeral,

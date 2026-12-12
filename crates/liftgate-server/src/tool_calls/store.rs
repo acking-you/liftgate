@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_provider_activity::{Activity, Report};
 
 pub(super) struct ToolCallEntry {
     pub(super) key: String,
@@ -41,6 +42,36 @@ pub(super) fn call_key(call_id: &str) -> &str {
         .unwrap_or(key)
 }
 
+/// Extract from the forwarded script, before preview clipping. Keep scanning
+/// work and the space in each telemetry row bounded independently of user code.
+fn nested_tool_sites(input: &str) -> std::collections::BTreeMap<String, u32> {
+    let mut counts = std::collections::BTreeMap::<String, u32>::new();
+    if input.len() > 256 * 1024 || !input.contains("tools") {
+        return counts;
+    }
+    let object = input
+        .trim_start()
+        .starts_with('{')
+        .then(|| serde_json::from_str::<serde_json::Value>(input).ok())
+        .flatten();
+    let script = object
+        .as_ref()
+        .and_then(|obj| {
+            ["code", "input", "script"]
+                .into_iter()
+                .find_map(|key| obj.get(key)?.as_str())
+        })
+        .unwrap_or(input);
+    liftgate_codemode_js::for_each_tool_call(script, |name| {
+        if let Some(n) = counts.get_mut(name) {
+            *n = n.saturating_add(1);
+        } else if counts.len() < 24 {
+            counts.insert(name.to_owned(), 1);
+        }
+    });
+    counts
+}
+
 impl ToolCallEntry {
     fn measure(&mut self) {
         let record = &self.record;
@@ -79,6 +110,13 @@ impl ToolCallEntry {
             .saturating_add(self.forwarded_output.as_deref().map_or(0, str::len))
             .saturating_add(self.record.input_preview.len())
             .saturating_add(self.record.output_preview.len())
+            .saturating_add(
+                record
+                    .nested_tool_sites
+                    .keys()
+                    .map(|name| name.len() + 48)
+                    .sum::<usize>(),
+            )
             .saturating_add(labels)
             .saturating_add(blocks);
     }
@@ -226,11 +264,15 @@ impl ToolCallStore {
         task_id: &str,
         max_entries: usize,
         byte_budget: usize,
+        hosted_only: bool,
     ) -> (Vec<ToolCallDetail>, bool) {
         let mut out = Vec::new();
         let mut used = 0_usize;
         let mut truncated = false;
-        for entry in self.entries.iter().filter(|e| e.belongs_to(task_id)) {
+        for entry in self.entries.iter().filter(|e| {
+            (!hosted_only || e.record.route == ToolCallRoute::ProviderHosted)
+                && e.belongs_to(task_id)
+        }) {
             let next = used.saturating_add(entry.retained_bytes);
             if out.len() >= max_entries || next > byte_budget {
                 truncated = true;
@@ -375,6 +417,13 @@ impl ToolCallStore {
                 wire_tool_name: cap_label(wire_tool_name),
                 client_tool_name: client_tool_name.map(cap_label),
                 is_orchestrator,
+                nested_tool_sites: if is_orchestrator
+                    && !matches!(code_language.as_deref(), Some("py" | "sh"))
+                {
+                    nested_tool_sites(client_arguments.as_deref().unwrap_or(&wire_arguments))
+                } else {
+                    Default::default()
+                },
                 code_language: code_language.map(cap_label),
                 status: ToolCallStatus::Pending,
                 error_kind: None,
@@ -418,6 +467,140 @@ impl ToolCallStore {
         self.evict_over_budget();
     }
 
+    /// Upserts one provider call. Sparse result frames cannot create a call (e.g. a trailing
+    /// MCP reply after resuming ACP). A repeated terminal frame never counts as another error.
+    pub(crate) fn observe_provider(
+        &mut self,
+        ctx: &ToolCallTaskContext,
+        next_step: impl FnOnce() -> u32,
+        call_id: String,
+        activity: Activity,
+        now_ms: u64,
+    ) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
+        let Activity {
+            name,
+            arguments,
+            report,
+            ..
+        } = activity;
+        let fresh = self.entry(&call_id).is_none();
+        let before = self.revision;
+        if fresh {
+            if name.is_empty() {
+                return false;
+            }
+            self.begin(
+                ctx,
+                next_step(),
+                ToolCallStart {
+                    call_id: call_id.clone(),
+                    route: ToolCallRoute::ProviderHosted,
+                    wire_tool_name: name,
+                    client_tool_name: None,
+                    is_orchestrator: false,
+                    code_language: None,
+                    wire_arguments: arguments.unwrap_or_else(|| "{}".into()),
+                    client_arguments: None,
+                    v4a_auto_repaired: false,
+                },
+                now_ms,
+            );
+        } else if let Some(entry) = self.entry(&call_id) {
+            if entry.record.route != ToolCallRoute::ProviderHosted
+                || entry.record.task_id != ctx.task_id
+                || entry.record.status == ToolCallStatus::Abandoned
+            {
+                return false;
+            }
+            // A Responses added item may still be called a search before its action
+            // reveals an open_page. A sparse update must not erase richer arguments.
+            let pending = entry.record.status == ToolCallStatus::Pending;
+            let rename = pending && !name.is_empty() && name != entry.record.wire_tool_name;
+            let input = arguments.filter(|input| {
+                !input.is_empty()
+                    && input != "{}"
+                    && input != &entry.wire_arguments
+                    && (pending || entry.wire_arguments == "{}")
+            });
+            if rename || input.is_some() {
+                let replacement = input
+                    .as_deref()
+                    .map(|v| self.clip(v, "provider tool arguments"));
+                let revision = self.bump();
+                if let Some(entry) = self.entry_mut(&call_id) {
+                    let old_bytes = entry.retained_bytes;
+                    if rename {
+                        entry.record.wire_tool_name = cap_label(name);
+                    }
+                    if let Some((input, (stored, cut))) = input.zip(replacement) {
+                        entry.record.input_preview = preview(&input);
+                        entry.record.input_bytes = input.len();
+                        entry.record.input_tokens_est = estimate_tokens(input.len());
+                        entry.wire_arguments = stored;
+                        entry.input_truncated = cut;
+                    }
+                    entry.record.revision = revision;
+                    entry.measure();
+                    let new_bytes = entry.retained_bytes;
+                    self.stored_bytes = self
+                        .stored_bytes
+                        .saturating_sub(old_bytes)
+                        .saturating_add(new_bytes);
+                    self.evict_over_budget();
+                }
+            }
+        }
+        let Some(entry) = self.entry(&call_id) else {
+            return self.revision != before;
+        };
+        let (status, text) = match report {
+            Report::Pending => return self.revision != before,
+            Report::Progress(text) => (ToolCallStatus::Pending, Some(text)),
+            Report::Completed(text) => (ToolCallStatus::Ok, text),
+            Report::Failed(text) => (ToolCallStatus::Error, text),
+        };
+        // A replay can add previously absent results. Never complete or report a
+        // failure twice, or revert a terminal status to pending.
+        if entry.record.status != ToolCallStatus::Pending
+            && !(entry.record.status == ToolCallStatus::Ok
+                && status == ToolCallStatus::Ok
+                && text
+                    .as_ref()
+                    .is_some_and(|s| s.len() > entry.record.output_bytes))
+        {
+            return self.revision != before;
+        }
+        let error = (status == ToolCallStatus::Error).then_some(ToolCallErrorKind::ToolError);
+        let outcome = ToolCallOutcome::local(text.unwrap_or_default(), status, error);
+        self.complete(&call_id, &ctx.task_id, outcome, now_ms);
+        // Completion-only notifications carry no start time. Do not invent a 0 ms latency.
+        if fresh && let Some(entry) = self.entry_mut(&call_id) {
+            entry.record.duration_ms = None;
+        }
+        self.revision != before
+    }
+
+    /// Provider tools never wait for a result on another turn.
+    pub(crate) fn finish_provider_calls(&mut self, task_id: &str) {
+        if self.pending == 0 {
+            return;
+        }
+        for entry in &mut self.entries {
+            if entry.record.route == ToolCallRoute::ProviderHosted
+                && entry.record.status == ToolCallStatus::Pending
+                && entry.record.task_id == task_id
+            {
+                self.revision = self.revision.saturating_add(1);
+                entry.record.revision = self.revision;
+                entry.record.status = ToolCallStatus::Abandoned;
+                self.pending = self.pending.saturating_sub(1);
+            }
+        }
+    }
+
     /// Completes the call identified by `call_id` (any `call_` / `toolu_` prefix). Completing an
     /// already finished call replaces its output, so a richer completion can refine a raw one.
     pub fn complete(
@@ -437,7 +620,11 @@ impl ToolCallStore {
             return false;
         };
         let was_pending = entry.record.status == ToolCallStatus::Pending;
-        entry.record.result_task_id = Some(capped_label(result_task_id));
+        let hosted = entry.record.route == ToolCallRoute::ProviderHosted;
+        let terminal = outcome.status != ToolCallStatus::Pending;
+        if terminal {
+            entry.record.result_task_id = Some(capped_label(result_task_id));
+        }
         let ToolCallOutcome {
             mut status,
             mut error_kind,
@@ -450,12 +637,20 @@ impl ToolCallStore {
         } = outcome;
         let (fwd_stored, fwd_bytes, fwd_cut) =
             Self::clip_forwarded(max_field, &text, forwarded_output.as_deref(), spilled);
-        let (stored_text, cut) = if text.len() <= max_field {
-            (text, false)
+        // ACP may send content and its final status in two separate notifications.
+        let (stored_text, cut, raw_bytes) = if hosted
+            && text.is_empty()
+            && let [ToolOutputBlock::Text { text: prior, bytes }] =
+                entry.output_blocks.as_mut_slice()
+        {
+            (std::mem::take(prior), entry.output_truncated, *bytes)
+        } else if text.len() <= max_field {
+            (text, false, raw_bytes)
         } else {
             (
                 truncate_head_tail_lines(&text, max_field, "tool call output"),
                 true,
+                raw_bytes,
             )
         };
         if status == ToolCallStatus::Ok
@@ -477,7 +672,7 @@ impl ToolCallStore {
         entry.record.error_kind = error_kind;
         entry.record.output_sanitized = sanitized;
         entry.record.output_spilled |= spilled;
-        if was_pending || entry.record.duration_ms.is_none() {
+        if terminal && (was_pending || (!hosted && entry.record.duration_ms.is_none())) {
             entry.record.duration_ms = Some(now_ms.saturating_sub(entry.record.started_at_unix_ms));
         }
         entry.record.output_bytes = output_bytes;
@@ -540,7 +735,7 @@ impl ToolCallStore {
             .stored_bytes
             .saturating_sub(before)
             .saturating_add(after);
-        if was_pending {
+        if terminal && was_pending {
             self.pending = self.pending.saturating_sub(1);
         }
         if let Some(flush) = flush {
@@ -551,10 +746,11 @@ impl ToolCallStore {
         true
     }
 
-    /// `Some(true)` while the call awaits its result, `Some(false)` once finished, `None` if unknown.
+    /// `Some(true)` while a client call awaits its result, `Some(false)` once finished, `None` if unknown.
     #[must_use]
     pub fn is_pending(&self, call_id: &str) -> Option<bool> {
         self.entry(call_key(call_id))
+            .filter(|e| e.record.route != ToolCallRoute::ProviderHosted)
             .map(|e| e.record.status == ToolCallStatus::Pending)
     }
 
