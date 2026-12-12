@@ -4,6 +4,7 @@
 
 mod bridge;
 mod harness;
+mod output;
 mod tools;
 
 use std::{

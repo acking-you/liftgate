@@ -10,15 +10,9 @@ use liftgate_process_group::{ProcessGroupGuard, configure_command_group};
 use liftgate_state_file::{create_private_dir_all, write_json_private, write_private};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::Command,
-};
+use tokio::{io::AsyncWriteExt, process::Command};
 
-use crate::{Assistant, Events, Failure, bridge::Relay};
-
-const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
-const MAX_ANSWER: usize = 256 * 1024;
+use crate::{Assistant, Events, Failure, bridge::Relay, output::Output};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -214,9 +208,8 @@ fn command(
             } else {
                 let names = liftgate_api_catalog::operations()
                     .iter()
-                    .map(|op| op.tool_name())
-                    .filter(|name| crate::tools::allowed(name))
-                    .map(|name| format!("lg_{name}"))
+                    .filter(|op| crate::tools::permitted(op))
+                    .map(|op| format!("lg_{}{}", liftgate_api_catalog::TOOL_PREFIX, op.id))
                     .collect::<Vec<_>>()
                     .join(",");
                 cmd.env(omp::OMP_EPHEMERAL_API_KEY_ENV, token)
@@ -311,7 +304,7 @@ tool_timeout_sec = 120
     // Only allow the reviewed proposal calls through the noninteractive CLI.
     // The relay still blocks until the operator approves the exact operation.
     for op in liftgate_api_catalog::operations() {
-        if op.kind != liftgate_api_catalog::Kind::Read && crate::tools::allowed(&op.tool_name()) {
+        if op.kind != liftgate_api_catalog::Kind::Read && crate::tools::permitted(op) {
             config.push_str(&format!(
                 "\n[mcp_servers.liftgate.tools.{}]\napproval_mode = \"approve\"\n",
                 op.tool_name()
@@ -348,73 +341,12 @@ pub(super) async fn run(
         input.shutdown().await?;
         Ok::<_, Failure>(())
     };
-    let reader = async {
-        // One total cap bounds even an unterminated JSON line.
-        let mut output = BufReader::new(stdout.take(MAX_OUTPUT + 1));
-        let mut line = Vec::new();
-        let mut answered = false;
-        let mut total = 0;
-        let mut bytes = 0;
-        loop {
-            line.clear();
-            let read = output.read_until(b'\n', &mut line).await?;
-            if read == 0 {
-                break;
-            }
-            total += read as u64;
-            if total > MAX_OUTPUT {
-                return Err(Failure::Limit);
-            }
-            let Ok(record) = serde_json::from_slice::<Value>(&line) else {
-                continue;
-            };
-            let texts = match (harness, record.get("type").and_then(Value::as_str)) {
-                (Harness::Codex, Some("item.completed"))
-                    if record.pointer("/item/type").and_then(Value::as_str)
-                        == Some("agent_message") =>
-                {
-                    record.pointer("/item/text").into_iter().collect::<Vec<_>>()
-                }
-                (Harness::Opencode, Some("text")) => {
-                    record.pointer("/part/text").into_iter().collect()
-                }
-                (Harness::Pi | Harness::Omp, Some("message_end"))
-                    if record.pointer("/message/role").and_then(Value::as_str)
-                        == Some("assistant") =>
-                {
-                    record
-                        .pointer("/message/content")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
-                        .filter_map(|part| part.get("text"))
-                        .collect()
-                }
-                _ => Vec::new(),
-            };
-            for text in texts
-                .into_iter()
-                .filter_map(Value::as_str)
-                .filter(|t| !t.is_empty())
-            {
-                bytes += text.len();
-                if bytes > MAX_ANSWER {
-                    return Err(Failure::Limit);
-                }
-                if !relay.ready() {
-                    return Err(Failure::NoTools);
-                }
-                let safe = relay.clean(text, &workspace.0);
-                events
-                    .send(json!({"kind":"text","text":safe}))
-                    .await
-                    .map_err(|_| Failure::Closed)?;
-                answered = true;
-            }
-        }
-        Ok::<_, Failure>(answered)
-    };
+    let reader = Output {
+        relay: &relay,
+        home: &workspace.0,
+        events,
+    }
+    .read(harness, stdout);
     let ((), answered) = tokio::try_join!(writer, reader)?;
     let success = child.wait().await?.success();
     drop(group);

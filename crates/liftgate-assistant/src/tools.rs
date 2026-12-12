@@ -1,6 +1,10 @@
 //! Filter both discovery and execution, with a one-shot decision for the exact proposed
 //! operation. The child sees the outcome, never the approval handle.
-use std::{sync::atomic::Ordering, time::Duration};
+use std::{
+    io::{self, Write},
+    sync::atomic::Ordering,
+    time::Duration,
+};
 
 use axum::{
     Json,
@@ -18,9 +22,41 @@ use crate::{Pending, bridge::Context};
 const REVIEW_LIMIT: Duration = Duration::from_secs(90);
 const MAX_READ: usize = 2 * 1024 * 1024;
 
+// The same serialization limit applies whether we keep a result for MCP or
+// just measure a proposal. Stop at the limit without allocating a full copy.
+struct Limited<W> {
+    remaining: usize,
+    output: W,
+}
+
+impl<W: Write> Write for Limited<W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.remaining {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        let written = self.output.write(bytes)?;
+        self.remaining -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
+    }
+}
+
+fn bounded_json<W: Write>(value: &Value, remaining: usize, output: W) -> Option<W> {
+    let mut writer = Limited { remaining, output };
+    serde_json::to_writer(&mut writer, value).ok()?;
+    Some(writer.output)
+}
+
 pub(super) fn allowed(name: &str) -> bool {
-    by_tool(name).is_some_and(|op| {
-        matches!(
+    by_tool(name).is_some_and(permitted)
+}
+
+pub(super) fn permitted(op: &Operation) -> bool {
+    op.tool
+        && matches!(
             op.id,
             "routes_list"
                 | "route_get"
@@ -49,7 +85,6 @@ pub(super) fn allowed(name: &str) -> bool {
                 | "trace_get"
                 | "traces_stats"
         )
-    })
 }
 
 fn denied(message: &Value, reason: &str) -> Response {
@@ -64,8 +99,7 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
         .and_then(Value::as_str)
         .unwrap_or_default();
     if method == "tools/list" {
-        let mut list = liftgate_mcp_gateway::tools();
-        list.retain(|t| t.get("name").and_then(Value::as_str).is_some_and(allowed));
+        let mut list = liftgate_mcp_gateway::tools_matching(permitted);
         for tool in &mut list {
             let tool_name_is_routing = tool
                 .get("name")
@@ -111,21 +145,19 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
         .pointer("/params/name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(op) = by_tool(name).filter(|_| allowed(name)) else {
+    let Some(op) = by_tool(name).filter(|op| permitted(op)) else {
         return denied(
             message,
             "This operation is not available to the dashboard assistant",
         );
     };
-    let args = message
-        .pointer("/params/arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
     let (status, result) = if op.kind == Kind::Read {
         let _ = ctx.events.try_send(json!({"kind":"tool","tool":op.id}));
-        execute(ctx, &call, None).await
+        execute(ctx, &call, Kind::Read, None).await
     } else {
-        review(ctx, op, &args, &call).await
+        let empty = json!({});
+        let args = message.pointer("/params/arguments").unwrap_or(&empty);
+        review(ctx, op, args, &call).await
     };
     // The server can include context about a local file on a failed call. Keep
     // that on the dashboard. Validation and graph conflicts are pure data.
@@ -134,12 +166,11 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
     } else {
         project(op.id, result)
     };
-    let body = value.to_string();
-    if body.len() > 384 * 1024 {
-        return Json(call.finish(413, br#"{"error":"Narrow this request; answer too large"}"#))
-            .into_response();
-    }
-    Json(call.finish(status, body.as_bytes())).into_response()
+    let Some(body) = bounded_json(&value, 384 * 1024, Vec::new()) else {
+        let (code, summary) = omitted(op.kind, status);
+        return Json(call.finish(code, summary.to_string().as_bytes())).into_response();
+    };
+    Json(call.finish(status, &body)).into_response()
 }
 
 /// Only project the fields needed by the assistant. In particular provider profiles
@@ -172,7 +203,25 @@ fn project(id: &str, mut value: Value) -> Value {
     value
 }
 
-async fn execute(ctx: &Context, call: &ApiCall, version: Option<u64>) -> (u16, Value) {
+// A successful write may return the whole price book or routing draft. Its
+// response can exceed either limit after the change has already taken effect.
+// Preserve the outcome so a client never retries a write to get a smaller reply.
+fn omitted(kind: Kind, status: u16) -> (u16, Value) {
+    if kind != Kind::Read && (200..300).contains(&status) {
+        return (
+            status,
+            json!({"status":status,"awaiting_review":status == 202,
+            "message":"Details omitted. Check the dashboard and do not repeat the operation."}),
+        );
+    }
+    let code = if status >= 400 { status } else { 413 };
+    (
+        code,
+        json!({"error":"Response unavailable. Narrow the request or check the dashboard."}),
+    )
+}
+
+async fn execute(ctx: &Context, call: &ApiCall, kind: Kind, version: Option<u64>) -> (u16, Value) {
     let response = ctx
         .forward(
             call.method.as_str(),
@@ -182,14 +231,13 @@ async fn execute(ctx: &Context, call: &ApiCall, version: Option<u64>) -> (u16, V
         )
         .await;
     let status = response.status().as_u16();
-    let Ok(bytes) = to_bytes(response.into_body(), MAX_READ).await else {
-        return (
-            502,
-            json!({"error":"Response too large. Verify before retrying."}),
-        );
-    };
-    let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({"status":status}));
-    (status, value)
+    match to_bytes(response.into_body(), MAX_READ).await {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(value) => (status, value),
+            Err(_) => omitted(kind, status),
+        },
+        Err(_) => omitted(kind, status),
+    }
 }
 
 async fn read(ctx: &Context, id: &str, args: Value) -> Option<Value> {
@@ -199,7 +247,7 @@ async fn read(ctx: &Context, id: &str, args: Value) -> Option<Value> {
     else {
         return None;
     };
-    let (status, value) = execute(ctx, &call, None).await;
+    let (status, value) = execute(ctx, &call, Kind::Read, None).await;
     (status == 200).then(|| project(id, value))
 }
 
@@ -258,7 +306,9 @@ async fn review(ctx: &Context, op: &Operation, args: &Value, call: &ApiCall) -> 
             json!({"error":"Could not verify current state. No change made."}),
         );
     };
-    if before.to_string().len() > 96 * 1024 || args.to_string().len() > 48 * 1024 {
+    if bounded_json(&before, 96 * 1024, io::sink()).is_none()
+        || bounded_json(args, 48 * 1024, io::sink()).is_none()
+    {
         return (
             413,
             json!({"error":"Proposal too large. Split into smaller changes."}),
@@ -309,7 +359,7 @@ async fn review(ctx: &Context, op: &Operation, args: &Value, call: &ApiCall) -> 
             .get("version")
             .or_else(|| before.get("revision"))
             .and_then(Value::as_u64);
-        execute(ctx, call, version).await
+        execute(ctx, call, op.kind, version).await
     };
     let after = if (200..300).contains(&status) && op.kind == Kind::Immediate {
         snapshot(ctx, op, args).await

@@ -100,9 +100,15 @@ impl Relay {
         self.state.ready.load(Ordering::Acquire)
     }
 
-    pub fn clean(&self, text: &str, home: &Path) -> String {
-        text.replace(&self.state.token, "[redacted]")
-            .replace(home.to_string_lossy().as_ref(), "[workspace]")
+    pub fn clean(&self, mut text: String, home: &Path) -> String {
+        let home = home.to_string_lossy();
+        if text.contains(&self.state.token) {
+            text = text.replace(&self.state.token, "[redacted]");
+        }
+        if text.contains(home.as_ref()) {
+            text = text.replace(home.as_ref(), "[workspace]");
+        }
+        text
     }
 }
 
