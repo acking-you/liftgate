@@ -432,6 +432,7 @@ export type CliInstallFailure =
   | { kind: "spawn" }
   | { kind: "exited"; code?: number | null }
   | { kind: "timed_out" }
+  | { kind: "lost" }
   | { kind: "not_found" };
 
 export interface CliInstallJob {
@@ -448,6 +449,8 @@ export interface CliInstallJob {
   log: string[];
   started_at_ms: number;
   finished_at_ms?: number | null;
+  /** How long it has run, or ran, by the gateway's clock. */
+  elapsed_ms: number;
   installed_path?: string | null;
   /** Whether the CLI landed where the provider looks for it. */
   on_path: boolean;

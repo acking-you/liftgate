@@ -33,6 +33,44 @@ pub fn install_panic_cleanup_hook() {
 /// Configures OS-specific process-group isolation on `Command` prior to spawning across
 /// Windows, Linux, and macOS.
 pub fn configure_command_group(cmd: &mut Command) {
+    configure_common(cmd);
+
+    #[cfg(unix)]
+    {
+        // Dedicated process group (`pgid == child_pid`) on Linux & macOS so `killpg` cleans up
+        // `agy acp` and every `--process-per-session` worker atomically.
+        cmd.process_group(0);
+    }
+
+    configure_parent_death(cmd);
+}
+
+/// Like [`configure_command_group`], and on Unix the child also leaves the gateway's terminal:
+/// it leads a session of its own (`setsid`, so still a group `killpg` reaches, `pgid ==
+/// child_pid`). For a child that may ask the terminal for something (`sudo`, an installer's
+/// prompt): in the gateway's terminal session it would be stopped by `SIGTTIN`, with nothing
+/// to say why; with no terminal the question fails at once.
+pub fn configure_command_session(cmd: &mut Command) {
+    configure_common(cmd);
+
+    #[cfg(unix)]
+    {
+        // SAFETY: `setsid()` is an async-signal-safe POSIX syscall with zero allocations or
+        // locks. The child is not yet a group leader (no `process_group` is set), so it succeeds.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+
+    configure_parent_death(cmd);
+}
+
+fn configure_common(cmd: &mut Command) {
     cmd.kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_PAGER", "cat");
@@ -44,14 +82,9 @@ pub fn configure_command_group(cmd: &mut Command) {
         // (matching `process_group(0)` on Unix) and avoid flashing console windows when headless.
         cmd.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     }
+}
 
-    #[cfg(unix)]
-    {
-        // Dedicated process group (`pgid == child_pid`) on Linux & macOS so `killpg` cleans up
-        // `agy acp` and every `--process-per-session` worker atomically.
-        cmd.process_group(0);
-    }
-
+fn configure_parent_death(cmd: &mut Command) {
     #[cfg(target_os = "linux")]
     {
         // SAFETY: `prctl(PR_SET_PDEATHSIG, SIGTERM)` is a raw async-signal-safe Linux syscall with
@@ -63,6 +96,8 @@ pub fn configure_command_group(cmd: &mut Command) {
             });
         }
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cmd;
 }
 
 #[cfg(windows)]

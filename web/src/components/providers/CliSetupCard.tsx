@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
   CheckCircle2,
@@ -15,7 +15,7 @@ import {
 import { CopyButton } from "@/components/CopyButton";
 import { Button, Note, Pill } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
-import { errorMessage } from "@/lib/api";
+import { ApiError, errorMessage } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type {
@@ -52,7 +52,7 @@ export function InstallCmdBox({ cmd }: { cmd: string }): React.JSX.Element {
     <div className="flex min-w-0 items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5">
       <Terminal className="size-3.5 shrink-0 text-fg-4" aria-hidden="true" />
       <code className="lg-num min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11.5px] text-fg">{cmd}</code>
-      <CopyButton value={cmd} title={cmd} />
+      <CopyButton value={cmd} />
     </div>
   );
 }
@@ -84,35 +84,47 @@ export function CliSetupCard({
   const [checkSeq, setCheckSeq] = useState(0);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const wasInstalled = useRef<boolean | null>(null);
+  /** Bumped by every install started and every change of driver: an answer to an older request
+   * must not undo what a newer one set. */
+  const generation = useRef(0);
   /** The install this card saw running: a finished one is shown only then. */
   const [watched, setWatched] = useState<number | null>(null);
   const announce = useRef(onInstalled);
   announce.current = onInstalled;
 
   useEffect(() => {
+    generation.current += 1;
     wasInstalled.current = null;
     setSetup(null);
     setJob(null);
     setWatched(null);
     setError(null);
+    setLoadError(null);
   }, [driver, providerId]);
 
   useEffect(() => {
     let cancelled = false;
+    const asked = generation.current;
     setChecking(true);
     client
       .cliSetup(driver, providerId)
       .then((res) => {
         if (cancelled) return;
         setSetup(res);
-        setJob(res.job ?? null);
+        setLoadError(null);
+        // An install started since this was asked is newer than the job it names.
+        if (asked === generation.current) setJob(res.job ?? null);
         // A CLI that appears while the dialog is open (an install, a Re-check) is news to it.
         if (res.installed && wasInstalled.current === false) announce.current?.();
         wasInstalled.current = res.installed;
       })
-      .catch(() => {})
+      .catch((e: unknown) => {
+        if (!cancelled) setLoadError(errorMessage(e));
+      })
       .finally(() => {
         if (!cancelled) setChecking(false);
       });
@@ -134,7 +146,13 @@ export function CliSetupCard({
       client
         .cliInstallStatus()
         .then(({ job: next }) => {
-          if (cancelled || !next || next.id !== jobId) return;
+          if (cancelled) return;
+          if (!next || next.id !== jobId) {
+            // The gateway restarted, or another install replaced this one: ask afresh.
+            if (!next) setJob(null);
+            setCheckSeq((n) => n + 1);
+            return;
+          }
           setJob(next);
           if (next.state === "running") timer = setTimeout(poll, POLL_MS);
           else setCheckSeq((n) => n + 1);
@@ -152,18 +170,48 @@ export function CliSetupCard({
 
   const install = useCallback(
     (plan: CliInstallPlan) => {
+      generation.current += 1;
+      const mine = generation.current;
       setStarting(true);
       setError(null);
       client
         .startCliInstall(driver, plan.method, providerId)
-        .then(({ job: started }) => setJob(started))
-        .catch((e: unknown) => setError(errorMessage(e)))
+        .then(({ job: started }) => {
+          if (mine === generation.current) setJob(started);
+        })
+        .catch((e: unknown) => {
+          if (mine !== generation.current) return;
+          const known = e instanceof ApiError && e.code ? t.startErrors[e.code] : undefined;
+          setError(known ?? errorMessage(e));
+          if (e instanceof ApiError && e.code === "install_running") setCheckSeq((n) => n + 1);
+        })
         .finally(() => setStarting(false));
     },
-    [client, driver, providerId],
+    [client, driver, providerId, t],
   );
 
-  if (!setup || setup.driver !== driver) return null;
+  const cancel = useCallback(() => {
+    setCancelling(true);
+    client
+      .cancelCliInstall()
+      .catch((e: unknown) => setError(t.cancelFailed(errorMessage(e))))
+      .finally(() => setCancelling(false));
+  }, [client, t]);
+
+  if (!setup || setup.driver !== driver) {
+    if (!loadError) return null;
+    return (
+      <Note tone="err" icon={<CircleAlert />}>
+        <span className="inline-flex flex-wrap items-center gap-2">
+          {t.loadFailed(loadError)}
+          <Button type="button" size="sm" variant="ghost" disabled={checking} onClick={() => setCheckSeq((n) => n + 1)}>
+            <RefreshCw className={checking ? "lg-spin size-3.5" : "size-3.5"} />
+            {pi.recheck}
+          </Button>
+        </span>
+      </Note>
+    );
+  }
   // An install that ended before this card saw it run is not news here.
   const shown = job && (job.state === "running" || job.id === watched) ? job : null;
   if (setup.installed && !shown) return null;
@@ -179,6 +227,11 @@ export function CliSetupCard({
         : t.missingTitle(CLI_NAMES[setup.tool], setup.program);
   const canInstall = setup.can_install && !running && !starting;
   const firstRunnable = setup.plans.findIndex((plan) => !plan.blocked);
+  // Pi on a Node.js too old for it: its own commands follow the advice below, and every plan
+  // would only say the same thing again.
+  const piNeedsNode = setup.tool === "pi" && !!piSetup && !piSetup.node_runs_pi;
+  // An install that just ended off `PATH` says so itself.
+  const offPathShown = shown?.state === "succeeded" && !shown.on_path;
 
   return (
     <div
@@ -198,9 +251,9 @@ export function CliSetupCard({
           </div>
           <p className="m-0">{t.intro}</p>
           {setup.configured_command && <p className="m-0 text-warn">{t.configuredMissing(setup.configured_command)}</p>}
-          {setup.found_off_path && <p className="m-0 text-warn">{t.offPath(setup.found_off_path)}</p>}
+          {setup.found_off_path && !offPathShown && <p className="m-0 text-warn">{t.offPath(setup.found_off_path)}</p>}
 
-          {setup.tool === "pi" && piSetup && !piSetup.node_runs_pi && (
+          {piNeedsNode && piSetup && (
             <>
               <p className="m-0 text-warn">{pi.piNodeTooOld(piSetup.node_version ?? null, piSetup.min_node_version)}</p>
               <div className="flex flex-col gap-2 rounded-lg border border-accent-solid/35 bg-accent-soft/35 p-2.5">
@@ -225,7 +278,7 @@ export function CliSetupCard({
             </>
           )}
 
-          {setup.plans.length > 0 && (
+          {setup.plans.length > 0 && !piNeedsNode && (
             <div className="flex flex-col gap-2">
               {!setup.can_install && <span>{t.runOnHostOnly}</span>}
               {setup.plans.map((plan, index) => (
@@ -247,7 +300,7 @@ export function CliSetupCard({
         </>
       )}
 
-      {shown && <InstallProgress job={shown} onCancel={() => void client.cancelCliInstall().catch(() => {})} />}
+      {shown && <InstallProgress job={shown} onCancel={cancel} cancelling={cancelling} />}
 
       {error && (
         <Note tone="err" icon={<CircleAlert />}>
@@ -314,17 +367,34 @@ function ProxyLine({ proxy }: { proxy: CliInstallProxy }): React.JSX.Element {
   );
 }
 
-function InstallProgress({ job, onCancel }: { job: CliInstallJob; onCancel: () => void }): React.JSX.Element {
+function InstallProgress({
+  job,
+  onCancel,
+  cancelling,
+}: {
+  job: CliInstallJob;
+  onCancel: () => void;
+  cancelling: boolean;
+}): React.JSX.Element {
   const { m } = useI18n();
   const t = m.providers.addInstance.cliSetup;
   const [now, setNow] = useState(() => Date.now());
   const running = job.state === "running";
+  // The gateway's clock and this page's may differ: count on from when this snapshot came.
+  const heardAt = useMemo(() => Date.now(), [job]);
   useEffect(() => {
     if (!running) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [running]);
-  const seconds = Math.max(0, Math.round(((job.finished_at_ms ?? now) - job.started_at_ms) / 1000));
+  const elapsedMs = job.elapsed_ms + (running ? Math.max(0, now - heardAt) : 0);
+  const seconds = Math.max(0, Math.round(elapsedMs / 1000));
+  const logRef = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const pre = logRef.current;
+    // Keeps the newest lines in view, unless the reader scrolled up to older ones.
+    if (pre && pre.scrollHeight - pre.scrollTop - pre.clientHeight < 48) pre.scrollTop = pre.scrollHeight;
+  }, [job.log]);
   const percent = running && job.percent != null ? Math.min(100, Math.max(0, job.percent)) : null;
   const failure = job.failure;
   const outcome =
@@ -342,7 +412,9 @@ function InstallProgress({ job, onCancel }: { job: CliInstallJob; onCancel: () =
               ? t.failedSpawn
               : failure.kind === "timed_out"
                 ? t.failedTimedOut
-                : t.failedNotFound;
+                : failure.kind === "lost"
+                  ? t.failedLost
+                  : t.failedNotFound;
   const tone = job.state === "succeeded" ? (job.on_path ? "text-ok" : "text-warn") : job.state === "cancelled" ? "text-fg-2" : "text-err";
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-2.5">
@@ -361,7 +433,7 @@ function InstallProgress({ job, onCancel }: { job: CliInstallJob; onCancel: () =
           <span className="lg-num text-[11.5px] font-normal text-fg-3">{t.elapsed(seconds)}</span>
         </span>
         {running && (
-          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+          <Button type="button" size="sm" variant="ghost" disabled={cancelling} onClick={onCancel}>
             <X className="size-3.5" />
             {t.cancel}
           </Button>
@@ -380,15 +452,14 @@ function InstallProgress({ job, onCancel }: { job: CliInstallJob; onCancel: () =
           <span style={percent != null ? { width: `${percent}%` } : undefined} />
         </div>
       )}
-      {outcome && (
-        <p className={cn("m-0", tone)}>
-          {outcome}
-        </p>
-      )}
+      {/* Read out when the install ends, which may be minutes after it started. */}
+      <p className={cn("m-0", outcome ? tone : "sr-only")} role="status" aria-live="polite">
+        {outcome ?? ""}
+      </p>
       <ProxyLine proxy={job.proxy} />
       <details className="text-[11.5px]" open={!running && job.state === "failed"}>
         <summary className="cursor-pointer text-fg-3">{t.output}</summary>
-        <pre className="lg-num mt-1.5 max-h-[180px] overflow-auto whitespace-pre-wrap rounded-md bg-sunken p-2 text-[11px] text-fg-2">
+        <pre ref={logRef} className="lg-num mt-1.5 max-h-[180px] overflow-auto whitespace-pre-wrap rounded-md bg-sunken p-2 text-[11px] text-fg-2">
           {job.log.length > 0 ? job.log.join("\n") : t.noOutput}
         </pre>
       </details>

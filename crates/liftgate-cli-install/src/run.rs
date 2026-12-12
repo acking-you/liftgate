@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use liftgate_process_group::{ProcessGroupGuard, configure_command_group};
+use liftgate_process_group::{ProcessGroupGuard, configure_command_session};
 use liftgate_proxy_env::OUTBOUND_PROXY_ENV_KEYS;
 use liftgate_transfer_progress::TransferStage;
 use serde::Serialize;
@@ -40,16 +40,20 @@ pub enum InstallProxy {
     Liftgate(String),
     /// The one the gateway's environment names, which the installer inherits.
     Environment(String),
+    /// None: the environment's proxy variables are taken from the installer.
     Direct,
 }
 
 impl InstallProxy {
-    /// `liftgate`'s proxy when there is one, else the one the gateway's environment names,
-    /// else none.
+    /// `liftgate`'s proxy when there is one, else none when the instance is set to connect
+    /// directly (`force_direct`), else the one the gateway's environment names, else none.
     #[must_use]
-    pub fn choose(liftgate: Option<String>) -> Self {
+    pub fn choose(liftgate: Option<String>, force_direct: bool) -> Self {
         if let Some(url) = liftgate.filter(|url| !url.trim().is_empty()) {
             return Self::Liftgate(url);
+        }
+        if force_direct {
+            return Self::Direct;
         }
         ENV_PROXY_KEYS
             .iter()
@@ -61,9 +65,9 @@ impl InstallProxy {
     #[must_use]
     pub fn view(&self) -> ProxyView {
         let (source, url) = match self {
-            Self::Liftgate(url) => ("liftgate", Some(url)),
-            Self::Environment(url) => ("environment", Some(url)),
-            Self::Direct => ("direct", None),
+            Self::Liftgate(url) => (ProxySource::Liftgate, Some(url)),
+            Self::Environment(url) => (ProxySource::Environment, Some(url)),
+            Self::Direct => (ProxySource::Direct, None),
         };
         ProxyView {
             source,
@@ -71,37 +75,90 @@ impl InstallProxy {
         }
     }
 
-    /// What must never show in the output: the address, and its user and password.
+    /// What must never show in the output: the address, its user information, and the user
+    /// and password each on their own (a user alone is often a token), as written and decoded.
     fn hidden(&self) -> Vec<String> {
+        /// Shorter pieces are left: hiding them would hide ordinary words of the output.
+        const SHORTEST: usize = 3;
         let (Self::Liftgate(url) | Self::Environment(url)) = self else {
             return Vec::new();
         };
-        let after_scheme = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest);
-        let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
-        // A user alone may be a short, common word; with its password it is not.
-        let user_info = authority
-            .rsplit_once('@')
-            .map(|(user, _)| user.to_owned())
-            .filter(|user| user.contains(':'));
-        std::iter::once(url.clone()).chain(user_info).collect()
+        let mut hidden = vec![url.clone()];
+        if let Some((user_info, _)) = split_user_info(url) {
+            let (user, password) = user_info
+                .split_once(':')
+                .map_or((user_info, None), |(user, password)| (user, Some(password)));
+            for piece in std::iter::once(user_info)
+                .chain(std::iter::once(user))
+                .chain(password)
+            {
+                let decoded = percent_decode(piece);
+                hidden.extend([piece.to_owned(), decoded]);
+            }
+        }
+        hidden.retain(|piece| piece.chars().count() >= SHORTEST);
+        hidden.sort_unstable();
+        hidden.dedup();
+        hidden
     }
+}
+
+/// Where downloads go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxySource {
+    /// The proxy Liftgate uses (the instance's own, else the default).
+    Liftgate,
+    /// The one the gateway's environment names.
+    Environment,
+    Direct,
+}
+
+/// `url`'s user information (before the last `@` ahead of its host) and its `host[:port]`.
+fn split_user_info(url: &str) -> Option<(&str, &str)> {
+    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let (user_info, rest) = after_scheme.rsplit_once('@')?;
+    Some((user_info, rest.split('/').next().unwrap_or(rest)))
+}
+
+/// `%XX` escapes decoded, where they make UTF-8; else `text` as it is.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&byte) = bytes.get(i) {
+        let escaped = (byte == b'%')
+            .then(|| bytes.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(decoded) = escaped {
+            out.push(decoded);
+            i += 3;
+        } else {
+            out.push(byte);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_owned())
 }
 
 /// The proxy downloads go through, as the page shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ProxyView {
-    /// `liftgate`, `environment` or `direct`.
-    pub source: &'static str,
+    pub source: ProxySource,
     /// `host:port`, never a user or password.
     pub host: Option<String>,
 }
 
 fn proxy_host(url: &str) -> Option<String> {
-    let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
-    let authority = after_scheme.split('/').next().unwrap_or(after_scheme);
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
+    let host = split_user_info(url).map_or_else(
+        || {
+            let after_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+            after_scheme.split('/').next().unwrap_or(after_scheme)
+        },
+        |(_, host)| host,
+    );
     (!host.is_empty()).then(|| host.to_owned())
 }
 
@@ -126,6 +183,8 @@ pub enum InstallFailure {
         code: Option<i32>,
     },
     TimedOut,
+    /// Its exit could not be learned.
+    Lost,
     /// It succeeded, and the CLI is still nowhere Liftgate looks.
     NotFound,
 }
@@ -146,6 +205,8 @@ pub struct InstallSnapshot {
     pub log: VecDeque<String>,
     pub started_at_ms: u64,
     pub finished_at_ms: Option<u64>,
+    /// How long it has run, or ran (by the gateway's clock, which the page's may not match).
+    pub elapsed_ms: u64,
     /// Where the CLI was found afterwards.
     pub installed_path: Option<PathBuf>,
     /// Whether that is where the provider looks (`false`: a directory not on its `PATH`).
@@ -173,6 +234,7 @@ impl InstallSnapshot {
             log: VecDeque::new(),
             started_at_ms: now_ms(),
             finished_at_ms: None,
+            elapsed_ms: 0,
             installed_path: None,
             on_path: false,
             failure: None,
@@ -182,7 +244,9 @@ impl InstallSnapshot {
     fn end(&mut self, state: InstallState, failure: Option<InstallFailure>) {
         self.state = state;
         self.failure = failure;
-        self.finished_at_ms = Some(now_ms());
+        let finished = now_ms();
+        self.finished_at_ms = Some(finished);
+        self.elapsed_ms = finished.saturating_sub(self.started_at_ms);
     }
 }
 
@@ -200,15 +264,28 @@ pub(crate) struct Run {
     pub proxy: InstallProxy,
 }
 
-/// `run.command` in `run.shell`, with the proxy's variables when it is Liftgate's.
+/// Windows PowerShell 5.1's `irm` takes the system proxy, not the variables: this has it take the
+/// one the variables name, with the user and password in its address.
+const POWERSHELL_PROXY: &str = "$lgProxy = @($env:HTTPS_PROXY, $env:https_proxy, $env:ALL_PROXY, \
+$env:all_proxy, $env:HTTP_PROXY, $env:http_proxy) | Where-Object { $_ } | Select-Object -First 1; \
+if ($lgProxy) { $lgUri = [Uri]$lgProxy; \
+$lgWeb = New-Object System.Net.WebProxy(($lgUri.Scheme + '://' + $lgUri.Authority)); \
+if ($lgUri.UserInfo) { $lgUser, $lgPass = $lgUri.UserInfo.Split(':', 2); \
+$lgWeb.Credentials = New-Object System.Net.NetworkCredential(\
+[Uri]::UnescapeDataString($lgUser), [Uri]::UnescapeDataString([string]$lgPass)) }; \
+[System.Net.WebRequest]::DefaultWebProxy = $lgWeb }; ";
+
+/// The variables an install's npm reads its proxy from besides the outbound ones.
+const NPM_PROXY_KEYS: &[&str] = &["npm_config_proxy", "npm_config_https_proxy"];
+
+/// `run.command` in `run.shell`, through `run.proxy`.
 fn command(run: &Run) -> Command {
     let mut cmd = Command::new(&run.shell);
     if cfg!(windows) {
-        // Windows PowerShell's `irm` takes the system proxy, not the variables.
-        let proxy = if matches!(run.proxy, InstallProxy::Liftgate(_)) {
-            "[System.Net.WebRequest]::DefaultWebProxy = New-Object System.Net.WebProxy($env:HTTPS_PROXY); "
-        } else {
+        let proxy = if matches!(run.proxy, InstallProxy::Direct) {
             ""
+        } else {
+            POWERSHELL_PROXY
         };
         cmd.args([
             "-NoProfile",
@@ -234,12 +311,18 @@ fn command(run: &Run) -> Command {
         .env("npm_config_update_notifier", "false")
         // Without a terminal npm says nothing until it is done; this has it name each download.
         .env("npm_config_loglevel", "http");
-    if let InstallProxy::Liftgate(url) = &run.proxy {
-        for key in OUTBOUND_PROXY_ENV_KEYS {
-            cmd.env(key, url);
+    match &run.proxy {
+        InstallProxy::Liftgate(url) => {
+            for key in OUTBOUND_PROXY_ENV_KEYS.iter().chain(NPM_PROXY_KEYS) {
+                cmd.env(key, url);
+            }
         }
-        cmd.env("npm_config_proxy", url)
-            .env("npm_config_https_proxy", url);
+        InstallProxy::Environment(_) => {}
+        InstallProxy::Direct => {
+            for key in OUTBOUND_PROXY_ENV_KEYS.iter().chain(NPM_PROXY_KEYS) {
+                cmd.env_remove(key);
+            }
+        }
     }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -250,7 +333,9 @@ fn command(run: &Run) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    configure_command_group(&mut cmd);
+    // A session of its own: an installer that asks the terminal (`sudo`) fails at once rather
+    // than stopping, unseen, in the gateway's.
+    configure_command_session(&mut cmd);
     cmd
 }
 
@@ -300,7 +385,7 @@ pub(crate) async fn run(run: Run, tx: watch::Sender<InstallSnapshot>, cancel: Ca
                     }
                     Err(error) => {
                         tracing::warn!(tool = run.tool.program(), ?error, "lost an installer");
-                        break Some((InstallState::Failed, Some(InstallFailure::Spawn)));
+                        break Some((InstallState::Failed, Some(InstallFailure::Lost)));
                     }
                 }
                 continue;

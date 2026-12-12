@@ -13,14 +13,16 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use liftgate_executable_path::{find_on_path, resolve_omp_binary, resolve_pi_binary};
+use liftgate_executable_path::{find_on_path, resolve_omp_binary};
 use liftgate_pi_setup::{
     OMP_BUN_INSTALL, OMP_STANDALONE_INSTALL, PI_BUN_INSTALL, PI_MIN_NODE_VERSION, PI_NPM_INSTALL,
-    Version,
+    PiCli, Version,
 };
 use serde::{Deserialize, Serialize};
 
-pub use run::{InstallFailure, InstallProxy, InstallSnapshot, InstallState, ProxyView};
+pub use run::{
+    InstallFailure, InstallProxy, InstallSnapshot, InstallState, ProxySource, ProxyView,
+};
 pub use slot::{InstallSlot, StartError};
 
 const CODEX_NPM_INSTALL: &str = "npm install -g @openai/codex";
@@ -37,7 +39,7 @@ const GROK_SCRIPT_INSTALL: &str = if cfg!(windows) {
 };
 const CODEBUDDY_NPM_INSTALL: &str = "npm install -g @tencent-ai/codebuddy-code";
 /// The oldest Node.js CodeBuddy Code runs on.
-const CODEBUDDY_MIN_NODE_VERSION: Version = Version::new(18, 0, 0);
+const CODEBUDDY_MIN_NODE_VERSION: Version = Version::new(18, 20, 0);
 
 /// An agent CLI a provider runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -75,17 +77,65 @@ pub enum InstallMethod {
     Script,
 }
 
+/// A program an install command runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Program {
+    Npm,
+    Bun,
+    Brew,
+    Curl,
+    Bash,
+    Sh,
+    PowerShell,
+}
+
+impl Program {
+    /// Its name on `PATH`.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Npm => "npm",
+            Self::Bun => "bun",
+            Self::Brew => "brew",
+            Self::Curl => "curl",
+            Self::Bash => "bash",
+            Self::Sh => "sh",
+            Self::PowerShell => "powershell",
+        }
+    }
+}
+
 /// Why this host cannot run an install command as it is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Blocked {
     /// A program the command runs is not on `PATH`.
-    Missing { program: &'static str },
+    Missing { program: Program },
     /// The CLI runs on a newer Node.js than the one on `PATH` (`found`: none).
     NodeTooOld {
         found: Option<String>,
         needed: String,
     },
+}
+
+impl std::fmt::Display for Blocked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Missing { program } => write!(f, "`{}` is not on PATH", program.name()),
+            Self::NodeTooOld {
+                found: Some(found),
+                needed,
+            } => write!(
+                f,
+                "it needs Node.js {needed} or later, and PATH has {found}"
+            ),
+            Self::NodeTooOld {
+                found: None,
+                needed,
+            } => write!(f, "it needs Node.js {needed} or later, and PATH has none"),
+        }
+    }
 }
 
 /// One documented way to install a CLI.
@@ -138,21 +188,25 @@ impl Host {
         }
     }
 
-    fn missing(&self, program: &'static str) -> Option<Blocked> {
+    fn missing(&self, program: Program) -> Option<Blocked> {
         let found = match program {
-            "npm" => self.npm,
-            "bun" => self.bun,
-            "brew" => self.brew,
-            "curl" => self.curl,
-            "bash" => self.bash,
-            _ => true,
+            Program::Npm => self.npm,
+            Program::Bun => self.bun,
+            Program::Brew => self.brew,
+            Program::Curl => self.curl,
+            Program::Bash => self.bash,
+            // Windows runs every command in PowerShell.
+            Program::Sh => cfg!(windows) || self.shell.is_some(),
+            Program::PowerShell => !cfg!(windows) || self.shell.is_some(),
         };
         (!found).then_some(Blocked::Missing { program })
     }
 
     fn missing_shell(&self) -> Option<Blocked> {
-        self.shell.is_none().then_some(Blocked::Missing {
-            program: if cfg!(windows) { "powershell" } else { "sh" },
+        self.missing(if cfg!(windows) {
+            Program::PowerShell
+        } else {
+            Program::Sh
         })
     }
 
@@ -177,13 +231,13 @@ pub fn install_plans(tool: CliTool, host: &Host) -> Vec<InstallPlan> {
     };
     let npm = |command, node: Option<Version>| {
         let blocked = host
-            .missing("npm")
+            .missing(Program::Npm)
             .or_else(|| node.and_then(|needed| host.node_below(needed)));
         plan(InstallMethod::Npm, command, blocked)
     };
-    let script = |command, shell: &'static str| {
+    let script = |command, shell: Program| {
         let blocked = host
-            .missing("curl")
+            .missing(Program::Curl)
             .or_else(|| host.missing(shell))
             .or_else(|| host.missing_shell());
         plan(InstallMethod::Script, command, blocked)
@@ -195,13 +249,13 @@ pub fn install_plans(tool: CliTool, host: &Host) -> Vec<InstallPlan> {
                 plans.push(plan(
                     InstallMethod::Brew,
                     CODEX_BREW_INSTALL,
-                    host.missing("brew"),
+                    host.missing(Program::Brew),
                 ));
             }
-            plans.push(script(CODEX_SCRIPT_INSTALL, "sh"));
+            plans.push(script(CODEX_SCRIPT_INSTALL, Program::Sh));
             plans
         }
-        CliTool::Grok => vec![script(GROK_SCRIPT_INSTALL, "bash")],
+        CliTool::Grok => vec![script(GROK_SCRIPT_INSTALL, Program::Bash)],
         CliTool::CodeBuddy => vec![npm(CODEBUDDY_NPM_INSTALL, Some(CODEBUDDY_MIN_NODE_VERSION))],
         CliTool::Pi => vec![
             npm(PI_NPM_INSTALL, Some(PI_MIN_NODE_VERSION)),
@@ -209,13 +263,17 @@ pub fn install_plans(tool: CliTool, host: &Host) -> Vec<InstallPlan> {
             plan(
                 InstallMethod::Bun,
                 PI_BUN_INSTALL,
-                host.missing("bun")
+                host.missing(Program::Bun)
                     .or_else(|| host.node_below(PI_MIN_NODE_VERSION)),
             ),
         ],
         CliTool::Omp => {
-            let bun = plan(InstallMethod::Bun, OMP_BUN_INSTALL, host.missing("bun"));
-            let standalone = script(OMP_STANDALONE_INSTALL, "sh");
+            let bun = plan(
+                InstallMethod::Bun,
+                OMP_BUN_INSTALL,
+                host.missing(Program::Bun),
+            );
+            let standalone = script(OMP_STANDALONE_INSTALL, Program::Sh);
             if host.bun {
                 vec![bun, standalone]
             } else {
@@ -242,7 +300,8 @@ pub enum Located {
 #[must_use]
 pub fn locate(tool: CliTool) -> Located {
     let ready = match tool {
-        CliTool::Pi => resolve_pi_binary(None),
+        // A `pi` too old for its provider earlier on `PATH` hides the new one.
+        CliTool::Pi => liftgate_pi_setup::require_cli(PiCli::Pi, None).ok(),
         CliTool::Omp => resolve_omp_binary(None),
         CliTool::Codex | CliTool::Grok | CliTool::CodeBuddy => {
             let program = tool.program();
@@ -280,9 +339,7 @@ fn executable_names(tool: CliTool) -> impl Iterator<Item = String> {
 
 /// The directories the documented installers put a CLI in.
 fn install_dirs(tool: CliTool) -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from);
+    let home = home_dir();
     let under_home = |parts: &[&str]| {
         home.as_ref()
             .map(|home| parts.iter().fold(home.clone(), |dir, part| dir.join(part)))
@@ -319,6 +376,13 @@ fn install_dirs(tool: CliTool) -> Vec<PathBuf> {
     dirs
 }
 
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .filter(|home| home.is_dir())
+}
+
 /// The directory `npm install -g` puts programs in (`npm prefix -g`, then `bin` but on Windows),
 /// when `npm` answers within a few seconds.
 fn npm_global_bin() -> Option<PathBuf> {
@@ -328,7 +392,19 @@ fn npm_global_bin() -> Option<PathBuf> {
     } else {
         &["npm"]
     })?;
-    let mut child = std::process::Command::new(npm)
+    let mut command = std::process::Command::new(npm);
+    // Away from the gateway's directory, whose `.npmrc` could name another prefix.
+    if let Some(home) = home_dir() {
+        command.current_dir(home);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// No console window flashes up for it.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command
         .args(["prefix", "-g"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

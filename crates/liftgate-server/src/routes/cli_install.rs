@@ -47,7 +47,8 @@ fn install_proxy<B: AcpBackend>(
         Some(profile) => registry.effective_proxy_for(profile),
         None => registry.default_proxy(),
     };
-    InstallProxy::choose(liftgate.map(|url| url.as_str().to_owned()))
+    let force_direct = instance.is_some_and(|profile| profile.force_direct_proxy);
+    InstallProxy::choose(liftgate.map(|url| url.as_str().to_owned()), force_direct)
 }
 
 fn instance_of<B: AcpBackend>(
@@ -116,16 +117,20 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
                 .map_or_else(|| which_in_path(tool.program()), which_in_path)
                 .ok_or(None),
         };
-        let off_path = match (&found, liftgate_cli_install::locate(tool)) {
-            (Err(_), Located::OffPath(path)) => Some(path),
-            _ => None,
+        // How to install it, only when it is not there.
+        let (off_path, plans) = if found.is_err() {
+            let off_path = match liftgate_cli_install::locate(tool) {
+                Located::OffPath(path) => Some(path),
+                Located::Ready(_) | Located::Missing => None,
+            };
+            (
+                off_path,
+                liftgate_cli_install::install_plans(tool, &Host::detect()),
+            )
+        } else {
+            (None, Vec::new())
         };
-        let host = Host::detect();
-        (
-            found,
-            off_path,
-            liftgate_cli_install::install_plans(tool, &host),
-        )
+        (found, off_path, plans)
     })
     .await;
     let Ok((found, off_path, plans)) = looked else {

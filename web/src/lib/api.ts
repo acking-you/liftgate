@@ -57,11 +57,14 @@ export type StreamConnectionState = "connecting" | "live" | "reconnecting";
 
 export class ApiError extends Error {
   readonly status: number;
+  /** The gateway's `error.code`, when it gave one. */
+  readonly code: string | undefined;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -862,11 +865,13 @@ export class HttpGatewayClient implements GatewayClient {
 /** The gateway's error message for a failed response, or its status line. */
 async function failureOf(resp: Response): Promise<ApiError> {
   let detail = `HTTP ${resp.status}`;
+  let code: string | undefined;
   try {
-    const body = (await resp.json()) as { error?: { message?: string } };
+    const body = (await resp.json()) as { error?: { message?: string; code?: string } };
     if (body.error?.message) detail = body.error.message;
+    if (typeof body.error?.code === "string") code = body.error.code;
   } catch {
     // Non-JSON error body: the status line is all we have.
   }
-  return new ApiError(resp.status, detail);
+  return new ApiError(resp.status, detail, code);
 }
