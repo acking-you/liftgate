@@ -145,6 +145,9 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
     let instance = instance_of(&state, query_param(&uri, "provider_id"), driver);
     let configured = instance.as_ref().and_then(|p| p.command.clone());
     let proxy = install_proxy(&state, instance.as_ref());
+    // Read before looking: an install this shows as ended ended before the look, which the
+    // dashboard takes as the look after it.
+    let job = INSTALL.snapshot().filter(|job| job.tool == tool);
     // Off the async workers: it looks on `PATH` and asks `node` (and `pi`) for versions.
     let looked = tokio::task::spawn_blocking(move || {
         // Where the provider looks for it, as it starts it, and where this host has it when the
@@ -194,7 +197,6 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
     let Ok((found, host, off_path, plans)) = looked else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let job = INSTALL.snapshot().filter(|job| job.tool == tool);
     let (path, pi_setup) = match found {
         Ok(path) => (Some(path), None),
         Err(setup) => (None, setup),

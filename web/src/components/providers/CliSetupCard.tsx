@@ -183,6 +183,8 @@ export function CliSetupCard({
     (plan: CliInstallPlan) => {
       generation.current += 1;
       const mine = generation.current;
+      // A gateway that restarted numbers its installs from 1 again.
+      setCancellingId(null);
       setStarting(true);
       setError(null);
       client
@@ -203,6 +205,10 @@ export function CliSetupCard({
 
   // The install takes a moment to stop after the gateway answers: Cancel stays pressed until then.
   const cancelling = running && cancellingId !== null && cancellingId === jobId;
+  // Once that install has stopped, the id may name another (a restarted gateway counts from 1).
+  useEffect(() => {
+    if (!running) setCancellingId(null);
+  }, [running]);
   // Stops the install this card shows, never one that has since replaced it.
   const cancel = useCallback(() => {
     if (jobId === undefined) return;
