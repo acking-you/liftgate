@@ -308,7 +308,10 @@ fn command(run: &Run) -> Command {
             // Windows PowerShell 5.1 turns a program's stderr (all of npm's log) into error
             // records and sets `$?` false for it, so the preference stays `Continue` and the exit
             // code decides; an exception (a download `irm` could not make) still fails the run.
-            "{proxy}$global:LASTEXITCODE = 0; \
+            // Output is read as UTF-8, not the console's code page (a localized error would read
+            // garbled); with no console the setting may throw, which changes nothing.
+            "try {{ [Console]::OutputEncoding = [Text.Encoding]::UTF8 }} catch {{ }}; \
+             {proxy}$global:LASTEXITCODE = 0; \
              try {{ {} }} catch {{ $_ | Out-String | Write-Output; exit 1 }}; \
              exit $LASTEXITCODE",
             run.command

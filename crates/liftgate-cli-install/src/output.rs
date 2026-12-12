@@ -151,6 +151,14 @@ fn strip_escapes(text: &str) -> String {
                         }
                     }
                 }
+                // nF, such as `ESC ( B` from `tput sgr0`: intermediates, then one final byte.
+                Some('\u{20}'..='\u{2f}') => {
+                    for c in chars.by_ref() {
+                        if !('\u{20}'..='\u{2f}').contains(&c) {
+                            break;
+                        }
+                    }
+                }
                 _ => {}
             },
             '\t' => out.push(' '),
