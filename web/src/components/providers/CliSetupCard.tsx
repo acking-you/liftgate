@@ -15,7 +15,7 @@ import {
 import { CopyButton } from "@/components/CopyButton";
 import { Button, Note, Pill } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
-import { ApiError, errorMessage } from "@/lib/api";
+import { ApiError, errorMessage, isUnsupported } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type {
@@ -123,7 +123,8 @@ export function CliSetupCard({
         wasInstalled.current = res.installed;
       })
       .catch((e: unknown) => {
-        if (!cancelled) setLoadError(errorMessage(e));
+        // A gateway older than this page has no such check: the dialog goes on without it.
+        if (!cancelled && !isUnsupported(e)) setLoadError(errorMessage(e));
       })
       .finally(() => {
         if (!cancelled) setChecking(false);
@@ -136,7 +137,11 @@ export function CliSetupCard({
   const running = job?.state === "running";
   const jobId = job?.id;
   useEffect(() => {
-    if (running && jobId !== undefined) setWatched(jobId);
+    if (running && jobId !== undefined) {
+      setWatched(jobId);
+      // A note about an earlier attempt no longer holds.
+      setError(null);
+    }
   }, [running, jobId]);
   useEffect(() => {
     if (!running || jobId === undefined) return;
@@ -167,6 +172,11 @@ export function CliSetupCard({
       if (timer) clearTimeout(timer);
     };
   }, [client, running, jobId]);
+
+  const recheck = useCallback(() => {
+    setError(null);
+    setCheckSeq((n) => n + 1);
+  }, []);
 
   const install = useCallback(
     (plan: CliInstallPlan) => {
@@ -208,7 +218,7 @@ export function CliSetupCard({
       <Note tone="err" icon={<CircleAlert />}>
         <span className="inline-flex flex-wrap items-center gap-2">
           {t.loadFailed(loadError)}
-          <Button type="button" size="sm" variant="ghost" disabled={checking} onClick={() => setCheckSeq((n) => n + 1)}>
+          <Button type="button" size="sm" variant="ghost" disabled={checking} onClick={recheck}>
             <RefreshCw className={checking ? "lg-spin size-3.5" : "size-3.5"} />
             {pi.recheck}
           </Button>
@@ -248,7 +258,7 @@ export function CliSetupCard({
         <>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-semibold text-fg">{title}</span>
-            <Button type="button" size="sm" variant="ghost" disabled={checking} onClick={() => setCheckSeq((n) => n + 1)}>
+            <Button type="button" size="sm" variant="ghost" disabled={checking} onClick={recheck}>
               <RefreshCw className={checking ? "lg-spin size-3.5" : "size-3.5"} />
               {pi.recheck}
             </Button>

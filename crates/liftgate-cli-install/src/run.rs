@@ -207,8 +207,8 @@ pub struct InstallSnapshot {
     pub finished_at_ms: Option<u64>,
     /// How long it has run, or ran (by the gateway's clock, which the page's may not match).
     pub elapsed_ms: u64,
-    /// Where the CLI was found afterwards.
-    pub installed_path: Option<PathBuf>,
+    /// Where the CLI was found afterwards (as text: a path that is not UTF-8 shown lossily).
+    pub installed_path: Option<String>,
     /// Whether that is where the provider looks (`false`: a directory not on its `PATH`).
     pub on_path: bool,
     pub failure: Option<InstallFailure>,
@@ -271,7 +271,8 @@ pub(crate) struct Run {
 const POWERSHELL_PROXY: &str = "try { $lgProxy = @($env:HTTPS_PROXY, $env:https_proxy, \
 $env:ALL_PROXY, $env:all_proxy, $env:HTTP_PROXY, $env:http_proxy) | Where-Object { $_ } | \
 Select-Object -First 1; \
-if ($lgProxy) { $lgUri = [Uri]$lgProxy; \
+$lgUri = [Uri]$lgProxy; \
+if ($lgUri.Scheme -eq 'http') { \
 $lgWeb = New-Object System.Net.WebProxy(($lgUri.Scheme + '://' + $lgUri.Authority)); \
 if ($lgUri.UserInfo) { $lgUser, $lgPass = $lgUri.UserInfo.Split(':', 2); \
 $lgWeb.Credentials = New-Object System.Net.NetworkCredential(\
@@ -328,12 +329,13 @@ fn command(run: &Run) -> Command {
         cmd.env_remove(key);
     }
     match &run.proxy {
-        InstallProxy::Liftgate(url) => {
+        // Every variable names the chosen one: `curl` reads only `https_proxy`/`HTTPS_PROXY` for an
+        // https download (and never `HTTP_PROXY`), and another proxy's address would not be hidden.
+        InstallProxy::Liftgate(url) | InstallProxy::Environment(url) => {
             for key in OUTBOUND_PROXY_ENV_KEYS.iter().chain(NPM_PROXY_KEYS) {
                 cmd.env(key, url);
             }
         }
-        InstallProxy::Environment(_) => {}
         InstallProxy::Direct => {
             for key in OUTBOUND_PROXY_ENV_KEYS.iter().chain(NPM_PROXY_KEYS) {
                 cmd.env_remove(key);
@@ -483,12 +485,12 @@ pub(crate) async fn run(run: Run, tx: watch::Sender<InstallSnapshot>, cancel: Ca
         .unwrap_or(Located::Missing);
     tx.send_modify(|s| match located {
         Located::Ready(path) => {
-            s.installed_path = Some(path);
+            s.installed_path = Some(path.display().to_string());
             s.on_path = true;
             s.end(InstallState::Succeeded, None);
         }
         Located::OffPath(path) => {
-            s.installed_path = Some(path);
+            s.installed_path = Some(path.display().to_string());
             s.end(InstallState::Succeeded, None);
         }
         Located::Missing => s.end(InstallState::Failed, Some(InstallFailure::NotFound)),

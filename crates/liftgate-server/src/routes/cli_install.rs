@@ -6,7 +6,7 @@ use liftgate_cli_install::{
 };
 use liftgate_pi_setup::PiCli;
 use liftgate_provider_registry::which_in_path;
-use liftgate_types::provider::ProviderId;
+use liftgate_types::provider::{ApiKeySource, ProviderId};
 
 /// The gateway's one install.
 static INSTALL: InstallSlot = InstallSlot::new();
@@ -38,12 +38,14 @@ const fn cli_tool(driver: ProviderDriverKind) -> Option<CliTool> {
     }
 }
 
-/// The keys an installer must not see: the gateway's and every provider's.
-fn key_envs() -> Vec<String> {
-    [
+/// The secrets an installer must not see: the gateway's key and shutdown token, every driver's
+/// key variables, and the variables instances are set to read their keys from.
+fn key_envs<B: AcpBackend>(state: &AppState<B>) -> Vec<String> {
+    let mut keys: Vec<String> = [
         "LIFTGATE_API_KEY",
         "LIFTGATE_PI_API_KEY",
         "LIFTGATE_DSH_API_KEY",
+        "LIFTGATE_SHUTDOWN_TOKEN",
     ]
     .into_iter()
     .chain(ProviderDriverKind::ALL.iter().flat_map(|driver| {
@@ -54,7 +56,26 @@ fn key_envs() -> Vec<String> {
             .copied()
     }))
     .map(str::to_owned)
-    .collect()
+    .collect();
+    keys.extend(
+        state
+            .telemetry
+            .provider_registry()
+            .profiles_with_effective_proxy()
+            .into_iter()
+            .filter_map(|(profile, _)| match profile.auth {
+                ApiKeySource::Env { var } => Some(var),
+                ApiKeySource::None | ApiKeySource::Stored => None,
+            }),
+    );
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// `path` as text the page can show (a path that is not UTF-8 too).
+fn shown(path: &std::path::Path) -> String {
+    path.display().to_string()
 }
 
 fn parse_driver(raw: Option<&str>) -> Option<ProviderDriverKind> {
@@ -172,9 +193,9 @@ pub(super) async fn handle_cli_setup<B: AcpBackend>(
             "tool": tool,
             "program": tool.program(),
             "installed": path.is_some(),
-            "path": path,
-            "configured_command": instance.and_then(|p| p.command),
-            "found_off_path": off_path,
+            "path": path.as_deref().map(shown),
+            "configured_command": instance.and_then(|p| p.command).as_deref().map(shown),
+            "found_off_path": off_path.as_deref().map(shown),
             "plans": plans,
             "can_install": installs_here(local.as_ref(), &headers),
             "proxy": proxy.view(),
@@ -218,7 +239,7 @@ pub(super) async fn handle_start_cli_install<B: AcpBackend>(
     let Ok(host) = tokio::task::spawn_blocking(Host::detect).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    match INSTALL.start(tool, payload.method, &host, proxy, key_envs()) {
+    match INSTALL.start(tool, payload.method, &host, proxy, key_envs(&state)) {
         Ok(job) => {
             tracing::info!(
                 tool = tool.program(),
