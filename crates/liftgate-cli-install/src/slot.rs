@@ -94,6 +94,7 @@ impl InstallSlot {
         let task = tokio::spawn(run::run(
             Run {
                 tool,
+                method,
                 command: plan.command,
                 shell,
                 proxy,
@@ -129,15 +130,47 @@ impl InstallSlot {
         })
     }
 
-    /// Stops the running install, if any (`false`: none was running).
-    pub fn cancel(&self) -> bool {
+    /// Stops install `id` if it is the one running (`false`: it is not, as when it ended and
+    /// another started before the request came).
+    pub fn cancel(&self, id: u64) -> bool {
         let job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
         match job.as_ref() {
-            Some(job) if job.running() => {
+            Some(job) if job.running() && job.snapshot.borrow().id == id => {
                 job.cancel.cancel();
                 true
             }
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancel_stops_only_the_install_it_names() {
+        let slot = InstallSlot::new();
+        let replacement = InstallSnapshot::starting(
+            2,
+            CliTool::Codex,
+            InstallMethod::Npm,
+            "npm install -g @openai/codex",
+            &InstallProxy::Direct,
+        );
+        let (_tx, snapshot) = watch::channel(replacement);
+        let cancel = CancellationToken::new();
+        *slot.job.lock().unwrap_or_else(PoisonError::into_inner) = Some(Job {
+            snapshot,
+            cancel: cancel.clone(),
+            task: tokio::spawn(std::future::pending()),
+            started: std::time::Instant::now(),
+        });
+
+        // A late Cancel for install 1, which ended before install 2 started.
+        assert!(!slot.cancel(1));
+        assert!(!cancel.is_cancelled());
+        assert!(slot.cancel(2));
+        assert!(cancel.is_cancelled());
     }
 }

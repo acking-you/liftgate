@@ -40,13 +40,16 @@ pub enum InstallProxy {
     Liftgate(String),
     /// The one the gateway's environment names, which the installer inherits.
     Environment(String),
-    /// None: the environment's proxy variables are taken from the installer.
+    /// None, for an instance set to connect directly: every proxy the installer could take is
+    /// turned off (its own configuration's too, for npm, `curl` and PowerShell).
     Direct,
+    /// None is set anywhere: the installer goes as its own configuration says.
+    Unset,
 }
 
 impl InstallProxy {
     /// `liftgate`'s proxy when there is one, else none when the instance is set to connect
-    /// directly (`force_direct`), else the one the gateway's environment names, else none.
+    /// directly (`force_direct`), else the one the gateway's environment names, else unset.
     #[must_use]
     pub fn choose(liftgate: Option<String>, force_direct: bool) -> Self {
         if let Some(url) = liftgate.filter(|url| !url.trim().is_empty()) {
@@ -58,7 +61,7 @@ impl InstallProxy {
         ENV_PROXY_KEYS
             .iter()
             .find_map(|key| std::env::var(key).ok().filter(|v| !v.trim().is_empty()))
-            .map_or(Self::Direct, Self::Environment)
+            .map_or(Self::Unset, Self::Environment)
     }
 
     /// Where downloads go, without any password.
@@ -68,6 +71,7 @@ impl InstallProxy {
             Self::Liftgate(url) => (ProxySource::Liftgate, Some(url)),
             Self::Environment(url) => (ProxySource::Environment, Some(url)),
             Self::Direct => (ProxySource::Direct, None),
+            Self::Unset => (ProxySource::Unset, None),
         };
         ProxyView {
             source,
@@ -112,7 +116,10 @@ pub enum ProxySource {
     Liftgate,
     /// The one the gateway's environment names.
     Environment,
+    /// None: the instance is set to connect directly.
     Direct,
+    /// None is set: the installer's own configuration decides.
+    Unset,
 }
 
 /// `url`'s user information (before the last `@` ahead of its host) and its `host[:port]`.
@@ -260,6 +267,7 @@ fn now_ms() -> u64 {
 /// What to run.
 pub(crate) struct Run {
     pub tool: CliTool,
+    pub method: InstallMethod,
     pub command: &'static str,
     pub shell: PathBuf,
     pub proxy: InstallProxy,
@@ -267,18 +275,33 @@ pub(crate) struct Run {
     pub scrub: Vec<String>,
 }
 
-/// Windows PowerShell 5.1's `irm` takes the system proxy, not the variables: this has it take the
-/// one the variables name, with the user and password in its address.
-const POWERSHELL_PROXY: &str = "try { $lgProxy = @($env:HTTPS_PROXY, $env:https_proxy, \
+/// Has a script's download (`irm`) go through the proxy the variables name, or not run: Windows
+/// PowerShell 5.1 takes the system proxy instead and only an `http://` one, PowerShell 7 the
+/// variables' `http://` or SOCKS one.
+const POWERSHELL_PROXY: &str = "$lgProxy = @($env:HTTPS_PROXY, $env:https_proxy, \
 $env:ALL_PROXY, $env:all_proxy, $env:HTTP_PROXY, $env:http_proxy) | Where-Object { $_ } | \
 Select-Object -First 1; \
-$lgUri = [Uri]$lgProxy; \
-if ($lgUri.Scheme -eq 'http') { \
-$lgWeb = New-Object System.Net.WebProxy(($lgUri.Scheme + '://' + $lgUri.Authority)); \
+$lgUri = $null; try { $lgUri = [Uri]$lgProxy } catch { }; \
+if ($PSVersionTable.PSVersion.Major -lt 6) { \
+if (-not $lgUri -or $lgUri.Scheme -ne 'http') { Write-Output 'Windows PowerShell 5.1 downloads \
+only through an http:// proxy, and the chosen one is not, so nothing was downloaded. Install \
+with npm, or from PowerShell 7.'; exit 1 }; \
+try { $lgWeb = New-Object System.Net.WebProxy(($lgUri.Scheme + '://' + $lgUri.Authority)); \
 if ($lgUri.UserInfo) { $lgUser, $lgPass = $lgUri.UserInfo.Split(':', 2); \
 $lgWeb.Credentials = New-Object System.Net.NetworkCredential(\
 [Uri]::UnescapeDataString($lgUser), [Uri]::UnescapeDataString([string]$lgPass)) }; \
-[System.Net.WebRequest]::DefaultWebProxy = $lgWeb } } catch { }; ";
+[System.Net.WebRequest]::DefaultWebProxy = $lgWeb } \
+catch { Write-Output 'The chosen proxy could not be set up, so nothing was downloaded.'; exit 1 } \
+} elseif (-not $lgUri -or @('http', 'socks4', 'socks4a', 'socks5') -notcontains $lgUri.Scheme) { \
+Write-Output 'PowerShell downloads only through an http:// or SOCKS proxy, and the chosen one is \
+not, so nothing was downloaded.'; exit 1 }; ";
+
+/// Has a script's download (`irm`) go direct, not through the system proxy.
+const POWERSHELL_DIRECT: &str = "try { if ($PSVersionTable.PSVersion.Major -lt 6) { \
+[System.Net.WebRequest]::DefaultWebProxy = $null } else { \
+[System.Net.Http.HttpClient]::DefaultProxy = New-Object System.Net.WebProxy } } \
+catch { Write-Output 'The system proxy could not be turned off, so nothing was downloaded.'; \
+exit 1 }; ";
 
 /// The variables an install's npm reads its proxy from besides the outbound ones.
 const NPM_PROXY_KEYS: &[&str] = &[
@@ -287,15 +310,22 @@ const NPM_PROXY_KEYS: &[&str] = &[
     "NPM_CONFIG_PROXY",
     "NPM_CONFIG_HTTPS_PROXY",
 ];
+/// The variables that keep every host from a proxy, whatever configured it (`curl`'s own
+/// configuration included).
+const NO_PROXY_KEYS: &[&str] = &["NO_PROXY", "no_proxy"];
 
 /// `run.command` in `run.shell`, through `run.proxy`.
 fn command(run: &Run) -> Command {
     let mut cmd = Command::new(&run.shell);
     if cfg!(windows) {
-        let proxy = if matches!(run.proxy, InstallProxy::Direct) {
-            ""
-        } else {
-            POWERSHELL_PROXY
+        // Only a script downloads in PowerShell itself; npm and Bun read the variables.
+        let proxy = match (&run.proxy, run.method) {
+            (InstallProxy::Liftgate(_) | InstallProxy::Environment(_), InstallMethod::Script) => {
+                POWERSHELL_PROXY
+            }
+            (InstallProxy::Direct, InstallMethod::Script) => POWERSHELL_DIRECT,
+            (InstallProxy::Unset, _)
+            | (_, InstallMethod::Npm | InstallMethod::Bun | InstallMethod::Brew) => "",
         };
         cmd.args([
             "-NoProfile",
@@ -344,7 +374,14 @@ fn command(run: &Run) -> Command {
             for key in OUTBOUND_PROXY_ENV_KEYS.iter().chain(NPM_PROXY_KEYS) {
                 cmd.env_remove(key);
             }
+            // npm's own configuration (`.npmrc`) may name a proxy, which this turns off.
+            cmd.env("npm_config_proxy", "false")
+                .env("npm_config_https_proxy", "false");
+            for key in NO_PROXY_KEYS {
+                cmd.env(key, "*");
+            }
         }
+        InstallProxy::Unset => {}
     }
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -499,4 +536,71 @@ pub(crate) async fn run(run: Run, tx: watch::Sender<InstallSnapshot>, cancel: Ca
         }
         Located::Missing => s.end(InstallState::Failed, Some(InstallFailure::NotFound)),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_run(method: InstallMethod, proxy: InstallProxy, command: &'static str) -> Run {
+        Run {
+            tool: CliTool::Codex,
+            method,
+            command,
+            shell: PathBuf::from(if cfg!(windows) {
+                "powershell.exe"
+            } else {
+                "sh"
+            }),
+            proxy,
+            scrub: Vec::new(),
+        }
+    }
+
+    /// What a fake installer prints and how it exits.
+    async fn ran(run: &Run) -> (String, Option<i32>) {
+        let output = match command(run).output().await {
+            Ok(output) => output,
+            Err(error) => panic!("the shell did not start: {error}"),
+        };
+        (
+            String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+            output.status.code(),
+        )
+    }
+
+    /// An instance set to connect directly turns off a proxy the installer's own configuration
+    /// names: npm's with its own settings, `curl`'s (and any other) by keeping every host from it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn direct_turns_off_every_proxy() {
+        let run = fake_run(
+            InstallMethod::Npm,
+            InstallProxy::Direct,
+            "echo \"[$npm_config_proxy|$npm_config_https_proxy|$NO_PROXY|$no_proxy|$HTTPS_PROXY]\"",
+        );
+        assert_eq!(ran(&run).await, ("[false|false|*|*|]".to_owned(), Some(0)));
+    }
+
+    /// The prelude parses in Windows PowerShell 5.1, and a download it cannot route as the card
+    /// says does not run.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_routes_a_script_as_shown_or_stops() {
+        let script = |proxy| fake_run(InstallMethod::Script, proxy, "Write-Output ran");
+        let (said, code) = ran(&script(InstallProxy::Direct)).await;
+        assert_eq!((said.as_str(), code), ("ran", Some(0)));
+        let http = InstallProxy::Liftgate("http://user:p%40ss@127.0.0.1:9".to_owned());
+        let (said, code) = ran(&script(http)).await;
+        assert_eq!((said.as_str(), code), ("ran", Some(0)));
+        let socks = InstallProxy::Liftgate("socks5://127.0.0.1:9".to_owned());
+        let (said, code) = ran(&script(socks)).await;
+        assert_eq!(code, Some(1), "{said}");
+        assert!(!said.contains("ran"), "{said}");
+        // npm reads the variables itself, so no proxy stops it.
+        let socks = InstallProxy::Liftgate("socks5://127.0.0.1:9".to_owned());
+        let npm = fake_run(InstallMethod::Npm, socks, "Write-Output ran");
+        let (said, code) = ran(&npm).await;
+        assert_eq!((said.as_str(), code), ("ran", Some(0)));
+    }
 }

@@ -1308,14 +1308,24 @@ static OPERATIONS: &[Operation] = &[
         "An install's progress",
         "The current or last install: its stage, percentage, last lines of output and outcome.",
     )),
-    no_tool(op(
-        "provider_cli_install_cancel",
-        Delete,
-        "/api/telemetry/providers/cli-install",
-        Tag::Providers,
-        Immediate,
-        "Cancel an install",
-        "Stops the running install and every process it started.",
+    no_tool(with_params(
+        op(
+            "provider_cli_install_cancel",
+            Delete,
+            "/api/telemetry/providers/cli-install",
+            Tag::Providers,
+            Immediate,
+            "Cancel an install",
+            "Stops the install named, when it is the one running, and every process it started.",
+        ),
+        &[Param {
+            required: true,
+            ..query(
+                "id",
+                ParamType::Integer,
+                "The install to stop (its `id`): a later one that replaced it is left running.",
+            )
+        }],
     )),
     no_tool(with_params(
         op(

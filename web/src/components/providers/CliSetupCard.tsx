@@ -204,13 +204,15 @@ export function CliSetupCard({
   useEffect(() => {
     if (!running) setCancelling(false);
   }, [running]);
+  // Stops the install this card shows, never one that has since replaced it.
   const cancel = useCallback(() => {
+    if (jobId === undefined) return;
     setCancelling(true);
-    client.cancelCliInstall().catch((e: unknown) => {
+    client.cancelCliInstall(jobId).catch((e: unknown) => {
       setCancelling(false);
       setError(t.cancelFailed(errorMessage(e)));
     });
-  }, [client, t]);
+  }, [client, jobId, t]);
 
   if (!setup || setup.driver !== driver) {
     if (!loadError) return null;
@@ -246,6 +248,9 @@ export function CliSetupCard({
   const piNeedsNode = setup.tool === "pi" && !!piSetup && !piSetup.node_runs_pi;
   // An install that just ended off `PATH` says so itself.
   const offPathShown = shown?.state === "succeeded" && !shown.on_path;
+  // The host has it now, but this instance still runs a command that is missing.
+  const hostOnly = !setup.installed && !!setup.configured_command;
+  const hostOnlyShown = hostOnly && shown?.state === "succeeded";
 
   return (
     <div
@@ -265,6 +270,9 @@ export function CliSetupCard({
           </div>
           <p className="m-0">{t.intro}</p>
           {setup.configured_command && <p className="m-0 text-warn">{t.configuredMissing(setup.configured_command)}</p>}
+          {setup.configured_command && setup.host_path && !hostOnlyShown && (
+            <p className="m-0 text-warn">{t.hostHasIt(setup.host_path)}</p>
+          )}
           {setup.found_off_path && !offPathShown && <p className="m-0 text-warn">{t.offPath(setup.found_off_path)}</p>}
 
           {piNeedsNode && piSetup && (
@@ -314,7 +322,7 @@ export function CliSetupCard({
         </>
       )}
 
-      {shown && <InstallProgress job={shown} onCancel={cancel} cancelling={cancelling} />}
+      {shown && <InstallProgress job={shown} hostOnly={hostOnly} onCancel={cancel} cancelling={cancelling} />}
 
       {error && (
         <Note tone="err" icon={<CircleAlert />}>
@@ -372,21 +380,26 @@ function ProxyLine({ proxy }: { proxy: CliInstallProxy }): React.JSX.Element {
   return (
     <span className="inline-flex items-center gap-1">
       <Globe className="size-3.5 shrink-0" aria-hidden="true" />
-      {proxy.source === "direct" || !proxy.host
-        ? t.direct
-        : proxy.source === "liftgate"
-          ? t.liftgate(proxy.host)
-          : t.environment(proxy.host)}
+      {proxy.source === "unset"
+        ? t.unset
+        : proxy.source === "direct" || !proxy.host
+          ? t.direct
+          : proxy.source === "liftgate"
+            ? t.liftgate(proxy.host)
+            : t.environment(proxy.host)}
     </span>
   );
 }
 
 function InstallProgress({
   job,
+  hostOnly,
   onCancel,
   cancelling,
 }: {
   job: CliInstallJob;
+  /** The instance's configured command is missing, so a success here is the host's only. */
+  hostOnly: boolean;
   onCancel: () => void;
   cancelling: boolean;
 }): React.JSX.Element {
@@ -413,9 +426,11 @@ function InstallProgress({
   const failure = job.failure;
   const outcome =
     job.state === "succeeded"
-      ? job.on_path
-        ? t.succeeded(job.installed_path ?? "")
-        : t.succeededOffPath(job.installed_path ?? "")
+      ? hostOnly
+        ? t.succeededHostOnly(job.installed_path ?? "")
+        : job.on_path
+          ? t.succeeded(job.installed_path ?? "")
+          : t.succeededOffPath(job.installed_path ?? "")
       : job.state === "cancelled"
         ? t.cancelled
         : !failure
@@ -429,7 +444,7 @@ function InstallProgress({
                 : failure.kind === "lost"
                   ? t.failedLost
                   : t.failedNotFound;
-  const tone = job.state === "succeeded" ? (job.on_path ? "text-ok" : "text-warn") : job.state === "cancelled" ? "text-fg-2" : "text-err";
+  const tone = job.state === "succeeded" ? (job.on_path && !hostOnly ? "text-ok" : "text-warn") : job.state === "cancelled" ? "text-fg-2" : "text-err";
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
