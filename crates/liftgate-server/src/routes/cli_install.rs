@@ -29,8 +29,32 @@ const fn cli_tool(driver: ProviderDriverKind) -> Option<CliTool> {
         ProviderDriverKind::CodeBuddyAcp => Some(CliTool::CodeBuddy),
         ProviderDriverKind::PiRpc => Some(CliTool::Pi),
         ProviderDriverKind::OmpRpc => Some(CliTool::Omp),
-        _ => None,
+        // Liftgate manages `agy` itself (`lg agy install`); the rest run no CLI.
+        ProviderDriverKind::AgyAcp
+        | ProviderDriverKind::OpenAiResponses
+        | ProviderDriverKind::AnthropicMessages
+        | ProviderDriverKind::GoogleGemini
+        | ProviderDriverKind::GrokBot => None,
     }
+}
+
+/// The keys an installer must not see: the gateway's and every provider's.
+fn key_envs() -> Vec<String> {
+    [
+        "LIFTGATE_API_KEY",
+        "LIFTGATE_PI_API_KEY",
+        "LIFTGATE_DSH_API_KEY",
+    ]
+    .into_iter()
+    .chain(ProviderDriverKind::ALL.iter().flat_map(|driver| {
+        driver
+            .credential_envs()
+            .iter()
+            .chain(driver.child_api_key_envs())
+            .copied()
+    }))
+    .map(str::to_owned)
+    .collect()
 }
 
 fn parse_driver(raw: Option<&str>) -> Option<ProviderDriverKind> {
@@ -194,7 +218,7 @@ pub(super) async fn handle_start_cli_install<B: AcpBackend>(
     let Ok(host) = tokio::task::spawn_blocking(Host::detect).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    match INSTALL.start(tool, payload.method, &host, proxy) {
+    match INSTALL.start(tool, payload.method, &host, proxy, key_envs()) {
         Ok(job) => {
             tracing::info!(
                 tool = tool.program(),

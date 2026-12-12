@@ -16,13 +16,13 @@ const MAX_PENDING_BYTES: usize = 4096;
 #[derive(Default)]
 struct Pending {
     bytes: Vec<u8>,
+    /// The line a carriage return keeps rewriting (a progress bar), shown last.
+    live: Option<String>,
 }
 
 #[derive(Default)]
 pub(crate) struct OutputLog {
     lines: VecDeque<String>,
-    /// The line a carriage return keeps rewriting (a progress bar), shown last.
-    live: Option<String>,
     pending: [Pending; 2],
     /// Text never shown: the proxy's address, which may hold a password.
     hidden: Vec<String>,
@@ -44,10 +44,14 @@ impl OutputLog {
         }
     }
 
-    /// The lines to show, the rewritten one last.
+    /// The lines to show, the rewritten ones last.
     pub(crate) fn lines(&self) -> VecDeque<String> {
         let mut lines = self.lines.clone();
-        if let Some(live) = &self.live {
+        for live in self
+            .pending
+            .iter()
+            .filter_map(|pending| pending.live.as_ref())
+        {
             if lines.len() >= MAX_LINES {
                 lines.pop_front();
             }
@@ -63,6 +67,7 @@ impl OutputLog {
             return heard;
         };
         let mut ended: Vec<(Vec<u8>, bool)> = Vec::new();
+        let mut live = pending.live.take();
         for &byte in chunk {
             match byte {
                 b'\n' => ended.push((std::mem::take(&mut pending.bytes), true)),
@@ -80,19 +85,22 @@ impl OutputLog {
             let blank = line.trim().is_empty();
             if !newline {
                 if !blank {
-                    self.live = Some(line);
+                    live = Some(line);
                 }
                 continue;
             }
             // A newline ends the line, or the progress line a carriage return left (`\r\n`).
-            let live = self.live.take();
-            let finished = if blank { live } else { Some(line) };
+            let rewritten = live.take();
+            let finished = if blank { rewritten } else { Some(line) };
             if let Some(finished) = finished {
                 if self.lines.len() >= MAX_LINES {
                     self.lines.pop_front();
                 }
                 self.lines.push_back(finished);
             }
+        }
+        if let Some(pending) = self.pending.get_mut(stream) {
+            pending.live = live;
         }
         heard
     }

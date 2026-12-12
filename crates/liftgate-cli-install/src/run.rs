@@ -262,21 +262,29 @@ pub(crate) struct Run {
     pub command: &'static str,
     pub shell: PathBuf,
     pub proxy: InstallProxy,
+    /// Variables the installer must not see (the gateway's and its providers' keys).
+    pub scrub: Vec<String>,
 }
 
 /// Windows PowerShell 5.1's `irm` takes the system proxy, not the variables: this has it take the
 /// one the variables name, with the user and password in its address.
-const POWERSHELL_PROXY: &str = "$lgProxy = @($env:HTTPS_PROXY, $env:https_proxy, $env:ALL_PROXY, \
-$env:all_proxy, $env:HTTP_PROXY, $env:http_proxy) | Where-Object { $_ } | Select-Object -First 1; \
+const POWERSHELL_PROXY: &str = "try { $lgProxy = @($env:HTTPS_PROXY, $env:https_proxy, \
+$env:ALL_PROXY, $env:all_proxy, $env:HTTP_PROXY, $env:http_proxy) | Where-Object { $_ } | \
+Select-Object -First 1; \
 if ($lgProxy) { $lgUri = [Uri]$lgProxy; \
 $lgWeb = New-Object System.Net.WebProxy(($lgUri.Scheme + '://' + $lgUri.Authority)); \
 if ($lgUri.UserInfo) { $lgUser, $lgPass = $lgUri.UserInfo.Split(':', 2); \
 $lgWeb.Credentials = New-Object System.Net.NetworkCredential(\
 [Uri]::UnescapeDataString($lgUser), [Uri]::UnescapeDataString([string]$lgPass)) }; \
-[System.Net.WebRequest]::DefaultWebProxy = $lgWeb }; ";
+[System.Net.WebRequest]::DefaultWebProxy = $lgWeb } } catch { }; ";
 
 /// The variables an install's npm reads its proxy from besides the outbound ones.
-const NPM_PROXY_KEYS: &[&str] = &["npm_config_proxy", "npm_config_https_proxy"];
+const NPM_PROXY_KEYS: &[&str] = &[
+    "npm_config_proxy",
+    "npm_config_https_proxy",
+    "NPM_CONFIG_PROXY",
+    "NPM_CONFIG_HTTPS_PROXY",
+];
 
 /// `run.command` in `run.shell`, through `run.proxy`.
 fn command(run: &Run) -> Command {
@@ -295,7 +303,12 @@ fn command(run: &Run) -> Command {
             "-Command",
         ])
         .arg(format!(
-            "$ErrorActionPreference = 'Stop'; {proxy}{}",
+            // Windows PowerShell 5.1 turns a program's stderr (all of npm's log) into error
+            // records and sets `$?` false for it, so the preference stays `Continue` and the exit
+            // code decides; an exception (a download `irm` could not make) still fails the run.
+            "{proxy}$global:LASTEXITCODE = 0; \
+             try {{ {} }} catch {{ $_ | Out-String | Write-Output; exit 1 }}; \
+             exit $LASTEXITCODE",
             run.command
         ));
     } else {
@@ -311,6 +324,9 @@ fn command(run: &Run) -> Command {
         .env("npm_config_update_notifier", "false")
         // Without a terminal npm says nothing until it is done; this has it name each download.
         .env("npm_config_loglevel", "http");
+    for key in &run.scrub {
+        cmd.env_remove(key);
+    }
     match &run.proxy {
         InstallProxy::Liftgate(url) => {
             for key in OUTBOUND_PROXY_ENV_KEYS.iter().chain(NPM_PROXY_KEYS) {
@@ -354,8 +370,22 @@ pub(crate) async fn run(run: Run, tx: watch::Sender<InstallSnapshot>, cancel: Ca
             return;
         }
     };
-    // Dropped, it kills whatever the installer left running.
-    let group = ProcessGroupGuard::attach(&child).ok();
+    // Dropped, it kills whatever the installer left running. Without it a cancel would reach
+    // the shell alone, so the run does not go on.
+    let group = match ProcessGroupGuard::attach(&child) {
+        Ok(group) => group,
+        Err(error) => {
+            tracing::warn!(
+                tool = run.tool.program(),
+                ?error,
+                "could not supervise an installer"
+            );
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            tx.send_modify(|s| s.end(InstallState::Failed, Some(InstallFailure::Spawn)));
+            return;
+        }
+    };
     let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
         tx.send_modify(|s| s.end(InstallState::Failed, Some(InstallFailure::Spawn)));
         return;

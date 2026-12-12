@@ -190,12 +190,16 @@ export function CliSetupCard({
     [client, driver, providerId, t],
   );
 
+  // The install takes a moment to stop after the gateway answers: Cancel stays pressed until then.
+  useEffect(() => {
+    if (!running) setCancelling(false);
+  }, [running]);
   const cancel = useCallback(() => {
     setCancelling(true);
-    client
-      .cancelCliInstall()
-      .catch((e: unknown) => setError(t.cancelFailed(errorMessage(e))))
-      .finally(() => setCancelling(false));
+    client.cancelCliInstall().catch((e: unknown) => {
+      setCancelling(false);
+      setError(t.cancelFailed(errorMessage(e)));
+    });
   }, [client, t]);
 
   if (!setup || setup.driver !== driver) {

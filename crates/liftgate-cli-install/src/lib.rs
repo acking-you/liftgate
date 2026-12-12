@@ -10,8 +10,6 @@ mod slot;
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::time::Duration;
 
 use liftgate_executable_path::{find_on_path, resolve_omp_binary};
 use liftgate_pi_setup::{
@@ -320,8 +318,14 @@ pub fn locate(tool: CliTool) -> Located {
     if let Some(found) = ready {
         return Located::Ready(found);
     }
+    // Only directories off `PATH`: what is on it was looked at above (a `pi` found there but too
+    // old is not one installed elsewhere).
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
     install_dirs(tool)
         .into_iter()
+        .filter(|dir| !path_dirs.contains(dir))
         .flat_map(|dir| executable_names(tool).map(move |name| dir.join(name)))
         .find(|candidate| liftgate_executable_path::is_executable_file(candidate))
         .map_or(Located::Missing, Located::OffPath)
@@ -383,51 +387,44 @@ fn home_dir() -> Option<PathBuf> {
         .filter(|home| home.is_dir())
 }
 
-/// The directory `npm install -g` puts programs in (`npm prefix -g`, then `bin` but on Windows),
-/// when `npm` answers within a few seconds.
+/// The directory `npm install -g` puts programs in, as npm works it out without running it:
+/// the prefix the environment or `~/.npmrc` sets, else the one of the `node` on `PATH`
+/// (`<prefix>/bin`; the prefix itself on Windows).
 fn npm_global_bin() -> Option<PathBuf> {
-    const ANSWER_WITHIN: Duration = Duration::from_secs(5);
-    let npm = find_on_path(if cfg!(windows) {
-        &["npm.cmd", "npm.exe"]
-    } else {
-        &["npm"]
-    })?;
-    let mut command = std::process::Command::new(npm);
-    // Away from the gateway's directory, whose `.npmrc` could name another prefix.
-    if let Some(home) = home_dir() {
-        command.current_dir(home);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        /// No console window flashes up for it.
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let mut child = command
-        .args(["prefix", "-g"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take();
-    // Read on a thread of its own: anything npm left running could hold the pipe open.
-    let (said, heard) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut printed = Vec::new();
-        if let Some(stdout) = stdout {
-            let _ = stdout.take(4096).read_to_end(&mut printed);
+    /// How much of `~/.npmrc` is read.
+    const NPMRC_MAX_BYTES: u64 = 64 * 1024;
+    let from_env = ["npm_config_prefix", "NPM_CONFIG_PREFIX"]
+        .iter()
+        .find_map(|key| std::env::var_os(key).filter(|value| !value.is_empty()))
+        .map(PathBuf::from);
+    let from_npmrc = || {
+        let home = home_dir()?;
+        let mut text = String::new();
+        std::fs::File::open(home.join(".npmrc"))
+            .ok()?
+            .take(NPMRC_MAX_BYTES)
+            .read_to_string(&mut text)
+            .ok()?;
+        let value = text.lines().rev().find_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            (key.trim() == "prefix").then(|| value.trim().trim_matches(['"', '\'']).to_owned())
+        })?;
+        let prefix = match value.strip_prefix("~/") {
+            Some(rest) => home.join(rest),
+            None => PathBuf::from(value),
+        };
+        prefix.is_absolute().then_some(prefix)
+    };
+    // On Windows npm's own default (`%APPDATA%\npm`) is among the directories already.
+    let from_node = || {
+        if cfg!(windows) {
+            return None;
         }
-        let _ = said.send(printed);
-    });
-    let printed = heard.recv_timeout(ANSWER_WITHIN).ok();
-    let _ = child.kill();
-    let _ = child.wait();
-    let prefix = PathBuf::from(String::from_utf8(printed?).ok()?.trim());
-    if prefix.as_os_str().is_empty() {
-        return None;
-    }
+        // `<prefix>/bin/node`.
+        let node = find_on_path(&["node"])?;
+        Some(node.parent()?.parent()?.to_path_buf())
+    };
+    let prefix = from_env.or_else(from_npmrc).or_else(from_node)?;
     Some(if cfg!(windows) {
         prefix
     } else {

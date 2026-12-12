@@ -61,7 +61,8 @@ impl InstallSlot {
         }
     }
 
-    /// Starts installing `tool` by `method` on a Tokio runtime, unless an install is running.
+    /// Starts installing `tool` by `method` on a Tokio runtime, unless an install is running,
+    /// with the variables named in `scrub` (keys) taken from its environment.
     ///
     /// # Errors
     ///
@@ -72,6 +73,7 @@ impl InstallSlot {
         method: InstallMethod,
         host: &Host,
         proxy: InstallProxy,
+        scrub: Vec<String>,
     ) -> Result<InstallSnapshot, StartError> {
         let plan = install_plans(tool, host)
             .into_iter()
@@ -95,6 +97,7 @@ impl InstallSlot {
                 command: plan.command,
                 shell,
                 proxy,
+                scrub,
             },
             tx,
             cancel.clone(),
@@ -114,7 +117,11 @@ impl InstallSlot {
         let job = self.job.lock().unwrap_or_else(PoisonError::into_inner);
         job.as_ref().map(|job| {
             let mut snapshot = job.snapshot.borrow().clone();
-            if snapshot.state == InstallState::Running {
+            if snapshot.state == InstallState::Running && job.task.is_finished() {
+                // Its task ended without saying how (a panic).
+                snapshot.state = InstallState::Failed;
+                snapshot.failure = Some(crate::InstallFailure::Lost);
+            } else if snapshot.state == InstallState::Running {
                 snapshot.elapsed_ms =
                     u64::try_from(job.started.elapsed().as_millis()).unwrap_or(u64::MAX);
             }
