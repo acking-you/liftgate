@@ -334,9 +334,9 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
             }}
           />
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="ghost" onClick={attachPage}>
+            <Button size="sm" variant="ghost" title={t.page} aria-label={t.page} onClick={attachPage}>
               <Paperclip />
-              {t.page}
+              <span>{t.page}</span>
             </Button>
             <button
               className="lg-chat-send ml-auto"

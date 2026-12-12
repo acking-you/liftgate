@@ -73,7 +73,8 @@
     image-rendering: auto;
   }
   .lg-main[data-view="chat"] .lg-companion {
-    bottom: 145px;
+    /* Explicit drag coordinates take precedence over this default. */
+    bottom: min(calc(100dvh - var(--lg-top-h) - 90px), calc(var(--lg-chat-dock-height, 141px) + 4px));
   }
   .lg-main:has(.lg-chat-pop) .lg-companion {
     visibility: hidden;
@@ -212,6 +213,9 @@
     overflow-y: auto;
     overscroll-behavior: contain;
   }
+  .lg-assistant-scroll {
+    container: assistant-log / size;
+  }
   .lg-assistant-page,
   .lg-assistant-column,
   .lg-assistant-footer {
@@ -325,6 +329,8 @@
     background: var(--lg-accent-soft);
   }
   .lg-assistant-footer {
+    max-height: 65%;
+    overflow-y: auto;
     padding-top: 6px;
   }
   .lg-assistant-input .lg-chat-input {
@@ -345,8 +351,10 @@
   }
   @media (max-width: 760px) {
     .lg-assistant-tabs {
-      gap: 12px;
-      padding-inline: 12px;
+      gap: clamp(5px, 2vw, 12px);
+      padding-inline: 8px;
+      justify-content: space-between;
+      font-size: 12px;
     }
     .lg-assistant-tabs svg {
       display: none;
@@ -376,7 +384,12 @@
       margin: 0;
       padding: 6px;
     }
-    .lg-assistant-topics > div:last-child button:not([data-icon="true"]) {
+    .lg-topic-actions .lg-btn[data-size="sm"] {
+      width: 28px;
+      height: 30px;
+      padding: 0;
+    }
+    .lg-topic-actions span {
       display: none;
     }
     .lg-assistant.is-mini {
@@ -389,6 +402,85 @@
     .lg-assistant-column,
     .lg-assistant-footer {
       padding-inline: 12px;
+    }
+  }
+  /* Size the welcome state to the space left by the actual draft and any attachments. */
+  @container assistant-log (max-height: 315px) {
+    .lg-assistant-column:has(.lg-assistant-intro) {
+      padding-block: 6px;
+    }
+    .lg-assistant-intro {
+      padding: 0;
+      gap: 8px;
+    }
+    .lg-assistant-intro .lg-assistant-sprite {
+      display: none;
+    }
+    .lg-assistant-intro h2 {
+      font-size: 16px;
+    }
+  }
+  @container assistant-log (max-height: 165px) {
+    .lg-assistant-intro p {
+      display: none;
+    }
+  }
+  /* Leave room to read the conversation when a landscape viewport is short. */
+  @media (max-height: 540px) {
+    .lg-assistant-header {
+      padding-block: 3px;
+    }
+    .lg-assistant-header .lg-assistant-sprite {
+      font-size: 36px;
+    }
+    .lg-assistant-tabs button {
+      padding-block: 5px;
+    }
+    .lg-assistant-footer,
+    .lg-assistant-column {
+      padding-block: 5px;
+    }
+    .lg-assistant-input.lg-chat-composer {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px 4px 12px;
+    }
+    .lg-assistant-input .lg-chat-input {
+      flex: 1;
+      min-width: 0;
+      height: 32px;
+      padding-block: 5px;
+      margin: 0;
+    }
+    .lg-assistant-input .lg-btn span {
+      display: none;
+    }
+    .lg-main[data-view="chat"] .lg-companion {
+      width: 42px;
+      height: 56px;
+      font-size: 56px;
+    }
+  }
+  @media (max-height: 540px) and (min-width: 600px) {
+    .lg-assistant-body {
+      flex-direction: row;
+    }
+    .lg-assistant-topics {
+      flex-direction: column;
+      width: 200px;
+      align-items: stretch;
+      padding: 6px;
+      gap: 6px;
+      border-right: 1px solid var(--lg-line);
+      border-bottom: 0;
+    }
+    .lg-assistant-topics-list {
+      flex-direction: column;
+    }
+    .lg-assistant-topics-list button {
+      max-width: none;
+      width: 100%;
     }
   }
 }

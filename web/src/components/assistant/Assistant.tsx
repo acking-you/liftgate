@@ -1,5 +1,16 @@
 import { Activity, lazy, Suspense, useEffect, useRef, useState } from "react";
-import { BookOpen, FileSearch, Maximize2, MessageSquarePlus, Minimize2, Settings2, Trash2, X } from "lucide-react";
+import {
+  BookOpen,
+  Download,
+  FileSearch,
+  Maximize2,
+  MessageSquarePlus,
+  Minimize2,
+  Pencil,
+  Settings2,
+  Trash2,
+  X,
+} from "lucide-react";
 import { Button, HarnessBadge, Note } from "@/components/ui";
 import { Modal } from "@/components/ui/dialog";
 import { CopyButton } from "@/components/CopyButton";
@@ -174,16 +185,20 @@ function Topics({ state, show, tab }: { state: AssistantState; show: (tab: Tab) 
           </button>
         ))}
       </div>
-      <div className="flex flex-wrap gap-1">
-        <Button size="sm" variant="ghost" disabled={busy} onClick={rename}>
-          {t.rename}
+      <div className="lg-topic-actions flex gap-1">
+        <Button size="sm" variant="ghost" disabled={busy} aria-label={t.rename} title={t.rename} onClick={rename}>
+          <Pencil />
+          <span>{t.rename}</span>
         </Button>
         <Button
           size="sm"
           variant="ghost"
+          aria-label={t.export}
+          title={t.export}
           onClick={() => download("liftgate-topic.json", JSON.stringify(topic, null, 2))}
         >
-          {t.export}
+          <Download />
+          <span>{t.export}</span>
         </Button>
         <Button size="sm" variant="ghost" disabled={busy} icon aria-label={t.delete} onClick={() => void remove()}>
           <Trash2 />

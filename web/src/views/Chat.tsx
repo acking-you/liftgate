@@ -325,6 +325,22 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
   const [railError, setRailError] = useState<string | null>(null);
   const scroller = useRef<HTMLDivElement | null>(null);
   const follow = useRef(true);
+  const dock = useRef<HTMLDivElement>(null);
+
+  // Keep the unpositioned companion clear of the model picker and multiline drafts.
+  useLayoutEffect(() => {
+    const el = dock.current;
+    const main = el?.closest<HTMLElement>(".lg-main");
+    if (!el || !main) return;
+    const resize = new ResizeObserver(() => {
+      main.style.setProperty("--lg-chat-dock-height", el.offsetHeight + "px");
+    });
+    resize.observe(el);
+    return () => {
+      resize.disconnect();
+      main.style.removeProperty("--lg-chat-dock-height");
+    };
+  }, []);
 
   // A link to a chat that is gone (evicted, or another browser's) opens a new one.
   useEffect(() => {
@@ -525,7 +541,7 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
           </div>
         </div>
 
-        <div className="lg-chat-dock">
+        <div className="lg-chat-dock" ref={dock}>
           {conversation && !owned && (
             <div className="lg-chat-gateway" role="status">
               <span>
