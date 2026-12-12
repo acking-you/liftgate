@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{HeaderMap, StatusCode};
 use liftgate_grok_bot_auth::GrokBotAuthCache;
+use liftgate_provider_activity::Report as ToolReport;
 use liftgate_provider_grok_bot::{
     GrokBotInstanceConfig, GrokBotInstancePool, GrokBotRuntimeError, GrokBotStreamEvent,
     GrokBotTurnRequest,
@@ -62,8 +63,7 @@ use liftgate_types::{
     },
     telemetry::{
         CapturedForwardedTool, CatalogWireRole, ForwardedToolKind, LowCacheRoutingStrategy,
-        ProviderReadiness, TaskProtocol, ToolCallErrorKind, ToolCallRoute, ToolCallStatus,
-        UpstreamWireSummary,
+        ProviderReadiness, TaskProtocol, ToolCallRoute, UpstreamWireSummary,
     },
 };
 use serde::{Deserialize, Serialize};

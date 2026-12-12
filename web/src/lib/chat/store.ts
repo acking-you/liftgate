@@ -334,7 +334,9 @@ function runTurn(client: GatewayClient, conversationId: string, replyId: string)
     switch (event.kind) {
       case "web":
         patchMessage(conversationId, replyId, (msg) => ({
-          ...msg, searched: true, sources: [...new Set([...(msg.sources ?? []), ...event.sources])].slice(0, 16),
+          ...msg, searched: true,
+          queries: [...new Set([...(msg.queries ?? []), ...(event.queries ?? [])])].slice(0, 16),
+          sources: [...new Set([...(msg.sources ?? []), ...event.sources])].slice(0, 16),
         }), false);
         return;
       case "task":

@@ -112,6 +112,8 @@ desktop MCP server named `lg` (shell, file, message and URL operations stay off,
 so commands run only in your harness); where the bot cannot attach it, the tools
 are described in the prompt and its XML tool calls are parsed from its reply.
 
+If a turn settles before its reply arrives, Liftgate checks the current bot's transcript for the missing rows. It does not resend the user message. It waits for a final transcript row before accepting a simulated tool call. The dashboard can show searches and page reads reported by the bot, including any result details it provides.
+
 ### CodeBuddy (WorkBuddy plans)
 
 The `codebuddy` instance serves a WorkBuddy or CodeBuddy plan through the official
@@ -127,7 +129,9 @@ lg cx -P codebuddy                  # Codex on the model the CLI has selected
 - **Sign-in.** CodeBuddy Code has no login command: Liftgate signs it in over ACP
   (`authenticate`) and shows the sign-in page it answers with, in the dashboard or from
   `lg provider login codebuddy --cli` (`--codebuddy-site intl` for the international site, `iOA`
-  for Tencent iOA; the Chinese site by default). The sign-in is kept in the instance's own
+  for Tencent iOA; the Chinese site by default). The international option opens a waiting tab.
+  Keep the dashboard dialog open while the CLI prepares the link. If the tab was blocked
+  or closed, use the link in the dialog once it appears. The sign-in is kept in the instance's own
   `CODEBUDDY_CONFIG_DIR` and `HOME` (a new instance never shares the built-in one's account), and
   a session the CLI then opens confirms it. `CODEBUDDY_API_KEY` (from
   `lg provider login codebuddy`) works too.

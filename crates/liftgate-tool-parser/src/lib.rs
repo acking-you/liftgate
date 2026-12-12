@@ -158,7 +158,97 @@ impl IncrementalToolParser {
         }
 
         self.buffer.push_str(chunk);
-        self.drain_complete_segments(out);
+        self.drain_complete_segments::<false>(out);
+    }
+
+    /// For cumulative bot previews only the prose before a possible invocation is stable.
+    /// Wait for its transcript row before interpreting (possibly rewritten) arguments.
+    #[must_use]
+    pub fn preview_prefix<'a>(&self, preview: &'a str) -> &'a str {
+        // The previous transcript row may itself have ended partway through a
+        // frame. Its continuation is not stable until that row is final too.
+        if self.mode != ParserMode::Text
+            || longest_tag_prefix_at_end(&self.buffer, &self.open_prefix) != 0
+        {
+            return "";
+        }
+        let end = preview.find(&self.open_prefix).unwrap_or_else(|| {
+            preview
+                .len()
+                .saturating_sub(longest_tag_prefix_at_end(preview, &self.open_prefix))
+        });
+        preview.get(..end).unwrap_or_default()
+    }
+
+    /// Grok Bot's transcript transport uses complete, nonce-framed calls. It does
+    /// not consume partial argument events or fall back to showing an invalid
+    /// invocation as prose. Other transports keep the default streaming behavior.
+    pub fn feed_framed(&mut self, chunk: &str, out: &mut Vec<ParsedStreamItem>) {
+        // A transcript entry is bounded by the transport. Carry the same bound
+        // across rows, even if the bot never sends the closing delimiter.
+        const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+        if !self.enabled {
+            self.feed(chunk, out);
+            return;
+        }
+        if self.buffer.len().saturating_add(chunk.len()) > MAX_FRAME_BYTES {
+            self.abort_frame(out);
+            return;
+        }
+        self.buffer.push_str(chunk);
+        self.drain_complete_segments::<true>(out);
+    }
+
+    /// A missing closing tag must never execute a partial transcript.
+    pub fn finish_framed(&mut self, out: &mut Vec<ParsedStreamItem>) {
+        if self.mode == ParserMode::Text && !self.buffer.contains(&self.open_prefix) {
+            self.finish(out);
+        } else {
+            self.abort_frame(out);
+        }
+    }
+
+    fn abort_frame(&mut self, out: &mut Vec<ParsedStreamItem>) {
+        self.mode = ParserMode::Text;
+        self.buffer.clear();
+        self.pending_open_wrapper.clear();
+        out.push(ParsedStreamItem::ToolCallAborted {
+            name: String::new(),
+        });
+    }
+
+    /// A tool reading the transcript may quote the delimiter inside a JSON string.
+    /// Only skip it if it belongs to a JSON value, never join two malformed calls.
+    fn closing_position<const FRAMED: bool>(&self) -> Option<usize> {
+        let first = self.buffer.find(&self.close_tag)?;
+        if !FRAMED {
+            return Some(first);
+        }
+        let trimmed = self.buffer.trim_start();
+        let body = trimmed
+            .strip_prefix("```")
+            .and_then(|fenced| fenced.split_once('\n'))
+            .map_or(trimmed, |(_, json)| json.trim_start());
+        if body.starts_with('{') {
+            let mut values =
+                serde_json::Deserializer::from_str(body).into_iter::<serde::de::IgnoredAny>();
+            match values.next() {
+                Some(Ok(_)) => {
+                    let end = self.buffer.len() - body.len() + values.byte_offset();
+                    if end > first {
+                        return self
+                            .buffer
+                            .get(end..)?
+                            .find(&self.close_tag)
+                            .map(|n| end + n);
+                    }
+                }
+                Some(Err(error)) if error.is_eof() => return None,
+                // Non-strict envelopes (raw JS quotes or newlines) go through repair.
+                _ => {}
+            }
+        }
+        Some(first)
     }
 
     /// Flushes any buffered trailing text when the ACP turn finishes.
@@ -198,7 +288,7 @@ impl IncrementalToolParser {
                 self.mode = ParserMode::Text;
                 let progress = mem::take(&mut self.in_tag_progress);
                 let allow_patch_rewrite = progress.emitted_decoded_bytes().is_none_or(|n| n == 0);
-                if let Some(mut call) = parse_tool_call_body(&leftover) {
+                if let Some(mut call) = parse_tool_call_body::<false>(&leftover) {
                     if allow_patch_rewrite && call.name == "apply_patch" {
                         call.arguments = normalize_apply_patch_text(&call.arguments);
                         call.is_raw_input = true;
@@ -310,7 +400,7 @@ impl IncrementalToolParser {
         }
     }
 
-    fn drain_complete_segments(&mut self, out: &mut Vec<ParsedStreamItem>) {
+    fn drain_complete_segments<const FRAMED: bool>(&mut self, out: &mut Vec<ParsedStreamItem>) {
         loop {
             match self.mode {
                 ParserMode::Text => {
@@ -386,6 +476,18 @@ impl IncrementalToolParser {
                                 split_trailing_code_wrapper(s, self.line_single_backtick_open)
                             })
                             .map_or(0, |(_, w)| w.len());
+                        // Two trailing backticks can be the start of a fenced tool block.
+                        let wrapper_hold = if FRAMED
+                            && wrapper_hold == 0
+                            && self
+                                .buffer
+                                .get(..candidate_len)
+                                .is_some_and(|s| s.ends_with("``"))
+                        {
+                            2
+                        } else {
+                            wrapper_hold
+                        };
                         let emit_len = candidate_len.saturating_sub(wrapper_hold);
                         if emit_len == 0 {
                             break;
@@ -403,6 +505,10 @@ impl IncrementalToolParser {
                     }
                 }
                 ParserMode::InOpenTagHeader => {
+                    if FRAMED && self.buffer.find('>').unwrap_or(self.buffer.len()) > 256 {
+                        self.abort_frame(out);
+                        break;
+                    }
                     if let Some(gt_pos) = self.buffer.find('>') {
                         let Some((_, after_gt)) = self.buffer.split_at_checked(gt_pos + 1) else {
                             break;
@@ -429,7 +535,7 @@ impl IncrementalToolParser {
                     }
                 }
                 ParserMode::InTag => {
-                    if let Some(close_pos) = self.buffer.find(&self.close_tag) {
+                    if let Some(close_pos) = self.closing_position::<FRAMED>() {
                         let Some((body, rest_with_close)) = self.buffer.split_at_checked(close_pos)
                         else {
                             break;
@@ -449,7 +555,7 @@ impl IncrementalToolParser {
                         let pending_wrapper = mem::take(&mut self.pending_open_wrapper);
                         let allow_patch_rewrite =
                             progress.emitted_decoded_bytes().is_none_or(|n| n == 0);
-                        if let Some(mut call) = parse_tool_call_body(&body_owned) {
+                        if let Some(mut call) = parse_tool_call_body::<FRAMED>(&body_owned) {
                             if allow_patch_rewrite && call.name == "apply_patch" {
                                 call.arguments = normalize_apply_patch_text(&call.arguments);
                                 call.is_raw_input = true;
@@ -462,6 +568,10 @@ impl IncrementalToolParser {
                                 out.push(ParsedStreamItem::ToolCallDelta(rem.to_owned()));
                             }
                             out.push(ParsedStreamItem::ToolCall(call));
+                        } else if FRAMED {
+                            out.push(ParsedStreamItem::ToolCallAborted {
+                                name: String::new(),
+                            });
                         } else if let Some(started_name) = progress.started_name() {
                             out.push(ParsedStreamItem::ToolCallAborted {
                                 name: started_name.to_owned(),
@@ -480,7 +590,9 @@ impl IncrementalToolParser {
                             self.emit_text_delta(raw, out);
                         }
                     } else {
-                        self.advance_in_tag_streaming(out);
+                        if !FRAMED {
+                            self.advance_in_tag_streaming(out);
+                        }
                         break;
                     }
                 }

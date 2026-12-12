@@ -322,7 +322,7 @@ export function SessionsView({ navigate }: ViewProps): React.JSX.Element {
         onOpenChange={setSettingsOpen}
         onOpenScheduler={() => {
           setSettingsOpen(false);
-          navigate("scheduler");
+          navigate("scheduler", "auto-update");
         }}
       />
     </>

@@ -1,0 +1,172 @@
+@layer theme, base, components, utilities;
+
+@layer components {
+  .lg-main[data-view="live"] {
+    height: calc(100dvh - var(--lg-top-h));
+    min-height: 400px;
+    max-width: none;
+    padding-bottom: 20px;
+  }
+  .lg-live {
+    display: grid;
+    grid-template-columns: clamp(245px, 22vw, 324px) minmax(0, 1fr);
+    flex: 1;
+    min-height: 0;
+    background: var(--lg-raised);
+    border-radius: 14px;
+    box-shadow: 0 2px 12px rgb(30 50 90 / 3%);
+    border: 1px solid var(--lg-line);
+    overflow: hidden;
+  }
+  .lg-live-rail, .lg-live-reader, .lg-live-transcript {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  .lg-live-reader { justify-content: center; }
+  .lg-live-rail {
+    background: color-mix(in srgb, var(--lg-hover) 52%, var(--lg-raised));
+    border-right: 1px solid var(--lg-line);
+  }
+  .lg-live-rail-head { padding: 19px 16px 8px; }
+  .lg-live-filter {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-top: 12px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--lg-line);
+    background: var(--lg-raised);
+    color: var(--lg-fg-3);
+    font-size: 12.5px;
+  }
+  .lg-live-filter:focus-within { border-color: var(--lg-accent); }
+  .lg-live-filter input { min-width: 0; width: 100%; outline: none; color: var(--lg-fg); }
+  .lg-live-list { padding: 0 9px 14px; min-height: 0; overflow-y: auto; }
+  .lg-live-group {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    padding: 9px 10px 5px;
+    color: var(--lg-fg-3);
+    font-size: 11.5px;
+  }
+  .lg-live-thread {
+    display: flex;
+    width: 100%;
+    flex-direction: column;
+    gap: 6px;
+    padding: 11px 12px;
+    margin: 3px 0;
+    text-align: left;
+    cursor: pointer;
+    color: var(--lg-fg);
+    font-size: 13px;
+    line-height: 1.55;
+    border-radius: 10px;
+    transition: background 140ms ease;
+  }
+  .lg-live-thread:hover { background: var(--lg-hover); }
+  .lg-live-thread[aria-current=true] {
+    background: var(--lg-accent-soft);
+    box-shadow: inset 3px 0 0 var(--lg-accent);
+  }
+  .lg-live-toggle { display: none; }
+  .lg-live-header { padding: 16px 22px 12px; }
+  .lg-live-metrics, .lg-live-metrics > *, .lg-live-controls, .lg-live-footer, .lg-live-follow, .lg-live-pager, .lg-live-author {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 8px;
+    font-size: 12px;
+    color: var(--lg-fg-2);
+  }
+  .lg-live-metrics {
+    margin: 12px 0 0;
+    flex-wrap: wrap;
+    gap: 7px 18px;
+    font-variant-numeric: tabular-nums;
+  }
+  .lg-live-metrics > * { gap: 5px; white-space: nowrap; }
+  .lg-live-metrics svg { width: 13px; height: 13px; color: var(--lg-fg-3); }
+  .lg-live-metrics a:hover { color: var(--lg-accent-fg); }
+  .lg-live-controls { padding: 0 22px 13px; gap: 14px; }
+  .lg-live-pager { gap: 3px; flex: none; }
+  .lg-live-pager select { max-width: 168px; outline-offset: 1px; cursor: pointer; background: var(--lg-raised); }
+  .lg-live-pager button { padding: 4px; border-radius: 5px; cursor: pointer; }
+  .lg-live-pager svg { width: 14px; height: 14px; }
+  .lg-live-pager button:disabled { opacity: .3; cursor: default; }
+  .lg-live-pager button:enabled:hover, .lg-live-follow:hover { background: var(--lg-hover); }
+  .lg-live-track { display: flex; align-items: center; flex: 1; gap: 3px; }
+  .lg-live-track button { flex: 1; height: 22px; padding: 8px 0; cursor: pointer; }
+  .lg-live-track button::before {
+    content: ""; display: block; height: 100%; border-radius: 4px;
+    background: var(--lg-line-strong); transition: transform 130ms;
+  }
+  .lg-live-track button:hover::before { transform: scaleY(1.5); }
+  .lg-live-track button[data-state=running]::before { background: var(--lg-ok); }
+  .lg-live-track button[aria-current=true]::before { background: var(--lg-accent); }
+  .lg-live-track button[data-state=error]::before { background: var(--lg-err); }
+  .lg-live-follow {
+    cursor: pointer; flex: none; border-radius: 7px; gap: 5px;
+    padding: 5px 9px; color: var(--lg-accent-fg);
+  }
+  .lg-live-follow[aria-pressed=true] { background: var(--lg-accent-soft); }
+  .lg-live-transcript {
+    flex: 1;
+    position: relative;
+    border-block: 1px solid var(--lg-line);
+    background: linear-gradient(to bottom, color-mix(in srgb, var(--lg-accent-soft) 22%, transparent), transparent 110px);
+  }
+  .lg-live-scroll { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; }
+  .lg-live-column {
+    padding: 24px clamp(18px, 3vw, 52px) 36px;
+    max-width: 940px;
+    margin: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 19px;
+  }
+  .lg-live-column .lg-md { font-size: 14px; line-height: 1.75; }
+  .lg-live-column .lg-part-head { min-height: 37px; }
+  .lg-live-column > *, .lg-live-entry > * { min-width: 0; }
+  .lg-live-entry { display: flex; flex-direction: column; gap: 12px; }
+  .lg-live-user {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    color: var(--lg-fg);
+    background: var(--lg-accent-soft);
+    padding: 11px 16px;
+    border-radius: 16px 16px 4px 16px;
+  }
+  .lg-live-author { margin-top: 3px; color: var(--lg-fg-3); }
+  .lg-live-author strong { font-size: 13px; color: var(--lg-fg); flex: none; }
+  .lg-live-hint { font-size: 12px; text-align: center; color: var(--lg-fg-3); }
+  .lg-live-footer { padding: 11px 72px 11px 22px; color: var(--lg-fg-3); font-size: 12px; white-space: nowrap; }
+  .lg-live-footer .lg-link { flex-shrink: 0; }
+  .lg-live-jump { position: absolute; bottom: 9px; left: 50%; transform: translateX(-50%); }
+  .lg-live-jump button { border-radius: 20px; box-shadow: 0 2px 14px #0001; }
+  @media (max-width: 960px) {
+    .lg-live { grid-template-columns: minmax(0,1fr); }
+    .lg-live-toggle { display: inline-flex; }
+    .lg-live-rail { border: none; }
+    .lg-live:not([data-rail=open]) .lg-live-rail, .lg-live[data-rail=open] .lg-live-reader { display: none; }
+  }
+  @media (max-width: 640px) {
+    .lg-main[data-view="live"] { padding: 0; gap: 0; }
+    .lg-live { border: none; border-radius: 0; }
+    .lg-live-column { padding: 16px 14px 26px; }
+    .lg-live-header { padding: 12px 14px; }
+    .lg-live-controls { padding: 0 14px 10px; justify-content: space-between; }
+    .lg-live-metrics { gap: 5px 12px; }
+    .lg-live-track { display: none; }
+    .lg-live-pager select { max-width: 138px; }
+    .lg-live-footer { padding-left: 14px; }
+    .lg-live-footer > span { display: none; }
+  }
+}

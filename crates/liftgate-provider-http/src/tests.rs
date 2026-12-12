@@ -80,10 +80,11 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
         let sse_body = concat!(
             "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Plan\"}\n\n",
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Checking files.\"}\n\n",
+            "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"web_search_call\",\"id\":\"ws1\",\"status\":\"in_progress\"}}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"web_search_call\",\"id\":\"ws1\",\"action\":{\"type\":\"find_in_page\",\"url\":\"https://example.org/docs\",\"pattern\":\"release\"}}}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"custom_tool_call\",\"call_id\":\"call_2\",\"name\":\"exec\",\"input\":\"text(42)\"}}\n\n",
-            "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1000,\"output_tokens\":80,\"output_tokens_details\":{\"reasoning_tokens\":20},\"input_tokens_details\":{\"cached_tokens\":768,\"cache_write_tokens\":128}}}}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"web_search_call\",\"id\":\"ws2\",\"status\":\"completed\",\"action\":{\"type\":\"search\",\"query\":\"release notes\",\"sources\":[{\"url\":\"https://example.org/release\",\"encrypted_content\":\"opaque\"}]}}],\"usage\":{\"input_tokens\":1000,\"output_tokens\":80,\"output_tokens_details\":{\"reasoning_tokens\":20},\"input_tokens_details\":{\"cached_tokens\":768,\"cache_write_tokens\":128}}}}\n\n",
             "data: [DONE]\n\n"
         );
         let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse_body}");
@@ -169,15 +170,29 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
     while let Some(ev) = rx.recv().await {
         events.push(ev.expect("event ok"));
     }
+    use liftgate_provider_activity::Report;
+    use liftgate_provider_stateful::adapters::HostedWebActivity;
     assert!(events.contains(&NativeStreamEvent::ReasoningDelta("Plan".to_owned())));
     assert!(events.contains(&NativeStreamEvent::TextDelta("Checking files.".to_owned())));
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, NativeStreamEvent::HostedWeb(
-        liftgate_provider_stateful::adapters::HostedWebActivity::Fetch {url,pattern:Some(p),..}
-    ) if url == "https://example.org/docs" && p == "release"))
-    );
+    assert!(!events.contains(&NativeStreamEvent::AnswerComplete));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        NativeStreamEvent::ProviderTool(tool)
+            if tool.id == "ws1" && tool.report == Report::Pending
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        NativeStreamEvent::HostedWeb(
+            HostedWebActivity::Fetch { id, url, pattern: Some(p) }, Report::Completed(None)
+        ) if id == "ws1" && url == "https://example.org/docs" && p == "release"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        NativeStreamEvent::HostedWeb(
+            HostedWebActivity::Search { id, query: Some(q) }, Report::Completed(Some(result))
+        ) if id == "ws2" && q == "release notes"
+            && result.contains("example.org/release") && !result.contains("opaque")
+    )));
     assert!(events.iter().any(|e| matches!(e, NativeStreamEvent::ToolCall { name, is_custom: false, .. } if name == "read_file")));
     assert!(events.iter().any(
         |e| matches!(e, NativeStreamEvent::ToolCall { name, is_custom: true, .. } if name == "exec")

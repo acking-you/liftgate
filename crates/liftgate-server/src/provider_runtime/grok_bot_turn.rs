@@ -270,8 +270,7 @@ pub(super) async fn execute_grok_bot_turn(
         let mut stream = stream;
         let mut text = String::new();
         let mut calls: Vec<CanonicalPart> = Vec::new();
-        let mut seen_web = std::collections::HashSet::new();
-        let mut web_seq = 0u64;
+        let mut web = HostedWebCalls::default();
         let resp_stem = response_id_stem(&response_id_for_task).to_owned();
         let outcome = loop {
             let event = tokio::select! {
@@ -335,18 +334,9 @@ pub(super) async fn execute_grok_bot_turn(
                         return;
                     }
                 }
-                Some(Ok(GrokBotStreamEvent::HostedWeb(activity))) => {
-                    if seen_web.insert(activity.id().to_owned()) {
-                        record_hosted_web_activity(
-                            &task_guard,
-                            &events_tx,
-                            &resp_stem,
-                            &mut web_seq,
-                            activity,
-                            None,
-                        )
+                Some(Ok(GrokBotStreamEvent::HostedWeb(activity, report))) => {
+                    web.record(&task_guard, &events_tx, &resp_stem, activity, report, None)
                         .await;
-                    }
                 }
                 Some(Ok(GrokBotStreamEvent::ZeroRttLocalTool { kind })) => match kind {
                     LocalReplyKind::Search => task_guard.record_zero_rtt_search(),

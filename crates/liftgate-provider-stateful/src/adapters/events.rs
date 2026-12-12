@@ -1,4 +1,5 @@
 use super::*;
+use liftgate_provider_activity::{openai_web_report, project};
 
 pub(super) async fn pump_codex_turn_stream<F, Fut>(
     peer: &StdioRpcPeer,
@@ -124,12 +125,18 @@ where
                         .await;
                 }
             }
-            "item/completed" => {
-                if let Some(activity) = msg.params.get("item").and_then(openai_hosted_web_activity)
+            "item/started" | "item/completed" => {
+                if let Some(item) = msg.params.get("item")
+                    && let Some(web) = openai_hosted_web_activity(item)
                 {
-                    let _ = events_tx
-                        .send(Ok(StatefulStreamEvent::HostedWeb(activity)))
-                        .await;
+                    let event = if msg.method == "item/completed" {
+                        StatefulStreamEvent::HostedWeb(web, openai_web_report(item))
+                    } else if !web.id().is_empty() {
+                        StatefulStreamEvent::ProviderTool(web.telemetry(Report::Pending))
+                    } else {
+                        continue;
+                    };
+                    let _ = events_tx.send(Ok(event)).await;
                 }
             }
             "thread/tokenUsage/updated" | "turn/tokenUsage/updated" => {
@@ -783,10 +790,29 @@ async fn forward_acp_notification(
         }
         // Grok fills in `kind: fetch` / `variant: WebFetch` only on a later `tool_call_update`.
         "tool_call" | "tool_call_update" => {
-            if let Some(activity) = grok_hosted_web_activity(upd) {
-                let _ = events_tx
-                    .send(Ok(StatefulStreamEvent::HostedWeb(activity)))
-                    .await;
+            let report = Report::from_status(
+                upd.get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                upd.get("rawOutput")
+                    .and_then(project)
+                    .or_else(|| upd.get("content").and_then(project)),
+            );
+            let event = if let Some(web) = grok_hosted_web_activity(upd) {
+                Some(StatefulStreamEvent::HostedWeb(web, report))
+            } else if let Some(id) = upd.get("toolCallId").and_then(Value::as_str)
+                && !id.is_empty()
+                && report != Report::Pending
+            {
+                // A result may carry just the id, after the original web invocation.
+                Some(StatefulStreamEvent::ProviderTool(Activity::update(
+                    id, report,
+                )))
+            } else {
+                None
+            };
+            if let Some(event) = event {
+                let _ = events_tx.send(Ok(event)).await;
             }
         }
         // `grok agent stdio`: one `response_completed` per model call, with Messages-style usage

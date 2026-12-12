@@ -1,111 +1,132 @@
 use super::*;
 
-/// Records a web search / fetch the provider ran with its own built-in tools and mirrors it to
-/// the client as the standard hosted web events.
-pub(super) async fn record_hosted_web_activity(
-    task_guard: &crate::telemetry::ActiveTaskGuard,
-    events_tx: &mpsc::Sender<TurnEvent>,
-    resp_stem: &str,
-    hosted_web_seq: &mut u64,
-    activity: HostedWebActivity,
-    provider_result: Option<Value>,
-) {
-    *hosted_web_seq = hosted_web_seq.saturating_add(1);
-    let seq = *hosted_web_seq;
-    let started_ms = unix_timestamp_ms();
-    let succeeded = provider_result.as_ref().is_none_or(|content| {
-        content.get("type").and_then(Value::as_str) == Some("web_fetch_result")
-    });
-    let (call_id, wire_tool, input, summary) = match activity {
-        HostedWebActivity::Search { id: _, query } => {
-            let call_id = format!("ws_{resp_stem}_{seq}");
-            task_guard.record_web_search();
-            let _ = events_tx
-                .send(TurnEvent::WebSearch {
-                    call_id: call_id.clone(),
-                    status: "completed".to_owned(),
-                    query: query.clone(),
-                })
+use liftgate_provider_activity::{Activity, Phase, bounded};
+
+/// Mirror a provider operation once, even if it arrives first as a tool announcement,
+/// then as a sparse result, then again in the completed response. Only pending calls
+/// keep their (bounded) inputs for a later web event.
+#[derive(Default)]
+pub(super) struct HostedWebCalls {
+    next: u64,
+    sent: HashMap<String, (u64, Option<HostedWebActivity>)>,
+}
+
+impl HostedWebCalls {
+    pub(super) async fn update(
+        &mut self,
+        guard: &crate::telemetry::ActiveTaskGuard,
+        tx: &mpsc::Sender<TurnEvent>,
+        stem: &str,
+        tool: Activity,
+    ) {
+        if tool.report.phase() != Phase::InProgress
+            && let Some((_, Some(web))) = self.sent.get(&tool.id)
+            && tool.name.is_empty()
+        {
+            self.record(guard, tx, stem, web.clone(), tool.report, None)
                 .await;
-            let q = query.unwrap_or_default();
-            (
-                call_id,
-                "web_search",
-                json!({ "query": q }),
-                format!("searched: {q}"),
-            )
+        } else {
+            guard.observe_provider_tool(tool);
         }
-        HostedWebActivity::Fetch {
-            id: _,
-            url,
-            pattern,
-        } => {
-            let call_id = format!("wf_{resp_stem}_{seq}");
-            task_guard.record_web_fetch();
-            let _ = events_tx
-                .send(TurnEvent::WebFetchStart {
-                    call_id: call_id.clone(),
-                    url: url.clone(),
-                    pattern: pattern.clone(),
-                })
-                .await;
-            let _ = events_tx
-                .send(TurnEvent::WebFetchComplete {
-                    call_id: call_id.clone(),
-                    pattern: pattern.clone(),
-                    outcome: match provider_result {
-                        Some(content) => WebFetchOutcome::Provider {
-                            url: url.clone(),
-                            content,
-                        },
-                        None => WebFetchOutcome::Success {
-                            url: url.clone(),
-                            title: None,
-                            media_type: "text/plain".into(),
-                            content: String::new(),
-                        },
+    }
+
+    pub(super) async fn record(
+        &mut self,
+        task_guard: &crate::telemetry::ActiveTaskGuard,
+        events_tx: &mpsc::Sender<TurnEvent>,
+        resp_stem: &str,
+        activity: HostedWebActivity,
+        report: ToolReport,
+        provider_result: Option<Value>,
+    ) {
+        let phase = report.phase();
+        task_guard.observe_provider_tool(activity.telemetry(report));
+        let id = activity.id();
+        let pending = phase == Phase::InProgress;
+        let (seq, first) = if let Some((seq, open)) = self.sent.get_mut(id) {
+            if pending || open.take().is_none() {
+                return;
+            }
+            (*seq, false)
+        } else {
+            if self.next >= 256 || id.len() > 512 {
+                return;
+            }
+            self.next = self.next.saturating_add(1);
+            if !id.is_empty() {
+                let open = pending.then(|| match &activity {
+                    HostedWebActivity::Search { id, query } => HostedWebActivity::Search {
+                        id: id.clone(),
+                        query: query.as_deref().map(bounded),
                     },
-                })
-                .await;
-            (
-                call_id,
-                "web_fetch",
-                json!({ "url": url, "pattern": pattern }),
-                format!(
-                    "{}: {url}",
-                    if succeeded { "fetched" } else { "fetch failed" }
-                ),
-            )
+                    HostedWebActivity::Fetch { id, url, pattern } => HostedWebActivity::Fetch {
+                        id: id.clone(),
+                        url: bounded(url),
+                        pattern: pattern.as_deref().map(bounded),
+                    },
+                });
+                self.sent.insert(id.to_owned(), (self.next, open));
+            }
+            (self.next, true)
+        };
+        match activity {
+            HostedWebActivity::Search { query, .. } => {
+                if first {
+                    task_guard.record_web_search();
+                }
+                let status = match phase {
+                    Phase::Failed => "failed",
+                    Phase::Completed => "completed",
+                    Phase::InProgress => "in_progress",
+                };
+                let _ = events_tx
+                    .send(TurnEvent::WebSearch {
+                        first,
+                        call_id: format!("ws_{resp_stem}_{seq}"),
+                        status: status.to_owned(),
+                        query,
+                    })
+                    .await;
+            }
+            HostedWebActivity::Fetch { url, pattern, .. } => {
+                let call_id = format!("wf_{resp_stem}_{seq}");
+                if first {
+                    task_guard.record_web_fetch();
+                    let _ = events_tx
+                        .send(TurnEvent::WebFetchStart {
+                            call_id: call_id.clone(),
+                            url: url.clone(),
+                            pattern: pattern.clone(),
+                        })
+                        .await;
+                }
+                if pending {
+                    return;
+                }
+                let outcome = match provider_result {
+                    Some(content) => WebFetchOutcome::Provider { url, content },
+                    None if phase == Phase::Failed => WebFetchOutcome::Error {
+                        url,
+                        error_code: "url_not_accessible",
+                        message: "Provider could not read the page".into(),
+                    },
+                    None => WebFetchOutcome::Success {
+                        url,
+                        title: None,
+                        media_type: "text/plain".into(),
+                        content: String::new(),
+                    },
+                };
+                let _ = events_tx
+                    .send(TurnEvent::WebFetchComplete {
+                        call_id,
+                        pattern,
+                        outcome,
+                    })
+                    .await;
+            }
         }
-    };
-    task_guard.record_local_tool_call(
-        ToolCallStart {
-            call_id,
-            route: ToolCallRoute::ProviderHosted,
-            wire_tool_name: wire_tool.to_owned(),
-            client_tool_name: None,
-            is_orchestrator: false,
-            code_language: None,
-            wire_arguments: input.to_string(),
-            client_arguments: None,
-            v4a_auto_repaired: false,
-        },
-        ToolCallOutcome {
-            status: if succeeded {
-                ToolCallStatus::Ok
-            } else {
-                ToolCallStatus::Error
-            },
-            error_kind: (!succeeded).then_some(ToolCallErrorKind::ToolError),
-            raw_bytes: summary.len(),
-            text: summary,
-            images: Vec::new(),
-            forwarded_output: None,
-            sanitized: false,
-            spilled: false,
-        },
-        started_ms,
-    );
+    }
 }
 
 pub(super) struct ParkedMcpCall {

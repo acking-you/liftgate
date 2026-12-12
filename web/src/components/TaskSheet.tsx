@@ -12,7 +12,9 @@ import {
 import { ProseBlock } from "@/components/CodeBlock";
 import { LiveOutput } from "@/components/LiveOutput";
 import { SegmentedBar } from "@/components/charts";
-import { ToolGlyph } from "@/components/ToolExchange";
+import { ToolTrail } from "@/components/ToolTrail";
+import { ProviderActivity } from "@/components/ProviderActivity";
+import { useGateway } from "@/hooks/gateway";
 import { Sheet } from "@/components/ui/dialog";
 import {
   Button,
@@ -36,7 +38,7 @@ import {
   taskPromptTokens,
 } from "@/lib/format";
 import { type Messages, useI18n } from "@/lib/i18n";
-import { type ToolOutcomeCounts, classifyTool, countBy } from "@/lib/toolcalls";
+import { taskToolCount, type ToolOutcomeCounts } from "@/lib/toolcalls";
 import type { TaskPhase, TaskSnapshot } from "@/types/telemetry";
 
 const PHASE_TONE: Record<TaskPhase, { tone: Tone; live: boolean }> = {
@@ -65,17 +67,18 @@ export function PhasePill({ phase }: { phase: TaskPhase }): React.JSX.Element {
 export function taskTone(task: TaskSnapshot, tools?: ToolOutcomeCounts): "err" | "warn" | undefined {
   if (task.phase === "failed") return "err";
   if (task.phase === "cancelled") return "warn";
-  if (tools && tools.failed + tools.rejected > 0) return "warn";
+  if (tools && tools.failed + tools.rejected + tools.incomplete > 0) return "warn";
   return undefined;
 }
 
 function activityItems(
   task: TaskSnapshot,
   m: Messages,
+  observed = 0,
 ): Array<{ key: string; label: string; hint: string; count: number }> {
   const a = m.overview.activity;
   const items = [
-    { key: "tools", ...a.tools, count: task.client_tool_calls.length },
+    { key: "tools", ...a.tools, count: taskToolCount(task, observed) },
     { key: "searches", ...a.searches, count: task.native_web_searches },
     { key: "fetches", ...a.fetches, count: task.native_web_fetches },
     { key: "vision", ...a.vision, count: task.vision_offloaded_images ?? 0 },
@@ -94,7 +97,12 @@ export function TaskActivity({
   onOpenSpills?: () => void;
 }): React.JSX.Element | null {
   const { m } = useI18n();
-  const shown = activityItems(task, m);
+  const { callsByTask } = useGateway();
+  const calls = callsByTask.get(task.task_id);
+  const shown = activityItems(task, m, calls?.length).filter((item) => {
+    const name = item.key === "searches" ? "web_search" : item.key === "fetches" ? "web_fetch" : null;
+    return !name || !calls?.some((record) => record.route === "provider_hosted" && record.wire_tool_name === name);
+  });
   if (shown.length === 0) return null;
   return (
     <span className="inline-flex flex-wrap gap-1">
@@ -135,6 +143,11 @@ export function ToolOutcome({ counts }: { counts: ToolOutcomeCounts | undefined 
       {counts.failed > 0 && (
         <Pill tone="err" title={o.failedHint}>
           {o.failed(counts.failed)}
+        </Pill>
+      )}
+      {counts.incomplete > 0 && (
+        <Pill tone="warn" title={m.tools.status.abandonedHint}>
+          {m.tools.status.abandoned} {counts.incomplete}
         </Pill>
       )}
       {counts.rejected > 0 && (
@@ -214,9 +227,9 @@ export function TaskSheet({
   const { m } = useI18n();
   const t = m.overview.sheet;
   const usage = task?.usage ?? null;
-  const toolCounts = task ? countBy(task.client_tool_calls, (n) => n) : [];
+  const { callsByTask } = useGateway();
   const live = task !== null && task.finished_at_unix_ms === null;
-  const toolCallCount = toolOutcome?.total ?? task?.client_tool_calls.length ?? 0;
+  const toolCallCount = task ? taskToolCount(task, toolOutcome?.total ?? callsByTask.get(task.task_id)?.length) : 0;
   const spilledCount = task?.spilled_tool_results ?? 0;
   const canJumpContext = hasContext && onOpenContext !== undefined;
   const canJumpTools = onOpenToolCalls !== undefined && toolCallCount > 0;
@@ -390,11 +403,11 @@ export function TaskSheet({
             ]}
           />
 
-          {activityItems(task, m).length > 0 && (
+          {(activityItems(task, m).length > 0 || toolCallCount > 0) && (
             <section>
               <div className="mb-2 flex items-center justify-between gap-2">
                 <h3 className="lg-section-title m-0">{t.activity}</h3>
-                {onOpenToolCalls && task.client_tool_calls.length > 0 && (
+                {onOpenToolCalls && toolCallCount > 0 && (
                   <button type="button" className="lg-link" onClick={() => onOpenToolCalls(task.task_id)}>
                     {t.openCalls}
                     <ArrowRight />
@@ -402,17 +415,8 @@ export function TaskSheet({
                 )}
               </div>
               <div className="flex flex-col gap-2">
-                {toolCounts.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {toolCounts.map(([name, count]) => (
-                      <span key={name} className="lg-chip" style={{ cursor: "default" }}>
-                        <ToolGlyph kind={classifyTool(name)} size="sm" />
-                        <span className="lg-num">{name}</span>
-                        <span className="lg-seg-count">×{count}</span>
-                      </span>
-                    ))}
-                  </div>
-                )}
+                <ToolTrail task={task} includeHosted={false} />
+                <ProviderActivity key={task.task_id} taskId={task.task_id} />
                 <span className="inline-flex flex-wrap items-center gap-1.5">
                   <ToolOutcome counts={toolOutcome} />
                   <TaskActivity

@@ -387,15 +387,15 @@ impl ActiveTaskGuard {
                 );
                 return None;
             };
-            let tool_calls = if error.is_some() || tool_errors > 0 {
-                guard.tool_calls.details_for_task(
-                    &self.task_id,
-                    MAX_FAILURE_TOOL_CALLS,
-                    MAX_FAILURE_TOOL_CALL_BYTES,
-                )
-            } else {
-                (Vec::new(), false)
-            };
+            // take_owned_task finalizes provider tools unconditionally. A capture
+            // snapshots the ledger before that, so it needs the same status now.
+            guard.tool_calls.finish_provider_calls(&self.task_id);
+            let tool_calls = guard.tool_calls.details_for_task(
+                &self.task_id,
+                MAX_FAILURE_TOOL_CALLS,
+                MAX_FAILURE_TOOL_CALL_BYTES,
+                error.is_none() && tool_errors == 0,
+            );
             // Reserved now, in completion order; the blocking writer may finish later.
             (
                 slot,

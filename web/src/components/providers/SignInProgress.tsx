@@ -300,6 +300,80 @@ function InteractivePromptBox({
   );
 }
 
+// Open on the original click. Browsers block new tabs opened after an async
+// challenge arrives. Keep the manual link working if this tab is closed or blocked.
+export function reserveCodeBuddyTab(
+  title: string, progress: (seconds: number) => string, hint: string,
+): (url?: string) => void {
+  let tab: Window | null;
+  let doc: Document;
+  try {
+    tab = window.open("about:blank", "_blank");
+    if (!tab || tab.closed) return () => {};
+    tab.opener = null;
+    doc = tab.document;
+  } catch {
+    // A browser policy can deny access even if window.open returned a handle.
+    return () => {};
+  }
+  doc.title = title;
+  const meta = doc.createElement("meta");
+  meta.name = "referrer";
+  meta.content = "no-referrer";
+  doc.head.append(meta);
+  doc.body.style.cssText = "margin:18vh auto;padding:0 24px;max-width:28rem;font:16px/1.75 system-ui;color:#243653";
+  const heading = doc.createElement("h2");
+  const clock = doc.createElement("p");
+  const note = doc.createElement("p");
+  heading.textContent = title;
+  clock.style.color = "#2563eb";
+  clock.textContent = progress(0);
+  note.textContent = hint;
+  note.style.color = "#667085";
+  doc.body.append(heading, doc.createElement("progress"), clock, note);
+  const started = Date.now();
+  const timer = window.setInterval(() => {
+    if (tab.closed) window.clearInterval(timer);
+    else clock.textContent = progress(Math.floor((Date.now() - started) / 1000));
+  }, 1000);
+  return (url) => {
+    window.clearInterval(timer);
+    try {
+      if (tab.closed || tab.document !== doc) return;
+      const target = url && URL.canParse(url) ? new URL(url) : null;
+      if (!target || target.protocol !== "https:" || target.username || target.password ||
+          !/^(?:[\w-]+\.)*codebuddy\.ai$/i.test(target.hostname)) {
+        tab.close();
+        return;
+      }
+      // A Location.replace initiated in the dashboard would send its origin.
+      const link = doc.createElement("a");
+      link.href = target.href;
+      link.rel = "noreferrer noopener";
+      link.referrerPolicy = "no-referrer";
+      link.textContent = title;
+      doc.body.replaceChildren(link);
+      link.click();
+    } catch {
+      // The user already navigated away. Never redirect another page.
+    }
+  };
+}
+
+function ChallengeWait(): React.JSX.Element {
+  const {m} = useI18n();
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <>
+    {m.providers.signIn.gettingLink(seconds)}
+    {seconds >= 12 && <span className="mt-2 block text-xs text-fg-3">{m.providers.signIn.linkDelay}</span>}
+  </>;
+}
+
 /** Complete interactive Web UI sign-in progress & challenge view (zero host terminal needed). */
 export function SignInProgress({
   status,
@@ -344,6 +418,8 @@ export function SignInProgress({
   const notices = status?.notices ?? [];
   const metrics = status?.metrics;
   const active = !isFinalLogin(state);
+  const international = state === "signing_in" && status?.driver === "codebuddy_acp" &&
+    status.upstream_provider === "external" && !prompt;
 
   return (
     <div className="flex w-full min-w-0 flex-col gap-3">
@@ -354,7 +430,9 @@ export function SignInProgress({
           <span className="mt-px shrink-0 [&_svg]:size-4" aria-hidden="true">
             {icon}
           </span>
-          <span className="min-w-0 [overflow-wrap:anywhere]">{text[state]}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{international
+            ? authUrl ? t.linkReady : <ChallengeWait key={session} />
+            : text[state]}</span>
         </span>
         {status?.upstream_provider && (
           <Pill tone="accent" icon={<ShieldCheck className="size-3" />}>

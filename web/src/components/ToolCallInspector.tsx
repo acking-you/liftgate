@@ -55,7 +55,7 @@ export function StatusPill({ record }: { record: ToolCallRecord }): React.JSX.El
       );
     case "abandoned":
       return (
-        <Pill tone="warn" title={s.abandonedHint}>
+        <Pill tone="warn" title={record.route === "provider_hosted" ? m.tools.hosted.unfinished : s.abandonedHint}>
           {s.abandoned}
         </Pill>
       );

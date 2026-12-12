@@ -16,6 +16,7 @@ import {
 import { RankedBars } from "@/components/charts";
 import { ElasticCard } from "@/components/ElasticCard";
 import { Skyline, type SkylineMetric } from "@/components/Skyline";
+import { activityPreview } from "@/lib/webtools";
 import { InspectorTitle, ToolCallInspector } from "@/components/ToolCallInspector";
 import { ToolGlyph } from "@/components/ToolExchange";
 import { Sheet } from "@/components/ui/dialog";
@@ -169,7 +170,8 @@ function CallRow({
   const name = displayToolName(rec);
   const durTone = rec.duration_ms != null ? latencyTone(rec.duration_ms, TOOL_SCALE) : undefined;
   const unwrapped = rec.route === "namespace_hub" || rec.route === "generic_dispatcher";
-  const preview = failed && rec.output_preview ? rec.output_preview : rec.input_preview;
+  const raw = failed && rec.output_preview ? rec.output_preview : rec.input_preview;
+  const preview = rec.route === "provider_hosted" ? activityPreview(raw) : raw;
   // Square-root keeps short calls visible beside a multi-second outlier.
   const durRatio =
     maxDuration > 0 && rec.duration_ms != null ? Math.sqrt(rec.duration_ms / maxDuration) : 0;
@@ -475,6 +477,10 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
     for (const count of kindCounts.values()) total += count;
     return total;
   }, [kindCounts]);
+  const hostedCount = useMemo(
+    () => filterToolCalls(records, { ...filter, providerOnly: true }).length,
+    [records, filter],
+  );
   const failureCount = useMemo(
     () => filterToolCalls(records, { ...filter, errorsOnly: false }).filter(isFailure).length,
     [records, filter],
@@ -518,6 +524,11 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
     appliedArg.current = arg;
     if (arg === "spilled" || arg.startsWith("spilled:")) {
       openSpilled(arg.startsWith("spilled:") ? arg.slice("spilled:".length) : undefined);
+      return;
+    }
+    if (arg.startsWith("hosted:")) {
+      setFilter({ ...EMPTY_FILTER, providerOnly: true, query: arg.slice("hosted:".length) });
+      setPage(1);
       return;
     }
     const index = records.findIndex((r) => r.call_id === arg);
@@ -829,6 +840,15 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
             />
             <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-fg-2">
               <Switch
+                checked={filter.providerOnly}
+                onChange={(providerOnly) => patchFilter({ providerOnly })}
+                label={m.tools.hosted.title}
+              />
+              {m.tools.hosted.title}
+              <span className="lg-seg-count">{hostedCount}</span>
+            </label>
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-fg-2">
+              <Switch
                 checked={filter.errorsOnly}
                 onChange={(errorsOnly) => patchFilter({ errorsOnly })}
                 label={t.errorsOnly}
@@ -883,12 +903,14 @@ export function ToolCallsView({ arg, navigate }: ViewProps): React.JSX.Element {
                 <React.Fragment key={`${group.taskId}-${group.head.call_id}`}>
                   <li className="lg-callgroup" role="presentation">
                     <HarnessBadge id={group.head.harness_profile} className="font-medium text-fg-2" />
-                    <ProviderBadge id={group.head.provider_id} compact className="text-fg-3" />
+                    <ProviderBadge id={group.head.provider_id} compact className="max-w-full overflow-hidden text-fg-3" />
                     <span className="lg-num" title={group.head.session_id ?? undefined}>
                       {shortId(group.head.session_id)}
                     </span>
-                    <span className="lg-num flex-1">{t.turn(group.head.turn_index)}</span>
-                    <span className="lg-num flex-none">{formatSmartTime(group.head.started_at_unix_ms)}</span>
+                    <span className="lg-num flex flex-1 items-center justify-between gap-2 whitespace-nowrap">
+                      <span>{t.turn(group.head.turn_index)}</span>
+                      <span>{formatSmartTime(group.head.started_at_unix_ms)}</span>
+                    </span>
                   </li>
                   {group.records.map((rec) => (
                     <CallRow

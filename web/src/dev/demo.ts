@@ -1,3 +1,4 @@
+import { countBy } from "@/lib/toolcalls";
 /**
  * Synthetic gateway for `vite dev` (`?demo`). It implements the full
  * `GatewayClient` contract, including the issue #21 endpoints, so every view
@@ -395,6 +396,18 @@ const drafts = {
       duration: [300, 1500],
     };
   },
+  webSearch(): Draft {
+    return {
+      wire: "web_search",
+      route: "provider_hosted",
+      wireArgs: JSON.stringify({ query: "OpenCode plugin tool API" }),
+      blocks: [jsonBlock({ sources: [
+        { title: "Custom tools", url: "https://opencode.ai/docs/custom-tools/" },
+        { title: "Plugins", url: "https://opencode.ai/docs/plugins/" },
+      ] })],
+      duration: [580, 1400],
+    };
+  },
   webFetch(): Draft {
     return {
       wire: "web_fetch",
@@ -720,7 +733,14 @@ function materialize(
     route: draft.route,
     wire_tool_name: draft.wire,
     client_tool_name: draft.client ?? null,
+    provider_id: session.harness === "omp" ? "agy-2" : session.harness === "codex" ? "codex-app-server" : "agy",
     is_orchestrator: draft.orchestrator ?? false,
+    nested_tool_sites: draft.orchestrator && draft.language !== "py"
+      ? Object.fromEntries(countBy(
+          Array.from((draft.clientArgs ?? draft.wireArgs).matchAll(/\btools\.([\w]+)\(/g), (m) => m[1] ?? ""),
+          (name) => name,
+        ))
+      : undefined,
     code_language: draft.language ?? null,
     v4a_auto_repaired: draft.repaired ?? false,
     output_sanitized: draft.sanitized ?? false,
@@ -746,7 +766,11 @@ for (const session of SESSIONS) {
   for (let turn = 1; turn <= session.turns; turn += 1) {
     const steps = session.harness === "codex" ? between(1, 4) : between(2, 8);
     for (let step = 0; step < steps; step += 1) {
-      const detail = materialize(session, turn, step, cursor, drawDraft(session.harness));
+      const draft = drawDraft(session.harness);
+      const example = session.harness === "opencode" && turn === session.turns;
+      const detail = materialize(session, turn, step, cursor,
+        example && step === 0 ? drafts.webSearch()
+          : example && step === 1 ? drafts.opencodeExecute() : draft);
       callOrder.push(detail.call_id);
       cursor += (detail.duration_ms ?? 0) + between(1500, 9000);
     }
@@ -840,6 +864,7 @@ function buildTasks(): TaskSnapshot[] {
         session_id: session.id,
         session_reused: turn > 1,
         harness_profile: session.harness,
+        orchestrator_mode: session.mode,
         phase: pending ? "calling_client_tool" : "completed",
         started_at_unix_ms: first.started_at_unix_ms - 3000,
         finished_at_unix_ms: pending ? null : first.started_at_unix_ms + elapsed,
@@ -848,13 +873,13 @@ function buildTasks(): TaskSnapshot[] {
         thought_chars: between(200, 4200),
         output_chars: between(80, 1800),
         client_tool_calls: calls.filter((c) => c.route === "client_roundtrip" || c.client_tool_name).map((c) => c.client_tool_name ?? c.wire_tool_name),
-        native_web_searches: 0,
+        native_web_searches: calls.filter((c) => c.wire_tool_name === "web_search" && c.route === "provider_hosted").length,
         native_web_fetches: calls.filter((c) => c.wire_tool_name === "web_fetch" && c.route === "provider_hosted").length,
         vision_offloaded_images: 0,
         zero_rtt_mcp_ops: calls.filter((c) => c.route.startsWith("zero_rtt")).length,
         spilled_tool_results: calls.filter((c) => c.output_spilled).length,
-        prompt_preview: turn === 1 ? session.prompt : `[tool_result:${last.call_id}] ${last.output_preview.slice(0, 160)}`,
-        output_preview: "已完成这一步，接下来继续校验编译并补充测试。",
+        prompt_preview: turn === 1 ? session.prompt : followUp(session, turn) ?? `[tool_result:${last.call_id}] ${last.output_preview.slice(0, 160)}`,
+        output_preview: exampleReply(session, turn).preview,
         stop_reason: pending ? null : "end_turn",
         error_message: null,
         usage: pending
@@ -1098,6 +1123,30 @@ const AGY_FORBIDDEN_HOST_TOOLS =
 const LOOPBACK_MCP_INSTRUCTIONS =
   "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
 
+function followUp(session: DemoSession, turn: number): string | null {
+  if (turn < 2 || turn !== session.turns) return null;
+  return session.harness === "opencode"
+    ? "能用一个例子说明并行调用时，怎么区分一个工具失败和整个脚本失败吗？"
+    : "把刚才的检查结果和下一步整理一下。";
+}
+
+function exampleReply(session: DemoSession, turn: number) {
+  if (session.harness === "opencode" && turn === session.turns) {
+    return {
+      reasoning: "对照 OpenCode 插件文档，检查并行调用中每个工具的返回值。",
+      preview: "脚本会分别报告每个工具的结果。一项失败不会丢掉其他项的输出。",
+      answer: "可以用 \x60Promise.allSettled\x60 并行读取两个文件，再逐项检查结果。\n\n" +
+        "- **工具失败**　例如第二个文件不存在。保留第一份内容，标出缺失的路径。\n" +
+        "- **脚本失败**　例如代码有语法错误。整个 \x60execute\x60 都没有运行，先修正脚本。",
+    };
+  }
+  return {
+    reasoning: "核对调用的参数和返回值，按顺序整理检查结果。",
+    preview: "已核对工具返回值，下一步会验证修改。",
+    answer: "已核对工具的输入和输出。\n\n下一步会检查修改涉及的调用，并在本地验证。",
+  };
+}
+
 function buildPayload(session: DemoSession, turn: number, taskId: string): FullContextPayload {
   const messages: CapturedFullMessage[] = [];
   const push = (role: string, inDelta: boolean, parts: CapturedFullPart[]): void => {
@@ -1108,13 +1157,16 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
     { kind: "text", is_developer_instructions: true, bytes: bytes(HARNESS_PROMPT), text: HARNESS_PROMPT },
     { kind: "text", is_developer_instructions: false, bytes: bytes(session.prompt), text: session.prompt },
   ]);
-  for (let t = 1; t <= turn; t += 1) {
-    const calls = [...details.values()].filter((d) => d.session_id === session.id && d.turn_index === t && d.status !== "pending");
-    const inDelta = t === turn;
+  // The current turn's calls are reported by the live ledger. Only earlier
+  // client-side calls and results can be present in the input history.
+  for (let t = 1; t < turn; t += 1) {
+    const calls = [...details.values()].filter((d) => d.session_id === session.id &&
+      d.turn_index === t && d.route === "client_roundtrip" && d.status !== "pending");
+    const inDelta = t === turn - 1;
     for (const call of calls) {
       const reasoning = `先确认 ${call.wire_tool_name} 的输入是否完整，再根据返回结果决定下一步。`;
       const args = call.client_arguments ?? call.wire_arguments;
-      push("assistant", inDelta, [
+      push("assistant", false, [
         { kind: "reasoning", bytes: bytes(reasoning), text: reasoning },
         { kind: "tool_call", call_id: call.call_id, name: call.client_tool_name ?? call.wire_tool_name, is_custom: call.wire_tool_name === "apply_patch", bytes: bytes(args), arguments: args },
       ]);
@@ -1131,11 +1183,19 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       );
       push("user", inDelta, parts);
     }
-    if (!inDelta) {
-      const reply = "这一步已经完成，我继续处理下一项。";
+    const reply = t % 2 === 1
+      ? "我检查了上一步的工具输出，接下来会对照接口定义确认参数。"
+      : "从返回值看，还需要单独处理出错的那一步。";
+    if (inDelta && session.harness === "opencode") {
+      const note = "调用脚本现在会保留每个工具的返回值，方便分开排查错误。";
+      push("assistant", false, [{ kind: "text", is_developer_instructions: false, bytes: bytes(note), text: note }]);
+    } else if (t % 3 === 0) {
       push("assistant", false, [{ kind: "text", is_developer_instructions: false, bytes: bytes(reply), text: reply }]);
     }
   }
+  const question = followUp(session, turn);
+  if (question) push("user", true, [{ kind: "text", is_developer_instructions: false, bytes: bytes(question), text: question }]);
+  const response = exampleReply(session, turn);
   const rewrites: ContextRewrite[] = [
     {
       kind: "prompt_distilled",
@@ -1268,10 +1328,10 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       description: t.client_description,
       schema_or_format: t.client_schema,
     })),
-    assistant_output_preview: "已完成这一步，接下来继续校验编译并补充测试。",
+    assistant_output_preview: response.preview,
     payload_truncated: false,
-    assistant_reasoning: "需要先看遥测存储的结构，再决定工具调用记录放在哪一层。环形缓冲要同时限制条数和总字节数。",
-    assistant_output: "已完成这一步，接下来继续校验编译并补充测试。\n\n- 新增 `tool_calls.rs`，实现有界环形缓冲\n- `telemetry.rs` 接入淘汰逻辑\n- 下一步：补上 `/api/telemetry/tool-calls` 路由",
+    assistant_reasoning: response.reasoning,
+    assistant_output: response.answer,
     rewrites,
     forwarded_tools: catalog.wire_tools.map((w) => {
       const serves = catalog.tools.filter((t) => t.wire_name === w.wire_name).map((t) => t.client_name);
@@ -2980,8 +3040,8 @@ export function createDemoClient(): GatewayClient {
       let turn = 1;
       while (turn < session.turns && taskIdFor(session, turn) !== taskId) turn += 1;
       const messages = buildPayload(session, turn, taskId).messages;
-      const output = "我先看一下当前的实现，再决定要改哪几个文件。\n\n调用链里 `record_text` 已经持有遥测锁，所以把流式文本顺手追加进内存副本，几乎没有额外开销。";
-      const shown = Math.min(output.length, Math.floor((Date.now() / 120) % (output.length + 40)));
+      const { answer: output, reasoning } = exampleReply(session, turn);
+      const shown = Math.max(0, Math.floor((Date.now() - task.started_at_unix_ms) / 42));
       return wait(
         {
           task_id: taskId,
@@ -2992,7 +3052,7 @@ export function createDemoClient(): GatewayClient {
           history_truncated: false,
           output: output.slice(0, shown),
           output_dropped_bytes: 0,
-          reasoning: "用户想让网关在 Web 上实时显示对话。先确认数据从哪里来：每次请求都会带完整历史……",
+          reasoning,
           reasoning_dropped_bytes: 0,
           finished: false,
         },

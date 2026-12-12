@@ -523,7 +523,8 @@ async fn serve_inner(
         let _ = shutdown_stop_tx.send_replace(true);
     });
 
-    let updater = live_client.as_ref().map(|client| {
+    // Only the Antigravity target needs an ACP client. The other updaters run independently.
+    let updater = {
         let cli_overrides = crate::auto_update::AutoUpdateCliOverrides {
             lg: if args.no_lg_auto_update {
                 Some(false)
@@ -538,17 +539,17 @@ async fn serve_inner(
         };
         crate::auto_update::scheduled_fleet(
             state_paths.clone(),
-            Arc::clone(client),
+            live_client.clone(),
             Arc::clone(&pool),
             Arc::clone(&telemetry),
             cli_overrides,
             stop_tx.clone(),
         )
-    });
+    };
     bg_tasks.spawn(liftgate_server::scheduler::run(
         app_state.clone(),
         stop_rx.clone(),
-        updater,
+        Some(updater),
     ));
     bg_tasks.spawn(liftgate_server::provider_runtime::run_routing_maintenance(
         Arc::clone(&provider_registry),

@@ -71,6 +71,8 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 （Shell、文件、消息和 URL 操作一律关闭，命令只在你的 Harness 里执行）；Bot 无法挂载它时，工具写进提示词，
 并从回复中解析 Bot 写出的 XML 工具调用。
 
+如果上游已结束本轮但回复还没送达，Liftgate 会回读同一个 Bot 的会话记录，不重发用户消息。模拟工具调用需要正式记录确认参数，预览不会触发执行。Bot 报告的网页搜索、读取和返回内容可在工具记录中查看。
+
 ### CodeBuddy（WorkBuddy 套餐）
 
 `codebuddy` 实例通过官方 [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/overview) CLI 的 ACP 模式
@@ -83,6 +85,7 @@ lg cx -P codebuddy                  # 用 CLI 当前选中的模型跑 Codex
 
 - **登录。** CodeBuddy Code 没有登录命令：Liftgate 通过 ACP（`authenticate`）为它登录，并把它返回的登录页显示在监控面板里，
   或由 `lg provider login codebuddy --cli` 打开（`--codebuddy-site intl` 为国际站，`iOA` 为腾讯 iOA，默认国内站）。
+  选择国际站会先打开等待页。请保持控制台的登录弹窗开启，直到 CLI 返回授权链接。若等待页被拦截或关闭，可以在登录弹窗中打开或复制链接。
   登录保存在实例自己的 `CODEBUDDY_CONFIG_DIR` 和 `HOME` 中（新实例不会共用内置实例的账号），随后 CLI 能打开会话即确认登录成功。
   也可以用 `lg provider login codebuddy` 保存 `CODEBUDDY_API_KEY`。
 - **模型。** CLI 打开会话时列出的模型（网关启动、测试和登录之后）就是实例的模型目录，带有它给出的上下文窗口、

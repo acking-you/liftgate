@@ -384,6 +384,21 @@ pub struct SessionUpdateNotification {
     pub update: SessionUpdatePayload,
 }
 
+/// Fields common to ACP tool announcements and their sparse progress/result updates.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AcpToolCall {
+    pub tool_call_id: String,
+    pub name: String,
+    pub status: String,
+    pub kind: String,
+    pub title: String,
+    pub args: Option<Box<RawValue>>,
+    pub raw_input: Option<Box<RawValue>>,
+    pub raw_output: Option<Box<RawValue>>,
+    pub content: Option<Box<RawValue>>,
+}
+
 /// Tagged variants inside `session/update` notifications.
 ///
 /// Deserialized via a two-step `RawValue` slice rather than `#[serde(tag = "sessionUpdate")]`
@@ -397,24 +412,8 @@ pub enum SessionUpdatePayload {
     AgentThoughtChunk {
         content: AcpChunkContent,
     },
-    ToolCall {
-        tool_call_id: String,
-        name: String,
-        status: String,
-        kind: String,
-        title: String,
-        args: Option<Box<RawValue>>,
-        raw_input: Option<Box<RawValue>>,
-    },
-    ToolCallUpdate {
-        tool_call_id: String,
-        name: String,
-        status: String,
-        kind: String,
-        title: String,
-        args: Option<Box<RawValue>>,
-        raw_input: Option<Box<RawValue>>,
-    },
+    ToolCall(AcpToolCall),
+    ToolCallUpdate(AcpToolCall),
     UsageUpdate {
         used: u64,
         size: u64,
@@ -452,25 +451,6 @@ impl SessionUpdatePayload {
         }
 
         #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct RawToolCallFields {
-            #[serde(default)]
-            tool_call_id: String,
-            #[serde(default)]
-            name: String,
-            #[serde(default)]
-            status: String,
-            #[serde(default)]
-            kind: String,
-            #[serde(default)]
-            title: String,
-            #[serde(default)]
-            args: Option<Box<RawValue>>,
-            #[serde(default)]
-            raw_input: Option<Box<RawValue>>,
-        }
-
-        #[derive(Deserialize)]
         struct RawUsageFields {
             #[serde(default)]
             used: u64,
@@ -496,30 +476,8 @@ impl SessionUpdatePayload {
                 let f: RawChunkFields = serde_json::from_str(raw_json)?;
                 Ok(Self::AgentThoughtChunk { content: f.content })
             }
-            "tool_call" => {
-                let f: RawToolCallFields = serde_json::from_str(raw_json)?;
-                Ok(Self::ToolCall {
-                    tool_call_id: f.tool_call_id,
-                    name: f.name,
-                    status: f.status,
-                    kind: f.kind,
-                    title: f.title,
-                    args: f.args,
-                    raw_input: f.raw_input,
-                })
-            }
-            "tool_call_update" => {
-                let f: RawToolCallFields = serde_json::from_str(raw_json)?;
-                Ok(Self::ToolCallUpdate {
-                    tool_call_id: f.tool_call_id,
-                    name: f.name,
-                    status: f.status,
-                    kind: f.kind,
-                    title: f.title,
-                    args: f.args,
-                    raw_input: f.raw_input,
-                })
-            }
+            "tool_call" => serde_json::from_str(raw_json).map(Self::ToolCall),
+            "tool_call_update" => serde_json::from_str(raw_json).map(Self::ToolCallUpdate),
             "usage_update" => {
                 let f: RawUsageFields = serde_json::from_str(raw_json)?;
                 Ok(Self::UsageUpdate {

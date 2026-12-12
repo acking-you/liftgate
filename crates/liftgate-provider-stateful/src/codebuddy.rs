@@ -345,7 +345,7 @@ pub fn codebuddy_auth_method(requested: Option<&str>, initialized: &Value) -> St
     (*listed.or(fallback).unwrap_or(&wanted)).to_owned()
 }
 
-/// The sign-in page of a `_codebuddy.ai/authUrl` notification, which `authenticate` sends for
+/// The sign-in page of a `_codebuddy.ai/authUrl` message, which `authenticate` sends for
 /// the person to open.
 #[must_use]
 pub fn codebuddy_auth_url<'a>(method: &str, params: &'a Value) -> Option<&'a str> {
@@ -354,6 +354,7 @@ pub fn codebuddy_auth_url<'a>(method: &str, params: &'a Value) -> Option<&'a str
     }
     params
         .get("authUrl")
+        .or_else(|| params.get("url"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|url| url.starts_with("https://") || url.starts_with("http://"))

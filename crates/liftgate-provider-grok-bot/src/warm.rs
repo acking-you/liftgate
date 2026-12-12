@@ -12,6 +12,14 @@ use tokio::time::Instant;
 pub(crate) const MAX_WARM_SESSIONS: usize = 64;
 pub(crate) const WARM_SESSION_TTL: Duration = Duration::from_secs(45 * 60);
 
+/// The upstream transcript is distinct from Liftgate's MCP session. Row creation
+/// order, not the watch's update cursor, is the boundary between assistant turns.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TranscriptPosition {
+    pub(crate) session_id: String,
+    pub(crate) seq: u64,
+}
+
 /// A session's bot between turns.
 #[derive(Debug)]
 pub(crate) struct WarmSession {
@@ -28,7 +36,7 @@ pub(crate) struct WarmSession {
     /// The id of the last message sent, which the bot's turn settlement echoes.
     pub(crate) message_id: String,
     /// The newest transcript row the session has seen.
-    pub(crate) transcript_seq: u64,
+    pub(crate) transcript: TranscriptPosition,
     /// Tool calls the bot is still waiting on, in the order it made them.
     pub(crate) suspended: Vec<SuspendedCall>,
     /// Answers to tool calls served here that the bot has yet to see, sent ahead of the next
@@ -52,7 +60,7 @@ impl WarmSession {
         tools_fingerprint: u64,
         conversation: &[CanonicalMessage],
         message_id: String,
-        transcript_seq: u64,
+        transcript: TranscriptPosition,
         suspended: Vec<SuspendedCall>,
         unsent: String,
         previews: Previews,
@@ -67,7 +75,7 @@ impl WarmSession {
             conversation_len: conversation.len(),
             conversation_hash: hash_conversation_prefix(conversation),
             message_id,
-            transcript_seq,
+            transcript,
             suspended,
             unsent,
             previews,
@@ -187,13 +195,18 @@ pub(crate) struct Previews {
 #[derive(Clone, Debug, Default)]
 struct OpenEntry {
     id: String,
-    seq: u32,
+    seq: Option<u32>,
     sent: String,
+    /// The preview includes a call whose arguments must come from a final row.
+    held_tool: bool,
+    /// A later preview may follow a different, already finalized entry.
+    awaiting_text: bool,
 }
 
 /// Entries kept: a withdrawn or unfinished entry is forgotten once this many are newer.
 const MAX_OPEN_ENTRIES: usize = 16;
-const MAX_CLOSED_ENTRIES: usize = 32;
+// A readback can replay 32 rows with both entry ids and message ids.
+const MAX_CLOSED_ENTRIES: usize = 64;
 
 impl Previews {
     /// The new text of a cumulative preview, if any.
@@ -202,46 +215,84 @@ impl Previews {
         entry_id: &str,
         seq: u32,
         text: &str,
+        suffix: &str,
         withdrawn: bool,
     ) -> Option<String> {
         if self.closed.iter().any(|id| id == entry_id) {
             return None;
         }
         let entry = self.open_entry(entry_id)?;
-        if !entry.sent.is_empty() && seq <= entry.seq {
+        if entry
+            .seq
+            .is_some_and(|prev| seq < prev || (seq == prev && !withdrawn))
+        {
             return None;
         }
-        entry.seq = seq;
+        entry.seq = Some(seq);
+        entry.held_tool = suffix.starts_with("<agy_tool_call_") && !withdrawn;
+        entry.awaiting_text = !withdrawn && !text.trim().is_empty();
         if withdrawn {
             return None;
         }
         advance(&mut entry.sent, text)
     }
 
-    /// The rest of an entry's text from its transcript row; a final row closes the entry.
-    pub(crate) fn row(&mut self, entry_id: &str, text: &str, last: bool) -> Option<String> {
-        if self.closed.iter().any(|id| id == entry_id) {
+    pub(crate) fn awaiting_text(&self) -> bool {
+        self.open.iter().any(|entry| entry.awaiting_text)
+    }
+
+    pub(crate) fn awaiting_tool(&self) -> bool {
+        self.open.iter().any(|entry| entry.held_tool)
+    }
+
+    /// A watch preview may use the row id while its body has a separate message id.
+    /// Reconcile only prose by length. A rewritten final row must contribute its
+    /// complete tool suffix even when the final prose is shorter than the preview.
+    pub(crate) fn row(
+        &mut self,
+        entry_id: &str,
+        message_id: &str,
+        prose: &str,
+        suffix: &str,
+        streaming: bool,
+    ) -> Option<String> {
+        let matches_id = |id: &str| id == entry_id || (!message_id.is_empty() && id == message_id);
+        if self.closed.iter().any(|id| matches_id(id)) {
             return None;
         }
-        // A preview without an entry id belongs to the row that continues its text.
-        if !self.open.iter().any(|e| e.id == entry_id)
-            && let Some(at) = self.open.iter().position(|e| {
-                e.id.is_empty() && !e.sent.is_empty() && text.starts_with(e.sent.as_str())
-            })
-            && let Some(mut unnamed) = self.open.remove(at)
-        {
-            entry_id.clone_into(&mut unnamed.id);
-            self.open.push_back(unnamed);
+        let at = self
+            .open
+            .iter()
+            .position(|e| matches_id(&e.id))
+            .or_else(|| {
+                self.open.iter().position(|e| {
+                    e.id.is_empty()
+                        && (!e.sent.is_empty() || e.held_tool)
+                        && prose.starts_with(e.sent.as_str())
+                })
+            });
+        if let Some(entry) = at.and_then(|at| self.open.get_mut(at)) {
+            entry_id.clone_into(&mut entry.id);
         }
-        let delta = advance(&mut self.open_entry(entry_id)?.sent, text);
-        if last {
-            self.open.retain(|e| e.id != entry_id);
-            if self.closed.len() >= MAX_CLOSED_ENTRIES {
-                self.closed.pop_front();
+        let entry = self.open_entry(entry_id)?;
+        let mut delta = advance(&mut entry.sent, prose).unwrap_or_default();
+        if streaming {
+            entry.held_tool |= suffix.starts_with("<agy_tool_call_");
+            entry.awaiting_text |= !prose.trim().is_empty();
+        } else {
+            delta.push_str(suffix);
+            self.open.retain(|e| !matches_id(&e.id));
+            for id in [entry_id, message_id] {
+                if id.is_empty() || self.closed.back().is_some_and(|last| last == id) {
+                    continue;
+                }
+                if self.closed.len() >= MAX_CLOSED_ENTRIES {
+                    self.closed.pop_front();
+                }
+                self.closed.push_back(id.to_owned());
             }
-            self.closed.push_back(entry_id.to_owned());
         }
-        delta
+        (!delta.is_empty()).then_some(delta)
     }
 
     /// `entry_id`'s open entry, made (forgetting the oldest when full) if new.
@@ -261,7 +312,7 @@ impl Previews {
 
 /// Extends `sent` to `text`. A rewrite only adds the characters past what was already shown.
 fn advance(sent: &mut String, text: &str) -> Option<String> {
-    if text.is_empty() {
+    if sent.starts_with(text) {
         return None;
     }
     let delta = match text.strip_prefix(sent.as_str()) {

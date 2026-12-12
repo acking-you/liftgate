@@ -264,6 +264,7 @@ async fn collect_anthropic_messages(
                 call_id,
                 status,
                 query,
+                ..
             } => {
                 if opts.emit_web_search {
                     match seen_searches.entry(call_id.clone()) {

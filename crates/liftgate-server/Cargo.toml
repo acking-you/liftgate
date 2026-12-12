@@ -15,6 +15,8 @@ test-support = [
 ]
 
 [dependencies]
+liftgate-provider-activity = { workspace = true }
+liftgate-codemode-js = { workspace = true }
 liftgate-assistant.workspace = true
 liftgate-provider-instances = { workspace = true }
 liftgate-proxy-env.workspace = true

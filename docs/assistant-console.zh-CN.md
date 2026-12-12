@@ -4,7 +4,9 @@
 
 **网页对话**（`#/chat`）直接通过网关与模型交谈。可以发图片、选择模型重试、比较两次回复，或为本次发送启用联网。是否进行检索和返回来源由上游决定。点击“查看本轮”可在实时对话中查看该请求。
 
-**Liftgate 助手**（`#/chat/assistant`）使用网关主机上安装的客户端。点击页面角落的像素角色打开小窗，拖动或用方向键移动，点展开进入独立页。小窗和独立页共享草稿和当前会话。收起窗口或切换控制台页面时，助手会继续工作。
+**Liftgate 助手**（`#/chat/assistant`）使用网关主机上安装的客户端。点击右下角的 2.5D 小助手打开对话小窗。鼠标靠近时她会转头，悬停时会招手。拖动或用方向键可以移动她，点展开进入独立页。小窗和独立页共享草稿和当前会话。
+
+**调整大小或隐藏**　进入「对话 → Liftgate 助手 → 助手设置」，选择小号、标准或大号（桌面高度分别为 120、176、224 像素，小屏会自动缩小）。也可以点小窗右上角的隐藏按钮，误点后可立即撤销。要重新显示，在助手设置中打开悬浮助手开关。这些偏好保存在本浏览器中。收起、隐藏或切换页面都不会中断运行中的助手。
 
 1. 使用本机回环地址打开网关自带的控制台。演示模式、单独托管的前端和对外监听的网关不能启动助手。
 2. 在“助手设置”中选择已安装的 Codex、Pi、Oh My Pi 或 OpenCode 和网关模型。
@@ -35,12 +37,19 @@
 
 ## 查看运行情况
 
+- 在 **Provider** 中选择实例，点击“发起对话”开始一段仅使用该实例的网页对话。实例不可用时会提示重新选择。
+- 在**实时对话**里按会话找请求，切换轮次或滚动到之前的消息可以暂停跟随。实时副本已经过期时，页面会尝试读取已保存的本轮上下文，再回退到摘要。
+- 在**总览**里可直接看到 CodeMode、工具名、次数和错误。脚本内的次数指静态调用位置，不能直接当作循环和分支的运行次数。点击工具名可查看输入输出。网页搜索等 Provider 内置工具会按上游实际提供的内容展示查询词、状态、结果和来源。
+- 在侧栏的**自动更新**里管理各客户端、检查间隔和最近运行结果。点开对应的后台任务可查看运行时间线。
+
 “最近的请求”提供首个 Token 延迟（TTFT）、总耗时、输入输出、命中率、估算美元费用或上游报告的积分，以及会话筛选、工具调用和上下文入口。实时对话、网页对话和助手使用相同的 Markdown 排版。打开页面时，进度条和加载占位会显示首次加载状态。
 
 完整上下文仍需手动启用，失败捕获默认开启。达到条数或磁盘配额时，成功和失败记录一起按请求结束顺序淘汰最旧项，继续保存新记录。单条记录大于整个配额或写入队列已满时会记为跳过。可以在“完整上下文”中查看用量和调整限制。
 
 ## 界面预览
 
-截图使用演示数据和模拟上游的响应。
+以下截图和动图录自演示环境，使用模拟数据。
 
-[助手小窗](assets/assistant/companion.png) · [诊断与 Issue](assets/assistant/diagnosis.png) · [切换客户端](assets/assistant/sessions.png) · [最近的请求](assets/assistant/requests.png) · [实时对话](assets/assistant/live.png) · [页面加载](assets/assistant/loading.png) · [网页对话](assets/assistant/chat.png) · [接入检测](assets/assistant/connect.png) · [调度与回放](assets/assistant/scheduler.png)
+- 助手　[悬停与拖动](assets/assistant/motion.gif) · [大小与显示](assets/assistant/appearance.png) · [小窗](assets/assistant/companion.png) · [独立页](assets/assistant/assistant.png) · [深色主题](assets/assistant/assistant-dark.png) · [诊断与 Issue](assets/assistant/diagnosis.png) · [切换客户端](assets/assistant/sessions.png)
+- 观测　[最近的请求](assets/assistant/requests.png) · [内置工具与来源](assets/assistant/provider-tool.png) · [实时对话](assets/assistant/live.png) · [移动端](assets/assistant/mobile.png) · [页面加载](assets/assistant/loading.png)
+- 操作　[从实例发起对话](assets/assistant/instance.png) · [网页对话](assets/assistant/chat.png) · [接入检测](assets/assistant/connect.png) · [自动更新](assets/assistant/updates.png) · [调度与回放](assets/assistant/scheduler.png)

@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.32] - 2026-12-13
+
+### Added
+
+- Open **Auto-update** in the sidebar to manage each installed client, the check interval and the next run. See what is keeping a sweep idle, or jump to its scheduler job. The manager also works on gateways without Antigravity.
+- Choose **Chat** on a provider instance to start a separate browser conversation pinned to that instance. A missing or disabled instance cannot silently switch the request to another provider.
+- Inspect provider-hosted searches, page reads and other reported tools alongside client calls. The overview shows tool names, counts, CodeMode and script call sites. Open an individual call for the query, status and any results the provider returned. Static call sites exclude runtime loop counts.
+
+### Changed
+
+- **Live conversations** groups requests by conversation. Search, follow the newest turn or pause on a specific reply. Inspect reasoning, Markdown, tool results, TTFT and cost together. Missing live copies fall back to an existing capture or preview without enabling capture.
+- Liftgate Assistant has a 2.5D companion who looks toward the pointer, waves, reacts to dragging and shows progress. Choose one of three sizes or hide her without interrupting a running turn. Restore her in **Chat → Liftgate Assistant → Assistant settings**. The mini window opens near her saved position and shares drafts with the full page. The animations respect reduced motion.
+
+### Fixed
+
+- CodeBuddy international sign-in opens a waiting tab while the official CLI prepares its link. The dialog keeps an open and copy fallback if the browser blocks or closes the tab.
+- A Grok Bot settlement can precede the reply. Liftgate checks the same bot's transcript for missing rows without resending a message. It waits for final tool arguments and separates adjacent calls from prose, including multiline CodeMode bodies.
+
 ## [0.3.31] - 2026-12-13
 
 ### Changed

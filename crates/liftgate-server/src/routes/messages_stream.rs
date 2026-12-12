@@ -195,6 +195,7 @@ pub(super) fn stream_anthropic_messages(
                     call_id,
                     status,
                     query,
+                    ..
                 } => {
                     if opts.emit_web_search {
                         let srv_id = ensure_srvtoolu_id(&call_id);

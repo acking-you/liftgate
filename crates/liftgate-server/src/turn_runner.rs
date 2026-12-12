@@ -89,6 +89,9 @@ pub enum TurnEvent {
     ThoughtSignature(String),
     RedactedThinking(String),
     WebSearch {
+        /// Only a new search ends the preceding commentary. Its status can
+        /// arrive after the assistant has already streamed the final answer.
+        first: bool,
         call_id: String,
         status: String,
         query: Option<String>,
@@ -104,8 +107,8 @@ pub enum TurnEvent {
         outcome: WebFetchOutcome,
     },
     CommentaryBoundary,
-    /// The answer text is complete; web activity that follows was reported about it after the
-    /// fact (Gemini grounding metadata), so it must not turn the answer into commentary.
+    /// The answer text is complete. Web activity reported in a terminal snapshot
+    /// or grounding metadata must preserve the final answer phase.
     AnswerComplete,
     TextDelta(String),
     ClientToolCallStart {

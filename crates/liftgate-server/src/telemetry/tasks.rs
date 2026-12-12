@@ -189,8 +189,12 @@ impl ActiveTaskGuard {
         let changed = {
             let mut guard = self.hub.lock_inner();
             match guard.owned_task_mut(&self.task_id, self.owner) {
-                Some(task) if task.harness_profile.as_deref() != Some(harness_profile) => {
+                Some(task)
+                    if task.harness_profile.as_deref() != Some(harness_profile)
+                        || task.orchestrator_mode.as_deref() != orchestrator_mode =>
+                {
                     task.harness_profile = Some(harness_profile.to_owned());
+                    task.orchestrator_mode = orchestrator_mode.map(str::to_owned);
                     true
                 }
                 _ => false,
@@ -220,6 +224,36 @@ impl ActiveTaskGuard {
             .lock_inner()
             .tool_calls
             .begin(&ctx, step, start, now_ms);
+        self.hub.notify_change();
+    }
+
+    /// Correlate upstream ids only within the attempt that received them. A provider may
+    /// restart numbering at every turn, or use the same id as a harness tool.
+    pub(crate) fn observe_provider_tool(&self, activity: liftgate_provider_activity::Activity) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        if activity.id.is_empty() {
+            Uuid::new_v4().hash(&mut hash);
+        } else {
+            activity.id.hash(&mut hash);
+        }
+        let call_id = format!("ph_{:x}_{:016x}", self.owner, hash.finish());
+        let ctx = self.lock_tool_ctx().clone();
+        let mut guard = self.hub.lock_inner();
+        if guard.owned_task(&self.task_id, self.owner).is_none()
+            || !guard.tool_calls.observe_provider(
+                &ctx,
+                || self.next_tool_step.fetch_add(1, Ordering::Relaxed),
+                call_id,
+                activity,
+                unix_timestamp_ms(),
+            )
+        {
+            return;
+        }
+        let flush = guard.tool_calls.take_pending_failure_flush();
+        drop(guard);
+        self.hub.flush_pending_tool_failures(flush);
         self.hub.notify_change();
     }
 

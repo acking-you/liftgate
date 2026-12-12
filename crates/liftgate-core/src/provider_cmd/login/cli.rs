@@ -491,13 +491,19 @@ async fn codebuddy_acp_sign_in<H: SignInHost>(
                 }
             }
             Some(msg) = peer.next_inbound() => {
+                let url = codebuddy_auth_url(&msg.method, &msg.params)
+                    .and_then(login::sanitize_login_url);
                 if let Some(request) = msg.id {
-                    // Nothing a sign-in is asked for is granted.
-                    let declined = serde_json::json!({ "outcome": { "outcome": "cancelled" } });
-                    let _ = peer.respond(request, &declined).await;
-                } else if let Some(url) = codebuddy_auth_url(&msg.method, &msg.params)
-                    .and_then(login::sanitize_login_url)
-                {
+                    // Acknowledge only a validated link sent as a request instead of
+                    // a notification. A sign-in never grants a permission request.
+                    let reply = if url.is_some() {
+                        serde_json::json!({})
+                    } else {
+                        serde_json::json!({ "outcome": { "outcome": "cancelled" } })
+                    };
+                    let _ = peer.respond(request, &reply).await;
+                }
+                if let Some(url) = url {
                     page_shown.get_or_insert_with(Instant::now);
                     surface.show_browser_login_with_policy(
                         run.session,

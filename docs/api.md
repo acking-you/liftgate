@@ -57,6 +57,12 @@ Captured image parts use `media_type` for the format sent to the provider. If
 the original request specified a different format, `declared_media_type` records
 that label even when the image exceeded the capture preview limit.
 
+## Reported tool activity
+
+A task may include `orchestrator_mode` even when the model made no orchestrator call. In `GET /api/telemetry/tool-calls`, `route: "provider_hosted"` describes work the provider performed itself. Repeated progress, result and completion frames update the same record within the turn. A provider that omits start time or result content can leave the duration or output absent. A pending call left without a final report becomes `abandoned` when the turn ends. The gateway only keeps selected display fields under the normal retention limits.
+
+For recognized CodeMode scripts, `nested_tool_sites` maps tool names to static call-site counts. The field is optional. These counts are separate from the calls that reached the gateway.
+
 ## Local dashboard assistant
 
 `POST /api/assistant` is a control route of the embedded dashboard. It requires a

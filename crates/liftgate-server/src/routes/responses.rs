@@ -468,6 +468,7 @@ async fn collect_openai_response(
                 call_id,
                 status,
                 query,
+                ..
             } => {
                 if opts.emit_web_search_items {
                     let item_status = match status.as_str() {

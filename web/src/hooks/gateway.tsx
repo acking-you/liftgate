@@ -123,6 +123,8 @@ export interface GatewayState {
   reloadLowCache: () => Promise<void>;
   /** Retained tool calls, oldest first, kept current from `?since=` deltas. */
   toolCalls: ToolCallRecord[];
+  /** In invocation order, shared by the chat, live conversation and request views. */
+  callsByTask: ReadonlyMap<string, ToolCallRecord[]>;
   toolCallsStatus: ToolCallStreamStatus;
   toolCallsError: string | null;
   reloadToolCalls: () => void;
@@ -299,6 +301,16 @@ export function GatewayProvider({
     [toolCallMap],
   );
 
+  const callsByTask = useMemo(() => {
+    const byTask = new Map<string, ToolCallRecord[]>();
+    for (const call of toolCalls) {
+      const calls = byTask.get(call.task_id);
+      if (calls) calls.push(call);
+      else byTask.set(call.task_id, [call]);
+    }
+    return byTask;
+  }, [toolCalls]);
+
   const updateConnection = useCallback((baseUrl: string, apiKey: string): void => {
     const next = { baseUrl: baseUrl.trim().replace(/\/+$/, ""), apiKey: apiKey.trim() };
     writeStorage(STORAGE_BASE_URL, next.baseUrl);
@@ -321,6 +333,7 @@ export function GatewayProvider({
       lowCacheLoading,
       reloadLowCache,
       toolCalls,
+      callsByTask,
       toolCallsStatus,
       toolCallsError,
       reloadToolCalls,
@@ -337,6 +350,7 @@ export function GatewayProvider({
       lowCacheLoading,
       reloadLowCache,
       toolCalls,
+      callsByTask,
       toolCallsStatus,
       toolCallsError,
       reloadToolCalls,

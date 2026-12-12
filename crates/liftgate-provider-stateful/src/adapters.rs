@@ -5,6 +5,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use liftgate_provider_activity::{Activity, Report};
 use liftgate_types::{
     acp::{ACP_PROTOCOL_VERSION, AcpUsage, McpServerConfig},
     canonical::ReasoningEffort,
@@ -95,7 +96,9 @@ pub enum StatefulStreamEvent {
     },
     /// Web activity the provider ran with its own built-in tools (Codex `webSearch` items,
     /// Grok `WebSearch` / `WebFetch`), surfaced for telemetry and client web events.
-    HostedWeb(HostedWebActivity),
+    HostedWeb(HostedWebActivity, Report),
+    /// Lifecycle information only. Never forward to the caller as a client tool.
+    ProviderTool(Activity),
     /// Usage of one model call (or one turn delta); consumers sum these per HTTP turn.
     Usage(AcpUsage),
     /// Credits (in thousandths) one request spent, as CodeBuddy reports them on
@@ -127,6 +130,17 @@ pub enum HostedWebActivity {
 }
 
 impl HostedWebActivity {
+    /// The same search or page read, for the dashboard only.
+    #[must_use]
+    pub fn telemetry(&self, report: Report) -> Activity {
+        match self {
+            Self::Search { id, query } => Activity::search(id, query.as_deref(), report),
+            Self::Fetch { id, url, pattern } => {
+                Activity::fetch(id, url, pattern.as_deref(), report)
+            }
+        }
+    }
+
     /// Provider call id (a call may be reported more than once; consumers de-duplicate on it).
     #[must_use]
     pub fn id(&self) -> &str {

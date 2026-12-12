@@ -10,7 +10,8 @@ import { displayToolName, isFailure } from "@/lib/toolcalls";
 import type { ToolCallDetail } from "@/types/telemetry";
 
 export function ToolResultComparison({ call }: { call: ToolCallDetail }): React.JSX.Element {
-  const t = useI18n().m.tools.inspector;
+  const { inspector: t, hosted } = useI18n().m.tools;
+  const provider = call.route === "provider_hosted";
   const [choice, choose] = useState<"diff" | "split" | "raw" | "forwarded" | null>(null);
   const raw = call.output_blocks.flatMap((b) => b.type === "text" ? [b.text] : []).join("\n");
   const images = call.output_blocks.filter((b) => b.type === "image");
@@ -34,8 +35,11 @@ export function ToolResultComparison({ call }: { call: ToolCallDetail }): React.
           </>
         )}
       </div>
-      {call.status === "pending" ? (
-        <p className="lg-hint m-0 flex items-center gap-1.5"><LoaderCircle className="lg-spin h-3.5 w-3.5" />{t.waiting}</p>
+      {call.status === "pending" && (
+        <p className="lg-hint m-0 flex items-center gap-1.5"><LoaderCircle className="lg-spin h-3.5 w-3.5" />{provider ? hosted.waiting : t.waiting}</p>
+      )}
+      {call.status === "pending" && !raw && !images.length ? null : provider && !raw && !images.length ? (
+        <p className="lg-hint m-0">{call.status === "abandoned" ? hosted.unfinished : hosted.noOutput}</p>
       ) : mode === "diff" && forwarded != null ? (
         <DiffBlock original={raw} rewritten={forwarded} maxHeight={460} />
       ) : mode === "split" && forwarded != null ? (

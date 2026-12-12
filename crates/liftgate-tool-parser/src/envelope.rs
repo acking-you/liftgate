@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn parse_tool_call_body(raw_body: &str) -> Option<ParsedToolCall> {
+pub(super) fn parse_tool_call_body<const FRAMED: bool>(raw_body: &str) -> Option<ParsedToolCall> {
     let cleaned = strip_optional_code_fence(raw_body);
     if let Some(call) = parse_strict_envelope(cleaned) {
         return Some(call);
@@ -9,7 +9,8 @@ pub(super) fn parse_tool_call_body(raw_body: &str) -> Option<ParsedToolCall> {
     if let Some(call) = parse_strict_envelope(&repaired) {
         return Some(call);
     }
-    salvage_freeform_input_envelope(cleaned).or_else(|| salvage_raw_custom_tool_body(cleaned))
+    salvage_freeform_input_envelope::<FRAMED>(cleaned)
+        .or_else(|| salvage_raw_custom_tool_body(cleaned))
 }
 
 fn parse_strict_envelope(candidate: &str) -> Option<ParsedToolCall> {
@@ -197,7 +198,7 @@ fn repair_llm_json(input: &str) -> String {
 /// Salvages freeform string envelopes (`{"name": "apply_patch", "input": "..."}`,
 /// `{"name": "exec", "input": "..."}`, or Claude Code Mode `{"name": "REPL", "arguments": {"code": "..."}}`)
 /// when the model left unescaped `"` characters inside a multi-line patch or JavaScript body.
-fn salvage_freeform_input_envelope(cleaned: &str) -> Option<ParsedToolCall> {
+fn salvage_freeform_input_envelope<const FRAMED: bool>(cleaned: &str) -> Option<ParsedToolCall> {
     let inner_obj = cleaned.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
     let after_name_key = inner_obj
         .strip_prefix("\"name\"")?
@@ -226,7 +227,9 @@ fn salvage_freeform_input_envelope(cleaned: &str) -> Option<ParsedToolCall> {
         .trim_end();
 
     if is_arguments_key
-        && name == "REPL"
+        // Grok Bot sometimes writes the body of a Code Mode exec directly into
+        // the sole "code" value, including JS quotes, regexes and newlines.
+        && (name == "REPL" || (FRAMED && name == "exec"))
         && let Some(inner_args) = without_trailing_comma
             .strip_prefix('{')
             .and_then(|s| s.strip_suffix('}'))

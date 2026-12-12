@@ -1,4 +1,6 @@
 use super::*;
+use liftgate_provider_activity::{Activity, Report, project};
+use liftgate_provider_stateful::adapters::HostedWebActivity;
 
 mod models;
 use models::{
@@ -469,11 +471,7 @@ pub(super) async fn decode_anthropic_sse(
                     .unwrap_or(0);
                 if let Some(blk) = val.get("content_block") {
                     let btype = blk.get("type").and_then(Value::as_str).unwrap_or("");
-                    let hosted = btype == "server_tool_use"
-                        && matches!(
-                            blk.get("name").and_then(Value::as_str),
-                            Some("web_search" | "web_fetch")
-                        );
+                    let hosted = btype == "server_tool_use";
                     if btype == "tool_use" || hosted {
                         if active_tools.len() >= MAX_PENDING {
                             return Err(PlatformApiError::Protocol {
@@ -540,10 +538,11 @@ pub(super) async fn decode_anthropic_sse(
                     } else if btype == "web_fetch_tool_result"
                         && let Some(content) = blk.get("content")
                     {
-                        let requested = blk
+                        let id = blk
                             .get("tool_use_id")
                             .and_then(Value::as_str)
-                            .and_then(|id| fetch_urls.remove(id));
+                            .unwrap_or_default();
+                        let requested = fetch_urls.remove(id);
                         let url = content
                             .get("url")
                             .and_then(Value::as_str)
@@ -552,9 +551,26 @@ pub(super) async fn decode_anthropic_sse(
                             .unwrap_or_default();
                         let _ = tx
                             .send(Ok(NativeStreamEvent::HostedFetchResult {
+                                id: id.to_owned(),
                                 url,
                                 content: content.clone(),
                             }))
+                            .await;
+                    } else if btype.ends_with("_tool_result")
+                        && let Some(id) = blk.get("tool_use_id").and_then(Value::as_str)
+                        && let Some(content) = blk.get("content")
+                    {
+                        // Search results contain opaque encrypted_content alongside public links.
+                        let failed = content
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t.ends_with("_error"))
+                            || blk.get("is_error").and_then(Value::as_bool) == Some(true);
+                        let report = Report::finished(failed, project(content));
+                        let _ = tx
+                            .send(Ok(NativeStreamEvent::ProviderTool(Activity::update(
+                                id, report,
+                            ))))
                             .await;
                     }
                 }
@@ -645,21 +661,41 @@ pub(super) async fn decode_anthropic_sse(
                                 message: format!("invalid hosted tool input: {e}"),
                             }
                         })?;
-                        if tool.name == "web_search" {
-                            let query = input
-                                .get("query")
-                                .and_then(Value::as_str)
-                                .unwrap_or_default()
-                                .to_owned();
-                            let _ = tx.send(Ok(NativeStreamEvent::WebSearch { query })).await;
-                        } else if let Some(url) = input.get("url").and_then(Value::as_str) {
-                            if fetch_urls.len() >= MAX_PENDING {
-                                return Err(PlatformApiError::Protocol {
-                                    message: "too many outstanding hosted fetches".into(),
-                                });
+                        let event = match tool.name.as_str() {
+                            "web_search" => NativeStreamEvent::HostedWeb(
+                                HostedWebActivity::Search {
+                                    id: tool.id,
+                                    query: input
+                                        .get("query")
+                                        .and_then(Value::as_str)
+                                        .map(str::to_owned),
+                                },
+                                Report::Pending,
+                            ),
+                            "web_fetch" => {
+                                if fetch_urls.len() >= MAX_PENDING {
+                                    return Err(PlatformApiError::Protocol {
+                                        message: "too many outstanding hosted fetches".into(),
+                                    });
+                                }
+                                let url =
+                                    input.get("url").and_then(Value::as_str).unwrap_or_default();
+                                fetch_urls.insert(tool.id.clone(), url.to_owned());
+                                NativeStreamEvent::ProviderTool(Activity::fetch(
+                                    &tool.id,
+                                    url,
+                                    None,
+                                    Report::Pending,
+                                ))
                             }
-                            fetch_urls.insert(tool.id, url.to_owned());
-                        }
+                            _ => NativeStreamEvent::ProviderTool(Activity::new(
+                                &tool.id,
+                                &tool.name,
+                                project(&input),
+                                Report::Pending,
+                            )),
+                        };
+                        let _ = tx.send(Ok(event)).await;
                         continue;
                     }
                     stop_reason = "tool_use".to_owned();

@@ -184,6 +184,12 @@ crashing the gateway never leaves children behind. Stateful agents run in the
 same isolated empty directory as `agy` sessions, never in the gateway's own
 working directory.
 
+## Provider activity and transcript delivery
+
+The provider codecs report the start, progress and outcome of hosted tools through `liftgate-provider-activity`. It projects bounded display fields from provider events. The server keys ledger updates by turn and provider operation id, so a repeated completion can supply missing sources without adding a second call. Web events share their existing wire item across updates. An unfinished hosted tool ends with its turn and cannot wait for a client reply.
+
+Grok Bot tracks transcript creation order separately from the watch update cursor. An early settlement with missing text or an unresolved simulated call triggers bounded reads of the same bot's recent transcript. The driver reconciles message ids and preview text before passing the final tool suffix to the nonce-framed parser. It never replays a user prompt to recover missing output.
+
 ## Dashboard assistant
 
 Browser chat uses the normal Responses endpoint. The optional assistant uses a

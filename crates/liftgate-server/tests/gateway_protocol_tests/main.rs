@@ -19,8 +19,8 @@ use liftgate_server::{
 };
 use liftgate_types::{
     acp::{
-        AcpChunkContent, AcpPromptBlock, AcpUsage, AvailableModel, McpServerConfig, ModelsCatalog,
-        ModesCatalog, PromptTurnResult, SessionNewResult, SessionUpdatePayload,
+        AcpChunkContent, AcpPromptBlock, AcpToolCall, AcpUsage, AvailableModel, McpServerConfig,
+        ModelsCatalog, ModesCatalog, PromptTurnResult, SessionNewResult, SessionUpdatePayload,
     },
     config::{AcpModeId, GatewayLimits, ModelId, SessionId},
     test_support::{mock_acp_usage, mock_available_models},
@@ -501,15 +501,15 @@ impl AcpBackend for MockAcpBackend {
                             let acp_tc_id = format!("tc_mcp_{}_{}", session_id.as_str(), step_idx);
                             let raw_args = RawValue::from_string(arguments.to_string()).unwrap();
                             let _ = updates_tx
-                                .send(SessionUpdatePayload::ToolCall {
+                                .send(SessionUpdatePayload::ToolCall(AcpToolCall {
                                     tool_call_id: acp_tc_id.clone(),
                                     name: format!("mcp_lg_{mcp_name}"),
                                     status: "in_progress".to_owned(),
                                     kind: "other".to_owned(),
                                     title: format!("Run {mcp_name}"),
-                                    args: None,
                                     raw_input: Some(raw_args),
-                                })
+                                    ..AcpToolCall::default()
+                                }))
                                 .await;
 
                             let rpc_call_payload = json!({
@@ -558,19 +558,15 @@ impl AcpBackend for MockAcpBackend {
                             }
                             let is_err = call_json["result"]["isError"].as_bool().unwrap_or(false);
                             let _ = updates_tx
-                                .send(SessionUpdatePayload::ToolCallUpdate {
+                                .send(SessionUpdatePayload::ToolCallUpdate(AcpToolCall {
                                     tool_call_id: acp_tc_id,
-                                    name: String::new(),
                                     status: if is_err {
                                         "failed".to_owned()
                                     } else {
                                         "completed".to_owned()
                                     },
-                                    kind: String::new(),
-                                    title: String::new(),
-                                    args: None,
-                                    raw_input: None,
-                                })
+                                    ..AcpToolCall::default()
+                                }))
                                 .await;
                         }
                         McpMockStep::FinalReply {

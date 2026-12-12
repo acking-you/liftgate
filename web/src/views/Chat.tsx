@@ -24,6 +24,7 @@ import {
 } from "@/lib/chat/store";
 import { formatBytes, formatSmartTime } from "@/lib/format";
 import { useI18n } from "@/lib/i18n";
+import { providerReadiness } from "@/lib/provider";
 import type { ChatImage, ChatTarget, Conversation } from "@/types/chat";
 import type { ViewProps } from "@/views/types";
 
@@ -315,10 +316,28 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
   const state = useChatState();
   const providers = snapshot?.providers ?? [];
   const conversation = (arg && state.conversations.find((c) => c.id === arg)) || null;
-  const [draftTarget, setDraftTarget] = useState<ChatTarget | null>(lastChatTarget);
+  const pin = arg?.startsWith("instance:") ? arg.slice("instance:".length) : null;
+  const pinnedDraft = pin !== null;
+  const [draftTarget, setDraftTarget] = useState<ChatTarget | null>(() => pinnedDraft ? null : lastChatTarget());
+  // A manual choice may point to a different instance or explicitly to the graph.
+  // Check it against the latest snapshot even when its model list is cached.
+  const choice = conversation?.target ?? draftTarget;
+  const pinned = choice ? choice.instance : pin;
+  const instance = pinned ? providers.find((p) => p.id === pinned) : undefined;
+  const readiness = instance && (instance.enabled ? providerReadiness(instance) : "disabled");
+  const unavailable = pinned === null ? null
+    : !snapshot ? t.picker.loading
+    : !instance ? t.picker.missingInstance(pinned)
+    : readiness === "disabled" || readiness === "missing_credentials"
+      ? pinned + " · " + m.providers.status[readiness]
+      : null;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
-  const target = conversation?.target ?? draftTarget;
+  // An instance link is an unsent draft. Don't resolve it via the last used
+  // model or the default graph, even if its own catalog is slow or unavailable.
+  const initial = useChatModels(client, pin, !choice && !unavailable);
+  const first = initial.models?.find((model) => model.id === instance?.default_model) ?? initial.models?.[0];
+  const target = unavailable ? null : choice ?? (first ? targetFor(pin, first, null) : null);
   const busy = conversation !== null && state.running.has(conversation.id);
   // A chat held with another gateway sends nothing until the user moves it here.
   const owned = conversation === null || onChatGateway(conversation, client);
@@ -344,23 +363,15 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
 
   // A link to a chat that is gone (evicted, or another browser's) opens a new one.
   useEffect(() => {
-    if (state.loaded && arg && !conversation) navigate("chat");
-  }, [state.loaded, arg, conversation, navigate]);
+    if (state.loaded && arg && !pinnedDraft && !conversation) navigate("chat");
+  }, [state.loaded, arg, pinnedDraft, conversation, navigate]);
 
   // A new chat starts from the target picked last, which may have changed in another chat.
   useEffect(() => {
-    if (conversationIdOrNull(arg, state.conversations) !== null) return;
+    if (pinnedDraft || conversationIdOrNull(arg, state.conversations) !== null) return;
     const last = lastChatTarget();
     if (last) setDraftTarget(last);
-  }, [arg, state.conversations]);
-
-  // With nothing picked yet, start on the default graph's first model.
-  const graphModels = useChatModels(client, null, target === null);
-  useEffect(() => {
-    if (target !== null) return;
-    const first = graphModels.models?.[0];
-    if (first) setDraftTarget(targetFor(null, first, null));
-  }, [target, graphModels.models]);
+  }, [pinnedDraft, arg, state.conversations]);
   const targetModels = useChatModels(client, target?.instance ?? null, target !== null);
   const targetModel = targetModels.models?.find((model) => model.id === target?.model) ?? null;
 
@@ -426,8 +437,8 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
 
   const lastAnswer = [...(conversation?.messages ?? [])].reverse().find((msg) => msg.role === "assistant");
   const answeredBy = lastAnswer?.instance ?? null;
-  const routeNote = target?.instance
-    ? t.route.pinned(target.instance)
+  const routeNote = pinned
+    ? t.route.pinned(pinned)
     : answeredBy
       ? `${t.route.graph} · ${t.route.answeredBy(answeredBy)}`
       : t.route.graph;
@@ -522,7 +533,10 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
               <div className="lg-chat-hero">
                 <MessagesSquare />
                 <h2>{t.hero.title}</h2>
-                <p>{t.hero.body}</p>
+                <p>{unavailable ? <a href="#/providers" className="lg-link">{unavailable}</a>
+                  : !target && pinnedDraft ? initial.loading ? t.picker.loading
+                    : initial.error ? t.picker.loadFailed(initial.error) : t.picker.noModels
+                  : pinned ? t.route.pinned(pinned) : t.hero.body}</p>
               </div>
             )}
             {conversation && conversation.dropped > 0 && <div className="lg-chat-dropped">{t.dropped(conversation.dropped)}</div>}
@@ -534,7 +548,7 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
                   message.target?.model === targetModel?.id ? targetModel?.name : undefined
                 }
                 last={message.id === lastAnswer?.id && message.id === lastMessage?.id}
-                busy={busy || !owned}
+                busy={busy || !owned || !target}
                 onRegenerate={regenerate}
               />
             ))}
@@ -542,6 +556,11 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
         </div>
 
         <div className="lg-chat-dock" ref={dock}>
+          {conversation && owned && unavailable && (
+            <div className="lg-chat-gateway" role="status">
+              <a href="#/providers" className="lg-link">{unavailable}</a>
+            </div>
+          )}
           {conversation && !owned && (
             <div className="lg-chat-gateway" role="status">
               <span>
@@ -553,8 +572,8 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
             </div>
           )}
           <div className="mx-auto mb-2 flex max-w-[780px] items-center gap-2">
-            <TargetPicker client={client} providers={providers} target={target}
-              onChange={(next) => changeTarget({ ...next, search: target?.search })} />
+            <TargetPicker client={client} providers={providers} target={choice ?? target}
+              onChange={(next) => changeTarget({ ...next, search: choice?.search })} />
             <button className="lg-btn shrink-0" data-size="sm" data-variant={target?.search ? "primary" : "ghost"}
               title={t.searchHint} disabled={!target || busy || !owned} aria-pressed={!!target?.search} onClick={() => target && changeTarget({...target, search: !target.search})}>
               <Globe />{t.search}
@@ -563,7 +582,7 @@ export function ChatView({ arg, navigate }: ViewProps): React.JSX.Element {
           <Composer
             key={draftKey}
             busy={busy}
-            ready={state.loaded && owned}
+            ready={state.loaded && owned && !!target}
             canSend={canSend}
             onSend={send}
             onStop={() => conversation && stopChat(conversation.id)}

@@ -1,13 +1,10 @@
 use super::*;
 
 impl ResponseItems {
-    pub(super) async fn web_search(
+    pub(super) async fn begin_web_action(
         &mut self,
         tx: &mpsc::Sender<Result<Bytes, Infallible>>,
         opts: &OpenAiRenderOptions,
-        call_id: String,
-        status: String,
-        query: Option<String>,
     ) {
         close_active_reasoning(
             tx,
@@ -26,6 +23,16 @@ impl ResponseItems {
             &mut self.finalized_items,
         )
         .await;
+    }
+
+    pub(super) async fn web_search(
+        &mut self,
+        tx: &mpsc::Sender<Result<Bytes, Infallible>>,
+        opts: &OpenAiRenderOptions,
+        call_id: String,
+        status: String,
+        query: Option<String>,
+    ) {
         if !opts.emit_web_search_items {
             return;
         }
@@ -193,23 +200,7 @@ impl ResponseItems {
         url: String,
         pattern: Option<String>,
     ) {
-        close_active_reasoning(
-            tx,
-            &mut self.seq,
-            &mut self.active_reasoning,
-            opts.include_encrypted_reasoning,
-            &mut self.finalized_items,
-        )
-        .await;
-        close_active_message(
-            tx,
-            &mut self.seq,
-            &mut self.active_message,
-            self.used_web_grounding,
-            Some("commentary"),
-            &mut self.finalized_items,
-        )
-        .await;
+        self.begin_web_action(tx, opts).await;
         if !(opts.emit_web_fetch_items || opts.emit_web_search_items) {
             return;
         }
@@ -267,23 +258,6 @@ impl ResponseItems {
         pattern: Option<String>,
         outcome: WebFetchOutcome,
     ) {
-        close_active_reasoning(
-            tx,
-            &mut self.seq,
-            &mut self.active_reasoning,
-            opts.include_encrypted_reasoning,
-            &mut self.finalized_items,
-        )
-        .await;
-        close_active_message(
-            tx,
-            &mut self.seq,
-            &mut self.active_message,
-            self.used_web_grounding,
-            Some("commentary"),
-            &mut self.finalized_items,
-        )
-        .await;
         if !(opts.emit_web_fetch_items || opts.emit_web_search_items) {
             return;
         }

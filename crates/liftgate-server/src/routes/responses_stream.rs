@@ -202,10 +202,14 @@ pub(super) fn stream_openai_responses(
                     .await;
                 }
                 TurnEvent::WebSearch {
+                    first,
                     call_id,
                     status,
                     query,
                 } => {
+                    if first {
+                        stream.begin_web_action(&sse_tx, &opts).await;
+                    }
                     stream
                         .web_search(&sse_tx, &opts, call_id, status, query)
                         .await

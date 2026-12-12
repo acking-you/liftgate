@@ -55,6 +55,7 @@ export interface ChatMessage {
   taskId?: string;
   previous?: { model: string; text: string };
   searched?: boolean;
+  queries?: string[];
   sources?: string[];
   /** The instance that answered, once the gateway's task list names it. */
   instance?: string;
@@ -101,7 +102,7 @@ export interface ChatRequest {
 }
 
 export type ChatEvent =
-  | { kind: "web"; sources: string[] }
+  | { kind: "web"; sources: string[]; queries?: string[] }
   | { kind: "task"; taskId: string }
   | { kind: "text"; delta: string }
   | { kind: "reasoning"; delta: string }

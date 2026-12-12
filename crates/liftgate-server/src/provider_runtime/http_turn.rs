@@ -367,7 +367,7 @@ pub(super) async fn execute_stateless_http_turn(
         } else {
             HashMap::new()
         };
-        let mut hosted_web_seq: u64 = 0;
+        let mut web = HostedWebCalls::default();
         let resp_stem = response_id_stem(&response_id_for_store).to_owned();
 
         let mut gemini_grounding_rewriter =
@@ -520,7 +520,7 @@ pub(super) async fn execute_stateless_http_turn(
                             None => break,
                         };
                         if let Some(rw) = &mut gemini_grounding_rewriter
-                            && !matches!(ev, NativeStreamEvent::TextDelta(_) | NativeStreamEvent::Usage(_) | NativeStreamEvent::ThinkingSignatureDelta(_))
+                            && !matches!(ev, NativeStreamEvent::ProviderTool(_) | NativeStreamEvent::TextDelta(_) | NativeStreamEvent::Usage(_) | NativeStreamEvent::ThinkingSignatureDelta(_))
                         {
                             let tail = rw.finish(&cancel_child).await;
                             emit_http_text_delta(tail, &mut step_text, &task_guard, &events_tx).await;
@@ -561,30 +561,19 @@ pub(super) async fn execute_stateless_http_turn(
                                 };
                                 emit_http_text_delta(d, &mut step_text, &task_guard, &events_tx).await;
                             }
-                            NativeStreamEvent::HostedFetchResult { url, content } => {
-                                let fetch = HostedWebActivity::Fetch { id: String::new(), url, pattern: None };
-                                record_hosted_web_activity(
-                                    &task_guard, &events_tx, &resp_stem, &mut hosted_web_seq, fetch, Some(content),
+                            NativeStreamEvent::ProviderTool(tool) => web.update(&task_guard, &events_tx, &resp_stem, tool).await,
+                            NativeStreamEvent::HostedFetchResult { id, url, content } => {
+                                let fetch = HostedWebActivity::Fetch { id, url, pattern: None };
+                                let failed = content.get("type").and_then(Value::as_str) != Some("web_fetch_result");
+                                let report = ToolReport::finished(failed, liftgate_provider_activity::project(&content));
+                                web.record(
+                                    &task_guard, &events_tx, &resp_stem, fetch, report, Some(content),
                                 ).await;
                             }
-                            NativeStreamEvent::HostedWeb(action) => {
-                                record_hosted_web_activity(
-                                    &task_guard, &events_tx, &resp_stem, &mut hosted_web_seq, action, None,
+                            NativeStreamEvent::HostedWeb(action, report) => {
+                                web.record(
+                                    &task_guard, &events_tx, &resp_stem, action, report, None,
                                 ).await;
-                            }
-                            NativeStreamEvent::WebSearch { query } => {
-                                record_hosted_web_activity(
-                                    &task_guard,
-                                    &events_tx,
-                                    &resp_stem,
-                                    &mut hosted_web_seq,
-                                    HostedWebActivity::Search {
-                                        id: String::new(),
-                                        query: (!query.is_empty()).then_some(query),
-                                    },
-                                    None,
-                                )
-                                .await;
                             }
                             NativeStreamEvent::ToolCall {
                                 id,

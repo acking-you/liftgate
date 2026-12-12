@@ -15,7 +15,7 @@ use liftgate_grok_bot_proto::{
     },
     transcript::TranscriptBody,
 };
-use liftgate_provider_stateful::adapters::HostedWebActivity;
+use liftgate_provider_activity::{Report, project};
 use liftgate_tool_parser::{IncrementalToolParser, ParsedStreamItem};
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
 use serde_json::{Map, Value};
@@ -33,7 +33,7 @@ use crate::{
         ClientToolCall, ToolBridge, ToolCallOutcome, anthropic_grok_bot_tool_id,
         hosted_web_from_activity, hosted_web_from_row,
     },
-    warm::{Previews, SuspendedCall, WarmSession},
+    warm::{Previews, SuspendedCall, TranscriptPosition, WarmSession},
     worker::{AgentLease, NotSent, Registration, Worker, suspended_call},
 };
 
@@ -59,7 +59,7 @@ pub(crate) struct Turn {
     pub(crate) tools: Arc<ToolBridge>,
     /// The message whose settlement ends the turn.
     pub(crate) message_id: String,
-    pub(crate) baseline_seq: u64,
+    pub(crate) transcript: TranscriptPosition,
     pub(crate) previews: Previews,
     pub(crate) turns: u64,
     pub(crate) ephemeral: bool,
@@ -95,7 +95,7 @@ pub(crate) async fn drive(
     let xml = (!turn.native_chat && !turn.native_mcp && !turn.tools.is_empty())
         .then(|| IncrementalToolParser::new(&prompt::xml_nonce(&turn.session_id), true));
     let mut driver = Driver {
-        highest_seq: turn.baseline_seq,
+        highest_seq: turn.transcript.seq,
         worker,
         turn,
         history,
@@ -109,7 +109,7 @@ pub(crate) async fn drive(
         text: String::new(),
         calls: Vec::new(),
         suspended: Vec::new(),
-        seen_web: HashSet::new(),
+        seen_live_web: HashSet::new(),
         xml,
         parsed: Vec::new(),
         local_results: Vec::new(),
@@ -117,6 +117,8 @@ pub(crate) async fn drive(
         busy: false,
         replied: false,
         streaming: false,
+        round_start: 0,
+        readbacks: 0,
         settled: None,
         coalesce: None,
         grace: None,
@@ -174,7 +176,7 @@ struct Driver {
     text: String,
     calls: Vec<ClientToolCall>,
     suspended: Vec<SuspendedCall>,
-    seen_web: HashSet<String>,
+    seen_live_web: HashSet<String>,
     highest_seq: u64,
     xml: Option<IncrementalToolParser>,
     parsed: Vec<ParsedStreamItem>,
@@ -186,6 +188,10 @@ struct Driver {
     replied: bool,
     /// A message is still being written.
     streaming: bool,
+    /// Earlier prose preceding a local tool result is not a reply to that result.
+    round_start: usize,
+    /// Bounded reads of a settled turn whose message has not arrived on the watch.
+    readbacks: u8,
     /// When the run of this turn's message settled.
     settled: Option<Instant>,
     coalesce: Option<Instant>,
@@ -289,10 +295,14 @@ impl Driver {
     async fn handle(&mut self, event: RouteEvent) -> Result<(), End> {
         match event {
             RouteEvent::Preview(preview) => {
+                let text = self.xml.as_ref().map_or(preview.text.as_str(), |parser| {
+                    parser.preview_prefix(&preview.text)
+                });
                 if let Some(delta) = self.turn.previews.preview(
                     &preview.entry_id,
                     preview.seq,
-                    &preview.text,
+                    text,
+                    preview.text.get(text.len()..).unwrap_or_default(),
                     preview.withdrawn,
                 ) {
                     self.quiet();
@@ -337,18 +347,25 @@ impl Driver {
 
     /// News after the settlement: the turn waits for a quiet moment again.
     fn quiet(&mut self) {
-        if self.settled.is_some() && self.suspended.is_empty() {
-            self.grace = Some(Instant::now() + SETTLE_GRACE);
+        if let Some(at) = self.settled
+            && self.suspended.is_empty()
+        {
+            self.grace = Some((Instant::now() + SETTLE_GRACE).min(at + SETTLE_MAX));
         }
     }
 
     async fn rows(&mut self, rows: TranscriptRows) -> Result<(), End> {
         for entry in &rows.entries {
-            if entry.seq <= self.turn.baseline_seq {
+            if entry.seq <= self.turn.transcript.seq {
                 continue;
             }
             self.quiet();
-            self.highest_seq = self.highest_seq.max(entry.updated_seq.max(entry.seq));
+            // The watch cursor also tracks edits. Only creation order is a valid lower
+            // bound for the next message: an edit may have a much higher updated_seq.
+            self.highest_seq = self.highest_seq.max(entry.seq);
+            if !rows.session_id.is_empty() && self.turn.transcript.session_id != rows.session_id {
+                self.turn.transcript.session_id.clone_from(&rows.session_id);
+            }
             let body = self.guarded(self.body(&rows, entry)).await?;
             let body = match body {
                 Ok(Some(body)) => body,
@@ -360,25 +377,49 @@ impl Driver {
             match parsed {
                 TranscriptBody::SendMessage(message) => {
                     let entry_id = [
-                        message.id.as_str(),
                         entry.entry_id.as_deref().unwrap_or_default(),
+                        message.id.as_str(),
                     ]
                     .into_iter()
                     .find(|id| !id.trim().is_empty())
-                    .unwrap_or_default()
-                    .to_owned();
-                    if let Some(text) = message.text.as_deref()
-                        && let Some(delta) =
-                            self.turn.previews.row(&entry_id, text, !message.streaming)
-                    {
-                        self.text_delta(delta).await?;
+                    .map_or_else(
+                        || format!("row-{}-{}", rows.generation, entry.seq),
+                        str::to_owned,
+                    );
+                    if let Some(text) = message.text.as_deref() {
+                        let prose = self.xml.as_ref().map_or(text, |p| p.preview_prefix(text));
+                        if let Some(delta) = self.turn.previews.row(
+                            &entry_id,
+                            &message.id,
+                            prose,
+                            text.get(prose.len()..).unwrap_or_default(),
+                            message.streaming,
+                        ) {
+                            self.text_delta(delta).await?;
+                        }
                     }
                     self.streaming = message.streaming;
-                    self.replied |= !message.streaming;
+                    self.replied |= !message.streaming
+                        && message
+                            .text
+                            .as_deref()
+                            .is_some_and(|text| !text.trim().is_empty());
                 }
                 TranscriptBody::ToolCall(call) => {
-                    if let Some(web) = hosted_web_from_row(&call) {
-                        self.hosted_web(web).await?;
+                    if let Some(web) = hosted_web_from_row(&call, entry.seq) {
+                        let output = call.output.as_ref().and_then(project);
+                        let report = if call.failed {
+                            Report::Failed(output)
+                        } else if let Some(status) = call.status.as_deref() {
+                            Report::from_status(status, output)
+                        } else if call.output.is_some() {
+                            Report::Completed(output)
+                        } else {
+                            Report::Pending
+                        };
+                        // A later row may fill in a missing query or result for a live call.
+                        self.emit(GrokBotStreamEvent::HostedWeb(web, report))
+                            .await?;
                     }
                 }
                 TranscriptBody::Other => {}
@@ -466,8 +507,16 @@ impl Driver {
     }
 
     async fn live(&mut self, live: &AgentLiveState) -> Result<(), End> {
-        if let Some(web) = live.activity.as_ref().and_then(hosted_web_from_activity) {
-            self.hosted_web(web).await?;
+        if let Some(web) = live.activity.as_ref().and_then(hosted_web_from_activity)
+            && self.seen_live_web.len() < 256
+            && web.id().len() <= 512
+            && self.seen_live_web.insert(web.id().to_owned())
+        {
+            self.emit(GrokBotStreamEvent::HostedWeb(web, Report::Pending))
+                .await?;
+        }
+        if !live.session_id.is_empty() {
+            self.turn.transcript.session_id.clone_from(&live.session_id);
         }
         if live.is_running || live.is_composing_message || live.is_retrying {
             self.busy = true;
@@ -489,20 +538,78 @@ impl Driver {
         Ok(())
     }
 
-    /// The settled turn has been quiet: it ends, unless a message is still being written.
-    async fn settle(&mut self) -> Result<Option<GrokBotStopReason>, End> {
-        if self.streaming && self.settled.is_some_and(|at| at.elapsed() < SETTLE_MAX) {
-            self.grace = Some(Instant::now() + SETTLE_GRACE);
-            return Ok(None);
-        }
-        self.finish().await
+    /// A settlement acknowledges the run, not delivery of its reply. The watch may
+    /// deliver the row late or miss it entirely. Read only this bot's newest rows, in
+    /// order, through the same baseline and preview de-duplication as the live stream.
+    async fn read_back_reply(&mut self) -> Result<(), End> {
+        self.readbacks = self.readbacks.saturating_add(1);
+        let list = ListTranscriptEntriesRequest {
+            agent_id: self.turn.agent_id.clone(),
+            session_id: self.turn.transcript.session_id.clone(),
+            generation: None,
+            before_seq: None,
+            limit: 32,
+        };
+        let cfg = self.worker.cfg();
+        let read = self.worker.client.unary::<ListTranscriptEntriesResponse>(
+            &cfg,
+            rpc::LIST_TRANSCRIPT_ENTRIES,
+            &list,
+            Duration::from_secs(2),
+        );
+        let Ok((mut listed, _)) = self.guarded(read).await? else {
+            // Still allow an in-flight watch update to supply the reply.
+            return Ok(());
+        };
+        listed.entries.sort_unstable_by_key(|entry| entry.seq);
+        self.rows(TranscriptRows {
+            agent_id: list.agent_id,
+            session_id: list.session_id,
+            generation: listed.generation,
+            entries: listed.entries,
+            replay: true,
+        })
+        .await
     }
 
-    async fn hosted_web(&mut self, web: HostedWebActivity) -> Result<(), End> {
-        if self.seen_web.insert(web.id().to_owned()) {
-            self.emit(GrokBotStreamEvent::HostedWeb(web)).await?;
+    fn missing_reply(&self) -> bool {
+        self.calls.is_empty()
+            && self.local_results.is_empty()
+            && self
+                .text
+                .get(self.round_start..)
+                .is_none_or(|text| text.trim().is_empty())
+    }
+
+    fn needs_readback(&self) -> bool {
+        self.turn.previews.awaiting_tool()
+            || (self.calls.is_empty()
+                && self.local_results.is_empty()
+                && (!self.replied
+                    || self.streaming
+                    || self.turn.previews.awaiting_text()
+                    || self.missing_reply()))
+    }
+
+    async fn settle(&mut self) -> Result<Option<GrokBotStopReason>, End> {
+        if self.needs_readback()
+            && let Some(at) = self.settled
+            && at.elapsed() < SETTLE_MAX
+        {
+            if self.readbacks < 3 {
+                self.read_back_reply().await?;
+                if self.handle_queued().await? || self.settled.is_none() || self.coalesce.is_some()
+                {
+                    return Ok(None);
+                }
+            }
+            if self.needs_readback() {
+                let delay = SETTLE_GRACE * 2_u32.pow(u32::from(self.readbacks.min(3)));
+                self.grace = Some((Instant::now() + delay).min(at + SETTLE_MAX));
+                return Ok(None);
+            }
         }
-        Ok(())
+        self.finish().await
     }
 
     async fn text_delta(&mut self, delta: String) -> Result<(), End> {
@@ -511,8 +618,18 @@ impl Driver {
             return self.emit(GrokBotStreamEvent::TextDelta(delta)).await;
         };
         self.parsed.clear();
-        parser.feed(&delta, &mut self.parsed);
+        parser.feed_framed(&delta, &mut self.parsed);
         self.flush_parsed().await
+    }
+
+    fn invalid_call() -> End {
+        End::Failed(
+            GrokBotRuntimeError::Incomplete {
+                rpc: rpc::LIST_TRANSCRIPT_ENTRIES,
+                missing: "a complete tool call with valid arguments in the bot reply",
+            },
+            false,
+        )
     }
 
     /// Handles what the XML parser recognised: text, and tool calls written as XML.
@@ -528,7 +645,7 @@ impl Driver {
                         Map::from_iter([("input".to_owned(), Value::String(call.arguments))])
                     } else {
                         serde_json::from_str::<Map<String, Value>>(&call.arguments)
-                            .unwrap_or_default()
+                            .map_err(|_| Self::invalid_call())?
                     };
                     let request_id = uuid::Uuid::new_v4().simple().to_string();
                     match self
@@ -546,9 +663,8 @@ impl Driver {
                         ToolCallOutcome::Client(call) => self.client_call(call).await?,
                     }
                 }
-                ParsedStreamItem::ToolCallStart { .. }
-                | ParsedStreamItem::ToolCallDelta(_)
-                | ParsedStreamItem::ToolCallAborted { .. } => {}
+                ParsedStreamItem::ToolCallStart { .. } | ParsedStreamItem::ToolCallDelta(_) => {}
+                ParsedStreamItem::ToolCallAborted { .. } => return Err(Self::invalid_call()),
             }
         }
         Ok(())
@@ -572,8 +688,23 @@ impl Driver {
         self.grace = None;
         if let Some(parser) = self.xml.as_mut() {
             self.parsed.clear();
-            parser.finish(&mut self.parsed);
+            parser.finish_framed(&mut self.parsed);
             self.flush_parsed().await?;
+        }
+        // A preview is useful to the reader but cannot be committed as a complete
+        // assistant turn, even if it includes a full sentence.
+        if self.needs_readback() {
+            return Err(End::Failed(
+                GrokBotRuntimeError::Incomplete {
+                    rpc: rpc::LIST_TRANSCRIPT_ENTRIES,
+                    missing: if self.turn.previews.awaiting_tool() {
+                        "a final transcript row for a previewed tool call"
+                    } else {
+                        "a final assistant reply after the turn settled"
+                    },
+                },
+                false,
+            ));
         }
         if self.local_results.is_empty()
             || !self.calls.is_empty()
@@ -600,7 +731,10 @@ impl Driver {
             &prompt::xml_nonce(&self.turn.session_id),
             true,
         ));
+        self.turn.transcript.seq = self.highest_seq;
+        self.round_start = self.text.len();
         self.busy = false;
+        self.readbacks = 0;
         self.replied = false;
         self.streaming = false;
         self.settled = None;
@@ -635,7 +769,7 @@ impl Driver {
         // Text the XML parser still holds back belongs to this turn too.
         if let Some(parser) = self.xml.as_mut() {
             self.parsed.clear();
-            parser.finish(&mut self.parsed);
+            parser.finish_framed(&mut self.parsed);
             self.flush_parsed().await?;
         }
         Ok(GrokBotStopReason::ToolUse)
@@ -678,7 +812,10 @@ impl Driver {
             self.turn.tools.fingerprint(),
             &conversation,
             self.turn.message_id.clone(),
-            self.highest_seq,
+            TranscriptPosition {
+                session_id: std::mem::take(&mut self.turn.transcript.session_id),
+                seq: self.highest_seq,
+            },
             std::mem::take(&mut self.suspended),
             prompt::local_answers(&self.local_results),
             std::mem::take(&mut self.turn.previews),

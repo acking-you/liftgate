@@ -1,4 +1,6 @@
 use super::*;
+use liftgate_provider_activity::{Report, openai_builtin, openai_web_report};
+use liftgate_provider_stateful::adapters::openai_hosted_web_activity;
 
 // ============================================================================
 // 1. OpenAI Platform (/v1/responses)
@@ -209,6 +211,9 @@ pub(super) fn build_openai_responses_request(
     if input.forced_web_tool.is_some() {
         body.insert("tool_choice".to_owned(), json!({"type":"web_search"}));
     }
+    if official_openai && (input.enable_native_web_search || input.enable_native_web_fetch) {
+        body.insert("include".into(), json!(["web_search_call.action.sources"]));
+    }
     if !tools_json.is_empty() {
         body.insert("parallel_tool_calls".to_owned(), Value::Bool(true));
         body.insert("tools".to_owned(), Value::Array(tools_json));
@@ -319,12 +324,40 @@ struct PendingOpenAiItem {
     args_buf: String,
 }
 
+/// Some Responses implementations send hosted items only in the final output
+/// array. Repeated snapshots can enrich a known id but must not start another
+/// operation on the client. There is no reliable way to correlate anonymous
+/// items, so prefer their individual done events when available.
+fn hosted_output(
+    item: &Value,
+    final_snapshot: bool,
+    saw_anonymous: &mut bool,
+) -> Option<NativeStreamEvent> {
+    let event = if let Some(action) = openai_hosted_web_activity(item) {
+        NativeStreamEvent::HostedWeb(action, openai_web_report(item))
+    } else {
+        NativeStreamEvent::ProviderTool(openai_builtin(item, true)?)
+    };
+    if item
+        .get("id")
+        .and_then(Value::as_str)
+        .is_none_or(|id| id.trim().is_empty())
+    {
+        if final_snapshot && *saw_anonymous {
+            return None;
+        }
+        *saw_anonymous = !final_snapshot;
+    }
+    Some(event)
+}
+
 pub(super) async fn decode_openai_sse(
     rx: &mut mpsc::Receiver<Result<SseFrame, PlatformApiError>>,
     tx: &mpsc::Sender<Result<NativeStreamEvent, PlatformApiError>>,
 ) -> Result<(), PlatformApiError> {
     let mut items_by_id: HashMap<String, PendingOpenAiItem> = HashMap::new();
     let mut saw_tool_call = false;
+    let mut saw_anonymous = false;
     let stop_reason = loop {
         let Some(frame_res) = rx.recv().await else {
             break None;
@@ -365,7 +398,13 @@ pub(super) async fn decode_openai_sse(
             "response.output_item.added" => {
                 if let Some(item) = val.get("item") {
                     let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-                    if matches!(item_type, "function_call" | "custom_tool_call") {
+                    if let Some(activity) = openai_hosted_web_activity(item)
+                        .filter(|web| !web.id().is_empty())
+                        .map(|web| web.telemetry(Report::Pending))
+                        .or_else(|| openai_builtin(item, false))
+                    {
+                        let _ = tx.send(Ok(NativeStreamEvent::ProviderTool(activity))).await;
+                    } else if matches!(item_type, "function_call" | "custom_tool_call") {
                         let item_id = item
                             .get("id")
                             .or_else(|| item.get("call_id"))
@@ -451,20 +490,30 @@ pub(super) async fn decode_openai_sse(
                                 }))
                                 .await;
                         }
-                        "web_search_call" => {
-                            if let Some(action) =
-                                liftgate_provider_stateful::adapters::openai_hosted_web_activity(
-                                    item,
-                                )
-                            {
-                                let _ = tx.send(Ok(NativeStreamEvent::HostedWeb(action))).await;
+                        _ => {
+                            if let Some(event) = hosted_output(item, false, &mut saw_anonymous) {
+                                let _ = tx.send(Ok(event)).await;
                             }
                         }
-                        _ => {}
                     }
                 }
             }
             "response.completed" | "response.incomplete" => {
+                if let Some(items) = val.pointer("/response/output").and_then(Value::as_array) {
+                    // The terminal snapshot can be the first mention of a search.
+                    // It describes the preceding answer. A real client tool round,
+                    // however, still needs its normal commentary boundary.
+                    let mut answer_open = !saw_tool_call;
+                    for item in items {
+                        if let Some(event) = hosted_output(item, true, &mut saw_anonymous) {
+                            if answer_open && matches!(event, NativeStreamEvent::HostedWeb(..)) {
+                                let _ = tx.send(Ok(NativeStreamEvent::AnswerComplete)).await;
+                                answer_open = false;
+                            }
+                            let _ = tx.send(Ok(event)).await;
+                        }
+                    }
+                }
                 if let Some(resp) = val.get("response")
                     && let Some(u) = resp.get("usage")
                 {

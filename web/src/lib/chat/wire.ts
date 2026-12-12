@@ -38,6 +38,7 @@ export function chatRequestBody(request: ChatRequest): Record<string, unknown> {
 function webEvents(output: unknown): ChatEvent[] {
   if (!Array.isArray(output)) return [];
   const urls = new Set<string>();
+  const queries = new Set<string>();
   let searched = false;
   const add = (value: unknown) => {
     if (typeof value !== "string" || value.length > 2048 || urls.size >= 16) return;
@@ -53,6 +54,9 @@ function webEvents(output: unknown): ChatEvent[] {
     if (item.type === "web_search_call") {
       searched = true;
       const action = obj(item.action);
+      for (const q of [action.query, ...(Array.isArray(action.queries) ? action.queries.slice(0, 16) : [])]) {
+        if (typeof q === "string" && queries.size < 16 && q.trim()) queries.add(q.trim().slice(0, 512));
+      }
       add(action.url);
       if (Array.isArray(action.sources)) for (const source of action.sources) add(obj(source).url);
     }
@@ -64,7 +68,8 @@ function webEvents(output: unknown): ChatEvent[] {
       }
     }
   }
-  return searched || urls.size ? [{ kind: "web", sources: [...urls] }] : [];
+  if (!searched && !urls.size) return [];
+  return [{ kind: "web", sources: [...urls], ...(queries.size ? { queries: [...queries] } : {}) }];
 }
 
 /** What one frame of the gateway's `/v1/responses` stream says about a chat turn. */
@@ -80,6 +85,7 @@ export function chatEvents(frame: SseFrame): ChatEvent[] {
   switch (type) {
     case "response.web_search_call.searching":
       return [{ kind: "web", sources: [] }];
+    case "response.output_item.added":
     case "response.output_item.done":
       return webEvents([body.item]);
     case "response.created": {

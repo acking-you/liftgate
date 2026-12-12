@@ -676,7 +676,7 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
     <>
       <GatewayStrip showKey={showKey} onToggleKey={() => setShowKey((v) => !v)} t={t} />
 
-      <div className="flex">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Segmented
           value={section}
           ariaLabel={t.gateway}
@@ -687,6 +687,7 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
             { value: "check", label: t.check.title },
           ]}
         />
+        <Button size="sm" onClick={() => navigate("updates")}><RefreshCw />{m.shell.views.updates}</Button>
       </div>
       {section === "quick" && (
         <>
