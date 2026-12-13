@@ -79,8 +79,8 @@ export class RoutingApi {
   }
 
   /** Every route trace as it is kept. */
-  traceStream(onTrace: (trace: RouteTrace) => void): () => void {
-    return this.stream ? this.stream("/api/traces/stream", "trace", (data) => onTrace(data as RouteTrace)) : () => undefined;
+  traceStream(onTrace: (trace: RouteTrace) => void, onResume?: () => void): () => void {
+    return this.stream ? this.stream("/api/traces/stream", "trace", (data) => onTrace(data as RouteTrace), onResume) : () => undefined;
   }
 
   defaultModel(): Promise<{ default_model: string }> {

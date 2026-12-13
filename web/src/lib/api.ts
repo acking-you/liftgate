@@ -80,7 +80,9 @@ export function errorMessage(err: unknown): string {
 }
 
 export interface SnapshotHandlers {
-  onSnapshot: (snapshot: GatewayTelemetrySnapshot) => void;
+  /** Only consecutive stream frames may be coalesced. A refresh drives
+   * polling views even when the gateway has served no new requests. */
+  onSnapshot: (snapshot: GatewayTelemetrySnapshot, refresh?: boolean) => void;
   onState: (state: StreamConnectionState) => void;
   onError: (message: string | null) => void;
 }
@@ -436,7 +438,7 @@ export class HttpGatewayClient implements GatewayClient {
         try {
           const snap = await this.snapshot(signal);
           if (signal.aborted || receiving) return;
-          handlers.onSnapshot(snap);
+          handlers.onSnapshot(snap, true);
           handlers.onError(null);
           if (!streaming) handlers.onState("polling");
         } catch (err) {
@@ -457,7 +459,7 @@ export class HttpGatewayClient implements GatewayClient {
       this.stream(update, "/api/telemetry/events", "snapshot", {
         frame: (data) => {
           try {
-            handlers.onSnapshot(JSON.parse(data) as GatewayTelemetrySnapshot);
+            handlers.onSnapshot(JSON.parse(data) as GatewayTelemetrySnapshot, !receiving);
             receiving = true;
             everLive = true;
             handlers.onState("live");

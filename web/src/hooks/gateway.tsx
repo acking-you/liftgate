@@ -263,8 +263,8 @@ export function GatewayProvider({
     setToolCallsError(null);
     setConnectionState("connecting");
     return client.subscribe({
-      onSnapshot: (next) =>
-        setSnapshot((prev) => (prev !== null && isSameSnapshot(prev, next) ? prev : next)),
+      onSnapshot: (next, refresh) =>
+        setSnapshot((prev) => (!refresh && prev !== null && isSameSnapshot(prev, next) ? prev : next)),
       onState: setConnectionState,
       onError: setLastError,
     });
