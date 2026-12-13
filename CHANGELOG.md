@@ -4,6 +4,8 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.33] - 2026-12-14
+
 ### Added
 
 - Liftgate Assistant accepts images and text files by upload, paste or drag and drop. Keep working in another topic while a reply runs, interrupt with a message, or stop and continue later. Refreshing the dashboard reconnects to the gateway job.
