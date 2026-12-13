@@ -43,11 +43,19 @@ export class RoutingError extends Error {
 /** Sends one routing API call; resolves the JSON answer (`null` for an empty one). */
 export type RoutingTransport = (
   path: string,
-  init?: { method?: string; body?: unknown; headers?: Record<string, string> },
+  init?: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal },
 ) => Promise<unknown>;
 
-/** Follows a server-sent event stream: `onData` gets each `event` frame's JSON; returns a stop. */
-export type RoutingStream = (path: string, event: string, onData: (data: unknown) => void) => () => void;
+/** Follow each event's JSON and resync current state after a gap in the stream. */
+export type RoutingStream = (
+  path: string,
+  event: string,
+  onData: (data: unknown) => void,
+  hooks?: {
+    onResume?: () => void;
+    backfill?: (signal: AbortSignal) => Promise<void>;
+  },
+) => () => void;
 
 const enc = encodeURIComponent;
 
@@ -69,13 +77,19 @@ export class RoutingApi {
   }
 
   /** Routing changes as they happen (commits, drafts, settings, fragments). */
-  events(onEvent: (event: RoutingEvent) => void): () => void {
-    return this.stream ? this.stream("/api/routing/events", "routing", (data) => onEvent(data as RoutingEvent)) : () => undefined;
+  events(onEvent: (event: RoutingEvent) => void, onResume?: () => void): () => void {
+    return this.stream ? this.stream("/api/routing/events", "routing", (data) => onEvent(data as RoutingEvent), { onResume }) : () => undefined;
   }
 
-  /** Every route trace as it is kept. */
-  traceStream(onTrace: (trace: RouteTrace) => void): () => void {
-    return this.stream ? this.stream("/api/traces/stream", "trace", (data) => onTrace(data as RouteTrace)) : () => undefined;
+  /** Merge retained traces with new events in the graph editor. */
+  traceStream(route: string, onTraces: (traces: RouteTrace[]) => void): () => void {
+    if (!this.stream) return () => undefined;
+    return this.stream("/api/traces/stream", "trace", (data) => onTraces([data as RouteTrace]), {
+      backfill: async (signal) => {
+        const traces = await this.traces({ route, limit: 100 }, signal);
+        if (!signal.aborted) onTraces(traces);
+      },
+    });
   }
 
   defaultModel(): Promise<{ default_model: string }> {
@@ -211,8 +225,11 @@ export class RoutingApi {
     return this.post(`/api/sessions/${enc(id)}/end`);
   }
 
-  traces(filter: { session?: string; route?: string; instance?: string; status?: string; limit?: number } = {}): Promise<RouteTrace[]> {
-    return this.get(`/api/traces${query(filter)}`);
+  traces(
+    filter: { session?: string; route?: string; instance?: string; status?: string; limit?: number } = {},
+    signal?: AbortSignal,
+  ): Promise<RouteTrace[]> {
+    return this.send(`/api/traces${query(filter)}`, { signal }) as Promise<RouteTrace[]>;
   }
 
   clearCooldowns(instance: string, model?: string): Promise<{ cleared: boolean }> {

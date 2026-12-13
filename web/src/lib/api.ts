@@ -1,3 +1,4 @@
+import { backfillReader, LiveUpdates, type UpdateWindow } from "@/lib/liveUpdates";
 import type { AssistantApi } from "@/types/assistant";
 import type {
   AutoUpdateChange,
@@ -50,11 +51,11 @@ import type {
 import type { AgentGuide } from "@/types/guide";
 import { MAX_SSE_PENDING_CHARS, probeEvents, splitSseFrames } from "@/lib/probe-sse";
 import type { Edit as SchedulerEdit, SchedulerReport } from "@/types/scheduler";
-import { RoutingApi, RoutingError } from "@/lib/routing";
+import { RoutingApi, RoutingError, type RoutingStream } from "@/lib/routing";
 import { chatEvents, chatModelsOf, chatPath, chatRequestBody } from "@/lib/chat/wire";
 import type { ChatEvent, ChatModel, ChatRequest } from "@/types/chat";
 
-export type StreamConnectionState = "connecting" | "live" | "reconnecting";
+export type StreamConnectionState = "connecting" | "live" | "polling" | "reconnecting";
 
 export class ApiError extends Error {
   readonly status: number;
@@ -79,7 +80,9 @@ export function errorMessage(err: unknown): string {
 }
 
 export interface SnapshotHandlers {
-  onSnapshot: (snapshot: GatewayTelemetrySnapshot) => void;
+  /** Only consecutive stream frames may be coalesced. A refresh drives
+   * polling views even when the gateway has served no new requests. */
+  onSnapshot: (snapshot: GatewayTelemetrySnapshot, refresh?: boolean) => void;
   onState: (state: StreamConnectionState) => void;
   onError: (message: string | null) => void;
 }
@@ -286,59 +289,92 @@ export class HttpGatewayClient implements GatewayClient {
   readonly demo = false;
   private readonly base: string;
   private readonly key: string;
+  private readonly updates: LiveUpdates;
 
   readonly routing: RoutingApi;
 
   constructor(baseUrl: string, apiKey: string) {
     this.base = baseUrl.trim().replace(/\/+$/, "");
     this.key = apiKey.trim();
-    this.routing = new RoutingApi(
-      (path, init) => this.routingCall(path, init),
-      (path, event, onData) => this.routingStream(path, event, onData),
-    );
+    this.updates = new LiveUpdates(this.base);
+    this.routing = new RoutingApi((path, init) => this.routingCall(path, init), this.routingStream);
   }
 
-  /** Follows a routing event stream; reconnects after a drop until stopped. */
-  private routingStream(path: string, event: string, onData: (data: unknown) => void): () => void {
-    let stopped = false;
-    let source: EventSource | null = null;
-    let timer: number | null = null;
-    const connect = (): void => {
-      if (stopped) return;
-      // EventSource cannot send headers, so the key rides the query string.
-      const query = this.key.length > 0 ? `?api_key=${encodeURIComponent(this.key)}` : "";
-      source = new EventSource(`${this.base}${path}${query}`);
-      source.addEventListener(event, (ev: MessageEvent<string>) => {
-        if (stopped) return;
-        try {
-          onData(JSON.parse(ev.data));
-        } catch {
-          // A frame that is not JSON is skipped.
-        }
+  private readonly routingStream: RoutingStream = (path, event, onData, hooks) => {
+    let resync = document.visibilityState === "hidden";
+    return this.updates.watch((update) => {
+      const { streaming } = update;
+      const refresh = hooks?.backfill && backfillReader(update, hooks.backfill);
+      if (!streaming) {
+        resync = true;
+        refresh?.();
+        return;
+      }
+      this.stream(update, path, event, {
+        open: () => {
+          if (resync) hooks?.onResume?.();
+          resync = true;
+          refresh?.();
+        },
+        frame: (data) => {
+          try {
+            onData(JSON.parse(data));
+          } catch {
+            // A frame that is not JSON is skipped.
+          }
+        },
       });
-      source.onerror = () => {
-        source?.close();
-        source = null;
-        if (!stopped) timer = window.setTimeout(connect, RECONNECT_DELAY_MS);
+    });
+  };
+
+  /** Each visible interval owns its connection and reconnect timer. */
+  private stream(
+    { signal, checkCapacity }: UpdateWindow,
+    path: string,
+    event: string,
+    handlers: { frame: (data: string) => void; open?: () => void; drop?: () => void },
+  ): void {
+    // EventSource cannot send headers, so the key rides the query string.
+    const query = this.key.length > 0 ? `?api_key=${encodeURIComponent(this.key)}` : "";
+    let source: EventSource | undefined;
+    let timer: number | undefined;
+    const connect = () => {
+      if (signal.aborted) return;
+      const next = new EventSource(this.base + path + query);
+      source = next;
+      next.onopen = () => {
+        if (signal.aborted || source !== next) return;
+        checkCapacity();
+        handlers.open?.();
+      };
+      next.addEventListener(event, (ev: MessageEvent<string>) => {
+        if (!signal.aborted && source === next) handlers.frame(ev.data);
+      });
+      next.onerror = () => {
+        if (signal.aborted || source !== next) return;
+        next.close();
+        source = undefined;
+        handlers.drop?.();
+        timer = window.setTimeout(connect, RECONNECT_DELAY_MS);
       };
     };
-    connect();
-    return () => {
-      stopped = true;
+    signal.addEventListener("abort", () => {
       source?.close();
-      if (timer !== null) window.clearTimeout(timer);
-    };
+      window.clearTimeout(timer);
+    }, { once: true });
+    connect();
   }
 
   /** A routing API call as the dashboard: refusals keep their code and envelope. */
   private async routingCall(
     path: string,
-    init?: { method?: string; body?: unknown; headers?: Record<string, string> },
+    init?: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal },
   ): Promise<unknown> {
     const hasBody = init?.body !== undefined;
     const resp = await fetch(`${this.base}${path}`, {
       method: init?.method ?? "GET",
       headers: { ...this.headers(hasBody), "X-Liftgate-Client": "dashboard", ...init?.headers },
+      signal: init?.signal,
       body: hasBody ? JSON.stringify(init?.body) : undefined,
     });
     const text = await resp.text();
@@ -395,60 +431,55 @@ export class HttpGatewayClient implements GatewayClient {
   }
 
   subscribe(handlers: SnapshotHandlers): () => void {
-    let cancelled = false;
-    let source: EventSource | null = null;
-    let timer: number | null = null;
     let everLive = false;
-
-    const poll = (): void => {
-      this.snapshot().then(
-        (snap) => {
-          if (cancelled) return;
-          handlers.onSnapshot(snap);
-          handlers.onError(null);
-        },
-        (err: unknown) => {
-          if (!cancelled) handlers.onError(errorMessage(err));
-        },
-      );
-    };
-
-    const connect = (): void => {
-      if (cancelled) return;
-      handlers.onState(everLive ? "reconnecting" : "connecting");
-      // EventSource cannot send headers, so the key rides the query string.
-      const query = this.key.length > 0 ? `?api_key=${encodeURIComponent(this.key)}` : "";
-      source = new EventSource(`${this.base}/api/telemetry/events${query}`);
-      source.addEventListener("snapshot", (ev: MessageEvent<string>) => {
-        if (cancelled) return;
-        everLive = true;
-        handlers.onState("live");
-        handlers.onError(null);
-        if (document.visibilityState === "hidden") return;
+    return this.updates.watch((update) => {
+      const { signal, streaming } = update;
+      let timer: number | undefined;
+      let receiving = false;
+      let pending = false;
+      const poll = async () => {
+        if (pending || signal.aborted) return;
+        pending = true;
         try {
-          handlers.onSnapshot(JSON.parse(ev.data) as GatewayTelemetrySnapshot);
+          const snap = await this.snapshot(signal);
+          if (signal.aborted || receiving) return;
+          handlers.onSnapshot(snap, true);
+          handlers.onError(null);
+          if (!streaming) handlers.onState("polling");
         } catch (err) {
+          if (signal.aborted || receiving) return;
           handlers.onError(errorMessage(err));
+          handlers.onState("reconnecting");
+        } finally {
+          pending = false;
+          if (!streaming && !signal.aborted) timer = window.setTimeout(poll, RECONNECT_DELAY_MS);
         }
-      });
-      source.onerror = () => {
-        if (cancelled) return;
-        source?.close();
-        source = null;
-        handlers.onState("reconnecting");
-        poll();
-        timer = window.setTimeout(connect, RECONNECT_DELAY_MS);
       };
-    };
-
-    poll();
-    connect();
-
-    return () => {
-      cancelled = true;
-      source?.close();
-      if (timer !== null) window.clearTimeout(timer);
-    };
+      void poll();
+      if (!streaming) {
+        signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+        return;
+      }
+      handlers.onState(everLive ? "reconnecting" : "connecting");
+      this.stream(update, "/api/telemetry/events", "snapshot", {
+        frame: (data) => {
+          try {
+            handlers.onSnapshot(JSON.parse(data) as GatewayTelemetrySnapshot, !receiving);
+            receiving = true;
+            everLive = true;
+            handlers.onState("live");
+            handlers.onError(null);
+          } catch (err) {
+            handlers.onError(errorMessage(err));
+          }
+        },
+        drop: () => {
+          receiving = false;
+          handlers.onState("reconnecting");
+          void poll();
+        },
+      });
+    });
   }
 
   snapshot(signal?: AbortSignal): Promise<GatewayTelemetrySnapshot> {
@@ -831,6 +862,7 @@ export class HttpGatewayClient implements GatewayClient {
   }
 
   readonly assistant: AssistantApi = {
+    watch: (start) => this.updates.watch(start),
     inspect: () => this.assistantRequest({ action: "inspect" }),
     sync: (signal, revision, cursor) => this.assistantRequest({ action: "sync", revision, cursor }, signal),
     edit: (revision, edit) => this.assistantRequest({ action: "edit", revision, edit }),

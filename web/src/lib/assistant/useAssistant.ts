@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useGateway } from "@/hooks/gateway";
 import { ApiError } from "@/lib/api";
+import type { UpdateWindow } from "@/lib/liveUpdates";
 import { chatGatewayOf } from "@/lib/chat/store";
 import type { ChatImage } from "@/types/chat";
 import type { Evidence, Harness, Issue, Snapshot, TopicEdit } from "@/types/assistant";
@@ -99,16 +100,19 @@ export function useAssistant(visible: boolean) {
   }, [api]);
   useEffect(() => { if (opened) void detect(); }, [opened, detect]);
 
-  const sync = useCallback(async (wait: boolean) => {
-    if (!api || (wait && poll.current)) return;
+  const sync = useCallback(async (watch?: UpdateWindow) => {
+    if (!api || (watch && (watch.signal.aborted || poll.current))) return;
     poll.current?.abort();
     const controller = new AbortController();
     poll.current = controller;
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    watch?.signal.addEventListener("abort", cancel, { once: true });
     const previous = current.current;
     const timer = window.setTimeout(() => controller.abort(new DOMException("Timeout", "TimeoutError")), 25_000);
     try {
-      const snapshot = await api.sync(controller.signal, previous?.revision, wait ? previous?.cursor : undefined);
-      if (controller.signal.aborted) return;
+      const snapshot = await api.sync(signal, previous?.revision, watch?.streaming ? previous?.cursor : undefined);
+      if (signal.aborted) return;
       setStorageError(snapshot.unsaved ? "assistant_storage" : "");
       if (snapshot.cursor === previous?.cursor) return previous;
       const next = { ...snapshot, topics: snapshot.topics ?? previous?.topics ?? [] };
@@ -117,6 +121,7 @@ export function useAssistant(visible: boolean) {
       return next;
     } finally {
       window.clearTimeout(timer);
+      watch?.signal.removeEventListener("abort", cancel);
       if (poll.current === controller) poll.current = null;
     }
   }, [api]);
@@ -125,21 +130,6 @@ export function useAssistant(visible: boolean) {
     if (!opened) return;
     let live = true;
     let timer: number;
-    const watch = async () => {
-      if (!live) return;
-      if (locked.current) { timer = window.setTimeout(watch, 150); return; }
-      let delay = 100;
-      try {
-        await sync(true);
-      } catch (err) {
-        if (!live) return;
-        if (!(err instanceof DOMException && err.name === "AbortError")) {
-          setStorageError("assistant_disconnected");
-          delay = 2000;
-        }
-      }
-      if (live) timer = window.setTimeout(watch, delay);
-    };
     const start = async () => {
       try {
         let stored: Workspace;
@@ -155,7 +145,7 @@ export function useAssistant(visible: boolean) {
         }
         if (!live) return;
         if (!api) { setLocal(stored); return; }
-        const initial = await sync(false);
+        const initial = await sync();
         if (!live || !initial) return;
         const old = stored.revision ? stored.topics : [];
         const missing = old.filter((item) => !initial.topics.some((t) => t.id === item.id));
@@ -175,7 +165,7 @@ export function useAssistant(visible: boolean) {
             }
           }
           if (!live) return;
-          await sync(false);
+          await sync();
         }
         if (!live) return;
         const migrated = old.every((topic) => current.current?.topics.some((t) =>
@@ -189,7 +179,6 @@ export function useAssistant(visible: boolean) {
         if (!live) return;
         setLegacy(migrated ? undefined : stored);
         setLocal(prefs);
-        void watch();
       } catch (err) {
         if (!live) return;
         if (err instanceof ApiError && [401, 403, 404, 405].includes(err.status)) {
@@ -208,6 +197,48 @@ export function useAssistant(visible: boolean) {
     };
   }, [api, gateway, opened, retry, sync]);
 
+  // Keep following a running topic for the companion, but never leave an
+  // idle, closed assistant holding a socket. The cursor catches up on return.
+  const observing = !!local && (visible || Object.keys(running).length > 0);
+  useEffect(() => {
+    if (!api || !observing) return;
+    return api.watch((update) => {
+      const { signal, streaming } = update;
+      let timer: number | undefined;
+      let checked = false;
+      const watch = async () => {
+        if (signal.aborted) return;
+        if (locked.current || poll.current) {
+          timer = window.setTimeout(watch, 150);
+          return;
+        }
+        let delay = streaming ? 100 : 1500;
+        try {
+          // A changed cursor returns immediately. Check only once we hold
+          // a real long poll, not on each token update.
+          if (streaming && !checked) {
+            timer = window.setTimeout(() => {
+              checked = true;
+              update.checkCapacity();
+            }, 250);
+          }
+          await sync(update);
+        } catch (err) {
+          if (signal.aborted) return;
+          if (!(err instanceof DOMException && err.name === "AbortError")) {
+            setStorageError("assistant_disconnected");
+            delay = 2000;
+          }
+        } finally {
+          window.clearTimeout(timer);
+        }
+        if (!signal.aborted) timer = window.setTimeout(watch, delay);
+      };
+      signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+      void watch();
+    });
+  }, [api, observing, sync]);
+
   const change = (patch: Partial<Draft>) => {
     if (!topic) return;
     setDrafts((prev) => ({ ...prev, [topic.id]: { ...(prev[topic.id] ?? blank()), ...patch } }));
@@ -216,7 +247,7 @@ export function useAssistant(visible: boolean) {
     const code = errorCode(err);
     if (code === "workspace_changed") {
       // Refresh a conflicting snapshot. Never replay a send, stop or deletion.
-      if (err instanceof ApiError) void sync(false).catch(() => setStorageError("assistant_disconnected"));
+      if (err instanceof ApiError) void sync().catch(() => setStorageError("assistant_disconnected"));
       else setRetry((v) => v + 1);
     }
     setError(code);
@@ -241,11 +272,11 @@ export function useAssistant(visible: boolean) {
           // Another topic can finish while the user clicks New. Creating a
           // fresh UUID is independent of that edit and can be retried safely.
           if (edit.kind !== "create" || errorCode(err) !== "workspace_changed") throw err;
-          const latest = await sync(false);
+          const latest = await sync();
           if (!latest || latest.topics.some((t) => t.id === edit.topic)) throw err;
           await api.edit(latest.revision, edit);
         }
-        const saved = await sync(false);
+        const saved = await sync();
         const viewed = saved?.topics.find((t) => t.id === next.active) ?? saved?.topics[0];
         if (viewed && navigation.current === from) choose(viewed.id);
         if (edit.kind === "delete") setDrafts((prev) => {
@@ -294,7 +325,7 @@ export function useAssistant(visible: boolean) {
         source_turn: action?.source,
       });
       if (useDraft) change(blank());
-      await sync(false);
+      await sync();
     } catch (err) {
       reportError(err);
     } finally {
@@ -306,7 +337,7 @@ export function useAssistant(visible: boolean) {
     if (!api || !topic || !active) return;
     try {
       await api.stop(topic.id, active.id);
-      await sync(false);
+      await sync();
     } catch (err) {
       reportError(err);
     }

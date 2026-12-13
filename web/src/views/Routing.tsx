@@ -647,7 +647,7 @@ interface Notice {
  * Notices of commits, session changes and drafts waiting for review that others made, from the
  * routing event stream; `onEvent` gets every event of it.
  */
-function useNotices(api: RoutingApi, onEvent: (event: RoutingEvent) => void): { notices: Notice[]; dismiss: (key: string) => void } {
+function useNotices(api: RoutingApi, onEvent: (event?: RoutingEvent) => void): { notices: Notice[]; dismiss: (key: string) => void } {
   const { m } = useI18n();
   const [notices, setNotices] = useState<Notice[]>([]);
   useEffect(
@@ -667,7 +667,7 @@ function useNotices(api: RoutingApi, onEvent: (event: RoutingEvent) => void): { 
         } else if (event.type === "changeset" && event.change === "submitted") {
           push({ key: "r" + event.changeset, text: m.routing.overview.noticeSubmitted(authorLabel(m, event.author.kind)), routes: [], review: true });
         }
-      }),
+      }, () => onEvent()),
     [api, onEvent],
   );
   return { notices, dismiss: (key) => setNotices((all) => all.filter((x) => x.key !== key)) };
@@ -681,7 +681,7 @@ function Notices({
   onDiff,
 }: {
   api: RoutingApi;
-  onEvent: (event: RoutingEvent) => void;
+  onEvent: (event?: RoutingEvent) => void;
   onReview: () => void;
   onDiff: (routes: string[]) => void;
 }): React.JSX.Element | null {
@@ -854,7 +854,7 @@ function HarnessesTab({ api, overview, draft }: { api: RoutingApi; overview: Ove
 
 /** The routing hub: live routing, route graphs, harness bindings, sessions and traces. */
 export function RoutingView(): React.JSX.Element {
-  const { client, snapshot } = useGateway();
+  const { client, snapshot, connectionState } = useGateway();
   const { arg } = useHashRoute();
   const { m } = useI18n();
   const t = m.routing;
@@ -873,9 +873,11 @@ export function RoutingView(): React.JSX.Element {
   // fragment events the settings card.
   const reloadOverview = overview.reload;
   const onRoutingEvent = useCallback(
-    (event: RoutingEvent) => {
+    (event?: RoutingEvent) => {
       reloadOverview();
-      if (event.type === "settings") setSettingsRevisions((r) => ({ ...r, settings: r.settings + 1 }));
+      // An event stream has no replay. Refresh both lists after a gap.
+      if (!event) setSettingsRevisions((r) => ({ settings: r.settings + 1, fragments: r.fragments + 1 }));
+      else if (event.type === "settings") setSettingsRevisions((r) => ({ ...r, settings: r.settings + 1 }));
       else if (event.type === "fragments") setSettingsRevisions((r) => ({ ...r, fragments: r.fragments + 1 }));
     },
     [reloadOverview],
@@ -921,7 +923,10 @@ export function RoutingView(): React.JSX.Element {
               <LiveRouting />
               <GraphsCard overview={data} onNew={() => setNewGraph(true)} />
               <CooldownsCard api={api} overview={data} now={now} onChange={overview.reload} />
-              <SettingsCard api={api} revisions={settingsRevisions} />
+              <SettingsCard
+                api={api}
+                revisions={connectionState === "polling" ? { settings: tick, fragments: tick } : settingsRevisions}
+              />
               <Card title={m.providers.sdkTitle} sub={m.providers.sdkSub}>
                 <CodeBlock
                   code={`# Route one launch with a graph, or name an instance
