@@ -778,4 +778,5 @@ mod stream_header;
 use stream_header::*;
 
 mod envelope;
+pub use envelope::normalize_framed_apply_patch;
 use envelope::*;

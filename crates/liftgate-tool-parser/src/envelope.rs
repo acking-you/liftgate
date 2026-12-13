@@ -197,54 +197,56 @@ fn parse_candidate<const FRAMED: bool>(
     }))
 }
 
-fn complete_frame(text: &str) -> bool {
+/// A Grok Bot transcript can be partial. Require complete V4A framing
+/// before normalization, which can otherwise supply a missing end marker.
+#[must_use]
+pub fn normalize_framed_apply_patch(text: &str) -> Option<String> {
     let text = strip_optional_code_fence(text);
-    text.starts_with("*** Begin Patch") && text.ends_with("*** End Patch")
-}
-
-/// V4A's ordinary typo repair can supply a missing end marker. Never use
-/// that repair to turn a partial Grok Bot transcript into an executable patch.
-fn framed_patch(text: &str) -> Option<ParsedToolCall> {
-    let text = strip_optional_code_fence(text);
-    if !complete_frame(text) {
+    let decoded;
+    let text = if !text.contains('\n') && text.starts_with("*** Begin Patch\\n") {
+        decoded = unescape_lenient_json_string(text);
+        decoded.as_str()
+    } else {
+        text
+    };
+    // A marker in an added line is file content. A second unprefixed
+    // marker is a second frame, which normalization would otherwise join.
+    let mut lines = text.lines().map(str::trim_end);
+    if lines.next() != Some("*** Begin Patch")
+        || lines.next_back() != Some("*** End Patch")
+        || lines.any(|line| matches!(line, "*** Begin Patch" | "*** End Patch"))
+    {
         return None;
     }
     let arguments = normalize_apply_patch_text(text);
     validate_apply_patch_preflight(&arguments).ok()?;
+    Some(arguments)
+}
+
+fn framed_patch(text: &str) -> Option<ParsedToolCall> {
     Some(ParsedToolCall {
         name: "apply_patch".to_owned(),
-        arguments,
+        arguments: normalize_framed_apply_patch(text)?,
         is_raw_input: true,
     })
 }
 
+/// The JSON object belongs to the function's schema. Only the driver
+/// knows whether to extract a literal patch from it for a custom tool.
 fn framed_patch_envelope(raw: &RawValue) -> Option<ParsedToolCall> {
-    let decoded;
-    let json = if raw.get().starts_with('"') {
-        decoded = serde_json::from_str::<String>(raw.get()).ok()?;
+    let arguments = if raw.get().starts_with('"') {
+        let decoded = serde_json::from_str::<String>(raw.get()).ok()?;
         let text = decoded.trim();
         if !text.starts_with('{') {
             return framed_patch(text);
         }
-        text
+        text.to_owned()
     } else {
-        raw.get()
+        raw.get().to_owned()
     };
-    let map = framed_fields(json).ok()?;
-    let mut fields = ["patch", "input", "diff", "content"]
-        .into_iter()
-        .filter_map(|key| map.get(key));
-    if let Some(field) = fields.next() {
-        let text = serde_json::from_str::<String>(field.get()).ok()?;
-        if fields.next().is_some() || (text.contains("*** ") && !complete_frame(&text)) {
-            return None;
-        }
-    }
-    // Preserve the original argument name for a function named apply_patch.
-    // The driver unwraps the string only for a declared custom tool.
     Some(ParsedToolCall {
         name: "apply_patch".to_owned(),
-        arguments: json.to_owned(),
+        arguments,
         is_raw_input: false,
     })
 }
@@ -253,8 +255,11 @@ fn decode_envelope<const FRAMED: bool>(
     envelope: RawToolCallEnvelope<'_>,
 ) -> Option<ParsedToolCall> {
     let name = envelope.name.trim().to_owned();
-    if FRAMED && name == "apply_patch" {
-        return framed_patch_envelope(envelope.arguments.or(envelope.input)?);
+    if FRAMED
+        && name == "apply_patch"
+        && let Some(raw) = envelope.arguments.or(envelope.input)
+    {
+        return framed_patch_envelope(raw);
     }
     if name.is_empty() {
         return None;
@@ -488,12 +493,7 @@ fn salvage_freeform_input_envelope<const FRAMED: bool>(cleaned: &str) -> Option<
         } else {
             unescape_lenient_json_string(raw)
         };
-        validate_apply_patch_preflight(&patch).ok()?;
-        return Some(ParsedToolCall {
-            name,
-            arguments: patch,
-            is_raw_input: true,
-        });
+        return framed_patch(&patch);
     }
 
     if is_arguments_key

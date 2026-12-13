@@ -148,9 +148,8 @@ impl ToolBridge {
         }
         let patch = unique(&["input", "patch", "diff", "content"])
             .ok_or("a patch without a unique body")?;
-        let normalized = liftgate_tool_parser::normalize_apply_patch_text(patch);
-        liftgate_tool_parser::validate_apply_patch_preflight(&normalized)
-            .map_err(|_| "an invalid V4A patch")?;
+        let normalized = liftgate_tool_parser::normalize_framed_apply_patch(patch)
+            .ok_or("an incomplete or invalid V4A patch")?;
         Ok(Map::from_iter([(
             "input".to_owned(),
             Value::String(normalized),

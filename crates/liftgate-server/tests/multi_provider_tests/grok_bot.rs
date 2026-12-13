@@ -270,7 +270,7 @@ text('missing closing tag')
         Reply::XmlReply {
             first: String::new(),
             template:
-                r#"<agy_tool_call_$nonce>{"name":"exec","arguments":[]}</agy_tool_call_$nonce>"#
+                r#"<agy_tool_call_$nonce>{"name":"exec","arguments":{"code":"text(1)"}}</agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"apply_patch","arguments":{"patch":"*** Begin Patch\n*** Delete File: a"}}</agy_tool_call_$nonce>"#
                     .into(),
         },
     ]);
@@ -291,8 +291,8 @@ text('missing closing tag')
     );
     assert_eq!(xml.sent().len(), 5);
 
-    // A normal function named exec still requires its JSON object. Never
-    // reinterpret a literal Code Mode script as its input.
+    // The declared function schemas own their objects. A name alone cannot
+    // turn a function into a literal Code Mode script or a freeform patch.
     xml.reply([
         Reply::XmlReply {
             first: String::new(),
@@ -300,7 +300,7 @@ text('missing closing tag')
         },
         Reply::XmlReply {
             first: String::new(),
-            template: r#"<agy_tool_call_$nonce>{"name":"exec","arguments":{"path":"a"}}</agy_tool_call_$nonce>"#.into(),
+            template: r#"<agy_tool_call_$nonce>{"name":"exec","arguments":{"path":"a"}}</agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"apply_patch","arguments":{"patch":{"path":"b"}}}</agy_tool_call_$nonce>"#.into(),
         },
     ]);
     let (status, function) = post(
@@ -308,7 +308,12 @@ text('missing closing tag')
         "/p/grok-bot/v1/responses",
         json!({
             "model":"grok-bot-auto","input":"Use the named function","stream":false,
-            "tools":[{"type":"function","name":"exec","parameters":read_file_schema()}]
+            "tools":[
+                {"type":"function","name":"exec","parameters":read_file_schema()},
+                {"type":"function","name":"apply_patch","parameters":{
+                    "type":"object","properties":{"patch":read_file_schema()},"required":["patch"]
+                }}
+            ]
         }),
     )
     .await;
@@ -319,10 +324,13 @@ text('missing closing tag')
         .flatten()
         .filter(|item| item["type"] == "function_call")
         .collect::<Vec<_>>();
-    let [call] = calls.as_slice() else {
-        panic!("expected exactly one function call in {function}");
+    let [exec, patch] = calls.as_slice() else {
+        panic!("expected both function calls in {function}");
     };
-    assert_eq!(call["arguments"], r#"{"path":"a"}"#);
+    assert_eq!(exec["name"], "exec");
+    assert_eq!(exec["arguments"], r#"{"path":"a"}"#);
+    assert_eq!(patch["name"], "apply_patch");
+    assert_eq!(patch["arguments"], r#"{"patch":{"path":"b"}}"#);
     assert_eq!(xml.sent().len(), 7);
 
     // A retry may echo only the input. The rejected frames stay on that
