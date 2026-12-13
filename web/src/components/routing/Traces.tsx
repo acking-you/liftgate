@@ -39,6 +39,8 @@ export function TraceSteps({ trace }: { trace: RouteTrace }): React.JSX.Element 
           : { text: t.attemptFailed(step.instance, classLabel(m, step.error), step.elapsed_ms), tone: "err" };
       case "failover":
         return { text: t.failover(step.node, classLabel(m, step.error), step.to, t.via[step.via] ?? ""), tone: "warn" };
+      case "spill":
+        return { text: t.spill(step.instance, step.event, step.occurrences), tone: step.event.storage === "failed" ? "err" : "warn" };
       case "cooldown":
         return { text: t.cooldownStep(step.instance, classLabel(m, step.error)), tone: "warn" };
       default:

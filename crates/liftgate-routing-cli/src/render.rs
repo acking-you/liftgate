@@ -1037,6 +1037,76 @@ fn render_trace(t: &RouteTrace) {
             } => {
                 format!("{instance} cools down ({})", error.as_str())
             }
+            TraceStep::Spill {
+                instance,
+                event,
+                occurrences,
+            } => {
+                use liftgate_types::telemetry::{
+                    HistoryScope, SpillKind, SpillReason, SpillStorage,
+                };
+                let kind = match event.kind {
+                    SpillKind::History => "history",
+                    SpillKind::ToolResult => "tool result",
+                    SpillKind::ToolCatalog => "tool catalog",
+                    SpillKind::Instructions => "instructions",
+                    SpillKind::Context | SpillKind::Unknown => "context",
+                };
+                let reason = match event.reason {
+                    SpillReason::InstructionExamples => "examples or commentary omitted",
+                    SpillReason::CatalogCompaction => "tool descriptions or schemas compacted",
+                    SpillReason::Unknown => "reason unavailable",
+                    SpillReason::ByteLimit => "byte limit exceeded",
+                    SpillReason::MessageLimit => "message count exceeded",
+                    SpillReason::BothLimits => "byte and message limits exceeded",
+                    SpillReason::PromptBudget => "prompt budget exceeded",
+                    SpillReason::ArchiveBudget => "history budget exceeded",
+                    SpillReason::SchemaBudget => "tool catalog budget exceeded",
+                    SpillReason::InstructionsBudget => "instructions budget exceeded",
+                    SpillReason::ToolResultBudget => "tool result budget exceeded",
+                };
+                let storage = match event.storage {
+                    SpillStorage::Created => "saved",
+                    SpillStorage::Reused => "reused",
+                    SpillStorage::Failed => "save failed",
+                    SpillStorage::Memory => "in memory",
+                    SpillStorage::Unknown => "storage unknown",
+                };
+                let mut detail = format!(
+                    "{instance} · {kind} spill ({reason}, {storage}) · {} B",
+                    event.original_bytes
+                );
+                if let Some(count) = occurrences {
+                    let noun = if *count == 1 { "spill" } else { "spills" };
+                    detail.push_str(&format!(" total across {count} additional {noun}"));
+                }
+                if let Some(limit) = event.budget_bytes {
+                    detail.push_str(&format!(" · budget {limit} B"));
+                }
+                if let Some(sent) = event.inline_bytes {
+                    detail.push_str(&format!(" · inline {sent} B"));
+                }
+                if let Some(h) = &event.history {
+                    let scope = match h.scope {
+                        HistoryScope::ColdReplay => "cold replay",
+                        HistoryScope::WarmDelta => "warm delta",
+                        HistoryScope::ToolReply => "tool reply",
+                        HistoryScope::Unknown => "messages",
+                    };
+                    if h.first == h.last {
+                        detail.push_str(&format!(" · {scope} #{}", h.first));
+                    } else {
+                        detail.push_str(&format!(
+                            " · {scope} #{}–{} (limit {})",
+                            h.first, h.last, h.message_limit
+                        ));
+                    }
+                    if let Some(from) = h.inline_from {
+                        detail.push_str(&format!(" · kept #{from}–{}", h.last));
+                    }
+                }
+                detail
+            }
             TraceStep::Unknown => "(a step this version does not know)".to_owned(),
         };
         println!("  · {line}");

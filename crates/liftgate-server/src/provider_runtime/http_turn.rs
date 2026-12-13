@@ -255,7 +255,7 @@ pub(super) async fn execute_stateless_http_turn(
         &resolved.optimization,
     );
     let distilled_caller_system_bytes = system_slot_bytes(&rendered_cow);
-    let (mut sys_blocks, mut working_messages) = split_system_and_conversation_messages(
+    let (mut sys_blocks, mut working_messages, _) = split_system_and_conversation_messages(
         &rendered_cow,
         resolved.optimization.strip_billing_noise,
     );
@@ -263,6 +263,12 @@ pub(super) async fn execute_stateless_http_turn(
         .map(|limit| {
             compact_native_tool_results(&mut working_messages, limit, |id, original, forwarded| {
                 let name = find_tool_name_for_call_id(&rendered_cow, id).unwrap_or("tool");
+                task_guard.record_memory_spill(
+                    &provider_id_str,
+                    original.len(),
+                    limit.get(),
+                    forwarded.len(),
+                );
                 task_guard.record_observed_tool_result_spill(id, name, original, forwarded);
             })
         })

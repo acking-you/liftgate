@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use liftgate_provider_stateful::pool::hash_conversation_prefix;
-use liftgate_types::canonical::CanonicalMessage;
+use liftgate_types::canonical::{CanonicalMessage, CanonicalRole};
 use tokio::time::Instant;
 
 /// How many finished sessions one instance keeps, and for how long.
@@ -33,6 +33,11 @@ pub(crate) struct WarmSession {
     /// The history the bot has seen, assistant reply included.
     pub(crate) conversation_len: usize,
     pub(crate) conversation_hash: u64,
+    /// After a settled, undispatched XML failure the caller may echo the
+    /// streamed prose or retry with just the input it originally sent.
+    pub(crate) retry_input: Option<(usize, u64)>,
+    /// History references only this bot is allowed to read.
+    pub(crate) history_refs: Vec<String>,
     /// The id of the last message sent, which the bot's turn settlement echoes.
     pub(crate) message_id: String,
     /// The newest transcript row the session has seen.
@@ -74,6 +79,8 @@ impl WarmSession {
             tools_fingerprint,
             conversation_len: conversation.len(),
             conversation_hash: hash_conversation_prefix(conversation),
+            retry_input: None,
+            history_refs: Vec::new(),
             message_id,
             transcript,
             suspended,
@@ -115,26 +122,36 @@ impl WarmCache {
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, e)| {
-                e.fingerprint == fingerprint
-                    && e.conversation_len > 0
-                    && messages.len() > e.conversation_len
+            .filter(|(_, e)| e.fingerprint == fingerprint)
+            .filter_map(|(i, e)| {
+                let mut matches = |len, expected| {
+                    let prefix = messages.get(..len)?;
+                    let actual = hashes
+                        .entry(len)
+                        .or_insert_with(|| hash_conversation_prefix(prefix));
+                    (len > 0 && *actual == expected).then_some((len, i))
+                };
+                if (messages.len() > e.conversation_len || e.retry_input.is_some())
+                    && (e.retry_input.is_none()
+                        || messages
+                            .get(e.conversation_len)
+                            .is_none_or(|m| m.role == CanonicalRole::User))
+                    && let Some(found) = matches(e.conversation_len, e.conversation_hash)
+                {
+                    return Some(found);
+                }
+                let (len, hash) = e.retry_input?;
+                // Never reuse a failed bot across a different assistant reply.
+                if messages
+                    .get(len)
+                    .is_some_and(|m| m.role != CanonicalRole::User)
+                {
+                    return None;
+                }
+                matches(len, hash)
             })
-            .filter(|(_, e)| {
-                let hash = *hashes.entry(e.conversation_len).or_insert_with(|| {
-                    messages
-                        .get(..e.conversation_len)
-                        .map_or(0, hash_conversation_prefix)
-                });
-                hash == e.conversation_hash
-            })
-            .max_by_key(|(i, e)| (e.conversation_len, *i))
-            .map(|(i, _)| i);
-        let taken = found.map(|i| {
-            let session = self.entries.remove(i);
-            let start = session.conversation_len;
-            (session, start)
-        });
+            .max();
+        let taken = found.map(|(start, i)| (self.entries.remove(i), start));
         (taken, expired)
     }
 

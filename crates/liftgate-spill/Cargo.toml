@@ -1,0 +1,16 @@
+[package]
+name = "liftgate-spill"
+description = "Bounded context and session history spills, indexed excerpts and tool reads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+liftgate-executable-path.workspace = true
+liftgate-types.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+tracing.workspace = true
+uuid.workspace = true

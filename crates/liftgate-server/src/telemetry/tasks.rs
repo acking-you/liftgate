@@ -2,6 +2,65 @@ use super::*;
 use liftgate_types::provider::ProviderRouteSource;
 
 impl ActiveTaskGuard {
+    pub(crate) fn spill_store(
+        &self,
+        dir: &std::path::Path,
+        provider: &str,
+    ) -> liftgate_spill::SpillStore {
+        let hub = Arc::downgrade(&self.hub);
+        let task = self.task_id.clone();
+        let provider = provider.to_owned();
+        liftgate_spill::SpillStore::new(dir).with_observer(Arc::new(move |event| {
+            if let Some(hub) = hub.upgrade() {
+                if event.storage == liftgate_types::telemetry::SpillStorage::Created {
+                    hub.record_context_spill(
+                        u64::try_from(event.original_bytes).unwrap_or(u64::MAX),
+                    );
+                }
+                hub.provider_registry()
+                    .routing()
+                    .record_spill(&task, &provider, event);
+            }
+        }))
+    }
+
+    pub(crate) fn record_memory_spill(
+        &self,
+        provider: &str,
+        original: usize,
+        limit: usize,
+        inline: usize,
+    ) {
+        use liftgate_types::telemetry::{SpillEvent, SpillStorage};
+        self.hub.provider_registry().routing().record_spill(
+            &self.task_id,
+            provider,
+            SpillEvent {
+                storage: SpillStorage::Memory,
+                budget_bytes: Some(limit),
+                inline_bytes: Some(inline),
+                ..SpillEvent::context("tool output", original)
+            },
+        );
+    }
+
+    pub(crate) fn history_spill(
+        &self,
+        cfg: &crate::turn_runner::GatewayRuntimeConfig,
+        provider: &str,
+        policy: &liftgate_types::provider::OptimizationPolicy,
+        has_tools: bool,
+    ) -> Option<liftgate_spill::HistorySpill> {
+        let enabled = policy.spill_truncation.unwrap_or(!matches!(
+            policy.mode(),
+            liftgate_types::provider::OptimizationMode::Passthrough
+        ));
+        let dir = cfg.spill_dir.as_deref().filter(|_| enabled && has_tools)?;
+        Some(liftgate_spill::HistorySpill::new(
+            self.spill_store(dir, provider),
+        ))
+    }
+
     #[must_use]
     pub const fn hub(&self) -> &Arc<TelemetryHub> {
         &self.hub

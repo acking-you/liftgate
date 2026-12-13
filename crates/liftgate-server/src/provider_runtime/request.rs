@@ -174,10 +174,28 @@ pub(super) fn compact_native_tool_results(
     outputs
 }
 
+/// The session pool indexes the rendered conversation. Diagnostics index the
+/// original request, including standalone instructions and filtered messages.
+pub(super) struct ConversationIndices {
+    kept: Vec<usize>,
+    original_len: usize,
+}
+
+impl ConversationIndices {
+    pub(super) fn delta(&self, start: usize) -> usize {
+        if start == 0 {
+            0
+        } else {
+            self.kept.get(start).copied().unwrap_or(self.original_len)
+        }
+    }
+}
+
 pub(super) fn split_system_and_conversation_messages(
     rendered: &[CanonicalMessage],
     strip_billing: bool,
-) -> (Vec<String>, Vec<CanonicalMessage>) {
+) -> (Vec<String>, Vec<CanonicalMessage>, ConversationIndices) {
+    let mut kept = Vec::with_capacity(rendered.len());
     let mut sys_blocks: Vec<String> = Vec::new();
     let mut out_msgs: Vec<CanonicalMessage> = Vec::with_capacity(rendered.len());
     let mut call_args_by_id: HashMap<&str, &str> = HashMap::new();
@@ -238,6 +256,7 @@ pub(super) fn split_system_and_conversation_messages(
             }
         }
         if !kept_parts.is_empty() {
+            kept.push(msg_idx);
             out_msgs.push(CanonicalMessage {
                 role: msg.role,
                 parts: kept_parts,
@@ -251,7 +270,14 @@ pub(super) fn split_system_and_conversation_messages(
             parts: vec![CanonicalPart::Text(".".to_owned())],
         });
     }
-    (sys_blocks, out_msgs)
+    (
+        sys_blocks,
+        out_msgs,
+        ConversationIndices {
+            kept,
+            original_len: rendered.len(),
+        },
+    )
 }
 
 pub(super) fn extract_pure_developer_block(text: &str) -> Option<String> {

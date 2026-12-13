@@ -108,6 +108,7 @@ pub struct IncrementalToolParser {
     open_tag: String,
     close_tag: String,
     enabled: bool,
+    frame_aborted: bool,
     mode: ParserMode,
     in_tag_progress: InTagProgress,
     buffer: String,
@@ -128,6 +129,7 @@ impl IncrementalToolParser {
             open_tag: format!("<agy_tool_call_{nonce}>"),
             close_tag: format!("</agy_tool_call_{nonce}>"),
             enabled,
+            frame_aborted: false,
             mode: ParserMode::Text,
             in_tag_progress: InTagProgress::ProbingHeader,
             buffer: String::new(),
@@ -161,22 +163,30 @@ impl IncrementalToolParser {
         self.drain_complete_segments::<false>(out);
     }
 
-    /// For cumulative bot previews only the prose before a possible invocation is stable.
-    /// Wait for its transcript row before interpreting (possibly rewritten) arguments.
+    // Buffer even a stale opener until its nonce has been checked. Keep
+    // partial generic tags too, including an orphan closing delimiter.
+    fn framed_suffix(&self, text: &str) -> usize {
+        longest_tag_prefix_at_end(text, &self.open_prefix)
+            .max(longest_tag_prefix_at_end(text, "</agy_tool_call"))
+    }
+
+    /// Only the prose before a possible invocation is stable in a cumulative
+    /// preview. Wait for a final transcript row for the arguments.
     #[must_use]
     pub fn preview_prefix<'a>(&self, preview: &'a str) -> &'a str {
-        // The previous transcript row may itself have ended partway through a
-        // frame. Its continuation is not stable until that row is final too.
-        if self.mode != ParserMode::Text
-            || longest_tag_prefix_at_end(&self.buffer, &self.open_prefix) != 0
+        if self.frame_aborted
+            || self.mode != ParserMode::Text
+            || self.framed_suffix(&self.buffer) != 0
+            || self.buffer.ends_with(&self.open_prefix)
         {
             return "";
         }
-        let end = preview.find(&self.open_prefix).unwrap_or_else(|| {
-            preview
-                .len()
-                .saturating_sub(longest_tag_prefix_at_end(preview, &self.open_prefix))
-        });
+        let end = preview
+            .find("<agy_tool_call")
+            .into_iter()
+            .chain(preview.find("</agy_tool_call"))
+            .min()
+            .unwrap_or_else(|| preview.len().saturating_sub(self.framed_suffix(preview)));
         preview.get(..end).unwrap_or_default()
     }
 
@@ -187,11 +197,16 @@ impl IncrementalToolParser {
         // A transcript entry is bounded by the transport. Carry the same bound
         // across rows, even if the bot never sends the closing delimiter.
         const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+        if self.frame_aborted {
+            return;
+        }
         if !self.enabled {
             self.feed(chunk, out);
             return;
         }
-        if self.buffer.len().saturating_add(chunk.len()) > MAX_FRAME_BYTES {
+        if self.buffer.len().saturating_add(chunk.len()) > MAX_FRAME_BYTES
+            || chunk.match_indices(&self.open_prefix).nth(128).is_some()
+        {
             self.abort_frame(out);
             return;
         }
@@ -203,7 +218,7 @@ impl IncrementalToolParser {
     #[must_use]
     pub fn awaiting_frame(&self) -> bool {
         self.mode != ParserMode::Text
-            || longest_tag_prefix_at_end(&self.buffer, &self.open_prefix) >= "<agy_tool_call".len()
+            || self.framed_suffix(&self.buffer) >= "<agy_tool_call".len()
             || self.buffer.contains(&self.open_prefix)
     }
 
@@ -217,6 +232,7 @@ impl IncrementalToolParser {
     }
 
     fn abort_frame(&mut self, out: &mut Vec<ParsedStreamItem>) {
+        self.frame_aborted = true;
         self.mode = ParserMode::Text;
         self.buffer.clear();
         self.pending_open_wrapper.clear();
@@ -415,7 +431,30 @@ impl IncrementalToolParser {
                     if self.strip_closing_wrapper.is_some() && self.consume_closing_wrapper(false) {
                         break;
                     }
-                    if let Some(tag_pos) = self.buffer.find(&self.open_prefix) {
+                    let next = self.buffer.find(&self.open_prefix);
+                    if FRAMED {
+                        let prose = self
+                            .buffer
+                            .get(..next.unwrap_or(self.buffer.len()))
+                            .unwrap_or_default();
+                        // A mismatched nonce can never become a call. An orphan
+                        // close can mean a literal script included our delimiter.
+                        if prose.contains("</agy_tool_call")
+                            || prose
+                                .rsplit_once("<agy_tool_call")
+                                .is_some_and(|(before, _)| {
+                                    before.contains("<agy_tool_call")
+                                        || next.is_some()
+                                        || !self.open_prefix.starts_with(
+                                            prose.get(before.len()..).unwrap_or_default(),
+                                        )
+                                })
+                        {
+                            self.abort_frame(out);
+                            break;
+                        }
+                    }
+                    if let Some(tag_pos) = next {
                         let Some((before, rest_with_prefix)) =
                             self.buffer.split_at_checked(tag_pos)
                         else {
@@ -461,6 +500,9 @@ impl IncrementalToolParser {
                             self.buffer.clear();
                             self.buffer.push_str(&owned_after);
                             self.mode = ParserMode::InOpenTagHeader;
+                        } else if FRAMED {
+                            self.abort_frame(out);
+                            break;
                         } else {
                             // False prefix (e.g. `<agy_tool_call_nonce_other`): emit through prefix
                             let emit_end = tag_pos + self.open_prefix.len();
@@ -475,7 +517,11 @@ impl IncrementalToolParser {
                             self.emit_text_delta(emit_owned, out);
                         }
                     } else {
-                        let tag_hold = longest_tag_prefix_at_end(&self.buffer, &self.open_prefix);
+                        let tag_hold = if FRAMED {
+                            self.framed_suffix(&self.buffer)
+                        } else {
+                            longest_tag_prefix_at_end(&self.buffer, &self.open_prefix)
+                        };
                         let candidate_len = self.buffer.len().saturating_sub(tag_hold);
                         let wrapper_hold = self
                             .buffer
@@ -552,7 +598,7 @@ impl IncrementalToolParser {
                         // turn both calls into one executable freeform script.
                         // A valid JSON string may quote the delimiter.
                         if FRAMED
-                            && body.contains(&self.open_prefix)
+                            && (body.contains("<agy_tool_call") || body.contains("</agy_tool_call"))
                             && serde_json::from_str::<serde::de::IgnoredAny>(
                                 strip_optional_code_fence(body),
                             )
@@ -577,7 +623,10 @@ impl IncrementalToolParser {
                         let allow_patch_rewrite =
                             progress.emitted_decoded_bytes().is_none_or(|n| n == 0);
                         if let Some(mut call) = parse_tool_call_body::<FRAMED>(&body_owned) {
-                            if allow_patch_rewrite && call.name == "apply_patch" {
+                            if allow_patch_rewrite
+                                && call.name == "apply_patch"
+                                && (!FRAMED || call.is_raw_input)
+                            {
                                 call.arguments = normalize_apply_patch_text(&call.arguments);
                                 call.is_raw_input = true;
                             }
@@ -590,9 +639,8 @@ impl IncrementalToolParser {
                             }
                             out.push(ParsedStreamItem::ToolCall(call));
                         } else if FRAMED {
-                            out.push(ParsedStreamItem::ToolCallAborted {
-                                name: String::new(),
-                            });
+                            self.abort_frame(out);
+                            break;
                         } else if let Some(started_name) = progress.started_name() {
                             out.push(ParsedStreamItem::ToolCallAborted {
                                 name: started_name.to_owned(),

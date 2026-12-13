@@ -82,7 +82,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     let mut spill_store = if spill_enabled {
         cfg.spill_dir
             .as_ref()
-            .map(|dir| SpillStore::new(dir).with_telemetry(Arc::clone(telemetry)))
+            .map(|dir| task_guard.spill_store(dir, &provider_id))
     } else {
         None
     };

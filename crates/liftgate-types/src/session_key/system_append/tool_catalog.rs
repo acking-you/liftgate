@@ -155,9 +155,10 @@ pub(super) fn render_bounded_tools_list<S: TruncationSpillSink>(
     {
         out.push_str(&standard);
         if standard_compacted
-            && let Some(catalog_path) = spill.spill_truncated_content(
+            && let Some(catalog_path) = spill.spill_for_budget(
                 "client tools catalog",
                 &serialize_full_client_tools_catalog(tools),
+                max_body_bytes,
             )
         {
             out.push_str(&format!(
@@ -167,9 +168,10 @@ pub(super) fn render_bounded_tools_list<S: TruncationSpillSink>(
         return;
     }
 
-    let catalog_path = spill.spill_truncated_content(
+    let catalog_path = spill.spill_for_budget(
         "client tools catalog",
         &serialize_full_client_tools_catalog(tools),
+        max_body_bytes,
     );
 
     let mut slim = String::new();

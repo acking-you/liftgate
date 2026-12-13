@@ -63,6 +63,16 @@ pub enum GrokBotRuntimeError {
         "Grok Bot returned {reason} after a format correction. No client calls from the invalid batch ran. Split long scripts into smaller calls."
     )]
     InvalidToolBatch { reason: &'static str },
+    #[error(
+        "Grok Bot exceeded the local tool round limit without producing a final answer or a client call"
+    )]
+    LocalToolLimit,
+    #[error(
+        "Grok Bot message exceeds its inline limit ({bytes} bytes). Compact the conversation or enable history spills with client tools."
+    )]
+    MessageLimit { bytes: usize },
+    #[error("Grok Bot could not prepare the history excerpt")]
+    History(#[from] liftgate_spill::HistoryError),
     #[error("Grok Bot refused the message ({failure_code})")]
     Refused {
         kind: RefusalKind,
@@ -191,6 +201,7 @@ impl GrokBotRuntimeError {
             | Self::Frame { .. }
             | Self::StreamTruncated { .. }
             | Self::Transcript { .. }
+            | Self::LocalToolLimit
             | Self::InvalidToolBatch { .. }
             | Self::Incomplete { .. } => ErrorClass::Protocol,
             Self::Refused { kind, .. } => kind.class(),
@@ -202,6 +213,10 @@ impl GrokBotRuntimeError {
             } => access_class(*state, *block_reason),
             Self::AttachmentRefused { refusal, .. } => attachment_class(*refusal),
             Self::AttachmentBase64 { .. } => ErrorClass::InvalidRequest,
+            Self::MessageLimit { .. } | Self::History(liftgate_spill::HistoryError::NoRoom) => {
+                ErrorClass::ContextOverflow
+            }
+            Self::History(_) => ErrorClass::Protocol,
             Self::Timeout { .. } => ErrorClass::Timeout,
             Self::Backpressure | Self::TranscriptLost | Self::Stopped { .. } => {
                 ErrorClass::Connection
@@ -248,6 +263,7 @@ impl GrokBotRuntimeError {
             | Self::Frame { .. }
             | Self::StreamTruncated { .. }
             | Self::Transcript { .. }
+            | Self::LocalToolLimit
             | Self::InvalidToolBatch { .. }
             | Self::Incomplete { .. }
             | Self::Refused { .. }
@@ -255,6 +271,8 @@ impl GrokBotRuntimeError {
             | Self::AccessDenied { .. }
             | Self::AttachmentRefused { .. }
             | Self::AttachmentBase64 { .. }
+            | Self::MessageLimit { .. }
+            | Self::History(_)
             | Self::Timeout { .. }
             | Self::Backpressure
             | Self::ToolAnswerUnconfirmed

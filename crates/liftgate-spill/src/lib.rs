@@ -10,7 +10,24 @@ use liftgate_types::session_key::{TruncationSpillSink, format_content_addressed_
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::{platform::canonicalize_clean, telemetry::TelemetryHub};
+use liftgate_executable_path::canonicalize_clean;
+use liftgate_types::telemetry::SpillEvent;
+
+mod history;
+pub use history::{
+    HistoryError, HistoryScope, HistorySpill, MessageEnd, fit_replies, read_history,
+};
+
+type Observer = Arc<dyn Fn(SpillEvent) + Send + Sync>;
+
+#[derive(Clone)]
+struct OnSpill(Observer);
+
+impl std::fmt::Debug for OnSpill {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OnSpill")
+    }
+}
 
 /// Default cap on retained spill files inside `~/.liftgate/spills`.
 pub const DEFAULT_MAX_SPILL_FILES: usize = 256;
@@ -89,7 +106,7 @@ pub struct SpillStore {
     dir: PathBuf,
     max_files: usize,
     max_total_bytes: u64,
-    telemetry: Option<Arc<TelemetryHub>>,
+    observer: Option<OnSpill>,
 }
 
 impl SpillStore {
@@ -99,7 +116,7 @@ impl SpillStore {
             dir: dir.into(),
             max_files: DEFAULT_MAX_SPILL_FILES,
             max_total_bytes: DEFAULT_MAX_SPILL_TOTAL_BYTES,
-            telemetry: None,
+            observer: None,
         }
     }
 
@@ -109,16 +126,21 @@ impl SpillStore {
             dir: dir.into(),
             max_files: max_files.max(1),
             max_total_bytes: max_total_bytes.max(1024),
-            telemetry: None,
+            observer: None,
         }
     }
 
-    /// Attaches a [`TelemetryHub`] so newly persisted lossless spill files increment
-    /// `ElasticIoTelemetry::context_spills_created` and `context_spills_bytes`.
+    /// Reports each spill, including deduplicated writes and failed saves.
     #[must_use]
-    pub fn with_telemetry(mut self, telemetry: Arc<TelemetryHub>) -> Self {
-        self.telemetry = Some(telemetry);
+    pub fn with_observer(mut self, observer: Observer) -> Self {
+        self.observer = Some(OnSpill(observer));
         self
+    }
+
+    fn report(&self, event: SpillEvent) {
+        if let Some(observer) = &self.observer {
+            (observer.0)(event);
+        }
     }
 
     /// Atomically writes `full_content` into a content-addressed file under `self.dir`,
@@ -128,6 +150,42 @@ impl SpillStore {
         kind_label: &str,
         full_content: &str,
     ) -> Result<String, SpillStoreError> {
+        self.spill(kind_label, full_content, None)
+    }
+
+    fn spill(
+        &self,
+        kind: &str,
+        full: &str,
+        budget: Option<usize>,
+    ) -> Result<String, SpillStoreError> {
+        use liftgate_types::telemetry::{SpillKind, SpillReason, SpillStorage};
+        let mut event = SpillEvent::context(kind, full.len());
+        event.budget_bytes = budget;
+        if event.kind == SpillKind::Instructions && budget.is_none() {
+            event.reason = SpillReason::InstructionExamples;
+        }
+        let saved = if event.kind == SpillKind::History {
+            let mut history = self.clone();
+            history.dir.push("history");
+            history.persist(kind, full)
+        } else {
+            self.persist(kind, full)
+        };
+        event.storage = match &saved {
+            Ok((_, true)) => SpillStorage::Created,
+            Ok((_, false)) => SpillStorage::Reused,
+            Err(_) => SpillStorage::Failed,
+        };
+        self.report(event);
+        saved.map(|(path, _)| path)
+    }
+
+    fn persist(
+        &self,
+        kind_label: &str,
+        full_content: &str,
+    ) -> Result<(String, bool), SpillStoreError> {
         ensure_spill_dir(&self.dir)?;
         let clean_dir = canonicalize_clean(&self.dir);
         let file_name = format_content_addressed_spill_filename(kind_label, full_content);
@@ -138,7 +196,7 @@ impl SpillStore {
             && meta.is_file()
             && meta.len() == expected_len
         {
-            return Ok(format_portable_path(&final_path));
+            return Ok((format_portable_path(&final_path), false));
         }
 
         let temp_path = clean_dir.join(format!(".tmp-{file_name}-{}", Uuid::new_v4().simple()));
@@ -170,7 +228,9 @@ impl SpillStore {
             })?;
         drop(file);
 
-        if let Err(rename_err) = fs::rename(&temp_path, &final_path) {
+        let saved = fs::rename(&temp_path, &final_path);
+        let created = saved.is_ok();
+        if let Err(rename_err) = saved {
             // On Windows, a concurrent writer persisting the identical content-addressed file
             // can win the rename race; verify length before treating as an error.
             let raced_identical = fs::metadata(&final_path)
@@ -183,9 +243,6 @@ impl SpillStore {
             }
         } else {
             temp_guard.disarm();
-            if let Some(ref hub) = self.telemetry {
-                hub.record_context_spill(expected_len);
-            }
         }
         drop(temp_guard);
 
@@ -197,7 +254,7 @@ impl SpillStore {
             self.max_total_bytes,
         );
 
-        Ok(format_portable_path(&final_path))
+        Ok((format_portable_path(&final_path), created))
     }
 
     /// Reads a bounded line/byte window or case-insensitive `query` filter from a persisted spill file.
@@ -214,14 +271,38 @@ impl SpillStore {
         query: Option<&str>,
     ) -> Result<String, SpillReadError> {
         let file_name = extract_safe_spill_basename(raw_ref)?;
-        let target_path = canonicalize_clean(&self.dir).join(file_name);
+        let mut target_path = canonicalize_clean(&self.dir).join(file_name);
+        // Only ACP archive references are visible to the generic spill reader.
+        // A stateful bot's history-* files require a session grant.
+        if [
+            "archival-turn-",
+            "archival-message-text-",
+            "archival-tool-call-arguments-",
+            "archival-conversation-history-",
+            "omitted-archival-turns-",
+        ]
+        .iter()
+        .any(|prefix| file_name.starts_with(prefix))
+        {
+            let history = self.dir.join("history").join(file_name);
+            if history.is_file() {
+                target_path = history;
+            }
+        }
         let file = fs::File::open(&target_path).map_err(|source| SpillReadError::Open {
             file_name: file_name.to_owned(),
             source,
         })?;
+        // Keep the session reference intact for the next page. Never echo
+        // an absolute or caller-provided directory name in a model reply.
+        let display = if raw_ref.strip_prefix("history/") == Some(file_name) {
+            raw_ref
+        } else {
+            file_name
+        };
         Self::read_slice_from(
             io::BufReader::with_capacity(64 * 1024, file),
-            file_name,
+            display,
             start_line,
             byte_offset,
             max_lines,
@@ -229,7 +310,7 @@ impl SpillStore {
         )
     }
 
-    pub(crate) fn read_slice_from(
+    pub fn read_slice_from(
         mut reader: impl io::BufRead,
         file_name: &str,
         start_line: usize,
@@ -720,8 +801,23 @@ fn count_remaining_lines<R: io::BufRead>(
 }
 
 impl TruncationSpillSink for SpillStore {
-    fn spill_truncated_content(&mut self, kind_label: &str, full_content: &str) -> Option<String> {
-        match self.try_spill(kind_label, full_content) {
+    fn spill_truncated_content(&mut self, kind: &str, text: &str) -> Option<String> {
+        self.save_or_warn(kind, text, None)
+    }
+
+    fn spill_for_budget(&mut self, kind: &str, text: &str, budget: usize) -> Option<String> {
+        self.save_or_warn(kind, text, Some(budget))
+    }
+}
+
+impl SpillStore {
+    fn save_or_warn(
+        &self,
+        kind_label: &str,
+        full_content: &str,
+        budget: Option<usize>,
+    ) -> Option<String> {
+        match self.spill(kind_label, full_content, budget) {
             Ok(path) => Some(path),
             Err(err) => {
                 tracing::warn!(

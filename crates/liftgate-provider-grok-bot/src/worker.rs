@@ -146,9 +146,9 @@ impl Worker {
     pub(crate) async fn execute_turn(
         self: &Arc<Self>,
         req: GrokBotTurnRequest,
-    ) -> Result<GrokBotTurnStream, GrokBotRuntimeError> {
+    ) -> Result<GrokBotTurnStream, crate::GrokBotStartError> {
         if self.stop.is_cancelled() || self.retiring.load(Ordering::Acquire) {
-            return Err(self.stopped());
+            return Err(self.stopped().into());
         }
         self.start();
         let deadline = Instant::now()
@@ -157,9 +157,13 @@ impl Worker {
         let native_chat =
             req.native_chat || liftgate_types::model::is_grok_bot_chat_model(&req.model);
         let tools = Arc::new(if native_chat {
-            ToolBridge::new(Vec::new(), None)
+            ToolBridge::new(Vec::new(), None, None)
         } else {
-            ToolBridge::new(req.client_tools.clone(), req.virtualized_catalog.clone())
+            ToolBridge::new(
+                req.client_tools.clone(),
+                req.virtualized_catalog.clone(),
+                req.history_spill.clone(),
+            )
         });
         let fingerprint = {
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -178,14 +182,24 @@ impl Worker {
             let (found, expired) = lock(&self.warm).take(fingerprint, &req.messages);
             self.retire_sessions(expired);
             if let Some((session, start)) = found {
+                let warm = crate::GrokBotWarmStart {
+                    session_id: session.session_id.clone(),
+                    turn_index: session.turns.saturating_add(1),
+                    delta_start_index: start,
+                };
                 match self.continue_session(&req, &ctx, session, start).await {
                     Continued::Started(stream) => return Ok(*stream),
-                    Continued::Failed(err) => return Err(err),
+                    Continued::Failed(source) => {
+                        return Err(crate::GrokBotStartError {
+                            source,
+                            warm: Some(Box::new(warm)),
+                        });
+                    }
                     Continued::Restart => {}
                 }
             }
         }
-        self.start_session(&req, &ctx).await
+        self.start_session(&req, &ctx).await.map_err(Into::into)
     }
 
     /// A turn on the session's existing bot: answers its waiting tool calls, or sends the new
@@ -199,6 +213,9 @@ impl Worker {
         start: usize,
     ) -> Continued {
         let mut lease = AgentLease::new(self, session.agent_id.clone());
+        if let Some(history) = &ctx.tools.history {
+            history.restore(&session.history_refs);
+        }
         let outbound = req.outbound();
         let delta = outbound.get(start..).unwrap_or_default();
         let (route, rx) = Route::new(
@@ -214,16 +231,26 @@ impl Worker {
             }
         };
         let message_id = if session.suspended.is_empty() {
-            let (mut text, images) = prompt::render(delta);
-            if session.tools_fingerprint != ctx.tools.fingerprint() && !ctx.tools.is_empty() {
-                let catalog = (!session.native_mcp).then(|| {
-                    prompt::xml_catalog(&ctx.tools, &prompt::xml_nonce(&session.session_id))
-                });
-                text = format!("{}\n\n{text}", prompt::tools_changed(catalog.as_deref()));
+            let mut prefix = session.unsent.clone();
+            if session.tools_fingerprint != ctx.tools.fingerprint() {
+                if ctx.tools.is_empty() {
+                    prefix.push_str("<client_tools_update>No client tools are available this turn. Answer in plain text without tool calls.</client_tools_update>");
+                } else {
+                    let catalog = (!session.native_mcp).then(|| {
+                        prompt::xml_catalog(&ctx.tools, &prompt::xml_nonce(&session.session_id))
+                    });
+                    prefix.push_str(&prompt::tools_changed(catalog.as_deref()));
+                }
             }
-            if !session.unsent.is_empty() {
-                text = format!("{}{text}", session.unsent);
-            }
+            let (text, images) =
+                match prompt::prepare(prefix, delta, start, ctx.tools.history.as_ref()).await {
+                    Ok(rendered) => rendered,
+                    Err(err) => {
+                        drop(registration);
+                        self.keep_session(session, &mut lease);
+                        return Continued::Failed(err);
+                    }
+                };
             match self
                 .send(&session.agent_id, &session.session_id, text, &images, ctx)
                 .await
@@ -238,20 +265,29 @@ impl Worker {
                 }
             }
         } else {
+            let replies =
+                match liftgate_spill::fit_replies(ctx.tools.history.as_ref(), delta, start).await {
+                    Ok(replies) => replies,
+                    Err(err) => {
+                        drop(registration);
+                        self.keep_session(session, &mut lease);
+                        return Continued::Failed(err.into());
+                    }
+                };
             let fresh = session
                 .suspended
                 .iter()
                 .all(|call| call.suspended_at.elapsed() < MAX_SUSPENSION);
             let resumed = fresh
                 && self
-                    .answer_suspended(&session, delta, req.anthropic_tool_ids)
+                    .answer_suspended(&session, &replies, req.anthropic_tool_ids)
                     .await;
             if !resumed {
                 // The bot holds an unanswered or half-answered tool round: start over on a
                 // new bot, which gets the calls and their results in the history.
                 return Continued::Restart;
             }
-            let (notes, images) = trailing_user_input(delta);
+            let (notes, images) = trailing_user_input(&replies);
             match notes {
                 Some(text) => match self
                     .send(&session.agent_id, &session.session_id, text, &images, ctx)
@@ -305,15 +341,29 @@ impl Worker {
         let registration = self.register(route, native_mcp).await?;
         // Rows from before this turn's message are not its reply.
         let baseline_seq = lock(&self.cursors).newest(&agent_id);
-        let (mut text, images) = prompt::cold(req.system_instructions.as_deref(), req.outbound());
-        if has_tools && !native_mcp {
-            let catalog = prompt::xml_catalog(&ctx.tools, &prompt::xml_nonce(&session_id));
-            text = if text.trim().is_empty() {
-                catalog
-            } else {
-                format!("{catalog}\n\n{text}")
-            };
+        let mut prefix = if has_tools && !native_mcp {
+            prompt::xml_catalog(&ctx.tools, &prompt::xml_nonce(&session_id))
+        } else {
+            String::new()
+        };
+        if let Some(sys) = req
+            .system_instructions
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !prefix.is_empty() {
+                prefix.push_str("\n\n");
+            }
+            prefix.push_str("<developer_instructions>\n");
+            prefix.push_str(sys);
+            prefix.push_str("\n</developer_instructions>");
         }
+        if let Some(history) = &ctx.tools.history {
+            history.restore(&[]);
+        }
+        let (text, images) =
+            prompt::prepare(prefix, req.outbound(), 0, ctx.tools.history.as_ref()).await?;
         let message_id = self
             .send(&agent_id, &session_id, text, &images, ctx)
             .await
@@ -731,6 +781,12 @@ impl Worker {
         images: &[Image],
         ctx: &TurnCtx,
     ) -> Result<String, NotSent> {
+        if text.len() > prompt::MAX_MESSAGE && text.encode_utf16().count() > prompt::MAX_MESSAGE {
+            return Err(NotSent {
+                error: GrokBotRuntimeError::MessageLimit { bytes: text.len() },
+                untouched: true,
+            });
+        }
         let mut paths = Vec::with_capacity(images.len());
         let mut names = Vec::with_capacity(images.len());
         for (index, image) in images.iter().enumerate() {

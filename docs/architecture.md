@@ -137,6 +137,24 @@ and embeds the exact local file path and omitted line range in the notice,
 while leaving smaller sibling tool results untouched and keeping the canonical
 `SessionPool` prefix hash intact for subsequent warm turns.
 
+Grok Bot, Grok ACP, CodeBuddy, Codex app-server, Pi and Oh My Pi can also
+receive a large replay on a cold connection or an unusually large delta on
+a warm one. With spill enabled and a local reader available, the gateway
+writes the rendered text of those messages to `spills/history/` when it
+exceeds 32 messages or 96 KiB. Grok Bot first reserves space for its system
+instructions, tool catalog and any pending replies. The prompt keeps up to
+16 recent messages or both ends of one oversized message. An outstanding
+native tool round keeps each reply in its original slot with its call id.
+Images travel separately under the existing media policy.
+
+The gateway serves `read_context_spill` locally. It can search for a message
+number or keyword and page by line or byte offset. Each live session retains
+at most 64 references issued to it. A missing file, a reference belonging to
+another session or an unreadable path returns a local tool error. A failed
+write stops the turn before any mention of a nonexistent file can be sent.
+Routing traces record sizes, limits, reason and outcome without saving file
+paths, tool arguments or message content.
+
 When a genuine context-window overflow occurs, Liftgate returns the
 standard reactive-compaction wire format expected by each client (`code:
 "context_length_exceeded"` / `param: "input"` on OpenAI `/v1/responses` and
@@ -194,6 +212,10 @@ On the XML fallback, Code Mode `exec` accepts literal multiline JavaScript
 inside a nonce-delimited frame. The driver holds a batch until the reply
 settles. A malformed batch is discarded as a unit. The same bot can correct
 the format once, before the harness receives any calls from that batch.
+A literal `apply_patch` requires a complete V4A patch. If a settled reply
+still fails validation and has released no client call, a retry can match
+the original input or the input with the streamed assistant text appended.
+An interrupted run or a run with outstanding calls cannot use this shortcut.
 
 ## Dashboard assistant
 
@@ -261,6 +283,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-desktop-catalog` | immutable Claude Desktop slot plans, picker metadata and gateway profile generation |
 | `crates/liftgate-acp-banners` | streaming ACP banner classification for direct and suspended turns |
 | `crates/liftgate-process-group` | shared child-process supervision on Unix and Windows |
+| `crates/liftgate-spill` | bounded local spill files, session-scoped history references, search and paged reads |
 | `crates/liftgate-http-transport` | bounded HTTP, SSE and binary transport shared by the native HTTP and Grok Bot providers |
 | `crates/liftgate-grok-bot-proto` | Grok Bot wire formats: the `aiserver.v1` messages liftgate uses (`prost`), Connect framing and errors, the desktop app's request headers, transcript and desktop MCP JSON; no async runtime, HTTP or I/O |
 | `crates/liftgate-grok-bot-auth` | Grok Bot sign-in: the desktop app's `sand-secrets.json` (Chromium `safeStorage`; re-read, never refreshed), Cursor's browser PKCE login, the stored credential and the per-instance session cache that refreshes stored sessions |

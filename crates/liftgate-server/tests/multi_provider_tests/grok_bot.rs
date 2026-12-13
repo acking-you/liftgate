@@ -68,7 +68,9 @@ fn read_file_schema() -> Value {
 async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
     let mock = MockGrokBot::start().await;
     mock.reply([read_file_reply()]);
-    let (router, _) = build_test_router(grok_bot_registry(&[("grok-bot", &mock)]), None);
+    let dir = std::env::temp_dir().join(format!("lg-history-{}", uuid::Uuid::new_v4()));
+    let (router, native) =
+        build_test_router(grok_bot_registry(&[("grok-bot", &mock)]), Some(dir.clone()));
     let tools = json!([{
         "type": "function",
         "name": "read_file",
@@ -97,7 +99,7 @@ async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
         json!({
             "model": "grok-bot-auto",
             "previous_response_id": first["id"],
-            "input": [{ "type": "function_call_output", "call_id": call["call_id"], "output": "[workspace]" }],
+            "input": [{ "type": "function_call_output", "call_id": call["call_id"], "output": format!("[workspace]\n{}\nEND", "字".repeat(50_000)) }],
             "tools": tools,
             "stream": false,
         }),
@@ -116,7 +118,10 @@ async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
         mock.submitted()[0]
             .desktop_mcp_result
             .as_ref()
-            .is_some_and(|r| r.result_json.contains("[workspace]"))
+            .is_some_and(|r| r.result_json.contains("[workspace]")
+                && r.result_json.contains("END")
+                && r.result_json.contains("read_context_spill")
+                && r.result_json.len() < 100_000)
     );
 
     // The next turn settles before its assistant row reaches the watch. It must recover
@@ -163,6 +168,7 @@ async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
     assert_eq!(status, StatusCode::BAD_GATEWAY, "{partial}");
     assert_eq!(partial["error"]["code"], "upstream_error");
     assert_eq!(mock.sent().len(), 3);
+    native.context_captures_written().await;
 
     // A bot without the desktop plugin replies with text and two adjacent XML calls.
     // In the first call the JS contains literal newlines and unescaped regex quotes.
@@ -172,7 +178,8 @@ async fn grok_bot_runs_a_client_tool_round_over_responses_on_one_bot() {
 {"name":"exec","arguments":{"code":"const rows = await tools.read_file({path:'a'});
 text(rows.match(/"[a-z_]+":/g).join('\\n'));"}}
 </agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"b"}}</agy_tool_call_$nonce>"#.into()}]);
-    let (router, _) = build_test_router(grok_bot_registry(&[("grok-bot", &xml)]), None);
+    let (router, telemetry) =
+        build_test_router(grok_bot_registry(&[("grok-bot", &xml)]), Some(dir.clone()));
     let (status, turn) = post(
         &router,
         "/p/grok-bot/v1/responses",
@@ -272,7 +279,7 @@ text('missing closing tag')
         "/p/grok-bot/v1/responses",
         json!({
             "model":"grok-bot-auto","input":"Malformed retry","stream":false,
-            "tools":[{"type":"custom","name":"exec","format":{"type":"text"}}]
+            "tools":[{"type":"custom","name":"exec","format":{"type":"text"}},{"type":"custom","name":"apply_patch","format":{"type":"text"}}]
         }),
     )
     .await;
@@ -317,4 +324,155 @@ text('missing closing tag')
     };
     assert_eq!(call["arguments"], r#"{"path":"a"}"#);
     assert_eq!(xml.sent().len(), 7);
+
+    // A retry may echo only the input. The rejected frames stay on that
+    // settled bot. A literal patch inside a malformed JSON string is lossless.
+    let patch = r#"*** Begin Patch
+*** Add File: hello.txt
++const message = "hello\n";
+*** End Patch"#;
+    xml.reply([Reply::XmlReply {
+        first: String::new(),
+        template: format!(
+            r#"<agy_tool_call_$nonce>
+{{"name":"apply_patch","arguments":{{"patch":"{patch}"}}}}
+</agy_tool_call_$nonce>"#
+        ),
+    }]);
+    let (status, retried) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto","input":"Malformed retry","stream":false,
+            "tools":[{"type":"custom","name":"exec","format":{"type":"text"}},{"type":"custom","name":"apply_patch","format":{"type":"text"}}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{retried}");
+    let sent = xml.sent();
+    let [.., failed, _, _, retry] = sent.as_slice() else {
+        panic!("expected a retry on the failed bot")
+    };
+    assert_eq!(failed.agent_id, retry.agent_id);
+    assert!(!retry.text.contains("Malformed retry"));
+    assert!(
+        retried["output"].as_array().is_some_and(|items| items
+            .iter()
+            .any(|item| item["name"] == "apply_patch" && item["input"] == patch)),
+        "{retried}"
+    );
+    // A large replay attaches a session-scoped reader. A subsequent warm
+    // turn can search the omitted records without releasing a tool call.
+    let mut input = (0..52)
+        .map(|i| {
+            json!({
+                "role": if i % 2 == 0 { "user" } else { "assistant" },
+                "content": if i == 16 { "MARKER-桃".to_owned() } else { "茶".repeat(1500) },
+            })
+        })
+        .collect::<Vec<_>>();
+    input.push(json!({"role":"user","content":"Keep this current request."}));
+    xml.reply([Reply::Text("Ready.".into())]);
+    let (status, big) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto", "input":input, "tools":tools, "stream":false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{big}");
+    let sent = xml.sent();
+    let Some(replay) = sent.last() else {
+        panic!("expected a replay")
+    };
+    assert!(
+        replay.text.len() < 200_000
+            && replay.text.contains("Keep this current request.")
+            && !replay.text.contains("MARKER-桃")
+    );
+    let Some((_, notice)) = replay.text.split_once("<history_spill>") else {
+        panic!("missing history notice")
+    };
+    let Some(path) = notice.split('"').nth(1) else {
+        panic!("missing reference")
+    };
+    assert!(path.starts_with("history/") && dir.join("spills").join(path).is_file());
+    let traces = telemetry
+        .provider_registry()
+        .routing()
+        .traces(&Default::default());
+    assert!(traces.iter().flat_map(|t| &t.steps).any(|step| matches!(
+        step, liftgate_route_graph::TraceStep::Spill { event, .. } if event.history.as_ref().is_some_and(|h| h.first == 1 && h.last == 53)
+    )));
+    let read = format!(
+        r#"<agy_tool_call_$nonce>{{"name":"read_context_spill","arguments":{{"path":"{path}","query":"MARKER"}}}}</agy_tool_call_$nonce>"#
+    );
+    xml.reply([
+        Reply::XmlReply {
+            first: String::new(),
+            template: read.clone(),
+        },
+        Reply::Text("Found.".into()),
+    ]);
+    let (status, found) = post(&router, "/p/grok-bot/v1/responses", json!({
+        "model":"grok-bot-auto","input":"Look it up.","previous_response_id":big["id"],"tools":tools,"stream":false,
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        xml.sent()
+            .last()
+            .is_some_and(|msg| msg.agent_id == replay.agent_id && msg.text.contains("MARKER-桃"))
+    );
+
+    // An oversized warm delta must preserve the current instruction and
+    // stay on this bot without replaying the previous 53 messages.
+    xml.reply([Reply::Text("Continued.".into())]);
+    let (status, continued) = post(&router, "/p/grok-bot/v1/responses", json!({
+        "model":"grok-bot-auto","input":format!("Start {} Keep this tail.", "🌙".repeat(35_000)),
+        "previous_response_id":found["id"],"tools":tools,"stream":false,
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{continued}");
+    assert!(
+        xml.sent()
+            .last()
+            .is_some_and(|msg| msg.agent_id == replay.agent_id
+                && msg.text.contains("<history_spill>")
+                && msg.text.contains("Start ")
+                && msg.text.ends_with("Keep this tail.")
+                && !msg.text.contains("Keep this current request.")
+                && msg.text.len() <= 96 * 1024)
+    );
+    let traces = telemetry
+        .provider_registry()
+        .routing()
+        .traces(&Default::default());
+    assert!(traces.iter().flat_map(|t| &t.steps).any(|step| matches!(
+        step, liftgate_route_graph::TraceStep::Spill { event, .. }
+            if event.reason == liftgate_types::telemetry::SpillReason::ByteLimit
+            && event.history.as_ref().is_some_and(|h| h.scope == liftgate_types::telemetry::HistoryScope::WarmDelta && h.first == 57 && h.last == 57)
+    )));
+
+    // An unrelated bot with the same tools cannot read this file or
+    // release a sibling client call when local validation failed.
+    xml.reply([Reply::XmlReply { first: String::new(), template: format!(r#"<agy_tool_call_$nonce>{{"name":"read_file","arguments":{{"path":"discard"}}}}</agy_tool_call_$nonce>{read}"#) }, Reply::Text("Denied.".into())]);
+    let (status, denied) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto","input":"A different session.","tools":tools,"stream":false,
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{denied}");
+    assert!(!denied.to_string().contains("function_call"));
+    assert!(
+        xml.sent()
+            .last()
+            .is_some_and(|msg| msg.agent_id != replay.agent_id
+                && msg.text.contains("History unavailable")
+                && !msg.text.contains("MARKER-桃"))
+    );
+    telemetry.context_captures_written().await;
+    let _ = std::fs::remove_dir_all(dir);
 }

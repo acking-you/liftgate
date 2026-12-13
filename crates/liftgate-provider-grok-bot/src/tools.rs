@@ -27,6 +27,7 @@ pub(crate) struct ToolBridge {
     pub(crate) listed: Vec<ToolInfo>,
     client_tools: Vec<CanonicalToolSpec>,
     catalog: Option<McpSessionCatalog>,
+    pub(crate) history: Option<liftgate_spill::HistorySpill>,
 }
 
 /// What a tool call becomes.
@@ -54,11 +55,20 @@ impl ToolBridge {
     pub(crate) fn new(
         client_tools: Vec<CanonicalToolSpec>,
         catalog: Option<McpSessionCatalog>,
+        history: Option<liftgate_spill::HistorySpill>,
     ) -> Self {
-        let listed = match &catalog {
+        // Reserve the reader before either the desktop count cap or the XML
+        // byte cap. A direct catalog may contain hundreds of tools.
+        let is_reader = |tool: &liftgate_tool_virtualizer::McpWireTool| {
+            history.is_some() && tool.name == liftgate_tool_virtualizer::READ_CONTEXT_SPILL_MCP_NAME
+        };
+        let listed: Vec<ToolInfo> = match &catalog {
             Some(cat) => cat
                 .wire_tools
                 .iter()
+                .find(|tool| is_reader(tool))
+                .into_iter()
+                .chain(cat.wire_tools.iter().filter(|tool| !is_reader(tool)))
                 .take(MAX_TOOLS)
                 .filter_map(|tool| tool_info(&tool.name, tool.description.as_deref(), &tool.input_schema))
                 .collect(),
@@ -83,6 +93,7 @@ impl ToolBridge {
                 .collect(),
         };
         Self {
+            history,
             listed,
             client_tools,
             catalog,
@@ -93,13 +104,57 @@ impl ToolBridge {
         self.listed.is_empty()
     }
 
-    /// An ordinary function named exec still needs its own object schema.
-    pub(crate) fn code_mode_exec(&self) -> bool {
-        self.listed.iter().any(|t| t.name == "exec")
+    /// A function with the same name still needs its object schema.
+    pub(crate) fn has_custom(&self, name: &str) -> bool {
+        self.listed.iter().any(|t| t.name == name)
             && self
                 .client_tools
                 .iter()
-                .any(|t| t.name == "exec" && matches!(t.kind, CanonicalToolKind::Custom { .. }))
+                .any(|t| t.name == name && matches!(t.kind, CanonicalToolKind::Custom { .. }))
+    }
+
+    /// A literal script or patch is only valid for a declared custom tool.
+    /// Keep the original object for ordinary functions with matching names.
+    pub(crate) fn xml_arguments(
+        &self,
+        name: &str,
+        arguments: String,
+        raw: bool,
+    ) -> Result<Map<String, Value>, &'static str> {
+        let args = if raw {
+            Map::from_iter([("input".to_owned(), Value::String(arguments))])
+        } else {
+            serde_json::from_str::<Map<String, Value>>(&arguments)
+                .map_err(|_| "non-object tool arguments")?
+        };
+        if !matches!(name, "apply_patch" | "exec") {
+            return Ok(args);
+        }
+        if !self.has_custom(name) {
+            return if raw {
+                Err("literal input for a function tool")
+            } else {
+                Ok(args)
+            };
+        }
+        let unique = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| args.get(*key).and_then(Value::as_str))
+                .filter(|s| args.len() == 1 && !s.trim().is_empty())
+        };
+        if name == "exec" {
+            unique(&["input", "code"]).ok_or("an exec call without a unique script")?;
+            return Ok(args);
+        }
+        let patch = unique(&["input", "patch", "diff", "content"])
+            .ok_or("a patch without a unique body")?;
+        let normalized = liftgate_tool_parser::normalize_apply_patch_text(patch);
+        liftgate_tool_parser::validate_apply_patch_preflight(&normalized)
+            .map_err(|_| "an invalid V4A patch")?;
+        Ok(Map::from_iter([(
+            "input".to_owned(),
+            Value::String(normalized),
+        )]))
     }
 
     /// Changes when the tool names or schemas change.
@@ -113,7 +168,7 @@ impl ToolBridge {
     }
 
     /// Decides a call of `name`. `call_id` is the bot's id for it, or one made from `request_id`.
-    pub(crate) fn evaluate(
+    pub(crate) async fn evaluate(
         &self,
         request_id: &str,
         name: &str,
@@ -138,11 +193,27 @@ impl ToolBridge {
                     result: DesktopMcpResult::text(text, is_error),
                     kind,
                 },
-                // No spill store backs Grok Bot turns, so a spill read has nothing to read.
-                VirtualizedCallDecision::ReadContextSpill { path, .. } => ToolCallOutcome::Local {
-                    result: DesktopMcpResult::text(format!("`{path}` is not available."), true),
-                    kind: LocalReplyKind::SpillRead,
-                },
+                VirtualizedCallDecision::ReadContextSpill {
+                    path,
+                    start_line,
+                    byte_offset,
+                    max_lines,
+                    query,
+                } => {
+                    let (text, error) = liftgate_spill::read_history(
+                        self.history.as_ref(),
+                        &path,
+                        start_line,
+                        byte_offset,
+                        max_lines,
+                        query,
+                    )
+                    .await;
+                    ToolCallOutcome::Local {
+                        result: DesktopMcpResult::text(text, error),
+                        kind: LocalReplyKind::SpillRead,
+                    }
+                }
                 VirtualizedCallDecision::ForwardToClient {
                     client_name,
                     arguments,

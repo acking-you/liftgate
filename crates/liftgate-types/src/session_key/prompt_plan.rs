@@ -883,7 +883,7 @@ fn compact_active_tool_result<S: TruncationSpillSink>(
     cap: usize,
     spill: &mut S,
 ) -> String {
-    let path = spill.spill_truncated_content("tool output", source);
+    let path = spill.spill_for_budget("tool output", source, cap);
     let excerpt = truncate_head_tail_lines_from_source(
         cleaned,
         source,

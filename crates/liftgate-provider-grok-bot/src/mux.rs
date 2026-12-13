@@ -325,7 +325,7 @@ impl Poller {
                 };
                 let answer = match frame.frame {
                     Some(UserComputerRequestPayload::DesktopMcpOp(op)) => {
-                        handle_mcp(worker, &frame.request_id, &op.op_json)
+                        handle_mcp(worker, &frame.request_id, &op.op_json).await
                     }
                     Some(UserComputerRequestPayload::Cancel(_)) => {
                         for route in worker.routes() {
@@ -373,7 +373,7 @@ impl Poller {
 }
 
 /// Answers one desktop MCP request, or hands a tool call to its turn (no answer yet).
-fn handle_mcp(
+async fn handle_mcp(
     worker: &Worker,
     request_id: &str,
     op_json: &str,
@@ -456,6 +456,7 @@ fn handle_mcp(
             match route
                 .tools
                 .evaluate(request_id, &tool_name, &args, tool_call_id.as_deref())
+                .await
             {
                 ToolCallOutcome::Local { result, kind } => {
                     route.offer(RouteEvent::LocalTool(kind));

@@ -345,7 +345,7 @@ pub(super) fn build_compacted_history_body<S: TruncationSpillSink>(
                         tool_nonce,
                         strip_billing,
                     );
-                    spill.spill_truncated_content("archival turn", &full_turn)
+                    spill.spill_for_budget("archival turn", &full_turn, 2_400)
                 });
                 entry.text = truncate_middle_utf8_bytes_pre_spilled(
                     &entry.text,
@@ -411,7 +411,7 @@ pub(super) fn build_compacted_history_body<S: TruncationSpillSink>(
         let full_history =
             render_uncompacted_archival_slice(history_slice, tool_nonce, strip_billing);
         let spilled_hist =
-            spill.spill_truncated_content("archival conversation history", &full_history);
+            spill.spill_for_budget("archival conversation history", &full_history, budget);
         // Favor the tail (70%) so `last_user_idx` and the newest turns stay completely intact.
         truncate_middle_utf8_bytes_pre_spilled(&assembled, budget, 3, 10, spilled_hist.as_deref())
     } else {
@@ -428,7 +428,7 @@ fn append_omitted_archival_run_notice<S: TruncationSpillSink>(
     spill: &mut S,
 ) {
     let full_turns = render_uncompacted_archival_slice(omitted_slice, tool_nonce, strip_billing);
-    if let Some(path) = spill.spill_truncated_content("omitted archival turns", &full_turns) {
+    if let Some(path) = spill.spill_for_budget("omitted archival turns", &full_turns, 0) {
         assembled.push_str(&format!(
             "[... omitted {omitted_run} earlier archival turns to fit context window; full uncompacted turns saved locally at `{path}` ...]\n"
         ));
@@ -710,8 +710,11 @@ pub(super) fn render_parts_into<S: TruncationSpillSink>(
                 {
                     compact_err
                 } else if trimmed_output.len() > limits.max_tool_result_bytes {
-                    let spilled =
-                        spill.spill_truncated_content("archival tool output", raw_trimmed);
+                    let spilled = spill.spill_for_budget(
+                        "archival tool output",
+                        raw_trimmed,
+                        limits.max_tool_result_bytes,
+                    );
                     let truncated = truncate_middle_utf8_bytes_pre_spilled(
                         trimmed_output,
                         limits.max_tool_result_bytes,

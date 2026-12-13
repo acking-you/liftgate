@@ -50,6 +50,8 @@ pub struct GrokBotTurnRequest {
     pub anthropic_tool_ids: bool,
     pub client_tools: Vec<CanonicalToolSpec>,
     pub virtualized_catalog: Option<McpSessionCatalog>,
+    /// Gateway-local conversation reader, scoped to this bot.
+    pub history_spill: Option<liftgate_spill::HistorySpill>,
     /// Plain chat with Grok Bot's own tools: no harness tools, instructions or plugins.
     pub native_chat: bool,
     /// An auxiliary turn (a title): its bot is deleted afterwards and no session is kept.
@@ -102,6 +104,28 @@ pub enum GrokBotStreamEvent {
     Completed {
         stop_reason: GrokBotStopReason,
     },
+}
+
+/// Session state at a failed warm checkout, before a stream was available.
+#[derive(Debug)]
+pub struct GrokBotWarmStart {
+    pub session_id: String,
+    pub turn_index: u64,
+    pub delta_start_index: usize,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Grok Bot could not start the turn")]
+pub struct GrokBotStartError {
+    #[source]
+    pub source: GrokBotRuntimeError,
+    pub warm: Option<Box<GrokBotWarmStart>>,
+}
+
+impl From<GrokBotRuntimeError> for GrokBotStartError {
+    fn from(source: GrokBotRuntimeError) -> Self {
+        Self { source, warm: None }
+    }
 }
 
 /// A running turn's events. Dropping it interrupts the turn.

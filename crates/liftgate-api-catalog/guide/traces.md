@@ -34,7 +34,28 @@ GET /api/traces/stream            server-sent "trace" events as requests are rou
 - `unknown_model`: no instance serves the model; `preferred` took it, or it was `rejected`.
 - `result.status`: `ok`, `failed`, `rejected` or `running`.
 
-Traces carry no prompt content and no credentials.
+A `spill` step names the instance and records an `event` with the content
+kind, reason, original byte count and storage outcome (`created`, `reused`,
+`memory` or `failed`). `budget_bytes` and `inline_bytes` give the applicable
+limit and retained size when available. History events distinguish a cold
+replay, warm delta or suspended tool reply. The range counts conversation
+messages starting at 1, excluding system instructions. `inline_from` marks
+the first recent message kept whole. For example, a 53-message replay that
+exceeded both limits can produce this step.
+
+```json
+{"step":"spill","instance":"grok-bot","event":{"kind":"history","reason":"both_limits","storage":"created","original_bytes":195053,"budget_bytes":98304,"inline_bytes":56762,"history":{"scope":"cold_replay","first":1,"last":53,"message_limit":32,"inline_from":38}}}
+```
+
+Each trace keeps the first 256 spills individually. Further steps with
+`occurrences` group additional spills by kind, reason and storage outcome.
+Original and inline bytes are totals for the group. A shared per-spill budget
+or message range is shown only when identical. An instance of `*` means
+multiple instances contributed to that group.
+
+A spill after the first byte can update an existing trace. Replace the entry
+with the same trace id when consuming the event stream. Traces carry no prompt
+content, spill paths or credentials.
 
 ## Failure counts
 

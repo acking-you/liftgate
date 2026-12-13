@@ -73,6 +73,10 @@ impl<S: liftgate_types::session_key::TruncationSpillSink>
         self.inner.spill_truncated_content(kind_label, full_content)
     }
 
+    fn spill_for_budget(&mut self, kind: &str, text: &str, budget: usize) -> Option<String> {
+        self.inner.spill_for_budget(kind, text, budget)
+    }
+
     fn record_spilled_tool_result(&mut self, call_id: &str, forwarded: &str) {
         // Text comes from the bounded outbound plan, never clone the full original here.
         if self.excerpts.len() < 256 && call_id.len() <= 1024 {
