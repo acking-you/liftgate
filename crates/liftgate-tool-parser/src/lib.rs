@@ -202,7 +202,9 @@ impl IncrementalToolParser {
     /// An invocation may span several transcript rows, even after settlement.
     #[must_use]
     pub fn awaiting_frame(&self) -> bool {
-        self.mode != ParserMode::Text || self.buffer.contains(&self.open_prefix)
+        self.mode != ParserMode::Text
+            || longest_tag_prefix_at_end(&self.buffer, &self.open_prefix) >= "<agy_tool_call".len()
+            || self.buffer.contains(&self.open_prefix)
     }
 
     /// A missing closing tag must never execute a partial transcript.
@@ -546,6 +548,19 @@ impl IncrementalToolParser {
                         else {
                             break;
                         };
+                        // A missing close before the next call would otherwise
+                        // turn both calls into one executable freeform script.
+                        // A valid JSON string may quote the delimiter.
+                        if FRAMED
+                            && body.contains(&self.open_prefix)
+                            && serde_json::from_str::<serde::de::IgnoredAny>(
+                                strip_optional_code_fence(body),
+                            )
+                            .is_err()
+                        {
+                            self.abort_frame(out);
+                            break;
+                        }
                         let body_owned = body.to_owned();
                         let Some((_, remainder)) =
                             rest_with_close.split_at_checked(self.close_tag.len())

@@ -215,7 +215,10 @@ text(lines.join('\n'));"#;
     xml.reply([
         Reply::XmlReply {
             first: "Preparing.".into(),
-            template: r#"<agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"discard"}}</agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"exec","arguments":[]}</agy_tool_call_$nonce>"#.into(),
+            template: r#"<agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"discard"}}</agy_tool_call_$nonce><agy_tool_call_$nonce>
+exec
+text('missing closing tag')
+<agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"later"}}</agy_tool_call_$nonce>"#.into(),
         },
         Reply::XmlReply {
             first: String::new(),
@@ -280,4 +283,38 @@ text(lines.join('\n'));"#;
         "{message}"
     );
     assert_eq!(xml.sent().len(), 5);
+
+    // A normal function named exec still requires its JSON object. Never
+    // reinterpret a literal Code Mode script as its input.
+    xml.reply([
+        Reply::XmlReply {
+            first: String::new(),
+            template: "<agy_tool_call_$nonce>exec\ntext('wrong tool')</agy_tool_call_$nonce>".into(),
+        },
+        Reply::XmlReply {
+            first: String::new(),
+            template: r#"<agy_tool_call_$nonce>{"name":"exec","arguments":{"path":"a"}}</agy_tool_call_$nonce>"#.into(),
+        },
+    ]);
+    let (status, function) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto","input":"Use the named function","stream":false,
+            "tools":[{"type":"function","name":"exec","parameters":read_file_schema()}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{function}");
+    let calls = function["output"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["type"] == "function_call")
+        .collect::<Vec<_>>();
+    let [call] = calls.as_slice() else {
+        panic!("expected exactly one function call in {function}");
+    };
+    assert_eq!(call["arguments"], r#"{"path":"a"}"#);
+    assert_eq!(xml.sent().len(), 7);
 }

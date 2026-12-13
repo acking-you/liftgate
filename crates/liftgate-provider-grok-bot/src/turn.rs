@@ -670,16 +670,22 @@ impl Driver {
                         self.batch.invalid = Some("non-object tool arguments");
                         break;
                     };
-                    if call.name == "exec"
-                        && self.turn.tools.code_mode_exec()
-                        && !["input", "code"].iter().any(|key| {
-                            args.get(*key)
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| !s.trim().is_empty())
-                        })
-                    {
-                        self.batch.invalid = Some("an exec call without a script");
-                        break;
+                    if call.name == "exec" {
+                        if self.turn.tools.code_mode_exec() {
+                            match (args.get("input"), args.get("code")) {
+                                (Some(Value::String(script)), None)
+                                | (None, Some(Value::String(script)))
+                                    if !script.trim().is_empty() => {}
+                                _ => {
+                                    self.batch.invalid =
+                                        Some("an exec call without a unique script");
+                                    break;
+                                }
+                            }
+                        } else if call.is_raw_input {
+                            self.batch.invalid = Some("literal input for a function named exec");
+                            break;
+                        }
                     }
                     self.batch.calls.push((call.name, args));
                 }
