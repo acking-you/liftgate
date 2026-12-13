@@ -270,7 +270,9 @@ impl Topic {
             .enumerate()
             .find(|(_, t)| t.id == original)
             .ok_or(Error::Changed)?;
-        input.issue = turn.issue;
+        // Continue restores context, never a previous turn's permission to
+        // publish. A new Create action can publish the resulting draft.
+        input.issue = turn.issue.map(|_| Issue::Draft);
         input.source_turn = turn.source_turn;
         Ok(Some(index))
     }
@@ -309,7 +311,7 @@ impl Topic {
 pub struct History {
     turns: Vec<Arc<Entry>>,
     target: Option<usize>,
-    filing_disabled: bool,
+    can_publish: bool,
 }
 
 impl History {
@@ -330,16 +332,18 @@ impl History {
         Ok(Self {
             turns: topic.turns.clone(),
             target,
-            filing_disabled: matches!(issue, Some(Issue::Draft | Issue::Unknown))
-                || target
+            // Only the dashboard's explicit Create action grants authority.
+            // Missing flags, history, tool arguments and evidence cannot.
+            can_publish: matches!(issue, Some(Issue::Publish))
+                && !target
                     .and_then(|i| topic.turns.get(i))
                     .is_some_and(|t| t.submission_started()),
         })
     }
 
     #[must_use]
-    pub const fn filing_disabled(&self) -> bool {
-        self.filing_disabled
+    pub const fn can_publish(&self) -> bool {
+        self.can_publish
     }
 
     pub(super) fn continuing(&mut self, from: usize) -> bool {
@@ -348,7 +352,7 @@ impl History {
             .iter()
             .skip(from)
             .any(|entry| entry.submission_started());
-        self.filing_disabled |= posted;
+        self.can_publish &= !posted;
         posted
     }
 

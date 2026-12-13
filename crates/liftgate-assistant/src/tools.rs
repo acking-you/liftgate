@@ -54,7 +54,7 @@ impl Results {
     }
 }
 
-fn extra_tools(filing_disabled: bool) -> Vec<Value> {
+fn extra_tools(can_publish: bool) -> Vec<Value> {
     let tool = |name, title, description, properties, required| {
         json!({
             "name": name, "title": title, "description": description,
@@ -93,7 +93,7 @@ fn extra_tools(filing_disabled: bool) -> Vec<Value> {
             json!(["result_id"]),
         ),
     ];
-    if !filing_disabled {
+    if can_publish {
         tools.push(json!({
             "name": FILE_ISSUE, "title":"File a public Liftgate issue with diagnostics",
             "description":"Only on an explicit user request to publish. After checking for related issues, file once in acking-you/liftgate. Attaches one sanitized Markdown artifact with your detailed findings and the gateway evidence for all matching task_ids, then verifies both. Never include secrets, private text, images, paths or raw logs.",
@@ -154,7 +154,7 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
                     .await;
                 return reply(message, Ok(json!({"announced":true})));
             }
-            if ctx.history.filing_disabled() {
+            if !ctx.history.can_publish() {
                 return reply(
                     message,
                     Err("Filing disabled for this request. Do not publish."),
@@ -204,7 +204,7 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
             if method == Some("tools/list")
                 && let Some(Value::Array(list)) = response.pointer_mut("/result/tools")
             {
-                list.extend(extra_tools(ctx.history.filing_disabled()));
+                list.extend(extra_tools(ctx.history.can_publish()));
                 ctx.ready.store(true, Ordering::Release);
                 let _ = ctx
                     .events

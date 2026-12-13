@@ -232,8 +232,11 @@ view of earlier messages in that topic. It excludes private notes and attachment
 bodies. The routing ring retains the launch internally so failures can be
 matched even before a new session has a binding.
 
-On a user request to file an issue the native assistant investigates relevant
-requests and checks for similar reports. Its private filing tool uses the
+Only **Create GitHub issue** on a reply or in Diagnostics sets `issue: "publish"`
+on an authenticated native turn. The gateway checks this permission when
+listing and invoking the private filing tool and before acknowledging the
+submission. Normal messages, drafts and Continue never grant it. The assistant
+investigates relevant requests and checks for similar reports. Its filing tool uses the
 signed-in `gh` CLI for `acking-you/liftgate`. It checks for an exact duplicate,
 creates the issue and attaches a Markdown issue artifact containing redacted
 findings and selected diagnostic fields. It checks the returned issue and file
@@ -241,8 +244,8 @@ against GitHub. A lost response triggers a readback. A unique marker in the
 issue body distinguishes a recovered submission from a title collision. The
 gateway persists progress before each public write and saves returned links
 even if verification fails. A storage failure stops the next write. The
-filing tool is absent in draft mode and when continuing after a submission
-started. The gateway's public MCP catalog has no assistant history or filing
+filing tool is also absent when the source already has a submission.
+The gateway's public MCP catalog has no assistant history or filing
 operation.
 
 See the [dashboard walkthrough](assistant-console.zh-CN.md).

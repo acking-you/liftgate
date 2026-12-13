@@ -156,6 +156,8 @@ struct Running {
     entry: Arc<Entry>,
     stage: String,
     #[serde(skip)]
+    can_publish: bool,
+    #[serde(skip)]
     stop: CancellationToken,
     #[serde(skip)]
     gate: Arc<Mutex<()>>,
@@ -315,7 +317,7 @@ impl State {
             "earlierTurnsAvailableViaHistory": target.turns.len(), "attachedImages": input.images.len() + reused.len(),
             "continuation":previous,
             "interruptedPreviousTurn": input.interrupt, "issue":input.issue, "source":history.target(),
-            "publishingDisabled":history.filing_disabled()
+            "publishingDisabled":!history.can_publish()
         }).to_string();
         if prompt.len() > MAX_PROMPT {
             return Err(Error::Prompt);
@@ -349,6 +351,7 @@ impl State {
         let run = Running {
             entry: Arc::new(entry),
             stage: "starting".into(),
+            can_publish: history.can_publish(),
             stop: stop.clone(),
             gate: gate.clone(),
         };
@@ -500,10 +503,9 @@ impl Workspace {
     /// authorize the next write once that run has been replaced or stopped.
     pub async fn receipt(&self, topic: Uuid, id: Uuid, event: Value) -> Result<(), Error> {
         self.transaction(move |state| {
-            let active = state
-                .running
-                .get(&topic)
-                .is_some_and(|run| run.entry.id == id && !run.stop.is_cancelled());
+            let active = state.running.get(&topic).is_some_and(|run| {
+                run.entry.id == id && run.can_publish && !run.stop.is_cancelled()
+            });
             let starting = event.get("tool").and_then(Value::as_str) == Some("issue_submit");
             if starting && !active {
                 return Err(Error::Changed);

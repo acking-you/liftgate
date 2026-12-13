@@ -9,7 +9,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - Liftgate Assistant accepts images and text files by upload, paste or drag and drop. Keep working in another topic while a reply runs, interrupt with a message, or stop and continue later. Refreshing the dashboard reconnects to the gateway job.
-- Ask the assistant to file a GitHub issue or choose **Create GitHub issue** on a reply. Follow the investigation, duplicate check, submission and upload. The assistant attaches a sanitized diagnostic document to the issue and verifies the links. Draft-only requests do not post to GitHub.
+- Choose **Create GitHub issue** on a reply or in Diagnostics. The assistant investigates, checks for duplicates, files the issue, attaches one sanitized document and verifies the links. Ordinary messages, drafts and continued turns have no access to the GitHub writer.
 
 ### Fixed
 

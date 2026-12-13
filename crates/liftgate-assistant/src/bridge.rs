@@ -200,6 +200,7 @@ impl Gateway {
 mod tests {
     use super::*;
     use axum::{Json, http::HeaderMap, routing::get};
+    use liftgate_assistant_workspace::Issue;
     use serde_json::json;
     use tokio::sync::mpsc;
 
@@ -254,11 +255,14 @@ mod tests {
                 "memories":["PRIVATE"], "evidence":[{"label":"e","text":"PRIVATE"}]
             })).collect::<Vec<_>>()
         }))?;
-        let history = History::before(
-            &topic,
-            None,
-            Some(liftgate_assistant_workspace::Issue::Draft),
-        )?;
+        assert!(!History::default().can_publish());
+        for issue in [Issue::Draft, Issue::Unknown] {
+            assert!(!History::before(&topic, None, Some(issue))?.can_publish());
+        }
+        assert!(History::before(&topic, None, Some(Issue::Publish))?.can_publish());
+        // Ordinary turns have no issue field. A client can remember the
+        // writer's name from a previous turn, even if it is no longer listed.
+        let history = History::before(&topic, None, None)?;
         let relay = Relay::start(&owner, "codex/ltest".into(), &send, history).await?;
         let invoke = |method: &'static str, name: &'static str, args: Value| {
             let msg = json!({"id":1,"jsonrpc":"2.0","method":method,"params":{"name":name,"arguments":args}});
@@ -312,6 +316,12 @@ mod tests {
         assert!(!list.to_string().contains("liftgate_file_issue"));
         let blocked = invoke("tools/call", "liftgate_file_issue", json!({})).await?;
         assert_eq!(blocked.pointer("/result/isError"), Some(&json!(true)));
+        assert!(
+            blocked
+                .pointer("/result/structuredContent/error")
+                .and_then(Value::as_str)
+                .is_some_and(|err| err.contains("disabled"))
+        );
         let history = |args| invoke("tools/call", "liftgate_assistant_history", args);
         let first = history(json!({})).await?;
         assert_eq!(first, history(json!({"offset":0})).await?);
