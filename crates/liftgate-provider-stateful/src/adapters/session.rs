@@ -96,6 +96,8 @@ pub enum DialectSessionHandle {
         model_names: Vec<(String, String)>,
         /// CodeBuddy's models as it lists them, with their limits.
         codebuddy_models: Vec<crate::codebuddy::CodeBuddyModel>,
+        /// Absent for Grok. Retained across a suspended ACP prompt.
+        codebuddy_tools: Option<crate::codebuddy::McpTurn>,
         /// The model the agent had selected when the session opened: the one CodeBuddy's
         /// stand-in id (`codebuddy-default`) names.
         cli_model: Option<String>,
@@ -711,6 +713,14 @@ pub async fn start_dialect_session_with_auth(
                 }
             }
 
+            let codebuddy_tools = codebuddy.then(|| {
+                let session = input
+                    .mcp_servers
+                    .iter()
+                    .any(|s| s.name == "lg")
+                    .then(|| session_id.clone());
+                crate::codebuddy::McpTurn::new(session)
+            });
             Ok(DialectSessionHandle::GrokAcp {
                 session_id,
                 // With nothing set, the session runs on the model the agent had selected.
@@ -726,6 +736,7 @@ pub async fn start_dialect_session_with_auth(
                 used_meta_system_override: grok_native && trimmed_sys.is_some(),
                 model_names,
                 codebuddy_models,
+                codebuddy_tools,
                 cli_model: current_model,
             })
         }
@@ -830,6 +841,7 @@ where
             active_effort,
             used_meta_system_override,
             cli_model,
+            codebuddy_tools,
             ..
         } => {
             // CodeBuddy's stand-in id goes back to the model the CLI had selected, also after an
@@ -909,8 +921,12 @@ where
                 "prompt": prompt_blocks,
             });
             let prompt_rx = peer.start_request("session/prompt", &prompt_params).await?;
+            if let Some(tools) = codebuddy_tools {
+                tools.reset();
+            }
             pump_acp_turn_stream(
                 peer,
+                codebuddy_tools.as_mut(),
                 custom_tool_names,
                 prompt_rx,
                 events_tx,
@@ -1075,8 +1091,20 @@ where
                 )
                 .await?;
             }
+            let mut tools = if let DialectSessionHandle::GrokAcp {
+                codebuddy_tools, ..
+            } = handle
+            {
+                codebuddy_tools.as_mut()
+            } else {
+                None
+            };
+            if let Some(tools) = tools.as_deref_mut() {
+                tools.called();
+            }
             pump_acp_turn_stream(
                 peer,
+                tools,
                 custom_tool_names,
                 prompt_rx,
                 events_tx,

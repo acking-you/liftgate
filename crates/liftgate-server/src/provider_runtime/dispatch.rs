@@ -957,6 +957,7 @@ pub(super) fn stateful_command(
     resolved: &ResolvedRequestProvider,
     dialect: StatefulDialect,
     effective_native_web_search: bool,
+    use_loopback_mcp: bool,
     state_root: Option<&Path>,
 ) -> (PathBuf, Vec<String>) {
     let program = if matches!(dialect, StatefulDialect::PiRpc) {
@@ -987,10 +988,12 @@ pub(super) fn stateful_command(
                 )
             })
     };
-    let mut args = if resolved.profile.command_args.is_empty() {
-        dialect.default_args_for_program(&program, effective_native_web_search)
-    } else {
+    let mut args = if !resolved.profile.command_args.is_empty() {
         resolved.profile.command_args.clone()
+    } else if dialect == StatefulDialect::CodeBuddyAcp && use_loopback_mcp {
+        liftgate_provider_stateful::codebuddy::codebuddy_mcp_args()
+    } else {
+        dialect.default_args_for_program(&program, effective_native_web_search)
     };
     if resolved.profile.command_args.is_empty()
         && matches!(dialect, StatefulDialect::CodexAppServer)

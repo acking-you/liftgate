@@ -216,6 +216,7 @@ where
 
 pub(super) async fn pump_acp_turn_stream<F, Fut>(
     peer: &StdioRpcPeer,
+    mut codebuddy: Option<&mut crate::codebuddy::McpTurn>,
     custom_names: &HashSet<String>,
     mut prompt_rx: oneshot::Receiver<Result<Value, StatefulRpcError>>,
     events_tx: &mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
@@ -243,23 +244,21 @@ where
                     });
                 }
             }
-            maybe_msg = peer.next_inbound() => {
-                let Some(msg) = maybe_msg else {
-                    let prompt_res = prompt_rx
-                        .await
-                        .map_err(|_| StatefulRpcError::ChannelClosed)?
-                        .map_err(acp_prompt_error)?;
-                    let stop_reason = prompt_res
-                        .get("stopReason")
-                        .and_then(Value::as_str)
-                        .unwrap_or("end_turn")
-                        .to_owned();
-                    let _ = events_tx
-                        .send(Ok(StatefulStreamEvent::Completed { stop_reason }))
-                        .await;
-                    return Ok(DialectTurnOutcome::CompletedIdle);
-                };
+            // If the notification stream closes first, still finish via
+            // prompt_rx below so usage and any held text are accounted for.
+            Some(msg) = peer.next_inbound() => {
                 if let Some(req_id) = msg.id {
+                    if let Some(tools) = codebuddy.as_deref_mut() {
+                        // CodeBuddy's calls arrive only via the registered MCP
+                        // endpoint. Its ACP peer may request permission for one.
+                        let reply = if msg.method == "session/request_permission" {
+                            tools.permission(&msg.params)
+                        } else {
+                            json!({"outcome":{"outcome":"cancelled"}})
+                        };
+                        peer.respond(req_id, &reply).await?;
+                        continue;
+                    }
                     if matches!(
                         msg.method.as_str(),
                         "tool/call" | "session/tool_call" | "item/tool/call"
@@ -357,14 +356,14 @@ where
                         .await;
                     continue;
                 }
-                forward_acp_notification(&msg.method, &msg.params, events_tx).await;
+                forward_acp_notification(&msg.method, &msg.params, events_tx, codebuddy.as_deref_mut()).await;
             }
             res = &mut prompt_rx => {
                 let prompt_res = res
                     .map_err(|_| StatefulRpcError::ChannelClosed)?
                     .map_err(acp_prompt_error)?;
                 while let Some(msg) = peer.try_next_inbound().await {
-                    forward_acp_notification(&msg.method, &msg.params, events_tx).await;
+                    forward_acp_notification(&msg.method, &msg.params, events_tx, codebuddy.as_deref_mut()).await;
                 }
                 let res_usage_val = prompt_res
                     .get("usage")
@@ -382,6 +381,16 @@ where
                     .and_then(Value::as_str)
                     .unwrap_or("end_turn")
                     .to_owned();
+                if let Some(tools) = codebuddy.as_deref_mut() {
+                    let tail = tools.tail();
+                    if !tail.is_empty() {
+                        let _ = events_tx.send(Ok(StatefulStreamEvent::TextDelta(tail))).await;
+                    }
+                    if let Some(correction) = tools.correction(&stop_reason)? {
+                        prompt_rx = peer.start_request("session/prompt", &correction).await?;
+                        continue;
+                    }
+                }
                 let _ = events_tx
                     .send(Ok(StatefulStreamEvent::Completed { stop_reason }))
                     .await;
@@ -728,6 +737,7 @@ async fn forward_acp_notification(
     method: &str,
     params: &Value,
     events_tx: &mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
+    codebuddy: Option<&mut crate::codebuddy::McpTurn>,
 ) {
     if !matches!(
         method,
@@ -754,9 +764,12 @@ async fn forward_acp_notification(
                 .and_then(Value::as_str)
                 && !t.is_empty()
             {
-                let _ = events_tx
-                    .send(Ok(StatefulStreamEvent::TextDelta(t.to_owned())))
-                    .await;
+                let text = codebuddy.map_or_else(|| t.to_owned(), |tools| tools.text(t));
+                if !text.is_empty() {
+                    let _ = events_tx
+                        .send(Ok(StatefulStreamEvent::TextDelta(text)))
+                        .await;
+                }
             }
         }
         "agent_thought_chunk" => {
@@ -790,6 +803,12 @@ async fn forward_acp_notification(
         }
         // Grok fills in `kind: fetch` / `variant: WebFetch` only on a later `tool_call_update`.
         "tool_call" | "tool_call_update" => {
+            if let Some(tools) = codebuddy
+                && kind == "tool_call"
+                && upd.get("title").and_then(Value::as_str) != Some("WaitForMcpServers")
+            {
+                tools.called();
+            }
             let report = Report::from_status(
                 upd.get("status")
                     .and_then(Value::as_str)

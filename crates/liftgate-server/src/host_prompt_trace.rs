@@ -149,8 +149,8 @@ pub(crate) struct CodeBuddyTurn<'a> {
     pub(crate) has_session_prompt: bool,
 }
 
-/// CodeBuddy Code keeps its own host prompt; its built-in tools are turned off on its command
-/// line and the session prompt goes into the first prompt.
+/// CodeBuddy Code keeps its own host prompt. Its workspace tools stay off,
+/// and the session prompt goes into the first prompt.
 pub(crate) fn codebuddy_trace(turn: CodeBuddyTurn<'_>) -> ProviderHostPromptTrace {
     let mut host_components = vec!["Base instructions of CodeBuddy Code".to_owned()];
     if turn.loopback_mcp {
@@ -160,12 +160,15 @@ pub(crate) fn codebuddy_trace(turn: CodeBuddyTurn<'_>) -> ProviderHostPromptTrac
         );
     }
     let mut suppressed_or_neutralized = Vec::new();
-    let tools_off = turn
-        .args
-        .windows(2)
-        .any(|pair| pair[0] == "--tools" && pair[1].is_empty());
-    if tools_off {
+    let tools = turn.args.windows(2).find_map(|pair| match pair {
+        [flag, value] if flag == "--tools" => Some(value.as_str()),
+        _ => None,
+    });
+    if tools == Some("") {
         suppressed_or_neutralized.push("Built-in tools off (`--tools \"\"`)".to_owned());
+    } else if tools == Some(liftgate_provider_stateful::codebuddy::MCP_TOOLS) {
+        host_components.push("Eager mcp__lg__ tools and WaitForMcpServers".to_owned());
+        suppressed_or_neutralized.push("Built-in workspace tools off".to_owned());
     }
     if turn.args.iter().any(|a| a == "--strict-mcp-config") {
         suppressed_or_neutralized.push(
@@ -173,7 +176,7 @@ pub(crate) fn codebuddy_trace(turn: CodeBuddyTurn<'_>) -> ProviderHostPromptTrac
         );
     }
     suppressed_or_neutralized
-        .push("Permission prompts answered by the gateway: MCP tools only".to_owned());
+        .push("Only the lg MCP server can receive one-time tool permission".to_owned());
     ProviderHostPromptTrace {
         driver: ProviderDriverKind::CodeBuddyAcp,
         agent_name: Some("codebuddy".to_owned()),

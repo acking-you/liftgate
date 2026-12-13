@@ -118,7 +118,7 @@ If a turn settles before its reply arrives, Liftgate checks the current bot's tr
 
 The `codebuddy` instance serves a WorkBuddy or CodeBuddy plan through the official
 [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/overview) CLI in its ACP mode
-(`codebuddy --acp --tools "" --strict-mcp-config`). Install `codebuddy` on the gateway
+(`codebuddy --acp --strict-mcp-config`). Install `codebuddy` on the gateway
 host, then:
 
 ```bash
@@ -137,10 +137,15 @@ lg cx -P codebuddy                  # Codex on the model the CLI has selected
   `lg provider login codebuddy`) works too.
 - **Models.** The models the CLI lists when a session opens (at start-up, on a test and after
   a sign-in) are the instance's catalog, with the context window, vision and reasoning support
-  it gives for each; `codebuddy-default` keeps whichever model the CLI has selected.
-- **Tools.** The CLI's own tools are off; the harness's tools reach the model through
-  the gateway's loopback MCP server, and permission prompts are allowed for MCP tools
-  only.
+  it gives for each. `codebuddy-default` keeps whichever model the CLI has selected.
+  If a harness requests an unlisted alias, the completed task reports the model used by the session.
+- **Tools.** The gateway registers its loopback MCP server `lg` in `session/new`.
+  With client tools, the default launch uses `--tools 'WaitForMcpServers,NoDefer(mcp__lg__*)'`
+  for [eager MCP discovery](https://www.codebuddy.ai/docs/cli/mcp). The gateway waits
+  for `tools/list` before sending the first prompt. Permission is granted once per
+  request for `mcp__lg__*` in the same session. CodeBuddy's workspace tools stay off.
+  With no client tools the default is `--tools ""`. A printed invocation is never
+  executed. After a text-only attempt Liftgate can ask once for a native tool call.
 - **Limits and quota.** A refusal is typed: `6004` is a rate limit (`rate_limited`
   until its `resetAt`), or `quota_exhausted` when its quota says it is used up;
   `quotaExceed` is `quota_exhausted` until the cycle ends; `11140` (a restricted

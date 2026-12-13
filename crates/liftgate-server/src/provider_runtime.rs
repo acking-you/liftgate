@@ -355,6 +355,7 @@ impl ProviderProbeError {
                     },
                     StatefulRpcError::ProcessGroup(_)
                     | StatefulRpcError::ChannelClosed
+                    | StatefulRpcError::CodeBuddyMcp { .. }
                     | StatefulRpcError::OutputTooLarge { .. }
                     | StatefulRpcError::Json(_)
                     | StatefulRpcError::Rpc { .. } => "session_failed",

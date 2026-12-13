@@ -76,7 +76,7 @@ Fork 复制整个配置，并且和源实例完全一样地登录：同一个登
 ### CodeBuddy（WorkBuddy 套餐）
 
 `codebuddy` 实例通过官方 [CodeBuddy Code](https://www.codebuddy.ai/docs/cli/overview) CLI 的 ACP 模式
-（`codebuddy --acp --tools "" --strict-mcp-config`）使用 WorkBuddy 或 CodeBuddy 套餐。先在网关主机安装 `codebuddy`，然后：
+（`codebuddy --acp --strict-mcp-config`）使用 WorkBuddy 或 CodeBuddy 套餐。先在网关主机安装 `codebuddy`，然后：
 
 ```bash
 lg provider login codebuddy --cli   # CodeBuddy 自己的登录，通过 ACP 完成
@@ -89,8 +89,11 @@ lg cx -P codebuddy                  # 用 CLI 当前选中的模型跑 Codex
   登录保存在实例自己的 `CODEBUDDY_CONFIG_DIR` 和 `HOME` 中（新实例不会共用内置实例的账号），随后 CLI 能打开会话即确认登录成功。
   也可以用 `lg provider login codebuddy` 保存 `CODEBUDDY_API_KEY`。
 - **模型。** CLI 打开会话时列出的模型（网关启动、测试和登录之后）就是实例的模型目录，带有它给出的上下文窗口、
-  多模态与思考能力；`codebuddy-default` 沿用 CLI 当前选中的模型。
-- **工具。** CLI 自带的工具全部关闭；harness 的工具经网关的本地回环 MCP 服务提供给模型，权限请求只放行 MCP 工具。
+  多模态与思考能力。`codebuddy-default` 沿用 CLI 当前选中的模型。若客户端请求的别名不在列表中，任务完成后可查看会话实际使用的模型。
+- **工具。** 网关在 `session/new` 中注册本地回环 MCP 服务 `lg`。客户端提供工具时，默认以
+  `--tools 'WaitForMcpServers,NoDefer(mcp__lg__*)'` [预加载工具](https://www.codebuddy.ai/docs/cli/mcp)，
+  收到 `tools/list` 后再发送首条提示。网关只对本会话的 `mcp__lg__*` 请求逐次放行，CodeBuddy 自带的工作区工具保持关闭。
+  没有客户端工具时默认使用 `--tools ""`。网关不会执行回复里的调用文本。若模型只输出了调用标记且未调用工具，网关可在同一会话请求一次原生调用。
 - **限额与额度。** 拒绝会被分类：`6004` 是限流（`rate_limited`，到 `resetAt` 为止），额度显示已用完时为
   `quota_exhausted`；`quotaExceed` 在周期结束前都是 `quota_exhausted`；`11140`（账号受限）和 `-32000` 为
   `auth_failed`。CodeBuddy Code 读不到剩余余额，所以**套餐额度**显示最近一次拒绝报告的额度，并注明余额不可用。

@@ -541,7 +541,7 @@ pub fn build_codebuddy_acp_bridge_rules(
 ) -> String {
     const OPEN: &str = "<api_gateway_bridge_rules>\n";
     let contract = format!(
-        "- External coding harness ACP gateway contract: your built-in tools are off. The caller's tools are on MCP server `{mcp_server_name}`: call a tool these rules name `<tool>` as `mcp__{mcp_server_name}__<tool>`.\n"
+        "- Use the native MCP tools on server `{mcp_server_name}` for the caller's workspace. Each tool below is registered with the prefix `mcp__{mcp_server_name}__`. If the server is still connecting, use WaitForMcpServers. Send real tool calls with the declared arguments. Never print tool-call tags or imitate a result.\n"
     );
     match build_native_api_bridge_rules(
         capabilities,

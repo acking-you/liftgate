@@ -15,6 +15,7 @@ All notable changes to this project will be documented in this file.
 
 - The assistant reads paged history directly from the gateway, including earlier clients in the same topic. This removes the browser callback that timed out after 12 seconds ([#110](https://github.com/acking-you/liftgate/issues/110)).
 - Grok Bot accepts literal multiline Code Mode scripts on the XML fallback. It can request one format correction on the same bot before releasing any calls from a malformed batch ([#111](https://github.com/acking-you/liftgate/issues/111)).
+- CodeBuddy now loads the harness's MCP tools before the first prompt and recognizes the CLI's permission metadata. Liftgate withholds a printed MCP invocation and can ask for a native call once, without executing text as a command. Completed tasks show the model selected by the CLI.
 
 ## [0.3.32] - 2026-12-13
 

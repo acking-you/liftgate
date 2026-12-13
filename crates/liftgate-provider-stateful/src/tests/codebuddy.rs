@@ -16,16 +16,24 @@ fn spawn_codebuddy(
     let log = Arc::clone(&seen);
     tokio::spawn(async move {
         let mut lines = BufReader::new(server_read).lines();
+        let mut lg = false;
+        let mut printed = false;
+        let mut waiting = None;
         while let Ok(Some(line)) = lines.next_line().await {
             let req: Value = serde_json::from_str(&line).expect("valid rpc");
             log.lock().expect("log").push(req.clone());
             let id = req.get("id").cloned().unwrap_or(Value::Null);
             let mut out = Vec::new();
+            let mut complete = None;
             match req.get("method").and_then(Value::as_str).unwrap_or("") {
                 "initialize" => {
                     out.push(json!({"jsonrpc": "2.0", "id": id, "result": {"protocolVersion": 1}}));
                 }
                 "session/new" => {
+                    lg = req
+                        .pointer("/params/mcpServers/0/name")
+                        .and_then(Value::as_str)
+                        == Some("lg");
                     out.push(json!({
                         "jsonrpc": "2.0",
                         "method": "session/update",
@@ -105,26 +113,63 @@ fn spawn_codebuddy(
                 "session/set_model" | "session/set_config_option" => {
                     out.push(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
                 }
-                "session/prompt" => {
-                    out.push(
-                        json!({"jsonrpc": "2.0", "method": "session/update", "params": {
-                            "sessionId": "cb_1",
-                            "update": {"sessionUpdate": "agent_message_chunk",
-                                       "content": {"type": "text", "text": "hi"}}
-                        }}),
-                    );
-                    out.push(json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "session/prompt" if lg && !printed => {
+                    printed = true;
+                    for text in [
+                        "hello <too",
+                        "l_calls:6124c78e>\n<tool_call:6124c78e>mcp__",
+                        "lg__search_client_tools</tool_call:6124c78e></tool_calls:6124c78e>",
+                    ] {
+                        out.push(json!({"jsonrpc":"2.0","method":"session/update","params":{
+                            "sessionId":"cb_1","update":{"sessionUpdate":"agent_message_chunk",
+                                "content":{"type":"text","text":text}}
+                        }}));
+                    }
+                    out.push(json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}}));
+                }
+                "session/prompt" if lg => {
+                    waiting = Some(id);
+                    for (request, session, name) in [
+                        ("allow-lg", "cb_1", "mcp__lg__search_client_tools"),
+                        ("deny-session", "cb_2", "mcp__lg__search_client_tools"),
+                        ("deny-local", "cb_1", "Bash"),
+                    ] {
+                        let mut call = json!({"_meta":{"codebuddy.ai/toolName":name}});
+                        if request == "deny-local" {
+                            call["title"] = json!("mcp__lg__search_client_tools");
+                        }
+                        out.push(json!({"jsonrpc":"2.0","method":"session/request_permission",
+                            "id":request, "params":{"sessionId":session, "toolCall":call, "options":[
+                                {"kind":"allow_always","optionId":"always"},
+                                {"kind":"allow_once","optionId":"once"},
+                                {"kind":"reject_once","optionId":"deny"}
+                            ]}}));
+                    }
+                }
+                "session/prompt" => complete = Some(id),
+                _ if id == "deny-local" => complete = waiting.take(),
+                _ => {}
+            }
+            if let Some(id) = complete {
+                out.push(
+                    json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                        "sessionId": "cb_1",
+                        "update": {"sessionUpdate": "agent_message_chunk",
+                                   "content": {"type": "text", "text": "hi"}}
+                    }}),
+                );
+                out.push(
+                    json!({"jsonrpc": "2.0", "method": "session/update", "params": {
                         "sessionId": "cb_1",
                         "update": {"sessionUpdate": "usage_update",
                                    "usage": {"inputTokens": 30, "outputTokens": 5, "credit": 0.75},
                                    "_meta": {"codebuddy.ai/conversationRequestId": "req-9"}}
-                    }}));
-                    let mut answer = prompt_answer.clone();
-                    answer["jsonrpc"] = json!("2.0");
-                    answer["id"] = id;
-                    out.push(answer);
-                }
-                _ => {}
+                    }}),
+                );
+                let mut answer = prompt_answer.clone();
+                answer["jsonrpc"] = json!("2.0");
+                answer["id"] = id;
+                out.push(answer);
             }
             for msg in out {
                 if server_write
@@ -155,7 +200,8 @@ fn codebuddy_input() -> StatefulTurnInput {
 }
 
 #[tokio::test]
-async fn codebuddy_turn_sends_plain_acp_keeps_the_cli_model_and_reports_credits() {
+async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits()
+-> Result<(), StatefulRpcError> {
     let (client_stream, server_stream) = tokio::io::duplex(64 * 1024);
     let (client_read, client_write) = tokio::io::split(client_stream);
     let (server_read, server_write) = tokio::io::split(server_stream);
@@ -166,21 +212,59 @@ async fn codebuddy_turn_sends_plain_acp_keeps_the_cli_model_and_reports_credits(
     );
     let peer = StdioRpcPeer::from_io(client_read, client_write, 1024 * 1024, None);
     let (tx, mut rx) = mpsc::channel(32);
-    run_turn_on_peer(&peer, &codebuddy_input(), &tx)
-        .await
-        .expect("turn ok");
+    let mut input = codebuddy_input();
+    input
+        .mcp_servers
+        .push(liftgate_types::acp::McpServerConfig {
+            name: "lg".to_owned(),
+            transport_type: Some("http".to_owned()),
+            url: Some("http://127.0.0.1:8787/mcp/test".to_owned()),
+            headers: Some(Vec::new()),
+            command: None,
+            args: Vec::new(),
+        });
+    run_turn_on_peer(&peer, &input, &tx).await?;
     drop(tx);
     let mut events = Vec::new();
     while let Some(ev) = rx.recv().await {
-        events.push(ev.expect("ok event"));
+        events.push(ev?);
     }
-    assert!(events.contains(&StatefulStreamEvent::TextDelta("hi".to_owned())));
+    let text: String = events
+        .iter()
+        .filter_map(|ev| match ev {
+            StatefulStreamEvent::TextDelta(chunk) => Some(chunk.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(text, "hello hi");
     assert!(events.contains(&StatefulStreamEvent::Credits {
         request_id: Some("req-9".to_owned()),
         credits_milli: 750,
     }));
 
     let first_seen = seen.lock().expect("log").clone();
+    let prompts: Vec<_> = first_seen
+        .iter()
+        .filter(|r| r["method"] == "session/prompt")
+        .collect();
+    assert_eq!(prompts.len(), 2);
+    assert!(prompts.last().is_some_and(|p| {
+        let correction = p.to_string();
+        p["params"]["sessionId"] == "cb_1"
+            && !correction.contains("ping")
+            && !correction.contains("6124c78e")
+    }));
+    for (request, option) in [
+        ("allow-lg", "once"),
+        ("deny-session", "deny"),
+        ("deny-local", "deny"),
+    ] {
+        assert!(
+            first_seen
+                .iter()
+                .any(|r| r["id"] == request && r["result"]["outcome"]["optionId"] == option)
+        );
+    }
     let method = |m: &str| first_seen.iter().find(|r| r["method"] == m).cloned();
     let init = method("initialize").expect("initialize");
     assert!(
@@ -208,8 +292,7 @@ async fn codebuddy_turn_sends_plain_acp_keeps_the_cli_model_and_reports_credits(
         false,
         false,
     )
-    .await
-    .expect("session ok");
+    .await?;
     let (catalog, cli_model) = handle.codebuddy_catalog();
     assert_eq!(cli_model, Some("glm-5"));
     assert_eq!(catalog.len(), 2);
@@ -222,6 +305,7 @@ async fn codebuddy_turn_sends_plain_acp_keeps_the_cli_model_and_reports_credits(
         .expect("thought_level set");
     assert_eq!(cfg_call["params"]["configId"], "thought_level");
     assert_eq!(cfg_call["params"]["value"], "high");
+    Ok(())
 }
 
 #[tokio::test]

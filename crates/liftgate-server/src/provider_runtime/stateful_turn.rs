@@ -46,10 +46,17 @@ pub(super) fn execute_stateful_dialect_turn(
     let effective_native_web_search =
         (req.enable_native_web_search || req.enable_native_web_fetch || codex_hosted_web)
             && resolved.capabilities.supports_native_web_search;
+    // CodeBuddy needs the loopback catalog even when the optional agy
+    // bridge is disabled. Its own workspace tools stay off.
+    let mcp_enabled =
+        cfg.mcp_tool_bridge.load(Ordering::Relaxed) || dialect == StatefulDialect::CodeBuddyAcp;
+    let use_loopback_mcp =
+        dialect.is_acp() && !req.client_tools.is_empty() && mcp_enabled && cfg.mcp_server.is_some();
     let (program, args) = stateful_command(
         &resolved,
         dialect,
         effective_native_web_search,
+        use_loopback_mcp,
         telemetry.provider_registry().state_root().as_deref(),
     );
     let live_catalog = telemetry
@@ -145,13 +152,6 @@ pub(super) fn execute_stateful_dialect_turn(
         TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
         TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
     };
-    // CodeBuddy sees the harness's tools only over the loopback MCP server (`--tools ""` turns its
-    // own off and it takes no dynamic tools), so the bridge toggle never leaves it without them.
-    let mcp_enabled =
-        cfg.mcp_tool_bridge.load(Ordering::Relaxed) || dialect == StatefulDialect::CodeBuddyAcp;
-    let use_loopback_mcp =
-        dialect.is_acp() && !req.client_tools.is_empty() && mcp_enabled && cfg.mcp_server.is_some();
-
     let mut noop_spill = NoopSpillSink;
     let mut fresh_mcp_catalog: Option<McpSessionCatalog> = None;
     let mut dynamic_catalog: Option<McpSessionCatalog> = None;
@@ -363,7 +363,13 @@ pub(super) fn execute_stateful_dialect_turn(
             .unwrap_or_default()
             .iter()
             .map(String::as_str)
-            .chain(use_loopback_mcp.then_some(crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS))
+            .chain(
+                use_loopback_mcp.then_some(if dialect == StatefulDialect::CodeBuddyAcp {
+                    crate::mcp_bridge::CODEBUDDY_MCP_INSTRUCTIONS
+                } else {
+                    crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS
+                }),
+            )
     };
     if task_guard.captures_context() {
         let catalog = fresh_mcp_catalog.as_ref().or(dynamic_catalog.as_ref());
@@ -1018,11 +1024,15 @@ pub(super) fn execute_stateful_dialect_turn(
             }
             fin.session.turn_count = fin.session.turn_count.saturating_add(1);
             final_turn_index = fin.session.turn_count;
-            task_guard.bind_session(
-                &fin.session.session_label,
-                fin.reused,
-                resolved_model_worker.as_str(),
-            );
+            // The requested model may be a harness alias absent from the
+            // CodeBuddy catalog. Record the model the session actually used.
+            let selected = fin.session.handle.active_model();
+            let served = if dialect == StatefulDialect::CodeBuddyAcp && !selected.is_empty() {
+                selected
+            } else {
+                resolved_model_worker.as_str()
+            };
+            task_guard.bind_session(&fin.session.session_label, fin.reused, served);
             task_guard.set_tool_context(harness_id, orch_mode, final_turn_index);
 
             let mut pending_ids: Vec<String> = match &fin.outcome {
