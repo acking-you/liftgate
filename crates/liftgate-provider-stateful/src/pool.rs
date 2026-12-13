@@ -43,6 +43,8 @@ pub struct PooledDialectSession {
     pub turn_count: u64,
     pub last_response_id: Option<String>,
     pub pending_tool_call_ids: Vec<String>,
+    /// Bounded list of local history files issued to this live session.
+    pub history_refs: Vec<String>,
     pub suspension: DialectTurnOutcome,
     /// Opaque carrier allowing `liftgate-server` to keep `Arc<McpSessionHandle>` and parked
     /// loopback MCP `oneshot::Sender`s alive across turns without crate-cycle coupling.
@@ -96,6 +98,7 @@ impl PooledDialectSession {
             turn_count: 0,
             last_response_id: None,
             pending_tool_call_ids: Vec::new(),
+            history_refs: Vec::new(),
             suspension: DialectTurnOutcome::CompletedIdle,
             attached_state,
             created_at: now,

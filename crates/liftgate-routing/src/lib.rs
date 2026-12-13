@@ -23,11 +23,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, Rw
 
 use liftgate_route_graph::{
     CompiledGraph, ErrorClass, InstanceDirectory, RouteGraph, RouteId, RouteTrace, RoutingConfig,
+    TraceStep,
 };
 use liftgate_route_orchestrator::Health;
 use liftgate_routing_store::RoutingStore;
 use liftgate_session_registry::SessionRegistry;
 use liftgate_types::provider::ProviderId;
+use liftgate_types::telemetry::SpillEvent;
 
 pub use changeset::{
     Apply, ChangesetSummary, ChangesetView, CommitOptions, CommitOutcome, Conflict, DraftDiff,
@@ -91,7 +93,7 @@ pub struct Routing {
     pub(crate) live: RwLock<Live>,
     pub(crate) sessions: SessionRegistry,
     pub(crate) health: Health,
-    traces: Mutex<VecDeque<RetainedTrace>>,
+    traces: Mutex<TraceLog>,
     pub(crate) changesets: Mutex<BTreeMap<String, changeset::Entry>>,
     pub(crate) singles: Mutex<HashMap<ProviderId, Arc<CompiledGraph>>>,
     pub(crate) load_error: Option<String>,
@@ -111,6 +113,65 @@ pub struct Routing {
     pub(crate) commit_lock: Mutex<()>,
     listener: Mutex<Listener>,
     seq: AtomicU64,
+}
+
+/// A spill can precede the first byte (route still open) or happen on a
+/// later tool round. Protect the handoff with the same lock as the ring.
+#[derive(Debug, Default)]
+struct TraceLog {
+    kept: VecDeque<RetainedTrace>,
+    pending: VecDeque<(String, Vec<TraceStep>)>,
+}
+
+/// Keep individual decisions first. Beyond that, bound the number of extra
+/// rows by the finite kind, reason and storage enums, even across failover.
+fn append_spill(steps: &mut Vec<TraceStep>, instance: &str, event: SpillEvent) {
+    const DETAIL_LIMIT: usize = 256;
+    let mut details = 0;
+    for step in steps.iter_mut().rev() {
+        let TraceStep::Spill {
+            instance: source,
+            event: total,
+            occurrences,
+        } = step
+        else {
+            continue;
+        };
+        let Some(count) = occurrences else {
+            details += 1;
+            if details >= DETAIL_LIMIT {
+                break;
+            }
+            continue;
+        };
+        if total.kind != event.kind
+            || total.reason != event.reason
+            || total.storage != event.storage
+        {
+            continue;
+        }
+        *count = count.saturating_add(1);
+        if source != instance {
+            "*".clone_into(source);
+        }
+        total.original_bytes = total.original_bytes.saturating_add(event.original_bytes);
+        total.inline_bytes = total
+            .inline_bytes
+            .zip(event.inline_bytes)
+            .map(|(a, b)| a.saturating_add(b));
+        if total.budget_bytes != event.budget_bytes {
+            total.budget_bytes = None;
+        }
+        if total.history != event.history {
+            total.history = None;
+        }
+        return;
+    }
+    steps.push(TraceStep::Spill {
+        instance: instance.to_owned(),
+        event,
+        occurrences: (details >= DETAIL_LIMIT).then_some(1),
+    });
 }
 
 /// Kept only in the bounded in-memory ring. The launch scope is never
@@ -198,7 +259,7 @@ impl Routing {
             }),
             sessions,
             health: Health::new(),
-            traces: Mutex::new(VecDeque::new()),
+            traces: Mutex::default(),
             changesets: Mutex::new(BTreeMap::new()),
             singles: Mutex::new(HashMap::new()),
             load_error,
@@ -352,16 +413,58 @@ impl Routing {
         }
     }
 
-    pub(crate) fn push_trace(&self, launch: Option<String>, trace: RouteTrace) {
+    /// Attach a bounded context diagnostic to the exact request, across failover.
+    pub fn record_spill(&self, task: &str, instance: &str, event: SpillEvent) {
+        if task.is_empty() || task.len() > 256 || instance.len() > 256 {
+            return;
+        }
+        let mut log = lock(&self.traces);
+        if let Some(entry) = log
+            .kept
+            .iter_mut()
+            .rev()
+            .find(|e| e.trace.task.as_deref() == Some(task))
+        {
+            append_spill(&mut entry.trace.steps, instance, event);
+            let updated = entry.trace.clone();
+            drop(log);
+            self.notify_trace(&updated);
+        } else if let Some((_, events)) = log.pending.iter_mut().find(|(id, _)| id == task) {
+            append_spill(events, instance, event);
+        } else {
+            if log.pending.len() >= MAX_TRACES {
+                log.pending.pop_front();
+            }
+            let mut steps = Vec::new();
+            append_spill(&mut steps, instance, event);
+            log.pending.push_back((task.to_owned(), steps));
+        }
+    }
+
+    fn notify_trace(&self, trace: &RouteTrace) {
         let listener = lock(&self.listener).0.clone();
         if let Some(listener) = listener {
-            listener(&trace);
+            listener(trace);
         }
-        let mut traces = lock(&self.traces);
-        if traces.len() >= MAX_TRACES {
-            traces.pop_front();
+    }
+
+    pub(crate) fn push_trace(&self, launch: Option<String>, mut trace: RouteTrace) {
+        let mut log = lock(&self.traces);
+        if let Some(task) = trace.task.as_ref()
+            && let Some(i) = log.pending.iter().position(|(id, _)| id == task)
+            && let Some((_, events)) = log.pending.remove(i)
+        {
+            trace.steps.extend(events);
         }
-        traces.push_back(RetainedTrace { launch, trace });
+        if log.kept.len() >= MAX_TRACES {
+            log.kept.pop_front();
+        }
+        log.kept.push_back(RetainedTrace {
+            launch,
+            trace: trace.clone(),
+        });
+        drop(log);
+        self.notify_trace(&trace);
     }
 }
 

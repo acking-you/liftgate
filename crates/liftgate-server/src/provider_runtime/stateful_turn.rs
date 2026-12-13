@@ -93,17 +93,20 @@ pub(super) fn execute_stateful_dialect_turn(
 
     let rendered = req.render_messages_for_outbound(0, None);
     let distilled_caller_system_bytes = system_slot_bytes(&rendered);
-    let (mut sys_blocks, conv_msgs) = split_system_and_conversation_messages(
+    let (mut sys_blocks, conv_msgs, indices) = split_system_and_conversation_messages(
         &rendered,
         resolved.optimization.strip_billing_noise,
     );
     let harness_sys_block_count = sys_blocks.len();
 
-    let (full_prompt_text, full_turn_images) =
-        format_stateful_prompt_slice(&retain_outbound_media(
-            std::borrow::Cow::Borrowed(&conv_msgs),
-            &resolved.optimization,
-        ));
+    let history_spill = task_guard.history_spill(
+        cfg,
+        &provider_id_str,
+        &resolved.optimization,
+        req.auxiliary_task.is_none()
+            && !req.client_tools.is_empty()
+            && (!dialect.is_acp() || use_loopback_mcp),
+    );
 
     let data_dir = telemetry
         .provider_registry()
@@ -164,7 +167,7 @@ pub(super) fn execute_stateful_dialect_turn(
             &req.client_tools,
             VirtualizerPlanConfig {
                 session: McpSessionOptions {
-                    enable_context_spill_reader: false,
+                    enable_context_spill_reader: history_spill.is_some(),
                 },
                 target_mode: VirtualizationTargetMode::AcpLoopbackMcp,
                 budget_override: None,
@@ -197,14 +200,16 @@ pub(super) fn execute_stateful_dialect_turn(
         }
         fresh_mcp_catalog = Some(catalog);
     } else if !req.client_tools.is_empty() {
-        if resolved.optimization.tool_virtualization || resolved.optimization.code_mode_enhancements
+        if history_spill.is_some()
+            || resolved.optimization.tool_virtualization
+            || resolved.optimization.code_mode_enhancements
         {
             let cat = partition_tools_with_config(
                 proto_hint,
                 &req.client_tools,
                 VirtualizerPlanConfig {
                     session: McpSessionOptions {
-                        enable_context_spill_reader: false,
+                        enable_context_spill_reader: history_spill.is_some(),
                     },
                     target_mode: VirtualizationTargetMode::NativeApiTools,
                     budget_override: Some(VirtualizerBudget::NATIVE_PLATFORM_API),
@@ -426,14 +431,26 @@ pub(super) fn execute_stateful_dialect_turn(
             tools_fp,
         )
     };
-    let (initial_label, initial_reused, initial_turn_idx) = match &checkout {
-        StatefulCheckout::ResumedSuspended { session, .. }
-        | StatefulCheckout::WarmIdle { session, .. } => (
-            session.session_label.clone(),
-            true,
-            session.turn_count.saturating_add(1),
-        ),
-        StatefulCheckout::ColdNew => (sess_label.clone(), false, 1u64),
+    let (initial_label, initial_reused, initial_turn_idx, initial_delta) = match &checkout {
+        StatefulCheckout::ResumedSuspended {
+            session,
+            delta_start,
+        }
+        | StatefulCheckout::WarmIdle {
+            session,
+            delta_start,
+        } => {
+            if let Some(history) = &history_spill {
+                history.restore(&session.history_refs);
+            }
+            (
+                session.session_label.clone(),
+                true,
+                session.turn_count.saturating_add(1),
+                *delta_start,
+            )
+        }
+        StatefulCheckout::ColdNew => (sess_label.clone(), false, 1u64, 0),
     };
     task_guard.bind_session(&initial_label, initial_reused, resolved_model.as_str());
     task_guard.set_tool_context(harness_id, orch_mode, initial_turn_idx);
@@ -455,7 +472,7 @@ pub(super) fn execute_stateful_dialect_turn(
         raw_tool_bytes,
         forwarded_tool_count,
         forwarded_tool_bytes,
-        spill_enabled: false,
+        spill_enabled: history_spill.is_some(),
         cache_breakpoints_aligned: 0,
         zero_rtt_continuations: 0,
     };
@@ -528,7 +545,12 @@ pub(super) fn execute_stateful_dialect_turn(
         let dyn_heals = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let dyn_searches_c = Arc::clone(&dyn_searches);
         let dyn_heals_c = Arc::clone(&dyn_heals);
-        let conv_msgs_for_run = conv_msgs.clone();
+        let conv_msgs_for_run = retain_outbound_media(
+            std::borrow::Cow::Borrowed(&conv_msgs),
+            &resolved.optimization,
+        );
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        let cold_attempt = std::sync::atomic::AtomicBool::new(!initial_reused);
         let provider_id_for_run = provider_id_str.clone();
         let model_str_for_run = resolved_model_worker.as_str().to_owned();
         let effort_for_run = resolved_effort;
@@ -551,6 +573,8 @@ pub(super) fn execute_stateful_dialect_turn(
                 let tools = tools_for_peer.clone();
                 let searches = Arc::clone(&dyn_searches_c);
                 let heals = Arc::clone(&dyn_heals_c);
+                let history = history_spill.as_ref();
+                let reads = &reads;
                 async move {
                     if let Some(ref cat) = dyn_cat {
                         match cat
@@ -574,11 +598,24 @@ pub(super) fn execute_stateful_dialect_turn(
                                 }
                                 return DynamicToolDisposition::LocalReply { text, is_error };
                             }
-                            VirtualizedCallDecision::ReadContextSpill { path, .. } => {
-                                return DynamicToolDisposition::LocalReply {
-                                    text: format!("Spill file `{path}` unavailable."),
-                                    is_error: true,
-                                };
+                            VirtualizedCallDecision::ReadContextSpill {
+                                path,
+                                start_line,
+                                byte_offset,
+                                max_lines,
+                                query,
+                            } => {
+                                let (text, is_error) = liftgate_spill::read_history(
+                                    history,
+                                    &path,
+                                    start_line,
+                                    byte_offset,
+                                    max_lines,
+                                    query,
+                                )
+                                .await;
+                                reads.fetch_add(1, Ordering::Relaxed);
+                                return DynamicToolDisposition::LocalReply { text, is_error };
                             }
                             VirtualizedCallDecision::ForwardToClient { .. } => {}
                         }
@@ -602,8 +639,7 @@ pub(super) fn execute_stateful_dialect_turn(
                     &dynamic_tools,
                     &custom_names_for_run,
                     &conv_msgs_for_run,
-                    &full_prompt_text,
-                    &full_turn_images,
+                    history_spill.as_ref(),
                     enable_native_web_search,
                     is_grok_native,
                     &tools_for_peer,
@@ -614,6 +650,7 @@ pub(super) fn execute_stateful_dialect_turn(
                     &mcp_gen_tx,
                     mcp_suspend_rx,
                     &any_emitted_for_run,
+                    &cold_attempt,
                     &st_tx,
                     &mut on_tool_call,
                 ),
@@ -672,7 +709,9 @@ pub(super) fn execute_stateful_dialect_turn(
                     mcp_coalesce_deadline = None;
                     let _ = mcp_suspend_tx.send(true);
                 }
-                Ok(()) = mcp_gen_rx.changed(), if !has_mcp && !run_done => {}
+                // A dead peer may replace a still-referenced handle. Refresh
+                // the receiver on every new registration, including retries.
+                Ok(()) = mcp_gen_rx.changed(), if !run_done => {}
                 Some(incoming) = mcp_recv_fut, if has_mcp => {
                     let Some(ref handle) = cur_mcp_handle else { continue };
                     match handle.resolve_incoming_call(incoming, &req.client_tools) {
@@ -687,12 +726,14 @@ pub(super) fn execute_stateful_dialect_turn(
                             }
                             let _ = reply_tx.send(reply);
                         }
-                        ResolvedMcpIncoming::ReadContextSpill { path, reply_tx, .. } => {
+                        ResolvedMcpIncoming::ReadContextSpill { path, start_line, byte_offset, max_lines, query, reply_tx } => {
+                            let (text, is_error) = liftgate_spill::read_history(
+                                history_spill.as_ref(), &path, start_line, byte_offset, max_lines, query
+                            ).await;
+                            reads.fetch_add(1, Ordering::Relaxed);
                             let _ = reply_tx.send(McpToolCallReply {
-                                content: vec![McpContentItem::Text {
-                                    text: format!("Spill file `{path}` unavailable."),
-                                }],
-                                is_error: true,
+                                content: vec![McpContentItem::Text { text }],
+                                is_error,
                             });
                         }
                         ResolvedMcpIncoming::ForwardToClient {
@@ -913,6 +954,11 @@ pub(super) fn execute_stateful_dialect_turn(
             task_guard.set_credits_milli(credits_milli);
         }
 
+        let local_reads = reads.load(Ordering::Relaxed);
+        for _ in 0..local_reads {
+            task_guard.record_zero_rtt_spill_read();
+        }
+        zero_rtt_count = zero_rtt_count.saturating_add(local_reads);
         if let Some(err) = rpc_err {
             for _ in 0..dyn_searches.load(Ordering::Relaxed) {
                 task_guard.record_zero_rtt_search();
@@ -957,9 +1003,28 @@ pub(super) fn execute_stateful_dialect_turn(
                     message: other.to_string(),
                 },
             };
+            // A dead peer can force a cold replay before the first event.
+            let cold = cold_attempt.load(Ordering::Relaxed);
+            if cold && initial_reused {
+                task_guard.bind_session(&sess_label, false, resolved_model_worker.as_str());
+                task_guard.set_tool_context(harness_id, orch_mode, 1);
+            }
             task_guard.fail_with_context(
                 acp_err.to_string(),
-                Some(TurnCompletionDiagnostics::for_failure(&req, None)),
+                Some(TurnCompletionDiagnostics {
+                    delta_start_index: if cold {
+                        0
+                    } else {
+                        indices.delta(initial_delta)
+                    },
+                    session_turn_index: if cold { 1 } else { initial_turn_idx },
+                    routing_strategy: if cold {
+                        LowCacheRoutingStrategy::ColdNewSession
+                    } else {
+                        LowCacheRoutingStrategy::PrefixHash
+                    },
+                    ..TurnCompletionDiagnostics::for_failure(&req, None)
+                }),
             );
             let _ = events_tx.send(TurnEvent::Failed(Arc::new(acp_err))).await;
             return;
@@ -1062,6 +1127,9 @@ pub(super) fn execute_stateful_dialect_turn(
                     parked_calls: parked_mcp_calls,
                 }) as Box<dyn std::any::Any + Send + Sync>
             });
+            if let Some(history) = &history_spill {
+                fin.session.history_refs = history.references();
+            }
             fin.session.tools_fingerprint = tools_fp;
             fin.session.last_response_id = Some(response_id_for_store);
             fin.session.pending_tool_call_ids = pending_ids;
@@ -1102,7 +1170,7 @@ pub(super) fn execute_stateful_dialect_turn(
         ));
         let diag = TurnCompletionDiagnostics {
             routing_strategy: final_routing_strategy,
-            delta_start_index: final_delta_start,
+            delta_start_index: indices.delta(final_delta_start),
             session_turn_index: final_turn_index,
             session_idle_ms: final_idle_ms,
             previous_session_context_tokens: 0,

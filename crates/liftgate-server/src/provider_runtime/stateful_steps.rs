@@ -155,9 +155,42 @@ fn is_retryable_dead_peer_error(err: &StatefulRpcError) -> bool {
     )
 }
 
-pub(super) fn format_stateful_prompt_slice(
+async fn format_stateful_prompt_slice(
     msgs: &[CanonicalMessage],
-) -> (String, Vec<StatefulInputImage>) {
+    start: usize,
+    history: Option<&liftgate_spill::HistorySpill>,
+) -> Result<(String, Vec<StatefulInputImage>), StatefulRpcError> {
+    let (text, images, ends) = render_stateful_prompt(msgs, history.is_some());
+    let Some(history) = history else {
+        return Ok((text, images));
+    };
+    let scope = if start == 0 {
+        liftgate_spill::HistoryScope::ColdReplay
+    } else {
+        liftgate_spill::HistoryScope::WarmDelta
+    };
+    let text = history
+        .fit(text, ends, start, usize::MAX, scope)
+        .await
+        .map_err(history_error)?;
+    Ok((text, images))
+}
+
+fn history_error(err: liftgate_spill::HistoryError) -> StatefulRpcError {
+    StatefulRpcError::Rpc {
+        code: -32000,
+        message: err.to_string(),
+    }
+}
+
+fn render_stateful_prompt(
+    msgs: &[CanonicalMessage],
+    lossless: bool,
+) -> (
+    String,
+    Vec<StatefulInputImage>,
+    Vec<liftgate_spill::MessageEnd>,
+) {
     let mut turn_images: Vec<StatefulInputImage> = Vec::new();
     if let [single] = msgs
         && single.role == CanonicalRole::User
@@ -183,10 +216,16 @@ pub(super) fn format_stateful_prompt_slice(
                 _ => {}
             }
         }
-        return (text_blocks.join("\n\n"), turn_images);
+        let text = text_blocks.join("\n\n");
+        let end = liftgate_spill::MessageEnd {
+            end: text.len(),
+            role: single.role,
+        };
+        return (text, turn_images, vec![end]);
     }
 
     let mut prompt_buf = String::with_capacity(1024);
+    let mut ends = Vec::with_capacity(msgs.len());
     let mut call_args_by_id: HashMap<&str, &str> = HashMap::new();
     for m in msgs {
         let tag = match m.role {
@@ -214,6 +253,7 @@ pub(super) fn format_stateful_prompt_slice(
                     let rendered_args: std::borrow::Cow<'_, str> = if (name
                         .eq_ignore_ascii_case("apply_patch")
                         || name.eq_ignore_ascii_case("patch"))
+                        && !lossless
                         && arguments.len() > 1_024
                     {
                         std::borrow::Cow::Owned(format!(
@@ -258,8 +298,12 @@ pub(super) fn format_stateful_prompt_slice(
                 }
             }
         }
+        ends.push(liftgate_spill::MessageEnd {
+            end: prompt_buf.len(),
+            role: m.role,
+        });
     }
-    (prompt_buf, turn_images)
+    (prompt_buf, turn_images, ends)
 }
 
 fn extract_resumed_tool_outputs(
@@ -332,8 +376,7 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     dynamic_tools: &[StatefulClientToolSpec],
     custom_tool_names: &std::collections::HashSet<String>,
     conv_msgs: &[CanonicalMessage],
-    full_prompt_text: &str,
-    full_turn_images: &[StatefulInputImage],
+    history: Option<&liftgate_spill::HistorySpill>,
     enable_native_web_search: bool,
     is_grok_native: bool,
     active_client_tools: &[CanonicalToolSpec],
@@ -344,6 +387,7 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     mcp_gen_tx: &watch::Sender<u64>,
     mut external_mcp_suspend: watch::Receiver<bool>,
     any_client_event_emitted: &std::sync::atomic::AtomicBool,
+    cold_attempt: &std::sync::atomic::AtomicBool,
     st_tx: &mpsc::Sender<Result<StatefulStreamEvent, StatefulRpcError>>,
     on_tool_call: &mut F,
 ) -> Result<StatefulStepCompletion, StatefulRpcError>
@@ -367,7 +411,10 @@ where
             let idle_ms =
                 u64::try_from(session.last_active.elapsed().as_millis()).unwrap_or(u64::MAX);
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
-            let (tool_outputs, mut trailing_note) = extract_resumed_tool_outputs(delta_slice);
+            let replies = liftgate_spill::fit_replies(history, delta_slice, delta_start)
+                .await
+                .map_err(history_error)?;
+            let (tool_outputs, mut trailing_note) = extract_resumed_tool_outputs(&replies);
 
             if let Some(attached) = session
                 .attached_state
@@ -476,7 +523,8 @@ where
             }
 
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
-            let (delta_text, delta_images) = format_stateful_prompt_slice(delta_slice);
+            let (delta_text, delta_images) =
+                format_stateful_prompt_slice(delta_slice, delta_start, history).await?;
             match execute_session_turn_step(
                 &session.peer,
                 &mut session.handle,
@@ -516,6 +564,13 @@ where
         StatefulCheckout::ColdNew => {}
     }
 
+    // Render cold history only when a new process will actually receive it.
+    cold_attempt.store(true, Ordering::Relaxed);
+    if let Some(history) = history {
+        history.restore(&[]);
+    }
+    let (full_prompt_text, full_turn_images) =
+        format_stateful_prompt_slice(conv_msgs, 0, history).await?;
     let mut mcp_servers = Vec::new();
     let mut codebuddy_catalog = None;
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
@@ -546,8 +601,8 @@ where
         model: model.to_owned(),
         effort,
         system_instructions: system_instructions.map(str::to_owned),
-        prompt_text: full_prompt_text.to_owned(),
-        images: full_turn_images.to_vec(),
+        prompt_text: full_prompt_text,
+        images: full_turn_images,
         cwd: spawn_cfg.cwd.clone(),
         mcp_servers,
         dynamic_tools: dynamic_tools.to_vec(),
@@ -599,8 +654,8 @@ where
         model,
         effort,
         system_instructions,
-        full_prompt_text,
-        full_turn_images,
+        &turn_input.prompt_text,
+        &turn_input.images,
         st_tx,
         &mut external_mcp_suspend,
         on_tool_call,

@@ -92,7 +92,9 @@ pub(crate) async fn drive(
     cancel: CancellationToken,
 ) {
     // XML tool calls are parsed only where the bot has no `lg` plugin to call.
-    let xml = (!turn.native_chat && !turn.native_mcp && !turn.tools.is_empty())
+    // A warm bot can remember a catalog withdrawn on this turn. Keep
+    // filtering its stale calls even after the last tool was removed.
+    let xml = (!turn.native_chat && !turn.native_mcp && (!turn.tools.is_empty() || turn.turns > 0))
         .then(|| IncrementalToolParser::new(&prompt::xml_nonce(&turn.session_id), true));
     let mut driver = Driver {
         highest_seq: turn.transcript.seq,
@@ -130,7 +132,7 @@ pub(crate) async fn drive(
     driver.worker.unregister(&driver.route);
     let last = match outcome {
         Ok(reason) => {
-            driver.commit();
+            driver.commit(false);
             Ok(GrokBotStreamEvent::Completed {
                 stop_reason: reason,
             })
@@ -148,6 +150,16 @@ pub(crate) async fn drive(
                     .worker
                     .interrupt(&driver.turn.agent_id, "error")
                     .await;
+            } else if matches!(err, GrokBotRuntimeError::InvalidToolBatch { .. })
+                && driver.calls.is_empty()
+                && driver.suspended.is_empty()
+                && !driver.streaming
+                && !driver.turn.previews.awaiting_tool()
+                && !driver.turn.previews.awaiting_text()
+            {
+                // The bot has the input, and the harness has run nothing. Let a
+                // retry continue here without replaying the entire transcript.
+                driver.commit(true);
             }
             Err(err)
         }
@@ -651,6 +663,10 @@ impl Driver {
                     self.emit(GrokBotStreamEvent::TextDelta(text)).await?;
                 }
                 ParsedStreamItem::ToolCall(call) => {
+                    if self.turn.tools.is_empty() {
+                        self.batch.invalid = Some("a call after the client withdrew its tools");
+                        break;
+                    }
                     self.batch.bytes = self
                         .batch
                         .bytes
@@ -660,34 +676,17 @@ impl Driver {
                         self.batch.invalid = Some("an oversized tool batch");
                         break;
                     }
-                    let args = if call.is_raw_input {
-                        Map::from_iter([("input".to_owned(), Value::String(call.arguments))])
-                    } else if let Ok(args) =
-                        serde_json::from_str::<Map<String, Value>>(&call.arguments)
-                    {
-                        args
-                    } else {
-                        self.batch.invalid = Some("non-object tool arguments");
-                        break;
-                    };
-                    if call.name == "exec" {
-                        if self.turn.tools.code_mode_exec() {
-                            match (args.get("input"), args.get("code")) {
-                                (Some(Value::String(script)), None)
-                                | (None, Some(Value::String(script)))
-                                    if !script.trim().is_empty() => {}
-                                _ => {
-                                    self.batch.invalid =
-                                        Some("an exec call without a unique script");
-                                    break;
-                                }
-                            }
-                        } else if call.is_raw_input {
-                            self.batch.invalid = Some("literal input for a function named exec");
+                    match self.turn.tools.xml_arguments(
+                        &call.name,
+                        call.arguments,
+                        call.is_raw_input,
+                    ) {
+                        Ok(args) => self.batch.calls.push((call.name, args)),
+                        Err(reason) => {
+                            self.batch.invalid = Some(reason);
                             break;
                         }
                     }
-                    self.batch.calls.push((call.name, args));
                 }
                 ParsedStreamItem::ToolCallStart { .. } | ParsedStreamItem::ToolCallDelta(_) => {}
                 ParsedStreamItem::ToolCallAborted { .. } => {
@@ -699,17 +698,48 @@ impl Driver {
     }
 
     async fn dispatch_xml(&mut self) -> Result<(), End> {
+        // Do not release a valid sibling if preflight rejects a later call.
+        let mut pending = Vec::new();
+        let mut rejected = false;
+        let mut result_bytes = 0usize;
         for (name, args) in std::mem::take(&mut self.batch).calls {
             let request_id = uuid::Uuid::new_v4().simple().to_string();
-            match self.turn.tools.evaluate(&request_id, &name, &args, None) {
+            match self
+                .guarded(self.turn.tools.evaluate(&request_id, &name, &args, None))
+                .await?
+            {
                 ToolCallOutcome::Local { result, kind } => {
                     self.emit(GrokBotStreamEvent::ZeroRttLocalTool { kind })
                         .await?;
                     let (text, is_error) = result.into_text();
+                    result_bytes = result_bytes.saturating_add(text.len() + 128);
+                    if result_bytes > prompt::MAX_MESSAGE / 2 {
+                        self.local_results.clear();
+                        self.local_results.push((
+                            format!("call_{request_id}"),
+                            "Too much local output. Request fewer calls or smaller slices."
+                                .to_owned(),
+                            true,
+                        ));
+                        rejected = true;
+                        break;
+                    }
+                    rejected |= is_error;
                     self.local_results
                         .push((format!("call_{request_id}"), text, is_error));
                 }
-                ToolCallOutcome::Client(call) => self.client_call(call).await?,
+                ToolCallOutcome::Client(call) => pending.push(call),
+            }
+        }
+        if rejected {
+            if let Some((_, text, _)) = self.local_results.last_mut() {
+                text.push_str(
+                    "\nNo client calls in this batch ran. Correct the error before retrying.",
+                );
+            }
+        } else {
+            for call in pending {
+                self.client_call(call).await?;
             }
         }
         Ok(())
@@ -753,8 +783,8 @@ impl Driver {
                 {
                     self.corrected = true;
                     self.batch = XmlBatch::default();
-                    let exec = self.turn.tools.code_mode_exec();
-                    let text = prompt::repair_calls(&self.turn.session_id, exec);
+                    let text =
+                        prompt::repair_calls(&self.turn.session_id, &self.turn.tools, reason);
                     return self.follow_up(text).await;
                 }
             }
@@ -775,11 +805,11 @@ impl Driver {
             ));
         }
         self.dispatch_xml().await?;
-        if self.local_results.is_empty()
-            || !self.calls.is_empty()
-            || self.local_rounds >= MAX_LOCAL_ROUNDS
-        {
+        if self.local_results.is_empty() || !self.calls.is_empty() {
             return Ok(Some(self.stop_reason()));
+        }
+        if self.local_rounds >= MAX_LOCAL_ROUNDS {
+            return Err(End::Failed(GrokBotRuntimeError::LocalToolLimit, false));
         }
         self.local_rounds = self.local_rounds.saturating_add(1);
         let text = prompt::local_answers(&std::mem::take(&mut self.local_results));
@@ -844,7 +874,7 @@ impl Driver {
     }
 
     /// Keeps the bot for the session's next turn (not for auxiliary turns).
-    fn commit(&mut self) {
+    fn commit(&mut self, retry: bool) {
         if self.turn.ephemeral {
             return;
         }
@@ -866,13 +896,19 @@ impl Driver {
         if conversation.is_empty() {
             return;
         }
+        let retry_input = retry.then(|| {
+            (
+                conversation.len(),
+                liftgate_provider_stateful::pool::hash_conversation_prefix(&conversation),
+            )
+        });
         if !parts.is_empty() {
             conversation.push(CanonicalMessage {
                 role: CanonicalRole::Assistant,
                 parts,
             });
         }
-        let session = WarmSession::new(
+        let mut session = WarmSession::new(
             self.turn.agent_id.clone(),
             self.turn.session_id.clone(),
             self.turn.native_mcp,
@@ -889,6 +925,13 @@ impl Driver {
             std::mem::take(&mut self.turn.previews),
             self.turn.turns.saturating_add(1),
         );
+        if let Some(history) = &self.turn.tools.history {
+            session.history_refs = history.references();
+        }
+        if retry {
+            session.retry_input = retry_input;
+            session.unsent.push_str("<client_tool_error>The previous reply was rejected. No calls from it ran. Continue the pending request using a smaller, complete tool block. Follow any new user input below.</client_tool_error>\n");
+        }
         self.worker.keep_session(session, &mut self.lease);
     }
 }

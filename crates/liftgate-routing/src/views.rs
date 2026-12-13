@@ -637,6 +637,7 @@ impl Routing {
     #[must_use]
     pub fn failed_launch_tasks(&self, launch: &str, since_ms: u64) -> Vec<String> {
         lock(&self.traces)
+            .kept
             .iter()
             .rev()
             .filter(|entry| {
@@ -656,6 +657,7 @@ impl Routing {
     #[must_use]
     pub fn traces(&self, filter: &TraceFilter) -> Vec<RouteTrace> {
         lock(&self.traces)
+            .kept
             .iter()
             .rev()
             .map(|entry| &entry.trace)
@@ -680,6 +682,7 @@ impl Routing {
     #[must_use]
     pub fn trace(&self, id: &str) -> Option<RouteTrace> {
         lock(&self.traces)
+            .kept
             .iter()
             .rev()
             .map(|entry| &entry.trace)
@@ -961,7 +964,7 @@ impl Routing {
             since_ms,
             ..FailureStats::default()
         };
-        for entry in lock(&self.traces).iter() {
+        for entry in lock(&self.traces).kept.iter() {
             let trace = &entry.trace;
             if trace.started_ms < since_ms || route.is_some_and(|r| trace.graph.id != r) {
                 continue;

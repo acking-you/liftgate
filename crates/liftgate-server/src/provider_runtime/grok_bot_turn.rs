@@ -107,28 +107,35 @@ pub(super) async fn execute_grok_bot_turn(
                 .or_else(|| detect_harness_by_tools(&client_tools))
         })
         .flatten();
+    let history_spill = task_guard.history_spill(
+        cfg,
+        &provider_id,
+        &resolved.optimization,
+        req.auxiliary_task.is_none() && !client_tools.is_empty(),
+    );
     let catalog = (!client_tools.is_empty()
         && (resolved.optimization.tool_virtualization
-            || resolved.optimization.code_mode_enhancements))
-        .then(|| {
-            partition_tools_with_config(
-                match protocol {
-                    TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
-                    TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
+            || resolved.optimization.code_mode_enhancements
+            || history_spill.is_some()))
+    .then(|| {
+        partition_tools_with_config(
+            match protocol {
+                TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
+                TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
+            },
+            &client_tools,
+            VirtualizerPlanConfig {
+                session: McpSessionOptions {
+                    enable_context_spill_reader: history_spill.is_some(),
                 },
-                &client_tools,
-                VirtualizerPlanConfig {
-                    session: McpSessionOptions {
-                        enable_context_spill_reader: false,
-                    },
-                    target_mode: VirtualizationTargetMode::NativeApiTools,
-                    budget_override: Some(VirtualizerBudget::NATIVE_PLATFORM_API),
-                    disable_virtualization: !resolved.optimization.tool_virtualization,
-                    disable_code_mode_enhancements: !resolved.optimization.code_mode_enhancements,
-                },
-                &mut NoopSpillSink,
-            )
-        });
+                target_mode: VirtualizationTargetMode::NativeApiTools,
+                budget_override: Some(VirtualizerBudget::NATIVE_PLATFORM_API),
+                disable_virtualization: !resolved.optimization.tool_virtualization,
+                disable_code_mode_enhancements: !resolved.optimization.code_mode_enhancements,
+            },
+            &mut NoopSpillSink,
+        )
+    });
     let (forwarded_tool_count, forwarded_tool_bytes) = catalog.as_ref().map_or(
         (client_tools.len(), estimate_raw_tool_bytes(&client_tools)),
         |c| (c.wire_tools.len(), c.wire_tool_bytes),
@@ -149,7 +156,7 @@ pub(super) async fn execute_grok_bot_turn(
         req.render_messages_for_outbound(0, None)
     };
     let distilled_caller_system_bytes = system_slot_bytes(&rendered);
-    let (mut sys_blocks, conv_msgs) = split_system_and_conversation_messages(
+    let (mut sys_blocks, conv_msgs, indices) = split_system_and_conversation_messages(
         &rendered,
         resolved.optimization.strip_billing_noise,
     );
@@ -207,7 +214,7 @@ pub(super) async fn execute_grok_bot_turn(
             raw_tool_bytes,
             forwarded_tool_count,
             forwarded_tool_bytes,
-            spill_enabled: false,
+            spill_enabled: history_spill.is_some(),
             cache_breakpoints_aligned: 0,
             zero_rtt_continuations: 0,
         });
@@ -231,6 +238,7 @@ pub(super) async fn execute_grok_bot_turn(
         anthropic_tool_ids: anthropic,
         client_tools: client_tools.clone(),
         virtualized_catalog: catalog,
+        history_spill,
         native_chat,
         ephemeral: req.auxiliary_task.is_some(),
         timeout: Duration::from_secs(timeout_secs),
@@ -241,14 +249,23 @@ pub(super) async fn execute_grok_bot_turn(
         .await
     {
         Ok(stream) => stream,
-        Err(err) => {
+        Err(start_error) => {
             let err = GatewayError::Acp {
-                source: grok_bot_acp_error(&err, &model, timeout_secs),
+                source: grok_bot_acp_error(&start_error.source, &model, timeout_secs),
             };
-            task_guard.fail_with_context(
-                err.client_message(),
-                Some(TurnCompletionDiagnostics::for_failure(&req, None)),
-            );
+            let mut context = TurnCompletionDiagnostics::for_failure(&req, None);
+            if let Some(warm) = start_error.warm {
+                task_guard.bind_session(
+                    &format!("grok-bot:{provider_id}:{}", warm.session_id),
+                    true,
+                    &model,
+                );
+                task_guard.set_tool_context(harness_id, orch_mode, warm.turn_index);
+                context.routing_strategy = LowCacheRoutingStrategy::PrefixHash;
+                context.delta_start_index = indices.delta(warm.delta_start_index);
+                context.session_turn_index = warm.turn_index;
+            }
+            task_guard.fail_with_context(err.client_message(), Some(context));
             return Err(err);
         }
     };
@@ -343,7 +360,7 @@ pub(super) async fn execute_grok_bot_turn(
                     LocalReplyKind::PreflightError | LocalReplyKind::DisabledTool => {
                         task_guard.record_zero_rtt_preflight_heal();
                     }
-                    LocalReplyKind::SpillRead => {}
+                    LocalReplyKind::SpillRead => task_guard.record_zero_rtt_spill_read(),
                 },
                 Some(Ok(GrokBotStreamEvent::Completed { stop_reason })) => break Ok(stop_reason),
                 Some(Err(err)) => {
@@ -362,7 +379,16 @@ pub(super) async fn execute_grok_bot_turn(
             Err(err) => {
                 task_guard.fail_with_context(
                     err.to_string(),
-                    Some(TurnCompletionDiagnostics::for_failure(&req, None)),
+                    Some(TurnCompletionDiagnostics {
+                        routing_strategy: if stream.reused_warm_session {
+                            LowCacheRoutingStrategy::PrefixHash
+                        } else {
+                            LowCacheRoutingStrategy::ColdNewSession
+                        },
+                        delta_start_index: indices.delta(stream.delta_start_index),
+                        session_turn_index: stream.turn_index,
+                        ..TurnCompletionDiagnostics::for_failure(&req, None)
+                    }),
                 );
                 let _ = events_tx.send(TurnEvent::Failed(Arc::new(err))).await;
                 return;
@@ -404,7 +430,7 @@ pub(super) async fn execute_grok_bot_turn(
             } else {
                 LowCacheRoutingStrategy::ColdNewSession
             },
-            delta_start_index: stream.delta_start_index,
+            delta_start_index: indices.delta(stream.delta_start_index),
             session_turn_index: stream.turn_index,
             session_idle_ms: None,
             previous_session_context_tokens: 0,

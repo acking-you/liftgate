@@ -1022,9 +1022,9 @@ impl ProviderCapabilities {
 
     /// Effective tool-result spill byte threshold after applying `policy`.
     ///
-    /// Left automatic (`None`), only a provider with a per-turn input limit (`agy acp`) spills;
-    /// stateless HTTP APIs forward tool output whole unless the policy sets `Some(true)`, and the
-    /// other stateful CLIs never spill.
+    /// A per-result limit applies automatically on agy ACP and optionally on
+    /// stateless HTTP. Other stateful sessions budget the entire batch of
+    /// history and replies separately when they have a local history reader.
     #[must_use]
     pub const fn effective_spill_limit(&self, policy: &OptimizationPolicy) -> Option<NonZeroUsize> {
         match policy.spill_truncation {
@@ -1116,7 +1116,8 @@ pub struct OptimizationPolicy {
     pub tool_virtualization: bool,
     pub code_mode_enhancements: bool,
     pub strip_billing_noise: bool,
-    /// `None` = follow `ProviderCapabilities` (`Some` on `agy acp`, `None` on native Platform APIs).
+    /// `None` selects the driver default, including large history bursts on
+    /// tool-enabled stateful sessions. Passthrough opts out by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spill_truncation: Option<bool>,
     /// Forward only the most recent images (and other media) of a conversation; older ones are

@@ -131,6 +131,14 @@ pub enum TraceStep {
         first_byte_ms: Option<u64>,
         elapsed_ms: u64,
     },
+    /// A context budget decision, without request text, tool input or file names.
+    Spill {
+        instance: String,
+        event: liftgate_types::telemetry::SpillEvent,
+        /// Present on overflow groups. Original and inline byte counts are totals.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occurrences: Option<u64>,
+    },
     /// A failed request moved on.
     Failover {
         /// The pool or chain that took it over.

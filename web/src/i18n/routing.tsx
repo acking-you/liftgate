@@ -1,4 +1,49 @@
-import type { ErrorClass } from "@/types/routing";
+import type { ErrorClass, SpillEvent } from "@/types/routing";
+
+function spillStep(inst: string, e: SpillEvent, zh: boolean, additional?: number): string {
+  const kind = (zh
+    ? { history: "对话历史", tool_result: "工具结果", tool_catalog: "工具目录", instructions: "系统指令", context: "上下文" }
+    : { history: "History", tool_result: "Tool result", tool_catalog: "Tool catalog", instructions: "Instructions", context: "Context" }
+  )[e.kind] ?? e.kind;
+  const why = (zh
+    ? {
+        byte_limit: "超过字节上限", message_limit: "超过消息条数上限", both_limits: "消息条数和字节数均超限",
+        prompt_budget: "超出本轮提示预算", archive_budget: "超出历史保留预算", schema_budget: "超出工具定义预算",
+        instruction_examples: "指令过长，已省略示例或注释", catalog_compaction: "已压缩工具描述或参数定义",
+        instructions_budget: "超出指令预算", tool_result_budget: "超出工具结果预算",
+      }
+    : {
+        byte_limit: "byte limit exceeded", message_limit: "message count exceeded", both_limits: "byte and message limits exceeded",
+        prompt_budget: "prompt budget exceeded", archive_budget: "history budget exceeded", schema_budget: "tool schema budget exceeded",
+        instruction_examples: "examples or commentary omitted", catalog_compaction: "tool descriptions or schemas compacted",
+        instructions_budget: "instruction budget exceeded", tool_result_budget: "tool result budget exceeded",
+      }
+  )[e.reason] ?? e.reason;
+  const storage = (zh
+    ? { created: "已存到本机", reused: "复用已有文件", failed: "转存失败", memory: "本轮内存" }
+    : { created: "saved locally", reused: "reused file", failed: "save failed", memory: "in memory for this turn" }
+  )[e.storage] ?? e.storage;
+  const h = e.history;
+  const scope = h && (zh
+    ? { cold_replay: "新会话重放", warm_delta: "会话增量", tool_reply: "工具回传" }
+    : { cold_replay: "cold replay", warm_delta: "warm delta", tool_reply: "tool reply" }
+  )[h.scope];
+  const source = inst === "*" ? (zh ? "多个实例" : "Multiple instances") : inst;
+  const parts = [source, zh ? `${kind}转存` : `${kind} spill`, scope, why];
+  if (additional != null) parts.push(zh ? `另有 ${additional} 次，按总量显示` : `${additional} additional ${additional === 1 ? "spill" : "spills"}, totals shown`);
+  if (h) {
+    const count = h.last - h.first + 1;
+    if (count === 1) parts.push(zh ? `第 ${h.first} 条` : `message #${h.first}`);
+    else parts.push(zh ? `第 ${h.first}–${h.last} 条（共 ${count} 条，上限 ${h.message_limit} 条）` : `#${h.first}–${h.last} (${count} messages, limit ${h.message_limit})`);
+  }
+  const bytes = (n: number) => `${n.toLocaleString(zh ? "zh-CN" : "en-US")} B`;
+  parts.push(`${zh ? "原文" : "original"} ${bytes(e.original_bytes)}`);
+  if (e.budget_bytes != null) parts.push(`${zh ? "预算" : "budget"} ${bytes(e.budget_bytes)}`);
+  if (e.inline_bytes != null) parts.push(`${zh ? "内联" : "inline"} ${bytes(e.inline_bytes)}`);
+  if (h?.inline_from != null) parts.push(zh ? `完整保留第 ${h.inline_from}–${h.last} 条` : `kept #${h.inline_from}–${h.last} in full`);
+  else if (h && e.storage !== "failed") parts.push(zh ? "保留首尾摘录" : "kept head and tail excerpts");
+  return [...parts, storage].filter(Boolean).join(" · ");
+}
 
 const classesZh: Record<ErrorClass, string> = {
   quota_exhausted: "额度用尽",
@@ -491,6 +536,7 @@ const zh = {
       unavailable: "无可用成员",
       unknown: "未知",
     } as Record<string, string>,
+    spill: (inst: string, event: SpillEvent, count?: number) => spillStep(inst, event, true, count),
     attemptOk: (inst: string, ms: number) => `${inst}：${ms} 毫秒后收到首字节`,
     attemptFailed: (inst: string, err: string, ms: number) => `${inst}：${err}（${ms} 毫秒）`,
     failover: (node: string, err: string, to: string, via: string) => `${node}：${err} → 转到 ${to}（${via}）`,
@@ -972,6 +1018,7 @@ const en: RoutingMessages = {
       unavailable: "nothing available",
       unknown: "unknown",
     },
+    spill: (inst, event, count) => spillStep(inst, event, false, count),
     attemptOk: (inst, ms) => `${inst}: first byte after ${ms} ms`,
     attemptFailed: (inst, err, ms) => `${inst}: ${err} (${ms} ms)`,
     failover: (node, err, to, via) => `${node}: ${err} → moved to ${to} (${via})`,

@@ -60,7 +60,7 @@ impl GrokBotInstancePool {
         &self,
         cfg: &GrokBotInstanceConfig,
         turn: GrokBotTurnRequest,
-    ) -> Result<GrokBotTurnStream, GrokBotRuntimeError> {
+    ) -> Result<GrokBotTurnStream, crate::GrokBotStartError> {
         self.worker(cfg).execute_turn(turn).await
     }
 

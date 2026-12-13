@@ -389,3 +389,115 @@ pub struct ContextCaptureDetailResponse {
     pub record: ContextCaptureRecord,
     pub payload: FullContextPayload,
 }
+
+/// One budget decision. Never carries payloads, caller-provided names, paths or tool arguments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpillEvent {
+    pub kind: SpillKind,
+    pub reason: SpillReason,
+    pub storage: SpillStorage,
+    pub original_bytes: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<HistoryRange>,
+}
+
+/// Inclusive, one-based conversation positions, excluding the system prompt.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryRange {
+    pub scope: HistoryScope,
+    pub first: usize,
+    pub last: usize,
+    pub message_limit: usize,
+    /// First message kept whole. None when even the newest one needed an excerpt.
+    pub inline_from: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryScope {
+    ColdReplay,
+    WarmDelta,
+    ToolReply,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpillKind {
+    History,
+    ToolResult,
+    ToolCatalog,
+    Instructions,
+    Context,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpillReason {
+    ByteLimit,
+    MessageLimit,
+    BothLimits,
+    PromptBudget,
+    ArchiveBudget,
+    SchemaBudget,
+    InstructionsBudget,
+    ToolResultBudget,
+    InstructionExamples,
+    CatalogCompaction,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpillStorage {
+    Created,
+    Reused,
+    Failed,
+    Memory,
+    #[serde(other)]
+    Unknown,
+}
+
+impl SpillEvent {
+    /// Normalize the ACP prompt planner's internal labels before they reach a trace.
+    #[must_use]
+    pub fn context(label: &str, original_bytes: usize) -> Self {
+        let (kind, reason) = if matches!(
+            label,
+            "archival turn"
+                | "archival conversation history"
+                | "omitted archival turns"
+                | "archival message text"
+                | "archival tool call arguments"
+        ) {
+            (SpillKind::History, SpillReason::ArchiveBudget)
+        } else if label == "client tools catalog" {
+            (SpillKind::ToolCatalog, SpillReason::CatalogCompaction)
+        } else if label.ends_with("instructions") && !label.starts_with("tool_result:") {
+            (SpillKind::Instructions, SpillReason::InstructionsBudget)
+        } else if label.contains("output") || label.contains("result") {
+            (SpillKind::ToolResult, SpillReason::ToolResultBudget)
+        } else if label.contains("tool") || label.contains("schema") || label.contains("catalog") {
+            (SpillKind::ToolCatalog, SpillReason::SchemaBudget)
+        } else {
+            (SpillKind::Context, SpillReason::PromptBudget)
+        };
+        Self {
+            kind,
+            reason,
+            storage: SpillStorage::Failed,
+            original_bytes,
+            budget_bytes: None,
+            inline_bytes: None,
+            history: None,
+        }
+    }
+}

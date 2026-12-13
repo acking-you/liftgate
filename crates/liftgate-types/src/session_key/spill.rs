@@ -11,6 +11,11 @@ use sha2::{Digest, Sha256};
 pub trait TruncationSpillSink {
     fn spill_truncated_content(&mut self, kind_label: &str, full_content: &str) -> Option<String>;
 
+    /// Report the exact allocation when the planner clipped to a byte budget.
+    fn spill_for_budget(&mut self, kind: &str, text: &str, _budget: usize) -> Option<String> {
+        self.spill_truncated_content(kind, text)
+    }
+
     /// Stages the excerpt that replaced a persisted tool result; a later budget pass that rewrites
     /// the excerpt again discards it.
     fn record_spilled_tool_result(&mut self, _call_id: &str, _forwarded: &str) {}
@@ -45,6 +50,10 @@ impl TruncationSpillSink for NoopSpillSink {
 }
 
 impl<S: TruncationSpillSink + ?Sized> TruncationSpillSink for &mut S {
+    fn spill_for_budget(&mut self, kind: &str, text: &str, budget: usize) -> Option<String> {
+        (**self).spill_for_budget(kind, text, budget)
+    }
+
     fn spill_truncated_content(&mut self, kind_label: &str, full_content: &str) -> Option<String> {
         (**self).spill_truncated_content(kind_label, full_content)
     }
@@ -63,6 +72,11 @@ impl<S: TruncationSpillSink + ?Sized> TruncationSpillSink for &mut S {
 }
 
 impl<S: TruncationSpillSink> TruncationSpillSink for Option<S> {
+    fn spill_for_budget(&mut self, kind: &str, text: &str, budget: usize) -> Option<String> {
+        self.as_mut()
+            .and_then(|sink| sink.spill_for_budget(kind, text, budget))
+    }
+
     fn spill_truncated_content(&mut self, kind_label: &str, full_content: &str) -> Option<String> {
         self.as_mut()
             .and_then(|inner| inner.spill_truncated_content(kind_label, full_content))
@@ -570,7 +584,7 @@ pub(super) fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
     }
     let spilled_path = pre_spilled_path
         .map(str::to_owned)
-        .or_else(|| spill.spill_truncated_content(kind_label, full_source_for_spill));
+        .or_else(|| spill.spill_for_budget(kind_label, full_source_for_spill, max_bytes));
 
     let path_extra = spilled_path.as_deref().map_or(0, |p| p.len() * 2 + 160);
     let marker_reserve = 380usize.saturating_add(path_extra);
@@ -678,7 +692,7 @@ pub(super) fn truncate_middle_utf8_bytes_with_spill<S: TruncationSpillSink>(
     if input.len() <= max_bytes {
         return input.to_owned();
     }
-    let spilled = spill.spill_truncated_content(kind_label, input);
+    let spilled = spill.spill_for_budget(kind_label, input, max_bytes);
     truncate_middle_utf8_bytes_pre_spilled(input, max_bytes, head_num, denom, spilled.as_deref())
 }
 

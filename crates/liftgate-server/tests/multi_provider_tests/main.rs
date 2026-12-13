@@ -255,6 +255,7 @@ fn build_test_router(
     registry: ProviderRuntimeRegistry,
     capture_dir: Option<std::path::PathBuf>,
 ) -> (axum::Router, Arc<TelemetryHub>) {
+    let spill_dir = capture_dir.as_ref().map(|dir| dir.join("spills"));
     let mut ctx_cfg = ContextCaptureConfig::default();
     if let Some(dir) = capture_dir {
         ctx_cfg.enabled = true;
@@ -281,7 +282,7 @@ fn build_test_router(
         telemetry: Arc::clone(&telemetry),
         config: GatewayRuntimeConfig {
             title_model_file: None,
-            spill_dir: None,
+            spill_dir,
             settings_path: None,
             default_model: ModelId::fallback_primary().into(),
             acp_mode: AcpModeId::try_new("agent").unwrap(),

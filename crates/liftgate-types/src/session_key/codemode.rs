@@ -533,7 +533,7 @@ pub(super) fn compact_code_mode_tool_description<S: TruncationSpillSink>(
     if collapsed.len() <= max_bytes {
         if stripped_tags {
             if let Some(path) =
-                spill.spill_truncated_content("Code Mode tool declarations", raw_desc)
+                spill.spill_for_budget("Code Mode tool declarations", raw_desc, max_bytes)
             {
                 let with_note = format!(
                     "{collapsed}\n  [Full unstripped Code Mode tool description saved locally at `{path}`.]"

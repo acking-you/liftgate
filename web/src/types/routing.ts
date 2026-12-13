@@ -370,7 +370,24 @@ export interface SessionView {
 
 export type CandidateStatus = "eligible" | "cooling" | "not_ready" | "no_model" | "tried" | "zero_weight" | "unavailable" | "unknown";
 
+export interface SpillEvent {
+  kind: "history" | "tool_result" | "tool_catalog" | "instructions" | "context";
+  reason: "byte_limit" | "message_limit" | "both_limits" | "prompt_budget" | "archive_budget" | "schema_budget" | "instructions_budget" | "tool_result_budget" | "instruction_examples" | "catalog_compaction";
+  storage: "created" | "reused" | "failed" | "memory";
+  original_bytes: number;
+  budget_bytes?: number;
+  inline_bytes?: number;
+  history?: {
+    scope: "cold_replay" | "warm_delta" | "tool_reply";
+    first: number;
+    last: number;
+    message_limit: number;
+    inline_from: number | null;
+  };
+}
+
 export type TraceStep =
+  | { step: "spill"; instance: string; event: SpillEvent; occurrences?: number }
   | { step: "unknown_model"; model: string; preferred?: string; rejected: boolean }
   | { step: "stage"; node: string; stage: number; skipped?: number[] }
   | {

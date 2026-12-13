@@ -28,6 +28,7 @@ members = [
     "crates/liftgate-route-graph",
     "crates/liftgate-route-orchestrator",
     "crates/liftgate-state-file",
+    "crates/liftgate-spill",
     "crates/liftgate-session-registry",
     "crates/liftgate-routing-store",
     "crates/liftgate-routing",
@@ -79,7 +80,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.34"
+version = "0.3.35"
 edition = "2024"
 rust-version = "1.100.0"
 license = "MIT OR Apache-2.0"
@@ -115,6 +116,7 @@ liftgate-media-retention = { path = "crates/liftgate-media-retention", default-f
 liftgate-live-conversations = { path = "crates/liftgate-live-conversations", default-features = false }
 liftgate-route-graph = { path = "crates/liftgate-route-graph", default-features = false }
 liftgate-route-orchestrator = { path = "crates/liftgate-route-orchestrator", default-features = false }
+liftgate-spill = { path = "crates/liftgate-spill" }
 liftgate-state-file = { path = "crates/liftgate-state-file", default-features = false }
 liftgate-session-registry = { path = "crates/liftgate-session-registry", default-features = false }
 liftgate-routing-store = { path = "crates/liftgate-routing-store", default-features = false }

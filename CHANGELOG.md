@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.35] - 2026-12-14
+
+### Added
+
+- Grok Bot and stateful CLI sessions with a local history reader archive large replays and bursts of new messages under `spills/history/`. The model can search or page through the original messages with `read_context_spill`.
+- Routing traces in the dashboard, CLI and API explain why content spilled, how much fit and where it was stored. History traces also identify the message range and the kind of turn.
+
+### Fixed
+
+- Grok Bot handles literal multiline patches with embedded quotes. Incomplete, stale or invalid tool batches stay out of chat and cannot release sibling client calls. A settled format failure with no client dispatch can reuse the bot on retry.
+- Failed warm turns report their actual new messages. A cold replay that would exceed Grok Bot’s message limit now uses the available history budget or reports a context limit before sending.
+
 ## [0.3.34] - 2026-12-14
 
 ### Fixed
