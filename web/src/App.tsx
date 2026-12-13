@@ -204,7 +204,7 @@ export function App(): React.JSX.Element {
   const st = m.shell.status;
   const status: { tone: "ok" | "warn" | "err"; label: string; title: string } = client.demo
     ? { tone: "ok", label: st.demo, title: st.demoTitle }
-    : connectionState !== "live"
+    : connectionState !== "live" && connectionState !== "polling"
       ? {
           tone: lastError ? "err" : "warn",
           label: connectionState === "connecting" ? st.connecting : st.reconnecting,
@@ -212,7 +212,9 @@ export function App(): React.JSX.Element {
         }
       : acp && !acp.connected && (activeProvider === null || activeProvider.driver === "agy_acp")
         ? { tone: "err", label: st.acpDown, title: st.acpDownTitle }
-        : { tone: "ok", label: st.live, title: st.liveTitle };
+        : connectionState === "polling"
+          ? { tone: "ok", label: st.polling, title: st.pollingTitle }
+          : { tone: "ok", label: st.live, title: st.liveTitle };
 
   return (
     <div className="lg-shell" data-collapsed={collapsed} data-drawer={drawer}>

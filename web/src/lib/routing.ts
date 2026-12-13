@@ -46,8 +46,13 @@ export type RoutingTransport = (
   init?: { method?: string; body?: unknown; headers?: Record<string, string> },
 ) => Promise<unknown>;
 
-/** Follows a server-sent event stream: `onData` gets each `event` frame's JSON; returns a stop. */
-export type RoutingStream = (path: string, event: string, onData: (data: unknown) => void) => () => void;
+/** Follow each event's JSON and resync current state after a gap in the stream. */
+export type RoutingStream = (
+  path: string,
+  event: string,
+  onData: (data: unknown) => void,
+  onResume?: () => void,
+) => () => void;
 
 const enc = encodeURIComponent;
 
@@ -69,8 +74,8 @@ export class RoutingApi {
   }
 
   /** Routing changes as they happen (commits, drafts, settings, fragments). */
-  events(onEvent: (event: RoutingEvent) => void): () => void {
-    return this.stream ? this.stream("/api/routing/events", "routing", (data) => onEvent(data as RoutingEvent)) : () => undefined;
+  events(onEvent: (event: RoutingEvent) => void, onResume?: () => void): () => void {
+    return this.stream ? this.stream("/api/routing/events", "routing", (data) => onEvent(data as RoutingEvent), onResume) : () => undefined;
   }
 
   /** Every route trace as it is kept. */

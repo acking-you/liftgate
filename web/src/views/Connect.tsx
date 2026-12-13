@@ -143,8 +143,8 @@ function GatewayStrip({ showKey, onToggleKey, t }: { showKey: boolean; onToggleK
   const st = m.shell.status;
   const status: { tone: Tone; label: string } = client.demo
     ? { tone: "ok", label: st.demo }
-    : connectionState === "live"
-      ? { tone: "ok", label: st.live }
+    : connectionState === "live" || connectionState === "polling"
+      ? { tone: "ok", label: st[connectionState] }
       : { tone: lastError ? "err" : "warn", label: connectionState === "connecting" ? st.connecting : st.reconnecting };
   return (
     <section className="lg-card">
@@ -495,7 +495,7 @@ function SelfCheck({
   checks.push(
     client.demo
       ? { key: "gateway", label: t.gateway, tone: "ok", value: t.gatewayDemo }
-      : connectionState === "live"
+      : connectionState === "live" || connectionState === "polling"
         ? { key: "gateway", label: t.gateway, tone: "ok", value: t.gatewayLive(snapshot?.gateway_version ?? "?") }
         : {
             key: "gateway",

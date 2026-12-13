@@ -1,3 +1,4 @@
+import type { UpdateWindow } from "@/lib/liveUpdates";
 import type { Topic, Turn } from "@/lib/assistant/workspace";
 
 export type Harness = { id: string; supported: boolean };
@@ -46,6 +47,7 @@ export type FailureEntry = {
 };
 
 export type AssistantApi = {
+  watch: (start: (update: UpdateWindow) => void) => () => void;
   inspect: () => Promise<{ harnesses: Harness[] }>;
   sync: (signal: AbortSignal, revision?: string, cursor?: string) => Promise<Snapshot>;
   edit: (revision: string, edit: TopicEdit) => Promise<void>;

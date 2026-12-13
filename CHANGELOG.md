@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.34] - 2026-12-14
+
+### Fixed
+
+- The dashboard releases live connections when a tab goes into the background. If older tabs still occupy the browser's connections after an upgrade, the active tab switches to periodic refresh so pages, chat and the assistant can load. Running assistant jobs continue on the gateway.
+
 ## [0.3.33] - 2026-12-14
 
 ### Added
