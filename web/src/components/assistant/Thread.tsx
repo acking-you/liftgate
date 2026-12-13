@@ -126,7 +126,7 @@ function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: 
         {turn.github.artifact && <a className="text-accent"
           href={`https://github.com/acking-you/liftgate/issues/${turn.github.issue}/artifacts/${turn.github.artifact}`}
           target="_blank" rel="noreferrer">liftgate-diagnostics.md ↗</a>}
-        {!active && !turn.github.artifact && !turn.github.duplicate && <span>{t.noArtifact}</span>}
+        {!active && !turn.github.verified && !turn.github.duplicate && <span>{t.noArtifact}</span>}
       </div>}
       {turn.answer && <Markdown text={turn.answer} />}
       {turn.error && <Note tone="warn">{t.errors[turn.error] ?? t.errors.assistant_harness_failed}</Note>}
@@ -141,7 +141,7 @@ function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: 
           {turn.issue === "draft" && turn.answer && (
             <Button variant="ghost" size="sm" onClick={() => download("liftgate-issue.md", turn.answer)}>{t.download}</Button>
           )}
-          {issue && !turn.github && (
+          {issue && !turn.github && !turn.actions.some(({ tool }) => tool === "issue_submit") && (
             <Button variant="ghost" size="sm" onClick={() => issue(turn)} title={t.publishHint}>
               <FileText />
               {t.createIssue}

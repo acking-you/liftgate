@@ -151,9 +151,9 @@ pub enum Edit {
     },
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Running {
-    entry: Entry,
+    entry: Arc<Entry>,
     stage: String,
     #[serde(skip)]
     stop: CancellationToken,
@@ -205,7 +205,7 @@ impl State {
         let mut removed = None;
         match edit {
             Edit::Import { topics } => {
-                // Legacy browser topics never supplied server image handles.
+                // Legacy browser topics never supplied gateway-owned records.
                 if topics.is_empty()
                     || topics
                         .iter()
@@ -213,7 +213,7 @@ impl State {
                     || topics
                         .iter()
                         .flat_map(|t| &t.turns)
-                        .any(|turn| !turn.images.is_empty())
+                        .any(|turn| !turn.legacy())
                 {
                     return Err(Error::Changed);
                 }
@@ -284,7 +284,7 @@ impl State {
         }
         let gate = old.map_or_else(|| Arc::new(Mutex::new(())), |run| run.gate.clone());
         if let Some(old) = old {
-            let mut previous = old.entry.clone();
+            let mut previous = old.entry.as_ref().clone();
             previous.error = Some("steered".into());
             *target.turns.last_mut().ok_or(Error::Changed)? = Arc::new(previous);
         }
@@ -295,6 +295,9 @@ impl State {
             .any(|turn| turn.segment == Some(selection.segment) && turn.resumed.is_some());
         let continuation = target.continuation(&mut input)?;
         let mut history = History::before(target, input.source_turn, input.issue)?;
+        if input.interrupt {
+            history.continuing(target.turns.len().saturating_sub(1));
+        }
         let mut previous = None;
         let mut reused = Vec::new();
         let mut continuation_of = None;
@@ -311,7 +314,8 @@ impl State {
             "user": input.user, "preferences": input.preferences, "evidence": input.evidence,
             "earlierTurnsAvailableViaHistory": target.turns.len(), "attachedImages": input.images.len() + reused.len(),
             "continuation":previous,
-            "interruptedPreviousTurn": input.interrupt, "issue":input.issue, "source":history.target()
+            "interruptedPreviousTurn": input.interrupt, "issue":input.issue, "source":history.target(),
+            "publishingDisabled":history.filing_disabled()
         }).to_string();
         if prompt.len() > MAX_PROMPT {
             return Err(Error::Prompt);
@@ -343,7 +347,7 @@ impl State {
         let at = entry.at;
         let stop = CancellationToken::new();
         let run = Running {
-            entry,
+            entry: Arc::new(entry),
             stage: "starting".into(),
             stop: stop.clone(),
             gate: gate.clone(),
@@ -375,7 +379,7 @@ impl State {
             return Ok(()); // A steering message already replaced this run.
         }
         let run = self.running.remove(&topic).ok_or(Error::Changed)?;
-        let mut entry = run.entry;
+        let mut entry = Arc::unwrap_or_clone(run.entry);
         entry.error = if run.stop.is_cancelled() {
             Some("stopped".into())
         } else {
@@ -387,7 +391,12 @@ impl State {
             .turns
             .last_mut()
             .ok_or(Error::Changed)? = Arc::new(entry);
-        // A full disk must not strand a busy slot or hide the reply from export.
+        self.persist()
+    }
+
+    // Keep replies and returned GitHub links available in memory even if
+    // storage fills up. A later successful commit includes them.
+    fn persist(&mut self) -> Result<(), Error> {
         let result = self.book.save(&self.home, self.running.len());
         self.unsaved = result.is_err();
         self.notify();
@@ -471,49 +480,63 @@ impl Workspace {
     }
 
     pub async fn progress(&self, topic: Uuid, id: Uuid, event: Value) {
-        let receipt = event.get("issue").is_some()
-            && matches!(
-                event.get("tool").and_then(Value::as_str),
-                Some(
-                    "issue_submit"
-                        | "issue_upload"
-                        | "issue_verified"
-                        | "issue_failed"
-                        | "issue_duplicate"
-                )
-            );
-        let mut state = self.state.clone().lock_owned().await;
+        let mut state = self.state.lock().await;
         let Some(run) = state
             .running
             .get_mut(&topic)
-            .filter(|run| run.entry.id == id && (receipt || !run.stop.is_cancelled()))
+            .filter(|run| run.entry.id == id && !run.stop.is_cancelled())
         else {
             return;
         };
-        if !run.stop.is_cancelled()
-            && let Some(kind) = event.get("kind").and_then(Value::as_str)
-        {
+        if let Some(kind) = event.get("kind").and_then(Value::as_str) {
             kind.clone_into(&mut run.stage);
         }
-        run.entry.event(&event);
+        Arc::make_mut(&mut run.entry).event(&event);
         state.notify();
-        if receipt {
-            // Persist the start of a public write and any returned links on
-            // the interrupted placeholder, even if the native reply is lost.
-            let _ = tokio::task::spawn_blocking(move || {
-                let mut next = state.book.clone();
-                if let Ok(target) = next.topic(topic)
-                    && let Some(entry) = target.turns.last_mut().filter(|e| e.id == id)
-                {
-                    Arc::make_mut(entry).event(&event);
-                    let count = state.running.len();
-                    if state.commit(next, count).is_err() {
-                        state.unsaved = true;
-                    }
-                }
-            })
-            .await;
-        }
+    }
+
+    /// Record the intent before GitHub receives a write. A reply racing a
+    /// steering message still belongs to its original entry, but must never
+    /// authorize the next write once that run has been replaced or stopped.
+    pub async fn receipt(&self, topic: Uuid, id: Uuid, event: Value) -> Result<(), Error> {
+        self.transaction(move |state| {
+            let active = state
+                .running
+                .get(&topic)
+                .is_some_and(|run| run.entry.id == id && !run.stop.is_cancelled());
+            let starting = event.get("tool").and_then(Value::as_str) == Some("issue_submit");
+            if starting && !active {
+                return Err(Error::Changed);
+            }
+            let mut next = state.book.clone();
+            let turn = next
+                .topic(topic)?
+                .turns
+                .iter_mut()
+                .rev()
+                .find(|entry| entry.id == id)
+                .ok_or(Error::Changed)?;
+            Arc::make_mut(turn).event(&event);
+            let saved = if starting {
+                // Don't mark a refused write as attempted. After a public write
+                // keep its result in memory even when a later disk write fails.
+                state.commit(next, state.running.len())?;
+                Ok(())
+            } else {
+                state.book = next;
+                state.persist()
+            };
+            if let Some(run) = state
+                .running
+                .get_mut(&topic)
+                .filter(|run| run.entry.id == id)
+            {
+                Arc::make_mut(&mut run.entry).event(&event);
+            }
+            saved?;
+            if active { Ok(()) } else { Err(Error::Changed) }
+        })
+        .await
     }
 
     pub async fn stop(&self, topic: Uuid, id: Uuid) -> Result<(), Error> {
@@ -544,25 +567,27 @@ impl Workspace {
             )
             .await;
         }
-        let state = self.state.clone().lock_owned().await;
-        tokio::task::spawn_blocking(move || {
-            #[derive(Serialize)]
-            struct Snapshot<'a> {
-                cursor: Uuid,
-                revision: Uuid,
-                #[serde(skip_serializing_if = "Option::is_none")]
-                topics: Option<&'a [Topic]>,
-                running: &'a HashMap<Uuid, Running>,
-                unsaved: bool,
-            }
-            Ok(serde_json::to_vec(&Snapshot {
+        #[derive(Serialize)]
+        struct Snapshot {
+            cursor: Uuid,
+            revision: Uuid,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            topics: Option<Vec<Topic>>,
+            running: HashMap<Uuid, Running>,
+            unsaved: bool,
+        }
+        // Keep immutable entries shared across snapshot readers. Serializing
+        // several tabs' histories must not block admission, steering or stop.
+        let snapshot = {
+            let state = self.state.lock().await;
+            Snapshot {
                 cursor: *state.changed.borrow(),
                 revision: state.book.revision,
-                topics: (revision != Some(state.book.revision)).then_some(&state.book.topics),
-                running: &state.running,
+                topics: (revision != Some(state.book.revision)).then(|| state.book.topics.clone()),
+                running: state.running.clone(),
                 unsaved: state.unsaved,
-            })?)
-        })
-        .await?
+            }
+        };
+        tokio::task::spawn_blocking(move || Ok(serde_json::to_vec(&snapshot)?)).await?
     }
 }

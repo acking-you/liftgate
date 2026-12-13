@@ -239,7 +239,8 @@ creates the issue and attaches a Markdown issue artifact containing redacted
 findings and selected diagnostic fields. It checks the returned issue and file
 against GitHub. A lost response triggers a readback. A unique marker in the
 issue body distinguishes a recovered submission from a title collision. The
-gateway records submission and any returned links before the final reply. The
+gateway persists progress before each public write and saves returned links
+even if verification fails. A storage failure stops the next write. The
 filing tool is absent in draft mode and when continuing after a submission
 started. The gateway's public MCP catalog has no assistant history or filing
 operation.

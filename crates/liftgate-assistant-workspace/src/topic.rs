@@ -48,6 +48,8 @@ struct Github {
     artifact: Option<u64>,
     #[serde(default)]
     duplicate: bool,
+    #[serde(default)]
+    verified: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -145,6 +147,21 @@ impl Entry {
         self.github.is_some() || self.actions.iter().any(|a| a.tool == "issue_submit")
     }
 
+    /// A legacy browser cannot assign gateway-owned image handles, trace
+    /// correlations, continuation targets or publication receipts.
+    pub(super) fn legacy(&self) -> bool {
+        self.images.is_empty()
+            && self.failed_tasks.is_empty()
+            && self.issue.is_none()
+            && self.source_turn.is_none()
+            && self.continuation_of.is_none()
+            && self.github.is_none()
+            && self
+                .actions
+                .iter()
+                .all(|a| a.task_id.is_none() && !a.tool.starts_with("issue_"))
+    }
+
     /// The relay emits only sanitized tool identifiers and statuses. Keep
     /// argument strings, credentials, file contents and command lines out.
     pub(super) fn event(&mut self, event: &Value) {
@@ -174,6 +191,7 @@ impl Entry {
                         issue,
                         artifact: event.get("artifact").and_then(Value::as_u64),
                         duplicate: tool == "issue_duplicate",
+                        verified: tool == "issue_verified",
                     });
                 }
                 let status = event
@@ -202,6 +220,12 @@ impl Entry {
                     prev.status = action.status;
                     prev.awaiting = action.awaiting;
                 } else if self.actions.len() < 512 {
+                    self.actions.push(action);
+                } else if event.get("issue").is_some()
+                    && let Some(index) = self.actions.iter().position(|a| a.tool != "issue_submit")
+                {
+                    // Never lose the no-replay marker to a long investigation.
+                    self.actions.remove(index);
                     self.actions.push(action);
                 }
             }
@@ -306,7 +330,10 @@ impl History {
         Ok(Self {
             turns: topic.turns.clone(),
             target,
-            filing_disabled: matches!(issue, Some(Issue::Draft | Issue::Unknown)),
+            filing_disabled: matches!(issue, Some(Issue::Draft | Issue::Unknown))
+                || target
+                    .and_then(|i| topic.turns.get(i))
+                    .is_some_and(|t| t.submission_started()),
         })
     }
 
@@ -331,12 +358,9 @@ impl History {
     pub fn target(&self) -> Option<Value> {
         let index = self.target?;
         let item = self.turns.get(index)?;
-        let mut ids = item.failed_tasks.clone();
-        for id in item.actions.iter().filter_map(|a| a.task_id.as_ref()) {
-            if ids.len() < 8 && !ids.contains(id) {
-                ids.push(id.clone());
-            }
-        }
+        // A task inspected during this turn may have been unrelated. Only
+        // failures of this native invocation are safe defaults. Other task
+        // IDs are available through history for explicit selection.
         let failed_actions = item
             .actions
             .iter()
@@ -346,7 +370,7 @@ impl History {
             .collect::<Vec<_>>();
         Some(
             json!({"turn":index+1,"failed_actions":failed_actions,"at_ms":item.at,"harness":item.harness,"model":item.model,
-            "error":item.error,"task_ids":ids,"image_count":item.images.len()}),
+            "error":item.error,"task_ids":item.failed_tasks,"image_count":item.images.len()}),
         )
     }
 

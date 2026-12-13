@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
 use tokio_util::task::TaskTracker;
 
-use crate::{Events, Failure, bridge::Relay};
+use crate::{Events, Failure, Update::Live, bridge::Relay};
 
 const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 const MAX_LINE: u64 = 8 * 1024 * 1024;
@@ -58,6 +58,7 @@ impl Header<'_> {
             && name.len() <= 128
             && !name.starts_with("lg_liftgate_")
             && !name.starts_with("liftgate_")
+            && !name.starts_with("issue_")
             && name
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)))
@@ -215,12 +216,16 @@ impl Output<'_> {
                     .map_err(|_| Failure::Supervision)??;
                 bound = true;
                 self.events
-                    .send(json!({"kind":"session","resumed":self.session.native().is_some()}))
+                    .send(Live(
+                        json!({"kind":"session","resumed":self.session.native().is_some()}),
+                    ))
                     .await
                     .map_err(|_| Failure::Closed)?;
             }
             if let Some(tool) = header.native_tool() {
-                let _ = self.events.try_send(json!({"kind":"tool","tool":tool}));
+                let _ = self
+                    .events
+                    .try_send(Live(json!({"kind":"tool","tool":tool})));
             }
             if T::FAILED == Some(header.kind) {
                 return Err(Failure::Child);
@@ -232,6 +237,10 @@ impl Output<'_> {
                 continue;
             };
             for text in reply.texts()?.filter(|t| !t.is_empty()) {
+                if text.len() > MAX_ANSWER {
+                    return Err(Failure::Limit);
+                }
+                let text = self.relay.clean(text, self.session.workspace());
                 bytes += text.len();
                 if bytes > MAX_ANSWER {
                     return Err(Failure::Limit);
@@ -240,8 +249,11 @@ impl Output<'_> {
                     return Err(Failure::NoTools);
                 }
                 let mut event = json!({"kind":"text"});
-                event["text"] = Value::String(self.relay.clean(text, self.session.workspace()));
-                self.events.send(event).await.map_err(|_| Failure::Closed)?;
+                event["text"] = Value::String(text);
+                self.events
+                    .send(Live(event))
+                    .await
+                    .map_err(|_| Failure::Closed)?;
             }
         }
     }

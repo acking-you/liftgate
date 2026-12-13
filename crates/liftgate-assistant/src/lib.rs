@@ -27,8 +27,24 @@ use uuid::Uuid;
 
 use liftgate_assistant_workspace::MAX_REQUEST;
 const TURN_LIMIT: Duration = Duration::from_secs(1800);
-type Events = mpsc::Sender<Value>;
+type Events = mpsc::Sender<Update>;
 type LaunchFailures = Arc<dyn Fn(&str, u64) -> Vec<String> + Send + Sync>;
+
+enum Update {
+    Live(Value),
+    Receipt(Value, oneshot::Sender<bool>),
+}
+
+impl Update {
+    async fn apply(self, workspace: &Workspace, topic: Uuid, id: Uuid) {
+        match self {
+            Self::Live(event) => workspace.progress(topic, id, event).await,
+            Self::Receipt(event, saved) => {
+                let _ = saved.send(workspace.receipt(topic, id, event).await.is_ok());
+            }
+        }
+    }
+}
 
 /// Provided by the executable that owns the gateway. The browser cannot choose
 /// the program to start, the state root, or the HTTP endpoint.
@@ -322,7 +338,7 @@ async fn execute(
         model: selection.model,
     };
     let launch = format!("l{}", turn.segment.simple());
-    let (events, mut updates) = mpsc::channel(32);
+    let (events, mut updates) = mpsc::channel::<Update>(32);
     let _exclusive = gate.lock().await;
     let bindings = TaskTracker::new();
     let result = {
@@ -341,7 +357,7 @@ async fn execute(
                 () = shutdown.cancelled() => break Err(Failure::Interrupted),
                 () = stop.cancelled() => break Err(Failure::Closed),
                 result = &mut timed => break result.unwrap_or(Err(Failure::Timeout)),
-                Some(event) = updates.recv() => workspace.progress(topic,id,event).await,
+                Some(event) = updates.recv() => event.apply(&workspace, topic, id).await,
             }
         }
     };
@@ -351,7 +367,7 @@ async fn execute(
     bindings.wait().await;
     updates.close();
     while let Some(event) = updates.recv().await {
-        workspace.progress(topic, id, event).await;
+        event.apply(&workspace, topic, id).await;
     }
     for task in (owner.failures)(&launch, at)
         .into_iter()

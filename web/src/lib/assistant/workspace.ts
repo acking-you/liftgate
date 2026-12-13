@@ -19,7 +19,7 @@ export type Turn = Selection & {
   user: string;
   answer: string;
   issue?: Issue;
-  github?: { issue: number; artifact?: number; duplicate?: boolean };
+  github?: { issue: number; artifact?: number; duplicate?: boolean; verified?: boolean };
   images?: { id: string; format: string; bytes: number }[];
   evidence: Evidence[];
   memories: string[];

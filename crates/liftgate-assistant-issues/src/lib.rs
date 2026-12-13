@@ -6,7 +6,7 @@ mod github;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 const REPO: &str = "https://github.com/acking-you/liftgate/issues";
@@ -184,33 +184,27 @@ impl Request {
     }
 }
 
-async fn progress(
-    events: &mpsc::Sender<Value>,
-    stage: &str,
-    issue: Option<u64>,
-    artifact: Option<u64>,
-) {
-    let _ = events
-        .send(json!({"kind":"tool","tool":stage,"issue":issue,"artifact":artifact}))
-        .await;
-}
-
 impl Submission {
     /// Called at most once by the turn-scoped relay. An uncertain outcome
     /// preserves known links so neither a stop nor a retry implies rollback.
-    pub async fn file(self, events: &mpsc::Sender<Value>) -> Result<Value, &'static str> {
+    /// Wait for a durable receipt before each public write.
+    pub async fn file<F: Future<Output = bool> + Send>(
+        self,
+        record: impl Fn(&'static str, Option<u64>, Option<u64>) -> F,
+    ) -> Result<Value, &'static str> {
         let creation = CREATE.lock().await;
-        progress(events, "issue_duplicates", None, None).await;
         let existing = github::existing(&self.title).await.map_err(|_| {
             "Cannot check GitHub. Check gh installation, sign-in and connectivity. Nothing submitted."
         })?;
         if let Some(issue) = existing {
-            progress(events, "issue_duplicate", Some(issue), None).await;
+            record("issue_duplicate", Some(issue), None).await;
             return Ok(
                 json!({"duplicate":true,"issue":format!("{REPO}/{issue}"),"submitted":false}),
             );
         }
-        progress(events, "issue_submit", None, None).await;
+        if !record("issue_submit", None, None).await {
+            return Err("Could not save submission state. Nothing submitted.");
+        }
         let issue = match github::create(&self.title, &self.body).await {
             Ok(issue) => issue,
             Err(_) => {
@@ -222,7 +216,7 @@ impl Submission {
                 {
                     issue
                 } else {
-                    progress(events, "issue_failed", found, None).await;
+                    record("issue_failed", found, None).await;
                     return Ok(
                         json!({"issue":found.map(|id|format!("{REPO}/{id}")),"verified":false,
                         "error":"Issue creation not confirmed. Check GitHub before any retry. No attachment attempted."}),
@@ -231,23 +225,61 @@ impl Submission {
             }
         };
         drop(creation);
-        progress(events, "issue_upload", Some(issue), None).await;
-        let artifact = github::attach(issue, &self.document).await.ok();
-        progress(events, "issue_verify", Some(issue), None).await;
         let url = format!("{REPO}/{issue}");
+        if !record("issue_upload", Some(issue), None).await {
+            return Ok(json!({"issue":url,"verified":false,
+                "error":"Issue created. Could not save the receipt. No attachment attempted. Never recreate the issue."}));
+        }
+        let artifact = github::attach(issue, &self.document).await.ok();
+        record("issue_verify", Some(issue), artifact).await;
         match github::verify(issue, &self.title, artifact, &self.document).await {
             Ok(file) => {
-                progress(events, "issue_verified", Some(issue), Some(file)).await;
+                record("issue_verified", Some(issue), Some(file)).await;
                 Ok(
                     json!({"issue":url,"artifact":format!("{url}/artifacts/{file}"),"verified":true}),
                 )
             }
             Err(_) => {
-                progress(events, "issue_failed", Some(issue), None).await;
+                record("issue_failed", Some(issue), artifact).await;
                 Ok(
-                    json!({"issue":url,"verified":false,"error":"Issue created. Diagnostic artifact unverified. Check issue artifacts and permissions. Never recreate the issue."}),
+                    json!({"issue":url,"artifact":artifact.map(|id|format!("{url}/artifacts/{id}")),
+                        "verified":false,"error":"Issue created. Diagnostic artifact unverified. Check issue artifacts and permissions. Never recreate the issue."}),
                 )
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_issue_and_artifact_exclude_credentials() -> Result<(), &'static str> {
+        let private = ["fixture-gateway", "fixture-relay"];
+        let request = |title: &str| Request {
+            title: title.to_owned(),
+            body: "Tool call failed\nAuthorization: Bearer fixture-auth\nfixture-gateway".into(),
+            findings: "Upstream rejected the turn\nfixture-relay\nCookie: fixture-session".into(),
+            task_ids: Vec::new(),
+        };
+        assert!(
+            request("failure with fixture-gateway")
+                .prepare(Value::Null, &private)
+                .is_err()
+        );
+        let report = request("Tool call failed").prepare(
+            json!({
+                "requests":[{"error":"quota exhausted\nfixture-gateway\napi_key=fixture-key"},
+                            {"error":"https://example.org/log?signature=fixture-query"}]
+            }),
+            &private,
+        )?;
+        assert!(report.body.contains("Tool call failed"));
+        assert!(report.document.contains("quota exhausted"));
+        for field in [report.title, report.body, report.document] {
+            assert!(!field.contains("fixture-"));
+        }
+        Ok(())
     }
 }

@@ -15,7 +15,11 @@ use liftgate_route_graph::{RouteTrace, TraceStep};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::{Gateway, bridge::Context};
+use crate::{
+    Gateway,
+    Update::{Live, Receipt},
+    bridge::Context,
+};
 
 const MAX_READ: usize = 64 * 1024 * 1024;
 const MAX_RESULTS: usize = 12;
@@ -126,28 +130,48 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
         && matches!(name, DIAGNOSE | HISTORY | READ | PROGRESS | FILE_ISSUE)
     {
         let args = message.pointer("/params/arguments").unwrap_or(&Value::Null);
-        if name == FILE_ISSUE {
+        if matches!(name, FILE_ISSUE | PROGRESS) {
+            // A concurrent call or late announcement cannot replace the
+            // actual outcome in the dashboard with a new stage or failure.
+            let Ok(mut attempted) = ctx.filing.try_lock() else {
+                return reply(message, Err("An issue submission is already in progress."));
+            };
+            if *attempted {
+                return reply(
+                    message,
+                    Err("Filing already attempted. Check GitHub before any further action."),
+                );
+            }
+            if name == PROGRESS {
+                let stage = match args.get("stage").and_then(Value::as_str) {
+                    Some("duplicates") => "issue_duplicates",
+                    Some("draft") => "issue_draft",
+                    _ => return reply(message, Err("Unknown issue stage")),
+                };
+                let _ = ctx
+                    .events
+                    .send(Live(json!({"kind":"tool","tool":stage})))
+                    .await;
+                return reply(message, Ok(json!({"announced":true})));
+            }
+            if ctx.history.filing_disabled() {
+                return reply(
+                    message,
+                    Err("Filing disabled for this request. Do not publish."),
+                );
+            }
             let result = ctx
                 .stop
-                .run_until_cancelled(file_issue(ctx, args))
+                .run_until_cancelled(file_issue(ctx, args, &mut attempted))
                 .await
                 .unwrap_or(Err("Turn ended. Check GitHub before any retry."));
             if result.is_err() {
                 let _ = ctx
                     .events
-                    .send(json!({"kind":"tool","tool":"issue_failed"}))
+                    .send(Live(json!({"kind":"tool","tool":"issue_failed"})))
                     .await;
             }
             return reply(message, result);
-        }
-        if name == PROGRESS {
-            let stage = match args.get("stage").and_then(Value::as_str) {
-                Some("duplicates") => "issue_duplicates",
-                Some("draft") => "issue_draft",
-                _ => return reply(message, Err("Unknown issue stage")),
-            };
-            let _ = ctx.events.send(json!({"kind":"tool","tool":stage})).await;
-            return reply(message, Ok(json!({"announced":true})));
         }
         let tool = name.trim_start_matches("liftgate_");
         let task = args
@@ -156,7 +180,7 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
             .filter(|id| valid_id(id));
         let _ = ctx
             .events
-            .send(json!({"kind":"tool","tool":tool, "task_id":task}))
+            .send(Live(json!({"kind":"tool","tool":tool, "task_id":task})))
             .await;
         let result = match name {
             DIAGNOSE => {
@@ -170,7 +194,7 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
             HISTORY => history(ctx, args),
             _ => read_result(ctx, args).await,
         };
-        let _ = ctx.events.send(json!({"kind":"outcome","tool":tool,"task_id":task,"status":if result.is_ok() {200} else {400}})).await;
+        let _ = ctx.events.send(Live(json!({"kind":"outcome","tool":tool,"task_id":task,"status":if result.is_ok() {200} else {400}}))).await;
         return reply(message, result);
     }
 
@@ -184,8 +208,8 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
                 ctx.ready.store(true, Ordering::Release);
                 let _ = ctx
                     .events
-                    .try_send(json!({"kind":"ready","count":list.len()}));
-                let _ = ctx.events.try_send(json!({"kind":"working"}));
+                    .try_send(Live(json!({"kind":"ready","count":list.len()})));
+                let _ = ctx.events.try_send(Live(json!({"kind":"working"})));
             }
             return Json(response).into_response();
         }
@@ -197,9 +221,9 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
             .pointer("/params/arguments/task_id")
             .and_then(Value::as_str)
             .filter(|id| valid_id(id));
-        let _ = ctx
-            .events
-            .try_send(json!({"kind":"tool","tool":operation.id,"task_id":task}));
+        let _ = ctx.events.try_send(Live(
+            json!({"kind":"tool","tool":operation.id,"task_id":task}),
+        ));
     }
     // Use the gateway's own agent authorization, validation and changeset policy.
     let response = ctx
@@ -213,8 +237,8 @@ pub(super) async fn handle(ctx: &Context, message: &Value) -> Response {
     if let Some(operation) = op {
         let _ = ctx
             .events
-            .try_send(json!({"kind":"outcome","tool":operation.id,
-            "status":status.as_u16(),"awaiting":operation.id == "changeset_commit" && status == StatusCode::ACCEPTED}));
+            .try_send(Live(json!({"kind":"outcome","tool":operation.id,
+            "status":status.as_u16(),"awaiting":operation.id == "changeset_commit" && status == StatusCode::ACCEPTED})));
     }
     let Ok(bytes) = to_bytes(response.into_body(), MAX_READ).await else {
         return reply(
@@ -370,10 +394,11 @@ async fn diagnose(
     )
 }
 
-async fn file_issue(ctx: &Context, args: &Value) -> Result<Value, &'static str> {
-    if ctx.history.filing_disabled() {
-        return Err("Filing disabled for this request. Do not publish.");
-    }
+async fn file_issue(
+    ctx: &Context,
+    args: &Value,
+    attempted: &mut bool,
+) -> Result<Value, &'static str> {
     let mut request: liftgate_assistant_issues::Request = serde_json::from_value(args.clone())
         .map_err(|_| "Provide title, body, findings and matching task_ids")?;
     let mut source = ctx.history.target();
@@ -393,7 +418,7 @@ async fn file_issue(ctx: &Context, args: &Value) -> Result<Value, &'static str> 
     }
     let _ = ctx
         .events
-        .send(json!({"kind":"tool","tool":"issue_bundle"}))
+        .send(Live(json!({"kind":"tool","tool":"issue_bundle"})))
         .await;
     let mut records = Vec::new();
     request.task_ids.sort_unstable();
@@ -420,10 +445,18 @@ async fn file_issue(ctx: &Context, args: &Value) -> Result<Value, &'static str> 
         &[&ctx.token, ctx.owner.key.as_deref().unwrap_or_default()],
     )?;
     // Reserve the write once, even if the CLI loses its MCP connection mid-call.
-    if ctx.filing.swap(true, Ordering::AcqRel) {
-        return Err("A filing has already been attempted. Check GitHub before any further action.");
-    }
-    submission.file(&ctx.events).await
+    *attempted = true;
+    let _ = ctx
+        .events
+        .send(Live(json!({"kind":"tool","tool":"issue_duplicates"})))
+        .await;
+    submission
+        .file(|stage, issue, artifact| async move {
+            let event = json!({"kind":"tool","tool":stage,"issue":issue,"artifact":artifact});
+            let (saved, ack) = tokio::sync::oneshot::channel();
+            ctx.events.send(Receipt(event, saved)).await.is_ok() && ack.await.unwrap_or(false)
+        })
+        .await
 }
 
 fn history(ctx: &Context, args: &Value) -> Result<Value, &'static str> {
