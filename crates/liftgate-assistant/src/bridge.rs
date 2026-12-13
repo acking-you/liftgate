@@ -26,18 +26,19 @@ use tokio_util::{
 };
 use tower::ServiceExt;
 
-use crate::{Assistant, Events, Failure, tools};
+use crate::{Events, Failure, Gateway, History, tools};
 
 pub(super) struct Context {
-    pub owner: Assistant,
+    pub owner: Gateway,
     pub events: Events,
     pub ready: AtomicBool,
     pub scope: String,
     pub stop: CancellationToken,
-    token: String,
+    pub token: String,
+    pub filing: AtomicBool,
     pub results: tokio::sync::Mutex<tools::Results>,
     requests: Semaphore,
-    pub history: Semaphore,
+    pub history: History,
 }
 
 pub(super) struct Relay {
@@ -49,7 +50,12 @@ pub(super) struct Relay {
 }
 
 impl Relay {
-    pub async fn start(owner: &Assistant, scope: String, events: &Events) -> Result<Self, Failure> {
+    pub async fn start(
+        owner: &Gateway,
+        scope: String,
+        events: &Events,
+        history: History,
+    ) -> Result<Self, Failure> {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
         let endpoint = format!("http://{}/mcp", listener.local_addr()?);
         let mut bytes = [0; 16];
@@ -62,10 +68,11 @@ impl Relay {
             ready: AtomicBool::new(false),
             scope,
             stop: stop.clone(),
+            filing: AtomicBool::new(false),
             token: format!("{token:032x}"),
             results: tokio::sync::Mutex::default(),
             requests: Semaphore::new(8),
-            history: Semaphore::new(1),
+            history,
         });
         let weak = Arc::downgrade(&state);
         let shutdown = stop.clone().drop_guard();
@@ -156,21 +163,33 @@ impl Context {
         if self.stop.is_cancelled() || self.events.is_closed() {
             return StatusCode::GONE.into_response();
         }
+        self.owner.forward(&self.scope, method, path, body).await
+    }
+}
+
+impl Gateway {
+    pub(super) async fn forward(
+        &self,
+        scope: &str,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Response {
         let mut builder = axum::http::Request::builder()
             .method(method)
             .uri(path)
             .header(header::HOST, "127.0.0.1")
             .header(header::CONTENT_TYPE, "application/json")
             .header("x-liftgate-client", "agent")
-            .header("x-liftgate-launch", &self.scope);
-        if let Some(key) = self.owner.key.as_deref() {
+            .header("x-liftgate-launch", scope);
+        if let Some(key) = self.key.as_deref() {
             builder = builder.header("x-api-key", key);
         }
         let payload = body.map_or_else(Body::empty, |value| Body::from(value.to_string()));
         let Ok(request) = builder.body(payload) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        match self.owner.gateway.clone().oneshot(request).await {
+        match self.gateway.clone().oneshot(request).await {
             Ok(response) => response,
             Err(never) => match never {},
         }
@@ -204,18 +223,43 @@ mod tests {
                     Json(json!([{"id":"tr_1","task":"t1","started_ms":100}]))
                 }
             }))
+            .route("/api/traces/tr_1", get(|| async {
+                Json(json!({"id":"tr_1","task":"t1","session":"PRIVATE","started_ms":100,
+                    "graph":{"id":"demo","revision":3,"source":"default"},
+                    "steps":[{"step":"attempt","node":"one","instance":"demo","outcome":"failed","elapsed_ms":14}],
+                    "result":{"status":"failed","duration_ms":14}}))
+            }))
             .route("/api/telemetry/context-captures",get(|| async {
                 Json(json!({"records":[{"task_id":"t1","recorded_at_unix_ms":101,"error":"Invalid image"}]}))
             }))
             .route("/api/telemetry/context-captures/t1",get(|| async {
                 Json(json!({"record":{"task_id":"t1"},"payload":{
-                    "messages":[{"parts":[{"media_type":"image/jpeg","declared_media_type":"image/png","base64_bytes":1024}]}],
+                    "raw_request":"PRIVATE","assistant_output":"PRIVATE",
+                    "tool_calls":[{"wire_tool_name":"exec","input":"PRIVATE","output":"PRIVATE"}],
+                    "messages":[{"parts":[{"text":"PRIVATE"},{"media_type":"image/jpeg","declared_media_type":"image/png","base64_bytes":1024}]}],
                     "outbound_acp_prompt_blocks":[{"mime_type":"image/png","data":"/9j/4AAQSkZJRgAB"}
                 ]}}))
             }));
-        let owner = Assistant::new(gateway, Some("fixture".into()));
-        let (send, _events) = mpsc::channel(16);
-        let relay = Relay::start(&owner, "codex/ltest".into(), &send).await?;
+        let owner = Gateway {
+            gateway,
+            key: Some("fixture".into()),
+            failures: Arc::new(|_, _| Vec::new()),
+        };
+        let (send, _events) = mpsc::channel(64);
+        let topic: liftgate_assistant_workspace::Topic = serde_json::from_value(json!({
+            "id":uuid::Uuid::new_v4(), "title":"PRIVATE",
+            "turns":(0..13).map(|at|json!({
+                "id":uuid::Uuid::new_v4(), "at":at, "harness":"pi", "model":"demo",
+                "user":"earlier", "answer":if at == 0 { "中文".repeat(2200) } else { "done".into() },
+                "memories":["PRIVATE"], "evidence":[{"label":"e","text":"PRIVATE"}]
+            })).collect::<Vec<_>>()
+        }))?;
+        let history = History::before(
+            &topic,
+            None,
+            Some(liftgate_assistant_workspace::Issue::Draft),
+        )?;
+        let relay = Relay::start(&owner, "codex/ltest".into(), &send, history).await?;
         let invoke = |method: &'static str, name: &'static str, args: Value| {
             let msg = json!({"id":1,"jsonrpc":"2.0","method":method,"params":{"name":name,"arguments":args}});
             let request = Request::builder()
@@ -265,6 +309,40 @@ mod tests {
             );
         }
         assert!(!list.to_string().contains(&relay.state.token));
+        assert!(!list.to_string().contains("liftgate_file_issue"));
+        let blocked = invoke("tools/call", "liftgate_file_issue", json!({})).await?;
+        assert_eq!(blocked.pointer("/result/isError"), Some(&json!(true)));
+        let history = |args| invoke("tools/call", "liftgate_assistant_history", args);
+        let first = history(json!({})).await?;
+        assert_eq!(first, history(json!({"offset":0})).await?);
+        assert_eq!(
+            first.pointer("/result/structuredContent/turns/0/turn"),
+            Some(&json!(13))
+        );
+        let offset = first
+            .pointer("/result/structuredContent/next_offset")
+            .ok_or("missing continuation")?;
+        let earlier = history(json!({"offset":offset})).await?;
+        assert_eq!(
+            earlier.pointer("/result/structuredContent/turns/0/harness"),
+            Some(&json!("pi"))
+        );
+        let page = history(json!({"turn":1})).await?;
+        let offset = page
+            .pointer("/result/structuredContent/next_offset")
+            .ok_or("missing text continuation")?;
+        let rest = history(json!({"turn":1,"offset":offset})).await?;
+        let text = |v: &Value| {
+            v.pointer("/result/structuredContent/text")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or("missing history text")
+        };
+        let full: Value = serde_json::from_str(&(text(&page)? + &text(&rest)?))?;
+        assert_eq!(full.get("answer"), Some(&json!("中文".repeat(2200))));
+        for value in [&first, &earlier, &full] {
+            assert!(!value.to_string().contains("PRIVATE"));
+        }
         let diagnosis = invoke("tools/call", "liftgate_diagnose", json!({})).await?;
         assert_eq!(
             diagnosis.pointer("/result/structuredContent/recent/requests/0/trace_id"),
@@ -283,6 +361,14 @@ mod tests {
             Some(&json!("tr_2"))
         );
         assert!(!diagnosis.to_string().contains("/9j/"));
+        let one = invoke("tools/call", "liftgate_diagnose", json!({"task_id":"t1"})).await?;
+        assert_eq!(
+            one.pointer("/result/structuredContent/trace/steps/0/elapsed_ms"),
+            Some(&json!(14))
+        );
+        assert!(!one.to_string().contains("PRIVATE"));
+        assert!(!one.to_string().contains("tr_2"));
+        assert!(!one.to_string().contains("/9j/"));
         let write = invoke("tools/call", "liftgate_pricing_set", json!({"key":"demo"})).await?;
         assert_eq!(
             write.pointer("/result/structuredContent/applied"),

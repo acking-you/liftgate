@@ -6,6 +6,7 @@ use liftgate_assistant_sessions::{Harness, Session};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio_util::task::TaskTracker;
 
 use crate::{Events, Failure, bridge::Relay};
 
@@ -165,6 +166,7 @@ pub(super) struct Output<'a> {
     pub relay: &'a Relay,
     pub session: Arc<Session>,
     pub events: &'a Events,
+    pub bindings: &'a TaskTracker,
 }
 
 impl Output<'_> {
@@ -207,7 +209,8 @@ impl Output<'_> {
             if !bound && let Some(native) = T::session(&header) {
                 let session = self.session.clone();
                 let native = native.to_owned();
-                tokio::task::spawn_blocking(move || session.bind(&native))
+                self.bindings
+                    .spawn_blocking(move || session.bind(&native))
                     .await
                     .map_err(|_| Failure::Supervision)??;
                 bound = true;

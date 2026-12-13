@@ -1,17 +1,34 @@
-/** The assistant can request earlier turns of the active topic over its own SSE channel. */
+import type { Topic, Turn } from "@/lib/assistant/workspace";
+
 export type Harness = { id: string; supported: boolean };
 export type Selection = { harness: string; model: string };
 export type Evidence = { label: string; text: string };
-export type AssistantEvent =
-  | { kind: "ready"; count: number }
-  | { kind: "working" }
-  | { kind: "tool"; tool: string }
-  | { kind: "session"; resumed: boolean }
-  | { kind: "history"; id: string; turn: number | null; offset: number }
-  | { kind: "outcome"; tool: string; status: number; awaiting: boolean }
-  | { kind: "text"; text: string }
-  | { kind: "done" }
-  | { kind: "error"; code: string };
+export type Issue = "draft" | "publish";
+export type Snapshot = {
+  cursor: string;
+  revision: string;
+  topics?: Topic[];
+  running: Record<string, { entry: Turn; stage: string }>;
+  unsaved: boolean;
+};
+export type TopicEdit =
+  | { kind: "import"; topics: Topic[] }
+  | { kind: "create" | "delete"; topic: string }
+  | { kind: "rename"; topic: string; title: string }
+  | ({ kind: "select"; topic: string } & Selection);
+export type Input = Selection & {
+  topic: string;
+  after?: string;
+  user: string;
+  evidence: Evidence[];
+  memories: string[];
+  preferences: string[];
+  images: string[];
+  interrupt: boolean;
+  continue_previous?: boolean;
+  issue?: Issue;
+  source_turn?: string;
+};
 
 export type FailureEntry = {
   recorded_at_unix_ms: number;
@@ -30,11 +47,10 @@ export type FailureEntry = {
 
 export type AssistantApi = {
   inspect: () => Promise<{ harnesses: Harness[] }>;
-  run: (
-    turn: Selection & { prompt: string; access: "native"; segment: string; resume: boolean },
-    signal: AbortSignal,
-    onEvent: (event: AssistantEvent) => void | Promise<void>,
-  ) => Promise<void>;
-  history: (id: string, page: unknown, signal: AbortSignal) => Promise<{ accepted: boolean }>;
+  sync: (signal: AbortSignal, revision?: string, cursor?: string) => Promise<Snapshot>;
+  edit: (revision: string, edit: TopicEdit) => Promise<void>;
+  image: (id: string, signal: AbortSignal) => Promise<{ image: string }>;
+  run: (input: Input) => Promise<void>;
+  stop: (topic: string, id: string) => Promise<void>;
   failures: () => Promise<{ entries: FailureEntry[] }>;
 };

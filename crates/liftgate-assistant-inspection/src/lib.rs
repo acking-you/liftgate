@@ -40,6 +40,29 @@ struct Task {
     tool_error_count: Option<u64>,
     route_trace: Option<String>,
     phase: Option<String>,
+    elapsed_ms: Option<u64>,
+    ttft_ms: Option<u64>,
+    session_reused: Option<bool>,
+    requested_model: Option<String>,
+    protocol: Option<String>,
+    optimization_mode: Option<String>,
+    stream: Option<bool>,
+    orchestrator_mode: Option<String>,
+    vision_offloaded_images: Option<usize>,
+    zero_rtt_mcp_ops: Option<usize>,
+    spilled_tool_results: Option<usize>,
+}
+
+// Only wire metadata shared by live telemetry and captures. Never serialize
+// a full task, which also contains prompt, output and session identifiers.
+#[derive(Default, Deserialize, Serialize)]
+struct Transport {
+    optimization_mode: Option<String>,
+    stream: Option<bool>,
+    orchestrator_mode: Option<String>,
+    vision_offloaded_images: Option<usize>,
+    zero_rtt_mcp_ops: Option<usize>,
+    spilled_tool_results: Option<usize>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -71,6 +94,9 @@ struct ToolFailure {
     recorded_at_unix_ms: u64,
     call_id: String,
     error_kind: String,
+    route: Option<String>,
+    status: Option<String>,
+    fingerprint: Option<String>,
     wire_tool_name: String,
     client_tool_name: Option<String>,
 }
@@ -86,6 +112,13 @@ struct Incident {
     error: Option<String>,
     captured: bool,
     tool_errors: u64,
+    elapsed_ms: Option<u64>,
+    ttft_ms: Option<u64>,
+    session_reused: Option<bool>,
+    requested_model: Option<String>,
+    protocol: Option<String>,
+    #[serde(flatten)]
+    transport: Transport,
 }
 
 impl Incident {
@@ -103,6 +136,19 @@ impl Incident {
             }),
             captured,
             tool_errors: task.tool_error_count.unwrap_or(0),
+            elapsed_ms: task.elapsed_ms,
+            ttft_ms: task.ttft_ms,
+            session_reused: task.session_reused,
+            requested_model: task.requested_model,
+            protocol: task.protocol,
+            transport: Transport {
+                optimization_mode: task.optimization_mode,
+                stream: task.stream,
+                orchestrator_mode: task.orchestrator_mode,
+                vision_offloaded_images: task.vision_offloaded_images,
+                zero_rtt_mcp_ops: task.zero_rtt_mcp_ops,
+                spilled_tool_results: task.spilled_tool_results,
+            },
         }
     }
 }
@@ -145,11 +191,10 @@ impl Report {
                 let failed = record.phase.as_deref() == Some("failed");
                 let mut live = Incident::task(record, false);
                 if let Some(existing) = by_id.get_mut(&live.task_id) {
-                    existing.trace_id = live.trace_id;
-                    existing.at_ms = live.at_ms;
-                    if live.error.is_some() {
-                        existing.error = live.error;
-                    }
+                    live.captured = true;
+                    live.error = live.error.or_else(|| existing.error.take());
+                    live.tool_errors = live.tool_errors.max(existing.tool_errors);
+                    *existing = live;
                 } else if failed || live.error.is_some() || task.is_some() {
                     if failed && live.error.is_none() {
                         live.error = Some("Request failed".into());
@@ -189,6 +234,12 @@ impl Report {
                     error: None,
                     captured: false,
                     tool_errors: 0,
+                    elapsed_ms: None,
+                    ttft_ms: None,
+                    session_reused: None,
+                    requested_model: None,
+                    protocol: None,
+                    transport: Transport::default(),
                 });
                 entry.trace_id = Some(trace.id);
                 entry.error.get_or_insert_with(|| {
@@ -228,6 +279,15 @@ impl Report {
             tool_failures,
             unavailable,
         }
+    }
+
+    #[must_use]
+    pub fn trace_id(&self, task: &str) -> Option<&str> {
+        self.requests
+            .iter()
+            .find(|record| record.task_id == task)?
+            .trace_id
+            .as_deref()
     }
 
     /// This value is used as one path component. Even a damaged disk index
@@ -270,6 +330,41 @@ struct Payload<'a> {
     #[serde(borrow, default)]
     outbound_acp_prompt_blocks: Vec<Block<'a>>,
     payload_truncated: Option<bool>,
+    upstream_wire: Option<liftgate_types::telemetry::UpstreamWireSummary>,
+    #[serde(default)]
+    rewrites: Vec<Rewrite>,
+    #[serde(default)]
+    tool_calls: Vec<Tool>,
+    assistant_output_truncated: Option<bool>,
+    error: Option<String>,
+}
+
+// A public report needs the transformation and outcome, never original
+// prompts, code, reasoning, raw requests, command output or embedded media.
+#[derive(Deserialize, Serialize)]
+struct Rewrite {
+    kind: String,
+    message_index: Option<usize>,
+    part_index: Option<usize>,
+    original_bytes: usize,
+    rewritten_bytes: usize,
+    truncated: Option<bool>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Tool {
+    step_index: Option<u32>,
+    route: Option<String>,
+    duration_ms: Option<u64>,
+    input_bytes: Option<usize>,
+    output_bytes: Option<usize>,
+    forwarded_output_bytes: Option<usize>,
+    wire_tool_name: Option<String>,
+    client_tool_name: Option<String>,
+    status: Option<String>,
+    error_kind: Option<String>,
+    output_sanitized: Option<bool>,
+    output_spilled: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -314,14 +409,29 @@ pub fn inspect_capture(bytes: &[u8]) -> Option<Value> {
         .filter_map(|block| describe("outbound", block))
         .take(12);
     let images = input.chain(outbound).collect::<Vec<_>>();
-    #[derive(Deserialize)]
+    #[derive(Deserialize, Serialize)]
     struct Meta<'a> {
         task_id: &'a str,
+        recorded_at_unix_ms: Option<u64>,
+        session_turn_index: Option<u64>,
+        total_prompt_tokens: Option<u64>,
+        output_tokens: Option<u64>,
+        delta_message_count: Option<usize>,
+        payload_bytes: Option<u64>,
+        raw_request_bytes: Option<u64>,
+        spill_count: Option<usize>,
     }
     let meta: Meta<'_> = serde_json::from_str(detail.record.get()).ok()?;
+    let payload = detail.payload;
+    let tools = payload.tool_calls.iter().rev().take(16).collect::<Vec<_>>();
+    let rewrites = payload.rewrites.iter().take(16).collect::<Vec<_>>();
     Some(
-        json!({"task_id":meta.task_id,"message_count":detail.payload.messages.len(),
-       "truncated":detail.payload.payload_truncated,"images":images,
+        json!({"task_id":meta.task_id,"record":meta,"message_count":payload.messages.len(),
+       "wire":payload.upstream_wire,"output_truncated":payload.assistant_output_truncated,
+       "error":payload.error.map(|mut text| {text.truncate(text.floor_char_boundary(4096)); text}),
+       "tool_count":payload.tool_calls.len(),"last_tools":tools,
+       "rewrite_count":payload.rewrites.len(),"first_rewrites":rewrites,
+       "truncated":payload.payload_truncated,"images":images,
        "next":"Call liftgate_context_capture_get with this task_id to inspect the messages, tools, rewrites and upstream wire."}),
     )
 }

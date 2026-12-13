@@ -1,5 +1,5 @@
 import type { Transcript } from "./evidence";
-import type { Evidence, Selection } from "@/types/assistant";
+import type { Evidence, Selection, Issue } from "@/types/assistant";
 
 export type Memory = {
   id: string;
@@ -18,9 +18,12 @@ export type Turn = Selection & {
   resumed?: boolean;
   user: string;
   answer: string;
+  issue?: Issue;
+  github?: { issue: number; artifact?: number; duplicate?: boolean };
+  images?: { id: string; format: string; bytes: number }[];
   evidence: Evidence[];
   memories: string[];
-  actions: { tool: string; status?: number; awaiting?: boolean }[];
+  actions: { tool: string; task_id?: string; status?: number; awaiting?: boolean }[];
   error?: string;
 };
 export type Topic = {
@@ -115,46 +118,6 @@ export function activeMemories(data: Workspace): Memory[] {
   return data.memory
     .filter((item) => item.enabled && (!item.topic || item.topic === data.active))
     .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updated - a.updated);
-}
-
-/** The CLI resumes its own transcript. Only the new turn enters its prompt. */
-export function buildPrompt(memory: Memory[], user: string, evidence: Evidence[], previous: number): string {
-  const prompt = JSON.stringify({
-    preferences: memory.map((item) => item.text),
-    evidence,
-    earlierTurnsAvailableViaHistory: previous || undefined,
-    user,
-  });
-  if (new TextEncoder().encode(prompt).length > 120 * 1024) throw new Error("prompt_limit");
-  return prompt;
-}
-
-/** Read only the current topic, including legacy messages. Never reattach old evidence,
- * unrelated imported sessions or the user's disabled memories. */
-export function historyPage(topic: Topic, turn: number | null, offset: number) {
-  const turns = topic.turns;
-  if (!Number.isSafeInteger(offset) || offset < 0) return { error: "Invalid history offset" };
-  if (turn != null) {
-    const entry = turns[turn - 1];
-    if (!entry) return { error: "Unknown turn", total: turns.length };
-    const { user, answer, actions, error, harness, model, at } = entry;
-    const text = JSON.stringify({ user, answer, actions, error });
-    let end = Math.min(text.length, offset + 12000);
-    if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) end--;
-    return { turn, at, harness, model, text: text.slice(offset, end), next_offset: end < text.length ? end : null };
-  }
-  const recent = turns.slice().reverse().slice(offset, offset + 12).map((entry, index) => ({
-    turn: turns.length - offset - index,
-    at: entry.at,
-    harness: entry.harness,
-    model: entry.model,
-    user: entry.user.slice(0, 220),
-    answer: entry.answer.slice(0, 360),
-    error: entry.error,
-  }));
-  return {
-    total: turns.length, turns: recent, next_offset: offset + recent.length < turns.length ? offset + recent.length : null,
-  };
 }
 
 export function download(name: string, text: string) {

@@ -199,9 +199,15 @@ impl IncrementalToolParser {
         self.drain_complete_segments::<true>(out);
     }
 
+    /// An invocation may span several transcript rows, even after settlement.
+    #[must_use]
+    pub fn awaiting_frame(&self) -> bool {
+        self.mode != ParserMode::Text || self.buffer.contains(&self.open_prefix)
+    }
+
     /// A missing closing tag must never execute a partial transcript.
     pub fn finish_framed(&mut self, out: &mut Vec<ParsedStreamItem>) {
-        if self.mode == ParserMode::Text && !self.buffer.contains(&self.open_prefix) {
+        if !self.awaiting_frame() {
             self.finish(out);
         } else {
             self.abort_frame(out);

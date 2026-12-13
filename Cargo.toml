@@ -3,7 +3,9 @@ resolver = "3"
 members = [
     "crates/liftgate-assistant",
     "crates/liftgate-assistant-sessions",
+    "crates/liftgate-assistant-workspace",
     "crates/liftgate-assistant-inspection",
+    "crates/liftgate-assistant-issues",
     "crates/liftgate-mcp-gateway",
     "crates/liftgate-api-catalog",
     "crates/liftgate-process-group",
@@ -85,8 +87,10 @@ repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
 liftgate-assistant = { path = "crates/liftgate-assistant" }
+liftgate-assistant-workspace = { path = "crates/liftgate-assistant-workspace" }
 liftgate-assistant-sessions = { path = "crates/liftgate-assistant-sessions" }
 liftgate-assistant-inspection = { path = "crates/liftgate-assistant-inspection" }
+liftgate-assistant-issues = { path = "crates/liftgate-assistant-issues" }
 getrandom = { version = "0.4.3", default-features = false }
 liftgate-mcp-gateway = { path = "crates/liftgate-mcp-gateway" }
 liftgate-api-catalog = { path = "crates/liftgate-api-catalog" }

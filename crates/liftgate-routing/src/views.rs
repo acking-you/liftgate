@@ -632,12 +632,33 @@ impl Routing {
         self.sessions.end(id)
     }
 
+    /// A failed first turn has no session binding yet. Only return failures
+    /// belonging to this launch, even when two harnesses ran at the same time.
+    #[must_use]
+    pub fn failed_launch_tasks(&self, launch: &str, since_ms: u64) -> Vec<String> {
+        lock(&self.traces)
+            .iter()
+            .rev()
+            .filter(|entry| {
+                entry.launch.as_deref() == Some(launch)
+                    && entry.trace.started_ms >= since_ms
+                    && matches!(
+                        entry.trace.result.status,
+                        TraceStatus::Failed | TraceStatus::Rejected
+                    )
+            })
+            .filter_map(|entry| entry.trace.task.clone())
+            .take(8)
+            .collect()
+    }
+
     /// Traces, newest first.
     #[must_use]
     pub fn traces(&self, filter: &TraceFilter) -> Vec<RouteTrace> {
         lock(&self.traces)
             .iter()
             .rev()
+            .map(|entry| &entry.trace)
             .filter(|t| {
                 filter
                     .session
@@ -661,6 +682,7 @@ impl Routing {
         lock(&self.traces)
             .iter()
             .rev()
+            .map(|entry| &entry.trace)
             .find(|t| t.id == id)
             .cloned()
     }
@@ -939,7 +961,8 @@ impl Routing {
             since_ms,
             ..FailureStats::default()
         };
-        for trace in lock(&self.traces).iter() {
+        for entry in lock(&self.traces).iter() {
+            let trace = &entry.trace;
             if trace.started_ms < since_ms || route.is_some_and(|r| trace.graph.id != r) {
                 continue;
             }

@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- Liftgate Assistant accepts images and text files by upload, paste or drag and drop. Keep working in another topic while a reply runs, interrupt with a message, or stop and continue later. Refreshing the dashboard reconnects to the gateway job.
+- Ask the assistant to file a GitHub issue or choose **Create GitHub issue** on a reply. Follow the investigation, duplicate check, submission and upload. The assistant attaches a sanitized diagnostic document to the issue and verifies the links. Draft-only requests do not post to GitHub.
+
+### Fixed
+
+- The assistant reads paged history directly from the gateway, including earlier clients in the same topic. This removes the browser callback that timed out after 12 seconds ([#110](https://github.com/acking-you/liftgate/issues/110)).
+- Grok Bot accepts literal multiline Code Mode scripts on the XML fallback. It can request one format correction on the same bot before releasing any calls from a malformed batch ([#111](https://github.com/acking-you/liftgate/issues/111)).
+
 ## [0.3.32] - 2026-12-13
 
 ### Added

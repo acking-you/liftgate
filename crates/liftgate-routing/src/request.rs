@@ -312,6 +312,7 @@ impl Routing {
             trace_id,
             graph,
             session,
+            launch,
             harness,
             model,
             task,
@@ -320,23 +321,26 @@ impl Routing {
             served,
             ..
         } = routed;
-        self.push_trace(RouteTrace {
-            id: trace_id,
-            started_ms,
-            session: session.map(String::from),
-            harness,
-            model,
-            task,
-            graph,
-            steps: plan.take_steps(),
-            result: TraceResult {
-                status,
-                instance,
-                model: served,
-                error,
-                duration_ms: now_ms.saturating_sub(started_ms),
+        self.push_trace(
+            launch,
+            RouteTrace {
+                id: trace_id,
+                started_ms,
+                session: session.map(String::from),
+                harness,
+                model,
+                task,
+                graph,
+                steps: plan.take_steps(),
+                result: TraceResult {
+                    status,
+                    instance,
+                    model: served,
+                    error,
+                    duration_ms: now_ms.saturating_sub(started_ms),
+                },
             },
-        });
+        );
     }
 
     /// The configuration a session runs on: the current one, unless the session has not

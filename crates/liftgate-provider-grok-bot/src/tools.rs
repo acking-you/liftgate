@@ -93,6 +93,15 @@ impl ToolBridge {
         self.listed.is_empty()
     }
 
+    /// An ordinary function named exec still needs its own object schema.
+    pub(crate) fn code_mode_exec(&self) -> bool {
+        self.listed.iter().any(|t| t.name == "exec")
+            && self
+                .client_tools
+                .iter()
+                .any(|t| t.name == "exec" && matches!(t.kind, CanonicalToolKind::Custom { .. }))
+    }
+
     /// Changes when the tool names or schemas change.
     pub(crate) fn fingerprint(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();

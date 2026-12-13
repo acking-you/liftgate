@@ -207,4 +207,77 @@ text(rows.match(/"[a-z_]+":/g).join('\n'));"#
     );
     assert_eq!(read["name"], "read_file");
     assert_eq!(read["arguments"], r#"{"path":"b"}"#);
+
+    // Discard the whole malformed batch before asking the same bot for a
+    // correction. Literal JS must preserve quotes, backslashes and fences.
+    let script = r#"const lines = ['```json', '{"title":"report"}', '```'];
+text(lines.join('\n'));"#;
+    xml.reply([
+        Reply::XmlReply {
+            first: "Preparing.".into(),
+            template: r#"<agy_tool_call_$nonce>{"name":"read_file","arguments":{"path":"discard"}}</agy_tool_call_$nonce><agy_tool_call_$nonce>{"name":"exec","arguments":[]}</agy_tool_call_$nonce>"#.into(),
+        },
+        Reply::XmlReply {
+            first: String::new(),
+            template: format!("<agy_tool_call_$nonce>\nexec\n{script}\n</agy_tool_call_$nonce>"),
+        },
+    ]);
+    let (status, corrected) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto","input":"Prepare an issue","stream":false,
+            "tools":[{"type":"custom","name":"exec","format":{"type":"text"}}, tools[0]],
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{corrected}");
+    let delivered: Vec<_> = corrected["output"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| entry.get("call_id").is_some())
+        .collect();
+    let [only] = delivered.as_slice() else {
+        panic!("expected one corrected call: {corrected}")
+    };
+    assert_eq!(only["input"], script);
+    let sent = xml.sent();
+    let [_, initial, correction] = sent.as_slice() else {
+        panic!("expected exactly one correction")
+    };
+    assert_eq!(initial.agent_id, correction.agent_id);
+    assert!(correction.text.contains("<client_tool_error>"));
+    assert!(!correction.text.contains("Prepare an issue"));
+
+    // Never execute a truncated script, even when the complete prefix looks
+    // executable. Give up after one repair without disclosing its payload.
+    xml.reply([
+        Reply::XmlReply {
+            first: String::new(),
+            template: "<agy_tool_call_$nonce>\nexec\ntext('PRIVATE')".into(),
+        },
+        Reply::XmlReply {
+            first: String::new(),
+            template:
+                r#"<agy_tool_call_$nonce>{"name":"exec","arguments":[]}</agy_tool_call_$nonce>"#
+                    .into(),
+        },
+    ]);
+    let (status, invalid) = post(
+        &router,
+        "/p/grok-bot/v1/responses",
+        json!({
+            "model":"grok-bot-auto","input":"Malformed retry","stream":false,
+            "tools":[{"type":"custom","name":"exec","format":{"type":"text"}}]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{invalid}");
+    let message = invalid.to_string();
+    assert!(
+        message.contains("format correction") && !message.contains("PRIVATE"),
+        "{message}"
+    );
+    assert_eq!(xml.sent().len(), 5);
 }

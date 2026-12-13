@@ -71,7 +71,7 @@ struct Binding {
     native: String,
 }
 
-/// The browser remembers a random segment id across reloads. A model change
+/// The gateway remembers a random segment id across reloads. A model change
 /// keeps the segment, while a harness change always creates another one.
 pub struct Session {
     file: PathBuf,

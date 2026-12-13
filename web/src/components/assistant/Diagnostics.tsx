@@ -126,12 +126,14 @@ function Source({ preview }: { preview: Preview }) {
 export function Diagnostics({
   preview,
   prepare,
+  publish,
   count,
   children,
 }: {
   children: React.ReactNode;
   preview: Preview;
   prepare: () => void;
+  publish?: () => void;
   count: number;
 }) {
   const t = useI18n().m.assistant;
@@ -158,10 +160,11 @@ export function Diagnostics({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <Button variant="primary" onClick={prepare}>
+        <Button variant="primary" disabled={!publish} onClick={publish} title={t.publishHint}>
           <FileText />
-          {t.draft}{count ? " · " + count : ""}
+          {t.createIssue}{count ? " · " + count : ""}
         </Button>
+        <Button onClick={prepare}>{t.draft}</Button>
       </div>
       {children}
       {error && <Note tone="warn">{error}</Note>}

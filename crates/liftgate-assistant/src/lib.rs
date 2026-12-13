@@ -1,5 +1,5 @@
 //! Dashboard assistant. Only the loopback dashboard route can enter this subsystem.
-//! Each supervised native invocation resumes its durable segment. Browser history stays in IndexedDB.
+//! Each supervised native invocation resumes its durable segment. Jobs outlive dashboard connections.
 #![forbid(unsafe_code)]
 
 mod bridge;
@@ -7,54 +7,28 @@ mod harness;
 mod output;
 mod tools;
 
-use std::{
-    convert::Infallible,
-    net::SocketAddr,
-    path::PathBuf,
-    pin::Pin,
-    sync::Arc,
-    task::{Context, Poll},
-    time::Duration,
-};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    http::StatusCode,
-    response::{
-        IntoResponse, Response, Sse,
-        sse::{Event, KeepAlive},
-    },
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use liftgate_assistant_sessions::Harness;
+use liftgate_assistant_workspace::{Edit, Error, History, Input, Job, Workspace};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Semaphore, mpsc, oneshot};
-use tokio::task::JoinSet;
-use tokio_stream::Stream;
+use tokio::sync::{OnceCell, Semaphore, mpsc, oneshot};
+use tokio_util::{
+    sync::{CancellationToken, DropGuard},
+    task::TaskTracker,
+};
 use uuid::Uuid;
 
-struct TurnStream {
-    events: mpsc::Receiver<Value>,
-    // Disconnecting the browser drops the entire turn, including the process group.
-    _worker: JoinSet<()>,
-}
-
-impl Stream for TurnStream {
-    type Item = Result<Event, Infallible>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.events
-            .poll_recv(cx)
-            .map(|value| value.map(|v| Ok(Event::default().data(v.to_string()))))
-    }
-}
-
+use liftgate_assistant_workspace::MAX_REQUEST;
 const TURN_LIMIT: Duration = Duration::from_secs(1800);
-const MAX_PROMPT_BYTES: usize = 128 * 1024;
 type Events = mpsc::Sender<Value>;
-struct Pending {
-    id: Uuid,
-    page: oneshot::Sender<Value>,
-}
+type LaunchFailures = Arc<dyn Fn(&str, u64) -> Vec<String> + Send + Sync>;
 
 /// Provided by the executable that owns the gateway. The browser cannot choose
 /// the program to start, the state root, or the HTTP endpoint.
@@ -72,33 +46,53 @@ struct Turn {
     prompt: String,
     segment: Uuid,
     resume: bool,
+    images: Vec<PathBuf>,
+    history: History,
 }
 
 /// Shared only by the local dashboard of one gateway, never exposed through MCP.
 #[derive(Clone)]
 pub struct Assistant {
+    owner: Gateway,
+    workspace: Arc<OnceCell<Workspace>>,
+    admission: Arc<Semaphore>,
+    discovery: Arc<Semaphore>,
+    readers: Arc<Semaphore>,
+    tasks: TaskTracker,
+    _shutdown: Arc<DropGuard>,
+    stop: CancellationToken,
+}
+
+// No reference back to the task tracker or the assistant HTTP route.
+#[derive(Clone)]
+struct Gateway {
     gateway: Router,
     key: Option<Arc<str>>,
-    permit: Arc<Semaphore>,
-    discovery: Arc<Semaphore>,
-    history: Arc<Mutex<Option<Pending>>>,
+    failures: LaunchFailures,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Inspect,
+    Sync {
+        revision: Option<Uuid>,
+        cursor: Option<Uuid>,
+    },
+    Edit {
+        revision: Uuid,
+        edit: Edit,
+    },
+    Image {
+        id: Uuid,
+    },
     Run {
         access: Access,
-        harness: Harness,
-        segment: Uuid,
-        resume: bool,
-        model: String,
-        prompt: String,
+        input: Input,
     },
-    History {
+    Stop {
+        topic: Uuid,
         id: Uuid,
-        page: Value,
     },
 }
 
@@ -127,6 +121,8 @@ enum Failure {
     Child,
     #[error("assistant_disconnected")]
     Closed,
+    #[error("interrupted")]
+    Interrupted,
     #[error("assistant_mcp_unavailable")]
     NoTools,
     #[error("assistant_timeout")]
@@ -137,113 +133,235 @@ fn error(status: StatusCode, code: &str) -> Response {
     (status, Json(json!({"error":{"code":code,"message":code}}))).into_response()
 }
 
+fn rejected(reason: Error) -> Response {
+    let status = match reason {
+        Error::Invalid | Error::Image | Error::Prompt => StatusCode::BAD_REQUEST,
+        Error::Busy | Error::Changed | Error::Full => StatusCode::CONFLICT,
+        Error::Storage(_) | Error::Io(_) | Error::Task(_) | Error::Format(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    };
+    error(status, &reason.to_string())
+}
+
 impl Assistant {
-    /// `gateway` contains the ordinary gateway routes only. Do not create an Arc cycle.
     #[must_use]
-    pub fn new(gateway: Router, key: Option<Arc<str>>) -> Self {
+    pub fn new(
+        gateway: Router,
+        key: Option<Arc<str>>,
+        failures: impl Fn(&str, u64) -> Vec<String> + Send + Sync + 'static,
+    ) -> Self {
+        let stop = CancellationToken::new();
         Self {
-            gateway,
-            key,
-            permit: Arc::new(Semaphore::new(1)),
+            owner: Gateway {
+                gateway,
+                key,
+                failures: Arc::new(failures),
+            },
+            workspace: Arc::default(),
+            admission: Arc::new(Semaphore::new(4)),
             discovery: Arc::new(Semaphore::new(4)),
-            history: Arc::default(),
+            readers: Arc::new(Semaphore::new(32)),
+            tasks: TaskTracker::new(),
+            _shutdown: Arc::new(stop.clone().drop_guard()),
+            stop,
         }
     }
 
-    /// Caller authenticates, checks listener and browser origin, and bounds the request body.
-    pub async fn handle(&self, launcher: Launcher, endpoint: SocketAddr, body: &[u8]) -> Response {
-        let Ok(request) = serde_json::from_slice::<Request>(body) else {
+    /// Caller authenticates and checks listener and browser origin. Admit before
+    /// buffering uploads. A burst of thumbnails can queue without starving control.
+    pub async fn handle(
+        &self,
+        launcher: Launcher,
+        endpoint: SocketAddr,
+        body: axum::body::Body,
+    ) -> Response {
+        let Ok(Ok(slot)) = tokio::time::timeout(
+            Duration::from_secs(3),
+            self.admission.clone().acquire_owned(),
+        )
+        .await
+        else {
+            return error(StatusCode::TOO_MANY_REQUESTS, "assistant_busy");
+        };
+        let body = match tokio::time::timeout(
+            Duration::from_secs(30),
+            axum::body::to_bytes(body, MAX_REQUEST),
+        )
+        .await
+        {
+            Ok(Ok(body)) => body,
+            Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE, "assistant_limit"),
+            Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "assistant_timeout"),
+        };
+        let parsed =
+            tokio::task::spawn_blocking(move || serde_json::from_slice::<Request>(&body)).await;
+        let Ok(Ok(request)) = parsed else {
             return error(StatusCode::BAD_REQUEST, "invalid_assistant_request");
         };
-        match request {
-            Request::Inspect => {
-                let Ok(slot) = self.discovery.clone().try_acquire_owned() else {
+        if matches!(request, Request::Inspect) {
+            drop(slot);
+            let Ok(slot) = self.discovery.clone().try_acquire_owned() else {
+                return error(StatusCode::TOO_MANY_REQUESTS, "assistant_busy");
+            };
+            return match tokio::time::timeout(
+                Duration::from_secs(8),
+                tokio::task::spawn_blocking(move || {
+                    let _slot = slot;
+                    harness::discover()
+                }),
+            )
+            .await
+            {
+                Ok(Ok(list)) => Json(json!({"harnesses":list})).into_response(),
+                _ => error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "assistant_discovery_failed",
+                ),
+            };
+        }
+        let workspace = match self
+            .workspace
+            .get_or_try_init(|| Workspace::open(launcher.root.clone()))
+            .await
+        {
+            Ok(workspace) => workspace.clone(),
+            Err(err) => return rejected(err),
+        };
+        let result = match request {
+            Request::Inspect => return error(StatusCode::BAD_REQUEST, "invalid_assistant_request"),
+            Request::Sync { revision, cursor } => {
+                drop(slot);
+                let Ok(_reader) = self.readers.try_acquire() else {
                     return error(StatusCode::TOO_MANY_REQUESTS, "assistant_busy");
                 };
-                match tokio::time::timeout(
-                    Duration::from_secs(8),
-                    tokio::task::spawn_blocking(move || {
-                        let _slot = slot;
-                        harness::discover()
-                    }),
-                )
-                .await
-                {
-                    Ok(Ok(list)) => Json(json!({"harnesses":list})).into_response(),
-                    _ => error(
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        "assistant_discovery_failed",
-                    ),
-                }
+                return match workspace.snapshot(revision, cursor).await {
+                    Ok(bytes) => {
+                        ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+                    }
+                    Err(err) => rejected(err),
+                };
             }
-            Request::History { id, page } => {
-                let pending = self
-                    .history
-                    .lock()
-                    .await
-                    .take_if(|pending| pending.id == id);
-                if pending.is_some_and(|p| p.page.send(page).is_ok()) {
-                    Json(json!({"accepted":true})).into_response()
-                } else {
-                    error(StatusCode::CONFLICT, "assistant_history_expired")
-                }
+            Request::Image { id } => {
+                return match workspace.image(id).await {
+                    Ok(bytes) => {
+                        ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+                    }
+                    Err(err) => rejected(err),
+                };
             }
+            Request::Edit { revision, edit } => workspace.edit(revision, edit).await,
+            Request::Stop { topic, id } => workspace.stop(topic, id).await,
             Request::Run {
                 access: Access::Native,
-                segment,
-                resume,
-                harness,
-                model,
-                prompt,
+                input,
             } => {
-                if !endpoint.ip().is_loopback()
-                    || prompt.trim().is_empty()
-                    || prompt.len() > MAX_PROMPT_BYTES
-                    || !valid_model(&model)
-                {
-                    return error(StatusCode::BAD_REQUEST, "invalid_assistant_turn");
+                if !endpoint.ip().is_loopback() {
+                    return rejected(Error::Invalid);
                 }
-                let Ok(permit) = self.permit.clone().try_acquire_owned() else {
-                    return error(StatusCode::CONFLICT, "assistant_busy");
-                };
-                let (send, receive) = mpsc::channel::<Value>(32);
-                let owner = self.clone();
-                let mut worker = JoinSet::new();
-                worker.spawn(async move {
-                    // Dropping the stream closes the relay and kills the entire child group.
-                    let turn = Turn { launcher, endpoint, harness, model, prompt, segment, resume };
-                    let result = tokio::select! {
-                        biased;
-                        () = send.closed() => Err(Failure::Closed),
-                        result = tokio::time::timeout(TURN_LIMIT, harness::run(&owner, turn, &send)) =>
-                            result.unwrap_or(Err(Failure::Timeout)),
-                    };
-                    owner.history.lock().await.take();
-                    let event = match result {
-                        Ok(()) => json!({"kind":"done"}),
-                        Err(failure) => json!({"kind":"error","code":failure.to_string()}),
-                    };
-                    // A stalled browser must not keep the gateway's only slot forever.
-                    drop(permit);
-                    let _ = tokio::time::timeout(Duration::from_secs(2), send.send(event)).await;
+                let (accepted, receiver) = oneshot::channel();
+                let owner = self.owner.clone();
+                let shutdown = self.stop.child_token();
+                // Admission and execution share one task. Even a disconnect during
+                // the atomic start write cannot leave a claimed job without a worker.
+                self.tasks.spawn(async move {
+                    let job = workspace.begin(input).await;
+                    drop(slot);
+                    match job {
+                        Ok(job) => {
+                            let _ = accepted.send(Ok(()));
+                            execute(owner, launcher, endpoint, workspace, job, shutdown).await;
+                        }
+                        Err(err) => {
+                            let _ = accepted.send(Err(err));
+                        }
+                    }
                 });
-                let stream = TurnStream {
-                    events: receive,
-                    _worker: worker,
+                let Ok(result) = receiver.await else {
+                    return error(StatusCode::INTERNAL_SERVER_ERROR, "assistant_supervision");
                 };
-                Sse::new(stream)
-                    .keep_alive(KeepAlive::default())
-                    .into_response()
+                result
             }
+        };
+        match result {
+            Ok(()) => Json(json!({"accepted":true})).into_response(),
+            Err(err) => rejected(err),
         }
     }
 }
 
-fn valid_model(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 256
-        && !id.starts_with('-')
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-@:/+".contains(&b))
+async fn execute(
+    owner: Gateway,
+    launcher: Launcher,
+    endpoint: SocketAddr,
+    workspace: Workspace,
+    job: Job,
+    shutdown: CancellationToken,
+) {
+    let Job {
+        topic,
+        id,
+        selection,
+        at,
+        resume,
+        history,
+        prompt,
+        images,
+        stop,
+        gate,
+    } = job;
+    let turn = Turn {
+        launcher,
+        endpoint,
+        prompt,
+        resume,
+        history,
+        images,
+        segment: selection.segment,
+        harness: selection.harness,
+        model: selection.model,
+    };
+    let launch = format!("l{}", turn.segment.simple());
+    let (events, mut updates) = mpsc::channel(32);
+    let _exclusive = gate.lock().await;
+    let bindings = TaskTracker::new();
+    let result = {
+        let work = async {
+            if stop.is_cancelled() {
+                return Err(Failure::Closed);
+            }
+            let scope = format!("{}/{launch}", turn.harness.id());
+            harness::run(&owner, turn, &events, &scope, &bindings).await
+        };
+        let timed = tokio::time::timeout(TURN_LIMIT, work);
+        tokio::pin!(timed);
+        loop {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => break Err(Failure::Interrupted),
+                () = stop.cancelled() => break Err(Failure::Closed),
+                result = &mut timed => break result.unwrap_or(Err(Failure::Timeout)),
+                Some(event) = updates.recv() => workspace.progress(topic,id,event).await,
+            }
+        }
+    };
+    // Dropping a JoinHandle cannot cancel a blocking binding write. Wait
+    // before a steering message can open that same native session again.
+    bindings.close();
+    bindings.wait().await;
+    updates.close();
+    while let Some(event) = updates.recv().await {
+        workspace.progress(topic, id, event).await;
+    }
+    for task in (owner.failures)(&launch, at)
+        .into_iter()
+        .filter(|id| tools::valid_id(id))
+    {
+        workspace
+            .progress(topic, id, json!({"kind":"failed_request","task_id":task}))
+            .await;
+    }
+    let _ = workspace
+        .finish(topic, id, result.err().map(|err| err.to_string()))
+        .await;
 }

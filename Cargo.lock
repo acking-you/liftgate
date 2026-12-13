@@ -1076,16 +1076,18 @@ dependencies = [
  "getrandom",
  "liftgate-api-catalog",
  "liftgate-assistant-inspection",
+ "liftgate-assistant-issues",
  "liftgate-assistant-sessions",
+ "liftgate-assistant-workspace",
  "liftgate-harness",
  "liftgate-mcp-gateway",
  "liftgate-process-group",
+ "liftgate-route-graph",
  "liftgate-state-file",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
- "tokio-stream",
  "tokio-util",
  "tower",
  "uuid",
@@ -1101,12 +1103,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-assistant-issues"
+version = "0.3.32"
+dependencies = [
+ "liftgate-process-group",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "liftgate-assistant-sessions"
 version = "0.3.32"
 dependencies = [
  "liftgate-state-file",
  "serde",
  "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "liftgate-assistant-workspace"
+version = "0.3.32"
+dependencies = [
+ "base64",
+ "liftgate-assistant-sessions",
+ "liftgate-state-file",
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
  "uuid",
 ]
 

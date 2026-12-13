@@ -59,6 +59,10 @@ pub enum GrokBotRuntimeError {
         rpc: &'static str,
         missing: &'static str,
     },
+    #[error(
+        "Grok Bot returned {reason} after a format correction. No client calls from the invalid batch ran. Split long scripts into smaller calls."
+    )]
+    InvalidToolBatch { reason: &'static str },
     #[error("Grok Bot refused the message ({failure_code})")]
     Refused {
         kind: RefusalKind,
@@ -187,6 +191,7 @@ impl GrokBotRuntimeError {
             | Self::Frame { .. }
             | Self::StreamTruncated { .. }
             | Self::Transcript { .. }
+            | Self::InvalidToolBatch { .. }
             | Self::Incomplete { .. } => ErrorClass::Protocol,
             Self::Refused { kind, .. } => kind.class(),
             Self::TurnFailed { code, detail } => turn_failed_class(*code, *detail),
@@ -243,6 +248,7 @@ impl GrokBotRuntimeError {
             | Self::Frame { .. }
             | Self::StreamTruncated { .. }
             | Self::Transcript { .. }
+            | Self::InvalidToolBatch { .. }
             | Self::Incomplete { .. }
             | Self::Refused { .. }
             | Self::TurnFailed { .. }
