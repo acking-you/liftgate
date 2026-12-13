@@ -20,7 +20,6 @@ import {
 } from "lucide-react";
 import { Sheet } from "@/components/ui/dialog";
 import { Note, Segmented } from "@/components/ui";
-import { useGateway } from "@/hooks/gateway";
 import { useI18n } from "@/lib/i18n";
 import {
   addMembersOps,
@@ -209,15 +208,10 @@ export function GraphEditor({
   const dropped = droppedList.length > 0 && dismissedEffects !== draft.lastEffects ? t.dropped(droppedList.join(", ")) : null;
   const dismissDropped = (): void => setDismissedEffects(draft.lastEffects);
 
-  // The trace stream has no replay. Merge retained traces after a gap and
-  // on the routing dashboard's refresh cadence while sockets are scarce.
-  const { connectionState } = useGateway();
-  const pollTick = connectionState === "polling" ? Math.floor(now / 3000) : undefined;
+  // A retained trace can also arrive live. Count each failover only once.
   useEffect(() => {
     if (!liveOn) return;
-    let active = true;
-    const remember = (traces: RouteTrace[]) => {
-      if (!active) return;
+    return api.traceStream(route, (traces) => {
       const matches = traces.filter((tr) => tr.graph.id === route && tr.steps.some((s) => s.step === "failover"));
       if (!matches.length) return;
       setFailovers((previous) => {
@@ -225,17 +219,8 @@ export function GraphEditor({
         for (const trace of matches) byId.set(trace.id, trace);
         return [...byId.values()].sort((a, b) => b.started_ms - a.started_ms).slice(0, 50);
       });
-    };
-    const refresh = () => {
-      void api.traces({ route, limit: 100 }).then(remember, () => undefined);
-    };
-    const stop = pollTick === undefined ? api.traceStream((trace) => remember([trace]), refresh) : undefined;
-    refresh();
-    return () => {
-      active = false;
-      stop?.();
-    };
-  }, [api, liveOn, route, pollTick]);
+    });
+  }, [api, liveOn, route]);
 
   // The condition editor shows how often its classes failed lately.
   useEffect(() => {

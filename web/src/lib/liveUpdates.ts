@@ -78,3 +78,34 @@ export class LiveUpdates {
     };
   }
 }
+
+/** One retained-history request at a time. A reconnect during a read asks
+ * for one catch-up after it finishes. Slow polls never queue behind it. */
+export function backfillReader(
+  { signal, streaming }: UpdateWindow,
+  read: (signal: AbortSignal) => Promise<void>,
+): () => void {
+  let pending = false;
+  let again = false;
+  let timer: number | undefined;
+  const refresh = async () => {
+    if (signal.aborted) return;
+    if (pending) {
+      again = true;
+      return;
+    }
+    pending = true;
+    do {
+      again = false;
+      try {
+        await read(signal);
+      } catch {
+        // Keep existing events until the next successful read.
+      }
+    } while (again && !signal.aborted);
+    pending = false;
+    if (!streaming && !signal.aborted) timer = window.setTimeout(refresh, 3000);
+  };
+  signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+  return refresh;
+}

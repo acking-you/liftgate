@@ -1,4 +1,4 @@
-import { LiveUpdates, type UpdateWindow } from "@/lib/liveUpdates";
+import { backfillReader, LiveUpdates, type UpdateWindow } from "@/lib/liveUpdates";
 import type { AssistantApi } from "@/types/assistant";
 import type {
   AutoUpdateChange,
@@ -300,17 +300,21 @@ export class HttpGatewayClient implements GatewayClient {
     this.routing = new RoutingApi((path, init) => this.routingCall(path, init), this.routingStream);
   }
 
-  private readonly routingStream: RoutingStream = (path, event, onData, onResume) => {
+  private readonly routingStream: RoutingStream = (path, event, onData, hooks) => {
     let resync = document.visibilityState === "hidden";
     return this.updates.watch((update) => {
-      if (!update.streaming) {
+      const { streaming } = update;
+      const refresh = hooks?.backfill && backfillReader(update, hooks.backfill);
+      if (!streaming) {
         resync = true;
+        refresh?.();
         return;
       }
       this.stream(update, path, event, {
         open: () => {
-          if (resync) onResume?.();
+          if (resync) hooks?.onResume?.();
           resync = true;
+          refresh?.();
         },
         frame: (data) => {
           try {
@@ -364,12 +368,13 @@ export class HttpGatewayClient implements GatewayClient {
   /** A routing API call as the dashboard: refusals keep their code and envelope. */
   private async routingCall(
     path: string,
-    init?: { method?: string; body?: unknown; headers?: Record<string, string> },
+    init?: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal },
   ): Promise<unknown> {
     const hasBody = init?.body !== undefined;
     const resp = await fetch(`${this.base}${path}`, {
       method: init?.method ?? "GET",
       headers: { ...this.headers(hasBody), "X-Liftgate-Client": "dashboard", ...init?.headers },
+      signal: init?.signal,
       body: hasBody ? JSON.stringify(init?.body) : undefined,
     });
     const text = await resp.text();
