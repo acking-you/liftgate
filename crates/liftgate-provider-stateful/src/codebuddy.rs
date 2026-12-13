@@ -4,9 +4,9 @@
 //!
 //! Everything here is read from the CLI's own ACP messages; nothing calls CodeBuddy's servers.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::stdio_rpc::UpstreamFailure;
+use crate::stdio_rpc::{StatefulRpcError, UpstreamFailure};
 
 /// The CLI's error code for a rate-limit or free-quota refusal.
 pub const CODEBUDDY_QUOTA_REFUSED: i64 = 6004;
@@ -17,18 +17,192 @@ pub const CODEBUDDY_ACCOUNT_RESTRICTED: i64 = 11140;
 /// The `_meta` key that names the request a `usage_update` belongs to.
 pub const CODEBUDDY_REQUEST_ID_META: &str = "codebuddy.ai/conversationRequestId";
 
-/// The CLI's default arguments: ACP over stdio, every built-in tool off (the caller harness owns
-/// the workspace and reaches the model only through the loopback MCP server), and no MCP server
-/// but the ones `session/new` names. Permission prompts are answered by the gateway, which
-/// allows only MCP tools.
+/// Sign-in, catalog probes and conversations with no client tools.
 #[must_use]
 pub fn codebuddy_default_args() -> Vec<String> {
+    acp_args("")
+}
+
+/// Eagerly expose the caller's MCP tools. With every built-in disabled the
+/// model cannot discover deferred tools. The one built-in here can only wait
+/// for the connection, never read files or run a command.
+pub const MCP_TOOLS: &str = "WaitForMcpServers,NoDefer(mcp__lg__*)";
+
+#[must_use]
+pub fn codebuddy_mcp_args() -> Vec<String> {
+    acp_args(MCP_TOOLS)
+}
+
+fn acp_args(tools: &str) -> Vec<String> {
     vec![
         "--acp".to_owned(),
         "--tools".to_owned(),
-        String::new(),
+        tools.to_owned(),
         "--strict-mcp-config".to_owned(),
     ]
+}
+
+/// CodeBuddy sends permission requests and messages separately. Only a
+/// request from the CLI can authorize a tool. A printed call is never run.
+#[derive(Clone, Debug, Default)]
+pub struct McpTurn {
+    session: Option<String>,
+    pending: String,
+    printed: bool,
+    corrected: bool,
+    called: bool,
+}
+
+impl McpTurn {
+    pub(crate) fn new(session: Option<String>) -> Self {
+        Self {
+            session,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.pending.clear();
+        self.printed = false;
+        self.corrected = false;
+        self.called = false;
+    }
+
+    pub(crate) fn called(&mut self) {
+        self.called = true;
+    }
+
+    /// CodeBuddy 2.191 sends the name in toolCall._meta without a title.
+    /// Prefer that authoritative field to display labels used by older CLIs.
+    pub(crate) fn permission(&mut self, params: &Value) -> Value {
+        let tool = params.get("toolCall");
+        let name = tool.and_then(|call| {
+            call.pointer("/_meta/codebuddy.ai~1toolName")
+                .or_else(|| call.get("name"))
+                .or_else(|| call.get("title"))
+                .and_then(Value::as_str)
+        });
+        let allow = self
+            .session
+            .as_deref()
+            .is_some_and(|id| params.get("sessionId").and_then(Value::as_str) == Some(id))
+            && name
+                .and_then(|n| n.strip_prefix("mcp__lg__"))
+                .is_some_and(|suffix| !suffix.is_empty());
+        self.called |= allow;
+        let kind = if allow { "allow_once" } else { "reject_once" };
+        let option = params
+            .get("options")
+            .and_then(Value::as_array)
+            .and_then(|options| {
+                options.iter().find_map(|o| {
+                    (o.get("kind")?.as_str()? == kind)
+                        .then(|| o.get("optionId")?.as_str())
+                        .flatten()
+                })
+            });
+        match option {
+            Some(id) => json!({"outcome":{"outcome":"selected","optionId":id}}),
+            None => json!({"outcome":{"outcome":"cancelled"}}),
+        }
+    }
+
+    /// Keep only an ambiguous suffix across ACP chunks. Arbitrary prose and
+    /// XML still stream. Withhold the model's own serialized invocation.
+    pub(crate) fn text(&mut self, chunk: &str) -> String {
+        if self.printed {
+            return String::new();
+        }
+        if self.session.is_none() || (self.pending.is_empty() && !chunk.contains('<')) {
+            return chunk.to_owned();
+        }
+        let mut text = std::mem::take(&mut self.pending);
+        text.push_str(chunk);
+        for (at, _) in text.match_indices('<') {
+            let Some(suffix) = text.get(at..) else {
+                continue;
+            };
+            match call_prefix(suffix) {
+                Prefix::Other => continue,
+                Prefix::Partial if suffix.len() > 128 => continue,
+                Prefix::Partial => self.pending = suffix.to_owned(),
+                Prefix::Call => self.printed = true,
+            }
+            text.truncate(at);
+            break;
+        }
+        text
+    }
+
+    pub(crate) fn tail(&mut self) -> String {
+        std::mem::take(&mut self.pending)
+    }
+
+    /// Only a finished text-only attempt may get one correction. Do not
+    /// repeat the user's message, quote the script or retry a real operation.
+    pub(crate) fn correction(&mut self, stop: &str) -> Result<Option<Value>, StatefulRpcError> {
+        if !self.printed {
+            return Ok(None);
+        }
+        if self.corrected || self.called || stop != "end_turn" {
+            return Err(StatefulRpcError::CodeBuddyMcp {
+                reason: "the CLI printed a tool call in assistant text. No printed call was executed",
+            });
+        }
+        self.corrected = true;
+        self.printed = false;
+        Ok(Some(json!({
+            "sessionId":self.session,
+            "prompt":[{"type":"text","text":"Your last message printed tool markup. No printed call ran. Use the registered mcp__lg__ tools through native tool calling now. Do not repeat completed operations or output tool markup. If unavailable, explain the limitation briefly."}]
+        })))
+    }
+}
+
+enum Prefix {
+    Other,
+    Partial,
+    Call,
+}
+
+// Only match CodeBuddy's two matching nonce tags and our MCP namespace.
+// An incomplete header can be split at any character in session/update.
+fn call_prefix(text: &str) -> Prefix {
+    const OPEN: &str = "<tool_calls:";
+    if OPEN.starts_with(text) {
+        return Prefix::Partial;
+    }
+    let Some(rest) = text.strip_prefix(OPEN) else {
+        return Prefix::Other;
+    };
+    let nonce_len = rest
+        .bytes()
+        .take(9)
+        .take_while(u8::is_ascii_hexdigit)
+        .count();
+    if nonce_len == rest.len() && nonce_len <= 8 {
+        return Prefix::Partial;
+    }
+    let Some((nonce, rest)) = rest.split_at_checked(8).filter(|_| nonce_len == 8) else {
+        return Prefix::Other;
+    };
+    let Some(rest) = rest.strip_prefix('>') else {
+        return Prefix::Other;
+    };
+    let rest = rest.trim_start();
+    let inner = format!("<tool_call:{nonce}>");
+    if inner.starts_with(rest) {
+        return Prefix::Partial;
+    }
+    let Some(name) = rest.strip_prefix(&inner).map(str::trim_start) else {
+        return Prefix::Other;
+    };
+    if name.starts_with("mcp__lg__") {
+        Prefix::Call
+    } else if "mcp__lg__".starts_with(name) {
+        Prefix::Partial
+    } else {
+        Prefix::Other
+    }
 }
 
 /// What a quota refusal said, as far as the CLI said it.

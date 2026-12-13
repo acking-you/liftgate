@@ -64,6 +64,9 @@ pub enum StatefulRpcError {
     #[error("stateful provider turn timed out after {elapsed_ms} ms")]
     Timeout { elapsed_ms: u64 },
 
+    #[error("CodeBuddy MCP bridge failed because {reason}")]
+    CodeBuddyMcp { reason: &'static str },
+
     /// One answer of the CLI is larger than the gateway reads. A chunked record over the limit
     /// names no request until it is whole, so it stops the reader and fails every waiter.
     #[error("the provider CLI sent an answer over the {limit}-byte limit")]
@@ -82,6 +85,7 @@ impl StatefulRpcError {
             | Self::Rpc { .. }
             | Self::Upstream { .. }
             | Self::Timeout { .. }
+            | Self::CodeBuddyMcp { .. }
             | Self::OutputTooLarge { .. } => false,
             Self::ChannelClosed => true,
         }

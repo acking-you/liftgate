@@ -2,6 +2,19 @@ use super::*;
 
 pub(super) fn parse_tool_call_body<const FRAMED: bool>(raw_body: &str) -> Option<ParsedToolCall> {
     let cleaned = strip_optional_code_fence(raw_body);
+    // A nonce already delimits the payload. For multi-line Code Mode calls
+    // keep JavaScript literal, including embedded Markdown and JSON escapes.
+    if FRAMED
+        && let Some((header, source)) = cleaned.split_once('\n')
+        && header.trim() == "exec"
+    {
+        let code = strip_optional_code_fence(source);
+        return (!code.is_empty()).then(|| ParsedToolCall {
+            name: "exec".to_owned(),
+            arguments: code.to_owned(),
+            is_raw_input: true,
+        });
+    }
     if let Some(call) = parse_strict_envelope(cleaned) {
         return Some(call);
     }
@@ -234,12 +247,15 @@ fn salvage_freeform_input_envelope<const FRAMED: bool>(cleaned: &str) -> Option<
             .strip_prefix('{')
             .and_then(|s| s.strip_suffix('}'))
     {
-        let code_val = inner_args
-            .trim()
-            .strip_prefix("\"code\"")?
-            .trim_start()
-            .strip_prefix(':')?
-            .trim();
+        let inner_args = inner_args.trim();
+        let (key, rest) = if let Some(rest) = inner_args.strip_prefix("\"code\"") {
+            ("code", rest)
+        } else if FRAMED && name == "exec" {
+            ("input", inner_args.strip_prefix("\"input\"")?)
+        } else {
+            return None;
+        };
+        let code_val = rest.trim_start().strip_prefix(':')?.trim();
         let code_without_comma = code_val.strip_suffix(',').unwrap_or(code_val).trim_end();
         let raw_code = code_without_comma.strip_prefix('"')?.strip_suffix('"')?;
         let trailing_bs = raw_code.bytes().rev().take_while(|&b| b == b'\\').count();
@@ -247,7 +263,7 @@ fn salvage_freeform_input_envelope<const FRAMED: bool>(cleaned: &str) -> Option<
             return None;
         }
         let decoded_code = unescape_lenient_json_string(raw_code);
-        let serialized = serde_json::json!({ "code": decoded_code }).to_string();
+        let serialized = serde_json::json!({ (key): decoded_code }).to_string();
         return Some(ParsedToolCall {
             name,
             arguments: serialized,

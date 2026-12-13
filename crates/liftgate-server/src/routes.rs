@@ -638,6 +638,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     let turn_routes = turn_routes.layer(DefaultBodyLimit::disable());
 
     let assistant_key = state.config.api_key.clone();
+    let assistant_telemetry = state.telemetry.clone();
     let mcp_state = state.clone();
     let app = control_routes
         .merge(turn_routes)
@@ -657,7 +658,16 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
                 handle_mcp(mcp_state.clone(), operations.clone(), req)
             }),
         );
-    let assistant = liftgate_assistant::Assistant::new(gateway.clone(), assistant_key.clone());
+    let assistant = liftgate_assistant::Assistant::new(
+        gateway.clone(),
+        assistant_key.clone(),
+        move |launch, at| {
+            assistant_telemetry
+                .provider_registry()
+                .routing()
+                .failed_launch_tasks(launch, at)
+        },
+    );
     gateway.route(
         "/api/assistant",
         post(move |req: Request| {
@@ -714,10 +724,7 @@ async fn local_assistant(
     else {
         return forbidden_origin_response();
     };
-    match axum::body::to_bytes(req.into_body(), 256 * 1024).await {
-        Ok(bytes) => assistant.handle(launcher, endpoint, &bytes).await,
-        Err(_) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-    }
+    assistant.handle(launcher, endpoint, req.into_body()).await
 }
 
 /// `/l/<harness>/<launch>/<rest>`: the launch scope a launcher gives the harness it starts. The

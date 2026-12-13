@@ -91,7 +91,7 @@ pub struct Routing {
     pub(crate) live: RwLock<Live>,
     pub(crate) sessions: SessionRegistry,
     pub(crate) health: Health,
-    pub(crate) traces: Mutex<VecDeque<RouteTrace>>,
+    traces: Mutex<VecDeque<RetainedTrace>>,
     pub(crate) changesets: Mutex<BTreeMap<String, changeset::Entry>>,
     pub(crate) singles: Mutex<HashMap<ProviderId, Arc<CompiledGraph>>>,
     pub(crate) load_error: Option<String>,
@@ -111,6 +111,14 @@ pub struct Routing {
     pub(crate) commit_lock: Mutex<()>,
     listener: Mutex<Listener>,
     seq: AtomicU64,
+}
+
+/// Kept only in the bounded in-memory ring. The launch scope is never
+/// serialized or included in the trace event stream.
+#[derive(Debug)]
+struct RetainedTrace {
+    launch: Option<String>,
+    trace: RouteTrace,
 }
 
 /// Called with every trace as it is kept.
@@ -344,7 +352,7 @@ impl Routing {
         }
     }
 
-    pub(crate) fn push_trace(&self, trace: RouteTrace) {
+    pub(crate) fn push_trace(&self, launch: Option<String>, trace: RouteTrace) {
         let listener = lock(&self.listener).0.clone();
         if let Some(listener) = listener {
             listener(&trace);
@@ -353,7 +361,7 @@ impl Routing {
         if traces.len() >= MAX_TRACES {
             traces.pop_front();
         }
-        traces.push_back(trace);
+        traces.push_back(RetainedTrace { launch, trace });
     }
 }
 

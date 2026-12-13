@@ -11,7 +11,10 @@ repository.workspace = true
 liftgate-api-catalog.workspace = true
 liftgate-harness.workspace = true
 liftgate-assistant-sessions.workspace = true
+liftgate-assistant-workspace.workspace = true
 liftgate-assistant-inspection.workspace = true
+liftgate-assistant-issues.workspace = true
+liftgate-route-graph.workspace = true
 liftgate-mcp-gateway.workspace = true
 liftgate-process-group.workspace = true
 liftgate-state-file.workspace = true
@@ -21,7 +24,6 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
-tokio-stream.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tower = { workspace = true, features = ["util"] }
 uuid = { workspace = true, features = ["serde"] }

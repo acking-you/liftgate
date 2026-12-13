@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.33] - 2026-12-14
+
+### Added
+
+- Liftgate Assistant accepts images and text files by upload, paste or drag and drop. Keep working in another topic while a reply runs, interrupt with a message, or stop and continue later. Refreshing the dashboard reconnects to the gateway job.
+- Choose **Create GitHub issue** on a reply or in Diagnostics. The assistant investigates, checks for duplicates, files the issue, attaches one sanitized document and verifies the links. Ordinary messages, drafts and continued turns have no access to the GitHub writer.
+
+### Fixed
+
+- The assistant reads paged history directly from the gateway, including earlier clients in the same topic. This removes the browser callback that timed out after 12 seconds ([#110](https://github.com/acking-you/liftgate/issues/110)).
+- Grok Bot accepts literal multiline Code Mode scripts on the XML fallback. It can request one format correction on the same bot before releasing any calls from a malformed batch ([#111](https://github.com/acking-you/liftgate/issues/111)).
+- CodeBuddy now loads the harness's MCP tools before the first prompt and recognizes the CLI's permission metadata. Liftgate withholds a printed MCP invocation and can ask for a native call once, without executing text as a command. Completed tasks show the model selected by the CLI.
+
 ## [0.3.32] - 2026-12-13
 
 ### Added

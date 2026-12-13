@@ -190,6 +190,11 @@ The provider codecs report the start, progress and outcome of hosted tools throu
 
 Grok Bot tracks transcript creation order separately from the watch update cursor. An early settlement with missing text or an unresolved simulated call triggers bounded reads of the same bot's recent transcript. The driver reconciles message ids and preview text before passing the final tool suffix to the nonce-framed parser. It never replays a user prompt to recover missing output.
 
+On the XML fallback, Code Mode `exec` accepts literal multiline JavaScript
+inside a nonce-delimited frame. The driver holds a batch until the reply
+settles. A malformed batch is discarded as a unit. The same bot can correct
+the format once, before the harness receives any calls from that batch.
+
 ## Dashboard assistant
 
 Browser chat uses the normal Responses endpoint. The optional assistant uses a
@@ -198,27 +203,50 @@ with the embedded dashboard's exact origin, client header and normal gateway
 authentication. The assistant endpoint is excluded from the MCP catalog.
 
 The embedded CLI supplies the executable, listener address and state root. After
-explicit enablement, one supervised turn at a time starts the normal optimized
-`lg cx`, `lg pi`, `lg omp` or `lg oc` launcher in the persistent
-`<state root>/assistant/workspace`. Native bypass permits commands and file
-changes with the gateway account's permissions, including outside this directory.
-Stopping the turn closes the relay and the child process group. It cannot undo
-completed actions.
+explicit enablement the gateway runs up to four topics concurrently, with one
+supervised native process group per topic. It starts the optimized `lg cx`,
+`lg pi`, `lg omp` or `lg oc` launcher in `<state root>/assistant/workspace`.
+Native bypass permits commands and file changes with the gateway account's
+permissions, including outside this directory. A stop names a specific run.
+Steering stops that run and starts a new turn on the same native segment once
+the old group has been dropped. Neither action undoes completed work.
 
-The browser assigns one random segment per topic and harness selection. The
-gateway stores the first client-reported native session ID in an owner-only
-binding and resumes it on subsequent turns. Changing models preserves this ID
-and the launch scope. Switching harnesses creates a new segment on confirmation.
-A missing binding for an established session fails explicitly.
+The gateway atomically records admission and completion in the owner-only
+`assistant/topics.json`. Live progress is in memory. The dashboard uses a
+revision and a progress cursor to reattach by long polling. Disconnects leave
+jobs alone. After a gateway restart an unfinished turn appears interrupted
+and commands are never replayed automatically. Topics migrate from IndexedDB
+without replacing existing server records. Access consent, personal notes and
+read-only session copies stay in the browser. Only enabled notes and selected
+evidence accompany new messages. Images have generated names in the private
+`assistant/images` directory. The native client receives its supported file
+arguments. Continuing an interrupted request reuses its original attachments
+without copying the files. Native clients can also retain their own copies.
 
-Model requests use the launcher's usual endpoints and tool optimizations. A
-separate per-turn loopback relay authenticates the client and forwards the
-gateway MCP catalog as an agent, including routing's review policy. The relay
-also provides failure diagnosis, access to paged results and read-only history
-from the current topic. The browser supplies requested pages over a one-use
-correlation ID. Its per-gateway IndexedDB stores topics, optional session copies
-and memory. Only the current message, enabled notes and selected evidence are
-sent by default. Native clients retain their own conversation files.
+A segment binds to the first client-reported session ID. Changing models keeps
+the segment and launch scope. Switching harnesses creates a new segment on
+confirmation. A missing binding for an established session fails explicitly.
+The local MCP relay authenticates each client, forwards gateway operations as
+an agent and honors routing's review policy. Its history tool reads a frozen
+view of earlier messages in that topic. It excludes private notes and attachment
+bodies. The routing ring retains the launch internally so failures can be
+matched even before a new session has a binding.
+
+Only **Create GitHub issue** on a reply or in Diagnostics sets `issue: "publish"`
+on an authenticated native turn. The gateway checks this permission when
+listing and invoking the private filing tool and before acknowledging the
+submission. Normal messages, drafts and Continue never grant it. The assistant
+investigates relevant requests and checks for similar reports. Its filing tool uses the
+signed-in `gh` CLI for `acking-you/liftgate`. It checks for an exact duplicate,
+creates the issue and attaches a Markdown issue artifact containing redacted
+findings and selected diagnostic fields. It checks the returned issue and file
+against GitHub. A lost response triggers a readback. A unique marker in the
+issue body distinguishes a recovered submission from a title collision. The
+gateway persists progress before each public write and saves returned links
+even if verification fails. A storage failure stops the next write. The
+filing tool is also absent when the source already has a submission.
+The gateway's public MCP catalog has no assistant history or filing
+operation.
 
 See the [dashboard walkthrough](assistant-console.zh-CN.md).
 
@@ -259,7 +287,9 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-session-registry` | routing sessions (`ses_` ids, aliases, launch scope, per-graph routes) and `session-affinity.json` |
 | `crates/liftgate-state-file` | lenient and strict JSON state reads, owner-only atomic writes and owner-only directories |
 | `crates/liftgate-api-catalog` | every HTTP operation declared once; the agent guide, OpenAPI document, `llms.txt` and MCP tools are generated from it |
-| `crates/liftgate-assistant` | Local dashboard client discovery, native launcher supervision, turn-scoped MCP relay and history requests |
+| `crates/liftgate-assistant` | Local dashboard client discovery, native launcher supervision and turn-scoped MCP relay |
+| `crates/liftgate-assistant-workspace` | Gateway-owned topics, job admission, private images and paged topic history |
+| `crates/liftgate-assistant-issues` | Redaction, supervised GitHub CLI writes and issue artifact verification |
 | `crates/liftgate-assistant-sessions` | Persistent workspace and validated native session bindings, with owner-only storage |
 | `crates/liftgate-assistant-inspection` | Correlation of gateway incidents, image signature checks and JSON result pages |
 | `crates/liftgate-mcp-gateway` | MCP JSON-RPC for `POST /mcp` and `lg mcp`: tools are the operations of the catalog, run through the gateway's own router |
@@ -325,9 +355,12 @@ liftgate-server            -> liftgate-provider-registry, liftgate-provider-http
                               liftgate-omp-catalog, liftgate-pi-setup, liftgate-cli-install,
                               liftgate-assistant
 liftgate-assistant          -> liftgate-assistant-sessions, liftgate-assistant-inspection,
+                              liftgate-assistant-workspace, liftgate-assistant-issues, liftgate-route-graph,
                               liftgate-harness, liftgate-mcp-gateway, liftgate-api-catalog,
                               liftgate-process-group, liftgate-state-file
 liftgate-assistant-sessions -> liftgate-state-file
+liftgate-assistant-workspace -> liftgate-assistant-sessions, liftgate-types, liftgate-state-file
+liftgate-assistant-issues   -> liftgate-process-group
 liftgate-assistant-inspection -> liftgate-types
 liftgate-core              -> liftgate-login-runner, liftgate-pi-catalog, liftgate-omp-catalog,
                               liftgate-pi-setup, liftgate-provider-stateful

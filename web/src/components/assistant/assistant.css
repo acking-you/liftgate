@@ -765,3 +765,30 @@
     70% { transform: translateY(-6%) rotate(4deg); }
   }
 }
+
+@layer components {
+  .lg-assistant-choice small[data-running="true"],
+  .lg-issue-steps li[data-current="true"] {
+    color: var(--lg-accent-fg);
+    font-weight: 600;
+  }
+  .lg-assistant-bubble {
+    overflow-wrap: anywhere;
+  }
+  .lg-issue-steps summary {
+    color: var(--lg-accent-fg);
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .lg-issue-steps {
+    border-left: 2px solid var(--lg-accent);
+    padding: 4px 12px;
+    margin-block: 10px;
+  }
+  .lg-issue-steps ol {
+    list-style: decimal;
+    padding-left: 22px;
+    font-size: 12px;
+    line-height: 2;
+  }
+}

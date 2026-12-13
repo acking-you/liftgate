@@ -12,7 +12,7 @@ export default async function assistant(pi) {
         Accept: "application/json, text/event-stream",
       },
       body: JSON.stringify({ jsonrpc: "2.0", id: notification ? undefined : ++sequence, method, params }),
-      signal: signal ?? AbortSignal.timeout(20000),
+      signal: signal ?? AbortSignal.timeout(params?.name === "liftgate_file_issue" ? 240000 : 20000),
     });
     if (!reply.ok) throw new Error("Liftgate MCP " + reply.status);
     if (notification) return;

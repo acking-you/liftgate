@@ -112,6 +112,8 @@ pub(crate) async fn drive(
         seen_live_web: HashSet::new(),
         xml,
         parsed: Vec::new(),
+        batch: XmlBatch::default(),
+        corrected: false,
         local_results: Vec::new(),
         local_rounds: 0,
         busy: false,
@@ -161,6 +163,15 @@ pub(crate) async fn drive(
     }
 }
 
+// Do not release a valid prefix of a malformed answer. A subsequent format
+// correction must never cause the harness to execute the first command twice.
+#[derive(Default)]
+struct XmlBatch {
+    calls: Vec<(String, Map<String, Value>)>,
+    bytes: usize,
+    invalid: Option<&'static str>,
+}
+
 struct Driver {
     worker: Arc<Worker>,
     turn: Turn,
@@ -180,6 +191,8 @@ struct Driver {
     highest_seq: u64,
     xml: Option<IncrementalToolParser>,
     parsed: Vec<ParsedStreamItem>,
+    batch: XmlBatch,
+    corrected: bool,
     local_results: Vec<(String, String, bool)>,
     local_rounds: u8,
     /// The bot ran during this turn.
@@ -583,7 +596,12 @@ impl Driver {
 
     fn needs_readback(&self) -> bool {
         self.turn.previews.awaiting_tool()
+            || self.xml.as_ref().is_some_and(|parser| {
+                parser.awaiting_frame() || self.streaming || self.turn.previews.awaiting_text()
+            })
             || (self.calls.is_empty()
+                && self.batch.calls.is_empty()
+                && self.batch.invalid.is_none()
                 && self.local_results.is_empty()
                 && (!self.replied
                     || self.streaming
@@ -622,49 +640,76 @@ impl Driver {
         self.flush_parsed().await
     }
 
-    fn invalid_call() -> End {
-        End::Failed(
-            GrokBotRuntimeError::Incomplete {
-                rpc: rpc::LIST_TRANSCRIPT_ENTRIES,
-                missing: "a complete tool call with valid arguments in the bot reply",
-            },
-            false,
-        )
-    }
-
-    /// Handles what the XML parser recognised: text, and tool calls written as XML.
     async fn flush_parsed(&mut self) -> Result<(), End> {
         for item in std::mem::take(&mut self.parsed) {
+            if self.batch.invalid.is_some() {
+                break;
+            }
             match item {
                 ParsedStreamItem::TextDelta(text) => {
                     self.text.push_str(&text);
                     self.emit(GrokBotStreamEvent::TextDelta(text)).await?;
                 }
                 ParsedStreamItem::ToolCall(call) => {
+                    self.batch.bytes = self
+                        .batch
+                        .bytes
+                        .saturating_add(call.arguments.len())
+                        .saturating_add(call.name.len());
+                    if self.batch.calls.len() >= 128 || self.batch.bytes > 16 * 1024 * 1024 {
+                        self.batch.invalid = Some("an oversized tool batch");
+                        break;
+                    }
                     let args = if call.is_raw_input {
                         Map::from_iter([("input".to_owned(), Value::String(call.arguments))])
-                    } else {
+                    } else if let Ok(args) =
                         serde_json::from_str::<Map<String, Value>>(&call.arguments)
-                            .map_err(|_| Self::invalid_call())?
-                    };
-                    let request_id = uuid::Uuid::new_v4().simple().to_string();
-                    match self
-                        .turn
-                        .tools
-                        .evaluate(&request_id, &call.name, &args, None)
                     {
-                        ToolCallOutcome::Local { result, kind } => {
-                            self.emit(GrokBotStreamEvent::ZeroRttLocalTool { kind })
-                                .await?;
-                            let (text, is_error) = result.into_text();
-                            self.local_results
-                                .push((format!("call_{request_id}"), text, is_error));
+                        args
+                    } else {
+                        self.batch.invalid = Some("non-object tool arguments");
+                        break;
+                    };
+                    if call.name == "exec" {
+                        if self.turn.tools.code_mode_exec() {
+                            match (args.get("input"), args.get("code")) {
+                                (Some(Value::String(script)), None)
+                                | (None, Some(Value::String(script)))
+                                    if !script.trim().is_empty() => {}
+                                _ => {
+                                    self.batch.invalid =
+                                        Some("an exec call without a unique script");
+                                    break;
+                                }
+                            }
+                        } else if call.is_raw_input {
+                            self.batch.invalid = Some("literal input for a function named exec");
+                            break;
                         }
-                        ToolCallOutcome::Client(call) => self.client_call(call).await?,
                     }
+                    self.batch.calls.push((call.name, args));
                 }
                 ParsedStreamItem::ToolCallStart { .. } | ParsedStreamItem::ToolCallDelta(_) => {}
-                ParsedStreamItem::ToolCallAborted { .. } => return Err(Self::invalid_call()),
+                ParsedStreamItem::ToolCallAborted { .. } => {
+                    self.batch.invalid = Some("a malformed tool block");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn dispatch_xml(&mut self) -> Result<(), End> {
+        for (name, args) in std::mem::take(&mut self.batch).calls {
+            let request_id = uuid::Uuid::new_v4().simple().to_string();
+            match self.turn.tools.evaluate(&request_id, &name, &args, None) {
+                ToolCallOutcome::Local { result, kind } => {
+                    self.emit(GrokBotStreamEvent::ZeroRttLocalTool { kind })
+                        .await?;
+                    let (text, is_error) = result.into_text();
+                    self.local_results
+                        .push((format!("call_{request_id}"), text, is_error));
+                }
+                ToolCallOutcome::Client(call) => self.client_call(call).await?,
             }
         }
         Ok(())
@@ -687,13 +732,36 @@ impl Driver {
     async fn finish(&mut self) -> Result<Option<GrokBotStopReason>, End> {
         self.grace = None;
         if let Some(parser) = self.xml.as_mut() {
+            if parser.awaiting_frame() {
+                self.batch.invalid = Some("an unterminated tool block");
+            }
             self.parsed.clear();
             parser.finish_framed(&mut self.parsed);
             self.flush_parsed().await?;
+            if let Some(reason) = self.batch.invalid {
+                if self.corrected {
+                    return Err(End::Failed(
+                        GrokBotRuntimeError::InvalidToolBatch { reason },
+                        false,
+                    ));
+                }
+                // Only a final row is evidence of malformed arguments. A preview
+                // may still be rewritten or withdrawn by the desktop service.
+                if !self.streaming
+                    && !self.turn.previews.awaiting_tool()
+                    && !self.turn.previews.awaiting_text()
+                {
+                    self.corrected = true;
+                    self.batch = XmlBatch::default();
+                    let exec = self.turn.tools.code_mode_exec();
+                    let text = prompt::repair_calls(&self.turn.session_id, exec);
+                    return self.follow_up(text).await;
+                }
+            }
         }
         // A preview is useful to the reader but cannot be committed as a complete
         // assistant turn, even if it includes a full sentence.
-        if self.needs_readback() {
+        if self.needs_readback() || self.batch.invalid.is_some() {
             return Err(End::Failed(
                 GrokBotRuntimeError::Incomplete {
                     rpc: rpc::LIST_TRANSCRIPT_ENTRIES,
@@ -706,6 +774,7 @@ impl Driver {
                 false,
             ));
         }
+        self.dispatch_xml().await?;
         if self.local_results.is_empty()
             || !self.calls.is_empty()
             || self.local_rounds >= MAX_LOCAL_ROUNDS
@@ -714,6 +783,10 @@ impl Driver {
         }
         self.local_rounds = self.local_rounds.saturating_add(1);
         let text = prompt::local_answers(&std::mem::take(&mut self.local_results));
+        self.follow_up(text).await
+    }
+
+    async fn follow_up(&mut self, text: String) -> Result<Option<GrokBotStopReason>, End> {
         let ctx = crate::worker::TurnCtx {
             fingerprint: self.turn.fingerprint,
             native_chat: self.turn.native_chat,
@@ -766,12 +839,7 @@ impl Driver {
         while let Some(event) = self.rx.recv().await {
             self.handle(event).await?;
         }
-        // Text the XML parser still holds back belongs to this turn too.
-        if let Some(parser) = self.xml.as_mut() {
-            self.parsed.clear();
-            parser.finish_framed(&mut self.parsed);
-            self.flush_parsed().await?;
-        }
+        // Only the native desktop MCP path can suspend.
         Ok(GrokBotStopReason::ToolUse)
     }
 

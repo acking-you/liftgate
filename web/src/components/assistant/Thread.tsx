@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Coins, FileText, Paperclip, Route, ScanSearch, Settings2, Square, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpRight, Bookmark, Coins, FileText, ImagePlus, Paperclip, Route, ScanSearch, Settings2, Square, X } from "lucide-react";
 import { HarnessLogo } from "@/components/Brand";
 import { Button, Dot, Note } from "@/components/ui";
 import { CopyButton } from "@/components/CopyButton";
@@ -8,15 +8,60 @@ import { useI18n } from "@/lib/i18n";
 import { harnessMeta } from "@/lib/harness";
 import { formatSmartTime } from "@/lib/format";
 import type { AssistantState } from "@/lib/assistant/useAssistant";
-import type { Turn } from "@/lib/assistant/workspace";
+import { evidence, maxAttachment } from "@/lib/assistant/evidence";
+import { download, type Turn } from "@/lib/assistant/workspace";
+import { useGateway } from "@/hooks/gateway";
+import { Modal } from "@/components/ui/dialog";
+import { CHAT_IMAGE_ACCEPT, isChatImage, MAX_CHAT_IMAGES, readChatImage } from "@/lib/chat/images";
 import { Portrait } from "./Companion";
 
-type Tools = { remember: (value: string) => void; issue: (value: string) => void };
+const fileTypes = CHAT_IMAGE_ACCEPT + ",.txt,.md,.log,.csv,.json,.jsonl";
+
+function SavedImage({ id }: { id: string }) {
+  const { client } = useGateway();
+  const t = useI18n().m.assistant;
+  const [src, setSrc] = useState<string>();
+  const [zoom, setZoom] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const thumb = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const node = thumb.current;
+    if (!node || !client.assistant) return;
+    const controller = new AbortController();
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry?.isIntersecting) return;
+      observer.disconnect();
+      void client.assistant?.image(id, controller.signal).then(({ image }) => setSrc(image))
+        .catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    });
+    observer.observe(node);
+    return () => { observer.disconnect(); controller.abort(); };
+  }, [client, id]);
+  return <>
+    <button ref={thumb} className="lg-chat-thumb" aria-label={t.uploaded} disabled={!src} onClick={() => setZoom(true)}>
+      {src ? <img src={src} alt={t.uploaded} /> : failed ? t.error : "…"}
+    </button>
+    {zoom && <Modal open onOpenChange={setZoom} title={t.uploaded} className="lg-chat-zoom">
+      <img className="lg-chat-zoom-img" src={src} alt={t.uploaded} />
+    </Modal>}
+  </>;
+}
+
+type Tools = { remember: (value: string) => void; issue?: (value: Turn) => void };
 function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: boolean }) {
   const t = useI18n().m.assistant;
+  const reporting = turn.issue || turn.actions.some(({ tool }) => tool.startsWith("issue_"));
+  const actions = turn.actions.filter(({ tool }) => !tool.startsWith("issue_"));
+  const steps = reporting ? turn.actions.filter(({ tool }, index, all) =>
+    Object.hasOwn(t.issueSteps, tool) &&
+    (tool !== "issue_duplicates" || all.findIndex((step) => step.tool === tool) === index),
+  ) : [];
   return (
     <article className="lg-assistant-turn">
-      <div className="lg-assistant-bubble">{turn.user}</div>
+      {turn.user && <div className="lg-assistant-bubble">{turn.user}</div>}
+      {!!turn.images?.length && <div className="lg-chat-thumbs mb-4 justify-end">
+        {turn.images.map(({ id }) => <SavedImage key={id} id={id} />)}
+      </div>}
       {!!turn.evidence.length && (
         <details className="mb-3 text-xs text-fg-3">
           <summary>
@@ -38,10 +83,22 @@ function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: 
         {turn.resumed != null && <span>{turn.resumed ? t.resumed : t.fresh}</span>}
         <span className="ml-auto">{formatSmartTime(turn.at)}</span>
       </div>
-      {turn.actions.length > 0 && (
-        <details className="lg-assistant-actions" open={active || undefined}>
-          <summary>{t.nativeTools} · {turn.actions.length}</summary>
-          {turn.actions.map(({ tool, status, awaiting }, i) => (
+      {!!reporting && (active || steps.length > 0) && (
+        <details className="lg-issue-steps">
+          <summary aria-live="polite">{t.issueActivity} · {t.issueSteps[steps.at(-1)?.tool ?? ""] ?? t.attaching}</summary>
+          <ol>
+            {steps.map(({ tool, task_id, status }, i) => (
+              <li key={i} data-current={active && i === steps.length - 1}>
+                {t.issueSteps[tool]} {task_id && <code>{task_id}</code>} {status && status >= 400 && t.failed}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+      {actions.length > 0 && (
+        <details className="lg-assistant-actions" open={(active && !reporting) || undefined}>
+          <summary>{t.nativeTools} · {actions.length}</summary>
+          {actions.map(({ tool, status, awaiting }, i) => (
             <div key={i} data-state={awaiting ? "waiting" : status == null ? "called" : status >= 300 ? "failed" : "done"}>
               <code>{tool}</code> ·{" "}
               {awaiting ? (
@@ -63,19 +120,33 @@ function Entry({ turn, remember, issue, active }: Tools & { turn: Turn; active: 
           ))}
         </details>
       )}
+      {turn.github && <div className="mb-3 flex flex-wrap gap-3 text-sm">
+        <a className="text-accent" href={`https://github.com/acking-you/liftgate/issues/${turn.github.issue}`}
+          target="_blank" rel="noreferrer">Issue #{turn.github.issue} ↗</a>
+        {turn.github.artifact && <a className="text-accent"
+          href={`https://github.com/acking-you/liftgate/issues/${turn.github.issue}/artifacts/${turn.github.artifact}`}
+          target="_blank" rel="noreferrer">liftgate-diagnostics.md ↗</a>}
+        {!active && !turn.github.verified && !turn.github.duplicate && <span>{t.noArtifact}</span>}
+      </div>}
       {turn.answer && <Markdown text={turn.answer} />}
       {turn.error && <Note tone="warn">{t.errors[turn.error] ?? t.errors.assistant_harness_failed}</Note>}
-      {!active && !!turn.answer && (
+      {!active && (!!turn.answer || !!turn.error) && (
         <div className="mt-2 flex flex-wrap items-center gap-1">
-          <CopyButton value={turn.answer} title={t.copy} />
+          {!!turn.answer && <><CopyButton value={turn.answer} title={t.copy} />
           <Button variant="ghost" size="sm" onClick={() => remember(turn.answer)}>
             <Bookmark />
             {t.note}
           </Button>
-          <Button variant="ghost" size="sm" onClick={() => issue(turn.answer)}>
-            <FileText />
-            {t.exportReport}
-          </Button>
+          </>}
+          {turn.issue === "draft" && turn.answer && (
+            <Button variant="ghost" size="sm" onClick={() => download("liftgate-issue.md", turn.answer)}>{t.download}</Button>
+          )}
+          {issue && !turn.github && !turn.actions.some(({ tool }) => tool === "issue_submit") && (
+            <Button variant="ghost" size="sm" onClick={() => issue(turn)} title={t.publishHint}>
+              <FileText />
+              {t.createIssue}
+            </Button>
+          )}
         </div>
       )}
     </article>
@@ -147,12 +218,57 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
   useLayoutEffect(() => {
     follow.current = true;
     setScrolled(false);
+    const el = scroller.current;
+    const content = el?.firstElementChild;
+    if (!el || !content) return;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    observer.observe(content);
+    return () => observer.disconnect();
   }, [topic?.id, mini]);
   useLayoutEffect(() => {
     const el = scroller.current;
     if (el && follow.current) el.scrollTop = el.scrollHeight;
   }, [topic?.id, topic?.turns.length, mini, active, stage]);
+  const picker = useRef<HTMLInputElement>(null);
+  const [reading, setReading] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [zoom, setZoom] = useState<string>();
+  const add = async (files: File[]) => {
+    if (!files.length || reading || busy) return;
+    setReading(true);
+    let reason = "assistant_image";
+    try {
+      const images = draft.images.slice();
+      const snippets = draft.evidence.slice();
+      for (const file of files) {
+        if (isChatImage(file)) {
+          reason = "assistant_image";
+          if (images.length >= MAX_CHAT_IMAGES || file.size > 32 * 1024 * 1024) throw new Error();
+          images.push(await readChatImage(file));
+          if (images.reduce((size, image) => size + image.bytes, 0) > 12 * 1024 * 1024) throw new Error();
+        } else {
+          reason = "assistant_document";
+          if (!/\.(txt|md|log|csv|jsonl?)$/i.test(file.name) || snippets.length >= 8 || file.size > maxAttachment * 4)
+            throw new Error();
+          const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+          if (!text.trim() || text.includes("\0") || text.length > maxAttachment) throw new Error();
+          snippets.push(evidence(file.name, text));
+        }
+      }
+      change({ images, evidence: snippets });
+    } catch {
+      state.setError(reason);
+    } finally {
+      setReading(false);
+    }
+  };
+  const stopping = stage === "stopping";
+  const ready = !!(draft.text.trim() || draft.images.length || draft.evidence.length) && configured && !busy && !reading && !stopping && !state.storageError;
   const submit = () => {
+    if (!ready) return;
     follow.current = true;
     void state.send();
   };
@@ -197,13 +313,24 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
               turn={active?.id === turn.id ? active : turn}
               active={active?.id === turn.id}
               remember={remember}
-              issue={issue}
+              issue={issue && ((item) => {
+                follow.current = true;
+                issue(item);
+              })}
             />
           ))}
+          {!active && topic?.turns.at(-1)?.error && configured && (
+            <Button size="sm" disabled={busy || !!state.storageError} onClick={() => {
+              follow.current = true;
+              void state.send({ text: t.continuePrompt, resume: true });
+            }}>
+              {t.resume}
+            </Button>
+          )}
           {active && (
             <div className="flex items-center gap-2 py-3 text-xs text-fg-3" role="status">
               <Dot tone="accent" live />
-              {!stage ? t.attaching : stage === "ready" ? t.mcp : t.running}
+              {stopping ? t.stopping : stage === "starting" ? t.attaching : stage === "ready" ? t.mcp : t.running}
             </div>
           )}
         </div>
@@ -246,17 +373,38 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
             </div>
           </details>
         )}
-        <div className="lg-assistant-input lg-chat-composer">
+        <div className="lg-assistant-input lg-chat-composer" data-dragging={dragging}
+          onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setDragging(true); } }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => { e.preventDefault(); setDragging(false); void add(Array.from(e.dataTransfer.files)); }}>
+          <input ref={picker} type="file" hidden multiple accept={fileTypes} onChange={(e) => {
+            void add(Array.from(e.target.files ?? []));
+            e.target.value = "";
+          }} />
+          {!!draft.images.length && <div className="lg-chat-attachments">
+            {draft.images.map((image) => <span key={image.id} className="lg-chat-attachment">
+              <button type="button" onClick={() => setZoom(image.dataUrl)}><img src={image.dataUrl} alt={image.name} /></button>
+              <button className="lg-chat-attachment-x" aria-label={t.remove + " " + image.name} disabled={reading}
+                onClick={() => change({ images: draft.images.filter((i) => i.id !== image.id) })}><X /></button>
+            </span>)}
+          </div>}
+          {zoom && <Modal open title={t.uploaded} onOpenChange={() => setZoom(undefined)} className="lg-chat-zoom">
+            <img className="lg-chat-zoom-img" src={zoom} alt={t.uploaded} />
+          </Modal>}
           <textarea
             className="lg-chat-input"
-            disabled={!topic}
+            disabled={!topic || busy}
             ref={area}
             value={draft.text}
-            placeholder={topic ? t.hint : m.common.loading}
+            placeholder={active ? t.steerHint : topic ? t.hint : m.common.loading}
             aria-label={t.hint}
             rows={mini ? 2 : 3}
             maxLength={20000}
-            onChange={(e) => change({ text: e.target.value })}
+            onChange={(e) => change({ text: e.target.value, issue: e.target.value.includes(t.reportPrompt) ? "draft" : undefined })}
+            onPaste={(ev) => {
+              const files = Array.from(ev.clipboardData.files);
+              if (files.length) { ev.preventDefault(); void add(files); }
+            }}
             onKeyDown={(ev) => {
               if (ev.key === "Enter" && !ev.shiftKey && !ev.nativeEvent.isComposing && ev.nativeEvent.keyCode !== 229) {
                 ev.preventDefault();
@@ -267,17 +415,20 @@ export function Thread({ state, configure, remember, issue, attachPage, mini, ed
           <div className="flex items-center gap-2">
             <Button size="sm" variant="ghost" title={t.page} aria-label={t.page} onClick={attachPage}>
               <Paperclip />
-              <span>{t.page}</span>
+              {!mini && <span className="max-sm:hidden">{t.page}</span>}
             </Button>
-            <button
-              className="lg-chat-send ml-auto"
-              data-stop={!!active}
-              aria-label={active ? t.stop : t.send}
-              disabled={!active && (!configured || !draft.text.trim() || busy || !!state.storageError)}
-              onClick={active ? state.stop : submit}
-            >
-              {active ? <Square /> : <ArrowUp />}
-            </button>
+            <Button size="sm" variant="ghost" title={t.imageHint} aria-label={t.image}
+              disabled={busy || reading || !topic} onClick={() => picker.current?.click()}>
+              <ImagePlus />{!mini && <span className="max-sm:hidden">{t.image}</span>}
+            </Button>
+            <span className="ml-auto text-xs text-fg-3">{reading ? m.common.loading : ""}</span>
+            {active && <button className="lg-chat-send" data-stop="true" aria-label={t.stop} title={t.stop}
+              disabled={stopping || busy} onClick={() => void state.stop()}><Square /></button>}
+            {active ? (
+              <Button variant="primary" size="sm" disabled={!ready} title={t.steerHint} onClick={submit}>{t.steer}</Button>
+            ) : (
+              <button className="lg-chat-send" aria-label={t.send} disabled={!ready} onClick={submit}><ArrowUp /></button>
+            )}
           </div>
         </div>
       </div>

@@ -217,7 +217,7 @@ impl Worker {
             let (mut text, images) = prompt::render(delta);
             if session.tools_fingerprint != ctx.tools.fingerprint() && !ctx.tools.is_empty() {
                 let catalog = (!session.native_mcp).then(|| {
-                    prompt::xml_catalog(&ctx.tools.listed, &prompt::xml_nonce(&session.session_id))
+                    prompt::xml_catalog(&ctx.tools, &prompt::xml_nonce(&session.session_id))
                 });
                 text = format!("{}\n\n{text}", prompt::tools_changed(catalog.as_deref()));
             }
@@ -307,7 +307,7 @@ impl Worker {
         let baseline_seq = lock(&self.cursors).newest(&agent_id);
         let (mut text, images) = prompt::cold(req.system_instructions.as_deref(), req.outbound());
         if has_tools && !native_mcp {
-            let catalog = prompt::xml_catalog(&ctx.tools.listed, &prompt::xml_nonce(&session_id));
+            let catalog = prompt::xml_catalog(&ctx.tools, &prompt::xml_nonce(&session_id));
             text = if text.trim().is_empty() {
                 catalog
             } else {

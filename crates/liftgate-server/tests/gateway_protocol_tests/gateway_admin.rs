@@ -94,7 +94,9 @@ async fn assistant_requires_the_local_dashboard_origin_and_gateway_key()
     let inspect = r#"{"action":"inspect"}"#;
     // Even an authenticated dashboard cannot inadvertently start a native
     // turn without the new explicit access field.
-    let unconfirmed = r#"{"action":"run","harness":"codex","model":"demo","prompt":"hello","resume":false,"segment":"54627657-c300-4069-9cac-59ed024b189b"}"#;
+    let unconfirmed = r#"{"action":"run","input":{"topic":"54627657-c300-4069-9cac-59ed024b189b","harness":"codex","model":"demo","user":"hello","preferences":[],"memories":[],"evidence":[]}}"#;
+    let sync = r#"{"action":"sync"}"#;
+    let image = r#"{"action":"image","id":"54627657-c300-4069-9cac-59ed024b189b"}"#;
     for (from, client, key, body, status) in [
         (
             "https://example.org",
@@ -104,6 +106,15 @@ async fn assistant_requires_the_local_dashboard_origin_and_gateway_key()
             403,
         ),
         (local.as_str(), "agent", "demo-only", inspect, 403),
+        (local.as_str(), "agent", "demo-only", sync, 403),
+        (local.as_str(), "dashboard-assistant", "other", image, 401),
+        (
+            "https://example.org",
+            "dashboard-assistant",
+            "demo-only",
+            sync,
+            403,
+        ),
         (local.as_str(), "dashboard-assistant", "other", inspect, 401),
         (
             local.as_str(),

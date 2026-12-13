@@ -366,10 +366,12 @@ impl RpcSession {
             }
             // Only turns carry a typed upstream reason; a read that somehow does keeps the
             // generic server error code.
-            StatefulRpcError::Upstream { .. } => QuotaError::Rpc {
-                method,
-                code: -32000,
-            },
+            StatefulRpcError::Upstream { .. } | StatefulRpcError::CodeBuddyMcp { .. } => {
+                QuotaError::Rpc {
+                    method,
+                    code: -32000,
+                }
+            }
             StatefulRpcError::Timeout { .. } => QuotaError::Timeout {
                 after: self.timeout,
             },

@@ -1,4 +1,4 @@
-import type { AssistantApi, AssistantEvent } from "@/types/assistant";
+import type { AssistantApi } from "@/types/assistant";
 import type {
   AutoUpdateChange,
   AutoUpdateTelemetrySummary,
@@ -823,44 +823,21 @@ export class HttpGatewayClient implements GatewayClient {
     return chatModelsOf(await this.request<unknown>(chatPath(instance, "/v1/codex-models")));
   }
 
+  private assistantRequest<T>(body: unknown, signal?: AbortSignal): Promise<T> {
+    return this.request("/api/assistant", {
+      method: "POST", body, signal: signal ?? AbortSignal.timeout(40_000),
+      headers: { "X-Liftgate-Client": "dashboard-assistant" },
+    });
+  }
+
   readonly assistant: AssistantApi = {
-    inspect: () => this.request("/api/assistant", {
-      method: "POST", body: { action: "inspect" }, headers: { "X-Liftgate-Client": "dashboard-assistant" },
-    }),
-    history: (id, page, signal) => this.request("/api/assistant", {
-      method: "POST", body: { action: "history", id, page }, signal, headers: { "X-Liftgate-Client": "dashboard-assistant" },
-    }),
+    inspect: () => this.assistantRequest({ action: "inspect" }),
+    sync: (signal, revision, cursor) => this.assistantRequest({ action: "sync", revision, cursor }, signal),
+    edit: (revision, edit) => this.assistantRequest({ action: "edit", revision, edit }),
+    run: (input) => this.assistantRequest({ action: "run", access: "native", input }),
+    stop: (topic, id) => this.assistantRequest({ action: "stop", topic, id }),
+    image: (id, signal) => this.assistantRequest({ action: "image", id }, signal),
     failures: () => this.request("/api/telemetry/tool-failures?limit=100"),
-    run: async (turn, signal, onEvent) => {
-      const response = await fetch(this.base + "/api/assistant", {
-        method: "POST",
-        headers: { ...this.headers(true), Accept: "text/event-stream", "X-Liftgate-Client": "dashboard-assistant" },
-        body: JSON.stringify({ action: "run", ...turn }),
-        signal,
-      });
-      if (!response.ok) throw await failureOf(response);
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("assistant_disconnected");
-      const decoder = new TextDecoder();
-      let pending = "";
-      try {
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) throw new Error("assistant_disconnected");
-          const { rest, frames } = splitSseFrames(pending + decoder.decode(value, { stream: true }));
-          pending = rest;
-          if (pending.length > MAX_SSE_PENDING_CHARS) throw new Error("assistant_limit");
-          for (const frame of frames) {
-            const event = JSON.parse(frame.data) as AssistantEvent;
-            if (event.kind === "error") throw new Error(event.code);
-            await onEvent(event);
-            if (event.kind === "done") return;
-          }
-        }
-      } finally {
-        await reader.cancel().catch(() => undefined);
-      }
-    },
   };
 
   async streamChat(request: ChatRequest, signal: AbortSignal, onEvent: (event: ChatEvent) => void): Promise<void> {

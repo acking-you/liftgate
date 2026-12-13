@@ -57,6 +57,9 @@ pub const ACP_LAZY_MCP_CALL_TOOL: &str = "call_mcp_tool";
 /// put in the `<mcp_servers>` section of their system prompt.
 pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
 
+/// CodeBuddy loads each tool directly and does not provide agy's lazy dispatcher.
+pub(crate) const CODEBUDDY_MCP_INSTRUCTIONS: &str = "Use the registered mcp__lg__ tools directly for the caller's workspace. Use mcp__lg__search_client_tools when listed to discover grouped actions. Only native MCP calls run. Never write a tool invocation into a message.";
+
 const INITIAL_MCP_BODY_ALLOC_CAP: usize = 64 * 1024;
 const MCP_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MCP_CANCEL_SOCKET_GRACE: Duration = Duration::from_millis(50);
@@ -131,6 +134,7 @@ struct RegisteredMcpSession {
     secret_hex: String,
     wire_tools: Arc<[McpWireTool]>,
     call_tx: mpsc::Sender<IncomingMcpToolCall>,
+    codebuddy_listed: Option<watch::Sender<bool>>,
 }
 
 type SessionRegistryMap = Mutex<HashMap<u64, Arc<RegisteredMcpSession>>>;
@@ -444,7 +448,27 @@ impl LoopbackMcpServer {
     /// an RAII [`McpSessionHandle`] whose `Drop` unregisters the endpoint.
     #[must_use]
     pub fn register_session(&self, mut catalog: McpSessionCatalog) -> Arc<McpSessionHandle> {
-        self.register_session_internal(catalog.wire_tools.clone(), HashMap::new(), &mut catalog)
+        self.register_session_internal(
+            catalog.wire_tools.clone(),
+            HashMap::new(),
+            &mut catalog,
+            None,
+        )
+    }
+
+    /// CodeBuddy can answer session/new before fetching its first tool list.
+    pub(crate) fn register_codebuddy_session(
+        &self,
+        mut catalog: McpSessionCatalog,
+    ) -> (Arc<McpSessionHandle>, watch::Receiver<bool>) {
+        let (listed, ready) = watch::channel(false);
+        let handle = self.register_session_internal(
+            catalog.wire_tools.clone(),
+            HashMap::new(),
+            &mut catalog,
+            Some(listed),
+        );
+        (handle, ready)
     }
 
     /// Registers a session whose `tools/list` names collapse `__` runs into single `_` so strict
@@ -456,7 +480,7 @@ impl LoopbackMcpServer {
     ) -> Arc<McpSessionHandle> {
         let (safe_wire_tools, wire_aliases) =
             build_single_underscore_wire_tools(&catalog.wire_tools);
-        self.register_session_internal(safe_wire_tools, wire_aliases, &mut catalog)
+        self.register_session_internal(safe_wire_tools, wire_aliases, &mut catalog, None)
     }
 
     fn register_session_internal(
@@ -464,6 +488,7 @@ impl LoopbackMcpServer {
         wire_tools: Arc<[McpWireTool]>,
         wire_aliases: HashMap<String, String>,
         catalog: &mut McpSessionCatalog,
+        codebuddy_listed: Option<watch::Sender<bool>>,
     ) -> Arc<McpSessionHandle> {
         let routing = RwLock::new(Arc::clone(&catalog.routing_table));
         catalog.routing_table = Arc::new(McpRoutingTable::default());
@@ -480,6 +505,7 @@ impl LoopbackMcpServer {
             secret_hex,
             wire_tools,
             call_tx,
+            codebuddy_listed,
         });
         {
             match self.registry.lock() {
@@ -822,16 +848,22 @@ async fn handle_mcp_post(
                     "name": "liftgate",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": LOOPBACK_MCP_INSTRUCTIONS
+                "instructions": if session.codebuddy_listed.is_some() {
+                    CODEBUDDY_MCP_INSTRUCTIONS
+                } else {
+                    LOOPBACK_MCP_INSTRUCTIONS
+                }
             }),
         ),
         "ping" => json_rpc_result_response(&req_id, json!({})),
-        "tools/list" => json_rpc_result_response(
-            &req_id,
-            json!({
-                "tools": &*session.wire_tools
-            }),
-        ),
+        "tools/list" => {
+            let response =
+                json_rpc_result_response(&req_id, json!({"tools": &*session.wire_tools}));
+            if let Some(listed) = &session.codebuddy_listed {
+                listed.send_replace(true);
+            }
+            response
+        }
         "tools/call" => {
             let Some(params_raw) = envelope.params else {
                 return json_rpc_error_response(&req_id, -32602, "Invalid params");

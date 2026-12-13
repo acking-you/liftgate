@@ -17,7 +17,6 @@ import {
 import { LiftgateMark } from "@/components/Brand";
 import { Button, HarnessBadge, Loading, Note, SwitchRow } from "@/components/ui";
 import { Modal } from "@/components/ui/dialog";
-import { CopyButton } from "@/components/CopyButton";
 import { useGateway } from "@/hooks/gateway";
 import type { Route } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
@@ -31,6 +30,7 @@ import type { Evidence } from "@/types/assistant";
 import type { ViewProps } from "@/views/types";
 import { Companion, CompanionSize, Portrait, useCompanionPreferences, type Anchor, type Pose } from "./Companion";
 import { Attachments, Thread } from "./Thread";
+import "@/components/chat/chat.css";
 import "./assistant.css";
 
 const Sessions = lazy(() => import("./Library").then((module) => ({ default: module.Sessions })));
@@ -71,7 +71,8 @@ function Settings({ state, close, preference }: {
 }) {
   const { client } = useGateway();
   const t = useI18n().m.assistant;
-  const { data, harnesses, loading, update, busy } = state;
+  const { data, harnesses, loading, update } = state;
+  const busy = state.saving || !!state.active;
   const [confirmSwitch, setConfirmSwitch] = useState(false);
   const [selected, select] = useState(data?.harness ?? "");
   const [picked, pick] = useState(data?.model ?? "");
@@ -189,21 +190,29 @@ function Settings({ state, close, preference }: {
   );
 }
 
-function Topics({ state, show, tab }: { state: AssistantState; show: (tab: Tab) => void; tab: Tab }) {
+function Topics({ state }: { state: AssistantState }) {
   const t = useI18n().m.assistant;
   const { data, topic, update, busy } = state;
+  const current = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const item = current.current;
+    if (!item?.parentElement) return;
+    const reveal = () => item.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const observer = new ResizeObserver(reveal);
+    observer.observe(item.parentElement);
+    return () => observer.disconnect();
+  }, [topic?.id]);
   if (!data || !topic) return null;
   const remove = async () => {
     if (!window.confirm(t.deleteTopic)) return;
     const topics = data.topics.filter((v) => v.id !== topic.id);
     const next = topics[0] ?? newTopic();
-    const saved = await update({
+    await update({
       ...data,
       topics: topics.length ? topics : [next],
       active: next.id,
       memory: data.memory.filter((note) => note.topic !== topic.id),
     });
-    if (saved) show("dialogue");
   };
   const rename = () => {
     const title = window.prompt(t.rename, topic.title)?.trim();
@@ -213,9 +222,7 @@ function Topics({ state, show, tab }: { state: AssistantState; show: (tab: Tab) 
     <aside className="lg-assistant-topics" aria-label={t.chats}>
       <Button
         disabled={busy}
-        onClick={async () => {
-          if (await update(putTopic(data, newTopic()))) show("dialogue");
-        }}
+        onClick={() => void update(putTopic(data, newTopic()))}
       >
         <MessageSquarePlus />
         {t.newTopic}
@@ -225,14 +232,15 @@ function Topics({ state, show, tab }: { state: AssistantState; show: (tab: Tab) 
           <button
             className="lg-assistant-choice"
             key={item.id}
-            aria-pressed={item.id === data.active && tab === "dialogue"}
-            disabled={busy && item.id !== data.active}
-            onClick={async () => {
-              if (item.id === data.active || (await update({ ...data, active: item.id }))) show("dialogue");
-            }}
+            ref={item.id === data.active ? current : undefined}
+            aria-pressed={item.id === data.active}
+            onClick={() => { if (item.id !== data.active) void update({ ...data, active: item.id }); }}
           >
             <span className="lg-clip">{item.title || t.newTopic}</span>
-            <small>{item.turns.length}</small>
+            <small data-running={!!state.running[item.id]}>
+              {state.running[item.id] ? t.working : item.turns.at(-1)?.error ? t.failed : item.turns.length ? t.done : ""}
+              {item.turns.length ? " · " + item.turns.length : ""}
+            </small>
           </button>
         ))}
       </div>
@@ -251,7 +259,7 @@ function Topics({ state, show, tab }: { state: AssistantState; show: (tab: Tab) 
           <Download />
           <span>{t.export}</span>
         </Button>
-        <Button size="sm" variant="ghost" disabled={busy} icon aria-label={t.delete} onClick={() => void remove()}>
+        <Button size="sm" variant="ghost" disabled={busy || !!state.active} icon aria-label={t.delete} onClick={() => void remove()}>
           <Trash2 />
         </Button>
       </div>
@@ -276,7 +284,6 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
   const [tab, setTab] = useState<Tab>("dialogue");
   const [seed, setSeed] = useState("");
   const [preview, setPreview] = useState<Evidence>();
-  const [report, setReport] = useState<string>();
   const [editing, setEditing] = useState<number>();
   const previousPage = useRef<Evidence | null>(null);
   const previous = useRef<Route & { top: number }>({ view: "chat", arg: null, top: 0 });
@@ -294,9 +301,9 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
     const timer = window.setTimeout(() => setCelebrate(false), 2200);
     return () => clearTimeout(timer);
   }, [finished]);
-  const pose: Pose = preview || report
+  const pose: Pose = preview
     ? "review"
-    : active
+    : active || Object.keys(state.running).length
       ? "working"
       : error || storageError || state.topic?.turns.at(-1)?.error
         ? "error"
@@ -359,8 +366,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
         ev.key === "Escape" &&
         !ev.defaultPrevented &&
         !document.querySelector('[aria-modal="true"], .lg-overlay') &&
-        !preview &&
-        report === undefined
+        !preview
       ) {
         ev.preventDefault();
         close(full);
@@ -414,7 +420,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
     setPreview(draft.evidence[index]);
   };
   const prepare = () => {
-    change({ text: [draft.text, t.reportPrompt].filter(Boolean).join("\n\n") });
+    change({ issue: "draft", text: [draft.text, t.reportPrompt].filter(Boolean).join("\n\n") });
     setTab("dialogue");
   };
   const dismiss = () => {
@@ -438,6 +444,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
           <strong>{m.chat.assistant}</strong>
           <button
             className="lg-clip block max-w-full text-left text-xs text-fg-3 hover:text-accent"
+            disabled={state.saving}
             onClick={configure}
           >
             {state.loading
@@ -499,6 +506,11 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
           })}
         </nav>
       )}
+      {state.temporary && <Note tone="warn">{t.temporary}</Note>}
+      {state.legacy && <Note tone="warn">{t.unmigrated}
+        <Button size="sm" onClick={() => download("liftgate-legacy.json", JSON.stringify(state.legacy))}>{t.export}</Button>
+        <Button size="sm" onClick={state.restore}>{t.reload}</Button>
+      </Note>}
       {storageError && (
         <Note tone="err">
           {t.errors[storageError] ?? t.errors.assistant_storage}
@@ -522,7 +534,7 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
       )}
       {client.demo && !full && <p className="lg-assistant-demo">{t.demo}</p>}
       <div className="lg-assistant-body">
-        {full && tab === "dialogue" && <Topics state={state} show={show} tab={tab} />}
+        {full && tab === "dialogue" && <Topics state={state} />}
         {(!full || tab === "dialogue") && (
           <Thread
             state={state}
@@ -534,7 +546,8 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
               setSeed(redact(value).slice(0, 2000));
               show("memory");
             }}
-            issue={(value) => setReport(redact(value))}
+            issue={configured && !active && !state.saving && !storageError ?
+              (turn) => void state.send({ publish: true, source: turn.id, text: t.publishPrompt }) : undefined}
           />
         )}
         {full && tab === "settings" && <Settings key={data?.active} state={state} close={dialogue} preference={preference} />}
@@ -547,7 +560,11 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
               <MemoryEditor key={seed} state={state} seed={seed} clear={() => setSeed("")} />
             </Panel>
             <Panel visible={tab === "report"}>
-              <Diagnostics preview={previewItem} count={draft.evidence.length} prepare={prepare}>
+              <Diagnostics preview={previewItem} count={draft.evidence.length} prepare={prepare}
+                publish={configured && !active && !state.saving && !storageError ? () => {
+                  dialogue();
+                  void state.send({ publish: true, text: t.publishRecent });
+                } : undefined}>
                 <Attachments state={state} edit={edit} />
               </Diagnostics>
             </Panel>
@@ -591,40 +608,6 @@ export function Assistant({ view, arg, navigate }: Route & ViewProps) {
               }}
             >
               {editing === undefined ? t.attach : t.save}
-            </Button>
-          </div>
-        </Modal>
-      )}
-      {report !== undefined && (
-        <Modal
-          open
-          onOpenChange={(open) => {
-            if (!open) setReport(undefined);
-          }}
-          title={t.exportReport}
-          description={t.reviewHint}
-        >
-          <textarea
-            aria-label={t.exportReport}
-            className="lg-input mt-3 w-full"
-            rows={14}
-            value={report}
-            onChange={(ev) => setReport(ev.target.value)}
-          />
-          <p className="mt-2 text-xs text-fg-3">{t.handoffHint}</p>
-          <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-            <CopyButton value={report} title={t.copy} />
-            <Button onClick={() => download("liftgate-issue.md", report)}>{t.download}</Button>
-            <Button
-              variant="primary"
-              disabled={!report.trim() || state.busy}
-              onClick={() => {
-                change({ text: [draft.text, t.publishPrompt, report].filter(Boolean).join("\n\n") });
-                setReport(undefined);
-                dialogue();
-              }}
-            >
-              {t.handoff}
             </Button>
           </div>
         </Modal>

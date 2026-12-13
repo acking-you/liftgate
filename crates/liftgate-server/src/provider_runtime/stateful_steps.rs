@@ -351,6 +351,14 @@ where
     F: FnMut(String, Value) -> Fut + Send,
     Fut: std::future::Future<Output = DynamicToolDisposition> + Send,
 {
+    if dialect == StatefulDialect::CodeBuddyAcp
+        && !active_client_tools.is_empty()
+        && mcp_server.is_none()
+    {
+        return Err(StatefulRpcError::CodeBuddyMcp {
+            reason: "the gateway's loopback MCP server is unavailable",
+        });
+    }
     match checkout {
         StatefulCheckout::ResumedSuspended {
             mut session,
@@ -509,13 +517,18 @@ where
     }
 
     let mut mcp_servers = Vec::new();
+    let mut codebuddy_catalog = None;
     if let (Some(mcp_srv), Some(cat)) = (mcp_server, fresh_mcp_catalog) {
         let handle = match dialect {
             StatefulDialect::GrokAcp => mcp_srv.register_session_single_underscore_safe(cat),
-            StatefulDialect::CodexAppServer
-            | StatefulDialect::CodeBuddyAcp
-            | StatefulDialect::PiRpc
-            | StatefulDialect::OmpRpc => mcp_srv.register_session(cat),
+            StatefulDialect::CodeBuddyAcp => {
+                let (handle, ready) = mcp_srv.register_codebuddy_session(cat);
+                codebuddy_catalog = Some(ready);
+                handle
+            }
+            StatefulDialect::CodexAppServer | StatefulDialect::PiRpc | StatefulDialect::OmpRpc => {
+                mcp_srv.register_session(cat)
+            }
         };
         if let Some(rules) = bridge_rules_for_mcp {
             handle.record_bridge_rules(rules);
@@ -569,6 +582,16 @@ where
         credentials,
     )
     .await?;
+    if let Some(mut catalog) = codebuddy_catalog
+        && !matches!(
+            tokio::time::timeout(Duration::from_secs(5), catalog.wait_for(|ready| *ready)).await,
+            Ok(Ok(_))
+        )
+    {
+        return Err(StatefulRpcError::CodeBuddyMcp {
+            reason: "the CLI did not fetch the lg tool catalog before the first prompt",
+        });
+    }
     let outcome = execute_session_turn_step(
         &peer,
         &mut handle,

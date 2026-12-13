@@ -2,7 +2,7 @@
 
 use std::fmt::Write as _;
 
-use liftgate_grok_bot_proto::desktop_mcp::{MCP_SERVER_ID, ToolInfo};
+use liftgate_grok_bot_proto::desktop_mcp::MCP_SERVER_ID;
 use liftgate_types::canonical::{CanonicalMessage, CanonicalPart, CanonicalRole};
 
 /// A base64 image to attach to a message.
@@ -160,11 +160,18 @@ pub(crate) fn xml_nonce(session_id: &str) -> String {
 }
 
 /// Describes `tools` and how to call them as XML, for bots without the desktop MCP plugin.
-pub(crate) fn xml_catalog(tools: &[ToolInfo], nonce: &str) -> String {
+pub(crate) fn xml_catalog(tools: &crate::tools::ToolBridge, nonce: &str) -> String {
     let mut out = format!(
-        "<client_tools>\nCall client tools by emitting one or more blocks exactly like\n<agy_tool_call_{nonce}>\n{{\"name\":\"<tool_name>\",\"arguments\":{{...}}}}\n</agy_tool_call_{nonce}>\nUse strict JSON. Escape all newlines, double quotes and backslashes inside strings, including JavaScript code. Keep prose outside the blocks and stop after the last closing tag. The host answers with <tool_result>. Do NOT call cloud sandbox, shell, file, status or plugin-catalog tools instead.\n\nTools:\n"
+        "<client_tools>\nCall client tools by emitting one or more blocks exactly like\n<agy_tool_call_{nonce}>\n{{\"name\":\"<tool_name>\",\"arguments\":{{...}}}}\n</agy_tool_call_{nonce}>\nUse strict JSON. Escape all newlines, double quotes and backslashes inside strings, including JavaScript code. Keep prose outside the blocks and stop after the last closing tag. The host answers with <tool_result>. Do NOT call cloud sandbox, shell, file, status or plugin-catalog tools instead.\n\n"
     );
-    for tool in tools {
+    if tools.code_mode_exec() {
+        let _ = writeln!(
+            out,
+            "For Code Mode exec prefer this literal form. Put exec alone on the first line, then raw JavaScript without JSON escaping or Markdown fences:\n<agy_tool_call_{nonce}>\nexec\ntext(ALL_TOOLS.length)\n</agy_tool_call_{nonce}>\nDo not include the framing tags in the script.\n"
+        );
+    }
+    out.push_str("Tools:\n");
+    for tool in &tools.listed {
         let mut line = format!("- {}", tool.name);
         if let Some(desc) = &tool.description {
             let _ = write!(line, ": {desc}");
@@ -177,4 +184,20 @@ pub(crate) fn xml_catalog(tools: &[ToolInfo], nonce: &str) -> String {
     }
     out.push_str("</client_tools>");
     out
+}
+
+/// A new message on this same bot, only after a settled, wholly undispatched batch.
+pub(crate) fn repair_calls(session_id: &str, exec: bool) -> String {
+    let nonce = xml_nonce(session_id);
+    let mut text = format!(
+        "<client_tool_error>Malformed or incomplete tool block. No client calls in that reply ran. Send the intended calls again as complete <agy_tool_call_{nonce}> blocks with strict JSON and a matching </agy_tool_call_{nonce}>, or give the final answer as plain text. Do not repeat earlier successful operations."
+    );
+    if exec {
+        let _ = write!(
+            text,
+            " For exec use literal JavaScript instead of a JSON string:\n<agy_tool_call_{nonce}>\nexec\nYOUR_JAVASCRIPT_HERE\n</agy_tool_call_{nonce}>"
+        );
+    }
+    text.push_str("\n</client_tool_error>");
+    text
 }
