@@ -666,7 +666,8 @@ pub(super) fn execute_stateful_dialect_turn(
         let mut run_outcome: Option<StatefulStepCompletion> = None;
         let mut usage = AcpUsage::default();
         let mut saw_call_usage = false;
-        // CodeBuddy credits: the latest report of each request, plus reports that name none.
+        // CodeBuddy credits: the latest report of each model call (message id, else request
+        // id), summed, plus reports that name none.
         let mut credits_by_request: HashMap<String, u64> = HashMap::new();
         let mut credits_unkeyed = 0u64;
         let mut stop_reason = "end_turn".to_owned();

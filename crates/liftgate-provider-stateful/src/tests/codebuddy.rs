@@ -158,14 +158,29 @@ fn spawn_codebuddy(
                                    "content": {"type": "text", "text": "hi"}}
                     }}),
                 );
-                out.push(
-                    json!({"jsonrpc": "2.0", "method": "session/update", "params": {
-                        "sessionId": "cb_1",
-                        "update": {"sessionUpdate": "usage_update",
-                                   "usage": {"inputTokens": 30, "outputTokens": 5, "credit": 0.75},
-                                   "_meta": {"codebuddy.ai/conversationRequestId": "req-9"}}
-                    }}),
-                );
+                // CodeBuddy 2.191: one request, two model calls, usage under `_meta.usage`.
+                for (message, credit) in [("msg-1", 0.75), ("msg-2", 0.25)] {
+                    out.push(
+                        json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": "cb_1",
+                            "update": {"sessionUpdate": "usage_update",
+                                       "used": 100, "size": 960_000,
+                                       "_meta": {
+                                           "codebuddy.ai/requestId": "req-9",
+                                           "codebuddy.ai/messageId": message,
+                                           "usage": {
+                                               "prompt_tokens": 30,
+                                               "completion_tokens": 5,
+                                               "prompt_tokens_details": {"cached_tokens": 10},
+                                               "completion_tokens_details": {"reasoning_tokens": 2},
+                                               "cache_read_input_tokens": 10,
+                                               "credit": credit,
+                                               "original_credit": credit
+                                           }
+                                       }}
+                        }}),
+                    );
+                }
                 let mut answer = prompt_answer.clone();
                 answer["jsonrpc"] = json!("2.0");
                 answer["id"] = id;
@@ -238,9 +253,21 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
         .collect();
     assert_eq!(text, "hello hi");
     assert!(events.contains(&StatefulStreamEvent::Credits {
-        request_id: Some("req-9".to_owned()),
+        request_id: Some("msg-1".to_owned()),
         credits_milli: 750,
     }));
+    assert!(events.contains(&StatefulStreamEvent::Credits {
+        request_id: Some("msg-2".to_owned()),
+        credits_milli: 250,
+    }));
+    assert!(events.contains(&StatefulStreamEvent::Usage(liftgate_types::acp::AcpUsage {
+        total_tokens: 35,
+        input_tokens: 20,
+        output_tokens: 5,
+        thought_tokens: 2,
+        cached_read_tokens: 10,
+        cached_write_tokens: 0,
+    })));
 
     let first_seen = seen.lock().expect("log").clone();
     let prompts: Vec<_> = first_seen

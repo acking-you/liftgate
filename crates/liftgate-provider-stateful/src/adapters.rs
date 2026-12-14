@@ -101,8 +101,9 @@ pub enum StatefulStreamEvent {
     ProviderTool(Activity),
     /// Usage of one model call (or one turn delta); consumers sum these per HTTP turn.
     Usage(AcpUsage),
-    /// Credits (in thousandths) one request spent, as CodeBuddy reports them on
-    /// `usage_update`. A request may report more than once; its latest value stands.
+    /// Credits (in thousandths) one model call spent, as CodeBuddy reports them on
+    /// `usage_update`, keyed by the call's message id (else its request id). A key may
+    /// report more than once; its latest value stands, and distinct keys add up.
     Credits {
         request_id: Option<String>,
         credits_milli: u64,
