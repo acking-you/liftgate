@@ -397,6 +397,17 @@ pub fn usage_payload(update: &Value) -> &Value {
         .unwrap_or(update)
 }
 
+/// The model call a `usage_update` reports (`_meta['codebuddy.ai/messageId']`), if it names
+/// one. The request id is no key for tokens, since one request makes several model calls.
+#[must_use]
+pub fn usage_message_id(update: &Value, params: &Value) -> Option<String> {
+    [update, params]
+        .iter()
+        .filter_map(|v| v.get("_meta")?.get(CODEBUDDY_MESSAGE_ID_META)?.as_str())
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 /// Credits one model call spent, in thousandths, from a `usage_update`: the key of the call it
 /// belongs to (`_meta['codebuddy.ai/messageId']`, else the request id) and `usage.credit`.
 /// One request makes several model calls, each reported under its own message id.

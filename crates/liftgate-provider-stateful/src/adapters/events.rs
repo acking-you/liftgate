@@ -797,7 +797,12 @@ async fn forward_acp_notification(
         "usage_update" => {
             let u_src = crate::codebuddy::usage_payload(upd);
             if let Some(usage) = parse_acp_usage(u_src) {
-                let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(usage))).await;
+                // CodeBuddy may report one model call more than once: keep its latest snapshot.
+                let event = match crate::codebuddy::usage_message_id(upd, params) {
+                    Some(call_id) => StatefulStreamEvent::CallUsage { call_id, usage },
+                    None => StatefulStreamEvent::Usage(usage),
+                };
+                let _ = events_tx.send(Ok(event)).await;
             }
             // CodeBuddy: the credits one model call spent.
             if let Some((request_id, credits_milli)) =

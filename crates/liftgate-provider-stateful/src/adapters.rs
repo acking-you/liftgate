@@ -1,6 +1,6 @@
 //! Stateful JSON-RPC stdio dialect adapters for codex app-server and grok acp.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -101,6 +101,12 @@ pub enum StatefulStreamEvent {
     ProviderTool(Activity),
     /// Usage of one model call (or one turn delta); consumers sum these per HTTP turn.
     Usage(AcpUsage),
+    /// A snapshot of one model call's usage under the call's id (CodeBuddy's message id). A
+    /// call may report more than once; its latest snapshot stands, and distinct calls add up.
+    CallUsage {
+        call_id: String,
+        usage: AcpUsage,
+    },
     /// Credits (in thousandths) one model call spent, as CodeBuddy reports them on
     /// `usage_update`, keyed by the call's message id (else its request id). A key may
     /// report more than once; its latest value stands, and distinct keys add up.
@@ -114,6 +120,48 @@ pub enum StatefulStreamEvent {
     Completed {
         stop_reason: String,
     },
+}
+
+/// Token usage of one HTTP turn. Unkeyed [`StatefulStreamEvent::Usage`] deltas add up, a
+/// [`StatefulStreamEvent::CallUsage`] snapshot replaces the earlier one for its call, and
+/// [`StatefulStreamEvent::PromptUsageTotals`] stands in only when neither arrived.
+#[derive(Clone, Debug, Default)]
+pub struct TurnUsage {
+    summed: AcpUsage,
+    by_call: HashMap<String, AcpUsage>,
+    saw_call_usage: bool,
+}
+
+impl TurnUsage {
+    /// Folds one event in. Returns `false` for an event that carries no token usage.
+    pub fn record(&mut self, event: &StatefulStreamEvent) -> bool {
+        match event {
+            StatefulStreamEvent::Usage(usage) => {
+                self.summed = self.summed.saturating_add(*usage);
+                self.saw_call_usage = true;
+            }
+            StatefulStreamEvent::CallUsage { call_id, usage } => {
+                self.by_call.insert(call_id.clone(), *usage);
+                self.saw_call_usage = true;
+            }
+            StatefulStreamEvent::PromptUsageTotals(usage) => {
+                // Earlier HTTP turns already accounted for a prompt with per-call usage.
+                if !self.saw_call_usage {
+                    self.summed = *usage;
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The turn's usage: summed deltas plus the latest snapshot of each call.
+    #[must_use]
+    pub fn total(&self) -> AcpUsage {
+        self.by_call
+            .values()
+            .fold(self.summed, |sum, usage| sum.saturating_add(*usage))
+    }
 }
 
 /// One provider-hosted web action.
