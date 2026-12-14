@@ -489,6 +489,9 @@ fn parse_acp_usage(usage_val: &Value) -> Option<AcpUsage> {
         .get("cachedPromptTokens")
         .or_else(|| obj.get("cached_prompt_tokens"))
         .or_else(|| obj.get("cachedReadTokens"))
+        .or_else(|| obj.get("cache_read_input_tokens"))
+        .or_else(|| obj.get("prompt_cache_hit_tokens"))
+        .or_else(|| obj.get("prompt_tokens_details")?.get("cached_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let cached_write = obj
@@ -496,12 +499,19 @@ fn parse_acp_usage(usage_val: &Value) -> Option<AcpUsage> {
         .or_else(|| obj.get("cache_creation_prompt_tokens"))
         .or_else(|| obj.get("cacheCreationTokens"))
         .or_else(|| obj.get("cachedWriteTokens"))
+        .or_else(|| obj.get("cache_creation_input_tokens"))
+        .or_else(|| obj.get("prompt_cache_write_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let thought_tokens = obj
         .get("reasoningTokens")
         .or_else(|| obj.get("reasoning_tokens"))
         .or_else(|| obj.get("thoughtTokens"))
+        .or_else(|| obj.get("completion_thinking_tokens"))
+        .or_else(|| {
+            obj.get("completion_tokens_details")?
+                .get("reasoning_tokens")
+        })
         .and_then(Value::as_u64)
         .unwrap_or(0);
     if raw_prompt == 0 && output_tokens == 0 && cached_read == 0 && thought_tokens == 0 {
@@ -785,11 +795,16 @@ async fn forward_acp_notification(
             }
         }
         "usage_update" => {
-            let u_src = upd.get("usage").unwrap_or(upd);
+            let u_src = crate::codebuddy::usage_payload(upd);
             if let Some(usage) = parse_acp_usage(u_src) {
-                let _ = events_tx.send(Ok(StatefulStreamEvent::Usage(usage))).await;
+                // CodeBuddy may report one model call more than once: keep its latest snapshot.
+                let event = match crate::codebuddy::usage_message_id(upd, params) {
+                    Some(call_id) => StatefulStreamEvent::CallUsage { call_id, usage },
+                    None => StatefulStreamEvent::Usage(usage),
+                };
+                let _ = events_tx.send(Ok(event)).await;
             }
-            // CodeBuddy: the credits the request spent.
+            // CodeBuddy: the credits one model call spent.
             if let Some((request_id, credits_milli)) =
                 crate::codebuddy::parse_credit_update(upd, params)
             {

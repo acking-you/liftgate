@@ -664,9 +664,12 @@ pub(super) fn execute_stateful_dialect_turn(
 
         let mut run_done = false;
         let mut run_outcome: Option<StatefulStepCompletion> = None;
-        let mut usage = AcpUsage::default();
-        let mut saw_call_usage = false;
-        // CodeBuddy credits: the latest report of each request, plus reports that name none.
+        // Per-call deltas summed (a turn may span several calls: gateway-local 0-RTT tool
+        // replies, Grok tool loops), the latest snapshot of each keyed call, else the
+        // whole-prompt totals.
+        let mut turn_usage = liftgate_provider_stateful::adapters::TurnUsage::default();
+        // CodeBuddy credits: the latest report of each model call (message id, else request
+        // id), summed, plus reports that name none.
         let mut credits_by_request: HashMap<String, u64> = HashMap::new();
         let mut credits_unkeyed = 0u64;
         let mut stop_reason = "end_turn".to_owned();
@@ -890,18 +893,10 @@ pub(super) fn execute_stateful_dialect_turn(
                                 }
                                 web.record(&task_guard, &events_tx, &resp_stem, activity, report, None).await;
                             }
-                            StatefulStreamEvent::Usage(u) => {
-                                // Per model call: a turn may span several calls (gateway-local
-                                // 0-RTT tool replies, Grok tool loops), so sum them.
-                                usage = usage.saturating_add(u);
-                                saw_call_usage = true;
-                            }
-                            StatefulStreamEvent::PromptUsageTotals(u) => {
-                                // Whole-prompt totals only stand in when no per-call usage
-                                // arrived; otherwise earlier turns already accounted for it.
-                                if !saw_call_usage {
-                                    usage = u;
-                                }
+                            ev @ (StatefulStreamEvent::Usage(_)
+                            | StatefulStreamEvent::CallUsage { .. }
+                            | StatefulStreamEvent::PromptUsageTotals(_)) => {
+                                turn_usage.record(&ev);
                             }
                             StatefulStreamEvent::Credits {
                                 request_id,
@@ -953,6 +948,7 @@ pub(super) fn execute_stateful_dialect_turn(
         if credits_milli > 0 {
             task_guard.set_credits_milli(credits_milli);
         }
+        let usage = turn_usage.total();
 
         let local_reads = reads.load(Ordering::Relaxed);
         for _ in 0..local_reads {

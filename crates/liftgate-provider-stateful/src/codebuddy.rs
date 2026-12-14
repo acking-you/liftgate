@@ -382,11 +382,38 @@ fn as_unix_ms(v: &Value) -> Option<u64> {
     Some(ms as u64)
 }
 
-/// Credits one request spent, in thousandths, from a `usage_update`: the request it belongs to
-/// (`_meta['codebuddy.ai/conversationRequestId']`) and `usage.credit`.
+/// `_meta` key naming the one model call a CodeBuddy `usage_update` reports.
+const CODEBUDDY_MESSAGE_ID_META: &str = "codebuddy.ai/messageId";
+/// `_meta` key naming the request a CodeBuddy 2.191+ `usage_update` belongs to.
+const CODEBUDDY_CALL_REQUEST_ID_META: &str = "codebuddy.ai/requestId";
+
+/// The usage object of a `usage_update`: `usage`, else `_meta.usage` (where CodeBuddy 2.191+
+/// puts its tokens and credits), else the update itself.
+#[must_use]
+pub fn usage_payload(update: &Value) -> &Value {
+    update
+        .get("usage")
+        .or_else(|| update.get("_meta")?.get("usage"))
+        .unwrap_or(update)
+}
+
+/// The model call a `usage_update` reports (`_meta['codebuddy.ai/messageId']`), if it names
+/// one. The request id is no key for tokens, since one request makes several model calls.
+#[must_use]
+pub fn usage_message_id(update: &Value, params: &Value) -> Option<String> {
+    [update, params]
+        .iter()
+        .filter_map(|v| v.get("_meta")?.get(CODEBUDDY_MESSAGE_ID_META)?.as_str())
+        .find(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Credits one model call spent, in thousandths, from a `usage_update`: the key of the call it
+/// belongs to (`_meta['codebuddy.ai/messageId']`, else the request id) and `usage.credit`.
+/// One request makes several model calls, each reported under its own message id.
 #[must_use]
 pub fn parse_credit_update(update: &Value, params: &Value) -> Option<(Option<String>, u64)> {
-    let usage = update.get("usage").unwrap_or(update);
+    let usage = usage_payload(update);
     let credit = usage
         .get("credit")
         .or_else(|| usage.get("credits"))
@@ -394,12 +421,22 @@ pub fn parse_credit_update(update: &Value, params: &Value) -> Option<(Option<Str
     if credit < 0.0 {
         return None;
     }
-    let request_id = [update, params]
+    let metas: Vec<&Value> = [update, params]
         .iter()
         .filter_map(|v| v.get("_meta"))
-        .find_map(|meta| meta.get(CODEBUDDY_REQUEST_ID_META))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+        .collect();
+    let request_id = [
+        CODEBUDDY_MESSAGE_ID_META,
+        CODEBUDDY_REQUEST_ID_META,
+        CODEBUDDY_CALL_REQUEST_ID_META,
+    ]
+    .iter()
+    .find_map(|key| {
+        metas
+            .iter()
+            .find_map(|meta| meta.get(*key)?.as_str().filter(|s| !s.is_empty()))
+    })
+    .map(str::to_owned);
     // Non-negative and finite: `as` saturates at `u64::MAX`.
     let milli = (credit * 1_000.0).round() as u64;
     Some((request_id, milli))

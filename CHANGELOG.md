@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.36] - 2026-12-14
+
+### Fixed
+
+- CodeBuddy 2.191 turns record their token usage and credits again. Credits from each model call in a request add up, and a model call that reports more than once is counted once.
+
 ## [0.3.35] - 2026-12-14
 
 ### Added
