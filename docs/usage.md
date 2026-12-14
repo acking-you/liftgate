@@ -57,8 +57,7 @@ lg down                          # stop the background gateway
 ```
 
 Launchers start the background gateway if needed and leave your configs as they
-were when the session ends. In a source checkout, `./run-gateway.{sh,cmd}`
-builds and starts the gateway.
+were when the session ends.
 
 ## Before you start
 
@@ -425,36 +424,6 @@ liftgate config --uninstall         # remove only Liftgate-managed keys (--globa
 Existing unrelated user settings (`mcpServers`, `hooks`, `[mcp_servers.*]`,
 `[projects.*]`, custom `env` entries) are preserved, and a one-time
 `*.liftgate.bak` backup is created before updating an existing file.
-
-## Source-checkout scripts
-
-`run-gateway` builds `web/dist` when Bun is present and the bundle is missing,
-builds `liftgate` with `cargo build --release --locked`, then starts it.
-
-```bash
-./run-gateway.sh                  # foreground, Ctrl+C to stop
-./run-gateway.sh --daemon         # background; PID and logs in .agy-runtime/
-./run-gateway.sh --stop           # stop the background gateway
-./run-gateway.sh --listen 127.0.0.1:8787 --default-model gemini-4-carbon-high --api-key local-agy
-```
-
-```powershell
-.\run-gateway.cmd                 # CMD or PowerShell
-.\run-gateway.cmd -Daemon
-.\run-gateway.cmd -Stop
-```
-
-| Script option | Effect |
-| --- | --- |
-| `--daemon` · `-Daemon` | run in the background and wait for `/healthz` |
-| `--stop` · `-Stop` | stop the background gateway |
-| `--skip-build` · `-SkipBuild` | start the existing release binary without building |
-| `--rebuild-web` · `-RebuildWeb` | rebuild `web/dist` even when it exists |
-| `-h` · `--help` | show script help |
-
-Any other argument goes to `liftgate` unchanged ([flags](#flags-and-environment)).
-Check it is up with `curl http://127.0.0.1:8787/healthz`, and list your models
-with `curl http://127.0.0.1:8787/v1/models`.
 
 ## Codex CLI
 
@@ -842,5 +811,4 @@ Logs follow `RUST_LOG` (default `info`). `liftgate --help` prints the same list.
   Antigravity account or model quota is exhausted (the error includes the reset
   countdown when `agy` reports one); switch models with `/model` or wait for the
   reset window.
-- **Logs from a background run** — run `liftgate logs -f` (`~/.liftgate/gateway.log`),
-  or check `.agy-runtime/gateway.{out,err}.log` when using `./run-gateway`.
+- **Logs from a background run** — run `liftgate logs -f` (`~/.liftgate/gateway.log`).

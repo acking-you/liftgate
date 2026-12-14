@@ -51,7 +51,7 @@ lg upgrade                       # 升级 lg 与 liftgate
 lg down                          # 停止后台网关
 ```
 
-启动器会在需要时拉起后台网关，会话结束后配置保持原样。在源码仓库中，`./run-gateway.{sh,cmd}` 会构建并启动网关。
+启动器会在需要时拉起后台网关，会话结束后配置保持原样。
 
 ## 准备工作
 
@@ -265,33 +265,6 @@ liftgate config --uninstall         # 精准清理 Liftgate 写入的配置项�
 ```
 
 合并时会完整保留用户原有的无关配置（如 `mcpServers`、`hooks`、`[mcp_servers.*]`、`[projects.*]`、自定义环境变量等），并在首次修改已有文件前自动备份为 `*.liftgate.bak`。
-
-## 源码目录脚本启动
-
-`run-gateway` 会在装有 Bun 且尚未构建时先构建 `web/dist`，再用 `cargo build --release --locked` 编译 `liftgate` 并启动。
-
-```bash
-./run-gateway.sh                  # 前台运行，Ctrl+C 停止
-./run-gateway.sh --daemon         # 后台运行；PID 与日志在 .agy-runtime/
-./run-gateway.sh --stop           # 停止后台网关
-./run-gateway.sh --listen 127.0.0.1:8787 --default-model gemini-4-carbon-high --api-key local-agy
-```
-
-```powershell
-.\run-gateway.cmd                 # CMD 或 PowerShell 均可
-.\run-gateway.cmd -Daemon
-.\run-gateway.cmd -Stop
-```
-
-| 脚本选项 | 作用 |
-| --- | --- |
-| `--daemon` · `-Daemon` | 后台运行，并等待 `/healthz` 就绪 |
-| `--stop` · `-Stop` | 停止后台网关 |
-| `--skip-build` · `-SkipBuild` | 不重新编译，直接启动现有 Release 二进制 |
-| `--rebuild-web` · `-RebuildWeb` | 即使 `web/dist` 已存在也重新构建 |
-| `-h` · `--help` | 查看脚本帮助 |
-
-其它参数原样传给 `liftgate`（见[参数与环境变量](#参数与环境变量)）。用 `curl http://127.0.0.1:8787/healthz` 确认已启动，用 `curl http://127.0.0.1:8787/v1/models` 查看可用模型。
 
 ## Codex CLI
 
@@ -535,4 +508,4 @@ Liftgate 直接在 `http://127.0.0.1:8787/` 提供实时监控面板（Release �
 - **`could not locate agy executable`**：直接运行 `lg agy install` 自动安装，或传入 `--agy-bin <路径>` / 设置 `AGY_BIN`。
 - **`401`**：客户端密钥与 `--api-key` 不一致。
 - **额度耗尽（`Individual quota reached` / `insufficient_quota`）**：当前 Antigravity 账号或模型的配额已用完（`agy` 返回重置倒计时时会一并展示），可用 `/model` 切换模型或等待配额重置。
-- **后台运行的日志**：执行 `liftgate logs -f` 查看 `~/.liftgate/gateway.log`（使用 `./run-gateway` 脚本时位于 `.agy-runtime/gateway.{out,err}.log`）。
+- **后台运行的日志**：执行 `liftgate logs -f` 查看 `~/.liftgate/gateway.log`。

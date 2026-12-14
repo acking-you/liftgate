@@ -348,7 +348,6 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-tui` | shared CLI command dispatcher, interactive `ratatui` cockpit TUI, and live `lg top` view |
 | `crates/liftgate` | thin `[[bin]]` entrypoints `liftgate` and `lg` delegating to `liftgate-tui` |
 | `web/` | the dashboard (Bun, Vite, React 19, Tailwind CSS v4, Radix Dialog), embedded into release builds via `crates/liftgate-core/build.rs` |
-| `run-gateway.{sh,ps1,cmd}` | build and run the gateway |
 
 Dependencies point one way:
 

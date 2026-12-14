@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Removed
+
+- Removed the legacy source-checkout launch scripts. Use `liftgate serve` in the foreground or `lg up` and `lg down` to manage the background gateway.
+
 ## [0.3.36] - 2026-12-14
 
 ### Fixed
