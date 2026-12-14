@@ -508,7 +508,10 @@ fn parse_acp_usage(usage_val: &Value) -> Option<AcpUsage> {
         .or_else(|| obj.get("reasoning_tokens"))
         .or_else(|| obj.get("thoughtTokens"))
         .or_else(|| obj.get("completion_thinking_tokens"))
-        .or_else(|| obj.get("completion_tokens_details")?.get("reasoning_tokens"))
+        .or_else(|| {
+            obj.get("completion_tokens_details")?
+                .get("reasoning_tokens")
+        })
         .and_then(Value::as_u64)
         .unwrap_or(0);
     if raw_prompt == 0 && output_tokens == 0 && cached_read == 0 && thought_tokens == 0 {

@@ -260,14 +260,16 @@ async fn codebuddy_turn_uses_native_mcp_keeps_the_cli_model_and_reports_credits(
         request_id: Some("msg-2".to_owned()),
         credits_milli: 250,
     }));
-    assert!(events.contains(&StatefulStreamEvent::Usage(liftgate_types::acp::AcpUsage {
-        total_tokens: 35,
-        input_tokens: 20,
-        output_tokens: 5,
-        thought_tokens: 2,
-        cached_read_tokens: 10,
-        cached_write_tokens: 0,
-    })));
+    assert!(
+        events.contains(&StatefulStreamEvent::Usage(liftgate_types::acp::AcpUsage {
+            total_tokens: 35,
+            input_tokens: 20,
+            output_tokens: 5,
+            thought_tokens: 2,
+            cached_read_tokens: 10,
+            cached_write_tokens: 0,
+        }))
+    );
 
     let first_seen = seen.lock().expect("log").clone();
     let prompts: Vec<_> = first_seen
