@@ -700,6 +700,21 @@ async fn gemini_flushes_buffered_text_before_thought_and_search_events() {
 
 #[tokio::test]
 async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_responses() {
+    // Pair each Chat turn with its own peer. Fail immediately if the gateway
+    // ends the turn before the expected upstream exchange (including a retry).
+    async fn exchange(
+        turn: impl Future<Output = (StatusCode, String)>,
+        peer: impl Future<Output = Value>,
+    ) -> (StatusCode, String, Value) {
+        let mut turn = std::pin::pin!(turn);
+        let request = tokio::select! {
+            request = peer => request,
+            early = &mut turn => panic!("missing upstream request, gateway replied {early:?}"),
+        };
+        let (status, body) = turn.await;
+        (status, body, request)
+    }
+
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut profile =
         ProviderProfileConfig::builtin(ProviderId::openai(), ProviderDriverKind::OpenAiResponses);
@@ -718,80 +733,6 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
     config.upsert(profile);
     let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(config, None), None);
 
-    let peer = tokio::spawn(async move {
-        let mut requests = Vec::new();
-        let unexpected = concat!(
-            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cx","name":"other","arguments":"{}"}}"#,
-            "\n\n",
-            r#"data: {"type":"response.completed","response":{}}"#,
-            "\n\n"
-        );
-        let lookup = concat!(
-            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cx","name":"lookup","arguments":"{\"x\":1}"}}"#,
-            "\n\n",
-            r#"data: {"type":"response.completed","response":{}}"#,
-            "\n\n"
-        );
-        let parallel = concat!(
-            r#"data: {"type":"response.reasoning_summary_text.delta","delta":"private thought"}"#,
-            "\n\n",
-            r#"data: {"type":"response.output_text.delta","delta":"Checking…"}"#,
-            "\n\n",
-            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"lookup","arguments":"{\"x\":1}"}}"#,
-            "\n\n",
-            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c2","name":"lookup","arguments":"{\"x\":2}"}}"#,
-            "\n\n",
-            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":10,"input_tokens_details":{"cached_tokens":20}}}}"#,
-            "\n\n"
-        );
-        for reply in [
-            parallel,
-            concat!(
-                r#"data: {"type":"response.output_text.delta","delta":"Found both"}"#,
-                "\n\n",
-                r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":60,"output_tokens":32}}}"#,
-                "\n\n"
-            ),
-            // A truncated upstream stream must not end with a successful Chat finish.
-            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
-            unexpected,
-            unexpected,
-            lookup,
-            concat!(
-                r#"data: {"type":"response.output_item.done","item":{"type":"custom_tool_call","call_id":"cx","name":"lookup","input":"bad"}}"#,
-                "\n\n",
-                r#"data: {"type":"response.completed","response":{}}"#,
-                "\n\n"
-            ),
-            lookup,
-            lookup,
-            parallel,
-            "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
-        ] {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            requests.push(read_raw_http_body(&mut socket).await);
-            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{reply}").as_bytes()).await.unwrap();
-        }
-        // This Responses-compatible server only accepts the JSON function wrapper.
-        let (mut first, _) = listener.accept().await.unwrap();
-        let native = read_raw_http_body(&mut first).await;
-        assert_eq!(native["tool_choice"]["type"], "custom");
-        first.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"unsupported custom tool\"}}").await.unwrap();
-        drop(first);
-        let (mut retry, _) = listener.accept().await.unwrap();
-        let wrapped = read_raw_http_body(&mut retry).await;
-        assert_eq!(
-            wrapped["tool_choice"],
-            json!({"type":"function","name":"lookup"})
-        );
-        assert_eq!(wrapped["tools"][0]["type"], "function");
-        retry.write_all(concat!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
-            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cy","name":"lookup","arguments":"{\"input\":\"hi\"}"}}"#,
-            "\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
-        ).as_bytes()).await.unwrap();
-        requests
-    });
     let post = async |uri: &str, payload: &Value| {
         let response = router
             .clone()
@@ -809,6 +750,25 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
         (status, String::from_utf8(bytes.to_vec()).unwrap())
     };
 
+    let reject = async |uri: &str, payload: &Value| {
+        tokio::select! {
+            (status, body) = post(uri, payload) => {
+                assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+                serde_json::from_str::<Value>(&body).unwrap()["error"].take()
+            },
+            _ = listener.accept() => panic!("invalid Chat request reached the provider"),
+        }
+    };
+    let reply = async |events: &str| {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let request = read_raw_http_body(&mut socket).await;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{events}"
+        );
+        socket.write_all(response.as_bytes()).await.unwrap();
+        request
+    };
+
     let mut chat = json!({
         "model": "gpt-5.4",
         "messages": [
@@ -820,14 +780,34 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
         "stream":true, "stream_options":{"include_usage":true}, "max_completion_tokens":32
     });
     chat["n"] = json!(2);
-    let (status, error) = post("/chat/completions", &chat).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(
-        serde_json::from_str::<Value>(&error).unwrap()["error"]["param"],
-        "n"
-    );
+    let error = reject("/chat/completions", &chat).await;
+    assert_eq!(error["param"], "n");
     chat["n"] = json!(1);
-    let (status, sse) = post("/p/openai/v1/chat/completions", &chat).await;
+    let parallel = concat!(
+        r#"data: {"type":"response.reasoning_summary_text.delta","delta":"private thought"}"#,
+        "\n\n",
+        r#"data: {"type":"response.output_text.delta","delta":"Checking…"}"#,
+        "\n\n",
+        r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"lookup","arguments":"{\"x\":1}"}}"#,
+        "\n\n",
+        r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c2","name":"lookup","arguments":"{\"x\":2}"}}"#,
+        "\n\n",
+        r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":10,"input_tokens_details":{"cached_tokens":20}}}}"#,
+        "\n\n"
+    );
+    let (status, sse, initial) = exchange(
+        post("/p/openai/v1/chat/completions", &chat),
+        reply(parallel),
+    )
+    .await;
+    assert_eq!(initial["max_output_tokens"], 32);
+    assert_eq!(initial["tools"][0]["name"], "lookup");
+    assert_eq!(initial["tools"][0]["strict"], false);
+    assert!(
+        initial["input"]
+            .to_string()
+            .contains("data:image/png;base64,iVBORw0KGgo=")
+    );
     assert_eq!(status, StatusCode::OK, "{sse}");
     assert!(
         !sse.contains("private thought") && !sse.contains("event: "),
@@ -879,127 +859,14 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
     ]);
     chat["stream"] = json!(false);
     chat["stream_options"] = Value::Null;
-    let (status, result) = post("/v1/chat/completions", &chat).await;
-    assert_eq!(status, StatusCode::OK, "{result}");
-    let result: Value = serde_json::from_str(&result).unwrap();
-    assert_eq!(result["object"], "chat.completion");
-    assert_eq!(result["choices"][0]["message"]["content"], "Found both");
-    assert_eq!(result["choices"][0]["finish_reason"], "length");
-    assert_eq!(result["usage"]["completion_tokens"], 32);
-
-    chat["stream"] = json!(true);
-    let (status, failed) = post("/v1/chat/completions", &chat).await;
-    assert_eq!(status, StatusCode::OK, "{failed}");
-    assert!(
-        failed.contains("chat.completion.chunk") && failed.contains("\"error\":"),
-        "{failed}"
+    let finished = concat!(
+        r#"data: {"type":"response.output_text.delta","delta":"Found both"}"#,
+        "\n\n",
+        r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":60,"output_tokens":32}}}"#,
+        "\n\n"
     );
-    assert!(
-        !failed.contains("[DONE]") && !failed.contains("\"usage\":"),
-        "{failed}"
-    );
-
-    // Passthrough has no virtualizer to validate provider-returned calls.
-    let passthrough = "/p/openai@passthrough/v1/chat/completions";
-    chat["messages"] = json!([{"role":"user","content":"Look up 1"}]);
-    chat["tools"][0]["function"]["strict"] = json!(false);
-    chat["parallel_tool_calls"] = json!(false);
-    chat["tool_choice"] = json!("auto");
-    chat["stream"] = json!(false);
-    let (status, wrong_name) = post(passthrough, &chat).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{wrong_name}");
-    assert!(wrong_name.contains("tool_choice_mismatch"));
-    chat["tool_choice"] = json!("required");
-    chat["stream"] = json!(true);
-    let (status, wrong_name) = post(passthrough, &chat).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(wrong_name.contains("tool_choice_mismatch"), "{wrong_name}");
-    assert!(!wrong_name.contains("[DONE]") && !wrong_name.contains("\"other\""));
-
-    chat["stream"] = json!(false);
-    chat["tool_choice"] = json!({"type":"function","function":{"name":"lookup"}});
-    chat["tools"][0]["function"]["strict"] = json!(true);
-    chat["tools"][0]["function"]["parameters"]["required"] = json!(["x"]);
-    chat["tools"][0]["function"]["parameters"]["additionalProperties"] = json!(false);
-    chat["tools"][0]["function"]["parameters"]["$schema"] =
-        json!("https://json-schema.org/draft/2020-12/schema");
-    let (status, unsupported) = post("/p/anthropic/v1/chat/completions", &chat).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{unsupported}");
-    assert!(unsupported.contains("strict"), "{unsupported}");
-    let (status, named) = post("/v1/chat/completions", &chat).await;
-    assert_eq!(status, StatusCode::OK, "{named}");
-    assert!(named.contains("\"lookup\""));
-    chat["tool_choice"] = json!("auto");
-    let (status, wrong_kind) = post(passthrough, &chat).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{wrong_kind}");
-    assert!(wrong_kind.contains("tool_choice_mismatch"));
-
-    let schema = chat["tools"][0]["function"]["parameters"].clone();
-    chat["tools"] = json!([{"type":"custom","custom":{"name":"lookup"}}]);
-    chat["tool_choice"] = json!({"type":"custom","custom":{"name":"lookup"}});
-    chat["stream"] = json!(true);
-    let (status, wrong_kind) = post(passthrough, &chat).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        wrong_kind.contains("tool_choice_mismatch") && !wrong_kind.contains("[DONE]"),
-        "{wrong_kind}"
-    );
-    chat["tool_choice"] = json!("required");
-    let (_, wrong_kind) = post("/v1/chat/completions", &chat).await;
-    assert!(
-        wrong_kind.contains("tool_choice_mismatch") && !wrong_kind.contains("[DONE]"),
-        "{wrong_kind}"
-    );
-
-    // A noncompliant provider must still be rejected after receiving the constraints.
-    chat["tools"] = json!([{"type":"function","function":{"name":"lookup"}}]);
-    chat["stream"] = json!(false);
-    for case in [
-        "two calls with parallel disabled",
-        "no call with required choice",
-    ] {
-        let (status, mismatch) = post(passthrough, &chat).await;
-        assert_eq!(status, StatusCode::BAD_GATEWAY, "{case}: {mismatch}");
-        assert!(mismatch.contains("tool_choice_mismatch"), "{mismatch}");
-    }
-
-    chat["tools"] = json!([{"type":"custom","custom":{"name":"lookup"}}]);
-    chat["tool_choice"] = json!({"type":"custom","custom":{"name":"lookup"}});
-    let (status, wrapped) = post(passthrough, &chat).await;
-    assert_eq!(status, StatusCode::OK, "{wrapped}");
-    let reply: Value = serde_json::from_str(&wrapped).unwrap();
-    assert_eq!(
-        reply["choices"][0]["message"]["tool_calls"][0]["custom"]["input"],
-        "hi"
-    );
-
-    let requests = peer.await.unwrap();
-    let [initial, replayed, _, auto, required, named, _, custom, ..] = requests.as_slice() else {
-        panic!("missing upstream requests");
-    };
-    assert_eq!(initial["max_output_tokens"], 32);
-    assert_eq!(initial["tools"][0]["name"], "lookup");
-    assert_eq!(initial["tools"][0]["strict"], false);
-    assert_eq!(auto["tools"][0]["strict"], false);
-    assert_eq!(required["tool_choice"], "required");
-    assert_eq!(required["parallel_tool_calls"], false);
-    assert_eq!(
-        named["tool_choice"],
-        json!({"type":"function","name":"lookup"})
-    );
-    assert_eq!(named["parallel_tool_calls"], false);
-    assert_eq!(named["tools"][0]["strict"], true);
-    assert_eq!(named["tools"][0]["parameters"], schema);
-    assert_eq!(
-        custom["tool_choice"],
-        json!({"type":"custom","name":"lookup"})
-    );
-    assert!(custom["tools"][0].get("strict").is_none());
-    assert!(
-        initial["input"]
-            .to_string()
-            .contains("data:image/png;base64,iVBORw0KGgo=")
-    );
+    let (status, result, replayed) =
+        exchange(post("/v1/chat/completions", &chat), reply(finished)).await;
     let input = replayed["input"].as_array().unwrap();
     for (id, result) in [("c1", "one"), ("c2", "two")] {
         assert!(
@@ -1011,4 +878,163 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
             && v["call_id"] == id
             && v["output"] == result));
     }
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(result["object"], "chat.completion");
+    assert_eq!(result["choices"][0]["message"]["content"], "Found both");
+    assert_eq!(result["choices"][0]["finish_reason"], "length");
+    assert_eq!(result["usage"]["completion_tokens"], 32);
+
+    chat["stream"] = json!(true);
+    // A truncated upstream stream must not end with a successful Chat finish.
+    let truncated = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n";
+    let (status, failed, _) = exchange(post("/v1/chat/completions", &chat), reply(truncated)).await;
+    assert_eq!(status, StatusCode::OK, "{failed}");
+    assert!(
+        failed.contains("chat.completion.chunk") && failed.contains("\"error\":"),
+        "{failed}"
+    );
+    assert!(
+        !failed.contains("[DONE]") && !failed.contains("\"usage\":"),
+        "{failed}"
+    );
+
+    // Passthrough has no virtualizer to validate provider-returned calls.
+    let unexpected = concat!(
+        r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cx","name":"other","arguments":"{}"}}"#,
+        "\n\n",
+        r#"data: {"type":"response.completed","response":{}}"#,
+        "\n\n"
+    );
+    let passthrough = "/p/openai@passthrough/v1/chat/completions";
+    chat["messages"] = json!([{"role":"user","content":"Look up 1"}]);
+    chat["tools"][0]["function"]["strict"] = json!(false);
+    chat["parallel_tool_calls"] = json!(false);
+    chat["tool_choice"] = json!("auto");
+    chat["stream"] = json!(false);
+    let (status, wrong_name, auto) = exchange(post(passthrough, &chat), reply(unexpected)).await;
+    assert_eq!(auto["tools"][0]["strict"], false);
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{wrong_name}");
+    assert!(wrong_name.contains("tool_choice_mismatch"));
+    chat["tool_choice"] = json!("required");
+    chat["stream"] = json!(true);
+    let (status, wrong_name, required) =
+        exchange(post(passthrough, &chat), reply(unexpected)).await;
+    assert_eq!(required["tool_choice"], "required");
+    assert_eq!(required["parallel_tool_calls"], false);
+    assert_eq!(status, StatusCode::OK);
+    assert!(wrong_name.contains("tool_choice_mismatch"), "{wrong_name}");
+    assert!(!wrong_name.contains("[DONE]") && !wrong_name.contains("\"other\""));
+
+    chat["stream"] = json!(false);
+    chat["tool_choice"] = json!({"type":"function","function":{"name":"lookup"}});
+    chat["tools"][0]["function"]["strict"] = json!(true);
+    chat["tools"][0]["function"]["parameters"]["required"] = json!(["x"]);
+    chat["tools"][0]["function"]["parameters"]["additionalProperties"] = json!(false);
+    chat["tools"][0]["function"]["parameters"]["$schema"] =
+        json!("https://json-schema.org/draft/2020-12/schema");
+    let error = reject("/p/anthropic/v1/chat/completions", &chat).await;
+    assert!(
+        error["message"].as_str().unwrap().contains("strict"),
+        "{error}"
+    );
+    let lookup = concat!(
+        r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cx","name":"lookup","arguments":"{\"x\":1}"}}"#,
+        "\n\n",
+        r#"data: {"type":"response.completed","response":{}}"#,
+        "\n\n"
+    );
+    let (status, named, sent) = exchange(post("/v1/chat/completions", &chat), reply(lookup)).await;
+    assert_eq!(
+        sent["tool_choice"],
+        json!({"type":"function","name":"lookup"})
+    );
+    assert_eq!(sent["parallel_tool_calls"], false);
+    assert_eq!(sent["tools"][0]["strict"], true);
+    assert_eq!(
+        sent["tools"][0]["parameters"],
+        chat["tools"][0]["function"]["parameters"]
+    );
+    assert_eq!(status, StatusCode::OK, "{named}");
+    assert!(named.contains("\"lookup\""));
+    chat["tool_choice"] = json!("auto");
+    let custom_call = concat!(
+        r#"data: {"type":"response.output_item.done","item":{"type":"custom_tool_call","call_id":"cx","name":"lookup","input":"bad"}}"#,
+        "\n\n",
+        r#"data: {"type":"response.completed","response":{}}"#,
+        "\n\n"
+    );
+    let (status, wrong_kind, _) = exchange(post(passthrough, &chat), reply(custom_call)).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{wrong_kind}");
+    assert!(wrong_kind.contains("tool_choice_mismatch"));
+
+    chat["tools"] = json!([{"type":"custom","custom":{"name":"lookup"}}]);
+    chat["tool_choice"] = json!({"type":"custom","custom":{"name":"lookup"}});
+    chat["stream"] = json!(true);
+    let (status, wrong_kind, custom) = exchange(post(passthrough, &chat), reply(lookup)).await;
+    assert_eq!(
+        custom["tool_choice"],
+        json!({"type":"custom","name":"lookup"})
+    );
+    assert!(custom["tools"][0].get("strict").is_none());
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        wrong_kind.contains("tool_choice_mismatch") && !wrong_kind.contains("[DONE]"),
+        "{wrong_kind}"
+    );
+    chat["tool_choice"] = json!("required");
+    let (status, wrong_kind, _) =
+        exchange(post("/v1/chat/completions", &chat), reply(lookup)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        wrong_kind.contains("tool_choice_mismatch") && !wrong_kind.contains("[DONE]"),
+        "{wrong_kind}"
+    );
+
+    // A noncompliant provider must still be rejected after receiving the constraints.
+    chat["tools"] = json!([{"type":"function","function":{"name":"lookup"}}]);
+    chat["stream"] = json!(false);
+    let no_call = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+    for (case, events) in [
+        ("two calls with parallel disabled", parallel),
+        ("no call with required choice", no_call),
+    ] {
+        let (status, mismatch, _) = exchange(post(passthrough, &chat), reply(events)).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{case}: {mismatch}");
+        assert!(mismatch.contains("tool_choice_mismatch"), "{mismatch}");
+    }
+
+    chat["tools"] = json!([{"type":"custom","custom":{"name":"lookup"}}]);
+    chat["tool_choice"] = json!({"type":"custom","custom":{"name":"lookup"}});
+    // This Responses-compatible server only accepts the JSON function wrapper.
+    let retry = async {
+        let (mut first, _) = listener.accept().await.unwrap();
+        let native = read_raw_http_body(&mut first).await;
+        assert_eq!(native["tool_choice"]["type"], "custom");
+        let error = concat!(
+            "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+            r#"{"error":{"message":"unsupported custom tool"}}"#
+        );
+        first.write_all(error.as_bytes()).await.unwrap();
+        drop(first);
+        let events = concat!(
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cy","name":"lookup","arguments":"{\"input\":\"hi\"}"}}"#,
+            "\n\n",
+            r#"data: {"type":"response.completed","response":{}}"#,
+            "\n\n"
+        );
+        reply(events).await
+    };
+    let (status, wrapped, sent) = exchange(post(passthrough, &chat), retry).await;
+    assert_eq!(
+        sent["tool_choice"],
+        json!({"type":"function","name":"lookup"})
+    );
+    assert_eq!(sent["tools"][0]["type"], "function");
+    assert_eq!(status, StatusCode::OK, "{wrapped}");
+    let reply: Value = serde_json::from_str(&wrapped).unwrap();
+    assert_eq!(
+        reply["choices"][0]["message"]["tool_calls"][0]["custom"]["input"],
+        "hi"
+    );
 }
