@@ -7,7 +7,8 @@ export type ProbeStatus = "running" | "done" | "failed" | "cancelled";
 /** One probe turn. Runs outlive the view that started them while the page stays open. */
 export interface ProbeRun {
   id: string;
-  spec: ProbeSpec;
+  spec: Omit<ProbeSpec, "imageUrls">;
+  imageCount: number;
   status: ProbeStatus;
   startedAt: number;
   /** When the first answer or reasoning text arrived. */
@@ -96,9 +97,12 @@ export function startProbe(client: GatewayClient, spec: ProbeSpec): string {
   const id = `probe-${Date.now().toString(36)}-${counter}`;
   const controller = new AbortController();
   controllers.set(id, controller);
+  // Runs outlive the modal. Never keep screenshots in history or replay them on retry.
+  const { imageUrls, ...summary } = spec;
   const run: ProbeRun = {
     id,
-    spec,
+    spec: summary,
+    imageCount: imageUrls?.length ?? 0,
     status: "running",
     startedAt: Date.now(),
     firstTokenAt: null,

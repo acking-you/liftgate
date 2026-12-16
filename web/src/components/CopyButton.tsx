@@ -66,7 +66,7 @@ export function CopyRows({
       {rows.map(([label, value]) => (
         <div key={label} className="flex items-center gap-3 py-1 pr-1 pl-3">
           <span className={cn("shrink-0 truncate text-[12px] text-fg-3", labelClassName)}>{label}</span>
-          <code className={cn("lg-num min-w-0 flex-1 text-[12px] text-fg", wrap ? "break-all" : "truncate")}>
+          <code className={cn("lg-num min-w-0 flex-1 text-[12px] text-fg", wrap ? "text-balance break-all" : "truncate")}>
             {value}
           </code>
           <CopyButton key={value} value={value} title={value} />

@@ -40,7 +40,10 @@ export function ProbeRunView({
         : ["accent", t.waiting];
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <code className="lg-num text-[11.5px] break-all text-fg-3">{probePath(run.spec)} · {run.spec.model}</code>
+      <code className="lg-num text-[11.5px] break-all text-fg-3">
+        {probePath(run.spec)} · {run.spec.model}
+        {run.imageCount > 0 && ` · ${t.images(run.imageCount)}`}
+      </code>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-fg-3">
           <Pill tone={tone} icon={running ? <LoaderCircle className="lg-spin" /> : undefined}>

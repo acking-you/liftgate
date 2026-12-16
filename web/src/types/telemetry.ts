@@ -1662,6 +1662,8 @@ export interface ProbeSpec {
   model: string;
   protocol: ProbeProtocol;
   passthrough?: boolean;
+  /** Inline data URLs for this send only. */
+  imageUrls?: readonly string[];
   prompt: string;
 }
 

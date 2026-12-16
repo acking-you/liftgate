@@ -197,9 +197,12 @@ placeholder on a keyless gateway.
 In the dashboard, open **Connect → Clients → OpenAI Chat Completions** to
 copy the Base URL or the full POST endpoint. **Pick an instance and probe**
 opens the streaming tester. Select the instance and model, copy their
-settings and send a text prompt to check the route. The probe requests up
-to 1024 output tokens. **Pass through all images** adds `@passthrough` to
-the copied URLs and the probe without changing the instance defaults.
+settings and send a prompt with up to 16 images to check the route. Probes
+request up to 1024 output tokens. **Pass through all images** adds
+`@passthrough` to the copied URLs and the probe without changing the
+instance defaults. The dashboard drops the attachments after sending.
+Model-list retries send only a greeting. The gateway's normal capture
+settings still apply.
 
 ```python
 from openai import OpenAI

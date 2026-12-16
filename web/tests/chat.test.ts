@@ -96,12 +96,17 @@ test("a pinned Chat Completions probe uses the advertised client URL and follows
     providerId: "codebuddy", protocol: "openai_chat_completions", model: "m", prompt: "hi", passthrough: true,
   } as const;
   const origin = "https://gateway.test";
+  expect(chatCompletionsUrls(origin)).toEqual({ baseUrl: origin + "/v1", endpoint: origin + "/v1/chat/completions" });
   const urls = chatCompletionsUrls(origin, spec.providerId, spec.passthrough);
   expect(urls.baseUrl).toBe(origin + "/p/codebuddy@passthrough/v1");
   expect(urls.endpoint).toBe(urls.baseUrl + "/chat/completions");
   expect(origin + probePath(spec)).toBe(urls.endpoint);
   const turn = { model: "m", messages: [{ role: "user", content: "hi" }], stream: true };
   expect(probeBody(spec)).toEqual({ ...turn, max_completion_tokens: 1024 });
+  const url = "data:image/png;base64,AA==";
+  expect(probeBody({ ...spec, imageUrls: [url] }).messages).toEqual([
+    { role: "user", content: [{ type: "image_url", image_url: { url } }, { type: "text", text: "hi" }] },
+  ]);
   const responses = { ...spec, protocol: "openai_responses" } as const;
   const messages = { ...spec, protocol: "anthropic_messages" } as const;
   expect(probePath(responses)).toBe("/p/codebuddy/v1/responses");

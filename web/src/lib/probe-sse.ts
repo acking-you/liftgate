@@ -22,12 +22,15 @@ export function probePath({ providerId, protocol, passthrough }: ProbeSpec): str
   }
 }
 
-export function probeBody({ model, prompt, protocol }: ProbeSpec) {
+export function probeBody({ model, prompt, protocol, imageUrls }: ProbeSpec) {
   if (protocol === "openai_responses") return { model, stream: true, input: prompt };
-  const messages = [{ role: "user", content: prompt }];
-  return protocol === "anthropic_messages"
-    ? { model, stream: true, messages, max_tokens: 1024 }
-    : { model, stream: true, messages, max_completion_tokens: 1024 };
+  if (protocol === "anthropic_messages") {
+    return { model, stream: true, messages: [{ role: "user", content: prompt }], max_tokens: 1024 };
+  }
+  const content = imageUrls?.length
+    ? [...imageUrls.map((url) => ({ type: "image_url", image_url: { url } })), { type: "text", text: prompt }]
+    : prompt;
+  return { model, stream: true, messages: [{ role: "user", content }], max_completion_tokens: 1024 };
 }
 
 export interface SseFrame {
