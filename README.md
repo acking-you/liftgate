@@ -44,7 +44,7 @@ script and patch repair for its Code Mode tool
 | <img src="assets/readme/pi.svg" width="18" alt=""> | [Pi](docs/usage.md#pi-pi) | `lg pi` | QuickJS `codemode` |
 | <img src="assets/readme/dsh.svg" width="18" alt=""> | [DeepSeek Harness](docs/usage.md#deepseek-harness-dsh) | `lg dsh` | PTC `run_code`, V4A `apply_patch` |
 | <img src="assets/readme/workbuddy.svg" width="18" alt=""> | [WorkBuddy · WorkBuddy AI](docs/usage.md#workbuddy-wb) | `lg wb` · `lg wba` | OpenAI Responses `models.json`, shared history |
-| <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> | [SDKs, other clients](docs/api.md) | `/v1/responses` · `/v1/messages` | generic tool hubs |
+| <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> | [SDKs, other clients](docs/api.md) | `/v1/responses` · `/v1/chat/completions` · `/v1/messages` | generic tool hubs |
 
 ## Providers
 

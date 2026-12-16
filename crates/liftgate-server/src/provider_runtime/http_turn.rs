@@ -1,5 +1,6 @@
 use super::*;
 use liftgate_provider_http::CONTENT_FILTER_STOP_REASON;
+use liftgate_types::canonical::ClientToolChoice;
 
 pub(super) async fn execute_stateless_http_turn(
     telemetry: &Arc<TelemetryHub>,
@@ -131,9 +132,21 @@ pub(super) async fn execute_stateless_http_turn(
                 && !req.force_native_web_search
         });
     let mut noop_spill = NoopSpillSink;
-    let native_catalog: Option<McpSessionCatalog> = if (resolved.optimization.tool_virtualization
-        || resolved.optimization.code_mode_enhancements
-        || spill_limit.is_some())
+    // A forced tool name or strict schema must reach the native API intact.
+    // Virtualizing it into a dispatch hub would change that contract.
+    let native_rules = req
+        .tool_constraints
+        .as_deref()
+        .filter(|_| resolved.profile.driver == ProviderDriverKind::OpenAiResponses);
+    let strict_schema = native_rules.is_some_and(|rules| rules.requires_strict_schema());
+    let preserve_tools = strict_schema
+        || native_rules.is_some_and(|rules| matches!(rules.choice, ClientToolChoice::Named(_)));
+    let native_call_kinds =
+        native_rules.is_some() && resolved.capabilities.supports_custom_freeform_tools;
+    let native_catalog: Option<McpSessionCatalog> = if !preserve_tools
+        && (resolved.optimization.tool_virtualization
+            || resolved.optimization.code_mode_enhancements
+            || spill_limit.is_some())
         && !req.client_tools.is_empty()
     {
         Some(partition_tools_with_config(
@@ -200,19 +213,24 @@ pub(super) async fn execute_stateless_http_turn(
         req.client_tools
             .iter()
             .map(|spec| match &spec.kind {
-                CanonicalToolKind::Function { parameters_json } => NativeWireTool {
+                CanonicalToolKind::Function { parameters_json } => Ok(NativeWireTool {
                     name: spec.name.clone(),
                     description: spec.description.clone(),
-                    input_schema: normalize_mcp_object_schema(parameters_json),
+                    input_schema: if native_rules.is_some_and(|rules| rules.is_strict(&spec.name)) {
+                        // Keep the original schema, including references and required fields.
+                        serde_json::from_str(parameters_json)?
+                    } else {
+                        normalize_mcp_object_schema(parameters_json)
+                    },
                     is_custom_freeform: false,
                     custom_format: None,
-                },
+                }),
                 CanonicalToolKind::Custom { format_json } => {
                     let is_freeform = resolved.capabilities.supports_custom_freeform_tools;
                     let fmt = format_json
                         .as_deref()
                         .and_then(|f| serde_json::from_str::<Value>(f).ok());
-                    NativeWireTool {
+                    Ok(NativeWireTool {
                         name: spec.name.clone(),
                         description: spec.description.clone(),
                         input_schema: json!({
@@ -224,10 +242,10 @@ pub(super) async fn execute_stateless_http_turn(
                         }),
                         is_custom_freeform: is_freeform,
                         custom_format: fmt,
-                    }
+                    })
                 }
             })
-            .collect()
+            .collect::<Result<_, ProtocolError>>()?
     };
 
     let hosted_web = resolved.capabilities.supports_native_web_search
@@ -440,6 +458,7 @@ pub(super) async fn execute_stateless_http_turn(
                 system_blocks: sys_blocks.clone(),
                 messages: working_messages.clone(),
                 tools: wire_tools.clone(),
+                tool_constraints: req.tool_constraints.clone(),
                 enable_native_web_search: req.enable_native_web_search && hosted_web,
                 enable_native_web_fetch: req.enable_native_web_fetch && hosted_web,
                 hosted_web_policy: req.hosted_web_policy.clone(),
@@ -496,6 +515,7 @@ pub(super) async fn execute_stateless_http_turn(
             };
 
             thought_signatures = driver_input.thought_signatures;
+            let preserve_call_kind = native_call_kinds && !opened.wrapped_custom_tools;
             // What the next call needs to keep this one's thinking (see the cap check below).
             let sent_thinking_budget = opened.metrics.thinking_budget;
             let (step_tx, mut step_rx) =
@@ -739,6 +759,12 @@ pub(super) async fn execute_stateless_http_turn(
                             is_custom,
                             patch_repaired,
                         } => {
+                            // Only a wrapper may translate a native call to a different kind.
+                            let is_custom = if preserve_call_kind && client_name == wire_name {
+                                raw_is_custom
+                            } else {
+                                is_custom
+                            };
                             let route = if wire_name.starts_with("ns__") {
                                 ToolCallRoute::NamespaceHub
                             } else if wire_name == "call_client_tool" {
@@ -822,7 +848,8 @@ pub(super) async fn execute_stateless_http_turn(
                         is_error,
                     });
                 } else {
-                    let is_custom = raw_is_custom || custom_tool_names.contains(&wire_name);
+                    let is_custom = raw_is_custom
+                        || (!preserve_call_kind && custom_tool_names.contains(&wire_name));
                     let unwrapped_args = if is_custom && !raw_is_custom {
                         serde_json::from_str::<Value>(&raw_args)
                             .ok()

@@ -37,9 +37,10 @@ import { type ViewId, useHashRoute } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
 import { conversationKey } from "@/lib/live";
 import { providerMeta, providerReadiness } from "@/lib/provider";
-import { useChatRunningCount } from "@/lib/chat/store";
+import { chatGatewayOf, useChatRunningCount } from "@/lib/chat/store";
 import { useRunningProbes } from "@/lib/probes";
 import { isFailure } from "@/lib/toolcalls";
+import type { ProbeProtocol } from "@/types/telemetry";
 import { ChatView } from "@/views/Chat";
 import { OverviewView } from "@/views/Overview";
 
@@ -130,6 +131,7 @@ export function App(): React.JSX.Element {
   const [drawer, setDrawer] = useState(false);
   const [connectionOpen, setConnectionOpen] = useState(false);
   const [probeOpen, setProbeOpen] = useState(false);
+  const [probeProtocol, setProbeProtocol] = useState<ProbeProtocol>("openai_responses");
   const probing = useRunningProbes();
   const chatRunning = useChatRunningCount();
 
@@ -356,7 +358,16 @@ export function App(): React.JSX.Element {
               {view === "models" && <ModelsView arg={arg} navigate={navigate} />}
               {view === "proxies" && <ProxiesView />}
               {view === "routing" && <RoutingView />}
-              {view === "connect" && <ConnectView arg={arg} navigate={navigate} />}
+              {view === "connect" && (
+                <ConnectView
+                  arg={arg}
+                  navigate={navigate}
+                  onProbeChat={() => {
+                    setProbeProtocol("openai_chat_completions");
+                    setProbeOpen(true);
+                  }}
+                />
+              )}
               {view === "optimization" && <OptimizationView />}
               {view === "providers" && (
                 <ProvidersView
@@ -374,8 +385,11 @@ export function App(): React.JSX.Element {
 
       <ConnectionModal open={connectionOpen} onOpenChange={setConnectionOpen} />
       <ProbeModal
+        key={chatGatewayOf(client)}
         open={probeOpen}
         onOpenChange={setProbeOpen}
+        protocol={probeProtocol}
+        onProtocolChange={setProbeProtocol}
         onOpenTask={(taskId) => {
           setProbeOpen(false);
           navigate("overview", taskId);

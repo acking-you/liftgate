@@ -1,7 +1,8 @@
 import * as React from "react";
 import { useEffect, useMemo, useState } from "react";
-import { Eye, EyeOff, Layers, Network, RefreshCw } from "lucide-react";
+import { Eye, EyeOff, Layers, Network, Play, RefreshCw } from "lucide-react";
 import { AgentAccess, agentTabOf } from "@/components/AgentAccess";
+import { ChatCompletionsUrls } from "@/components/ChatCompletionsUrls";
 import { CopyButton } from "@/components/CopyButton";
 import { Button, Card, Dot, HarnessBadge, Note, Pill, Segmented, Tag, type Tone } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
@@ -601,7 +602,7 @@ function SelfCheck({
  * Everything about connecting to the gateway on one page: its address and key, each harness and
  * how to start it, how an agent drives Liftgate over MCP or REST, and a self-check.
  */
-export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
+export function ConnectView({ arg, navigate, onProbeChat }: ViewProps & { onProbeChat: () => void }): React.JSX.Element {
   const { client, snapshot } = useGateway();
   const { m } = useI18n();
   const t = m.infra.connect;
@@ -760,6 +761,13 @@ export function ConnectView({ arg, navigate }: ViewProps): React.JSX.Element {
                 </div>
               </div>
             </div>
+          </Card>
+          <Card
+            title="OpenAI Chat Completions"
+            sub={t.chatClients}
+            actions={<Button size="sm" onClick={onProbeChat}><Play />{t.probeChat}</Button>}
+          >
+            <ChatCompletionsUrls />
           </Card>
           <details className="min-w-0">
             <summary className="mb-3 cursor-pointer text-[13px] font-medium text-fg-2">{t.advanced}</summary>

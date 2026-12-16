@@ -202,6 +202,42 @@ pub enum CanonicalToolKind {
     Custom { format_json: Option<String> },
 }
 
+/// Invocation rules for a caller that constrains its advertised tools. The
+/// renderer and each routing attempt share only names and flags, never schemas.
+#[derive(Debug)]
+pub struct ToolCallConstraints {
+    pub choice: ClientToolChoice,
+    pub parallel: bool,
+    pub tools: std::collections::HashMap<String, ClientToolKind>,
+}
+
+#[derive(Debug)]
+pub enum ClientToolChoice {
+    Auto,
+    Required,
+    Named(String),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ClientToolKind {
+    Function { strict: bool },
+    Custom,
+}
+
+impl ToolCallConstraints {
+    #[must_use]
+    pub fn is_strict(&self, name: &str) -> bool {
+        self.tools.get(name) == Some(&ClientToolKind::Function { strict: true })
+    }
+
+    #[must_use]
+    pub fn requires_strict_schema(&self) -> bool {
+        self.tools
+            .values()
+            .any(|kind| *kind == ClientToolKind::Function { strict: true })
+    }
+}
+
 /// Normalized client tool definition passed by the harness (e.g. Codex or Claude Code).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CanonicalToolSpec {
@@ -348,6 +384,7 @@ pub struct NormalizedTurnRequest {
     pub system_instructions: Option<String>,
     pub messages: Vec<CanonicalMessage>,
     pub client_tools: Vec<CanonicalToolSpec>,
+    pub tool_constraints: Option<std::sync::Arc<ToolCallConstraints>>,
     pub enable_native_web_search: bool,
     pub force_native_web_search: bool,
     pub enable_native_web_fetch: bool,

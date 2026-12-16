@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { chatEvents, chatRequestBody } from "../src/lib/chat/wire";
 import { chatGatewayOf, onChatGateway, retainConversations, sendChatMessage } from "../src/lib/chat/store";
+import { chatCompletionsUrls, probeBody, probeEvents, probePath, splitSseFrames } from "../src/lib/probe-sse";
+import { dismissProbe, probeRunFor, startProbe } from "../src/lib/probes";
 import type { ChatMessage, Conversation } from "../src/types/chat";
 
 const target = { instance: null, model: "m", effort: "high" };
@@ -90,12 +92,54 @@ test("a chat turn is a stateless streamed Responses request", () => {
   ]);
 });
 
-test("a conversation's history goes only to the gateway it was held with", async () => {
+test("a pinned Chat Completions probe uses the advertised client URL and follows its Responses task", () => {
+  const spec = {
+    providerId: "codebuddy", protocol: "openai_chat_completions", model: "m", prompt: "hi", passthrough: true,
+  } as const;
+  const origin = "https://gateway.test";
+  expect(chatCompletionsUrls(origin)).toEqual({ baseUrl: origin + "/v1", endpoint: origin + "/v1/chat/completions" });
+  const urls = chatCompletionsUrls(origin, spec.providerId, spec.passthrough);
+  expect(urls.baseUrl).toBe(origin + "/p/codebuddy@passthrough/v1");
+  expect(urls.endpoint).toBe(urls.baseUrl + "/chat/completions");
+  expect(origin + probePath(spec)).toBe(urls.endpoint);
+  const turn = { model: "m", messages: [{ role: "user", content: "hi" }], stream: true };
+  expect(probeBody(spec)).toEqual({ ...turn, max_completion_tokens: 1024 });
+  const url = "data:image/png;base64,AA==";
+  expect(probeBody({ ...spec, imageUrls: [url] }).messages).toEqual([
+    { role: "user", content: [{ type: "image_url", image_url: { url } }, { type: "text", text: "hi" }] },
+  ]);
+  const responses = { ...spec, protocol: "openai_responses" } as const;
+  const messages = { ...spec, protocol: "anthropic_messages" } as const;
+  expect(probePath(responses)).toBe("/p/codebuddy/v1/responses");
+  expect(probeBody(responses)).toEqual({ model: "m", input: "hi", stream: true });
+  expect(probePath(messages)).toBe("/p/codebuddy/v1/messages");
+  expect(probeBody(messages)).toEqual({ ...turn, max_tokens: 1024 });
+
+  const events = (stream: string) => splitSseFrames(stream).frames.flatMap((frame) => probeEvents(spec.protocol, frame));
+  expect(events(
+    'data: {"id":"chatcmpl-abc","choices":[{"delta":{"role":"assistant","content":""}}]}\n\n' +
+    'data: {"id":"chatcmpl-abc","choices":[{"delta":{"content":"你好"}}]}\n\n' +
+    'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n' +
+    'data: {"choices":[],"usage":{"total_tokens":22}}\n\n',
+  )).toEqual([
+    { kind: "task", taskId: "resp_abc" },
+    { kind: "text", delta: "你好" },
+    { kind: "incomplete", reason: "length" },
+  ]);
+  expect(events("data: [DONE]\n\n")).toEqual([{ kind: "done" }]);
+  expect(events('data: {"error":{"message":"interrupted"}}\n\n')).toEqual([{ kind: "error", message: "interrupted" }]);
+});
+
+test("chat history and screenshot probes stay with their gateway", async () => {
   const sent: string[] = [];
   const client = (origin: string) =>
     ({
       demo: false,
       origin,
+      streamProbe: async (_request: unknown, _signal: AbortSignal, onEvent: (event: { kind: "done" }) => void) => {
+        await Promise.resolve();
+        onEvent({ kind: "done" });
+      },
       streamChat: async (_request: unknown, _signal: AbortSignal, onEvent: (event: { kind: "done" }) => void) => {
         sent.push(origin);
         onEvent({ kind: "done" });
@@ -108,4 +152,22 @@ test("a conversation's history goes only to the gateway it was held with", async
   expect(() => sendChatMessage(client("http://gw-b"), id, { text: "more", images: [] }, target)).toThrow();
   expect(sent).toEqual(["http://gw-a/"]);
   expect(onChatGateway(conversation("c", 1, 1), a)).toBe(true);
+
+  const b = client("http://gw-b");
+  const probe = startProbe(a, {
+    providerId: "same",
+    model: "m",
+    protocol: "openai_chat_completions",
+    prompt: "hi",
+    imageUrls: ["data:image/png;base64,AA=="],
+  });
+  expect(probeRunFor(a, probe)?.status).toBe("running");
+  expect(probeRunFor(b, probe)).toBeUndefined();
+  await Promise.resolve();
+  const result = probeRunFor(a, probe);
+  expect(result?.status).toBe("done");
+  expect(result?.imageCount).toBe(1);
+  expect(result?.spec).not.toHaveProperty("imageUrls");
+  expect(probeRunFor(b, probe)).toBeUndefined();
+  dismissProbe(probe);
 });

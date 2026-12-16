@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.37] - 2026-12-16
+
+### Added
+
+- Clients that use OpenAI Chat Completions can now send requests directly to `POST /v1/chat/completions` or pin an instance with `/p/<spec>/v1/chat/completions`. The adapter uses the existing Responses pipeline for multi-turn chat, streaming, inline images, tools and usage reporting. See the [setup guide and compatibility limits](https://github.com/acking-you/liftgate/blob/v0.3.37/docs/api.md#openai-chat-completions) ([#117](https://github.com/acking-you/liftgate/issues/117)).
+- Open **Connect → Clients → OpenAI Chat Completions** in the dashboard to copy the Base URL and test a model with text or screenshots. For batches over 10 images, **Pass through all images** disables context optimization for the selected URL. Probe results stay with their gateway, and text-only retests never resend screenshots.
+
 ### Removed
 
 - Removed the legacy source-checkout launch scripts. Use `liftgate serve` in the foreground or `lg up` and `lg down` to manage the background gateway.

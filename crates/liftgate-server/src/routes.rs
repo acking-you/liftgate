@@ -207,16 +207,21 @@ pub fn build_router_with_launchers<B: AcpBackend>(
     build_router(state).layer(axum::Extension(Arc::new(inventory) as InspectLaunchers))
 }
 
-/// Builds the complete HTTP gateway `Router` exposing OpenAI `/v1/responses`,
+/// Builds the complete HTTP gateway `Router` exposing OpenAI Responses and Chat Completions,
 /// Anthropic `/v1/messages`, `/v1/models`, `/healthz`, real-time `/api/telemetry/*`,
 /// and optional companion web UI static hosting.
 pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     let responses = post(handle_create_response::<B>).get(handle_responses_transport::<B>);
+    let chat = post(chat_completions::handle_chat_completions::<B>);
     let mut turn_routes = Router::new()
         .route("/v1/responses", responses.clone())
         .route("/responses", responses.clone())
         .route("/p/{provider_spec}/v1/responses", responses.clone())
         .route("/p/{provider_spec}/responses", responses)
+        .route("/v1/chat/completions", chat.clone())
+        .route("/chat/completions", chat.clone())
+        .route("/p/{provider_spec}/v1/chat/completions", chat.clone())
+        .route("/p/{provider_spec}/chat/completions", chat)
         .route("/v1/messages", post(handle_anthropic_messages::<B>))
         .route("/messages", post(handle_anthropic_messages::<B>))
         .route(
@@ -806,6 +811,8 @@ use models::*;
 
 mod responses;
 use responses::*;
+
+mod chat_completions;
 
 mod responses_stream;
 use responses_stream::*;

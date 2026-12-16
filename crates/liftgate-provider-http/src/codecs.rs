@@ -49,6 +49,7 @@ pub struct NativeDriverInput {
     pub system_blocks: Vec<String>,
     pub messages: Vec<CanonicalMessage>,
     pub tools: Vec<NativeWireTool>,
+    pub tool_constraints: Option<std::sync::Arc<liftgate_types::canonical::ToolCallConstraints>>,
     pub enable_native_web_search: bool,
     pub enable_native_web_fetch: bool,
     pub hosted_web_policy: liftgate_types::canonical::HostedWebPolicy,
@@ -155,6 +156,8 @@ pub struct OpenedDriverSseStep {
     driver: ProviderDriverKind,
     require_search_evidence: bool,
     sse_stream: HttpSseStream,
+    /// The endpoint rejected native freeform tools and accepted their function wrappers.
+    pub wrapped_custom_tools: bool,
     pub metrics: PreparedWireMetrics,
 }
 
@@ -169,6 +172,7 @@ pub async fn open_driver_sse_step<T: HttpSseTransport>(
             driver: input.driver,
             require_search_evidence: input.forced_web_tool == Some("web_search"),
             sse_stream,
+            wrapped_custom_tools: false,
             metrics,
         }),
         Err(PlatformApiError::InvalidRequest {
@@ -192,6 +196,7 @@ pub async fn open_driver_sse_step<T: HttpSseTransport>(
                 driver: input.driver,
                 require_search_evidence: false,
                 sse_stream,
+                wrapped_custom_tools: input.tools.iter().any(|tool| tool.is_custom_freeform),
                 metrics: retry_metrics,
             })
         }

@@ -409,6 +409,7 @@ pub fn normalize_anthropic_request_with_policy(
         system_instructions: None,
         messages,
         client_tools,
+        tool_constraints: None,
         enable_native_web_search,
         force_native_web_search,
         enable_native_web_fetch,

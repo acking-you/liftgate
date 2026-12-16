@@ -1,13 +1,14 @@
 # API
 
-Liftgate answers the OpenAI Responses and Anthropic Messages APIs on one
-address (default `http://127.0.0.1:8787`). Every `/v1/...` route also answers
+Liftgate serves OpenAI Responses, OpenAI Chat Completions and Anthropic Messages
+at `http://127.0.0.1:8787` by default. Every `/v1/...` route also answers
 without the `/v1` prefix, and every client route also answers under
 `/p/<spec>/...` to pin a provider (see [Providers](#providers)).
 
 | Route | Purpose |
 | --- | --- |
 | `POST /v1/responses` | OpenAI Responses, streamed (SSE) or not |
+| `POST /v1/chat/completions` | [OpenAI Chat Completions](#openai-chat-completions) over Responses, streamed (SSE) or not |
 | `GET /v1/responses/{id}` | a completed response, kept in memory (last 256 by default) |
 | `POST /v1/messages` | Anthropic Messages, streamed (SSE) or not |
 | `POST /v1/messages/count_tokens` | Anthropic token count (a local estimate) |
@@ -184,6 +185,71 @@ print(reply.output_text)
   Gemini's safety stops) is `incomplete` (reason `content_filter`), cap or not. A response the
   upstream ends early keeps its reason even after a tool call, and no
   gateway-local tool continues it.
+
+## OpenAI Chat Completions
+
+In an OpenAI-compatible client, set the base URL to
+`http://127.0.0.1:8787/v1` and choose a model from `GET /v1/models`.
+To pin CodeBuddy, use `http://127.0.0.1:8787/p/codebuddy/v1`.
+Use the gateway key if configured. A client that requires a key can use a
+placeholder on a keyless gateway.
+
+In the dashboard, open **Connect → Clients → OpenAI Chat Completions** to
+copy the Base URL or the full POST endpoint. **Pick an instance and probe**
+opens the streaming tester. Select the instance and model, copy their
+settings and send a prompt with up to 16 images to check the route. Probes
+request up to 1024 output tokens. **Pass through all images** adds
+`@passthrough` to the copied URLs and the probe without changing the
+instance defaults. The dashboard drops the attachments after sending.
+After an image probe, **Test text only** in the model list sends just a
+greeting. Reattach images in **Probe** to retest vision. Probe results
+and task links stay with the selected gateway. The gateway's normal
+capture settings still apply.
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8787/v1", api_key="local-agy")
+reply = client.chat.completions.create(
+    model="gemini-4-carbon-high",
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(reply.choices[0].message.content)
+```
+
+Send the conversation in `messages` on each turn. System and developer messages,
+text parts, inline `image_url` data URLs, function and custom tools, assistant
+`tool_calls` and `role: "tool"` results use the same execution path as Responses.
+Chat defaults to `store: false`. Telemetry counts these turns as Responses.
+
+- **Screenshot batches.** The default media policy forwards the latest 10
+  images. For clients such as Dayflow that send more in a single batch, use
+  `http://127.0.0.1:8787/p/codebuddy@passthrough/v1` (replace `codebuddy` with
+  your instance) or turn off [media retention](providers.md#optimization-modes). Choose a vision
+  model. The gateway does not download remote image URLs.
+- **Streaming.** With `stream: true`, read `choices[0].delta` until `[DONE]`.
+  Set `stream_options.include_usage` to get a final usage chunk with empty
+  `choices`. If the stream fails, handle the error record as a failed turn.
+- **Tool choice.** A named choice exposes only the selected tool. Native OpenAI
+  Responses HTTP upstreams receive required or named choices and the parallel
+  call setting. For every provider, Liftgate checks returned names, tool types
+  and call counts. A mismatch produces `tool_choice_mismatch` (HTTP 502 or a
+  stream error).
+- **Function schemas.** Chat functions default to `strict: false`. With
+  `strict: true`, a native OpenAI Responses HTTP upstream receives the original
+  schema and enforces it. Other drivers return HTTP 400 for strict functions.
+  This option is separate from JSON formatting of the assistant's text.
+- **Limits.** `max_completion_tokens` (or `max_tokens`) follows the Responses
+  output cap above. `response_format` supports `text`, `json_object` and
+  `json_schema`. JSON formats add prompt instructions and do not enforce a
+  schema. The Responses path accepts `temperature` and `top_p` but does
+  not forward them to providers. Reasoning effort depends on the model.
+- **Unsupported requests.** Multiple choices (`n` other than 1), audio output,
+  log probabilities, custom stop sequences and legacy `functions` return HTTP
+  400. Use `tools` for function calls and Responses for hosted web search.
+
+This endpoint accepts Chat Completions from clients. An OpenAI-compatible
+HTTP **upstream** still needs to support Responses.
 
 ## Anthropic Messages
 

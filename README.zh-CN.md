@@ -37,7 +37,7 @@ Liftgate 是运行在本机的网关，位于编码智能体（Harness）与其�
 | <img src="assets/readme/pi.svg" width="18" alt=""> | [Pi](docs/usage.zh-CN.md#pipi) | `lg pi` | QuickJS `codemode` |
 | <img src="assets/readme/dsh.svg" width="18" alt=""> | [DeepSeek Harness](docs/usage.zh-CN.md#deepseek-harnessdsh) | `lg dsh` | PTC `run_code`、V4A `apply_patch` |
 | <img src="assets/readme/workbuddy.svg" width="18" alt=""> | [WorkBuddy · WorkBuddy AI](docs/usage.zh-CN.md#workbuddywb) | `lg wb` · `lg wba` | OpenAI Responses `models.json`、共享会话记录 |
-| <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> | [SDK 与其它客户端](docs/api.md) | `/v1/responses` · `/v1/messages` | 通用工具入口 |
+| <img src="assets/readme/openai.svg" width="18" alt=""> <img src="assets/readme/anthropic.svg" width="18" alt=""> | [SDK 与其它客户端](docs/api.md) | `/v1/responses` · `/v1/chat/completions` · `/v1/messages` | 通用工具入口 |
 
 ## Provider
 

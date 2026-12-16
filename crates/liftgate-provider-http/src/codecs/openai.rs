@@ -1,6 +1,7 @@
 use super::*;
 use liftgate_provider_activity::{Report, openai_builtin, openai_web_report};
 use liftgate_provider_stateful::adapters::openai_hosted_web_activity;
+use liftgate_types::canonical::ClientToolChoice;
 
 // ============================================================================
 // 1. OpenAI Platform (/v1/responses)
@@ -121,6 +122,7 @@ pub(super) fn build_openai_responses_request(
         flush_msg_parts(&mut msg_parts, &mut items);
     }
 
+    let constraints = input.tool_constraints.as_deref();
     let mut tools_json: Vec<Value> = Vec::with_capacity(input.tools.len() + 1);
     for t in &input.tools {
         if t.is_custom_freeform {
@@ -150,6 +152,9 @@ pub(super) fn build_openai_responses_request(
                 "name": t.name,
                 "parameters": t.input_schema,
             });
+            if let Some(rules) = constraints {
+                obj["strict"] = Value::Bool(rules.is_strict(&t.name));
+            }
             if let Some(ref desc) = t.description
                 && let Some(m) = obj.as_object_mut()
             {
@@ -210,12 +215,34 @@ pub(super) fn build_openai_responses_request(
     body.insert("input".to_owned(), Value::Array(items));
     if input.forced_web_tool.is_some() {
         body.insert("tool_choice".to_owned(), json!({"type":"web_search"}));
+    } else if let Some(rules) = constraints {
+        match &rules.choice {
+            ClientToolChoice::Auto => {}
+            ClientToolChoice::Required => {
+                body.insert("tool_choice".to_owned(), json!("required"));
+            }
+            ClientToolChoice::Named(name) => {
+                // Match the tool actually sent, including on a function-only retry.
+                let kind = if custom_tool_names.contains(name.as_str()) {
+                    "custom"
+                } else {
+                    "function"
+                };
+                body.insert(
+                    "tool_choice".to_owned(),
+                    json!({"type": kind, "name": name}),
+                );
+            }
+        }
     }
     if official_openai && (input.enable_native_web_search || input.enable_native_web_fetch) {
         body.insert("include".into(), json!(["web_search_call.action.sources"]));
     }
     if !tools_json.is_empty() {
-        body.insert("parallel_tool_calls".to_owned(), Value::Bool(true));
+        body.insert(
+            "parallel_tool_calls".to_owned(),
+            Value::Bool(constraints.is_none_or(|rules| rules.parallel)),
+        );
         body.insert("tools".to_owned(), Value::Array(tools_json));
     }
     if let Some(eff) = input.effort {

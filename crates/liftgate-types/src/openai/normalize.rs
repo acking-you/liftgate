@@ -549,6 +549,7 @@ pub fn normalize_responses_request_with_options(
         system_instructions: None,
         messages,
         client_tools,
+        tool_constraints: None,
         enable_native_web_search,
         force_native_web_search,
         enable_native_web_fetch,

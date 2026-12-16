@@ -64,7 +64,12 @@ async fn pre_body_auth_payload_caps_and_aggregate_memory_budgets_hold() {
     }
 
     // 1. Unauthenticated requests must be rejected BEFORE polling a single body frame.
-    for uri in ["/v1/responses", "/v1/messages", "/v1/messages/count_tokens"] {
+    for uri in [
+        "/v1/responses",
+        "/v1/chat/completions",
+        "/v1/messages",
+        "/v1/messages/count_tokens",
+    ] {
         let polled = Arc::new(AtomicBool::new(false));
         let polled_flag = Arc::clone(&polled);
         let (tx, rx) = mpsc::channel::<Result<axum::body::Bytes, Infallible>>(2);

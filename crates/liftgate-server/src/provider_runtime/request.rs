@@ -449,14 +449,22 @@ pub(super) fn map_platform_error_to_gateway(err: PlatformApiError, model: &str) 
 }
 
 /// Enforce the selected provider's policy before recording affinity or starting a driver.
-pub(super) fn apply_hosted_web_policy(
+pub(super) fn apply_tool_policy(
     req: &mut NormalizedTurnRequest,
     resolved: &ResolvedRequestProvider,
 ) -> Result<(), ProtocolError> {
+    let driver = resolved.profile.driver;
+    if driver != ProviderDriverKind::OpenAiResponses
+        && req
+            .tool_constraints
+            .as_ref()
+            .is_some_and(|rules| rules.requires_strict_schema())
+    {
+        return Err(ProtocolError::UnsupportedStrictTools);
+    }
     if !req.enable_native_web_fetch && !req.enable_native_web_search {
         return Ok(());
     }
-    let driver = resolved.profile.driver;
     // Claude's dedicated WebSearch helper supplies this default even on dialects
     // without an iteration budget. Preserve explicit limits on ordinary turns and fetches.
     if driver != ProviderDriverKind::AnthropicMessages

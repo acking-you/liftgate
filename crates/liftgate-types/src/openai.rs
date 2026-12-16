@@ -179,7 +179,7 @@ pub enum ResponseInput {
 /// custom tool calls (`apply_patch`, Code Mode `exec`), `tool_search_call` / `tool_search_output`,
 /// `additional_tools`, `configuration_update`, Codex `local_shell_call` / `apply_patch_call`,
 /// tool outputs, and echoed reasoning/compaction items.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct ResponseInputItem {
     #[serde(rename = "type", default)]
     pub item_type: Option<String>,
@@ -271,7 +271,7 @@ fn response_format_directive(text_cfg: Option<&ResponseTextFormatConfig>) -> Opt
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ResponseToolSpec {
     #[serde(rename = "type")]
     pub tool_type: String,

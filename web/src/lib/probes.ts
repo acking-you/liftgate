@@ -1,5 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { useGateway } from "@/hooks/gateway";
 import { type GatewayClient, errorMessage } from "@/lib/api";
+import { chatGatewayOf } from "@/lib/chat/store";
 import type { ProbeEvent, ProbeSpec } from "@/types/telemetry";
 
 export type ProbeStatus = "running" | "done" | "failed" | "cancelled";
@@ -7,7 +9,10 @@ export type ProbeStatus = "running" | "done" | "failed" | "cancelled";
 /** One probe turn. Runs outlive the view that started them while the page stays open. */
 export interface ProbeRun {
   id: string;
-  spec: ProbeSpec;
+  /** The same origin or demo identity as browser chat, never the gateway API key. */
+  gateway: string;
+  spec: Omit<ProbeSpec, "imageUrls">;
+  imageCount: number;
   status: ProbeStatus;
   startedAt: number;
   /** When the first answer or reasoning text arrived. */
@@ -21,6 +26,7 @@ export interface ProbeRun {
   /** Characters of the whole answer, also those clipped. */
   chars: number;
   thinkingChars: number;
+  incomplete?: "length" | "content_filter";
   error: string | null;
 }
 
@@ -80,6 +86,8 @@ export function applyProbeEvent(run: ProbeRun, event: ProbeEvent, at: number): P
     }
     case "thinking":
       return { ...run, thinkingChars: run.thinkingChars + event.chars, firstTokenAt: run.firstTokenAt ?? at };
+    case "incomplete":
+      return { ...run, incomplete: event.reason };
     case "done":
       return { ...run, status: "done", finishedAt: at };
     case "error":
@@ -93,9 +101,13 @@ export function startProbe(client: GatewayClient, spec: ProbeSpec): string {
   const id = `probe-${Date.now().toString(36)}-${counter}`;
   const controller = new AbortController();
   controllers.set(id, controller);
+  // Runs outlive the modal. Never keep screenshots in history or replay them on retry.
+  const { imageUrls, ...summary } = spec;
   const run: ProbeRun = {
     id,
-    spec,
+    gateway: chatGatewayOf(client),
+    spec: summary,
+    imageCount: imageUrls?.length ?? 0,
     status: "running",
     startedAt: Date.now(),
     firstTokenAt: null,
@@ -157,45 +169,57 @@ export function dismissProbe(id: string): void {
   if (runs.length !== before) emit(true);
 }
 
-/** Every run, newest first. */
-export function probeRuns(): readonly ProbeRun[] {
-  return runs;
-}
+const allRuns = (): readonly ProbeRun[] => runs;
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-/** Every run, newest first: a new list with each streamed piece of text. */
+/** Runs for this gateway only, including those still streaming in the background. */
 export function useProbeRuns(): readonly ProbeRun[] {
-  return useSyncExternalStore(subscribe, probeRuns, probeRuns);
+  const gateway = chatGatewayOf(useGateway().client);
+  const snapshot = useSyncExternalStore(subscribe, allRuns, allRuns);
+  return useMemo(() => snapshot.filter((run) => run.gateway === gateway), [snapshot, gateway]);
+}
+
+/** Instance, model and task names need only be unique within a gateway. */
+export function probeRunFor(client: GatewayClient, id: string | null): ProbeRun | undefined {
+  if (id === null) return undefined;
+  const gateway = chatGatewayOf(client);
+  return runs.find((run) => run.id === id && run.gateway === gateway);
 }
 
 /** One run, which changes only with its own events. */
 export function useProbeRun(id: string | null): ProbeRun | undefined {
-  const get = (): ProbeRun | undefined => (id === null ? undefined : runs.find((r) => r.id === id));
+  const { client } = useGateway();
+  const get = (): ProbeRun | undefined => probeRunFor(client, id);
   return useSyncExternalStore(subscribe, get, get);
 }
 
-const isRunning = (run: ProbeRun): boolean => run.status === "running";
-
-/** How many probes run, for one instance or for all; it changes only when one starts or ends. */
+/** Count running probes for one instance or the whole gateway. */
 export function useRunningProbes(providerId?: string): number {
-  const get = (): number =>
-    runs.filter((r) => isRunning(r) && (providerId === undefined || r.spec.providerId === providerId)).length;
+  const gateway = chatGatewayOf(useGateway().client);
+  const get = (): number => {
+    let count = 0;
+    for (const run of runs) {
+      if (run.gateway !== gateway || run.status !== "running") continue;
+      if (providerId === undefined || run.spec.providerId === providerId) count++;
+    }
+    return count;
+  };
   return useSyncExternalStore(subscribe, get, get);
 }
 
-const runningKey = (): string =>
-  runs
-    .filter(isRunning)
-    .map((r) => r.spec.providerId)
-    .sort()
-    .join("\n");
-
-/** Probes running per instance; a new map only when one starts or ends. */
+/** Probes running per instance. Reuse the map while only the output changes. */
 export function useRunningByInstance(): ReadonlyMap<string, number> {
+  const gateway = chatGatewayOf(useGateway().client);
+  const runningKey = (): string =>
+    runs
+      .filter((r) => r.gateway === gateway && r.status === "running")
+      .map((r) => r.spec.providerId)
+      .sort()
+      .join("\n");
   const key = useSyncExternalStore(subscribe, runningKey, runningKey);
   return useMemo(() => {
     const out = new Map<string, number>();
@@ -204,10 +228,11 @@ export function useRunningByInstance(): ReadonlyMap<string, number> {
   }, [key]);
 }
 
-const taskKey = (): string => runs.flatMap((r) => (r.taskId ? [r.taskId] : [])).join(" ");
-
-/** The gateway tasks of probe turns; a new set only when a run learns its task. */
+/** The probe tasks on this gateway. Reuse the set while only the output changes. */
 export function useProbeTaskIds(): ReadonlySet<string> {
+  const gateway = chatGatewayOf(useGateway().client);
+  const taskKey = (): string =>
+    runs.flatMap((r) => (r.gateway === gateway && r.taskId ? [r.taskId] : [])).join(" ");
   const key = useSyncExternalStore(subscribe, taskKey, taskKey);
   return useMemo(() => new Set(key ? key.split(" ") : []), [key]);
 }
