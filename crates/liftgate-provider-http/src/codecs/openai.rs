@@ -1,7 +1,7 @@
 use super::*;
 use liftgate_provider_activity::{Report, openai_builtin, openai_web_report};
 use liftgate_provider_stateful::adapters::openai_hosted_web_activity;
-use liftgate_types::canonical::{ClientToolChoice, ClientToolKind};
+use liftgate_types::canonical::ClientToolChoice;
 
 // ============================================================================
 // 1. OpenAI Platform (/v1/responses)
@@ -222,7 +222,8 @@ pub(super) fn build_openai_responses_request(
                 body.insert("tool_choice".to_owned(), json!("required"));
             }
             ClientToolChoice::Named(name) => {
-                let kind = if rules.tools.get(name) == Some(&ClientToolKind::Custom) {
+                // Match the tool actually sent, including on a function-only retry.
+                let kind = if custom_tool_names.contains(name.as_str()) {
                     "custom"
                 } else {
                     "function"

@@ -772,6 +772,24 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
             requests.push(read_raw_http_body(&mut socket).await);
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{reply}").as_bytes()).await.unwrap();
         }
+        // This Responses-compatible server only accepts the JSON function wrapper.
+        let (mut first, _) = listener.accept().await.unwrap();
+        let native = read_raw_http_body(&mut first).await;
+        assert_eq!(native["tool_choice"]["type"], "custom");
+        first.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"error\":{\"message\":\"unsupported custom tool\"}}").await.unwrap();
+        drop(first);
+        let (mut retry, _) = listener.accept().await.unwrap();
+        let wrapped = read_raw_http_body(&mut retry).await;
+        assert_eq!(
+            wrapped["tool_choice"],
+            json!({"type":"function","name":"lookup"})
+        );
+        assert_eq!(wrapped["tools"][0]["type"], "function");
+        retry.write_all(concat!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cy","name":"lookup","arguments":"{\"input\":\"hi\"}"}}"#,
+            "\n\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+        ).as_bytes()).await.unwrap();
         requests
     });
     let post = async |uri: &str, payload: &Value| {
@@ -944,6 +962,16 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
         assert_eq!(status, StatusCode::BAD_GATEWAY, "{case}: {mismatch}");
         assert!(mismatch.contains("tool_choice_mismatch"), "{mismatch}");
     }
+
+    chat["tools"] = json!([{"type":"custom","custom":{"name":"lookup"}}]);
+    chat["tool_choice"] = json!({"type":"custom","custom":{"name":"lookup"}});
+    let (status, wrapped) = post(passthrough, &chat).await;
+    assert_eq!(status, StatusCode::OK, "{wrapped}");
+    let reply: Value = serde_json::from_str(&wrapped).unwrap();
+    assert_eq!(
+        reply["choices"][0]["message"]["tool_calls"][0]["custom"]["input"],
+        "hi"
+    );
 
     let requests = peer.await.unwrap();
     let [initial, replayed, _, auto, required, named, _, custom, ..] = requests.as_slice() else {

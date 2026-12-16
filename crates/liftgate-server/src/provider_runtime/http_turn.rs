@@ -141,7 +141,7 @@ pub(super) async fn execute_stateless_http_turn(
     let strict_schema = native_rules.is_some_and(|rules| rules.requires_strict_schema());
     let preserve_tools = strict_schema
         || native_rules.is_some_and(|rules| matches!(rules.choice, ClientToolChoice::Named(_)));
-    let preserve_call_kind =
+    let native_call_kinds =
         native_rules.is_some() && resolved.capabilities.supports_custom_freeform_tools;
     let native_catalog: Option<McpSessionCatalog> = if !preserve_tools
         && (resolved.optimization.tool_virtualization
@@ -515,6 +515,7 @@ pub(super) async fn execute_stateless_http_turn(
             };
 
             thought_signatures = driver_input.thought_signatures;
+            let preserve_call_kind = native_call_kinds && !opened.wrapped_custom_tools;
             // What the next call needs to keep this one's thinking (see the cap check below).
             let sent_thinking_budget = opened.metrics.thinking_budget;
             let (step_tx, mut step_rx) =

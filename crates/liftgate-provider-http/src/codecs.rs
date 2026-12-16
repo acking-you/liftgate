@@ -156,6 +156,8 @@ pub struct OpenedDriverSseStep {
     driver: ProviderDriverKind,
     require_search_evidence: bool,
     sse_stream: HttpSseStream,
+    /// The endpoint rejected native freeform tools and accepted their function wrappers.
+    pub wrapped_custom_tools: bool,
     pub metrics: PreparedWireMetrics,
 }
 
@@ -170,6 +172,7 @@ pub async fn open_driver_sse_step<T: HttpSseTransport>(
             driver: input.driver,
             require_search_evidence: input.forced_web_tool == Some("web_search"),
             sse_stream,
+            wrapped_custom_tools: false,
             metrics,
         }),
         Err(PlatformApiError::InvalidRequest {
@@ -193,6 +196,7 @@ pub async fn open_driver_sse_step<T: HttpSseTransport>(
                 driver: input.driver,
                 require_search_evidence: false,
                 sse_stream,
+                wrapped_custom_tools: input.tools.iter().any(|tool| tool.is_custom_freeform),
                 metrics: retry_metrics,
             })
         }
