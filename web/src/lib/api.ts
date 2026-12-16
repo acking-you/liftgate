@@ -49,7 +49,7 @@ import type {
   ProxyTestResult,
 } from "@/types/telemetry";
 import type { AgentGuide } from "@/types/guide";
-import { MAX_SSE_PENDING_CHARS, probeEvents, splitSseFrames } from "@/lib/probe-sse";
+import { MAX_SSE_PENDING_CHARS, probeBody, probeEvents, probePath, splitSseFrames } from "@/lib/probe-sse";
 import type { Edit as SchedulerEdit, SchedulerReport } from "@/types/scheduler";
 import { RoutingApi, RoutingError, type RoutingStream } from "@/lib/routing";
 import { chatEvents, chatModelsOf, chatPath, chatRequestBody } from "@/lib/chat/wire";
@@ -261,9 +261,8 @@ export interface GatewayClient {
   /** The models the gateway serves for an instance: its `/p/<id>/v1/models`. */
   providerModels(providerId: string): Promise<ProviderModelCard[]>;
   /**
-   * Streams one probe turn through an instance's own route (`/p/<id>/v1/responses` or
-   * `/v1/messages`), reporting what the stream says as it arrives. Resolves when the stream
-   * ends and rejects when the request fails or `signal` aborts it.
+   * Streams one probe turn through the selected client API on an instance's own route.
+   * Resolves when the stream ends and rejects when the request fails or `signal` aborts it.
    */
   streamProbe(spec: ProbeSpec, signal: AbortSignal, onEvent: (event: ProbeEvent) => void): Promise<void>;
 
@@ -815,19 +814,12 @@ export class HttpGatewayClient implements GatewayClient {
   }
 
   async streamProbe(spec: ProbeSpec, signal: AbortSignal, onEvent: (event: ProbeEvent) => void): Promise<void> {
-    const responses = spec.protocol === "openai_responses";
-    const body = responses
-      ? { model: spec.model, stream: true, input: spec.prompt }
-      : { model: spec.model, stream: true, max_tokens: 1024, messages: [{ role: "user", content: spec.prompt }] };
-    const resp = await fetch(
-      `${this.base}/p/${encodeURIComponent(spec.providerId)}${responses ? "/v1/responses" : "/v1/messages"}`,
-      {
-        method: "POST",
-        headers: { ...this.headers(true), Accept: "text/event-stream" },
-        body: JSON.stringify(body),
-        signal,
-      },
-    );
+    const resp = await fetch(this.base + probePath(spec), {
+      method: "POST",
+      headers: { ...this.headers(true), Accept: "text/event-stream" },
+      body: JSON.stringify(probeBody(spec)),
+      signal,
+    });
     if (!resp.ok) throw await failureOf(resp);
     const reader = resp.body?.getReader();
     if (!reader) throw new Error("the gateway sent no stream");

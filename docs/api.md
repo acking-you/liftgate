@@ -194,6 +194,13 @@ To pin CodeBuddy, use `http://127.0.0.1:8787/p/codebuddy/v1`.
 Use the gateway key if configured. A client that requires a key can use a
 placeholder on a keyless gateway.
 
+In the dashboard, open **Connect → Clients → OpenAI Chat Completions** to
+copy the Base URL or the full POST endpoint. **Pick an instance and probe**
+opens the streaming tester. Select the instance and model, copy their
+settings and send a text prompt to check the route. The probe requests up
+to 1024 output tokens. **Pass through all images** adds `@passthrough` to
+the copied URLs and the probe without changing the instance defaults.
+
 ```python
 from openai import OpenAI
 

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { chatEvents, chatRequestBody } from "../src/lib/chat/wire";
 import { chatGatewayOf, onChatGateway, retainConversations, sendChatMessage } from "../src/lib/chat/store";
+import { chatCompletionsUrls, probeBody, probeEvents, probePath, splitSseFrames } from "../src/lib/probe-sse";
 import type { ChatMessage, Conversation } from "../src/types/chat";
 
 const target = { instance: null, model: "m", effort: "high" };
@@ -88,6 +89,39 @@ test("a chat turn is a stateless streamed Responses request", () => {
   expect(chatEvents(frame({ type: "response.failed", response: { error: { message: "nope" } } }))).toEqual([
     { kind: "error", message: "nope" },
   ]);
+});
+
+test("a pinned Chat Completions probe uses the advertised client URL and follows its Responses task", () => {
+  const spec = {
+    providerId: "codebuddy", protocol: "openai_chat_completions", model: "m", prompt: "hi", passthrough: true,
+  } as const;
+  const origin = "https://gateway.test";
+  const urls = chatCompletionsUrls(origin, spec.providerId, spec.passthrough);
+  expect(urls.baseUrl).toBe(origin + "/p/codebuddy@passthrough/v1");
+  expect(urls.endpoint).toBe(urls.baseUrl + "/chat/completions");
+  expect(origin + probePath(spec)).toBe(urls.endpoint);
+  const turn = { model: "m", messages: [{ role: "user", content: "hi" }], stream: true };
+  expect(probeBody(spec)).toEqual({ ...turn, max_completion_tokens: 1024 });
+  const responses = { ...spec, protocol: "openai_responses" } as const;
+  const messages = { ...spec, protocol: "anthropic_messages" } as const;
+  expect(probePath(responses)).toBe("/p/codebuddy/v1/responses");
+  expect(probeBody(responses)).toEqual({ model: "m", input: "hi", stream: true });
+  expect(probePath(messages)).toBe("/p/codebuddy/v1/messages");
+  expect(probeBody(messages)).toEqual({ ...turn, max_tokens: 1024 });
+
+  const events = (stream: string) => splitSseFrames(stream).frames.flatMap((frame) => probeEvents(spec.protocol, frame));
+  expect(events(
+    'data: {"id":"chatcmpl-abc","choices":[{"delta":{"role":"assistant","content":""}}]}\n\n' +
+    'data: {"id":"chatcmpl-abc","choices":[{"delta":{"content":"你好"}}]}\n\n' +
+    'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n' +
+    'data: {"choices":[],"usage":{"total_tokens":22}}\n\n',
+  )).toEqual([
+    { kind: "task", taskId: "resp_abc" },
+    { kind: "text", delta: "你好" },
+    { kind: "incomplete", reason: "length" },
+  ]);
+  expect(events("data: [DONE]\n\n")).toEqual([{ kind: "done" }]);
+  expect(events('data: {"error":{"message":"interrupted"}}\n\n')).toEqual([{ kind: "error", message: "interrupted" }]);
 });
 
 test("a conversation's history goes only to the gateway it was held with", async () => {

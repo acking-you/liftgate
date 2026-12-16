@@ -53,18 +53,23 @@ export function CopyButton({
 export function CopyRows({
   rows,
   labelClassName = "w-[4.5rem]",
+  wrap = false,
 }: {
   rows: ReadonlyArray<readonly [label: string, value: string]>;
   /** Width of the label column, shared by every row. */
   labelClassName?: string;
+  /** Keep the whole value readable on narrow screens. */
+  wrap?: boolean;
 }): React.JSX.Element {
   return (
     <div className="divide-y divide-line rounded-lg border border-line">
       {rows.map(([label, value]) => (
         <div key={label} className="flex items-center gap-3 py-1 pr-1 pl-3">
           <span className={cn("shrink-0 truncate text-[12px] text-fg-3", labelClassName)}>{label}</span>
-          <code className="lg-num min-w-0 flex-1 truncate text-[12px] text-fg">{value}</code>
-          <CopyButton value={value} title={value} />
+          <code className={cn("lg-num min-w-0 flex-1 text-[12px] text-fg", wrap ? "break-all" : "truncate")}>
+            {value}
+          </code>
+          <CopyButton key={value} value={value} title={value} />
         </div>
       ))}
     </div>

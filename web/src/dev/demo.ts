@@ -3169,7 +3169,7 @@ export function createDemoClient(): GatewayClient {
           task_id: taskId,
           provider_id: spec.providerId,
           route: "path",
-          protocol: spec.protocol,
+          protocol: spec.protocol === "openai_chat_completions" ? "openai_responses" : spec.protocol,
           stream: true,
           requested_model: spec.model,
           resolved_model: spec.model,

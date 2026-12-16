@@ -1653,11 +1653,15 @@ export interface QuotaEstimateReport {
   instances: InstanceQuotaEstimate[];
 }
 
+/** Chat Completions is a client API. Its task still runs as OpenAI Responses. */
+export type ProbeProtocol = TaskProtocol | "openai_chat_completions";
+
 /** One probe turn: a prompt sent through an instance's own route (`/p/<id>`). */
 export interface ProbeSpec {
   providerId: string;
   model: string;
-  protocol: TaskProtocol;
+  protocol: ProbeProtocol;
+  passthrough?: boolean;
   prompt: string;
 }
 
@@ -1666,6 +1670,7 @@ export type ProbeEvent =
   | { kind: "task"; taskId: string }
   | { kind: "text"; delta: string }
   | { kind: "thinking"; chars: number }
+  | { kind: "incomplete"; reason: "length" | "content_filter" }
   | { kind: "done" }
   | { kind: "error"; message: string };
 

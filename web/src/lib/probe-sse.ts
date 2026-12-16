@@ -1,4 +1,34 @@
-import type { ProbeEvent, TaskProtocol } from "@/types/telemetry";
+import type { ProbeEvent, ProbeProtocol, ProbeSpec } from "@/types/telemetry";
+
+function basePath(providerId?: string, passthrough = false): string {
+  const route = providerId ? `/p/${encodeURIComponent(providerId)}${passthrough ? "@passthrough" : ""}` : "";
+  return `${route}/v1`;
+}
+
+/** The SDK appends /chat/completions to the base URL. Keep both in sync with the probe. */
+export function chatCompletionsUrls(origin: string, providerId?: string, passthrough = false) {
+  const baseUrl = origin + basePath(providerId, passthrough);
+  return { baseUrl, endpoint: `${baseUrl}/chat/completions` };
+}
+
+export function probePath({ providerId, protocol, passthrough }: ProbeSpec): string {
+  switch (protocol) {
+    case "openai_chat_completions":
+      return chatCompletionsUrls("", providerId, passthrough).endpoint;
+    case "openai_responses":
+      return `${basePath(providerId)}/responses`;
+    case "anthropic_messages":
+      return `${basePath(providerId)}/messages`;
+  }
+}
+
+export function probeBody({ model, prompt, protocol }: ProbeSpec) {
+  if (protocol === "openai_responses") return { model, stream: true, input: prompt };
+  const messages = [{ role: "user", content: prompt }];
+  return protocol === "anthropic_messages"
+    ? { model, stream: true, messages, max_tokens: 1024 }
+    : { model, stream: true, messages, max_completion_tokens: 1024 };
+}
 
 export interface SseFrame {
   event: string;
@@ -35,8 +65,8 @@ const str = (value: unknown): string | null => (typeof value === "string" ? valu
 const obj = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 
-/** What one frame of the gateway's `/v1/responses` or `/v1/messages` stream says about a probe. */
-export function probeEvents(protocol: TaskProtocol, frame: SseFrame): ProbeEvent[] {
+/** What one frame from the selected client API says about a probe. */
+export function probeEvents(protocol: ProbeProtocol, frame: SseFrame): ProbeEvent[] {
   if (frame.data === "[DONE]") return [{ kind: "done" }];
   let body: Record<string, unknown>;
   try {
@@ -56,6 +86,22 @@ export function probeEvents(protocol: TaskProtocol, frame: SseFrame): ProbeEvent
   const failure = (fallback: string): ProbeEvent[] => [
     { kind: "error", message: str(obj(body.error).message) ?? str(body.message) ?? fallback },
   ];
+  if (protocol === "openai_chat_completions") {
+    if (body.error || type === "error") return failure("error");
+    const choice = Array.isArray(body.choices) ? obj(body.choices[0]) : {};
+    const delta = obj(choice.delta);
+    const events = text(delta.content);
+    const id = str(body.id);
+    // Liftgate's chat_id replaces only the prefix of the underlying Responses task id.
+    if (delta.role === "assistant" && id?.startsWith("chatcmpl-")) {
+      events.unshift({ kind: "task", taskId: id.replace(/^chatcmpl-/, "resp_") });
+    }
+    if (choice.finish_reason === "length" || choice.finish_reason === "content_filter") {
+      events.push({ kind: "incomplete", reason: choice.finish_reason });
+    }
+    // The finish chunk can be followed by usage. Only [DONE] completes the stream.
+    return events;
+  }
   if (protocol === "openai_responses") {
     switch (type) {
       case "response.created": {

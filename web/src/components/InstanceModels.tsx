@@ -156,7 +156,7 @@ export function InstanceModels({
                         <ProbeRunView
                           run={run}
                           onOpenTask={onOpenTask}
-                          onRetry={() => test(card.id)}
+                          onRetry={() => startProbe(client, { ...run.spec, prompt: SIMPLE_PROMPT })}
                           onDismiss={() => dismissProbe(run.id)}
                         />
                       </td>

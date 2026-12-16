@@ -21,6 +21,7 @@ export interface ProbeRun {
   /** Characters of the whole answer, also those clipped. */
   chars: number;
   thinkingChars: number;
+  incomplete?: "length" | "content_filter";
   error: string | null;
 }
 
@@ -80,6 +81,8 @@ export function applyProbeEvent(run: ProbeRun, event: ProbeEvent, at: number): P
     }
     case "thinking":
       return { ...run, thinkingChars: run.thinkingChars + event.chars, firstTokenAt: run.firstTokenAt ?? at };
+    case "incomplete":
+      return { ...run, incomplete: event.reason };
     case "done":
       return { ...run, status: "done", finishedAt: at };
     case "error":

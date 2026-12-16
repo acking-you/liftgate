@@ -1,16 +1,18 @@
 import * as React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { Play, Square } from "lucide-react";
+import { ChatCompletionsUrls } from "@/components/ChatCompletionsUrls";
+import { CopyButton } from "@/components/CopyButton";
 import { ProbeRunView } from "@/components/ProbeRunView";
 import { InstanceSelect } from "@/components/providers/parts";
 import { Modal } from "@/components/ui/dialog";
-import { Button, Field, Segmented } from "@/components/ui";
+import { Button, Field, Segmented, SwitchRow } from "@/components/ui";
 import { useGateway } from "@/hooks/gateway";
 import { useResource } from "@/hooks/useResource";
 import { useI18n } from "@/lib/i18n";
 import { SIMPLE_PROMPT, startProbe, stopProbe, useProbeRun } from "@/lib/probes";
 import { sortProviders } from "@/lib/provider";
-import type { TaskProtocol } from "@/types/telemetry";
+import type { ProbeProtocol } from "@/types/telemetry";
 
 export function ConnectionModal({
   open,
@@ -79,17 +81,21 @@ export function ConnectionModal({
 }
 
 /**
- * A probe with a prompt of your choosing, through any instance's own route and either API. The
+ * A probe with a prompt of your choosing, through any instance's own route and client API. The
  * answer streams in here; the turn keeps running when the dialog closes and is a task in the
  * Overview meanwhile.
  */
 export function ProbeModal({
   open,
   onOpenChange,
+  protocol,
+  onProtocolChange,
   onOpenTask,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  protocol: ProbeProtocol;
+  onProtocolChange: (protocol: ProbeProtocol) => void;
   /** Opens the probe's gateway task in the Overview. */
   onOpenTask: (taskId: string) => void;
 }): React.JSX.Element {
@@ -101,7 +107,8 @@ export function ProbeModal({
   const [picked, setPicked] = useState<string | null>(null);
   const instance = providers.find((p) => p.id === picked) ?? providers.find((p) => p.active) ?? providers[0];
   const [model, setModel] = useState("");
-  const [protocol, setProtocol] = useState<TaskProtocol>("openai_responses");
+  const chat = protocol === "openai_chat_completions";
+  const [passthrough, setPassthrough] = useState(false);
   const [prompt, setPrompt] = useState(SIMPLE_PROMPT);
   const [runId, setRunId] = useState<string | null>(null);
   const run = useProbeRun(runId);
@@ -113,12 +120,18 @@ export function ProbeModal({
   const running = run?.status === "running";
 
   const send = (): void => {
-    if (!instance || target === "") return;
-    setRunId(startProbe(client, { providerId: instance.id, model: target, protocol, prompt: prompt.trim() || SIMPLE_PROMPT }));
+    if (!instance?.enabled || target === "") return;
+    setRunId(startProbe(client, {
+      providerId: instance.id,
+      model: target,
+      protocol,
+      passthrough: chat && passthrough,
+      prompt: prompt.trim() || SIMPLE_PROMPT,
+    }));
   };
 
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title={t.title} description={t.description} className="max-w-[600px]">
+    <Modal open={open} onOpenChange={onOpenChange} title={t.title} description={t.description} className="max-w-[648px]">
       <form
         className="flex flex-col gap-3.5"
         onSubmit={(ev) => {
@@ -126,6 +139,21 @@ export function ProbeModal({
           if (!running) send();
         }}
       >
+        <div className="flex min-w-0 flex-col items-start gap-1.5 max-[360px]:[&_button]:px-[4px]">
+          <Segmented<ProbeProtocol>
+            ariaLabel={t.protocol}
+            value={protocol}
+            onChange={onProtocolChange}
+            options={[
+              { value: "openai_responses", label: "Responses" },
+              { value: "openai_chat_completions", label: "Chat Completions" },
+              { value: "anthropic_messages", label: "Messages" },
+            ]}
+          />
+          <p className="lg-hint m-0">
+            {chat ? t.chatTask : protocol === "openai_responses" ? "OpenAI · /v1/responses" : "Anthropic · /v1/messages"}
+          </p>
+        </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <Field label={t.instance} htmlFor="probe-instance">
             <InstanceSelect
@@ -140,15 +168,18 @@ export function ProbeModal({
             />
           </Field>
           <Field label={t.model} htmlFor="probe-model">
-            <input
-              id="probe-model"
-              className="lg-input lg-num w-full"
-              list="probe-model-list"
-              value={model}
-              placeholder={instance?.default_model}
-              autoComplete="off"
-              onChange={(ev) => setModel(ev.target.value)}
-            />
+            <div className="flex items-center gap-1">
+              <input
+                id="probe-model"
+                className="lg-input lg-num min-w-0 flex-1"
+                list="probe-model-list"
+                value={model}
+                placeholder={instance?.default_model}
+                autoComplete="off"
+                onChange={(ev) => setModel(ev.target.value)}
+              />
+              {chat && target && <CopyButton key={target} value={target} title={m.infra.models.copyId} />}
+            </div>
             <datalist id="probe-model-list">
               {(models.data ?? []).map((card) => (
                 <option key={card.id} value={card.id}>
@@ -158,15 +189,17 @@ export function ProbeModal({
             </datalist>
           </Field>
         </div>
-        <Segmented<TaskProtocol>
-          ariaLabel={t.protocol}
-          value={protocol}
-          onChange={setProtocol}
-          options={[
-            { value: "openai_responses", label: "OpenAI /v1/responses" },
-            { value: "anthropic_messages", label: "Anthropic /v1/messages" },
-          ]}
-        />
+        {chat && instance && (
+          <div className="flex min-w-0 flex-col gap-2.5">
+            <ChatCompletionsUrls providerId={instance.id} passthrough={passthrough} />
+            <SwitchRow
+              title={t.passthrough}
+              hint={t.passthroughHint}
+              checked={passthrough}
+              onChange={setPassthrough}
+            />
+          </div>
+        )}
         <Field label={t.prompt} htmlFor="probe-prompt">
           <textarea
             id="probe-prompt"
