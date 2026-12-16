@@ -65,9 +65,9 @@ export function ProbeRunView({
             </Button>
           ) : (
             onRetry && (
-              <Button size="sm" onClick={onRetry}>
+              <Button size="sm" onClick={onRetry} title={run.imageCount ? t.textOnlyHint : undefined}>
                 <RotateCcw />
-                {t.retry}
+                {run.imageCount ? t.textOnly : t.retry}
               </Button>
             )
           )}

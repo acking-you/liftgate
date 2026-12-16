@@ -37,7 +37,7 @@ import { type ViewId, useHashRoute } from "@/hooks/useHashRoute";
 import { useI18n } from "@/lib/i18n";
 import { conversationKey } from "@/lib/live";
 import { providerMeta, providerReadiness } from "@/lib/provider";
-import { useChatRunningCount } from "@/lib/chat/store";
+import { chatGatewayOf, useChatRunningCount } from "@/lib/chat/store";
 import { useRunningProbes } from "@/lib/probes";
 import { isFailure } from "@/lib/toolcalls";
 import type { ProbeProtocol } from "@/types/telemetry";
@@ -385,6 +385,7 @@ export function App(): React.JSX.Element {
 
       <ConnectionModal open={connectionOpen} onOpenChange={setConnectionOpen} />
       <ProbeModal
+        key={chatGatewayOf(client)}
         open={probeOpen}
         onOpenChange={setProbeOpen}
         protocol={probeProtocol}

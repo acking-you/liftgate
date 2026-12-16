@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { chatEvents, chatRequestBody } from "../src/lib/chat/wire";
 import { chatGatewayOf, onChatGateway, retainConversations, sendChatMessage } from "../src/lib/chat/store";
 import { chatCompletionsUrls, probeBody, probeEvents, probePath, splitSseFrames } from "../src/lib/probe-sse";
+import { dismissProbe, probeRunFor, startProbe } from "../src/lib/probes";
 import type { ChatMessage, Conversation } from "../src/types/chat";
 
 const target = { instance: null, model: "m", effort: "high" };
@@ -129,12 +130,16 @@ test("a pinned Chat Completions probe uses the advertised client URL and follows
   expect(events('data: {"error":{"message":"interrupted"}}\n\n')).toEqual([{ kind: "error", message: "interrupted" }]);
 });
 
-test("a conversation's history goes only to the gateway it was held with", async () => {
+test("chat history and screenshot probes stay with their gateway", async () => {
   const sent: string[] = [];
   const client = (origin: string) =>
     ({
       demo: false,
       origin,
+      streamProbe: async (_request: unknown, _signal: AbortSignal, onEvent: (event: { kind: "done" }) => void) => {
+        await Promise.resolve();
+        onEvent({ kind: "done" });
+      },
       streamChat: async (_request: unknown, _signal: AbortSignal, onEvent: (event: { kind: "done" }) => void) => {
         sent.push(origin);
         onEvent({ kind: "done" });
@@ -147,4 +152,22 @@ test("a conversation's history goes only to the gateway it was held with", async
   expect(() => sendChatMessage(client("http://gw-b"), id, { text: "more", images: [] }, target)).toThrow();
   expect(sent).toEqual(["http://gw-a/"]);
   expect(onChatGateway(conversation("c", 1, 1), a)).toBe(true);
+
+  const b = client("http://gw-b");
+  const probe = startProbe(a, {
+    providerId: "same",
+    model: "m",
+    protocol: "openai_chat_completions",
+    prompt: "hi",
+    imageUrls: ["data:image/png;base64,AA=="],
+  });
+  expect(probeRunFor(a, probe)?.status).toBe("running");
+  expect(probeRunFor(b, probe)).toBeUndefined();
+  await Promise.resolve();
+  const result = probeRunFor(a, probe);
+  expect(result?.status).toBe("done");
+  expect(result?.imageCount).toBe(1);
+  expect(result?.spec).not.toHaveProperty("imageUrls");
+  expect(probeRunFor(b, probe)).toBeUndefined();
+  dismissProbe(probe);
 });
