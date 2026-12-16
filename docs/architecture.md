@@ -1,7 +1,7 @@
 # Architecture
 
 Liftgate sits between coding harnesses and model providers. Clients send
-OpenAI Responses or Anthropic Messages requests; Liftgate normalizes them once,
+OpenAI Responses, Chat Completions or Anthropic Messages requests. Liftgate normalizes them once,
 routes each turn to a provider — Google Antigravity through the official
 `agy acp` CLI, a stateful CLI agent (`codex app-server`, `grok`, `codebuddy`), Grok Bot
 over Cursor's `aiserver.v1.GrokBotService` Connect RPC (`grok-bot`), or a stateless
@@ -33,6 +33,15 @@ service. Liftgate does none of that:
   the built-in instance or Cursor's browser login stored in `credentials.json`.
 
 ## The request path
+
+At the HTTP edge, `liftgate-chat-completions` maps Chat messages and tools to
+a typed Responses request. The server calls the same Responses turn in process,
+with the same route and session headers. Collected responses become one Chat choice
+before serialization. For streams, the adapter consumes complete events from
+the local Responses renderer before HTTP framing, maps output indices to
+contiguous tool indices and forwards only Chat deltas and terminal records.
+The client drives the stream directly, so disconnects drop the Responses
+receiver. Providers, routing and telemetry still see a Responses turn.
 
 ### Route
 
@@ -328,6 +337,7 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-task-runner` | Async group callbacks and supervised Tokio workers. |
 | `crates/liftgate-scheduler` | Recurring policies, FIFO dispatch, run tokens and bounded history over the timer index. |
 | `crates/liftgate-provider-quota` | plan quota of stateful providers through their official CLIs (`agy usage --json`, `codex app-server` `account/rateLimits/read`, `grok usage --json`, `omp usage --json --redact`) and their sign-in checks (`codex login status`, `grok whoami`, `omp models`): zero-sized `QuotaSource` drivers dispatched by a one-byte enum, bounded supervised probes, pure parsers and a single-flight TTL cache that also keeps the quota a CodeBuddy refusal reported |
+| `crates/liftgate-chat-completions` | Client-side Chat Completions request, response and SSE translation over Responses |
 | `crates/liftgate-provider-http` | dual-mode HTTP/SSE transport and streaming codecs for OpenAI Responses, Anthropic Messages and Gemini |
 | `crates/liftgate-harness` | synchronous per-harness client adapters (`claude`, `codex`, `opencode`, `omp`, `pi`, `dsh`), structure-preserving YAML/TOML/JSON editors, displaced-config ledger, invocation classifiers, and executable & Windows shim discovery: no async runtime, HTTP or server dependencies |
 | `crates/liftgate-home-links` | links from the homes `lg cx` and `lg wb` run their harness in to the user's own home (Windows: directory junctions): history directories created there when missing, other entries linked once they exist, a dangling link removed, and the home's id |
@@ -367,6 +377,7 @@ liftgate-core, liftgate-tui, liftgate-auto-update-tui -> liftgate-display-format
 liftgate-core, liftgate-tui -> liftgate-transfer-progress
 liftgate-auto-update       -> liftgate-harness, liftgate-package-manager
 liftgate-package-manager   -> liftgate-executable-path, liftgate-types
+liftgate-server            -> liftgate-chat-completions -> liftgate-types
 liftgate-server            -> liftgate-provider-registry, liftgate-provider-http,
                               liftgate-provider-grok-bot, liftgate-provider-quota,
                               liftgate-task-runner, liftgate-scheduler, liftgate-provider-stateful,

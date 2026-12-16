@@ -20,6 +20,7 @@ members = [
     "crates/liftgate-prompt-compact",
     "crates/liftgate-tool-parser",
     "crates/liftgate-types",
+    "crates/liftgate-chat-completions",
     "crates/liftgate-desktop-catalog",
     "crates/liftgate-tool-virtualizer",
     "crates/liftgate-tool-failures",
@@ -110,6 +111,7 @@ liftgate-codemode-js = { path = "crates/liftgate-codemode-js", default-features 
 liftgate-prompt-compact = { path = "crates/liftgate-prompt-compact", default-features = false }
 liftgate-tool-parser = { path = "crates/liftgate-tool-parser", default-features = false }
 liftgate-types = { path = "crates/liftgate-types", default-features = false }
+liftgate-chat-completions = { path = "crates/liftgate-chat-completions" }
 liftgate-tool-virtualizer = { path = "crates/liftgate-tool-virtualizer", default-features = false }
 liftgate-tool-failures = { path = "crates/liftgate-tool-failures", default-features = false }
 liftgate-media-retention = { path = "crates/liftgate-media-retention", default-features = false }

@@ -175,6 +175,22 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
             return err.into_openai_response();
         }
     };
+    create_response(state, req_uri_path, req_headers, raw_body, req, |resp| {
+        Json(resp).into_response()
+    })
+    .await
+}
+
+/// Run an authenticated, decoded Responses turn. Render a collected result
+/// before serialization, keeping the original body for failure capture.
+pub(super) async fn create_response<B: AcpBackend>(
+    state: AppState<B>,
+    req_uri_path: String,
+    req_headers: HeaderMap,
+    raw_body: Vec<u8>,
+    req: CreateResponseRequest,
+    render_json: impl FnOnce(ResponseObject) -> Response,
+) -> Response {
     let body_session_keys = extract_openai_body_session_keys(&req);
     let registry = state.telemetry.provider_registry();
     let scope = match RequestScope::from_request(&req_uri_path, &req_headers) {
@@ -359,7 +375,13 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
                 .and_then(|rollover| rollover.claim(&err, state.pool.codex_rollovers()))
             {
                 log_codex_rollover(&err, usage);
-                return openai_rollover_response(base_resp, usage, is_stream, channel_cap);
+                return openai_rollover_response(
+                    base_resp,
+                    usage,
+                    is_stream,
+                    channel_cap,
+                    render_json,
+                );
             }
             return err.into_openai_response();
         }
@@ -382,6 +404,7 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
             render_opts,
             &state.pool,
             codex_rollover,
+            render_json,
         )
         .await
     }
@@ -402,12 +425,13 @@ fn openai_rollover_response(
     usage: ResponsesUsage,
     is_stream: bool,
     channel_cap: usize,
+    render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
     if !is_stream {
         resp.status = Cow::Borrowed("completed");
         resp.usage = Some(usage);
         resp.end_turn = Some(false);
-        return Json(resp).into_response();
+        return render_json(resp);
     }
     let (sse_tx, sse_rx) = mpsc::channel::<Result<Bytes, Infallible>>(channel_cap.max(3));
     tokio::spawn(async move {
@@ -450,6 +474,7 @@ async fn collect_openai_response(
     opts: OpenAiRenderOptions,
     pool: &SessionPool,
     codex_rollover: Option<CodexRollover>,
+    render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
     let mut thought_text = String::new();
     let mut msg_text = String::new();
@@ -588,7 +613,7 @@ async fn collect_openai_response(
                     .and_then(|rollover| rollover.claim(&err, pool.codex_rollovers()))
                 {
                     log_codex_rollover(&err, usage);
-                    return openai_rollover_response(resp, usage, false, 0);
+                    return openai_rollover_response(resp, usage, false, 0, render_json);
                 }
                 return err.into_openai_response();
             }
@@ -684,7 +709,7 @@ async fn collect_openai_response(
         pool.store_response(resp.clone());
     }
 
-    Json(resp).into_response()
+    render_json(resp)
 }
 
 /// Sets the final status of a response and returns its terminal SSE event, as the Responses API

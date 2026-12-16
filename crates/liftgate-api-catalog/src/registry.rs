@@ -1801,6 +1801,15 @@ static OPERATIONS: &[Operation] = &[
         "Model turns, routed by the graph in effect; prefix `/p/<spec>` to name an instance or graph.",
     )),
     no_tool(op(
+        "chat_completions_create",
+        Post,
+        "/v1/chat/completions",
+        Tag::Models,
+        Read,
+        "OpenAI Chat Completions",
+        "Chat Completions over Responses, including streaming. Prefix `/p/<spec>` to select an instance or graph.",
+    )),
+    no_tool(op(
         "messages_create",
         Post,
         "/v1/messages",

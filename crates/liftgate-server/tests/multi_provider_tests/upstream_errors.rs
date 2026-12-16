@@ -102,26 +102,30 @@ async fn streaming_http_provider_propagates_pre_sse_401_402_and_429_status_codes
     );
 
     // OpenAI callers can distinguish permanent quota exhaustion from a temporary 429.
-    let r429 = router
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/p/kiro/v1/responses")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({
-                        "model": "claude-sonnet-4-6",
-                        "stream": true,
-                        "input": "hi"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(r429.status(), StatusCode::TOO_MANY_REQUESTS);
-    let body: Value =
-        serde_json::from_slice(&to_bytes(r429.into_body(), 64 * 1024).await.unwrap()).unwrap();
-    assert_eq!(body["error"]["code"], "insufficient_quota");
+    for (uri, mut payload) in [
+        ("/p/kiro/v1/responses", json!({"input":"hi"})),
+        (
+            "/p/kiro/chat/completions",
+            json!({"messages":[{"role":"user", "content":"hi"}]}),
+        ),
+    ] {
+        payload["model"] = json!("claude-sonnet-4-6");
+        payload["stream"] = json!(true);
+        let r429 = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("content-type", "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r429.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body: Value =
+            serde_json::from_slice(&to_bytes(r429.into_body(), 64 * 1024).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["code"], "insufficient_quota");
+    }
 }

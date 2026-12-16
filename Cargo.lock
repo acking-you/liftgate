@@ -1169,6 +1169,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "liftgate-chat-completions"
+version = "0.3.36"
+dependencies = [
+ "liftgate-types",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "liftgate-cli-args"
 version = "0.3.36"
 dependencies = [
@@ -1747,6 +1757,7 @@ dependencies = [
  "liftgate-agy-instances",
  "liftgate-api-catalog",
  "liftgate-assistant",
+ "liftgate-chat-completions",
  "liftgate-cli-install",
  "liftgate-codemode-js",
  "liftgate-context-capture",
