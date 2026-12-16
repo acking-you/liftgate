@@ -1,3 +1,7 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use liftgate_types::canonical::{ClientToolChoice, ClientToolKind, ToolCallConstraints};
 use liftgate_types::openai::{ResponseInputItem, ResponseOutputItem, ResponseToolSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
@@ -71,19 +75,36 @@ pub(super) struct Tool {
 struct Definition {
     name: String,
     description: Option<String>,
+    strict: Option<bool>,
     parameters: Option<Box<RawValue>>,
     format: Option<Box<RawValue>>,
 }
 
 impl Tool {
-    pub(super) fn into_spec(self) -> Result<ResponseToolSpec, RequestError> {
-        let definition = match self.kind.as_str() {
-            "function" => self.function,
-            "custom" => self.custom,
-            _ => None,
+    fn into_spec(
+        self,
+        allowed: &mut HashMap<String, ClientToolKind>,
+    ) -> Result<ResponseToolSpec, RequestError> {
+        let (definition, kind) = match (self.kind.as_str(), self.function, self.custom) {
+            ("function", Some(f), _) => {
+                // Chat's default is best effort. Responses may infer strict mode if omitted.
+                let strict = f.strict.unwrap_or(false);
+                (f, ClientToolKind::Function { strict })
+            }
+            ("custom", _, Some(c)) if c.strict != Some(true) => (c, ClientToolKind::Custom),
+            _ => {
+                return Err(invalid(
+                    "tools",
+                    "Expected a function or freeform custom tool.",
+                ));
+            }
+        };
+        if definition.name.trim().is_empty() {
+            return Err(invalid("tools", "Expected a tool name."));
         }
-        .filter(|d| !d.name.trim().is_empty())
-        .ok_or_else(|| invalid("tools", "Expected a named function or custom tool."))?;
+        if allowed.insert(definition.name.clone(), kind).is_some() {
+            return Err(invalid("tools", "Tool names must be unique."));
+        }
         Ok(ResponseToolSpec {
             tool_type: self.kind,
             name: Some(definition.name),
@@ -142,28 +163,23 @@ impl Call {
 
 /// Check provider output before exposing calls to the client. A Responses
 /// backend may only support automatic selection, even when given one tool.
-pub struct ToolPolicy {
-    choice: Selection,
-    parallel: bool,
-}
-
-enum Selection {
-    Auto,
-    None,
-    Required,
-    Named { kind: &'static str, name: String },
-}
+pub struct ToolPolicy(Option<Arc<ToolCallConstraints>>);
 
 #[derive(Debug, Error)]
-#[error("The provider did not honor tool_choice or parallel_tool_calls.")]
+#[error("The provider did not honor the declared tools, tool_choice or parallel_tool_calls.")]
 pub struct ToolMismatch;
 
 impl ToolPolicy {
     pub(super) fn translate(
+        declarations: Vec<Tool>,
         choice: &mut Option<Value>,
         parallel: Option<bool>,
-        tools: &mut Vec<ResponseToolSpec>,
-    ) -> Result<Self, RequestError> {
+    ) -> Result<(Vec<ResponseToolSpec>, Self), RequestError> {
+        let mut allowed = HashMap::with_capacity(declarations.len());
+        let mut tools = declarations
+            .into_iter()
+            .map(|tool| tool.into_spec(&mut allowed))
+            .collect::<Result<Vec<_>, _>>()?;
         let err = || {
             invalid(
                 "tool_choice",
@@ -171,11 +187,10 @@ impl ToolPolicy {
             )
         };
         let selection = match choice.as_mut() {
-            None if tools.is_empty() => Selection::None,
-            None => Selection::Auto,
-            Some(c) if c == "auto" => Selection::Auto,
-            Some(c) if c == "none" => Selection::None,
-            Some(c) if c == "required" && !tools.is_empty() => Selection::Required,
+            None => ClientToolChoice::Auto,
+            Some(c) if c == "auto" => ClientToolChoice::Auto,
+            Some(c) if c == "none" => return Ok((tools, Self(None))),
+            Some(c) if c == "required" && !tools.is_empty() => ClientToolChoice::Required,
             Some(c) => {
                 let kind = match c["type"].as_str() {
                     Some("function") => "function",
@@ -187,34 +202,50 @@ impl ToolPolicy {
                 if tools.is_empty() {
                     return Err(err());
                 }
+                allowed.retain(|key, _| key == &name);
                 *c = json!({"type": kind, "name": name});
-                Selection::Named { kind, name }
+                ClientToolChoice::Named(name)
             }
         };
-        Ok(Self {
-            choice: selection,
-            parallel: parallel.unwrap_or(true),
-        })
+        let constraints = (!tools.is_empty()).then(|| {
+            Arc::new(ToolCallConstraints {
+                choice: selection,
+                parallel: parallel.unwrap_or(true),
+                tools: allowed,
+            })
+        });
+        Ok((tools, Self(constraints)))
+    }
+
+    /// Carry the same contract to the native encoder and the output guard.
+    #[must_use]
+    pub fn constraints(&self) -> Option<Arc<ToolCallConstraints>> {
+        self.0.clone()
     }
 
     pub(super) fn check(&self, call: &Call, index: usize) -> Result<(), ToolMismatch> {
-        if !self.parallel && index > 0 {
+        let constraints = self.0.as_ref().ok_or(ToolMismatch)?;
+        if !constraints.parallel && index > 0 {
             return Err(ToolMismatch);
         }
-        let (actual_kind, actual_name) = match call {
-            Call::Function { function, .. } => ("function", &function.name),
-            Call::Custom { custom, .. } => ("custom", &custom.name),
-        };
-        match &self.choice {
-            Selection::Auto | Selection::Required => Ok(()),
-            Selection::Named { kind, name } if *kind == actual_kind && name == actual_name => {
-                Ok(())
+        let allowed = match call {
+            Call::Function { function, .. } => matches!(
+                constraints.tools.get(&function.name),
+                Some(ClientToolKind::Function { .. })
+            ),
+            Call::Custom { custom, .. } => {
+                constraints.tools.get(&custom.name) == Some(&ClientToolKind::Custom)
             }
-            Selection::None | Selection::Named { .. } => Err(ToolMismatch),
-        }
+        };
+        allowed.then_some(()).ok_or(ToolMismatch)
     }
 
     pub(super) fn requires_call(&self) -> bool {
-        matches!(self.choice, Selection::Required | Selection::Named { .. })
+        self.0.as_ref().is_some_and(|rules| {
+            matches!(
+                rules.choice,
+                ClientToolChoice::Required | ClientToolChoice::Named(_)
+            )
+        })
     }
 }

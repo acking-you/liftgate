@@ -102,14 +102,12 @@ impl ChatRequest {
         for message in req.messages {
             message.append_to(&mut input)?;
         }
-        let mut tools = req
-            .tools
-            .unwrap_or_default()
-            .into_iter()
-            .map(Tool::into_spec)
-            .collect::<Result<Vec<_>, _>>()?;
         let mut tool_choice = req.tool_choice;
-        let policy = ToolPolicy::translate(&mut tool_choice, req.parallel_tool_calls, &mut tools)?;
+        let (tools, policy) = ToolPolicy::translate(
+            req.tools.unwrap_or_default(),
+            &mut tool_choice,
+            req.parallel_tool_calls,
+        )?;
         let request = CreateResponseRequest {
             model: Some(req.model),
             input: Some(ResponseInput::Items(input)),

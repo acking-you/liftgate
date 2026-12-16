@@ -231,7 +231,7 @@ impl<B: AcpBackend> TurnAttempts<'_, B> {
         if let Some(model) = &resolved.model_override {
             req.requested_model = Some(model.as_str().to_owned());
         }
-        if let Err(err) = apply_hosted_web_policy(&mut req, &resolved) {
+        if let Err(err) = apply_tool_policy(&mut req, &resolved) {
             return Err(reject_before_task(
                 self.telemetry,
                 &resolved,

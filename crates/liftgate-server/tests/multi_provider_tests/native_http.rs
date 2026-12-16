@@ -707,24 +707,45 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
     profile.auth = ApiKeySource::None;
     profile.force_direct_proxy = true;
     let mut config = ProviderRegistryConfig::default();
+    let mut other = ProviderProfileConfig::builtin(
+        ProviderId::anthropic(),
+        ProviderDriverKind::AnthropicMessages,
+    );
+    other.endpoint.clone_from(&profile.endpoint);
+    other.auth = ApiKeySource::None;
+    other.force_direct_proxy = true;
+    config.upsert(other);
     config.upsert(profile);
     let (router, _) = build_test_router(ProviderRuntimeRegistry::in_memory(config, None), None);
 
     let peer = tokio::spawn(async move {
         let mut requests = Vec::new();
+        let unexpected = concat!(
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cx","name":"other","arguments":"{}"}}"#,
+            "\n\n",
+            r#"data: {"type":"response.completed","response":{}}"#,
+            "\n\n"
+        );
+        let lookup = concat!(
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"cx","name":"lookup","arguments":"{\"x\":1}"}}"#,
+            "\n\n",
+            r#"data: {"type":"response.completed","response":{}}"#,
+            "\n\n"
+        );
+        let parallel = concat!(
+            r#"data: {"type":"response.reasoning_summary_text.delta","delta":"private thought"}"#,
+            "\n\n",
+            r#"data: {"type":"response.output_text.delta","delta":"Checking…"}"#,
+            "\n\n",
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"lookup","arguments":"{\"x\":1}"}}"#,
+            "\n\n",
+            r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c2","name":"lookup","arguments":"{\"x\":2}"}}"#,
+            "\n\n",
+            r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":10,"input_tokens_details":{"cached_tokens":20}}}}"#,
+            "\n\n"
+        );
         for reply in [
-            concat!(
-                r#"data: {"type":"response.reasoning_summary_text.delta","delta":"private thought"}"#,
-                "\n\n",
-                r#"data: {"type":"response.output_text.delta","delta":"Checking…"}"#,
-                "\n\n",
-                r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c1","name":"lookup","arguments":"{\"x\":1}"}}"#,
-                "\n\n",
-                r#"data: {"type":"response.output_item.done","item":{"type":"function_call","call_id":"c2","name":"lookup","arguments":"{\"x\":2}"}}"#,
-                "\n\n",
-                r#"data: {"type":"response.completed","response":{"usage":{"input_tokens":50,"output_tokens":10,"input_tokens_details":{"cached_tokens":20}}}}"#,
-                "\n\n"
-            ),
+            parallel,
             concat!(
                 r#"data: {"type":"response.output_text.delta","delta":"Found both"}"#,
                 "\n\n",
@@ -733,6 +754,19 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
             ),
             // A truncated upstream stream must not end with a successful Chat finish.
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n",
+            unexpected,
+            unexpected,
+            lookup,
+            concat!(
+                r#"data: {"type":"response.output_item.done","item":{"type":"custom_tool_call","call_id":"cx","name":"lookup","input":"bad"}}"#,
+                "\n\n",
+                r#"data: {"type":"response.completed","response":{}}"#,
+                "\n\n"
+            ),
+            lookup,
+            lookup,
+            parallel,
+            "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
         ] {
             let (mut socket, _) = listener.accept().await.unwrap();
             requests.push(read_raw_http_body(&mut socket).await);
@@ -847,15 +881,98 @@ async fn chat_completions_streams_parallel_calls_and_replays_their_results_as_re
         "{failed}"
     );
 
-    let requests = peer.await.unwrap();
-    assert_eq!(requests[0]["max_output_tokens"], 32);
-    assert_eq!(requests[0]["tools"][0]["name"], "lookup");
+    // Passthrough has no virtualizer to validate provider-returned calls.
+    let passthrough = "/p/openai@passthrough/v1/chat/completions";
+    chat["messages"] = json!([{"role":"user","content":"Look up 1"}]);
+    chat["tools"][0]["function"]["strict"] = json!(false);
+    chat["parallel_tool_calls"] = json!(false);
+    chat["tool_choice"] = json!("auto");
+    chat["stream"] = json!(false);
+    let (status, wrong_name) = post(passthrough, &chat).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{wrong_name}");
+    assert!(wrong_name.contains("tool_choice_mismatch"));
+    chat["tool_choice"] = json!("required");
+    chat["stream"] = json!(true);
+    let (status, wrong_name) = post(passthrough, &chat).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(wrong_name.contains("tool_choice_mismatch"), "{wrong_name}");
+    assert!(!wrong_name.contains("[DONE]") && !wrong_name.contains("\"other\""));
+
+    chat["stream"] = json!(false);
+    chat["tool_choice"] = json!({"type":"function","function":{"name":"lookup"}});
+    chat["tools"][0]["function"]["strict"] = json!(true);
+    chat["tools"][0]["function"]["parameters"]["required"] = json!(["x"]);
+    chat["tools"][0]["function"]["parameters"]["additionalProperties"] = json!(false);
+    chat["tools"][0]["function"]["parameters"]["$schema"] =
+        json!("https://json-schema.org/draft/2020-12/schema");
+    let (status, unsupported) = post("/p/anthropic/v1/chat/completions", &chat).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{unsupported}");
+    assert!(unsupported.contains("strict"), "{unsupported}");
+    let (status, named) = post("/v1/chat/completions", &chat).await;
+    assert_eq!(status, StatusCode::OK, "{named}");
+    assert!(named.contains("\"lookup\""));
+    chat["tool_choice"] = json!("auto");
+    let (status, wrong_kind) = post(passthrough, &chat).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{wrong_kind}");
+    assert!(wrong_kind.contains("tool_choice_mismatch"));
+
+    let schema = chat["tools"][0]["function"]["parameters"].clone();
+    chat["tools"] = json!([{"type":"custom","custom":{"name":"lookup"}}]);
+    chat["tool_choice"] = json!({"type":"custom","custom":{"name":"lookup"}});
+    chat["stream"] = json!(true);
+    let (status, wrong_kind) = post(passthrough, &chat).await;
+    assert_eq!(status, StatusCode::OK);
     assert!(
-        requests[0]["input"]
+        wrong_kind.contains("tool_choice_mismatch") && !wrong_kind.contains("[DONE]"),
+        "{wrong_kind}"
+    );
+    chat["tool_choice"] = json!("required");
+    let (_, wrong_kind) = post("/v1/chat/completions", &chat).await;
+    assert!(
+        wrong_kind.contains("tool_choice_mismatch") && !wrong_kind.contains("[DONE]"),
+        "{wrong_kind}"
+    );
+
+    // A noncompliant provider must still be rejected after receiving the constraints.
+    chat["tools"] = json!([{"type":"function","function":{"name":"lookup"}}]);
+    chat["stream"] = json!(false);
+    for case in [
+        "two calls with parallel disabled",
+        "no call with required choice",
+    ] {
+        let (status, mismatch) = post(passthrough, &chat).await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY, "{case}: {mismatch}");
+        assert!(mismatch.contains("tool_choice_mismatch"), "{mismatch}");
+    }
+
+    let requests = peer.await.unwrap();
+    let [initial, replayed, _, auto, required, named, _, custom, ..] = requests.as_slice() else {
+        panic!("missing upstream requests");
+    };
+    assert_eq!(initial["max_output_tokens"], 32);
+    assert_eq!(initial["tools"][0]["name"], "lookup");
+    assert_eq!(initial["tools"][0]["strict"], false);
+    assert_eq!(auto["tools"][0]["strict"], false);
+    assert_eq!(required["tool_choice"], "required");
+    assert_eq!(required["parallel_tool_calls"], false);
+    assert_eq!(
+        named["tool_choice"],
+        json!({"type":"function","name":"lookup"})
+    );
+    assert_eq!(named["parallel_tool_calls"], false);
+    assert_eq!(named["tools"][0]["strict"], true);
+    assert_eq!(named["tools"][0]["parameters"], schema);
+    assert_eq!(
+        custom["tool_choice"],
+        json!({"type":"custom","name":"lookup"})
+    );
+    assert!(custom["tools"][0].get("strict").is_none());
+    assert!(
+        initial["input"]
             .to_string()
             .contains("data:image/png;base64,iVBORw0KGgo=")
     );
-    let input = requests[1]["input"].as_array().unwrap();
+    let input = replayed["input"].as_array().unwrap();
     for (id, result) in [("c1", "one"), ("c2", "two")] {
         assert!(
             input

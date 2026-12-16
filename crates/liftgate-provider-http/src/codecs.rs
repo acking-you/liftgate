@@ -49,6 +49,7 @@ pub struct NativeDriverInput {
     pub system_blocks: Vec<String>,
     pub messages: Vec<CanonicalMessage>,
     pub tools: Vec<NativeWireTool>,
+    pub tool_constraints: Option<std::sync::Arc<liftgate_types::canonical::ToolCallConstraints>>,
     pub enable_native_web_search: bool,
     pub enable_native_web_fetch: bool,
     pub hosted_web_policy: liftgate_types::canonical::HostedWebPolicy,

@@ -225,9 +225,15 @@ Chat defaults to `store: false`. Telemetry counts these turns as Responses.
 - **Streaming.** With `stream: true`, read `choices[0].delta` until `[DONE]`.
   Set `stream_options.include_usage` to get a final usage chunk with empty
   `choices`. If the stream fails, handle the error record as a failed turn.
-- **Tool choice.** A named choice exposes only the selected tool. A provider
-  that ignores `tool_choice` or `parallel_tool_calls: false` can produce a
-  `tool_choice_mismatch` error (HTTP 502 or a stream error).
+- **Tool choice.** A named choice exposes only the selected tool. Native OpenAI
+  Responses HTTP upstreams receive required or named choices and the parallel
+  call setting. For every provider, Liftgate checks returned names, tool types
+  and call counts. A mismatch produces `tool_choice_mismatch` (HTTP 502 or a
+  stream error).
+- **Function schemas.** Chat functions default to `strict: false`. With
+  `strict: true`, a native OpenAI Responses HTTP upstream receives the original
+  schema and enforces it. Other drivers return HTTP 400 for strict functions.
+  This option is separate from JSON formatting of the assistant's text.
 - **Limits.** `max_completion_tokens` (or `max_tokens`) follows the Responses
   output cap above. `response_format` supports `text`, `json_object` and
   `json_schema`. JSON formats add prompt instructions and do not enforce a

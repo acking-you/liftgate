@@ -180,6 +180,9 @@ pub enum ProtocolError {
     #[error("the selected provider cannot honor the requested hosted web tool policy: {reason}")]
     UnsupportedWebPolicy { reason: &'static str },
 
+    #[error("strict function schemas require a native OpenAI Responses HTTP provider")]
+    UnsupportedStrictTools,
+
     #[error("request contains no prompt input messages")]
     EmptyInput,
 
@@ -209,6 +212,7 @@ impl ProtocolError {
             }
             Self::EmptyInput
             | Self::UnsupportedWebPolicy { .. }
+            | Self::UnsupportedStrictTools
             | Self::UnsupportedImageUrl
             | Self::Json { .. }
             | Self::Validation { .. } => None,

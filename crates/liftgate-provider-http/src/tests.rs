@@ -65,6 +65,8 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
         assert!(raw_req.contains("Authorization: Bearer sk-test-oai\r\n"));
         let (_, body) = raw_req.split_once("\r\n\r\n").unwrap();
         let request: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(request["parallel_tool_calls"], true);
+        assert!(request["tools"][0].get("strict").is_none());
         let web = request["tools"]
             .as_array()
             .unwrap()
@@ -102,6 +104,7 @@ async fn openai_responses_driver_streams_text_parallel_tools_and_cached_tokens()
         effort: None,
         thinking_disabled: false,
         max_output_tokens: None,
+        tool_constraints: None,
         system_blocks: vec!["You are helpful.".to_owned()],
         messages: vec![CanonicalMessage {
             role: CanonicalRole::User,
@@ -250,6 +253,7 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         effort: None,
         thinking_disabled: false,
         max_output_tokens: Some(4096),
+        tool_constraints: None,
         system_blocks: vec!["System prompt".to_owned()],
         messages: vec![CanonicalMessage {
             role: CanonicalRole::User,
@@ -325,6 +329,7 @@ async fn gemini_driver_sends_header_key_and_rejects_429_without_retry() {
         effort: None,
         thinking_disabled: false,
         max_output_tokens: None,
+        tool_constraints: None,
         system_blocks: Vec::new(),
         messages: vec![CanonicalMessage {
             role: CanonicalRole::User,

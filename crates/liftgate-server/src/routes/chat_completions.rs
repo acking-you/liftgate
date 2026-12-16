@@ -31,23 +31,23 @@ pub(super) async fn handle_chat_completions<B: AcpBackend>(
         }
     };
     let stream = chat.request.stream.unwrap_or(false);
-    let response =
-        create_response(
-            state,
-            path,
-            headers,
-            raw_body,
-            chat.request,
-            |resp| match completion(resp, &chat.policy) {
-                Ok(body) => Json(body).into_response(),
-                Err(err) => (
-                    StatusCode::BAD_GATEWAY,
-                    Json(OpenAiErrorEnvelope::from(err)),
-                )
-                    .into_response(),
-            },
-        )
-        .await;
+    let response = create_response(
+        state,
+        path,
+        headers,
+        raw_body,
+        chat.request,
+        chat.policy.constraints(),
+        |resp| match completion(resp, &chat.policy) {
+            Ok(body) => Json(body).into_response(),
+            Err(err) => (
+                StatusCode::BAD_GATEWAY,
+                Json(OpenAiErrorEnvelope::from(err)),
+            )
+                .into_response(),
+        },
+    )
+    .await;
     if !stream || !response.status().is_success() {
         return response;
     }

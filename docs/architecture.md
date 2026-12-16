@@ -42,6 +42,10 @@ the local Responses renderer before HTTP framing, maps output indices to
 contiguous tool indices and forwards only Chat deltas and terminal records.
 The client drives the stream directly, so disconnects drop the Responses
 receiver. Providers, routing and telemetry still see a Responses turn.
+Optional tool constraints travel with the normalized turn so each routing
+attempt can check provider support. The native Responses HTTP encoder preserves
+the caller's selection, parallelism and strict schemas. The adapter checks
+returned calls against the same declarations for both JSON and streaming.
 
 ### Route
 

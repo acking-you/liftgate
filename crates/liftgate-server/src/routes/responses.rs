@@ -175,9 +175,15 @@ pub(super) async fn handle_create_response<B: AcpBackend>(
             return err.into_openai_response();
         }
     };
-    create_response(state, req_uri_path, req_headers, raw_body, req, |resp| {
-        Json(resp).into_response()
-    })
+    create_response(
+        state,
+        req_uri_path,
+        req_headers,
+        raw_body,
+        req,
+        None,
+        |resp| Json(resp).into_response(),
+    )
     .await
 }
 
@@ -189,6 +195,7 @@ pub(super) async fn create_response<B: AcpBackend>(
     req_headers: HeaderMap,
     raw_body: Vec<u8>,
     req: CreateResponseRequest,
+    tool_constraints: Option<Arc<liftgate_types::canonical::ToolCallConstraints>>,
     render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
     let body_session_keys = extract_openai_body_session_keys(&req);
@@ -300,6 +307,7 @@ pub(super) async fn create_response<B: AcpBackend>(
     drop((model, input, reasoning, include));
 
     let is_stream = normalized.stream;
+    normalized.tool_constraints = tool_constraints;
     normalized.interactive_codex_ui = is_interactive_codex_ui(&req_headers);
     if matches!(
         turn.resolved.optimization.mode(),
