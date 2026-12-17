@@ -1,3 +1,5 @@
+mod entry;
+
 fn main() -> std::process::ExitCode {
-    liftgate::run()
+    entry::run()
 }

@@ -5,7 +5,7 @@
 #[global_allocator]
 static ALLOCATOR: better_mimalloc_rs::MiMalloc = better_mimalloc_rs::MiMalloc;
 
-pub fn run() -> std::process::ExitCode {
+pub(super) fn run() -> std::process::ExitCode {
     liftgate_tui::entry(|builder| {
         #[cfg(not(feature = "mimalloc"))]
         let _ = builder;
