@@ -68,12 +68,15 @@ the process.
 | `memory_poll_ms` | 1000 | 1000 | 1000 | Time between memory samples in milliseconds |
 | `agy_heap_mib` | 96 | 160 | 0 | Go memory target per process in MiB, a soft limit |
 | `agy_cpus` | 1 | ≤ 2 | 0 | Go parallelism per process |
+| `snapshot_interval_ms` | 500 | 250 | 0 | Coalesce completed sessions and cache metrics for 0–5000 ms. Zero disables batching |
 | `max_body_bytes` | 4 MiB | 16 MiB | 64 MiB | HTTP body limit, enter bytes |
 | `max_line_bytes` | 12 MiB | 32 MiB | 96 MiB | ACP line limit, enter more bytes than the body limit |
 | `channel_capacity` | 32 | 64 | 256 | Messages buffered per stream |
 | `max_idle_sessions` | 1 | N | 64 | Cached idle sessions |
 | `max_stored_responses` | 16 | 64 | 256 | In-memory responses for continuation |
 | `turn_timeout_secs` | 1800 | 1800 | 1800 | Turn deadline in seconds |
+
+Only completed sessions and cumulative cache diagnostics share this timer. The first write after an idle period runs immediately. Bursts share a single pending update per file. A graceful stop flushes pending changes. A crash can lose recent cache diagnostics and resume points within the interval plus the time spent writing. Session invalidations, explicit clears and the usage and quota ledgers bypass this timer.
 
 ## Operating notes
 

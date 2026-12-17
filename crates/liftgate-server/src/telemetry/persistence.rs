@@ -1,57 +1,8 @@
 use super::*;
 
-#[derive(Debug, Error)]
-pub(super) enum CachePersistError {
-    #[error("failed to create cache telemetry directory `{}`", path.display())]
-    CreateDir {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-
-    #[error("failed to serialize cache telemetry state `{}`", path.display())]
-    Serialize {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-
-    #[error("failed to write temporary cache telemetry file `{}`", path.display())]
-    WriteTemp {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-
-    #[error("failed to atomically persist cache telemetry file `{}`", path.display())]
-    Rename {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-}
-
-struct TempUnlinkGuard {
-    pub(super) path: Option<PathBuf>,
-}
-
-impl TempUnlinkGuard {
-    pub(super) fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn disarm(&mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for TempUnlinkGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
+use liftgate_state_file::{
+    StateFileError, create_private_dir_all, write_compact_json_private, write_private,
+};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct PersistedCacheTelemetryFile {
@@ -88,7 +39,7 @@ pub(super) struct PersistedCacheTelemetryFile {
     #[serde(default)]
     pub(super) auxiliary_prompt_tokens: u64,
     #[serde(default)]
-    pub(super) low_cache_records: VecDeque<LowCacheHitRecord>,
+    pub(super) low_cache_records: VecDeque<Arc<LowCacheHitRecord>>,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -102,6 +53,7 @@ pub(super) struct CacheTelemetryStore {
     pub(super) capture_request_details: bool,
     pub(super) revision: u64,
     persist_seq: u64,
+    pub(super) pending_snapshot: crate::scheduler::PendingSnapshot,
     pub(super) file_state: PersistedCacheTelemetryFile,
 }
 
@@ -138,6 +90,7 @@ impl CacheTelemetryStore {
             capture_request_details: config.capture_request_details,
             revision: 1,
             persist_seq: 0,
+            pending_snapshot: Default::default(),
             file_state,
         }
     }
@@ -184,6 +137,7 @@ impl CacheTelemetryStore {
         &mut self,
         now_ms: u64,
     ) -> Option<(PathBuf, u64, PersistedCacheTelemetryFile)> {
+        self.pending_snapshot.take();
         let path = self.persist_path.clone()?;
         self.persist_seq = self.persist_seq.saturating_add(1);
         self.file_state.version = PERSISTED_CACHE_SCHEMA_VERSION;
@@ -196,9 +150,9 @@ impl CacheTelemetryStore {
 }
 
 pub(super) fn trim_records_to_cap(
-    records: &mut VecDeque<LowCacheHitRecord>,
+    records: &mut VecDeque<Arc<LowCacheHitRecord>>,
     max_records: usize,
-) -> Vec<LowCacheHitRecord> {
+) -> Vec<Arc<LowCacheHitRecord>> {
     let mut evicted = Vec::new();
     while records.len() > max_records {
         if let Some(old) = records.pop_front() {
@@ -236,77 +190,32 @@ fn load_persisted_cache_file(path: &Path) -> Option<PersistedCacheTelemetryFile>
     }
 }
 
-pub(super) fn write_bytes_atomic_private(
-    target: &Path,
-    bytes: &[u8],
-) -> Result<(), CachePersistError> {
-    if let Some(parent) = target.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|source| CachePersistError::CreateDir {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+fn prepare_telemetry_dir(target: &Path) -> Result<(), StateFileError> {
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_private_dir_all(parent)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
         }
     }
-
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("cache-telemetry.json");
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", Uuid::new_v4().simple()));
-    let mut temp_guard = TempUnlinkGuard::new(tmp_path.clone());
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-
-    let mut file = opts
-        .open(&tmp_path)
-        .map_err(|source| CachePersistError::WriteTemp {
-            path: tmp_path.clone(),
-            source,
-        })?;
-    file.write_all(bytes)
-        .map_err(|source| CachePersistError::WriteTemp {
-            path: tmp_path.clone(),
-            source,
-        })?;
-    file.sync_all()
-        .map_err(|source| CachePersistError::WriteTemp {
-            path: tmp_path.clone(),
-            source,
-        })?;
-    drop(file);
-
-    fs::rename(&tmp_path, target).map_err(|source| CachePersistError::Rename {
-        path: target.to_path_buf(),
-        source,
-    })?;
-    temp_guard.disarm();
     Ok(())
+}
+
+pub(super) fn write_bytes_atomic_private(
+    target: &Path,
+    bytes: &[u8],
+) -> Result<(), StateFileError> {
+    prepare_telemetry_dir(target)?;
+    write_private(target, bytes)
 }
 
 pub(super) fn persist_cache_file_atomic(
     target: &Path,
     payload: &PersistedCacheTelemetryFile,
-) -> Result<(), CachePersistError> {
-    let mut json =
-        serde_json::to_vec_pretty(payload).map_err(|source| CachePersistError::Serialize {
-            path: target.to_path_buf(),
-            source,
-        })?;
-    json.push(b'\n');
-    write_bytes_atomic_private(target, &json)
+) -> Result<(), StateFileError> {
+    prepare_telemetry_dir(target)?;
+    write_compact_json_private(target, payload)
 }
 
 /// Atomically updates a single boolean field inside `settings.json` (creating the file if absent)

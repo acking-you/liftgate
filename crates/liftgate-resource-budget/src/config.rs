@@ -93,6 +93,8 @@ resource_fields! {
     allocator_purge_ms: u32,
     #[serde(default = "default_collect_interval")]
     allocator_collect_interval: u32,
+    #[serde(default)]
+    snapshot_interval_ms: u64,
     max_body_bytes: usize,
     max_line_bytes: usize,
     channel_capacity: usize,
@@ -222,6 +224,13 @@ impl Limits {
             } else {
                 default_collect_interval()
             },
+            snapshot_interval_ms: if small {
+                500
+            } else if compact {
+                250
+            } else {
+                0
+            },
             quota_warmup: !compact,
             agy_quota_acp: compact,
             agy_usage: !small,
@@ -299,6 +308,9 @@ impl Limits {
 
     fn validate(self) -> Result<(), BudgetError> {
         use BudgetError::Invalid;
+        if self.snapshot_interval_ms > 5_000 {
+            return Err(Invalid("snapshot_interval_ms must be 0..5000"));
+        }
         if self.allocator_purge_ms > 60_000
             || !(1..=1_000_000).contains(&self.allocator_collect_interval)
         {

@@ -1,5 +1,9 @@
 //! Gateway jobs on the shared scheduler: quota warming, idle-session cleanup and
 //! auto-update sweeps. Snapshots never contain commands or credentials.
+mod snapshots;
+pub(crate) use snapshots::PendingSnapshot;
+pub use snapshots::SnapshotWorker;
+
 use crate::{
     acp_client::AcpBackend,
     quota::{QuotaContext, WARMUP, plan_quota_probe},

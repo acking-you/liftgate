@@ -48,6 +48,7 @@ impl SessionPool {
                 last_activity_unix_ms: unix_timestamp_ms(),
                 resumable_ledger,
                 resumable_persist_seq: 0,
+                pending_snapshot: Default::default(),
             }),
             codex_rollovers: RolloverLedger::default(),
             resumable_enabled,
@@ -61,8 +62,34 @@ impl SessionPool {
         self.resumable_enabled
     }
 
+    pub(crate) fn set_snapshot_wake(&self, wake: Option<Arc<tokio::sync::Notify>>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending_snapshot
+            .set_wake(wake);
+    }
+
+    pub(crate) fn stage_pending_resumable(&self) {
+        let should_spawn = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.pending_snapshot.take() {
+                return;
+            }
+            let snapshot = guard.resumable_ledger.snapshot();
+            guard.stage_resumable_snapshot(&self.resumable_flusher, snapshot)
+        };
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
+        }
+    }
+
     /// Waits for any queued background writes to `resumable-sessions.json` to reach disk.
     pub async fn flush_resumable_sessions(&self) {
+        self.stage_pending_resumable();
         self.resumable_flusher.flush().await;
     }
 
@@ -1131,8 +1158,7 @@ impl SessionPool {
                 guard.last_activity_unix_ms = entry.last_active_unix_ms;
                 let _ = guard.active_leases.remove(entry.session_id.as_str());
                 guard.total_sessions_closed_or_evicted += 1;
-                let snap = resumable_record.and_then(|rec| guard.resumable_ledger.upsert(rec));
-                guard.stage_resumable_snapshot(&self.resumable_flusher, snap)
+                guard.record_completion(&self.resumable_flusher, resumable_record)
             };
             if should_spawn {
                 self.resumable_flusher.spawn_drain();
@@ -1152,8 +1178,7 @@ impl SessionPool {
             guard.purge_closed_suspended();
             guard.last_activity_unix_ms = entry.last_active_unix_ms;
             let _ = guard.active_leases.remove(entry.session_id.as_str());
-            let snap = resumable_record.and_then(|rec| guard.resumable_ledger.upsert(rec));
-            let should_spawn = guard.stage_resumable_snapshot(&self.resumable_flusher, snap);
+            let should_spawn = guard.record_completion(&self.resumable_flusher, resumable_record);
             let mut evicted = Vec::new();
             while guard.cached_slot_count() >= self.limits.max_idle_sessions().get()
                 || (guard.cached_slot_count() > 0

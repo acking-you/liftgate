@@ -297,9 +297,24 @@ struct PoolInner {
     last_activity_unix_ms: u64,
     resumable_ledger: ResumableSessionLedger,
     resumable_persist_seq: u64,
+    pending_snapshot: crate::scheduler::PendingSnapshot,
 }
 
 impl PoolInner {
+    fn record_completion(
+        &mut self,
+        flusher: &ResumableFlusher,
+        record: Option<liftgate_resumable_sessions::ResumableSessionRecord>,
+    ) -> bool {
+        let Some(record) = record else {
+            return false;
+        };
+        if !self.resumable_ledger.record_completion(record) || self.pending_snapshot.defer() {
+            return false;
+        }
+        self.stage_resumable_snapshot(flusher, self.resumable_ledger.snapshot())
+    }
+
     fn stage_resumable_snapshot(
         &mut self,
         flusher: &ResumableFlusher,
@@ -308,6 +323,9 @@ impl PoolInner {
         let Some(snapshot) = snapshot else {
             return false;
         };
+        // An immediate invalidation includes every earlier completion. Never let
+        // a queued snapshot reintroduce a session that's now busy or forgotten.
+        self.pending_snapshot.take();
         self.resumable_persist_seq = self.resumable_persist_seq.saturating_add(1);
         flusher.enqueue(self.resumable_persist_seq, snapshot)
     }

@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use liftgate_state_file::{StateFileError, read_json_bounded, write_private};
+use liftgate_state_file::{StateFileError, read_json_bounded, write_compact_json_private};
 use liftgate_types::{
     canonical::CanonicalToolSpec,
     config::{ModelId, SessionId},
@@ -234,7 +234,7 @@ struct PersistedResumableFile {
 #[derive(Serialize)]
 struct BorrowedResumableFile<'a> {
     version: u32,
-    sessions: &'a [ResumableSessionRecord],
+    sessions: &'a [Arc<ResumableSessionRecord>],
     #[serde(flatten)]
     extra: &'a Map<String, Value>,
 }
@@ -244,7 +244,7 @@ struct BorrowedResumableFile<'a> {
 #[derive(Clone, Debug)]
 pub struct PreparedResumableSnapshot {
     path: Arc<Path>,
-    records: Arc<[ResumableSessionRecord]>,
+    records: Arc<[Arc<ResumableSessionRecord>]>,
     extra: Arc<Map<String, Value>>,
 }
 
@@ -267,18 +267,13 @@ impl PreparedResumableSnapshot {
             sessions: &self.records,
             extra: &self.extra,
         };
-        let mut bytes = serde_json::to_vec(&doc).map_err(|source| StateFileError::Serialize {
-            path: self.path.to_path_buf(),
-            source,
-        })?;
-        bytes.push(b'\n');
-        write_private(&self.path, &bytes)
+        write_compact_json_private(&self.path, &doc)
     }
 }
 
 #[derive(Clone, Debug)]
 struct SizedRecord {
-    record: ResumableSessionRecord,
+    record: Arc<ResumableSessionRecord>,
     bytes: usize,
 }
 
@@ -341,7 +336,10 @@ impl ResumableSessionLedger {
             }
             ledger.remove_session_in_memory(record.session_id.as_str());
             ledger.retained_bytes = ledger.retained_bytes.saturating_add(bytes);
-            ledger.entries.push_back(SizedRecord { record, bytes });
+            ledger.entries.push_back(SizedRecord {
+                record: Arc::new(record),
+                bytes,
+            });
             ledger.trim_to_bounds();
         }
         Ok(ledger)
@@ -370,17 +368,39 @@ impl ResumableSessionLedger {
     /// Records or refreshes a completed session snapshot, evicting oldest entries to stay within
     /// [`MAX_RESUMABLE_SESSIONS`] and [`MAX_RETAINED_BYTES`].
     pub fn upsert(&mut self, record: ResumableSessionRecord) -> Option<PreparedResumableSnapshot> {
-        let path = self.persist_path.as_ref().map(Arc::clone)?;
+        if self.record_completion(record) {
+            self.snapshot()
+        } else {
+            None
+        }
+    }
+
+    /// Updates the bounded in-memory ledger without cloning a snapshot. Callers
+    /// batching multiple completions must persist [`Self::snapshot`] when changed.
+    pub fn record_completion(&mut self, record: ResumableSessionRecord) -> bool {
+        if !self.is_enabled() {
+            return false;
+        }
         let bytes = record.estimated_bytes();
         if bytes > MAX_RECORD_BYTES {
-            let removed = self.remove_session_in_memory(record.session_id.as_str());
-            return removed.then(|| self.snapshot_with_path(path));
+            return self.remove_session_in_memory(record.session_id.as_str());
         }
         let _ = self.remove_session_in_memory(record.session_id.as_str());
         self.retained_bytes = self.retained_bytes.saturating_add(bytes);
-        self.entries.push_back(SizedRecord { record, bytes });
+        self.entries.push_back(SizedRecord {
+            record: Arc::new(record),
+            bytes,
+        });
         self.trim_to_bounds();
-        Some(self.snapshot_with_path(path))
+        true
+    }
+
+    /// Captures all changes to the ledger, preserving the existing on-disk schema.
+    #[must_use]
+    pub fn snapshot(&self) -> Option<PreparedResumableSnapshot> {
+        self.persist_path
+            .as_ref()
+            .map(|path| self.snapshot_with_path(Arc::clone(path)))
     }
 
     /// Removes `session_id` if present, returning a snapshot only when an entry was removed.
@@ -487,7 +507,7 @@ impl ResumableSessionLedger {
         let removed = self.entries.remove(pos)?;
         self.retained_bytes = self.retained_bytes.saturating_sub(removed.bytes);
         let snapshot = self.snapshot_with_path(path);
-        Some((removed.record, snapshot))
+        Some((Arc::unwrap_or_clone(removed.record), snapshot))
     }
 
     fn remove_session_in_memory(&mut self, session_id: &str) -> bool {
@@ -517,10 +537,10 @@ impl ResumableSessionLedger {
     }
 
     fn snapshot_with_path(&self, path: Arc<Path>) -> PreparedResumableSnapshot {
-        let records: Arc<[ResumableSessionRecord]> = self
+        let records: Arc<[Arc<ResumableSessionRecord>]> = self
             .entries
             .iter()
-            .map(|entry| entry.record.clone())
+            .map(|entry| Arc::clone(&entry.record))
             .collect();
         PreparedResumableSnapshot {
             path,

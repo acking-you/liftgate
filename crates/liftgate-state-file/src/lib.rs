@@ -5,7 +5,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read as _, Write as _};
+use std::io::{BufWriter, ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -118,13 +118,39 @@ pub fn read_json_bounded<T: DeserializeOwned>(
 
 /// Pretty JSON, atomically replacing `path`, readable by its owner only.
 pub fn write_json_private<T: Serialize>(path: &Path, value: &T) -> Result<(), StateFileError> {
-    let mut bytes =
-        serde_json::to_vec_pretty(value).map_err(|source| StateFileError::Serialize {
-            path: path.to_path_buf(),
-            source,
+    write_buffered_json(path, |file| serde_json::to_writer_pretty(file, value))
+}
+
+/// Compact machine-managed JSON. Stream directly into the private temp file so
+/// even multi-megabyte ledgers only need a bounded serialization buffer.
+pub fn write_compact_json_private<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> Result<(), StateFileError> {
+    write_buffered_json(path, |file| serde_json::to_writer(file, value))
+}
+
+fn write_buffered_json(
+    path: &Path,
+    encode: impl FnOnce(&mut BufWriter<&fs::File>) -> serde_json::Result<()>,
+) -> Result<(), StateFileError> {
+    replace_private(path, |file| {
+        let mut writer = BufWriter::new(file);
+        encode(&mut writer).map_err(|source| {
+            if source.is_io() {
+                write_error(path, source.into())
+            } else {
+                StateFileError::Serialize {
+                    path: path.to_owned(),
+                    source,
+                }
+            }
         })?;
-    bytes.push(b'\n');
-    write_private(path, &bytes)
+        writer
+            .write_all(b"\n")
+            .and_then(|()| writer.flush())
+            .map_err(|source| write_error(path, source))
+    })
 }
 
 /// Serialize updates across independent CLI and dashboard writers. The lock
@@ -206,14 +232,38 @@ pub fn create_private_dir_all(dir: &Path) -> Result<(), StateFileError> {
 
 /// `bytes`, atomically replacing `target`, readable by its owner only.
 pub fn write_private(target: &Path, bytes: &[u8]) -> Result<(), StateFileError> {
+    replace_private(target, |mut file| {
+        file.write_all(bytes)
+            .map_err(|source| write_error(target, source))
+    })
+}
+
+fn write_error(path: &Path, source: std::io::Error) -> StateFileError {
+    StateFileError::Write {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+struct TempFile<'a>(Option<&'a Path>);
+
+impl Drop for TempFile<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn replace_private(
+    target: &Path,
+    write: impl FnOnce(&fs::File) -> Result<(), StateFileError>,
+) -> Result<(), StateFileError> {
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|source| StateFileError::CreateDir {
-        path: parent.to_path_buf(),
-        source,
-    })?;
+    create_private_dir_all(parent)?;
     let file_name = target
         .file_name()
         .and_then(|n| n.to_str())
@@ -222,27 +272,25 @@ pub fn write_private(target: &Path, bytes: &[u8]) -> Result<(), StateFileError> 
         ".{file_name}.{}.tmp",
         uuid::Uuid::new_v4().simple()
     ));
-    let result = (|| {
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, target)
-    })();
-    result.map_err(|source| {
-        let _ = fs::remove_file(&tmp);
-        StateFileError::Write {
-            path: target.to_path_buf(),
-            source,
-        }
-    })
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let fail = |source| write_error(target, source);
+    let opened = opts.open(&tmp).map_err(fail)?;
+    // Arm cleanup only after create_new succeeds. The file handle must drop
+    // before the guard for Windows to remove a failed write.
+    let mut cleanup = TempFile(Some(&tmp));
+    let file = opened;
+    write(&file)?;
+    file.sync_all().map_err(fail)?;
+    drop(file);
+    fs::rename(&tmp, target).map_err(fail)?;
+    cleanup.0 = None;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -273,6 +321,12 @@ mod tests {
                 });
             }
         });
+        assert_eq!(read_json_strict::<u32>(&path).unwrap(), Some(11));
+        let invalid = std::collections::BTreeMap::from([((1_u8, 2_u8), "bad key")]);
+        assert!(matches!(
+            write_compact_json_private(&path, &invalid),
+            Err(StateFileError::Serialize { .. })
+        ));
         assert_eq!(read_json_strict::<u32>(&path).unwrap(), Some(11));
         fs::write(&path, b"{not json").unwrap();
         assert!(matches!(

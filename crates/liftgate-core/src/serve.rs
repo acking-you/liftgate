@@ -531,6 +531,11 @@ async fn serve_inner(
         });
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut bg_tasks = JoinSet::new();
+    let snapshots = liftgate_server::scheduler::SnapshotWorker::start(
+        Arc::clone(&pool),
+        Arc::clone(&telemetry),
+        Duration::from_millis(liftgate_resource_budget::limits().snapshot_interval_ms),
+    );
     let shutdown_telemetry = Arc::clone(&telemetry);
     let shutdown_stop_tx = stop_tx.clone();
     bg_tasks.spawn(async move {
@@ -665,6 +670,9 @@ async fn serve_inner(
         liftgate_server::agy_instances::ManagedAgyBackend::shutdown(&*extra_backend).await;
     }
     provider_registry.grok_bot_pool().shutdown().await;
+    if let Some(worker) = snapshots {
+        worker.shutdown().await;
+    }
     pool.clear_for_shutdown();
     pool.flush_resumable_sessions().await;
     drop(app_state);

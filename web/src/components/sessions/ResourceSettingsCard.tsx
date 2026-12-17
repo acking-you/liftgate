@@ -10,7 +10,7 @@ const groups = {
   memory: ["low_memory", "max_workers", "lazy_workers", "process_per_session", "agy_heap_mib", "agy_cpus",
     "allocator_eager_commit", "allocator_purge_ms", "allocator_collect_interval",
     "min_start_mib", "critical_mib", "pressure_mib", "pressure_samples", "memory_poll_ms"],
-  storage: ["max_body_bytes", "max_line_bytes", "channel_capacity", "max_idle_sessions", "max_stored_responses"],
+  storage: ["snapshot_interval_ms", "max_body_bytes", "max_line_bytes", "channel_capacity", "max_idle_sessions", "max_stored_responses"],
   probes: ["idle_session_secs", "park_idle_worker", "quota_warmup", "agy_quota_acp", "agy_usage", "version_probes",
     "catalog_timeout_secs", "catalog_backoff_secs", "worker_stop_secs"],
 } as const;
