@@ -16,7 +16,7 @@ use liftgate_types::provider::{
     ProviderId, ProviderModelEntry, ProviderProfileConfig, ProviderRegistryConfig,
     ProviderRouteSource, ProxyChoice,
 };
-use liftgate_types::telemetry::{ProviderReadiness, ProviderTelemetrySummary};
+use liftgate_types::telemetry::{ProviderLaunchModel, ProviderReadiness, ProviderTelemetrySummary};
 use serde::{Deserialize, Serialize};
 
 use crate::continuation::{
@@ -1510,6 +1510,23 @@ impl ProviderRegistry {
     pub fn readiness(&self, id: &ProviderId) -> Option<ProviderReadiness> {
         let guard = self.read_guard();
         guard.config.get(id).map(|p| guard.readiness(p))
+    }
+
+    /// Read launch defaults under one lock. No sign-in or readiness probes
+    /// are needed just to start a harness.
+    #[must_use]
+    pub fn launch_models(&self) -> (ProviderId, Vec<ProviderLaunchModel>) {
+        let guard = self.read_guard();
+        let config = &guard.config;
+        let models = config
+            .providers
+            .iter()
+            .map(|profile| ProviderLaunchModel {
+                id: profile.id.clone(),
+                default_model: profile.default_model.as_str().to_owned(),
+            })
+            .collect();
+        (config.active_provider.clone(), models)
     }
 
     /// Redacted view of every provider (secrets are never included).

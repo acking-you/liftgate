@@ -16,6 +16,7 @@ without the `/v1` prefix, and every client route also answers under
 | `GET /v1/codex-models?default_model=<id>` | the same models as a Codex `model_catalog_json` |
 | `GET /claude-desktop/v1/models`, `POST /claude-desktop/v1/messages` | Claude Desktop 3P gateway namespace (encodes ACP models into Claude-safe `claude-*-lg--<id>` route IDs and unwraps them automatically) |
 | `GET /healthz` | liveness |
+| `GET /api/telemetry/snapshot?view=launch` | authenticated launch defaults for the active and named providers, the gateway's agy startup model, and the active catalog from cache. This view skips account probing, task history and usage. Clients can read the same fields from older servers' full snapshots |
 | `GET /api/telemetry/snapshot`, `GET /api/telemetry/events` | dashboard data (snapshot and SSE stream). Each task's `provider_id` names the provider that served it and `route` the rule that chose it: `path`, `header`, `session_pin` or `default`. A task's id is its response id (`response.id` / `message.id` of the stream), and while it runs `output_tail` holds the last 2 KB of its answer. Task metrics include `ttft_ms`, estimated `cost_usd` and provider-reported `credits_milli` (thousandths of a credit) when available |
 | `GET /api/telemetry/low-cache-hits`, `GET /api/telemetry/low-cache-hits/{task_id}` | persisted low-cache-hit audit records and full captured request payloads |
 | `POST /api/telemetry/low-cache-hits/clear`, `POST /api/telemetry/cache-config` | clear low-cache records or update retention cap, threshold, and payload capture live |

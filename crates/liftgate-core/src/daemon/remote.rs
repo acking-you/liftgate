@@ -1,5 +1,5 @@
 use super::*;
-use crate::{cli::RemoteCommand, client::DEFAULT_TIMEOUT, state::LiftgateSettings};
+use crate::{cli::RemoteCommand, state::LiftgateSettings};
 use liftgate_remotes::{Profile, Profiles};
 use pairing::{load_profiles, pair, remember, revoke, update_profiles};
 
@@ -36,16 +36,13 @@ pub struct RemoteOutcome {
 async fn probe_remote_endpoint(profile: &Profile) -> Result<RemoteProbeSummary, CliError> {
     let client = GatewayClient::from_endpoint(profile.endpoint.clone(), profile.credential.clone());
     let started = std::time::Instant::now();
-    client.require_health(DEFAULT_TIMEOUT).await?;
+    // Check the protected endpoint even on legacy servers with public health.
+    let snapshot = client.fetch_launch_snapshot().await?;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    // A switch should not start a cold provider or fetch its model catalogue.
-    // Older HTTP servers protect the snapshot even when health is public.
-    let snapshot = client.fetch_telemetry().await?;
-    let model = snapshot.acp_process.default_model;
     Ok(RemoteProbeSummary {
         healthy: true,
         latency_ms,
-        default_model: (!model.is_empty()).then_some(model),
+        default_model: snapshot.model_for(None).map(str::to_owned),
         live_model_count: (!snapshot.available_models.is_empty())
             .then_some(snapshot.available_models.len()),
     })
@@ -390,17 +387,37 @@ pub async fn inspect_quota(
             })
         })
         .transpose()?;
-    let target = ensure_gateway_ready_for_target(
-        state_paths,
+    // Quota is its own authenticated read. In particular, a cache-only
+    // request must never discover models as a side effect of resolving a target.
+    let client = match resolve_effective_target_mode(
         args.listen,
         args.remote.as_deref(),
         None,
-        None,
-        !args.cache_only,
-    )
-    .await?;
-    target
-        .client
+        &state_paths.read_settings()?,
+    )? {
+        EffectiveTargetMode::Remote { endpoint, api_key } => {
+            GatewayClient::from_endpoint(endpoint, api_key)
+        }
+        EffectiveTargetMode::Local { explicit_listen } => {
+            let allow_missing_agy = state_paths
+                .read_provider_registry()
+                .active_provider
+                .as_str()
+                != ProviderId::AGY;
+            ensure_local_gateway(
+                state_paths,
+                explicit_listen,
+                None,
+                None,
+                None,
+                allow_missing_agy,
+                !args.cache_only,
+            )
+            .await?
+            .client
+        }
+    };
+    client
         .fetch_quota(provider.as_ref(), args.refresh, args.cache_only)
         .await
 }

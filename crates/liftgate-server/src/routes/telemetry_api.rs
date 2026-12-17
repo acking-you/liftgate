@@ -65,6 +65,30 @@ pub(super) async fn handle_telemetry_snapshot<B: AcpBackend>(
     if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
+    if raw_query_param(&uri, "view") == Some("launch") {
+        use liftgate_types::telemetry::{AcpLaunchModel, LaunchSnapshot};
+
+        let registry = state.telemetry.provider_registry();
+        let (active_provider, providers) = registry.launch_models();
+        let default_model = state.config.default_model.get();
+        // A remote switch must not wake a parked worker to count models.
+        let cached = state
+            .agy_backends
+            .cached_backend(active_provider.as_str())
+            .map(|backend| backend.available_models())
+            .unwrap_or_default();
+        let (_, available_models) =
+            registry.models_for_provider(&active_provider, &cached, &default_model);
+        return Json(LaunchSnapshot {
+            active_provider,
+            providers,
+            available_models,
+            acp_process: AcpLaunchModel {
+                default_model: default_model.as_str().to_owned(),
+            },
+        })
+        .into_response();
+    }
     Json(build_telemetry_snapshot(&state)).into_response()
 }
 

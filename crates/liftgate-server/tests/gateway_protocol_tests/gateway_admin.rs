@@ -24,6 +24,8 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
         ProviderDriverKind::AnthropicMessages,
     );
     corp.auth = ApiKeySource::Stored;
+    corp.default_model = ModelId::try_new("corp-choice")?;
+    let startup = state.config.default_model.get();
     registry.upsert_provider(corp, Some("sk-test-only".into()))?;
     state.telemetry.set_provider_registry(Arc::clone(&registry));
     let app = build_router(state);
@@ -66,6 +68,39 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
             .iter()
             .any(|p| p.id == "corp" && p.shares_sign_in_with == ["corp-fork"])
     );
+    // A remote launch must see the active account's model with both the
+    // compact and legacy response, without learning the shared credential.
+    registry.set_active_provider(&ProviderId::try_new("corp")?)?;
+    let launch = "/api/telemetry/snapshot?view=launch";
+    let anonymous = app
+        .clone()
+        .oneshot(Request::get(launch).body(Body::empty())?)
+        .await?;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    for uri in [launch, "/api/telemetry/snapshot"] {
+        let request = Request::get(uri)
+            .header("authorization", "Bearer test-key")
+            .body(Body::empty())?;
+        let response = app.clone().oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await?.to_bytes();
+        assert!(!String::from_utf8_lossy(&body).contains("sk-test-only"));
+        let view: liftgate_types::telemetry::LaunchSnapshot = serde_json::from_slice(&body)?;
+        assert_eq!(view.model_for(None), Some("corp-choice"));
+        assert_eq!(
+            view.model_for(Some(&ProviderId::default())),
+            Some(startup.as_str())
+        );
+        if uri == launch {
+            let fields = serde_json::from_slice::<Value>(&body)?;
+            assert!(fields.get("recent_tasks").is_none());
+            assert!(fields["providers"].as_array().is_some_and(|providers| {
+                providers
+                    .iter()
+                    .all(|p| p.get("shares_sign_in_with").is_none())
+            }));
+        }
+    }
     std::fs::remove_dir_all(root)?;
     Ok(())
 }

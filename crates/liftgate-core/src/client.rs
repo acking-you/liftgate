@@ -207,6 +207,13 @@ impl GatewayClient {
         self.fetch_report("/api/telemetry/snapshot").await
     }
 
+    pub(crate) async fn fetch_launch_snapshot(
+        &self,
+    ) -> Result<liftgate_types::telemetry::LaunchSnapshot, CliError> {
+        self.fetch_report("/api/telemetry/snapshot?view=launch")
+            .await
+    }
+
     pub(crate) async fn fetch_report<T: DeserializeOwned>(
         &self,
         path: &str,
@@ -242,6 +249,11 @@ impl GatewayClient {
         let (status, body) = self
             .request("GET", path, &[("X-Liftgate-Client", "cli")], None, deadline)
             .await?;
+        if status == 401 && self.endpoint.is_https() {
+            return Err(CliError::PairingRequired {
+                endpoint: self.base_url().to_owned(),
+            });
+        }
         if !(200..300).contains(&status) {
             return Err(CliError::GatewayHttpStatus {
                 url,
