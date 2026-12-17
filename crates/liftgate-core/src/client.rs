@@ -320,7 +320,22 @@ impl GatewayClient {
     }
 
     pub async fn reload_providers(&self) -> Result<(), CliError> {
-        let path = "/api/admin/providers/reload";
+        self.reload_provider_path("/api/admin/providers/reload")
+            .await
+            .map(drop)
+    }
+
+    /// A CLI login can replace an account in place with no profile edits.
+    /// Older gateways acknowledge only the generic file reload.
+    pub async fn reload_signed_in(&self, id: &ProviderId) -> Result<bool, CliError> {
+        let body = self
+            .reload_provider_path(&format!("/api/admin/providers/reload?signed_in={id}"))
+            .await?;
+        Ok(serde_json::from_slice::<serde_json::Value>(&body)
+            .is_ok_and(|reply| reply["signed_in"].as_str() == Some(id.as_str())))
+    }
+
+    async fn reload_provider_path(&self, path: &str) -> Result<Vec<u8>, CliError> {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_request("POST", path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
@@ -330,7 +345,7 @@ impl GatewayClient {
                 body: String::from_utf8_lossy(&body).into_owned(),
             });
         }
-        Ok(())
+        Ok(body)
     }
 
     pub async fn set_active_provider(
@@ -378,6 +393,29 @@ impl GatewayClient {
                 url,
                 status,
                 body: String::from_utf8_lossy(&body).into_owned(),
+            }),
+        }
+    }
+
+    pub(crate) async fn prepare_agy_login(&self, owner: &str) -> Result<(), CliError> {
+        let path = "/api/admin/agy/prepare-login";
+        let (status, _) = self
+            .raw_request(
+                "POST",
+                path,
+                &[(ADMIN_SHUTDOWN_HEADER, owner)],
+                DEFAULT_TIMEOUT,
+            )
+            .await?;
+        // Older daemons have no early release. The normal worker lock and
+        // memory admission checks still apply before the CLI starts.
+        match status {
+            204 | 404 => Ok(()),
+            409 => Err(CliError::AgyMemoryBusy),
+            _ => Err(CliError::GatewayHttpStatus {
+                url: format!("{}{path}", self.base_url()),
+                status,
+                body: String::new(),
             }),
         }
     }

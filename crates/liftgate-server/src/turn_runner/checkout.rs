@@ -54,8 +54,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
 
     if liftgate_resource_budget::limits().max_workers == 1
         && backend.needs_worker()
-        && pool.idle_and_active_counts().1 == 0
-        && pool.suspended_count() == 0
+        && !pool.has_in_use_sessions()
     {
         // Make room for the selected instance immediately. A suspended tool
         // exchange still owns its process. Durable resume records remain.

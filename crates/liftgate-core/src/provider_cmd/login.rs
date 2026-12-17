@@ -75,9 +75,10 @@ pub(crate) trait SignInHost: Sync {
     fn state_paths(&self) -> &StatePaths;
     fn registry(&self) -> &liftgate_server::provider_runtime::ProviderRuntimeRegistry;
     /// While the turn permit is held, release an idle worker for a CLI sign-in.
-    fn prepare_agy_login(&self) -> impl Future<Output = Result<(), CliError>> + Send {
-        async { Ok(()) }
-    }
+    fn prepare_agy_login(
+        &self,
+        guard: &liftgate_resource_budget::Permit,
+    ) -> impl Future<Output = Result<(), CliError>> + Send;
     /// After the sign-in saved a change to `id`: the running gateway applies it.
     fn sync(&self, id: &ProviderId) -> impl Future<Output = GatewaySync> + Send;
     /// The instance's test, as **Test** runs it.
@@ -100,8 +101,15 @@ impl SignInHost for CliHost<'_> {
         &self.reg
     }
 
-    fn sync(&self, _id: &ProviderId) -> impl Future<Output = GatewaySync> + Send {
-        self.link.sync_local_change()
+    async fn prepare_agy_login(
+        &self,
+        _guard: &liftgate_resource_budget::Permit,
+    ) -> Result<(), CliError> {
+        crate::agy_manager::prepare_local_agy_login(self.state_paths).await
+    }
+
+    fn sync(&self, id: &ProviderId) -> impl Future<Output = GatewaySync> + Send {
+        self.link.sync_providers(Some(id))
     }
 
     fn test(&self, id: &ProviderId) -> impl Future<Output = ProviderTestRow> + Send {
@@ -325,7 +333,9 @@ pub(super) async fn login_provider(
                 pi_api_key: args.pi_api_key,
                 grok_account: None,
                 codebuddy_method: args.codebuddy_site.clone(),
-                agy_bin: None,
+                agy_bin: std::env::var_os("AGY_BIN")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from),
             },
             test: !args.no_test,
         };
@@ -587,13 +597,21 @@ impl<H: SignInHost> LoginRun<'_, H> {
                     );
                 }
             });
+            // The gateway probe already publishes a successful verification.
+            // Only a changed enabled flag needs another sync. Otherwise a
+            // second reset would discard the fresh catalog and warm worker.
+            let sync_verdict = !row.ok
+                || reg.profile(&id).is_some_and(|p| !p.enabled)
+                || matches!(sync, GatewaySync::ReloadFailed);
             let (state, message) = self.settle(&id, &row)?;
             if state == LoginState::Failed {
                 note.clone_from(&message);
             }
             // The verdict stands even if the reload below is interrupted.
             self.session.record(state, message);
-            sync = self.host.sync(&id).await;
+            if sync_verdict {
+                sync = self.host.sync(&id).await;
+            }
             Some(row)
         } else {
             self.session

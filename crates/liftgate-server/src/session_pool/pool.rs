@@ -614,6 +614,18 @@ impl SessionPool {
         (guard.active_leases.len(), guard.idle_sessions.len())
     }
 
+    /// Whether retiring the idle cache would interrupt a live lease or a
+    /// pending tool result. Cached, completed sessions do not block a handoff.
+    #[must_use]
+    pub(crate) fn has_in_use_sessions(&self) -> bool {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.purge_closed_suspended();
+        !guard.active_leases.is_empty() || !guard.suspended_sessions.is_empty()
+    }
+
     /// Returns the number of currently parked MCP-suspended sessions.
     #[must_use]
     pub fn suspended_count(&self) -> usize {

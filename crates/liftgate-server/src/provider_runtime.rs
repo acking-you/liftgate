@@ -494,6 +494,28 @@ impl ProviderRuntimeRegistry {
         families
     }
 
+    /// Frontends also cache by the opaque launch revision. A CLI sign-in
+    /// can change the account without changing the command or state path.
+    #[must_use]
+    pub fn snapshot(&self) -> ProviderSnapshot {
+        let mut snapshot = self.core.snapshot();
+        for provider in &mut snapshot.providers {
+            if let Some(revision) = &mut provider.launch_revision {
+                self.stamp_account(&provider.id, revision);
+            }
+        }
+        snapshot
+    }
+
+    pub(crate) fn stamp_account(&self, id: &str, revision: &mut String) -> u64 {
+        use std::fmt::Write;
+        let generation = self.quota_cache.generation(id);
+        if generation != 0 {
+            let _ = write!(revision, "-{generation:x}");
+        }
+        generation
+    }
+
     /// Short-lived per-provider plan-quota answers (`GET /api/telemetry/quota`).
     #[must_use]
     pub const fn quota_cache(&self) -> &liftgate_provider_quota::QuotaCache {

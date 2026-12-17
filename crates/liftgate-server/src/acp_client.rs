@@ -80,6 +80,11 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
         async { Err(quota::unsupported()) }
     }
 
+    /// Discard the last account's catalog and any signed-out probe backoff.
+    fn clear_login_catalog(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
     /// How this backend starts `agy acp`, reused for `agy usage` quota reads.
     fn agy_launch(&self) -> Option<AgyLaunch> {
         None
@@ -215,6 +220,12 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
     async fn park_if_idle(&self) {
         if let Some(backend) = self {
             backend.park_if_idle().await;
+        }
+    }
+
+    async fn clear_login_catalog(&self) {
+        if let Some(backend) = self {
+            backend.clear_login_catalog().await;
         }
     }
 

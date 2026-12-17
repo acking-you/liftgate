@@ -434,9 +434,24 @@ pub async fn run_agy_login(
 
     let mut argv = vec![OsString::from("acp"), OsString::from("--login")];
     argv.extend(target.extra_args.into_iter().map(OsString::from));
+    liftgate_core::agy_manager::prepare_local_agy_login(state_paths).await?;
     let exit_code = spawn_interactive_agy(&agy_bin, &argv, target.proxy.as_ref()).await?;
 
     if exit_code == 0 {
+        // A live daemon may still have the old account's model list and
+        // quota cached. Refresh them before using that daemon to verify.
+        let mut refreshed = false;
+        if let Some(d) = state_paths.read_daemon()?.filter(|d| is_pid_alive(d.pid)) {
+            let id = liftgate_core::provider_cmd::parse_provider_id(&target.provider_id)?;
+            let client = GatewayClient::new(d.listen, d.api_key);
+            match client.reload_signed_in(&id).await {
+                Ok(applied) => refreshed = applied,
+                Err(_) => ui::note(
+                    Tone::Warn,
+                    "Sign-in saved. The running gateway could not refresh the account. Check it before sending a request.",
+                ),
+            }
+        }
         if target.data_dir.is_some() {
             ui::headline(
                 Tone::Ok,
@@ -457,7 +472,8 @@ pub async fn run_agy_login(
                     Tone::Ok,
                     &format!("Signed in successfully ({model_count} Antigravity models available)"),
                 );
-                if !args.no_restart
+                if !refreshed
+                    && !args.no_restart
                     && let Some(d) = state_paths.read_daemon()?
                     && is_pid_alive(d.pid)
                 {

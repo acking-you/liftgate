@@ -76,11 +76,11 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 AgySignIn::Own(home) => Some(home),
                 AgySignIn::Unavailable => return Err(CliError::AgySignInUnavailable { id }),
             };
-            let _turn =
+            let turn =
                 liftgate_resource_budget::Permit::maintenance().ok_or(CliError::AgyMemoryBusy)?;
             let serial = liftgate_resource_budget::limits().max_workers > 0;
             if serial {
-                run.host.prepare_agy_login().await?;
+                run.host.prepare_agy_login(&turn).await?;
             }
             // A new, empty home must start signed out: proof that agy keeps a sign-in in the home
             // it runs in here, so this one cannot reach the user's own.

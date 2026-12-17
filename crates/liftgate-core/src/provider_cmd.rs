@@ -240,9 +240,17 @@ impl GatewayLink {
 
     /// Hot-reloads `providers.json` / `credentials.json` into a running local gateway.
     pub(crate) async fn sync_local_change(&self) -> GatewaySync {
+        self.sync_providers(None).await
+    }
+
+    async fn sync_providers(&self, signed_in: Option<&ProviderId>) -> GatewaySync {
         match self {
             Self::Local(c) => {
-                if c.reload_providers().await.is_ok() {
+                let reload = match signed_in {
+                    Some(id) => c.reload_signed_in(id).await.map(drop),
+                    None => c.reload_providers().await,
+                };
+                if reload.is_ok() {
                     GatewaySync::Reloaded
                 } else {
                     GatewaySync::ReloadFailed

@@ -358,20 +358,25 @@ pub(crate) async fn read_with_backends<B: AcpBackend>(
             continue;
         }
         if profile.driver == ProviderDriverKind::CodeBuddyAcp {
-            let revision = launch_revision(&profile, proxy.as_ref());
+            let mut revision = launch_revision(&profile, proxy.as_ref());
+            let generation = registry.stamp_account(profile.id.as_str(), &mut revision);
             let seen = registry.quota_cache().observed(profile.id.as_str());
             // Nothing cached: a cache-only request lists only what is known.
             if mode == QuotaRead::CacheOnly && seen.is_none() {
                 continue;
             }
-            pending.push(Pending::Ready(observed_quota(&profile, revision, seen)));
+            pending.push((
+                generation,
+                Pending::Ready(observed_quota(&profile, revision, seen)),
+            ));
             continue;
         }
         let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref(), backends)
         else {
             continue;
         };
-        let revision = launch_revision(&profile, proxy.as_ref());
+        let mut revision = launch_revision(&profile, proxy.as_ref());
+        let generation = registry.stamp_account(profile.id.as_str(), &mut revision);
         // The deadline covers the time queued behind another read and finding the program.
         let deadline = Instant::now() + ctx.limits.timeout;
         let background = registry
@@ -396,22 +401,36 @@ pub(crate) async fn read_with_backends<B: AcpBackend>(
                 deadline,
             ),
         };
-        pending.push(Pending::Read(Box::new(profile), revision, background, read));
+        pending.push((
+            generation,
+            Pending::Read(Box::new(profile), revision, background, read),
+        ));
     }
     // A removal that raced the registration above drops those reads' slots too.
     registry.forget_removed_quota(&registry.profiles_with_effective_proxy());
 
     // The reads already run on the cache's tasks: awaiting them in order costs no time.
     let mut providers = Vec::with_capacity(pending.len());
-    for entry in pending {
-        providers.push(match entry {
+    for (generation, entry) in pending {
+        let result = match entry {
             Pending::Read(profile, revision, background, read) => {
                 provider_quota(&profile, revision, background, read.wait().await)
             }
             Pending::Ready(quota) => quota,
-        });
+        };
+        providers.push((generation, result));
     }
-    QuotaReport { providers }
+    // Another provider in this batch might finish long after this one. Check
+    // all accounts after the final await, including for non-dashboard callers.
+    QuotaReport {
+        providers: providers
+            .into_iter()
+            .filter_map(|(generation, result)| {
+                (generation == registry.quota_cache().generation(&result.provider_id))
+                    .then_some(result)
+            })
+            .collect(),
+    }
 }
 
 /// One provider of a quota report: a read under way, or an answer already known.

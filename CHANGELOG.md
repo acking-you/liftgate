@@ -12,6 +12,8 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- After a successful provider sign-in, the dashboard and terminal retire the previous account's plan quota, resumable sessions and Antigravity model list. Forks sharing a CLI login refresh together. A local `lg agy login` refreshes a compatible gateway without restarting it.
+
 - [Harness tools](docs/harness-tools.md) use the current session’s required arguments, Code Mode dialect and permissions. DSH uses the current PTC registry. Oh My Pi keeps direct file tools available and supports explicit-only provider loading.
 - Large ledgers stream to private temporary files. Small hosts batch completed sessions and cache statistics during bursts. `snapshot_interval_ms` controls the delay and normal shutdown flushes pending updates.
 - Both executables use the pinned mimalloc submodules with host-sized purge and collection settings. On small and compact hosts, workers can also release unused pages as they park. Use `allocator_park_ms` to tune or disable this. Source checkouts now require `git submodule update --init --recursive`.

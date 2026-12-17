@@ -382,8 +382,24 @@ pub async fn run_agy_passthrough(
     spawn_interactive_agy(&agy_bin, argv, effective_proxy.as_ref()).await
 }
 
-/// Runs `agy` in this terminal, in `home` when given (made ready first) or else in the user's
-/// own state.
+/// Ask only this installation's running local daemon to release an idle
+/// worker before the terminal takes the Linux user-wide process slot.
+pub async fn prepare_local_agy_login(paths: &StatePaths) -> Result<(), CliError> {
+    if liftgate_resource_budget::limits().max_workers > 0
+        && let Some(daemon) = paths.read_daemon()?
+        && daemon.listen.ip().is_loopback()
+        && !daemon.shutdown_token.is_empty()
+        && !daemon.phase.is_starting()
+        && daemon::registration::owns_process(paths, &daemon)?
+    {
+        GatewayClient::new(daemon.listen, None)
+            .prepare_agy_login(&daemon.shutdown_token)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Runs `agy` in this terminal with the user's own state.
 pub async fn spawn_interactive_agy(
     agy_bin: &Path,
     argv: &[OsString],

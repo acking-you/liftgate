@@ -48,7 +48,7 @@ pub(crate) fn try_control_lock(paths: &StatePaths) -> Result<Option<File>, CliEr
 
 /// Called under the control lock. A pending child must take it before claiming OWNER.
 /// Older daemons predate the owner lease and keep their existing PID checks.
-pub(super) fn owns_process(paths: &StatePaths, state: &DaemonState) -> Result<bool, CliError> {
+pub(crate) fn owns_process(paths: &StatePaths, state: &DaemonState) -> Result<bool, CliError> {
     Ok(is_pid_alive(state.pid)
         && (state.phase == DaemonPhase::Legacy || try_lock(paths, OWNER)?.is_none()))
 }

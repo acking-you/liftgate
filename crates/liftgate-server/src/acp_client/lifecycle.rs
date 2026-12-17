@@ -127,10 +127,7 @@ impl LiveAcpClient {
         SwapFn: FnOnce(&Path) -> std::io::Result<BinarySwapGuard>,
     {
         let _guard = self.respawn_lock.lock().await;
-        if !is_still_idle()
-            || self.active_activity_counts() != (0, 0)
-            || pool.idle_and_active_counts().0 > 0
-            || pool.suspended_count() > 0
+        if !is_still_idle() || self.active_activity_counts() != (0, 0) || pool.has_in_use_sessions()
         {
             return Ok(None);
         }
@@ -140,10 +137,7 @@ impl LiveAcpClient {
             let _ = self.close_session_inner(&entry.session_id).await;
         }
 
-        if !is_still_idle()
-            || self.active_activity_counts() != (0, 0)
-            || pool.idle_and_active_counts().0 > 0
-            || pool.suspended_count() > 0
+        if !is_still_idle() || self.active_activity_counts() != (0, 0) || pool.has_in_use_sessions()
         {
             return Ok(None);
         }
@@ -439,6 +433,13 @@ impl liftgate_agy_instances::ManagedAgyBackend for LiveAcpClient {
 impl AcpBackend for Arc<LiveAcpClient> {
     fn available_models(&self) -> Vec<AvailableModel> {
         self.models_rx.borrow().to_vec()
+    }
+
+    async fn clear_login_catalog(&self) {
+        // Wait for a stale catalog read to finish before clearing its result.
+        let mut retry = self.catalog_probe.lock().await;
+        *retry = None;
+        self.models_tx.send_replace(Arc::from([]));
     }
 
     async fn read_plan_quota(&self) -> Result<QuotaSnapshot, QuotaFailure> {

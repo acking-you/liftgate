@@ -741,6 +741,34 @@ impl ProviderRegistry {
         self.read_guard().state_root()
     }
 
+    /// A CLI login changes all forks using the same state directory.
+    /// Equal API keys in separate vault entries change independently.
+    #[must_use]
+    pub fn signed_in_instances(&self, id: &ProviderId) -> Vec<ProviderId> {
+        let guard = self.read_guard();
+        let Some(profile) = guard.config.get(id) else {
+            return Vec::new();
+        };
+        let mut affected = vec![id.clone()];
+        if matches!(profile.auth, ApiKeySource::None)
+            && let Some(login) = guard.sign_in(profile, guard.resolved_data_dir(profile).as_deref())
+        {
+            for candidate in &guard.config.providers {
+                if &candidate.id != id
+                    && candidate.driver == profile.driver
+                    && matches!(candidate.auth, ApiKeySource::None)
+                    && guard
+                        .sign_in(candidate, guard.resolved_data_dir(candidate).as_deref())
+                        .as_ref()
+                        == Some(&login)
+                {
+                    affected.push(candidate.id.clone());
+                }
+            }
+        }
+        affected
+    }
+
     #[must_use]
     pub fn resolved_data_dir(&self, profile: &ProviderProfileConfig) -> Option<PathBuf> {
         self.read_guard().resolved_data_dir(profile)

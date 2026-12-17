@@ -64,7 +64,8 @@ use crate::{
     web_fetch::WebFetchOutcome,
 };
 
-/// Header name required by `POST /api/admin/shutdown` for managed daemon lifecycle control.
+/// Owner capability for managed-daemon lifecycle operations. Keep the
+/// original header name for older clients.
 pub const ADMIN_SHUTDOWN_HEADER: &str = "x-liftgate-shutdown-token";
 
 const CONTROL_ROUTE_BODY_LIMIT_BYTES: usize = 256 * 1024;
@@ -75,10 +76,17 @@ const MAX_BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 pub type EmbeddedUiAsset = (&'static str, &'static [u8]);
 
 /// Token-authenticated graceful shutdown trigger exposed to the local `liftgate` CLI.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AdminShutdownHandle {
     token: Arc<str>,
     trigger: tokio::sync::watch::Sender<bool>,
+}
+
+impl std::fmt::Debug for AdminShutdownHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminShutdownHandle")
+            .finish_non_exhaustive()
+    }
 }
 
 impl AdminShutdownHandle {
@@ -90,12 +98,11 @@ impl AdminShutdownHandle {
         (Self { token, trigger }, rx)
     }
 
-    fn verify_and_trigger(&self, provided: &str) -> bool {
-        if self.token.is_empty() || !constant_time_eq(self.token.as_bytes(), provided.as_bytes()) {
-            return false;
-        }
-        let _ = self.trigger.send_replace(true);
-        true
+    fn authorized(&self, headers: &HeaderMap) -> bool {
+        !self.token.is_empty()
+            && headers
+                .get(ADMIN_SHUTDOWN_HEADER)
+                .is_some_and(|v| constant_time_eq(self.token.as_bytes(), v.as_bytes()))
     }
 }
 
@@ -606,6 +613,10 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         .route(
             "/api/admin/providers/reload",
             post(handle_reload_providers::<B>),
+        )
+        .route(
+            "/api/admin/agy/prepare-login",
+            post(handle_prepare_agy_login::<B>),
         )
         .route("/api/admin/shutdown", post(handle_admin_shutdown::<B>))
         .fallback(handle_ui_static::<B>);
