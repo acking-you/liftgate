@@ -125,21 +125,41 @@ pub(super) async fn unwind_suspended_to_idle_entry<B: AcpBackend>(
     }
 }
 
+pub(super) fn with_tool_choice(
+    directive: Option<String>,
+    handle: Option<&McpSessionHandle>,
+    req: &NormalizedTurnRequest,
+) -> Option<String> {
+    use liftgate_types::session_key::ToolPromptTarget;
+    let Some(rules) = req.tool_constraints.as_deref() else {
+        return directive;
+    };
+    let target = rules.named().and_then(|name| match handle {
+        Some(handle) => handle.direct_name(name).map(ToolPromptTarget::AgyMcp),
+        None => Some(ToolPromptTarget::Direct(name)),
+    });
+    let mut text = directive.unwrap_or_default();
+    rules.append_step_instruction(&mut text, target);
+    (!text.is_empty()).then_some(text)
+}
+
 pub(super) fn sync_and_build_warm_tools_delta<
     S: liftgate_types::session_key::TruncationSpillSink,
 >(
     mcp_handle: Option<&Arc<McpSessionHandle>>,
     prev_tools: &[liftgate_types::canonical::CanonicalToolSpec],
-    next_tools: &[liftgate_types::canonical::CanonicalToolSpec],
+    req: &NormalizedTurnRequest,
     tool_nonce: &str,
     spill: &mut S,
 ) -> Option<String> {
-    if let Some(handle) = mcp_handle {
+    let next_tools = &req.client_tools;
+    let directive = if let Some(handle) = mcp_handle {
         handle.sync_client_tools(next_tools);
         build_mcp_virtualized_tools_delta_xml_with_spill(prev_tools, next_tools, tool_nonce, spill)
     } else {
         build_client_tools_delta_xml_with_spill(prev_tools, next_tools, tool_nonce, spill)
-    }
+    };
+    with_tool_choice(directive, mcp_handle.map(Arc::as_ref), req)
 }
 
 /// System bytes of a turn's prompt: the `<developer_instructions>` slots of the messages it was
@@ -284,7 +304,7 @@ pub(super) fn spawn_resumed_mcp_continuation<B: AcpBackend>(
     let tools_delta = sync_and_build_warm_tools_delta(
         step_lease.mcp_handle(),
         &promoted.declared_tools,
-        &req.client_tools,
+        &req,
         step_lease.tool_nonce(),
         &mut spill_store,
     );

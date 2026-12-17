@@ -178,6 +178,17 @@ impl McpSessionHandle {
         &self.catalog
     }
 
+    /// Use the final form from tools/list, including Grok's single-underscore aliases.
+    pub(crate) fn direct_name(&self, client: &str) -> Option<&str> {
+        let name = self.catalog.direct_name(client)?;
+        Some(
+            self.wire_aliases
+                .iter()
+                .find_map(|(alias, original)| (original == name).then_some(alias.as_str()))
+                .unwrap_or(name),
+        )
+    }
+
     #[must_use]
     pub const fn has_virtualized_dispatch(&self) -> bool {
         self.catalog.has_virtualized_dispatch

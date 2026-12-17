@@ -184,6 +184,9 @@ pub enum ProtocolError {
     #[error("strict function schemas require a native OpenAI Responses HTTP provider")]
     UnsupportedStrictTools,
 
+    #[error("tool_choice must identify one declared tool of the requested type")]
+    InvalidToolChoice,
+
     #[error("request contains no prompt input messages")]
     EmptyInput,
 
@@ -214,6 +217,7 @@ impl ProtocolError {
             Self::EmptyInput
             | Self::UnsupportedWebPolicy { .. }
             | Self::UnsupportedStrictTools
+            | Self::InvalidToolChoice
             | Self::UnsupportedImageUrl
             | Self::Json { .. }
             | Self::Validation { .. } => None,

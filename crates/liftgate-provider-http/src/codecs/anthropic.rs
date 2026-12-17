@@ -11,6 +11,12 @@ use models::{
 // 2. Anthropic Platform (/v1/messages) with Prompt Cache Breakpoint Alignment
 // ============================================================================
 
+/// Whether the Messages API accepts `any` and `tool` on this model.
+#[must_use]
+pub fn anthropic_supports_forced_tool_choice(model: &str) -> bool {
+    claude_model_traits(model).forced_tool_choice
+}
+
 pub(super) fn build_anthropic_messages_request(
     input: &NativeDriverInput,
 ) -> Result<(HttpRequestSpec, PreparedWireMetrics), PlatformApiError> {
@@ -283,12 +289,28 @@ pub(super) fn build_anthropic_messages_request(
         body.insert("system".to_owned(), Value::Array(sys_blocks));
     }
     // Opus 5.5, Sonnet 5.5, Fable / Mythos 5.1+ refuse a forced `tool_choice` on every request.
-    let forced_tool = input.forced_web_tool.filter(|_| traits.forced_tool_choice);
-    if let Some(name) = forced_tool {
-        body.insert(
-            "tool_choice".to_owned(),
-            json!({"type":"tool", "name":name}),
-        );
+    let rules = input
+        .tool_constraints
+        .as_deref()
+        .filter(|_| !input.tools.is_empty());
+    let forced = traits.forced_tool_choice
+        && (input.forced_web_tool.is_some() || rules.is_some_and(|r| r.requires_call()));
+    let serial = rules.is_some_and(|r| !r.parallel);
+    if forced || serial {
+        let mut selection = if !forced {
+            json!({"type":"auto"})
+        } else if let Some(name) = input
+            .forced_web_tool
+            .or_else(|| rules.and_then(|r| r.named()))
+        {
+            json!({"type":"tool","name":name})
+        } else {
+            json!({"type":"any"})
+        };
+        if serial {
+            selection["disable_parallel_tool_use"] = Value::Bool(true);
+        }
+        body.insert("tool_choice".to_owned(), selection);
     }
     if !tools_json.is_empty() {
         body.insert("tools".to_owned(), Value::Array(tools_json));
@@ -298,7 +320,7 @@ pub(super) fn build_anthropic_messages_request(
         input.effort,
         input.thinking_disabled,
         max_tokens,
-        has_unsigned_assistant_thinking_gap || forced_tool.is_some(),
+        has_unsigned_assistant_thinking_gap || forced,
     );
     let thinking_budget = thinking
         .as_ref()

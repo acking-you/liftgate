@@ -307,7 +307,10 @@ pub(super) async fn create_response<B: AcpBackend>(
     drop((model, input, reasoning, include));
 
     let is_stream = normalized.stream;
-    normalized.tool_constraints = tool_constraints;
+    // Chat Completions additionally carries function strictness and reply validation.
+    if tool_constraints.is_some() {
+        normalized.tool_constraints = tool_constraints;
+    }
     normalized.interactive_codex_ui = is_interactive_codex_ui(&req_headers);
     if matches!(
         turn.resolved.optimization.mode(),

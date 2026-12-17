@@ -71,6 +71,61 @@ pub(super) fn parse_sse_events(raw_bytes: &[u8]) -> Vec<(String, Value)> {
 }
 
 #[tokio::test]
+async fn chat_tool_choice_reaches_only_the_current_acp_prompt_and_still_rejects_plain_text() {
+    // The fake peer always answers in text, even when a tool was required.
+    let backend = Arc::new(MockAcpBackend::new(Vec::new()));
+    let app = build_router(test_state_with_mcp(Arc::clone(&backend), 30, None).await);
+    let named = json!({"type":"function","function":{"name":"lookup.code"}});
+    for (choice, parallel, status) in [
+        (named, false, StatusCode::BAD_GATEWAY),
+        (json!("required"), false, StatusCode::BAD_GATEWAY),
+        (json!("auto"), false, StatusCode::OK),
+        (json!("auto"), true, StatusCode::OK),
+    ] {
+        let body = json!({
+            "model":"gemini-4-carbon-high",
+            "messages":[{"role":"user","content":"Get the code"}],
+            "tools":[{"type":"function","function":{"name":"lookup.code","parameters":{"type":"object"}}}],
+            "tool_choice":choice,
+            "parallel_tool_calls":parallel
+        });
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        if status == StatusCode::BAD_GATEWAY {
+            assert!(String::from_utf8_lossy(&bytes).contains("tool_choice_mismatch"));
+        }
+    }
+    let prompts = backend.recorded_prompts.lock().unwrap();
+    let [named, required, serial, auto] = prompts.as_slice() else {
+        panic!("expected four independent prompts")
+    };
+    assert!(named.text_joined.contains("mcp_lg_lookup__code"));
+    assert!(named.text_joined.contains("ToolName=lookup__code"));
+    assert!(required.text_joined.contains("only one call"));
+    assert!(serial.text_joined.contains("at most one"));
+    assert!(!serial.text_joined.contains("Wait for the result"));
+    assert!(!auto.text_joined.contains("tool_choice"));
+    assert!(
+        backend
+            .recorded_system_appends
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|s| !s.contains("tool_choice"))
+    );
+}
+
+#[tokio::test]
 async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_parallel_siblings() {
     let auth_sum_1 = AcpUsage {
         input_tokens: 10_400,

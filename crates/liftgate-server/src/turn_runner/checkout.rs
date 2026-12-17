@@ -453,7 +453,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     let tools_delta = sync_and_build_warm_tools_delta(
                         checkout.entry().mcp_handle.as_ref(),
                         &checkout.entry().declared_tools,
-                        &req.client_tools,
+                        &req,
                         &checkout.entry().tool_nonce,
                         &mut spill_store,
                     );
@@ -624,7 +624,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     let tools_delta = sync_and_build_warm_tools_delta(
                         checkout.entry().mcp_handle.as_ref(),
                         &checkout.entry().declared_tools,
-                        &req.client_tools,
+                        &req,
                         &checkout.entry().tool_nonce,
                         &mut spill_store,
                     );
@@ -725,7 +725,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                 let tools_delta = sync_and_build_warm_tools_delta(
                     checkout.entry().mcp_handle.as_ref(),
                     &checkout.entry().declared_tools,
-                    &req.client_tools,
+                    &req,
                     &checkout.entry().tool_nonce,
                     &mut spill_store,
                 );
@@ -1197,7 +1197,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     let tools_delta = sync_and_build_warm_tools_delta(
         guard.mcp_handle(),
         &record.declared_tools,
-        &req.client_tools,
+        req,
         &record.tool_nonce,
         spill_store,
     );

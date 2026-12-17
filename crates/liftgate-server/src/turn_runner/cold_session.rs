@@ -84,6 +84,8 @@ impl<'a> ColdSessionPlan<'a> {
             )
         };
 
+        let initial_tools_spill =
+            with_tool_choice(initial_tools_spill, mcp_session_handle.as_deref(), req);
         let outbound = crate::provider_runtime::retain_outbound_media(
             req.render_message_slice_for_outbound(messages, 0, harness),
             optimization,

@@ -241,11 +241,8 @@ impl ToolPolicy {
     }
 
     pub(super) fn requires_call(&self) -> bool {
-        self.0.as_ref().is_some_and(|rules| {
-            matches!(
-                rules.choice,
-                ClientToolChoice::Required | ClientToolChoice::Named(_)
-            )
-        })
+        self.0
+            .as_deref()
+            .is_some_and(ToolCallConstraints::requires_call)
     }
 }
