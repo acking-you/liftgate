@@ -4,7 +4,10 @@ use liftgate_types::{
     config::{GatewayEndpoint, is_endpoint_local_keyword},
     error::ValidationError,
 };
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{self, MapAccess, Visitor},
+};
 use thiserror::Error;
 
 const MAX_PROFILES: usize = 64;
@@ -26,9 +29,46 @@ impl fmt::Debug for Profile {
 }
 
 /// A credential belongs to one exact scheme/host/port. Aliases never move it to another origin.
-#[derive(Clone, Default, Debug, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 #[serde(transparent)]
 pub struct Profiles(BTreeMap<String, Profile>);
+
+// Do not deserialize into a BTreeMap first. That would silently overwrite
+// duplicate credentials and allocate all entries before checking the limit.
+impl<'de> Deserialize<'de> for Profiles {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SavedProfiles;
+
+        impl<'de> Visitor<'de> for SavedProfiles {
+            type Value = Profiles;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map of saved Liftgate gateways")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Profiles, M::Error> {
+                let mut profiles = Profiles::default();
+                while let Some(name) = map.next_key::<String>()? {
+                    if profiles.0.len() >= MAX_PROFILES {
+                        return Err(de::Error::custom(ProfileError::Full));
+                    }
+                    let profile = map.next_value::<Profile>()?;
+                    if name != profile.endpoint.base_url() && !valid_alias(&name) {
+                        return Err(de::Error::custom(ProfileError::Name));
+                    }
+                    if profiles.named(&name).is_some()
+                        || profiles.by_endpoint(&profile.endpoint).is_some()
+                    {
+                        return Err(de::Error::custom("duplicate remote name or endpoint"));
+                    }
+                    profiles.0.insert(name, profile);
+                }
+                Ok(profiles)
+            }
+        }
+
+        deserializer.deserialize_map(SavedProfiles)
+    }
+}
 
 #[derive(Debug, Error)]
 pub enum ProfileError {
@@ -184,14 +224,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn device_credentials_follow_the_exact_origin_across_alias_changes() -> Result<(), ProfileError>
-    {
+    fn device_credentials_follow_the_exact_origin_across_alias_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
         let mut profiles = Profiles::default();
         let saved = Profile {
             endpoint: parse_endpoint("192.0.2.7")?,
             credential: Some("fixture".to_owned()),
         };
+        profiles.save(None, saved.clone())?;
+        let mut profiles: Profiles = serde_json::from_slice(&serde_json::to_vec(&profiles)?)?;
         profiles.save(Some("sg"), saved.clone())?;
+        let encoded = serde_json::to_string(&saved)?;
+        for key in ["use", "8787", "https://192.0.2.8"] {
+            assert!(
+                serde_json::from_str::<Profiles>(&format!(r#"{{"{key}":{encoded}}}"#)).is_err()
+            );
+        }
+        for duplicate in ["sg", "other"] {
+            let invalid = format!(r#"{{"sg":{encoded},"{duplicate}":{encoded}}}"#);
+            assert!(serde_json::from_str::<Profiles>(&invalid).is_err());
+        }
+        let mut limit = serde_json::Map::new();
+        for n in 0..=MAX_PROFILES {
+            limit.insert(
+                format!("g{n}"),
+                serde_json::json!({"endpoint":format!("https://r{n}.example.org")}),
+            );
+        }
+        assert!(serde_json::from_value::<Profiles>(limit.into()).is_err());
         for raw in [
             "sg",
             "192.0.2.7",

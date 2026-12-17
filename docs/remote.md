@@ -136,6 +136,10 @@ You can start with `lg cc --remote 192.0.2.7`. The hidden prompt pairs the
 terminal and saves the endpoint for reuse without changing the default.
 `lg remote 192.0.2.7` selects it, and `lg remote add sg 192.0.2.7` names it.
 The `--mcp` bridge stays with its original gateway even when the default changes.
+You can save up to 64 gateways. Each address has one entry. Giving an existing
+address a new name keeps its pairing. Names must be unique and cannot be local
+ports or commands such as `use`, `list` or `remove`.
+
 Use `--key-stdin` on `lg remote` for first pairing from a secure input stream.
 Only the revocable device credential is saved in private settings. Each scheme,
 host and port has its own credential. Use `lg remote use sg` to pair again

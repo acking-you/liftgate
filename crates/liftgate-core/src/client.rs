@@ -17,6 +17,8 @@ use tokio::time::{Instant, timeout_at};
 
 use crate::error::{CliError, GatewayTransportError};
 
+mod framing;
+
 const MAX_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SSE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 /// How long an ordinary control-plane request may take.
@@ -66,6 +68,14 @@ impl std::fmt::Debug for GatewayClient {
     }
 }
 
+/// A device credential is valid only on a verified dashboard. Likewise, a
+/// legacy gateway key (including a machine sign-in key) is never a TLS bearer.
+pub(crate) fn accepts_gateway_key(endpoint: &GatewayEndpoint, key: &str) -> bool {
+    !key.is_empty()
+        && !key.contains(['\r', '\n'])
+        && endpoint.is_https() == liftgate_web_access::is_device_token(key)
+}
+
 impl GatewayClient {
     #[must_use]
     pub fn new(listen: SocketAddr, api_key: Option<String>) -> Self {
@@ -76,8 +86,7 @@ impl GatewayClient {
     pub fn from_endpoint(endpoint: GatewayEndpoint, api_key: Option<String>) -> Self {
         let clean_key = api_key
             .map(|k| k.trim().to_owned())
-            .filter(|k| !k.is_empty())
-            .filter(|k| endpoint.is_https() || !liftgate_web_access::is_device_token(k));
+            .filter(|k| accepts_gateway_key(&endpoint, k));
         Self {
             endpoint,
             api_key: clean_key,
@@ -143,11 +152,7 @@ impl GatewayClient {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_get(&path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         let parsed: DiscoveredModelList = serde_json::from_slice(&body)
             .map_err(|source| CliError::GatewayBadJson { url, source })?;
@@ -192,11 +197,7 @@ impl GatewayClient {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_get(&path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         let _: serde::de::IgnoredAny = serde_json::from_slice(&body)
             .map_err(|source| CliError::GatewayBadJson { url, source })?;
@@ -255,11 +256,7 @@ impl GatewayClient {
             });
         }
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         serde_json::from_slice(&body).map_err(|source| CliError::GatewayBadJson { url, source })
     }
@@ -270,11 +267,7 @@ impl GatewayClient {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_request("POST", &path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         let parsed: CloseSessionResponse = serde_json::from_slice(&body)
             .map_err(|source| CliError::GatewayBadJson { url, source })?;
@@ -295,11 +288,7 @@ impl GatewayClient {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_request("POST", path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         let parsed: VisionOffloadResponse = serde_json::from_slice(&body)
             .map_err(|source| CliError::GatewayBadJson { url, source })?;
@@ -320,11 +309,7 @@ impl GatewayClient {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_request("POST", path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         let parsed: McpToolBridgeResponse = serde_json::from_slice(&body)
             .map_err(|source| CliError::GatewayBadJson { url, source })?;
@@ -351,11 +336,7 @@ impl GatewayClient {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_request("POST", path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         Ok(body)
     }
@@ -401,11 +382,7 @@ impl GatewayClient {
         }
         match serde_json::from_slice::<ProviderProbeFailure>(&body) {
             Ok(failure) if status == 502 => Ok(Err(failure)),
-            _ => Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            }),
+            _ => Err(CliError::gateway_http_status(url, status)),
         }
     }
 
@@ -424,11 +401,10 @@ impl GatewayClient {
         match status {
             204 | 404 => Ok(()),
             409 => Err(CliError::AgyMemoryBusy),
-            _ => Err(CliError::GatewayHttpStatus {
-                url: format!("{}{path}", self.base_url()),
+            _ => Err(CliError::gateway_http_status(
+                format!("{}{path}", self.base_url()),
                 status,
-                body: String::new(),
-            }),
+            )),
         }
     }
 
@@ -436,15 +412,11 @@ impl GatewayClient {
         let path = "/api/admin/shutdown";
         let url = format!("{}{path}", self.base_url());
         let headers = [(ADMIN_SHUTDOWN_HEADER, shutdown_token)];
-        let (status, body) = self
+        let (status, _) = self
             .raw_request("POST", path, &headers, Duration::from_secs(3))
             .await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         Ok(())
     }
@@ -489,11 +461,7 @@ impl GatewayClient {
             )
             .await?;
         if !(200..300).contains(&status) {
-            return Err(CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(&body).into_owned(),
-            });
+            return Err(CliError::gateway_http_status(url, status));
         }
         serde_json::from_slice(&body).map_err(|source| CliError::GatewayBadJson { url, source })
     }
@@ -620,11 +588,16 @@ impl GatewayClient {
                 stream.write_all(body_slice).await?;
             }
             let mut raw = Vec::with_capacity(4096);
-            stream
-                .take(MAX_RESPONSE_BYTES)
+            let bytes = stream
+                .take(MAX_RESPONSE_BYTES + 1)
                 .read_to_end(&mut raw)
                 .await?;
-            parse_http_response(&raw)
+            if bytes as u64 > MAX_RESPONSE_BYTES {
+                return Err(GatewayTransportError::ResponseTooLarge {
+                    max_bytes: MAX_RESPONSE_BYTES,
+                });
+            }
+            framing::finish(raw, method)
         };
 
         match timeout_at(deadline, io_fut).await {
@@ -660,65 +633,6 @@ pub fn percent_encode_query_component(input: &str) -> String {
         }
     }
     out
-}
-
-fn parse_http_response(raw: &[u8]) -> Result<(u16, Vec<u8>), GatewayTransportError> {
-    let Some(header_end) = find_double_crlf(raw) else {
-        return Err(GatewayTransportError::IncompleteHeaders);
-    };
-    let header_bytes = raw.get(..header_end).unwrap_or_default();
-    let body_bytes = raw.get(header_end + 4..).unwrap_or_default();
-    let header_str =
-        std::str::from_utf8(header_bytes).map_err(|_| GatewayTransportError::NonUtf8Headers)?;
-
-    let mut lines = header_str.split("\r\n");
-    let status_line = lines
-        .next()
-        .ok_or(GatewayTransportError::MissingStatusLine)?;
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or(GatewayTransportError::InvalidStatusCode)?;
-
-    let is_chunked = lines.any(|line| {
-        line.split_once(':').is_some_and(|(k, v)| {
-            k.trim().eq_ignore_ascii_case("transfer-encoding")
-                && v.to_ascii_lowercase().contains("chunked")
-        })
-    });
-
-    let decoded_body = if is_chunked {
-        decode_chunked_body(body_bytes)?
-    } else {
-        body_bytes.to_vec()
-    };
-    Ok((status_code, decoded_body))
-}
-
-fn find_double_crlf(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
-}
-
-fn decode_chunked_body(mut rest: &[u8]) -> Result<Vec<u8>, GatewayTransportError> {
-    let mut out = Vec::new();
-    while let Some(crlf) = rest.windows(2).position(|w| w == b"\r\n") {
-        let size_line = std::str::from_utf8(rest.get(..crlf).unwrap_or_default())
-            .map_err(|_| GatewayTransportError::InvalidChunkHeader)?;
-        let hex_part = size_line.split(';').next().unwrap_or_default().trim();
-        let chunk_len = usize::from_str_radix(hex_part, 16)
-            .map_err(|_| GatewayTransportError::InvalidChunkLength)?;
-        rest = rest.get(crlf + 2..).unwrap_or_default();
-        if chunk_len == 0 {
-            break;
-        }
-        let Some(chunk_data) = rest.get(..chunk_len) else {
-            return Err(GatewayTransportError::TruncatedChunk);
-        };
-        out.extend_from_slice(chunk_data);
-        rest = rest.get(chunk_len + 2..).unwrap_or_default();
-    }
-    Ok(out)
 }
 
 /// How much of an event stream is read at a time.
@@ -811,79 +725,49 @@ impl IncrementalSseDecoder {
         }
         self.raw_buf.extend_from_slice(incoming);
 
+        let unreachable = |source| CliError::GatewayUnreachable {
+            url: url.to_owned(),
+            source,
+        };
         if !self.headers_parsed {
-            let Some(hdr_end) = find_double_crlf(&self.raw_buf) else {
+            let Some(head) = framing::head(&self.raw_buf).map_err(unreachable)? else {
                 return Ok(SseFeedOutcome::Continue(Vec::new()));
             };
-            let header_bytes = self.raw_buf.get(..hdr_end).unwrap_or_default();
-            let header_str =
-                std::str::from_utf8(header_bytes).map_err(|_| CliError::GatewayUnreachable {
-                    url: url.to_owned(),
-                    source: GatewayTransportError::NonUtf8Headers,
-                })?;
-            let mut lines = header_str.split("\r\n");
-            let status = lines
-                .next()
-                .and_then(|l| l.split_whitespace().nth(1))
-                .and_then(|s| s.parse::<u16>().ok())
-                .unwrap_or(0);
-            self.is_chunked = lines.any(|line| {
-                line.split_once(':').is_some_and(|(k, v)| {
-                    k.trim().eq_ignore_ascii_case("transfer-encoding")
-                        && v.to_ascii_lowercase().contains("chunked")
-                })
-            });
-            self.raw_buf.drain(..hdr_end + 4);
-            self.headers_parsed = true;
-            if !(200..300).contains(&status) {
-                return Err(CliError::GatewayHttpStatus {
-                    url: url.to_owned(),
-                    status,
-                    body: String::from_utf8_lossy(&self.raw_buf).into_owned(),
-                });
+            if !(200..300).contains(&head.status) {
+                return Err(CliError::gateway_http_status(url.to_owned(), head.status));
             }
+            self.is_chunked = head.chunked;
+            self.raw_buf.drain(..head.body_start);
+            self.headers_parsed = true;
         }
 
         let mut reached_eof = false;
         if self.is_chunked {
-            while let Some(crlf) = self.raw_buf.windows(2).position(|w| w == b"\r\n") {
-                let size_str = std::str::from_utf8(self.raw_buf.get(..crlf).unwrap_or_default())
-                    .map_err(|_| CliError::GatewayUnreachable {
-                        url: url.to_owned(),
-                        source: GatewayTransportError::InvalidChunkHeader,
-                    })?;
-                let hex_part = size_str.split(';').next().unwrap_or_default().trim();
-                let chunk_len = usize::from_str_radix(hex_part, 16).map_err(|_| {
-                    CliError::GatewayUnreachable {
-                        url: url.to_owned(),
-                        source: GatewayTransportError::InvalidChunkLength,
+            let mut consumed = 0;
+            while let Some(rest) = self.raw_buf.get(consumed..) {
+                match framing::chunk(rest).map_err(unreachable)? {
+                    framing::Chunk::Incomplete => break,
+                    framing::Chunk::End => {
+                        reached_eof = true;
+                        consumed = self.raw_buf.len();
+                        break;
                     }
-                })?;
-                if chunk_len == 0 {
-                    reached_eof = true;
-                    self.raw_buf.clear();
-                    break;
+                    framing::Chunk::Data(range) => {
+                        if self.sse_buf.len().saturating_add(range.len()) > MAX_SSE_BUFFER_BYTES {
+                            return Err(unreachable(GatewayTransportError::SseBufferExceeded {
+                                max_bytes: MAX_SSE_BUFFER_BYTES,
+                            }));
+                        }
+                        consumed += range.end + 2;
+                        self.sse_buf.extend_from_slice(
+                            rest.get(range).ok_or_else(|| {
+                                unreachable(GatewayTransportError::TruncatedChunk)
+                            })?,
+                        );
+                    }
                 }
-                let needed = crlf
-                    .saturating_add(2)
-                    .saturating_add(chunk_len)
-                    .saturating_add(2);
-                if self.raw_buf.len() < needed {
-                    break;
-                }
-                if self.sse_buf.len().saturating_add(chunk_len) > MAX_SSE_BUFFER_BYTES {
-                    return Err(CliError::GatewayUnreachable {
-                        url: url.to_owned(),
-                        source: GatewayTransportError::SseBufferExceeded {
-                            max_bytes: MAX_SSE_BUFFER_BYTES,
-                        },
-                    });
-                }
-                if let Some(payload) = self.raw_buf.get(crlf + 2..crlf + 2 + chunk_len) {
-                    self.sse_buf.extend_from_slice(payload);
-                }
-                self.raw_buf.drain(..needed);
             }
+            self.raw_buf.drain(..consumed);
         } else {
             if self.sse_buf.len().saturating_add(self.raw_buf.len()) > MAX_SSE_BUFFER_BYTES {
                 return Err(CliError::GatewayUnreachable {
@@ -948,4 +832,52 @@ fn parse_sse_frame(frame: &str) -> Option<SseFrame> {
         event: event_type.to_owned(),
         data: data_lines.join("\n"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::{LiftgateSettings, resolve_effective_target_mode};
+
+    #[test]
+    fn only_matching_credentials_reach_the_gateway_and_none_reach_diagnostics()
+    -> Result<(), CliError> {
+        let legacy = "fixture-api-key";
+        let device = format!("lgc_{}", "a".repeat(43));
+        for (address, valid, invalid) in [
+            ("https://example.org", device.as_str(), legacy),
+            ("http://127.0.0.1:8787", legacy, device.as_str()),
+        ] {
+            let endpoint = GatewayEndpoint::try_new(address)?;
+            let mut settings = LiftgateSettings {
+                remote_endpoint: Some(endpoint.clone()),
+                remote_api_key: Some(valid.to_owned()),
+                ..LiftgateSettings::default()
+            };
+            let resolve =
+                |s: &LiftgateSettings| resolve_effective_target_mode(None, Some(address), None, s);
+            let target = resolve(&settings)?;
+            let client = GatewayClient::from_endpoint(endpoint.clone(), Some(valid.to_owned()));
+            assert_eq!(client.api_key.as_deref(), Some(valid));
+            assert!(!format!("{target:?} {settings:?} {client:?}").contains(valid));
+            settings.remote_api_key = Some(invalid.to_owned());
+            assert!(matches!(resolve(&settings), Err(CliError::RemoteKeyOption)));
+            assert!(
+                GatewayClient::from_endpoint(endpoint, Some(invalid.to_owned()))
+                    .api_key
+                    .is_none()
+            );
+        }
+        let mut decoder = IncrementalSseDecoder::new();
+        let response = format!("HTTP/1.1 401 Unauthorized\r\n\r\n{device}");
+        let err = decoder
+            .push_bytes(response.as_bytes(), "https://example.org/events")
+            .err();
+        assert!(matches!(
+            err,
+            Some(CliError::GatewayHttpStatus { status: 401, .. })
+        ));
+        assert!(!format!("{err:?}").contains(&device));
+        Ok(())
+    }
 }

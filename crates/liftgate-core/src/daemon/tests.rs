@@ -37,6 +37,7 @@ fn managed_daemon_api_key_takes_precedence_over_ambient_env_unless_explicitly_ov
         started_at_unix_ms: 1,
         log_file: Path::new("gateway.log").to_path_buf(),
     };
+    assert!(!format!("{daemon:?}").contains("daemon-secret"));
     assert_eq!(
         resolve_client_api_key(None, Some(&daemon), listen).as_deref(),
         Some("daemon-secret")

@@ -42,7 +42,7 @@ use crate::state::{
 
 const MAX_LOG_TAIL_READ_BYTES: u64 = 256 * 1024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ActiveGatewayTarget {
     pub client: GatewayClient,
     pub dashboard_url: String,
@@ -53,6 +53,15 @@ pub struct ActiveGatewayTarget {
     pub route_spec: Option<String>,
     /// The launch scope a launcher gives the harness it starts: `<harness>/<launch id>`.
     pub launch: Option<String>,
+}
+
+impl std::fmt::Debug for ActiveGatewayTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActiveGatewayTarget")
+            .field("client", &self.client)
+            .field("is_remote", &self.is_remote)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ActiveGatewayTarget {

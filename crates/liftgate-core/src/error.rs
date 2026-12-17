@@ -244,6 +244,12 @@ pub enum GatewayTransportError {
     #[error("invalid HTTP status code")]
     InvalidStatusCode,
 
+    #[error("invalid or mismatched HTTP content length")]
+    ContentLength,
+
+    #[error("HTTP response exceeded {max_bytes} bytes")]
+    ResponseTooLarge { max_bytes: u64 },
+
     #[error("invalid HTTP chunk header")]
     InvalidChunkHeader,
 
@@ -696,10 +702,11 @@ pub enum CliError {
         endpoint: String,
     },
 
-    #[error("gateway request `{url}` failed with HTTP {status}: {body}")]
+    #[error("gateway request `{url}` failed with HTTP {status}")]
     GatewayHttpStatus {
         url: String,
         status: u16,
+        /// Kept for source compatibility. Unstructured HTTP bodies are never included.
         body: String,
     },
 
@@ -876,6 +883,17 @@ pub enum CliError {
 }
 
 impl CliError {
+    /// Proxies and remote peers can echo credentials in their responses. Use
+    /// typed failures where available and keep all other bodies off the CLI.
+    #[must_use]
+    pub fn gateway_http_status(url: String, status: u16) -> Self {
+        Self::GatewayHttpStatus {
+            url,
+            status,
+            body: String::new(),
+        }
+    }
+
     /// Formats this error together with its full [`std::error::Error::source`] chain.
     #[must_use]
     pub fn display_chain(&self) -> String {

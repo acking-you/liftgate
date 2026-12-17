@@ -449,7 +449,7 @@ fn map_ledger_error(err: LedgerError) -> CliError {
 }
 
 /// Persistent user-level preferences stored at `~/.liftgate/settings.json`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LiftgateSettings {
     /// Forced outbound proxy URL injected into `agy` subprocesses (`None` = no proxy by default).
     #[serde(default)]
@@ -512,6 +512,16 @@ pub struct LiftgateSettings {
     /// Forward-compatible unknown keys preserved across versions.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl std::fmt::Debug for LiftgateSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiftgateSettings")
+            .field("target_mode", &self.target_mode)
+            .field("remote_endpoint", &self.remote_endpoint)
+            .field("remotes", &self.remotes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for LiftgateSettings {
@@ -599,7 +609,7 @@ impl LiftgateSettings {
 }
 
 /// Effective gateway routing target after combining CLI flags, environment variables, and `settings.json`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum EffectiveTargetMode {
     Local {
         explicit_listen: Option<SocketAddr>,
@@ -608,6 +618,20 @@ pub enum EffectiveTargetMode {
         endpoint: GatewayEndpoint,
         api_key: Option<String>,
     },
+}
+
+impl std::fmt::Debug for EffectiveTargetMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local { explicit_listen } => {
+                f.debug_tuple("Local").field(explicit_listen).finish()
+            }
+            Self::Remote { endpoint, .. } => f
+                .debug_struct("Remote")
+                .field("endpoint", endpoint)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Resolves whether a command targets a local gateway (`--listen` / `daemon.json`) or a remote
@@ -664,11 +688,6 @@ pub fn resolve_effective_target_mode(
         });
         // A session may launch its own lg commands. Never pass its device token
         // on to another origin through the inherited environment.
-        if endpoint.is_https()
-            && explicit_api_key.is_some_and(|key| !liftgate_web_access::is_device_token(key))
-        {
-            return Err(CliError::RemoteKeyOption);
-        }
         let api_key = crate::cli::normalize_optional_api_key(explicit_api_key)
             .or(saved)
             .or_else(|| {
@@ -677,10 +696,9 @@ pub fn resolve_effective_target_mode(
                 }
                 ambient_gateway_api_key().filter(|key| !liftgate_web_access::is_device_token(key))
             });
-        if !endpoint.is_https()
-            && api_key
-                .as_deref()
-                .is_some_and(liftgate_web_access::is_device_token)
+        if api_key
+            .as_deref()
+            .is_some_and(|key| !crate::client::accepts_gateway_key(&endpoint, key))
         {
             return Err(CliError::RemoteKeyOption);
         }
@@ -907,7 +925,7 @@ impl DaemonPhase {
 }
 
 /// Persisted metadata describing a background `liftgate` daemon managed via `~/.liftgate/daemon.json`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DaemonState {
     #[serde(default)]
     pub phase: DaemonPhase,
@@ -973,6 +991,17 @@ pub struct DaemonState {
     pub started_at_unix_ms: u64,
     #[serde(default)]
     pub log_file: PathBuf,
+}
+
+impl std::fmt::Debug for DaemonState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonState")
+            .field("phase", &self.phase)
+            .field("pid", &self.pid)
+            .field("listen", &self.listen)
+            .field("ui_listen", &self.ui_listen)
+            .finish_non_exhaustive()
+    }
 }
 
 impl DaemonState {

@@ -15,3 +15,6 @@ tokio = { workspace = true, features = ["net"] }
 tokio-rustls.workspace = true
 tokio-util.workspace = true
 webpki-roots.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

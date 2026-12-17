@@ -126,11 +126,10 @@ async fn select_profile(
     if args.clear_key || args.api_key.is_some() {
         profile.credential = normalize_optional_api_key(args.api_key.as_deref());
     }
-    if !https
-        && profile
-            .credential
-            .as_deref()
-            .is_some_and(liftgate_web_access::is_device_token)
+    if profile
+        .credential
+        .as_deref()
+        .is_some_and(|key| !crate::client::accepts_gateway_key(&profile.endpoint, key))
     {
         return Err(CliError::RemoteKeyOption);
     }
@@ -303,10 +302,18 @@ pub async fn execute_remote_with_prompt(
     })
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ResolvedUiTarget {
     pub authenticated_url: String,
     pub display_url: String,
+}
+
+impl std::fmt::Debug for ResolvedUiTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedUiTarget")
+            .field("display_url", &self.display_url)
+            .finish_non_exhaustive()
+    }
 }
 
 pub async fn resolve_ui_target(
