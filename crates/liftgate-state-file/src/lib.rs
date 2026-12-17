@@ -118,7 +118,9 @@ pub fn read_json_bounded<T: DeserializeOwned>(
 
 /// Pretty JSON, atomically replacing `path`, readable by its owner only.
 pub fn write_json_private<T: Serialize>(path: &Path, value: &T) -> Result<(), StateFileError> {
-    write_buffered_json(path, |file| serde_json::to_writer_pretty(file, value))
+    write_buffered_json(path, u64::MAX, |file| {
+        serde_json::to_writer_pretty(file, value)
+    })
 }
 
 /// Compact machine-managed JSON. Stream directly into the private temp file so
@@ -127,11 +129,12 @@ pub fn write_compact_json_private<T: Serialize>(
     path: &Path,
     value: &T,
 ) -> Result<(), StateFileError> {
-    write_buffered_json(path, |file| serde_json::to_writer(file, value))
+    write_buffered_json(path, u64::MAX, |file| serde_json::to_writer(file, value))
 }
 
 fn write_buffered_json(
     path: &Path,
+    max_bytes: u64,
     encode: impl FnOnce(&mut BufWriter<&fs::File>) -> serde_json::Result<()>,
 ) -> Result<(), StateFileError> {
     replace_private(path, |file| {
@@ -149,7 +152,22 @@ fn write_buffered_json(
         writer
             .write_all(b"\n")
             .and_then(|()| writer.flush())
-            .map_err(|source| write_error(path, source))
+            .map_err(|source| write_error(path, source))?;
+        // Include indentation and the trailing newline. Never replace a valid
+        // file with one the next bounded reader would have to reject.
+        if max_bytes != u64::MAX
+            && file
+                .metadata()
+                .map_err(|source| write_error(path, source))?
+                .len()
+                > max_bytes
+        {
+            return Err(StateFileError::TooLarge {
+                path: path.to_owned(),
+                max_bytes,
+            });
+        }
+        Ok(())
     })
 }
 
@@ -167,7 +185,7 @@ where
     update_json_private_bounded(path, u64::MAX, edit)
 }
 
-/// As [`update_json_private`], with an upper bound on the existing file.
+/// As [`update_json_private`], with an upper bound on both the existing file and its replacement.
 pub fn update_json_private_bounded<T, E>(
     path: &Path,
     max_bytes: u64,
@@ -196,7 +214,9 @@ where
     lock.lock().map_err(lock_error)?;
     let mut value = read_json_bounded(path, max_bytes)?.unwrap_or_default();
     edit(&mut value)?;
-    write_json_private(path, &value)?;
+    write_buffered_json(path, max_bytes, |file| {
+        serde_json::to_writer_pretty(file, &value)
+    })?;
     Ok(value)
 }
 
@@ -344,7 +364,14 @@ mod tests {
             Err(StateFileError::Corrupt { .. })
         ));
         write_json_private(&path, &1234_u32).unwrap();
-        // "1234\n": five bytes.
+        // "1234\n": five bytes. Reject an oversized replacement before rename.
+        assert!(matches!(
+            update_json_private_bounded::<u32, StateFileError>(&path, 5, |value| {
+                *value = 12_345;
+                Ok(())
+            }),
+            Err(StateFileError::TooLarge { max_bytes: 5, .. })
+        ));
         assert_eq!(read_json_bounded::<u32>(&path, 5).unwrap(), Some(1234));
         assert!(matches!(
             read_json_bounded::<u32>(&path, 4),

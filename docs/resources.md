@@ -22,6 +22,9 @@ lg resources reset
   `resources.json` in the state directory (normally `~/.liftgate`), then automatic
   sizing. The environment layer reads `LIFTGATE_LOW_MEMORY`, `LIFTGATE_QUOTA_WARMUP`
   (both 1 or 0), `GOMEMLIMIT` and `GOMAXPROCS`.
+- The saved file is limited to 64 KiB. An edit that exceeds this limit leaves
+  the original file intact. Editing or resetting known settings preserves fields
+  written by newer versions.
 - `lg resources --json` returns the running service as `active` and a preview for
   the same service as `next`. Each includes machine capacity, automatic defaults,
   overrides by source and effective values. Without a managed daemon the preview

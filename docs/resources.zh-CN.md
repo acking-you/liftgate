@@ -13,6 +13,7 @@ lg resources reset
 - 第一条查看本机。第二条通过已配对的远端读取服务端实际设置。远端写入请使用已登录的面板或登录服务器后运行本机命令。
 - 保存只影响下次启动，正在进行的请求会继续。空闲时用原来的方式重启网关。普通后台服务使用 `lg restart`，systemd 服务使用 `sudo systemctl restart liftgate`。改动 systemd 单元文件后先执行 `sudo systemctl daemon-reload`。
 - 优先级从高到低依次为启动参数、环境变量、`~/.liftgate/resources.json` 的手动设置、自动值。非默认状态目录也会使用该目录内的 `resources.json`。环境变量包括 `LIFTGATE_LOW_MEMORY`、`LIFTGATE_QUOTA_WARMUP`（均为 1 或 0）、`GOMEMLIMIT`、`GOMAXPROCS`。
+- 保存的配置文件上限为 64 KiB，超限时原文件保持不变。编辑或重置当前版本支持的设置时，会保留较新版本写入的其他字段。
 - `lg resources --json` 中的 `active` 是运行中的服务，`next` 是在相同服务环境里重启后的预估结果。两者都包含机器规格、自动值、各层覆盖和最终结果。没有托管服务时按当前进程估算。重启时重新读取硬件和服务上限。
 
 ## 自动值

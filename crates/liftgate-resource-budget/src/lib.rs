@@ -16,8 +16,22 @@ pub const FILE: &str = "resources.json";
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
+// Keep newer settings across a downgrade or an edit from an older CLI.
+// Unknown values stay on disk and never enter the dashboard or runtime budget.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct StoredOverrides {
+    #[serde(flatten)]
+    known: Overrides,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
 pub fn read(root: &Path) -> Result<Overrides, BudgetError> {
-    Ok(read_json_bounded(&root.join(FILE), MAX_CONFIG_BYTES)?.unwrap_or_default())
+    Ok(
+        read_json_bounded::<StoredOverrides>(&root.join(FILE), MAX_CONFIG_BYTES)?
+            .unwrap_or_default()
+            .known,
+    )
 }
 
 /// Validate the whole edit before writing any fields. A reset removes the
@@ -27,19 +41,24 @@ pub fn edit(
     baseline: &Report,
     change: impl FnOnce(&mut Overrides) -> Result<(), BudgetError>,
 ) -> Result<Report, BudgetError> {
-    let saved = update_json_private_bounded(&root.join(FILE), MAX_CONFIG_BYTES, |saved| {
-        change(saved)?;
-        baseline.with_saved(*saved)?;
-        // Reject a saved value that will break startup once a temporary override is removed.
-        Report::resolve(
-            baseline.machine,
-            *saved,
-            Overrides::default(),
-            Overrides::default(),
-        )?;
-        Ok::<_, BudgetError>(())
-    })?;
-    baseline.with_saved(saved)
+    let saved = update_json_private_bounded(
+        &root.join(FILE),
+        MAX_CONFIG_BYTES,
+        |stored: &mut StoredOverrides| {
+            let saved = &mut stored.known;
+            change(saved)?;
+            baseline.with_saved(*saved)?;
+            // Reject a saved value that will break startup once a temporary override is removed.
+            Report::resolve(
+                baseline.machine,
+                *saved,
+                Overrides::default(),
+                Overrides::default(),
+            )?;
+            Ok::<_, BudgetError>(())
+        },
+    )?;
+    baseline.with_saved(saved.known)
 }
 
 fn env_bool(key: &str) -> Option<bool> {
@@ -305,6 +324,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(active.effective.max_active_turns, 1);
+        let future = serde_json::json!({"next_version": {"limit": 42}});
+        liftgate_state_file::write_json_private(&root.join(FILE), &future).unwrap();
         let first = edit(&root, &active, |saved| {
             saved.set("max_stored_responses", Some("8"))?;
             saved.set("max_active_turns", Some("2"))
@@ -344,6 +365,14 @@ mod tests {
         assert!(moved.effective.max_active_turns > 1);
         assert_eq!(moved.effective.max_stored_responses, 8);
         assert_eq!(moved.saved.max_active_turns, None);
+        edit(&root, &active, |saved| {
+            *saved = Overrides::default();
+            Ok(())
+        })
+        .unwrap();
+        let preserved =
+            read_json_bounded::<serde_json::Value>(&root.join(FILE), MAX_CONFIG_BYTES).unwrap();
+        assert_eq!(preserved, Some(future));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
