@@ -338,6 +338,23 @@ pub fn update_probed_version(
     }
 }
 
+/// Show installed paths and in-process versions without launching any tools.
+#[must_use]
+pub fn targets_without_probes(
+    lg: ProbedTargetInfo,
+    agy: ProbedTargetInfo,
+) -> [ProbedTargetInfo; AutoUpdateTarget::ALL.len()] {
+    let mut targets = AutoUpdateTarget::ALL.map(|target| ProbedTargetInfo {
+        binary_path: resolve_harness_for_target(target)
+            .map(|resolved| resolved.program.display().to_string()),
+        installed_version: None,
+    });
+    let [local, provider, ..] = &mut targets;
+    *local = lg;
+    *provider = agy;
+    targets
+}
+
 /// Probes `lg`, `agy`, and all 6 coding harnesses concurrently.
 pub async fn probe_all_targets_concurrently<F>(
     lg_info: ProbedTargetInfo,
@@ -396,6 +413,12 @@ pub trait FleetUpdateBackend: Send + Sync {
     /// The gateway's default outbound proxy, which harness updaters download through.
     fn default_proxy(&self) -> Option<ProxyUrl> {
         None
+    }
+
+    /// Whether passive version discovery and unattended CLI updates may
+    /// start external processes. Manual checks remain a separate operation.
+    fn background_version_probes(&self) -> bool {
+        true
     }
 
     /// Probes `lg` and `agy` binary paths and installed versions.
@@ -497,8 +520,11 @@ impl Fleet {
             // Installed versions are read once, even while the gateway is busy, so the
             // dashboard shows them before the first idle sweep.
             let (lg, agy) = backend.probe_lg_and_agy(switches).await;
-            self.probed =
-                probe_all_targets_concurrently(lg, async { agy }, backend.child_supervisor()).await;
+            self.probed = if backend.background_version_probes() {
+                probe_all_targets_concurrently(lg, async { agy }, backend.child_supervisor()).await
+            } else {
+                targets_without_probes(lg, agy)
+            };
             self.initialized = true;
             publish_backend_summary(
                 backend,
@@ -555,6 +581,23 @@ impl Fleet {
             let proxy = backend.default_proxy();
             let (result, respawn_exe) = match target {
                 AutoUpdateTarget::Liftgate => backend.run_idle_lg_pass(opts, &stop_rx).await,
+                _ if !backend.background_version_probes() => {
+                    let known = probed
+                        .get(target_slot_index(target))
+                        .and_then(|info| info.installed_version.clone());
+                    (
+                        SingleTargetRunResult {
+                            target,
+                            status: AutoUpdateLastOutcome::Skipped,
+                            previous_version: known.clone(),
+                            current_version: known,
+                            latest_version: None,
+                            note: "Background version probes are off in resource settings"
+                                .to_owned(),
+                        },
+                        None,
+                    )
+                }
                 AutoUpdateTarget::Agy => (backend.run_idle_agy_pass(opts).await, None),
                 AutoUpdateTarget::Codex
                 | AutoUpdateTarget::Claude

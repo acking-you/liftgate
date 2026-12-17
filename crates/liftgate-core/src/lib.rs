@@ -8,6 +8,7 @@
 pub mod agy_manager;
 pub mod auto_update;
 pub use liftgate_cli_args as cli;
+pub use liftgate_web_access::{rotate_key as rotate_web_key, show_key as show_web_key};
 pub mod client;
 pub mod config_sync;
 pub mod daemon;
@@ -16,6 +17,7 @@ pub mod error;
 pub use liftgate_display_format as format;
 pub mod harness;
 pub mod provider_cmd;
+pub mod resources;
 pub mod serve;
 pub mod state;
 pub mod terminal;

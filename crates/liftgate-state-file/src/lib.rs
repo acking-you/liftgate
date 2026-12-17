@@ -127,6 +127,53 @@ pub fn write_json_private<T: Serialize>(path: &Path, value: &T) -> Result<(), St
     write_private(path, &bytes)
 }
 
+/// Serialize updates across independent CLI and dashboard writers. The lock
+/// lives beside the file because each successful write replaces its inode.
+/// Keep the closure short and synchronous. Never prompt or wait for network I/O here.
+pub fn update_json_private<T, E>(
+    path: &Path,
+    edit: impl FnOnce(&mut T) -> Result<(), E>,
+) -> Result<T, E>
+where
+    T: DeserializeOwned + Serialize + Default,
+    E: From<StateFileError>,
+{
+    update_json_private_bounded(path, u64::MAX, edit)
+}
+
+/// As [`update_json_private`], with an upper bound on the existing file.
+pub fn update_json_private_bounded<T, E>(
+    path: &Path,
+    max_bytes: u64,
+    edit: impl FnOnce(&mut T) -> Result<(), E>,
+) -> Result<T, E>
+where
+    T: DeserializeOwned + Serialize + Default,
+    E: From<StateFileError>,
+{
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_private_dir_all(dir)?;
+    }
+    let lock_path = path.with_added_extension("lock");
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let lock_error = |source| StateFileError::Write {
+        path: lock_path.clone(),
+        source,
+    };
+    let lock = opts.open(&lock_path).map_err(lock_error)?;
+    lock.lock().map_err(lock_error)?;
+    let mut value = read_json_bounded(path, max_bytes)?.unwrap_or_default();
+    edit(&mut value)?;
+    write_json_private(path, &value)?;
+    Ok(value)
+}
+
 /// Removes `path`; a missing file is fine.
 pub fn remove_if_exists(path: &Path) -> Result<(), StateFileError> {
     match fs::remove_file(path) {
@@ -215,7 +262,24 @@ mod tests {
             let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    update_json_private::<u32, StateFileError>(&path, |current| {
+                        *current += 1;
+                        Ok(())
+                    })
+                    .unwrap();
+                });
+            }
+        });
+        assert_eq!(read_json_strict::<u32>(&path).unwrap(), Some(11));
         fs::write(&path, b"{not json").unwrap();
+        assert!(matches!(
+            update_json_private::<u32, StateFileError>(&path, |_| Ok(())),
+            Err(StateFileError::Corrupt { .. })
+        ));
+        assert_eq!(fs::read(&path).unwrap(), b"{not json");
         assert!(matches!(
             read_json_strict::<u32>(&path),
             Err(StateFileError::Corrupt { .. })
@@ -235,8 +299,15 @@ mod tests {
         remove_if_exists(&path).unwrap();
         assert!(matches!(read_json_bounded::<u32>(&path, 64), Ok(None)));
         remove_if_exists(&path).unwrap();
-        let leftovers = fs::read_dir(dir.join("nested")).unwrap().count();
-        assert_eq!(leftovers, 0, "no temp file stays behind");
+        let leftovers: Vec<_> = fs::read_dir(dir.join("nested"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(
+            leftovers,
+            [path.with_added_extension("lock")],
+            "only the stable lock remains"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 }

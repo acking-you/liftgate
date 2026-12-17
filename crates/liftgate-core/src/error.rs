@@ -306,6 +306,57 @@ pub enum DesktopLaunchError {
 
 #[derive(Debug, Error)]
 pub enum CliError {
+    #[error(transparent)]
+    WebAccess(#[from] liftgate_web_access::AccessError),
+
+    #[error(transparent)]
+    Resources(#[from] liftgate_resource_budget::BudgetError),
+
+    #[error("edit resources on the gateway host, or in its signed-in dashboard")]
+    RemoteResources,
+
+    #[error("cannot encode the resource report")]
+    ResourceJson(#[source] serde_json::Error),
+
+    #[error(transparent)]
+    SettingsFile(#[from] liftgate_state_file::StateFileError),
+
+    #[error("this gateway changed in another terminal. Check `lg remote list` and retry")]
+    RemoteChanged,
+
+    #[error(
+        "a paired gateway needs a private device credential. Launch with `lg cx`, `lg cc` or another lg launcher to keep it out of shared config files"
+    )]
+    PrivateRemoteConfig,
+
+    #[error(transparent)]
+    RemoteProfile(#[from] liftgate_remotes::ProfileError),
+
+    #[error(
+        "pair this computer first with `lg remote {endpoint}` in an interactive terminal, or use `--key-stdin`"
+    )]
+    PairingRequired { endpoint: String },
+
+    #[error("remote gateway returned HTTP {status} during {operation}")]
+    RemoteRegistration {
+        status: u16,
+        operation: &'static str,
+    },
+
+    #[error("this endpoint does not advertise Liftgate remote sign-in over HTTPS")]
+    RemoteSignInUnavailable,
+
+    #[error(
+        "use the hidden prompt or --key-stdin to pair over HTTPS. --api-key is for legacy HTTP gateways"
+    )]
+    RemoteKeyOption,
+
+    #[error("select one remote with `lg remote add NAME ADDRESS` or `lg remote use NAME`")]
+    RemoteSelection,
+
+    #[error("cannot encode device registration")]
+    PairingJson(#[source] serde_json::Error),
+
     #[error("failed to write shell completions")]
     CompletionOutput(#[source] std::io::Error),
 
@@ -485,7 +536,17 @@ pub enum CliError {
     )]
     AgySignInLeaked { id: String },
 
-    #[error("`agy usage` answered neither signed in nor signed out")]
+    #[error(
+        "insufficient memory to start another Antigravity process. Wait for the active turn to finish or use the dashboard to sign in"
+    )]
+    AgyMemoryBusy,
+
+    #[error(
+        "Antigravity's multi-process command is disabled by the resource settings. Use `lg agy models` for the live catalog or `lg web` for recorded usage"
+    )]
+    AgyMultiProcess,
+
+    #[error("Antigravity did not confirm whether it is signed in")]
     AgyUsageNoAnswer,
 
     #[error("failed to prepare the agy home `{}`", path.display())]
@@ -843,7 +904,7 @@ impl From<HarnessError> for CliError {
 pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
     match err {
         CliError::AgyBinaryNotFound => Some(format!(
-            "Run `{bin} agy install` to download & install Antigravity CLI automatically, then `{bin} agy login` to sign in."
+            "Run `{bin} agy install`, then open `{bin} up --open` and sign in under Providers."
         )),
         CliError::NoSystemProxyDetected => Some(format!(
             "Set an explicit proxy with `{bin} proxy 7890` (or `{bin} proxy socks5://127.0.0.1:1080`), or clear with `{bin} proxy off`."
@@ -864,7 +925,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
                 ))
             } else {
                 Some(format!(
-                    "Verify the remote Liftgate server is running (`liftgate serve --listen 0.0.0.0:8787`) and reachable, pass `--no-verify` when pre-configuring offline, or switch back to local mode with `{bin} remote local`."
+                    "Check the remote address, certificate and gateway with `{bin} remote list` and `{bin} web`. Use `{bin} remote local` to switch back."
                 ))
             }
         }
@@ -876,6 +937,15 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
         )),
         CliError::DaemonExitedEarly { .. } | CliError::DaemonHealthTimeout { .. } => Some(format!(
             "Inspect `{bin} logs -n 80` and `{bin} doctor` for startup diagnostics."
+        )),
+        CliError::RemoteRegistration { status: 401, .. } => Some(format!(
+            "Check `{bin} web key` on the server. Enter the machine key in the hidden prompt."
+        )),
+        CliError::RemoteRegistration { status: 429, .. } => Some(
+            "Too many attempts. Wait one minute before trying again.".to_owned()
+        ),
+        CliError::GatewayHttpStatus { status: 401, url, .. } if url.starts_with("https://") => Some(format!(
+            "Pair this device again with `{bin} remote use NAME`."
         )),
         CliError::GatewayHttpStatus { status: 401, .. } => Some(format!(
             "Pass `--api-key <key>` or export `AGY_GATEWAY_API_KEY` matching the running gateway (`{bin} status`)."
@@ -1021,7 +1091,7 @@ pub fn recovery_hint_for_error(err: &CliError, bin: &str) -> Option<String> {
             "Run `{bin} provider login {id}`: it signs `{id}` in there, then tests it."
         )),
         CliError::AgySignInUnavailable { .. } | CliError::AgySignInShared { .. } => Some(format!(
-            "Sign in `agy` itself with `{bin} agy login`; `{bin} provider fork agy` adds an instance that shares that sign-in."
+            "Sign in to Antigravity under Providers in `{bin} web`, or run `{bin} agy login` in a terminal."
         )),
         CliError::AgyUsageNoAnswer => Some(
             "Check the network and the proxy `agy` uses, then try again.".to_owned(),

@@ -9,7 +9,7 @@ without the `/v1` prefix, and every client route also answers under
 | --- | --- |
 | `POST /v1/responses` | OpenAI Responses, streamed (SSE) or not |
 | `POST /v1/chat/completions` | [OpenAI Chat Completions](#openai-chat-completions) over Responses, streamed (SSE) or not |
-| `GET /v1/responses/{id}` | a completed response, kept in memory (last 256 by default) |
+| `GET /v1/responses/{id}` | a completed response, kept in memory (16, 64 or 256 by [machine capacity](resources.md)) |
 | `POST /v1/messages` | Anthropic Messages, streamed (SSE) or not |
 | `POST /v1/messages/count_tokens` | Anthropic token count (a local estimate) |
 | `GET /v1/models`, `GET /v1/models/{id}` | the models your Antigravity account can use |
@@ -148,9 +148,31 @@ commits name their author.
 
 ## Authentication
 
-Started without `--api-key`, Liftgate checks nothing; bind it to loopback (the
-default). With `--api-key <key>`, send `Authorization: Bearer <key>` or
-`x-api-key: <key>`; the telemetry routes also accept `?api_key=<key>`.
+Loopback requires no key by default. Other listener addresses require a
+configured API key. For the private API listener set `AGY_GATEWAY_API_KEY` and
+send `Authorization: Bearer <key>` or `x-api-key: <key>`. Keep keys out of URLs.
+
+For public access use [the separate HTTPS dashboard listener](remote.md).
+It accepts the exact configured origin via a trusted TLS proxy. The public
+shell and `GET /api/web/session` allow sign-in. Login and CLI pairing use
+`POST /api/web/login` and `POST /api/web/pair`. Browser sessions use a
+Secure, HttpOnly, SameSite=Strict cookie. Use the dashboard to trust a browser
+for 30 days, sign out or revoke a device. Paired terminals use revocable
+credentials and `POST /api/web/unpair`. Provider sign-in on that listener
+requires an authenticated browser. Local administrative endpoints remain private.
+
+### Resource limits
+
+`GET /api/telemetry/resources` returns `active`, `next` and `restart_required`.
+The [settings reference](resources.md) lists all fields. A same-origin dashboard
+can `PUT` a complete replacement object with `previous` equal to the last
+`next.saved` and `saved` containing only explicit overrides. An empty `saved`
+restores automatic sizing. Writes require the trusted local dashboard origin or
+the verified browser session. A stale snapshot returns `409 resources_changed`,
+invalid combinations return `422 invalid_resources`, and success returns the
+updated status. Restart the service when idle to apply it.
+At capacity, generation requests return HTTP 503 with `gateway_busy` (OpenAI)
+or `overloaded_error` (Messages).
 
 ## OpenAI Responses
 

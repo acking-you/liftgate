@@ -350,10 +350,16 @@ fn specs<B: AcpBackend>(
     specs
 }
 
-fn cleanup<B: AcpBackend>(state: &AppState<B>) {
+async fn cleanup<B: AcpBackend>(state: &AppState<B>) {
+    let limits = liftgate_resource_budget::limits();
+    // Exclude the gap between a cold checkout and registering its first lease.
+    let Some(_turn) = liftgate_resource_budget::Permit::maintenance() else {
+        return;
+    };
+    let age = limits.idle_session_secs.saturating_mul(1_000);
     let reaped = state.pool.reap_expired_idle_sessions_with_pool(
         crate::telemetry::unix_timestamp_ms(),
-        crate::session_pool::DEFAULT_MAX_IDLE_SESSION_AGE_MS,
+        age,
         &state.agy_backends,
     );
     if reaped > 0 {
@@ -362,6 +368,14 @@ fn cleanup<B: AcpBackend>(state: &AppState<B>) {
             "reaped expired idle agy acp sessions"
         );
         state.telemetry.notify_change();
+    }
+    if limits.park_idle_worker
+        && state.pool.idle_and_active_counts() == (0, 0)
+        && state.pool.suspended_count() == 0
+    {
+        for backend in state.agy_backends.backends() {
+            backend.park_if_idle().await;
+        }
     }
 }
 
@@ -473,8 +487,11 @@ pub async fn run<B: AcpBackend>(
     let mut runner = liftgate_task_runner::Runner::default();
     let cleanup_state = state.clone();
     runner.register(CLEANUP, move |_| {
-        cleanup(&cleanup_state);
-        std::future::ready("ok".into())
+        let state = cleanup_state.clone();
+        async move {
+            cleanup(&state).await;
+            "ok".into()
+        }
     });
     let quota_state = state.clone();
     runner.register(QUOTA, move |job| {

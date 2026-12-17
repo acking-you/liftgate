@@ -10,7 +10,8 @@
 
 ```bash
 lg agy install                   # 首次：安装官方 Antigravity CLI（SHA-512 校验）
-lg agy login                     # 首次：登录 Antigravity
+lg up --open                     # 在「Provider」中选择实例并登录
+lg resources                     # 查看自动推荐、当前值和下次启动的值
 lg proxy 7890                    # 可选：让 agy 走代理（默认直连，lg proxy off 恢复）
 
 lg                               # 快捷控制中心
@@ -45,7 +46,9 @@ lg ui                            # Web 监控面板
 lg st                            # 网关健康、会话池、Token 统计
 lg m -i                          # 选择默认的 Antigravity 模型
 lg agy                           # agy 版本、登录、代理与空闲自动更新
-lg remote 10.0.0.8:8787          # 使用远端网关（lg remote local 切回本地）
+lg remote add sg 192.0.2.7       # 首次通过 HTTPS 配对并选中
+lg cc --remote sg                # 仅本次启动选择 sg
+lg remote local                  # 切回本机，保留设备配对
 lg cfg -g                        # 写入持久的 Harness 配置（--uninstall 移除）
 lg upgrade                       # 升级 lg 与 liftgate
 lg down                          # 停止后台网关
@@ -69,7 +72,7 @@ lg down                          # 停止后台网关
   cargo install --path crates/liftgate --locked
   ```
   编译 Release 时若本机装有 **Bun**，`build.rs` 会自动构建 `web/` 并将完整 React 监控面板直接内嵌进 `liftgate` 单二进制中（运行时无需外部 `web/dist` 目录）；未安装 Bun 时所有 API 照常可用，且 `/` 仍提供内置的轻量级实时遥测页面。
-- **Antigravity CLI（`agy`）**：若本机尚未安装 `agy`，直接执行 `lg agy install` 即可自动下载官方包并完成 SHA-512 校验安装，再执行一次 `lg agy login` 完成登录（底层调用官方 `agy acp --login`）。Liftgate 会在 `PATH`、标准安装目录及 `~/.liftgate/settings.json` 中自动定位它，也可通过 `--agy-bin <路径>` 或 `AGY_BIN` 指定。
+- **Antigravity CLI（`agy`）**：若本机尚未安装 `agy`，直接执行 `lg agy install` 即可自动下载官方包并完成 SHA-512 校验安装，再执行 `lg up --open`，在「Provider」中登录实例。终端仍可用 `lg agy login`。Liftgate 会在 `PATH`、标准安装目录及 `~/.liftgate/settings.json` 中自动定位它，也可通过 `--agy-bin <路径>` 或 `AGY_BIN` 指定。
 
 ## 全局服务管理（`lg` / `liftgate` CLI）
 
@@ -81,7 +84,8 @@ lg agy                          # 查看 agy 是否存在、版本、登录状�
 lg agy install                  # 跨平台下载官方 agy 并完成 SHA-512 校验与安装
 lg agy login                    # 调用官方 `agy acp --login` 交互式登录 Google 账号
 lg proxy 7890                   # 为 agy 强制设置代理（默认不设任何代理，`lg proxy off` 恢复直连）
-lg remote 10.0.0.8:8787         # 持久指向远端 Liftgate 网关（支持 `--api-key`；`lg remote local` 切回本地）
+lg remote list                  # 列出已保存的网关
+lg remote use sg                # 切换默认网关
 lg top                          # 打开全屏实时 TUI 监控仪表盘（别名：tui、dash、monitor）
 lg up                           # 后台启动网关与内嵌 Web 监控面板（全称：start）
 lg up --open                    # 后台启动并自动在浏览器打开监控面板
@@ -489,18 +493,23 @@ Liftgate 直接在 `http://127.0.0.1:8787/` 提供实时监控面板（Release �
 | `--max-context-captures` | `AGY_MAX_CONTEXT_CAPTURES` | `200`（`1..=10000`；超出后先删除最旧的捕获） |
 | `--max-context-capture-mib` | `AGY_MAX_CONTEXT_CAPTURE_MIB` | `512`（`16..=65536` MiB，完整上下文捕获的磁盘上限） |
 | `--default-model`（请求未知或通用模型名时使用） | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
-| `--acp-mode`（`auto`、`accept-edits`、`default`、`plan`） | `AGY_ACP_MODE` | `auto` |
+| `--acp-mode`（`auto`、`accept-edits`、`default`、`plan`） | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | 系统临时目录下的独立空目录 |
-| `--api-key`（以 `Authorization: Bearer` 或 `x-api-key` 校验） | `AGY_GATEWAY_API_KEY` | 无，不校验 |
+| `--api-key`（以 `Authorization: Bearer` 或 `x-api-key` 校验） | `AGY_GATEWAY_API_KEY` | 默认回环免密，非回环监听须配置密钥 |
+| `--web-origin` | `LIFTGATE_WEB_ORIGIN` | 默认关闭。配置 HTTPS 地址时需要[反向代理](remote.zh-CN.md) |
 | `--ui-dir` | `AGY_UI_DIR` | 编译期内嵌的 `web/dist` |
-| `--max-idle-sessions` | | `64` |
-| `--max-stored-responses` | | `256` |
+| `--max-idle-sessions` | | [并发数 / 并发数 / 64](resources.zh-CN.md) |
+| `--max-stored-responses` | | [16 / 64 / 256](resources.zh-CN.md) |
 | `--turn-timeout-secs` | 网关单轮请求的总时限，单位为秒 | `1800` |
-| `--max-body-bytes` | | 64 MiB |
-| `--max-line-bytes`（单行 ACP JSON-RPC） | | 96 MiB |
-| `--channel-capacity`（每个流） | | `256` |
+| `--max-body-bytes` | | [4 / 16 / 64 MiB](resources.zh-CN.md) |
+| `--max-line-bytes`（单行 ACP JSON-RPC） | | [12 / 32 / 96 MiB](resources.zh-CN.md) |
+| `--channel-capacity`（每个流） | | [32 / 64 / 256](resources.zh-CN.md) |
 
 日志级别由 `RUST_LOG` 控制（默认 `info`）。`liftgate --help` 输出同样的列表。
+
+## 资源限制
+
+在「会话池 → 会话池设置 → 资源限制」或 `lg resources` 查看当前值和下次启动的值。只填写需要固定的字段，其余字段按机器重新计算。运行 `lg resources set queue_timeout_secs=15` 调整最长等待时间，`lg resources reset queue_timeout_secs` 恢复自动。保存后在空闲时通过原服务管理器重启。详见[完整参数与计算方法](resources.zh-CN.md)。
 
 ## 常见问题
 

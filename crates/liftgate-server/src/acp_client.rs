@@ -63,6 +63,17 @@ pub struct AgyLaunch {
 pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 'static {
     fn available_models(&self) -> Vec<AvailableModel>;
 
+    /// A cold or dead transport needs the small host’s single worker slot.
+    fn needs_worker(&self) -> bool {
+        false
+    }
+
+    /// Releases an idle process while keeping the instance and its catalog.
+    /// The caller holds the small-host turn permit and checked the session pool.
+    fn park_if_idle(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
     /// How this backend starts `agy acp`, reused for `agy usage` quota reads.
     fn agy_launch(&self) -> Option<AgyLaunch> {
         None
@@ -154,6 +165,7 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
     fn process_telemetry(&self, default_model: &str, acp_mode: &str) -> AcpProcessTelemetry {
         AcpProcessTelemetry {
             connected: true,
+            standby: false,
             pid: None,
             binary_path: "mock-acp".to_owned(),
             session_cwd: String::new(),
@@ -188,6 +200,16 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
     fn available_models(&self) -> Vec<AvailableModel> {
         self.as_ref()
             .map_or_else(Vec::new, AcpBackend::available_models)
+    }
+
+    fn needs_worker(&self) -> bool {
+        self.as_ref().is_some_and(AcpBackend::needs_worker)
+    }
+
+    async fn park_if_idle(&self) {
+        if let Some(backend) = self {
+            backend.park_if_idle().await;
+        }
     }
 
     fn agy_launch(&self) -> Option<AgyLaunch> {
@@ -351,6 +373,7 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
             Some(b) => b.process_telemetry(default_model, acp_mode),
             None => AcpProcessTelemetry {
                 connected: false,
+                standby: false,
                 pid: None,
                 binary_path: "not installed".to_owned(),
                 session_cwd: String::new(),
@@ -466,16 +489,40 @@ impl Drop for BinarySwapGuard {
     }
 }
 
-/// Self-healing supervised `agy acp --process-per-session --dangerously-skip-permissions` client over stdio.
+/// Supervised `agy acp` client. Small hosts start the process on first use.
 pub struct LiveAcpClient {
     cfg: LiveAcpConfig,
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
-    generation: std::sync::RwLock<Arc<LiveAcpGeneration>>,
+    generation: std::sync::RwLock<WorkerState>,
+    catalog_probe: tokio::sync::Mutex<Option<CatalogBackoff>>,
+    stopped: std::sync::atomic::AtomicBool,
     respawn_lock: tokio::sync::Mutex<()>,
     models_tx: watch::Sender<Arc<[AvailableModel]>>,
     models_rx: watch::Receiver<Arc<[AvailableModel]>>,
     auto_update_state: Mutex<AutoUpdateTelemetryState>,
+}
+
+#[derive(Clone, Copy)]
+struct CatalogBackoff {
+    until: tokio::time::Instant,
+    class: liftgate_route_graph::ErrorClass,
+}
+
+#[derive(Clone)]
+enum WorkerState {
+    Standby,
+    Offline,
+    Running(Arc<LiveAcpGeneration>),
+}
+
+impl WorkerState {
+    fn active(self) -> Option<Arc<LiveAcpGeneration>> {
+        match self {
+            Self::Running(worker) => Some(worker),
+            Self::Offline | Self::Standby => None,
+        }
+    }
 }
 
 struct LiveAcpGeneration {
@@ -487,6 +534,7 @@ struct LiveAcpGeneration {
 }
 
 struct LiveAcpInner {
+    closed: CancellationToken,
     next_id: AtomicU64,
     stdin_tx: mpsc::Sender<Bytes>,
     abort_tx: mpsc::Sender<AbortCommand>,

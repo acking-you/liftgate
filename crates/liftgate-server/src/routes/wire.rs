@@ -24,6 +24,30 @@ pub(super) fn is_interactive_codex_ui(headers: &HeaderMap) -> bool {
         })
 }
 
+/// Keep large requests from piling up before the provider is selected.
+/// Control requests and the Codex transport probe do not hold a slot.
+pub(super) async fn bound_turn_requests(
+    State(api_key): State<Option<Arc<str>>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if req.method() != Method::POST {
+        return next.run(req).await;
+    }
+    let Some(_request) = liftgate_resource_budget::Permit::request() else {
+        let err = check_auth(req.headers(), api_key.as_deref())
+            .err()
+            .unwrap_or_else(GatewayError::gateway_busy);
+        let path = req.uri().path();
+        return if path.ends_with("/messages") || path.ends_with("/messages/count_tokens") {
+            err.into_anthropic_response()
+        } else {
+            err.into_openai_response()
+        };
+    };
+    next.run(req).await
+}
+
 pub(super) fn check_auth(
     headers: &HeaderMap,
     expected_key: Option<&str>,

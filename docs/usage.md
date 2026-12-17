@@ -15,7 +15,8 @@ Everyday commands at a glance; each is covered in detail further down.
 
 ```bash
 lg agy install                   # once: the official Antigravity CLI, SHA-512 verified
-lg agy login                     # once: sign in to Antigravity
+lg up --open                     # choose the instance in Providers and sign in
+lg resources                     # effective and pending resource limits
 lg proxy 7890                    # optional: route agy through a proxy (lg proxy off: direct, the default)
 
 lg                               # command center
@@ -50,7 +51,9 @@ lg ui                            # web dashboard
 lg st                            # gateway health, session pool, token totals
 lg m -i                          # pick the default Antigravity model
 lg agy                           # agy version, sign-in, proxy, idle auto-update
-lg remote 10.0.0.8:8787          # use a remote gateway (lg remote local to undo)
+lg remote add sg 192.0.2.7       # pair over HTTPS and select sg
+lg cc --remote sg                # choose sg for this launch
+lg remote local                  # switch back and keep the pairings
 lg cfg -g                        # write persistent harness configs (--uninstall removes them)
 lg upgrade                       # update lg and liftgate
 lg down                          # stop the background gateway
@@ -82,7 +85,8 @@ were when the session ends.
   works and `/` serves a lightweight built-in SSE telemetry page.
 - **Antigravity CLI (`agy`)**: if `agy` is not on your machine yet, run
   `lg agy install` to download and SHA-512-verify the official platform binary,
-  then run `lg agy login` once to sign in (`agy acp --login`). Liftgate finds
+  then run `lg up --open` and sign in under **Providers**. The terminal option
+  is `lg agy login`. Liftgate finds
   `agy` on `PATH`, in standard install locations, or in `~/.liftgate/settings.json`
   (override with `--agy-bin <path>` or `AGY_BIN`).
 
@@ -100,7 +104,8 @@ lg agy                          # inspect agy binary, version, login status, pro
 lg agy install                  # download, SHA-512-verify & install official agy CLI
 lg agy login                    # interactive Google login via official `agy acp --login`
 lg proxy 7890                   # force outbound proxy into agy (`lg proxy off` restores direct default)
-lg remote 10.0.0.8:8787         # target a remote Liftgate gateway (`--api-key`, `lg remote local` resets)
+lg remote list                  # list saved gateways
+lg remote use sg                # change the default
 lg top                          # full-screen live TUI dashboard (aliases: tui, dash, monitor)
 lg up                           # start background gateway + embedded Web UI (full: start)
 lg up --open                    # start and open http://127.0.0.1:8787/ in your browser
@@ -786,18 +791,28 @@ UI port with `--ui-listen <addr>` or override assets on disk with `--ui-dir <dir
 | `--max-context-captures` | `AGY_MAX_CONTEXT_CAPTURES` | `200` (`1..=10000`; oldest captures are deleted first) |
 | `--max-context-capture-mib` | `AGY_MAX_CONTEXT_CAPTURE_MIB` | `512` (`16..=65536` MiB disk quota for full-context captures) |
 | `--default-model` (used for unknown or generic model names) | `AGY_DEFAULT_MODEL` | `gemini-4-carbon-high` |
-| `--acp-mode` (`auto`, `accept-edits`, `default`, `plan`) | `AGY_ACP_MODE` | `auto` |
+| `--acp-mode` (`auto`, `accept-edits`, `default`, `plan`) | `AGY_ACP_MODE` | `default` |
 | `--acp-cwd` | `AGY_ACP_CWD` | an isolated empty directory under the system temp dir |
-| `--api-key` (required as `Authorization: Bearer` or `x-api-key`) | `AGY_GATEWAY_API_KEY` | none: no check |
+| `--api-key` (required as `Authorization: Bearer` or `x-api-key`) | `AGY_GATEWAY_API_KEY` | optional on loopback, required on other listeners |
+| `--web-origin` | `LIFTGATE_WEB_ORIGIN` | disabled by default. Use an HTTPS origin with a [TLS proxy](remote.md) |
 | `--ui-dir` | `AGY_UI_DIR` | embedded `web/dist` bundle |
-| `--max-idle-sessions` | | `64` |
-| `--max-stored-responses` | | `256` |
+| `--max-idle-sessions` | | [parallelism / parallelism / 64](resources.md) |
+| `--max-stored-responses` | | [16 / 64 / 256](resources.md) |
 | `--turn-timeout-secs` | Overall gateway deadline per turn, in seconds | `1800` |
-| `--max-body-bytes` | | 64 MiB |
-| `--max-line-bytes` (one ACP JSON-RPC line) | | 96 MiB |
-| `--channel-capacity` (per stream) | | `256` |
+| `--max-body-bytes` | | [4 / 16 / 64 MiB](resources.md) |
+| `--max-line-bytes` (one ACP JSON-RPC line) | | [12 / 32 / 96 MiB](resources.md) |
+| `--channel-capacity` (per stream) | | [32 / 64 / 256](resources.md) |
 
 Logs follow `RUST_LOG` (default `info`). `liftgate --help` prints the same list.
+
+## Resource limits
+
+Open **Session pool → Pool settings → Resource limits** or run `lg resources`
+to see current and pending values. Only set fields you want to pin.
+For example, `lg resources set queue_timeout_secs=15` changes the queue deadline.
+Use `lg resources reset queue_timeout_secs` to restore automatic sizing.
+Restart through the original service manager when idle.
+See [all fields and sizing rules](resources.md).
 
 ## Troubleshooting
 

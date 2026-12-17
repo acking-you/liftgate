@@ -81,12 +81,10 @@ pub enum GatewayEndpointError {
     #[error("port number must be an integer between 1 and 65535")]
     InvalidPort,
 
-    #[error("endpoint scheme must be http:// (or omit scheme for <ip:port>)")]
+    #[error("endpoint scheme must be https:// or http://")]
     UnsupportedScheme,
 
-    #[error(
-        "gateway endpoint must not embed URL userinfo credentials (`@`); pass `--api-key` instead"
-    )]
+    #[error("gateway endpoint cannot contain user information, queries, fragments or backslashes")]
     ContainsCredentials,
 
     #[error("gateway endpoint must not contain a URL path beyond optional `/v1`")]
@@ -94,6 +92,9 @@ pub enum GatewayEndpointError {
 
     #[error("gateway endpoint host must not be empty")]
     EmptyHost,
+
+    #[error("expected an ASCII hostname, IPv4 address or bracketed IPv6 address")]
+    InvalidHost,
 
     #[error("unclosed IPv6 bracket in gateway endpoint host")]
     UnclosedIpv6Bracket,

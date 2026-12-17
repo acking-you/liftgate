@@ -35,7 +35,10 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cfg.default_model.get().as_str().to_owned());
-    let task_guard = telemetry.begin_task(
+    let permit = liftgate_resource_budget::Permit::wait_for_turn()
+        .await
+        .ok_or_else(GatewayError::gateway_busy)?;
+    let mut task_guard = telemetry.begin_task(
         response_id.clone(),
         protocol,
         req.stream,
@@ -43,11 +46,28 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         req.auxiliary_task,
         &req.messages,
     );
+    task_guard.agy_turn = Some(permit);
     task_guard.set_provider_and_optimization(&provider_id, route, optimization.mode());
 
     let timeout_secs = cfg.limits.turn_timeout_secs().get();
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
 
+    if liftgate_resource_budget::limits().max_workers == 1
+        && backend.needs_worker()
+        && pool.idle_and_active_counts().1 == 0
+        && pool.suspended_count() == 0
+    {
+        // Make room for the selected instance immediately. A suspended tool
+        // exchange still owns its process. Durable resume records remain.
+        drop(pool.take_all_idle_sessions());
+        if let Some(backends) = &agy_backends {
+            for other in backends.backends() {
+                if !Arc::ptr_eq(&other, &backend) {
+                    other.park_if_idle().await;
+                }
+            }
+        }
+    }
     let available = backend.refresh_models_if_empty().await;
     let resolved_model = match req.auxiliary_task {
         Some(AuxiliaryTaskKind::SessionTitleOrTopic) => {
@@ -1158,7 +1178,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             guard.session_id(),
             resolved_model,
             &cfg.acp_mode,
-            resumed.modes.current_mode_id.as_deref(),
+            &resumed.modes,
         ),
     )
     .await;

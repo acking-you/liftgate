@@ -7,8 +7,7 @@ use std::time::Duration;
 
 use liftgate_executable_path::{canonicalize_clean, split_expanded_path_var};
 use liftgate_types::config::{
-    AcpModeId, GatewayEndpoint, GatewayLimits, GatewayTargetMode, ModelId, ProxyUrl,
-    is_endpoint_local_keyword,
+    AcpModeId, GatewayEndpoint, GatewayTargetMode, ModelId, ProxyUrl, is_endpoint_local_keyword,
 };
 use liftgate_types::provider::{OptimizationPolicy, ProviderId, ProviderRouteSpec};
 use liftgate_types::telemetry::GatewayTelemetrySnapshot;
@@ -108,6 +107,14 @@ impl ActiveGatewayTarget {
     #[must_use]
     pub fn launch_env(&self) -> Vec<(String, String)> {
         let mut env = vec![("LIFTGATE_URL".to_owned(), self.client.base_url().to_owned())];
+        if self.is_remote {
+            env.push((
+                "LIFTGATE_REMOTE".to_owned(),
+                self.client.base_url().to_owned(),
+            ));
+        } else {
+            env.push(("LIFTGATE_REMOTE".to_owned(), "local".to_owned()));
+        }
         if let Some(launch) = &self.launch {
             env.push((crate::client::LAUNCH_ID_ENV.to_owned(), launch.clone()));
         }
@@ -129,7 +136,11 @@ impl ActiveGatewayTarget {
         let program = std::env::current_exe()
             .ok()
             .map_or_else(|| "lg".to_owned(), |p| p.to_string_lossy().into_owned());
-        let mut args = vec!["mcp".to_owned()];
+        let mut args = vec![
+            "mcp".to_owned(),
+            "--gateway".to_owned(),
+            self.client.base_url().to_owned(),
+        ];
         if let Some(launch) = &self.launch {
             args.push("--launch".to_owned());
             args.push(launch.clone());
@@ -192,11 +203,17 @@ pub async fn start_daemon_with_options(
 pub(crate) async fn start_locked(
     state_paths: &StatePaths,
     explicit_exe: Option<&Path>,
-    serve: ServeArgs,
+    mut serve: ServeArgs,
     force_restart: bool,
     allow_missing_agy: bool,
     control: File,
 ) -> Result<DaemonStartOutcome, CliError> {
+    liftgate_web_access::configure(
+        serve.listen,
+        &mut serve.ui_listen,
+        &mut serve.web_origin,
+        normalize_optional_api_key(serve.api_key.as_deref()).is_some(),
+    )?;
     let settings = state_paths.read_settings()?;
     let effective_proxy =
         state_paths.resolve_effective_default_proxy(serve.agy_proxy.as_deref(), &settings)?;
@@ -234,14 +251,8 @@ pub(crate) async fn start_locked(
         resolve_effective_max_context_capture_mib(serve.max_context_capture_mib, &settings)?;
     let _ = ModelId::try_new(&serve.default_model)?;
     let _ = AcpModeId::try_new(&serve.acp_mode)?;
-    let _ = GatewayLimits::try_new(
-        serve.max_line_bytes,
-        serve.max_body_bytes,
-        serve.channel_capacity,
-        serve.max_idle_sessions,
-        serve.max_stored_responses,
-        serve.turn_timeout_secs,
-    )?;
+    let resources = crate::resources::for_gateway(&serve)?;
+    let limits = resources.effective;
 
     let existing_daemon = state_paths.read_daemon()?;
     let live = match &existing_daemon {
@@ -258,6 +269,7 @@ pub(crate) async fn start_locked(
             let requested_key = normalize_optional_api_key(serve.api_key.as_deref());
             let config_matches = existing.listen == serve.listen
                 && existing.ui_listen == serve.ui_listen
+                && existing.web_origin == serve.web_origin
                 && existing.default_model == serve.default_model
                 && existing.acp_mode == serve.acp_mode
                 && existing.api_key == requested_key
@@ -273,12 +285,16 @@ pub(crate) async fn start_locked(
                 && existing.capture_full_context == effective_capture_full_context
                 && existing.max_context_captures == effective_max_context_captures
                 && existing.max_context_capture_mib == effective_max_context_capture_mib
-                && existing.max_line_bytes == serve.max_line_bytes
-                && existing.max_body_bytes == serve.max_body_bytes
-                && existing.channel_capacity == serve.channel_capacity
-                && existing.max_idle_sessions == serve.max_idle_sessions
-                && existing.max_stored_responses == serve.max_stored_responses
-                && existing.turn_timeout_secs == serve.turn_timeout_secs;
+                && existing.max_line_bytes == limits.max_line_bytes
+                && existing.max_body_bytes == limits.max_body_bytes
+                && existing.channel_capacity == limits.channel_capacity
+                && existing.max_idle_sessions == limits.max_idle_sessions
+                && existing.max_stored_responses == limits.max_stored_responses
+                && existing.turn_timeout_secs == limits.turn_timeout_secs
+                && existing
+                    .resources
+                    .as_ref()
+                    .is_some_and(|active| active.effective == limits);
             drop(control);
             return wait_for_daemon(state_paths, existing, None, config_matches).await;
         }
@@ -383,6 +399,7 @@ pub(crate) async fn start_locked(
         pid,
         listen: serve.listen,
         ui_listen: serve.ui_listen,
+        web_origin: serve.web_origin,
         default_model: serve.default_model,
         acp_mode: serve.acp_mode,
         api_key: clean_api_key,
@@ -400,12 +417,13 @@ pub(crate) async fn start_locked(
         capture_full_context: effective_capture_full_context,
         max_context_captures: effective_max_context_captures,
         max_context_capture_mib: effective_max_context_capture_mib,
-        max_line_bytes: serve.max_line_bytes,
-        max_body_bytes: serve.max_body_bytes,
-        channel_capacity: serve.channel_capacity,
-        max_idle_sessions: serve.max_idle_sessions,
-        max_stored_responses: serve.max_stored_responses,
-        turn_timeout_secs: serve.turn_timeout_secs,
+        resources: Some(Box::new(resources)),
+        max_line_bytes: limits.max_line_bytes,
+        max_body_bytes: limits.max_body_bytes,
+        channel_capacity: limits.channel_capacity,
+        max_idle_sessions: limits.max_idle_sessions,
+        max_stored_responses: limits.max_stored_responses,
+        turn_timeout_secs: limits.turn_timeout_secs,
         shutdown_token,
         started_at_unix_ms: now_unix_ms(),
         log_file: state_paths.log_file(),
@@ -448,7 +466,12 @@ async fn wait_for_daemon(
         };
         if ready {
             return Ok(DaemonStartOutcome {
-                live_model_count: client.fetch_models().await.map_or(0, |m| m.len()),
+                // On a small host a readiness check must never start a model process.
+                live_model_count: if liftgate_resource_budget::limits().lazy_workers {
+                    0
+                } else {
+                    client.fetch_models().await.map_or(0, |m| m.len())
+                },
                 daemon: current,
                 already_running: child.is_none(),
                 config_matches,
@@ -539,14 +562,31 @@ pub fn serve_args_from_daemon_state(old: &DaemonState) -> ServeArgs {
     let legacy_limits = old.phase == DaemonPhase::Legacy
         && old.max_body_bytes == liftgate_types::config::LEGACY_DEFAULT_MAX_BODY_BYTES
         && old.max_line_bytes == liftgate_types::config::LEGACY_DEFAULT_MAX_LINE_BYTES;
-    let (max_line_bytes, max_body_bytes) = if legacy_limits {
-        (defaults.max_line_bytes, defaults.max_body_bytes)
-    } else {
-        (old.max_line_bytes, old.max_body_bytes)
-    };
+    let flags = old.resources.as_ref().map_or_else(
+        || {
+            use liftgate_types::config::*;
+            liftgate_resource_budget::Overrides {
+                max_line_bytes: (!legacy_limits && old.max_line_bytes != DEFAULT_MAX_LINE_BYTES)
+                    .then_some(old.max_line_bytes),
+                max_body_bytes: (!legacy_limits && old.max_body_bytes != DEFAULT_MAX_BODY_BYTES)
+                    .then_some(old.max_body_bytes),
+                channel_capacity: (old.channel_capacity != DEFAULT_CHANNEL_CAPACITY)
+                    .then_some(old.channel_capacity),
+                max_idle_sessions: (old.max_idle_sessions != DEFAULT_MAX_IDLE_SESSIONS)
+                    .then_some(old.max_idle_sessions),
+                max_stored_responses: (old.max_stored_responses != DEFAULT_MAX_STORED_RESPONSES)
+                    .then_some(old.max_stored_responses),
+                turn_timeout_secs: (old.turn_timeout_secs != DEFAULT_TURN_TIMEOUT_SECS)
+                    .then_some(old.turn_timeout_secs),
+                ..Default::default()
+            }
+        },
+        |active| active.command_line,
+    );
     ServeArgs {
         listen: old.listen,
         ui_listen: old.ui_listen,
+        web_origin: old.web_origin.clone(),
         default_model: if old.default_model.is_empty() {
             defaults.default_model
         } else {
@@ -571,12 +611,12 @@ pub fn serve_args_from_daemon_state(old: &DaemonState) -> ServeArgs {
         capture_full_context: Some(old.capture_full_context),
         max_context_captures: Some(old.max_context_captures.get()),
         max_context_capture_mib: Some(old.max_context_capture_mib.get()),
-        max_line_bytes,
-        max_body_bytes,
-        channel_capacity: old.channel_capacity,
-        max_idle_sessions: old.max_idle_sessions,
-        max_stored_responses: old.max_stored_responses,
-        turn_timeout_secs: old.turn_timeout_secs,
+        max_line_bytes: flags.max_line_bytes,
+        max_body_bytes: flags.max_body_bytes,
+        channel_capacity: flags.channel_capacity,
+        max_idle_sessions: flags.max_idle_sessions,
+        max_stored_responses: flags.max_stored_responses,
+        turn_timeout_secs: flags.turn_timeout_secs,
         ..defaults
     }
 }
@@ -593,6 +633,13 @@ pub async fn restart_daemon(
 
     if let Some(listen) = args.listen {
         serve.listen = listen;
+    }
+    if args.local {
+        serve.listen = SocketAddr::from(([127, 0, 0, 1], serve.listen.port()));
+        serve.ui_listen = None;
+        serve.web_origin = None;
+    } else if let Some(origin) = args.web_origin {
+        serve.web_origin = Some(origin);
     }
     if let Some(ui_listen) = args.ui_listen {
         serve.ui_listen = Some(ui_listen);
@@ -692,6 +739,8 @@ pub use gateway_target::*;
 mod status;
 pub use status::*;
 
+mod pairing;
+pub use pairing::prepare_harness_remote;
 mod remote;
 pub use remote::*;
 

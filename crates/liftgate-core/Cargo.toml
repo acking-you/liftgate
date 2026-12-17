@@ -11,6 +11,9 @@ repository.workspace = true
 default = []
 
 [dependencies]
+liftgate-remotes.workspace = true
+liftgate-web-access.workspace = true
+liftgate-resource-budget.workspace = true
 liftgate-agy-home = { workspace = true }
 liftgate-headless-pty = { workspace = true }
 liftgate-login-runner = { workspace = true }
@@ -36,6 +39,7 @@ liftgate-workbuddy-home = { workspace = true }
 liftgate-harness = { workspace = true }
 liftgate-resumable-sessions = { workspace = true }
 liftgate-server = { workspace = true }
+liftgate-state-file = { workspace = true }
 liftgate-types = { workspace = true }
 dunce = { workspace = true }
 flate2 = { workspace = true }

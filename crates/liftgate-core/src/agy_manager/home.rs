@@ -39,7 +39,9 @@ pub fn configure_agy_env(cmd: &mut Command, proxy: Option<&ProxyUrl>, home: Opti
     }
 }
 
-/// What `agy usage --json` says of the sign-in in `home`, or in the user's own state: `true`
+/// Small hosts use the official ACP catalog in the same home to avoid the
+/// extra CLI processes that a signed-in usage query starts.
+/// On other hosts this reports what `agy usage --json` says of the sign-in in `home`, or in the user's own state: `true`
 /// signed in (it answers with the quota), `false` signed out (it says so, or fails without a
 /// verdict, as it does at once in an empty home), and an error when it answers neither way: it
 /// did not start or finish, or reported another failure. agy has no sign-in status command, and
@@ -49,9 +51,21 @@ pub async fn agy_usage_answers(
     proxy: Option<&ProxyUrl>,
     home: Option<&AgyHome>,
 ) -> Result<bool, CliError> {
+    if !liftgate_resource_budget::limits().agy_usage {
+        return match probe::standalone_models(agy_bin, proxy, home).await {
+            Ok(models) if !models.is_empty() => Ok(true),
+            Err(CliError::AcpInit {
+                source: liftgate_server::error::AcpError::Rpc { code: -32000, .. },
+            }) => Ok(false),
+            Ok(_) => Err(CliError::AgyUsageNoAnswer),
+            Err(err) => Err(err),
+        };
+    }
     if let Some(home) = home {
         prepare_agy_home(home).await?;
     }
+    let _slot =
+        liftgate_resource_budget::WorkerPermit::acquire().map_err(|_| CliError::AgyMemoryBusy)?;
     let mut cmd = Command::new(agy_bin);
     cmd.args(liftgate_provider_quota::AGY_USAGE_ARGS)
         .current_dir(session_cwd())

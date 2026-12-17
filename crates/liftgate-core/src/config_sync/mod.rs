@@ -692,6 +692,12 @@ pub async fn execute_config_sync(
         &settings,
     )?;
 
+    if let EffectiveTargetMode::Remote { endpoint, .. } = &effective_target
+        && endpoint.is_https()
+    {
+        return Err(CliError::PrivateRemoteConfig);
+    }
+
     let live_target = if args.offline {
         None
     } else {

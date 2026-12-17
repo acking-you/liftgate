@@ -6,7 +6,7 @@ pub fn resolve_client_api_key(
     target_listen: SocketAddr,
 ) -> Option<String> {
     if let Some(explicit) = normalize_optional_api_key(explicit_cli_key) {
-        return Some(explicit);
+        return (!liftgate_web_access::is_device_token(&explicit)).then_some(explicit);
     }
     if let Some(d) = managed_daemon
         && d.listen == target_listen
@@ -15,6 +15,41 @@ pub fn resolve_client_api_key(
         return normalize_optional_api_key(d.api_key.as_deref());
     }
     normalize_optional_api_key(std::env::var("AGY_GATEWAY_API_KEY").ok().as_deref())
+        .filter(|key| !liftgate_web_access::is_device_token(key))
+}
+
+/// MCP clients can start long after a user has switched defaults. Resolve a
+/// launch by its original origin, including when the harness filters its env.
+pub fn launch_gateway_client(paths: &StatePaths, gateway: &str) -> Result<GatewayClient, CliError> {
+    let endpoint = GatewayEndpoint::try_new(gateway)?;
+    let inherited = std::env::var("LIFTGATE_URL")
+        .ok()
+        .filter(|url| url == endpoint.base_url())
+        .and_then(|_| {
+            normalize_optional_api_key(std::env::var("LIFTGATE_API_KEY").ok().as_deref())
+        });
+    let settings = paths.read_settings()?;
+    let key = match resolve_effective_target_mode(
+        None,
+        Some(endpoint.base_url()),
+        inherited.as_deref(),
+        &settings,
+    )? {
+        EffectiveTargetMode::Remote { api_key, .. } => api_key,
+        EffectiveTargetMode::Local { .. } => None,
+    };
+    let key = if key.is_none()
+        && !endpoint.is_https()
+        && let Some(addr) = endpoint.socket_addr()
+        && let Some(daemon) = paths
+            .read_daemon()?
+            .filter(|d| d.listen == addr && is_pid_alive(d.pid))
+    {
+        normalize_optional_api_key(daemon.api_key.as_deref())
+    } else {
+        key
+    };
+    Ok(GatewayClient::from_endpoint(endpoint, key))
 }
 
 pub async fn ensure_gateway_ready(
@@ -198,12 +233,9 @@ async fn ensure_gateway_base_target(
     )? {
         EffectiveTargetMode::Remote { endpoint, api_key } => {
             let client = GatewayClient::from_endpoint(endpoint, api_key.clone());
-            if !client.check_health(Duration::from_secs(3)).await {
-                return Err(CliError::GatewayUnreachable {
-                    url: format!("{}/healthz", client.base_url()),
-                    source: GatewayTransportError::NotRunning,
-                });
-            }
+            client
+                .require_health(crate::client::DEFAULT_TIMEOUT)
+                .await?;
             let default_model = if let Some(pref) =
                 preferred_model.map(str::trim).filter(|s| !s.is_empty())
             {

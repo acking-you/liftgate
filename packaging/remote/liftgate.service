@@ -1,0 +1,39 @@
+[Unit]
+Description=Liftgate local gateway and authenticated Web dashboard
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=forking
+User=liftgate
+Group=liftgate
+WorkingDirectory=/home/liftgate
+Environment=HOME=/home/liftgate
+Environment=PATH=/home/liftgate/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+ExecStart=/home/liftgate/.local/bin/lg start --listen 127.0.0.1:8787 --ui-listen 127.0.0.1:8788 --web-origin https://192.0.2.7 --no-lg-auto-update --no-agy-auto-update --no-low-cache-capture-payload
+ExecStop=/home/liftgate/.local/bin/lg stop
+TimeoutStartSec=45
+TimeoutStopSec=18
+Restart=on-failure
+RestartSec=10
+KillMode=control-group
+MemoryAccounting=yes
+# Leave room for SSH and the OS. Use an absolute limit for a shared host.
+MemoryHigh=50%
+MemoryMax=52%
+# Does not create swap. A host without swap continues to run in RAM.
+MemorySwapMax=64M
+TasksMax=10%
+CPUWeight=25
+Nice=5
+OOMPolicy=kill
+LimitCORE=0
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

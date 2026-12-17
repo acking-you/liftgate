@@ -125,13 +125,17 @@ irm https://raw.githubusercontent.com/acking-you/liftgate/main/scripts/install.p
 ## 快速开始
 
 ```bash
-lg agy install && lg agy login   # 首次：安装官方 Antigravity CLI（SHA-512 校验）并登录
+lg agy install                   # 首次安装官方 Antigravity CLI，自动校验 SHA-512
+lg up --open                     # 在面板的「Provider」中选择实例并登录
 lg                               # 快捷控制中心
 lg cx                            # 在当前目录启动 Codex CLI；同理 cc、oc、omp、pi、dsh、cxa、cd
 lg cc -P grok                    # 本次会话使用你的 Grok 订阅
 lg provider login openai         # 隐藏输入保存 API 密钥并测试
-lg ui                            # Web 监控面板（lg top：终端监控面板）
+lg web                           # 再次打开面板
+lg resources                     # 查看网关的推荐值、手动设置与生效值
 ```
+
+本机默认免密。用 SSH 管理服务器时，也可以运行 `lg agy login`。使用[远端网关](docs/remote.zh-CN.md)时，运行 `lg remote add sg 192.0.2.7` 配对一次，之后直接用 `lg cx` 或 `lg cc`。用 `lg remote local` 切回本机。网关会按内存和 CPU [自动调整资源限制](docs/resources.zh-CN.md)。
 
 路由、会话、追踪、远端网关等更多命令见[常用命令速查](docs/usage.zh-CN.md#常用命令速查)和[使用指南](docs/usage.zh-CN.md)。
 

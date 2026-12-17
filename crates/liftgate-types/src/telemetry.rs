@@ -26,6 +26,9 @@ pub struct StderrLogEntry {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AcpProcessTelemetry {
     pub connected: bool,
+    /// No worker is needed until the next request. A failed worker is not on standby.
+    #[serde(default)]
+    pub standby: bool,
     pub pid: Option<u32>,
     pub binary_path: String,
     pub session_cwd: String,

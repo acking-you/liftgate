@@ -44,15 +44,14 @@ impl liftgate_auto_update_tui::AutoUpdateTuiController for CoreAutoUpdateTuiCont
         &self,
         target: AutoUpdateTarget,
     ) -> Result<(liftgate_auto_update::FleetSwitchSnapshot, bool), String> {
-        let mut settings = self
+        let settings = self
             .state_paths
-            .read_settings()
+            .update_settings(|settings| {
+                settings.set_auto_update_enabled(target, !settings.is_auto_update_enabled(target));
+                Ok(())
+            })
             .map_err(|e| e.display_chain())?;
-        let next_val = !settings.is_auto_update_enabled(target);
-        settings.set_auto_update_enabled(target, next_val);
-        self.state_paths
-            .write_settings(&settings)
-            .map_err(|e| e.display_chain())?;
+        let next_val = settings.is_auto_update_enabled(target);
         liftgate_core::auto_update::sync_daemon_state_toggles(&self.state_paths, &settings);
         Ok((settings.auto_update_switches(), next_val))
     }
@@ -61,32 +60,32 @@ impl liftgate_auto_update_tui::AutoUpdateTuiController for CoreAutoUpdateTuiCont
         &self,
         forward: bool,
     ) -> Result<liftgate_auto_update::FleetSwitchSnapshot, String> {
-        let mut settings = self
+        let settings = self
             .state_paths
-            .read_settings()
+            .update_settings(|settings| {
+                settings.auto_update_interval_mins = if forward {
+                    settings.auto_update_interval_mins.step_next()
+                } else {
+                    settings.auto_update_interval_mins.step_prev()
+                };
+                Ok(())
+            })
             .map_err(|e| e.display_chain())?;
-        settings.auto_update_interval_mins = if forward {
-            settings.auto_update_interval_mins.step_next()
-        } else {
-            settings.auto_update_interval_mins.step_prev()
-        };
-        self.state_paths
-            .write_settings(&settings)
-            .map_err(|e| e.display_chain())?;
+
         Ok(settings.auto_update_switches())
     }
 
     fn enable_all(&self) -> Result<liftgate_auto_update::FleetSwitchSnapshot, String> {
-        let mut settings = self
+        let settings = self
             .state_paths
-            .read_settings()
+            .update_settings(|settings| {
+                for t in AutoUpdateTarget::ALL {
+                    settings.set_auto_update_enabled(t, true);
+                }
+                Ok(())
+            })
             .map_err(|e| e.display_chain())?;
-        for t in AutoUpdateTarget::ALL {
-            settings.set_auto_update_enabled(t, true);
-        }
-        self.state_paths
-            .write_settings(&settings)
-            .map_err(|e| e.display_chain())?;
+
         liftgate_core::auto_update::sync_daemon_state_toggles(&self.state_paths, &settings);
         Ok(settings.auto_update_switches())
     }

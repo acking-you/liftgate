@@ -122,7 +122,7 @@ pub(super) async fn run_agy_status(
         AgyAuthStatus::NotSignedIn { detail } => (
             "login needed",
             Tone::Warn,
-            format!("{detail} — run `{bin} agy login`"),
+            format!("{detail} — open Providers in `{bin} web`"),
         ),
         AgyAuthStatus::NetworkError { detail } => (
             "unreachable",
@@ -203,7 +203,7 @@ pub(super) async fn run_agy_status(
     } else if !report.auth_status.is_signed_in()
         && !matches!(report.auth_status, AgyAuthStatus::Skipped)
     {
-        ui::cmd_hint("Sign in with Google account", &format!("{bin} agy login"));
+        ui::cmd_hint("Sign in under Providers", &format!("{bin} web"));
     } else if report.update_available {
         ui::cmd_hint(
             "Update `agy` to latest version",
@@ -303,6 +303,10 @@ pub async fn run_agy_install(
             "Restarted background gateway onto newly installed `agy`.",
         );
     }
+    ui::cmd_hint(
+        "Sign in to Antigravity under Providers",
+        &format!("{} up --open", invoked_bin_name()),
+    );
     Ok(out)
 }
 

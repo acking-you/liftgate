@@ -1,4 +1,7 @@
 use super::*;
+use crate::{cli::RemoteCommand, client::DEFAULT_TIMEOUT, state::LiftgateSettings};
+use liftgate_remotes::{Profile, Profiles};
+use pairing::{load_profiles, pair, remember, revoke, update_profiles};
 
 #[derive(Clone, Debug, Serialize)]
 pub struct RemoteProbeSummary {
@@ -6,6 +9,14 @@ pub struct RemoteProbeSummary {
     pub latency_ms: u64,
     pub default_model: Option<String>,
     pub live_model_count: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoteSummary {
+    pub name: String,
+    pub endpoint: String,
+    pub authenticated: bool,
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -19,169 +30,279 @@ pub struct RemoteOutcome {
     pub effective_is_remote: bool,
     pub settings_file: PathBuf,
     pub probe: Option<RemoteProbeSummary>,
+    pub profiles: Vec<RemoteSummary>,
 }
 
-async fn probe_remote_endpoint(
-    endpoint: &GatewayEndpoint,
-    api_key: Option<String>,
-    strict: bool,
-) -> Result<RemoteProbeSummary, CliError> {
-    let client = GatewayClient::from_endpoint(endpoint.clone(), api_key);
+async fn probe_remote_endpoint(profile: &Profile) -> Result<RemoteProbeSummary, CliError> {
+    let client = GatewayClient::from_endpoint(profile.endpoint.clone(), profile.credential.clone());
     let started = std::time::Instant::now();
-    let healthy = client.check_health(Duration::from_secs(3)).await;
+    client.require_health(DEFAULT_TIMEOUT).await?;
     let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    if !healthy {
-        if strict {
-            return Err(CliError::GatewayUnreachable {
-                url: format!("{}/healthz", client.base_url()),
-                source: GatewayTransportError::NotRunning,
-            });
-        }
-        return Ok(RemoteProbeSummary {
-            healthy: false,
-            latency_ms,
-            default_model: None,
-            live_model_count: None,
-        });
-    }
-
-    let models = match client.fetch_models().await {
-        Ok(list) => Some(list),
-        Err(err) if strict => return Err(err),
-        Err(_) => None,
-    };
-    let default_model = client
-        .fetch_telemetry()
-        .await
-        .ok()
-        .map(|s| s.acp_process.default_model)
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            models
-                .as_ref()
-                .and_then(|m| m.first())
-                .map(|m| m.id.clone())
-        });
-
+    // A switch should not start a cold provider or fetch its model catalogue.
+    // Older HTTP servers protect the snapshot even when health is public.
+    let snapshot = client.fetch_telemetry().await?;
+    let model = snapshot.acp_process.default_model;
     Ok(RemoteProbeSummary {
         healthy: true,
         latency_ms,
-        default_model,
-        live_model_count: models.as_ref().map(Vec::len),
+        default_model: (!model.is_empty()).then_some(model),
+        live_model_count: (!snapshot.available_models.is_empty())
+            .then_some(snapshot.available_models.len()),
     })
 }
 
-/// Inspects, configures (`lg remote <host:port>`), or clears (`lg remote local`) persistent remote
-/// gateway routing in `~/.liftgate/settings.json`.
-pub async fn execute_remote(
-    state_paths: &StatePaths,
-    args: &RemoteArgs,
-) -> Result<RemoteOutcome, CliError> {
-    execute_remote_with_ambient_key(state_paths, args, crate::state::ambient_gateway_api_key())
-        .await
+fn use_local(settings: &mut LiftgateSettings) {
+    settings.target_mode = GatewayTargetMode::Local;
+    settings.remote_endpoint = None;
+    settings.remote_api_key = None;
 }
 
-pub(super) async fn execute_remote_with_ambient_key(
-    state_paths: &StatePaths,
-    args: &RemoteArgs,
-    ambient_api_key: Option<String>,
-) -> Result<RemoteOutcome, CliError> {
-    let mut settings = state_paths.read_settings()?;
-    let raw_target = args
-        .target
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let is_status_only = matches!(raw_target, Some(t) if t.eq_ignore_ascii_case("status") || t.eq_ignore_ascii_case("st") || t.eq_ignore_ascii_case("show"));
-    let wants_local = args.off || raw_target.is_some_and(is_endpoint_local_keyword);
+enum Action<'a> {
+    Status,
+    List,
+    Local,
+    Select(Option<&'a str>, Profile),
+    Remove(&'a str),
+}
 
-    let mut updated = false;
-    let mut probe: Option<RemoteProbeSummary> = None;
-
-    if wants_local {
-        settings.target_mode = GatewayTargetMode::Local;
-        settings.remote_endpoint = None;
-        if args.clear_key {
-            settings.remote_api_key = None;
+fn action<'a>(settings: &LiftgateSettings, args: &'a RemoteArgs) -> Result<Action<'a>, CliError> {
+    let profiles = &settings.remotes;
+    let action = match &args.command {
+        Some(RemoteCommand::List) => Action::List,
+        Some(RemoteCommand::Remove { name }) => Action::Remove(name),
+        Some(RemoteCommand::Add { name, address }) => {
+            let endpoint = liftgate_remotes::parse_endpoint(address)?;
+            profiles.name_for(Some(name), &endpoint)?;
+            let credential = profiles
+                .by_endpoint(&endpoint)
+                .and_then(|(_, p)| p.credential.clone());
+            Action::Select(
+                Some(name),
+                Profile {
+                    endpoint,
+                    credential,
+                },
+            )
         }
-        state_paths.write_settings(&settings)?;
-        updated = true;
-    } else if !is_status_only && let Some(raw_ep) = raw_target {
-        let endpoint = GatewayEndpoint::try_new(raw_ep)?;
-        let persisted_key = if args.clear_key {
-            None
-        } else if args.api_key.is_some() {
-            normalize_optional_api_key(args.api_key.as_deref())
-        } else if settings.remote_endpoint.as_ref() == Some(&endpoint) {
-            normalize_optional_api_key(settings.remote_api_key.as_deref())
-        } else {
-            None
-        };
-        if !args.no_verify {
-            let verify_key = persisted_key.clone().or_else(|| ambient_api_key.clone());
-            probe = Some(probe_remote_endpoint(&endpoint, verify_key, true).await?);
-        }
-        settings.target_mode = GatewayTargetMode::Remote;
-        settings.remote_endpoint = Some(endpoint);
-        settings.remote_api_key = persisted_key;
-        state_paths.write_settings(&settings)?;
-        updated = true;
-    } else if !is_status_only && (args.api_key.is_some() || args.clear_key) {
-        let persisted_key = if args.clear_key {
-            None
-        } else {
-            normalize_optional_api_key(args.api_key.as_deref())
-        };
-        if let Some(ref endpoint) = settings.remote_endpoint
-            && !args.no_verify
-        {
-            let verify_key = persisted_key.clone().or_else(|| ambient_api_key.clone());
-            probe = Some(probe_remote_endpoint(endpoint, verify_key, true).await?);
-        }
-        settings.remote_api_key = persisted_key;
-        state_paths.write_settings(&settings)?;
-        updated = true;
-    }
-
-    let env_override = std::env::var("AGY_REMOTE")
-        .ok()
-        .or_else(|| std::env::var("LIFTGATE_REMOTE").ok())
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-
-    let effective =
-        resolve_effective_target_mode(None, None, ambient_api_key.as_deref(), &settings)?;
-    let (effective_endpoint, effective_is_remote) = match &effective {
-        EffectiveTargetMode::Remote { endpoint, api_key } => {
-            if probe.is_none() && !args.no_verify {
-                probe = probe_remote_endpoint(endpoint, api_key.clone(), false)
-                    .await
-                    .ok();
+        Some(RemoteCommand::Use { name }) if is_endpoint_local_keyword(name) => Action::Local,
+        Some(RemoteCommand::Use { name }) => Action::Select(None, profiles.saved(name)?.1.clone()),
+        None if args.off => Action::Local,
+        None => match args.target.as_deref().map(str::trim) {
+            Some(t) if is_endpoint_local_keyword(t) => Action::Local,
+            Some(t) if matches!(t.to_ascii_lowercase().as_str(), "status" | "st" | "show") => {
+                Action::Status
             }
-            (endpoint.base_url().to_owned(), true)
+            Some(t) => Action::Select(None, profiles.resolve(t)?),
+            None if args.clear_key || args.api_key.is_some() || args.key_stdin => {
+                let (_, profile) = settings
+                    .remote_endpoint
+                    .as_ref()
+                    .and_then(|ep| profiles.by_endpoint(ep))
+                    .ok_or(CliError::RemoteSelection)?;
+                Action::Select(None, profile.clone())
+            }
+            None => Action::Status,
+        },
+    };
+    if !matches!(action, Action::Select(..))
+        && (args.key_stdin
+            || args.api_key.is_some()
+            || (args.clear_key && !matches!(action, Action::Local)))
+    {
+        return Err(CliError::RemoteSelection);
+    }
+    Ok(action)
+}
+
+async fn select_profile(
+    paths: &StatePaths,
+    args: &RemoteArgs,
+    alias: Option<&str>,
+    mut profile: Profile,
+    before: &Profiles,
+    prompt: impl FnOnce(&str) -> Result<String, CliError>,
+) -> Result<(LiftgateSettings, Option<RemoteProbeSummary>), CliError> {
+    let https = profile.endpoint.is_https();
+    if (https && (args.api_key.is_some() || args.clear_key)) || (!https && args.key_stdin) {
+        return Err(CliError::RemoteKeyOption);
+    }
+    if args.clear_key || args.api_key.is_some() {
+        profile.credential = normalize_optional_api_key(args.api_key.as_deref());
+    }
+    if !https
+        && profile
+            .credential
+            .as_deref()
+            .is_some_and(liftgate_web_access::is_device_token)
+    {
+        return Err(CliError::RemoteKeyOption);
+    }
+    let mut paired = false;
+    let probe = if args.no_verify {
+        None
+    } else {
+        let check = if https && profile.credential.is_none() {
+            None
+        } else {
+            match probe_remote_endpoint(&profile).await {
+                Err(CliError::PairingRequired { .. }) if https => None,
+                result => Some(result?),
+            }
+        };
+        if check.is_some() {
+            check
+        } else {
+            profile.credential = Some(pair(&profile.endpoint, prompt).await?);
+            paired = true;
+            match probe_remote_endpoint(&profile).await {
+                Ok(probe) => Some(probe),
+                Err(err) => {
+                    let _ = revoke(&profile).await;
+                    return Err(err);
+                }
+            }
+        }
+    };
+    match remember(paths, alias, &profile, true, before) {
+        Ok(settings) => Ok((settings, probe)),
+        Err(err) => {
+            if paired {
+                let _ = revoke(&profile).await;
+            }
+            Err(err)
+        }
+    }
+}
+
+pub async fn execute_remote(
+    paths: &StatePaths,
+    args: &RemoteArgs,
+) -> Result<RemoteOutcome, CliError> {
+    execute_remote_with_prompt(paths, args, |endpoint| {
+        Err(CliError::PairingRequired {
+            endpoint: endpoint.to_owned(),
+        })
+    })
+    .await
+}
+
+pub async fn execute_remote_with_prompt(
+    paths: &StatePaths,
+    args: &RemoteArgs,
+    prompt: impl FnOnce(&str) -> Result<String, CliError>,
+) -> Result<RemoteOutcome, CliError> {
+    let mut settings = load_profiles(paths)?;
+    let action = action(&settings, args)?;
+    let updated = !matches!(action, Action::Status | Action::List);
+    let inspect = matches!(action, Action::Status) && !args.no_verify;
+    let mut probe = None;
+    match action {
+        Action::Status | Action::List => {}
+        Action::Local => {
+            settings = update_profiles(paths, |latest| {
+                if args.clear_key
+                    && let Some(endpoint) = &latest.remote_endpoint
+                {
+                    if endpoint.is_https() {
+                        return Err(CliError::RemoteKeyOption);
+                    }
+                    latest.remotes.save(
+                        None,
+                        Profile {
+                            endpoint: endpoint.clone(),
+                            credential: None,
+                        },
+                    )?;
+                }
+                use_local(latest);
+                Ok(())
+            })?;
+        }
+        Action::Remove(name) => {
+            let profile = settings.remotes.saved(name)?.1;
+            if !args.no_verify {
+                revoke(profile).await?;
+            }
+            settings = update_profiles(paths, |latest| {
+                if latest
+                    .remotes
+                    .by_endpoint(&profile.endpoint)
+                    .map(|(_, p)| p)
+                    != Some(profile)
+                {
+                    return Err(CliError::RemoteChanged);
+                }
+                latest.remotes.remove(profile.endpoint.base_url())?;
+                if latest.remote_endpoint.as_ref() == Some(&profile.endpoint) {
+                    use_local(latest);
+                }
+                Ok(())
+            })?;
+        }
+        Action::Select(alias, profile) => {
+            settings.remotes.name_for(alias, &profile.endpoint)?;
+            (settings, probe) =
+                select_profile(paths, args, alias, profile, &settings.remotes, prompt).await?;
+        }
+    }
+    let effective = resolve_effective_target_mode(None, None, None, &settings)?;
+    let (effective_endpoint, effective_is_remote) = match effective {
+        EffectiveTargetMode::Remote { endpoint, api_key } => {
+            let url = endpoint.base_url().to_owned();
+            if inspect {
+                probe = Some(
+                    probe_remote_endpoint(&Profile {
+                        endpoint,
+                        credential: api_key,
+                    })
+                    .await
+                    .unwrap_or(RemoteProbeSummary {
+                        healthy: false,
+                        latency_ms: 0,
+                        default_model: None,
+                        live_model_count: None,
+                    }),
+                );
+            }
+            (url, true)
         }
         EffectiveTargetMode::Local { .. } => {
-            let daemon = state_paths.read_daemon().ok().flatten();
+            let daemon = paths.read_daemon().ok().flatten();
             let listen = daemon
                 .as_ref()
                 .map_or_else(|| ServeArgs::default().listen, |d| d.listen);
             (format_connect_url(listen), false)
         }
     };
-
+    let env_override = ["AGY_REMOTE", "LIFTGATE_REMOTE"]
+        .into_iter()
+        .find(|key| std::env::var(key).is_ok_and(|s| !s.trim().is_empty()))
+        .map(|_| effective_endpoint.clone());
+    let profiles = settings
+        .remotes
+        .entries()
+        .map(|(name, p)| RemoteSummary {
+            name: name.to_owned(),
+            endpoint: p.endpoint.to_string(),
+            authenticated: p.credential.is_some(),
+            active: effective_is_remote && effective_endpoint == p.endpoint.base_url(),
+        })
+        .collect();
     Ok(RemoteOutcome {
         updated,
         target_mode: settings.target_mode,
-        configured_endpoint: settings
+        configured_endpoint: settings.remote_endpoint.as_ref().map(ToString::to_string),
+        has_saved_api_key: settings
             .remote_endpoint
             .as_ref()
-            .map(|e| e.base_url().to_owned()),
-        has_saved_api_key: normalize_optional_api_key(settings.remote_api_key.as_deref()).is_some(),
+            .and_then(|ep| settings.remotes.by_endpoint(ep))
+            .is_some_and(|(_, p)| p.credential.is_some()),
         env_override,
         effective_endpoint,
         effective_is_remote,
-        settings_file: state_paths.settings_file(),
+        settings_file: paths.settings_file(),
         probe,
+        profiles,
     })
 }
 
@@ -195,6 +316,21 @@ pub async fn resolve_ui_target(
     state_paths: &StatePaths,
     args: &UiArgs,
 ) -> Result<ResolvedUiTarget, CliError> {
+    // Browser trust is independent from the CLI. Opening a remote dashboard
+    // must work even before this computer has a device credential.
+    if let EffectiveTargetMode::Remote { endpoint, .. } = resolve_effective_target_mode(
+        args.listen,
+        args.remote.as_deref(),
+        None,
+        &state_paths.read_settings()?,
+    )? && endpoint.is_https()
+    {
+        let display_url = format!("{endpoint}/");
+        return Ok(ResolvedUiTarget {
+            authenticated_url: display_url.clone(),
+            display_url,
+        });
+    }
     let target = ensure_gateway_ready_for_target(
         state_paths,
         args.listen,

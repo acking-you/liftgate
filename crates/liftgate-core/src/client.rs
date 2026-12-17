@@ -3,13 +3,13 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 pub use liftgate_harness::DiscoveredModel;
+use liftgate_remotes::{Connection, connect};
 use liftgate_server::provider_runtime::ProviderProbeReport;
 use liftgate_server::routes::ADMIN_SHUTDOWN_HEADER;
 use liftgate_types::{config::GatewayEndpoint, telemetry::GatewayTelemetrySnapshot};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::time::{Instant, timeout_at};
 
 use crate::error::{CliError, GatewayTransportError};
@@ -48,11 +48,19 @@ struct CloseSessionResponse {
     closed: bool,
 }
 
-/// Proxy-immune HTTP/1.1 client speaking directly over TCP to a local or remote `liftgate` instance.
-#[derive(Clone, Debug)]
+/// Proxy-immune HTTP/1.1 client speaking directly over TCP or verified TLS to a local or remote `liftgate` instance.
+#[derive(Clone)]
 pub struct GatewayClient {
     endpoint: GatewayEndpoint,
     api_key: Option<String>,
+}
+
+impl std::fmt::Debug for GatewayClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayClient")
+            .field("endpoint", &self.endpoint)
+            .finish_non_exhaustive()
+    }
 }
 
 impl GatewayClient {
@@ -65,7 +73,8 @@ impl GatewayClient {
     pub fn from_endpoint(endpoint: GatewayEndpoint, api_key: Option<String>) -> Self {
         let clean_key = api_key
             .map(|k| k.trim().to_owned())
-            .filter(|k| !k.is_empty());
+            .filter(|k| !k.is_empty())
+            .filter(|k| endpoint.is_https() || !liftgate_web_access::is_device_token(k));
         Self {
             endpoint,
             api_key: clean_key,
@@ -92,10 +101,26 @@ impl GatewayClient {
     }
 
     pub async fn check_health(&self, timeout_dur: Duration) -> bool {
-        matches!(
-            self.raw_request("GET", "/healthz", &[], timeout_dur).await,
-            Ok((status, _)) if (200..300).contains(&status)
-        )
+        self.require_health(timeout_dur).await.is_ok()
+    }
+
+    pub(crate) async fn require_health(&self, timeout_dur: Duration) -> Result<(), CliError> {
+        let (status, _) = if self.endpoint.is_https() {
+            self.authed_get("/healthz", timeout_dur).await?
+        } else {
+            self.raw_request("GET", "/healthz", &[], timeout_dur)
+                .await?
+        };
+        match status {
+            200..300 => Ok(()),
+            401 if self.endpoint.is_https() => Err(CliError::PairingRequired {
+                endpoint: self.base_url().to_owned(),
+            }),
+            _ => Err(CliError::RemoteRegistration {
+                status,
+                operation: "gateway health check",
+            }),
+        }
     }
 
     pub async fn fetch_models(&self) -> Result<Vec<DiscoveredModel>, CliError> {
@@ -176,7 +201,13 @@ impl GatewayClient {
     }
 
     pub async fn fetch_telemetry(&self) -> Result<GatewayTelemetrySnapshot, CliError> {
-        let path = "/api/telemetry/snapshot";
+        self.fetch_report("/api/telemetry/snapshot").await
+    }
+
+    pub(crate) async fn fetch_report<T: DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, CliError> {
         let url = format!("{}{path}", self.base_url());
         let (status, body) = self.authed_get(path, DEFAULT_TIMEOUT).await?;
         if !(200..300).contains(&status) {
@@ -431,24 +462,21 @@ impl GatewayClient {
         }
         req_buf.push_str("\r\n");
         let connect_deadline = Instant::now() + EVENTS_CONNECT_TIMEOUT;
-        let connect_target = (self.endpoint.host(), self.endpoint.port());
-        let mut stream =
-            match timeout_at(connect_deadline, TcpStream::connect(connect_target)).await {
-                Ok(Ok(s)) => s,
-                Ok(Err(source)) => {
-                    return Err(CliError::GatewayUnreachable {
-                        url,
-                        source: GatewayTransportError::Io(source),
-                    });
-                }
-                Err(_) => {
-                    return Err(CliError::GatewayUnreachable {
-                        url,
-                        source: GatewayTransportError::TimedOut,
-                    });
-                }
-            };
-        let _ = stream.set_nodelay(true);
+        let mut stream = match timeout_at(connect_deadline, connect(&self.endpoint)).await {
+            Ok(Ok(s)) => s,
+            Ok(Err(source)) => {
+                return Err(CliError::GatewayUnreachable {
+                    url,
+                    source: GatewayTransportError::Io(source),
+                });
+            }
+            Err(_) => {
+                return Err(CliError::GatewayUnreachable {
+                    url,
+                    source: GatewayTransportError::TimedOut,
+                });
+            }
+        };
         stream
             .write_all(req_buf.as_bytes())
             .await
@@ -503,10 +531,8 @@ impl GatewayClient {
         }
         req_buf.push_str("\r\n");
 
-        let connect_target = (self.endpoint.host(), self.endpoint.port());
         let io_fut = async {
-            let mut stream = TcpStream::connect(connect_target).await?;
-            let _ = stream.set_nodelay(true);
+            let mut stream = connect(&self.endpoint).await?;
             stream.write_all(req_buf.as_bytes()).await?;
             if !body_slice.is_empty() {
                 stream.write_all(body_slice).await?;
@@ -619,7 +645,7 @@ const SSE_READ_CHUNK_BYTES: usize = 16_384;
 /// A server-sent event stream from the gateway ([`GatewayClient::open_events`]).
 pub struct EventStream {
     url: String,
-    stream: TcpStream,
+    stream: Connection,
     decoder: IncrementalSseDecoder,
     read_buf: Box<[u8]>,
     ended: bool,

@@ -1,6 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
+import { WebAccessGate } from "./hooks/webAccess";
 import { GatewayProvider } from "./hooks/gateway";
 import type { GatewayClient } from "./lib/api";
 import { I18nProvider } from "./lib/i18n";
@@ -16,9 +17,11 @@ function render(demoClient?: GatewayClient): void {
   root.render(
     <StrictMode>
       <I18nProvider>
-        <GatewayProvider demoClient={demoClient}>
-          <App />
-        </GatewayProvider>
+        <WebAccessGate demo={Boolean(demoClient)}>
+          <GatewayProvider demoClient={demoClient}>
+            <App />
+          </GatewayProvider>
+        </WebAccessGate>
       </I18nProvider>
     </StrictMode>,
   );

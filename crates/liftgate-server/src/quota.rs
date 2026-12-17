@@ -107,7 +107,7 @@ impl QuotaContext {
 }
 
 pub(crate) static WARMUP: std::sync::LazyLock<bool> =
-    std::sync::LazyLock::new(|| std::env::var("LIFTGATE_QUOTA_WARMUP").as_deref() != Ok("0"));
+    std::sync::LazyLock::new(|| liftgate_resource_budget::limits().quota_warmup);
 
 /// Asks a local CLI whether it is signed in (`codex login status`, `grok whoami`), started like a
 /// turn of `profile`, enabled or not: a test decides whether a disabled instance may be enabled

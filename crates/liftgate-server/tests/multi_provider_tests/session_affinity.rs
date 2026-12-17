@@ -91,7 +91,9 @@ for raw in sys.stdin:
         if prompt_idx == 1 and mcp_url:
             payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"read_file","arguments":{{"path":"Cargo.toml"}}}}}}).encode("utf-8")
             req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
+            direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+            with direct.open(req, timeout=10) as resp:
                 mcp_res = json.loads(resp.read().decode("utf-8"))
             tool_out = mcp_res["result"]["content"][0]["text"]
             chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok MCP resumed: " + tool_out}}}}}}}}
@@ -307,6 +309,7 @@ for raw in sys.stdin:
         pool: Arc::new(SessionPool::new(limits)),
         telemetry: Arc::clone(&telemetry),
         config: GatewayRuntimeConfig {
+            resources: None,
             title_model_file: None,
             spill_dir: None,
             settings_path: None,

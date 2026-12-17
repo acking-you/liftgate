@@ -29,6 +29,7 @@ import { useGateway } from "@/hooks/gateway";
 import { errorMessage } from "@/lib/api";
 import { useRunningProbes } from "@/lib/probes";
 import { harnessMeta } from "@/lib/harness";
+import { useWebAccess } from "@/hooks/webAccess";
 import { useI18n } from "@/lib/i18n";
 import {
   driverLabel,
@@ -185,7 +186,7 @@ function PiAccountsCard({
 
 /**
  * How an instance signs in: on the page (the gateway runs the sign-in) when it is open on the
- * gateway's own host, otherwise the command to run there.
+ * gateway's own host or through a verified HTTPS browser session.
  */
 function SignIn({
   p,
@@ -200,11 +201,12 @@ function SignIn({
 }): React.JSX.Element | null {
   const { m } = useI18n();
   const t = m.providers;
+  const remote = useWebAccess() !== null;
   const kind = signInKind(p);
   if (kind === null) return null;
   const shares = p.shares_sign_in_with ?? [];
   const command = providerLoginCommand(p);
-  const webCapable = supportsWebSignIn(p) && isLoopbackPage(origin);
+  const webCapable = supportsWebSignIn(p) && (isLoopbackPage(origin) || (remote && origin === location.origin));
 
   if (p.driver === "pi_rpc" || p.driver === "omp_rpc") {
     return (

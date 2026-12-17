@@ -211,6 +211,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::Claude => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",
@@ -225,6 +226,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::ClaudeDesktop => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",
@@ -237,6 +239,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::Codex => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",
@@ -251,6 +254,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::CodexApp => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",
@@ -265,6 +269,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::Opencode => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",
@@ -278,6 +283,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::Omp => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",
@@ -291,6 +297,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::Pi => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",
@@ -304,6 +311,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::Dsh => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",
@@ -317,6 +325,7 @@ fn harness_value_flags(kind: HarnessSubcommand) -> &'static [&'static str] {
         HarnessSubcommand::WorkBuddy => &[
             "--state-dir",
             "--listen",
+            "--port",
             "--remote",
             "--api-key",
             "-P",

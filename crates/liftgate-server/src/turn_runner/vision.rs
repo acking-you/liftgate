@@ -11,10 +11,20 @@ pub(super) async fn configure_new_session<B: AcpBackend>(
     session_id: &liftgate_types::config::SessionId,
     model: &ModelId,
     mode: &AcpModeId,
-    current_mode: Option<&str>,
+    modes: &liftgate_types::acp::ModesCatalog,
 ) -> Result<(), AcpError> {
     let set_model = backend.set_session_model(session_id, model);
-    if current_mode == Some(mode.as_str()) {
+    let current = modes.current_mode_id.as_deref();
+    // agy omits auto on hosts without its terminal sandbox. Only keep
+    // the advertised default, never substitute a more permissive mode.
+    let keep_default = mode.as_str() == "auto"
+        && current == Some("default")
+        && modes
+            .available_modes
+            .iter()
+            .any(|item| item.id == "default")
+        && !modes.available_modes.iter().any(|item| item.id == "auto");
+    if current == Some(mode.as_str()) || keep_default {
         return set_model.await;
     }
     tokio::try_join!(set_model, backend.set_session_mode(session_id, mode))?;
@@ -142,7 +152,7 @@ pub(super) async fn offload_images_via_ephemeral_session<B: AcpBackend>(
         () = cancel.cancelled() => return VisionOffloadOutcome::Cancelled,
         res = timeout_at(deadline, configure_new_session(
             backend.as_ref(), &created.session_id, &subsession_model, acp_mode,
-            created.modes.current_mode_id.as_deref(),
+            &created.modes,
         )) => matches!(res, Ok(Ok(()))),
     };
     if !setup_ok {

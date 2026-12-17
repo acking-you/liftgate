@@ -35,7 +35,6 @@ pub async fn execute_proxy(
     state_paths: &StatePaths,
     args: &ProxyArgs,
 ) -> Result<ProxyOutcome, CliError> {
-    let mut settings = state_paths.read_settings()?;
     // Through the registry: it saves under the lock the gateway holds for its own changes.
     let registry = crate::provider_cmd::load_local_registry(state_paths)?;
     let previous_proxy = registry.saved_default_proxy();
@@ -63,11 +62,16 @@ pub async fn execute_proxy(
     .map_err(|source| CliError::ProviderRegistry { source })?;
     let saved_default = registry.saved_default_proxy();
 
-    if mutated {
-        settings.agy_proxy = saved_default.clone();
-        state_paths.write_settings(&settings)?;
+    let settings = if mutated {
+        let settings = state_paths.update_settings(|s| {
+            s.agy_proxy = saved_default.clone();
+            Ok(())
+        })?;
         crate::auto_update::sync_daemon_state_toggles(state_paths, &settings);
-    }
+        settings
+    } else {
+        state_paths.read_settings()?
+    };
 
     let env_override_raw = std::env::var("AGY_PROXY")
         .ok()

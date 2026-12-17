@@ -9,6 +9,8 @@ members = [
     "crates/liftgate-mcp-gateway",
     "crates/liftgate-api-catalog",
     "crates/liftgate-process-group",
+    "crates/liftgate-resource-budget",
+    "crates/liftgate-remotes",
     "crates/liftgate-headless-pty",
     "crates/liftgate-acp-banners",
     "crates/liftgate-v4a",
@@ -29,6 +31,7 @@ members = [
     "crates/liftgate-route-graph",
     "crates/liftgate-route-orchestrator",
     "crates/liftgate-state-file",
+    "crates/liftgate-web-access",
     "crates/liftgate-spill",
     "crates/liftgate-session-registry",
     "crates/liftgate-routing-store",
@@ -88,6 +91,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
+liftgate-remotes = { path = "crates/liftgate-remotes" }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+webpki-roots = { version = "1.0.12", default-features = false }
+constant_time_eq = "0.6.1"
+liftgate-web-access = { path = "crates/liftgate-web-access" }
 liftgate-assistant = { path = "crates/liftgate-assistant" }
 liftgate-assistant-workspace = { path = "crates/liftgate-assistant-workspace" }
 liftgate-assistant-sessions = { path = "crates/liftgate-assistant-sessions" }
@@ -98,6 +106,7 @@ liftgate-mcp-gateway = { path = "crates/liftgate-mcp-gateway" }
 liftgate-api-catalog = { path = "crates/liftgate-api-catalog" }
 indexmap = { version = "2.14.2", features = ["serde"] }
 liftgate-process-group = { path = "crates/liftgate-process-group" }
+liftgate-resource-budget = { path = "crates/liftgate-resource-budget" }
 liftgate-headless-pty = { path = "crates/liftgate-headless-pty" }
 liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
 liftgate-v4a = { path = "crates/liftgate-v4a" }

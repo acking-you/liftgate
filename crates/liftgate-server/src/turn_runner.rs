@@ -233,6 +233,8 @@ impl From<ModelId> for SharedModel {
 /// Shared gateway runtime configuration.
 #[derive(Clone, Debug)]
 pub struct GatewayRuntimeConfig {
+    /// Immutable snapshot computed inside this process's service boundary.
+    pub resources: Option<Arc<liftgate_resource_budget::Report>>,
     pub title_model_file: Option<std::path::PathBuf>,
     pub spill_dir: Option<std::path::PathBuf>,
     pub settings_path: Option<std::path::PathBuf>,

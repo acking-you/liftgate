@@ -199,6 +199,7 @@ fn build_two_instance_router(
         pool: Arc::new(SessionPool::new(limits)),
         telemetry: Arc::clone(&telemetry),
         config: GatewayRuntimeConfig {
+            resources: None,
             title_model_file: None,
             spill_dir: None,
             settings_path: None,

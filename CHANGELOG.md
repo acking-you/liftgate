@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+
+- A [remote dashboard](docs/remote.md) with machine-key sign-in, trusted browsers, revocable terminals and provider sign-in. `lg remote add`, `use`, `list`, `remove` and `local` manage named gateways. `--port` selects a local gateway for one launch.
+- [Automatic resource limits](docs/resources.md) based on host RAM, Linux cgroup v2 and CPU availability. Use `lg resources` or **Session pool → Pool settings** to inspect and override individual settings. Small hosts start agy on demand and release it when idle.
+
+### Changed
+
+- Antigravity sessions use `default` by default. Small hosts avoid per-session worker processes and heavyweight background probes. Requests above capacity receive an explicit busy response.
+- Non-loopback listeners now require an API key. Local loopback remains keyless by default. For public access use the separate authenticated HTTPS listener.
+
 ## [0.3.37] - 2026-12-16
 
 ### Added

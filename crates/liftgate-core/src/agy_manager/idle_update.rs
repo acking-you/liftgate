@@ -72,6 +72,13 @@ pub(crate) async fn run_idle_agy_auto_updater_with_options(
     mut stop_rx: watch::Receiver<bool>,
     opts: IdleAutoUpdateOptions,
 ) {
+    if !liftgate_resource_budget::limits().version_probes {
+        live_client.record_auto_update_check(
+            None,
+            Some("Background version probes are off in resource settings".to_owned()),
+        );
+        return;
+    }
     let Ok(platform_slug) = detect_agy_platform_slug() else {
         live_client.record_auto_update_check(
             None,
@@ -368,8 +375,10 @@ pub async fn quick_local_agy_summary(
         .flatten();
     let binary_path = resolve_effective_agy_bin(explicit_agy_bin, &settings);
     let version = match &binary_path {
-        Some(p) => probe_agy_version(p, proxy.as_ref()).await,
-        None => None,
+        Some(p) if liftgate_resource_budget::limits().version_probes => {
+            probe_agy_version(p, proxy.as_ref()).await
+        }
+        Some(_) | None => None,
     };
     LocalAgySummary {
         binary_path,

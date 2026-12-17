@@ -157,13 +157,20 @@ archives on the [latest release](https://github.com/acking-you/liftgate/releases
 ## Quick start
 
 ```bash
-lg agy install && lg agy login   # once: official Antigravity CLI (SHA-512 verified) and sign-in
+lg agy install                   # install the official Antigravity CLI and verify SHA-512
+lg up --open                     # select an instance in Providers and sign in
 lg                               # command center
 lg cx                            # Codex CLI here; likewise cc, oc, omp, pi, dsh, cxa, cd
 lg cc -P grok                    # this session on your Grok plan
 lg provider login openai         # store an API key (hidden prompt) and test it
-lg ui                            # web dashboard (lg top: terminal dashboard)
+lg web                           # reopen the dashboard
+lg resources                     # inspect automatic sizing and overrides
 ```
+
+Loopback works without a key by default. For terminal sign-in, use `lg agy login`.
+To use a [remote gateway](docs/remote.md), pair once with `lg remote add sg 192.0.2.7`,
+then run `lg cx` or `lg cc`. Use `lg remote local` to switch back.
+[Resource limits](docs/resources.md) adapt to available memory and CPUs.
 
 Routing, sessions, traces, remote gateways and the rest:
 [command cheat sheet](docs/usage.md#cheat-sheet) and [usage guide](docs/usage.md).

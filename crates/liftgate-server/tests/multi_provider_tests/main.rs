@@ -183,6 +183,7 @@ impl AcpBackend for DummyAcpBackend {
     fn process_telemetry(&self, default_model: &str, acp_mode: &str) -> AcpProcessTelemetry {
         AcpProcessTelemetry {
             connected: true,
+            standby: false,
             pid: None,
             binary_path: "dummy".to_owned(),
             session_cwd: ".".to_owned(),
@@ -281,6 +282,7 @@ fn build_test_router(
         pool,
         telemetry: Arc::clone(&telemetry),
         config: GatewayRuntimeConfig {
+            resources: None,
             title_model_file: None,
             spill_dir,
             settings_path: None,

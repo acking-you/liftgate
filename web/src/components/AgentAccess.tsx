@@ -16,9 +16,10 @@ import {
   tabPanelProps,
   Tabs,
 } from "@/components/ui";
+import { useWebAccess } from "@/hooks/webAccess";
 import { useGateway } from "@/hooks/gateway";
 import { type Resource, useResource } from "@/hooks/useResource";
-import { CONNECT_TABS, type ConnectTab, connectSnippets, filterOperations, operationTags } from "@/lib/agents";
+import { CONNECT_TABS, type ConnectTab, connectSnippets, filterOperations, operationTags, remoteTarget } from "@/lib/agents";
 import { harnessMeta } from "@/lib/harness";
 import { useI18n } from "@/lib/i18n";
 import type { AgentGuide, GuideOperation } from "@/types/guide";
@@ -90,6 +91,8 @@ function EndpointsCard({
   onOpenRouting: () => void;
 }): React.JSX.Element {
   const { client } = useGateway();
+  const remote = useWebAccess() !== null;
+  const { m } = useI18n();
   const routing = client.routing;
   const settings = useResource(routing ? () => routing.settings() : null, client);
   const commits = settings.data?.agent_commits;
@@ -101,7 +104,7 @@ function EndpointsCard({
         items={[
           [e.rest, <Copyable key="rest" value={base} />],
           [e.mcpHttp, <Copyable key="http" value={`${base}/mcp`} />],
-          [e.mcpStdio, <Copyable key="stdio" value={guide.mcp.stdio} />],
+          [e.mcpStdio, <Copyable key="stdio" value={remote ? `lg mcp --gateway ${remoteTarget()}` : guide.mcp.stdio} />],
           [
             e.docs,
             <span key="docs" className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -110,7 +113,7 @@ function EndpointsCard({
               <DocLink href={`${base}/llms.txt`}>llms.txt</DocLink>
             </span>,
           ],
-          [e.auth, guide.auth.required ? <code key="auth">{e.keyed}</code> : e.keyless],
+          [e.auth, remote ? m.access.pairedAuth : guide.auth.required ? <code key="auth">{e.keyed}</code> : e.keyless],
           [
             e.commits,
             <span key="commits" className="inline-flex flex-wrap items-center gap-2" title={e.commitsHint}>
@@ -309,6 +312,7 @@ export function AgentAccess({
   const { client } = useGateway();
   const { m } = useI18n();
   const t = m.agents;
+  const remote = useWebAccess() !== null;
   const tabsId = useId();
 
   if (guide.status === "unsupported") return <EmptyState title={t.unavailable} />;
@@ -334,12 +338,25 @@ export function AgentAccess({
         {tab === "connect" && (
           <>
             <div className="grid gap-4 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-              <ConnectCard base={base} keyed={g.auth.required} t={t} />
+              {remote ? (
+                <Card title={t.connect.title} sub={m.access.launchHint}>
+                  <CopyRows
+                    labelClassName="w-28"
+                    wrap
+                    rows={connectSnippets(base, true).launcher.map(({ title, text }) =>
+                      [harnessMeta(title).label, `${text} --remote ${remoteTarget()}`] as const)}
+                  />
+                </Card>
+              ) : (
+                <ConnectCard base={base} keyed={g.auth.required} t={t} />
+              )}
               <EndpointsCard guide={g} base={base} t={t} onOpenRouting={onOpenRouting} />
             </div>
-            <Card title={t.prompt.title} sub={t.prompt.sub}>
-              <ProseBlock text={t.prompt.text(base, g.auth.required)} maxHeight={null} />
-            </Card>
+            {!remote && (
+              <Card title={t.prompt.title} sub={t.prompt.sub}>
+                <ProseBlock text={t.prompt.text(base, g.auth.required)} maxHeight={null} />
+              </Card>
+            )}
           </>
         )}
         {tab === "operations" && <OperationsCard operations={g.operations} t={t} />}

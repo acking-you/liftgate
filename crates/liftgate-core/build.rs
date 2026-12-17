@@ -35,6 +35,10 @@ fn main() {
             }
         }
         println!("cargo:rerun-if-changed={}", web_dir.join("src").display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            web_dir.join("public").display()
+        );
     }
 
     let skip_build = env::var("LIFTGATE_SKIP_WEB_BUILD")
@@ -133,6 +137,7 @@ fn is_dist_missing_or_stale(web_dir: &Path, dist_dir: &Path) -> bool {
         web_dir.join("vite.config.ts"),
         web_dir.join("tsconfig.json"),
         web_dir.join("src"),
+        web_dir.join("public"),
     ] {
         update_latest_mtime(&candidate, &mut newest_src);
     }

@@ -78,7 +78,9 @@ pub async fn inspect_gateway_status(
             } else {
                 None
             };
-            let models = if healthy {
+            // Status is passive. A remote may have deliberately parked its
+            // provider to leave memory for other services.
+            let models = if healthy && telemetry.as_ref().is_some_and(|t| t.acp_process.connected) {
                 client.fetch_models().await.ok()
             } else {
                 None
@@ -150,7 +152,10 @@ pub async fn inspect_gateway_status(
             } else {
                 None
             };
-            let models = if healthy {
+            let models = if healthy
+                && (!liftgate_resource_budget::limits().lazy_workers
+                    || telemetry.as_ref().is_some_and(|t| t.acp_process.connected))
+            {
                 client.fetch_models().await.ok()
             } else {
                 None

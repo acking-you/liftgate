@@ -191,7 +191,7 @@ impl<'a> ColdSessionPlan<'a> {
                 guard.session_id(),
                 self.model,
                 mode,
-                created.modes.current_mode_id.as_deref(),
+                &created.modes,
             )
             .await?;
             Ok::<_, AcpError>(guard)

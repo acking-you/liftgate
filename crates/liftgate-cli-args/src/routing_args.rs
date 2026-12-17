@@ -583,6 +583,9 @@ pub struct GuideArgs {
 
 #[derive(Clone, Debug, Default, Args)]
 pub struct McpArgs {
+    /// The exact gateway chosen when the parent launched. No secrets in argv.
+    #[arg(long, hide = true)]
+    pub gateway: Option<String>,
     /// Scope the tools to this launch (defaults to `$LIFTGATE_LAUNCH_ID`).
     #[arg(long)]
     pub launch: Option<String>,

@@ -74,6 +74,10 @@ pub(crate) struct SignInRequest {
 pub(crate) trait SignInHost: Sync {
     fn state_paths(&self) -> &StatePaths;
     fn registry(&self) -> &liftgate_server::provider_runtime::ProviderRuntimeRegistry;
+    /// While the turn permit is held, release an idle worker for a CLI sign-in.
+    fn prepare_agy_login(&self) -> impl Future<Output = Result<(), CliError>> + Send {
+        async { Ok(()) }
+    }
     /// After the sign-in saved a change to `id`: the running gateway applies it.
     fn sync(&self, id: &ProviderId) -> impl Future<Output = GatewaySync> + Send;
     /// The instance's test, as **Test** runs it.

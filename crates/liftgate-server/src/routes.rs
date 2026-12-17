@@ -251,6 +251,10 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
 
     let mut control_routes = Router::new()
         .route("/healthz", get(handle_healthz))
+        .route(
+            "/api/web/session",
+            get(async || Json(json!({"mode": "local"}))),
+        )
         .route("/p/{provider_spec}/healthz", get(handle_healthz))
         .route("/v1/models", get(handle_list_models::<B>))
         .route("/models", get(handle_list_models::<B>))
@@ -299,6 +303,10 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         .route(
             "/api/telemetry/snapshot",
             get(handle_telemetry_snapshot::<B>),
+        )
+        .route(
+            "/api/telemetry/resources",
+            get(resources::handle::<B>).put(resources::handle::<B>),
         )
         .route("/api/telemetry/events", get(handle_telemetry_events::<B>))
         .route(
@@ -640,6 +648,14 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     }
     let control_routes =
         control_routes.layer(DefaultBodyLimit::max(CONTROL_ROUTE_BODY_LIMIT_BYTES));
+    // Scoped launcher routes re-enter this router and share its request budget.
+    // Omit the admission layer when the operator explicitly removes the cap.
+    if liftgate_resource_budget::limits().max_inflight_requests > 0 {
+        turn_routes = turn_routes.layer(middleware::from_fn_with_state(
+            state.config.api_key.clone(),
+            bound_turn_requests,
+        ));
+    }
     let turn_routes = turn_routes.layer(DefaultBodyLimit::disable());
 
     let assistant_key = state.config.api_key.clone();
@@ -774,6 +790,12 @@ async fn forward_launch_scope(router: Router, mut req: Request) -> Response {
     }
 }
 
+/// The TLS proxy connects from loopback, but its browser is remote. Do not
+/// give it the assistant launcher or any local-only install capability.
+pub fn protected_dashboard(router: Router, access: liftgate_web_access::WebAccess) -> Router {
+    access.protect(router.layer(axum::Extension(LocalDashboard(false))))
+}
+
 /// Serves `router` over `listener` with graceful shutdown without exposing `axum`
 /// directly to the thin binary crate.
 pub async fn serve_router(
@@ -844,6 +866,7 @@ use message_items::*;
 mod wire;
 use wire::*;
 
+mod resources;
 mod telemetry_api;
 use telemetry_api::*;
 

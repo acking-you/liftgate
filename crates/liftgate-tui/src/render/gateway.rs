@@ -126,6 +126,19 @@ pub async fn run_logs(state_paths: &StatePaths, args: LogsArgs) -> Result<(), Cl
 }
 
 pub async fn run_ui(state_paths: &StatePaths, args: UiArgs) -> Result<(), CliError> {
+    if let Some(command) = args.command {
+        match command {
+            liftgate_cli_args::WebCommand::Key => liftgate_core::show_web_key(state_paths.root())?,
+            liftgate_cli_args::WebCommand::RotateKey => {
+                liftgate_core::rotate_web_key(state_paths.root())?;
+                ui::headline(
+                    Tone::Ok,
+                    "Web key replaced. All browsers and paired terminals have been signed out.",
+                );
+            }
+        }
+        return Ok(());
+    }
     let resolved = resolve_ui_target(state_paths, &args).await?;
     if args.print {
         println!("{}", resolved.authenticated_url);
@@ -507,7 +520,7 @@ pub async fn run_doctor(state_paths: &StatePaths, args: DoctorArgs) -> Result<()
         ui::cmd_hint("Install Antigravity CLI", &format!("{bin} agy install"));
     } else if report.login_needed {
         println!();
-        ui::cmd_hint("Sign in with Google Account", &format!("{bin} agy login"));
+        ui::cmd_hint("Sign in under Providers", &format!("{bin} web"));
     }
     Ok(())
 }

@@ -49,6 +49,17 @@ impl<B: AcpBackend> SignInHost for GatewayHost<'_, B> {
         &self.registry
     }
 
+    async fn prepare_agy_login(&self) -> Result<(), CliError> {
+        if self.app.pool.idle_and_active_counts().1 != 0 || self.app.pool.suspended_count() != 0 {
+            return Err(CliError::AgyMemoryBusy);
+        }
+        drop(self.app.pool.take_all_idle_sessions());
+        for backend in self.app.agy_backends.backends() {
+            backend.park_if_idle().await;
+        }
+        Ok(())
+    }
+
     async fn sync(&self, id: &ProviderId) -> GatewaySync {
         // The change is already in this gateway's registry: only the instance signed in is
         // refreshed; other instances' sessions keep running.

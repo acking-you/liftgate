@@ -316,42 +316,29 @@ pub fn sync_settings_json_bool_field(settings_path: &Path, key: &str, value: boo
     sync_settings_json_fields(settings_path, &[(key, serde_json::Value::from(value))]);
 }
 
+fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) -> bool {
+    use liftgate_state_file::{StateFileError, update_json_private};
+    let result = update_json_private::<serde_json::Map<String, serde_json::Value>, StateFileError>(
+        path,
+        |map| {
+            for (key, value) in fields {
+                map.insert((*key).to_owned(), value.clone());
+            }
+            Ok(())
+        },
+    );
+    if let Err(error) = result {
+        tracing::warn!(path = %path.display(), ?error, "failed to persist runtime settings");
+        return false;
+    }
+    true
+}
+
 /// Atomically sets `fields` inside `settings.json` (creating the file if absent) while preserving
 /// all other keys, and mirrors them into a sibling `daemon.json` owned by this process.
 pub fn sync_settings_json_fields(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
-    let mut map: serde_json::Map<String, serde_json::Value> = match fs::read(settings_path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(err) => {
-            tracing::warn!(
-                path = %settings_path.display(),
-                error = ?err,
-                "failed to read settings.json while syncing runtime settings"
-            );
-            return;
-        }
-    };
-    for (key, value) in fields {
-        map.insert((*key).to_owned(), value.clone());
-    }
-    match serde_json::to_vec_pretty(&map) {
-        Ok(mut json) => {
-            json.push(b'\n');
-            if let Err(err) = write_bytes_atomic_private(settings_path, &json) {
-                tracing::warn!(
-                    path = %settings_path.display(),
-                    error = ?err,
-                    "failed to persist updated runtime settings to settings.json"
-                );
-            }
-        }
-        Err(err) => {
-            tracing::warn!(
-                path = %settings_path.display(),
-                error = ?err,
-                "failed to serialize updated settings.json"
-            );
-        }
+    if !persist_settings_fields(settings_path, fields) {
+        return;
     }
 
     if let Some(parent) = settings_path.parent() {
@@ -396,49 +383,20 @@ pub(super) fn sync_settings_json_cache_fields(
     low_cache_threshold_bps: CacheHitThresholdBps,
     capture_request_details: bool,
 ) {
-    let mut map: serde_json::Map<String, serde_json::Value> = match fs::read(settings_path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(err) => {
-            tracing::warn!(
-                path = %settings_path.display(),
-                error = ?err,
-                "failed to read settings.json while syncing cache telemetry config"
-            );
-            return;
-        }
-    };
-    map.insert(
-        "max_low_cache_records".to_owned(),
-        serde_json::Value::from(max_low_cache_records.get()),
+    persist_settings_fields(
+        settings_path,
+        &[
+            ("max_low_cache_records", max_low_cache_records.get().into()),
+            (
+                "low_cache_threshold_bps",
+                low_cache_threshold_bps.get().into(),
+            ),
+            (
+                "capture_low_cache_request_details",
+                capture_request_details.into(),
+            ),
+        ],
     );
-    map.insert(
-        "low_cache_threshold_bps".to_owned(),
-        serde_json::Value::from(low_cache_threshold_bps.get()),
-    );
-    map.insert(
-        "capture_low_cache_request_details".to_owned(),
-        serde_json::Value::from(capture_request_details),
-    );
-    match serde_json::to_vec_pretty(&map) {
-        Ok(mut json) => {
-            json.push(b'\n');
-            if let Err(err) = write_bytes_atomic_private(settings_path, &json) {
-                tracing::warn!(
-                    path = %settings_path.display(),
-                    error = ?err,
-                    "failed to persist updated cache config to settings.json"
-                );
-            }
-        }
-        Err(err) => {
-            tracing::warn!(
-                path = %settings_path.display(),
-                error = ?err,
-                "failed to serialize updated settings.json"
-            );
-        }
-    }
 }
 
 /// Serializes cumulative ledger snapshots off the async runtime, holding one pending snapshot.

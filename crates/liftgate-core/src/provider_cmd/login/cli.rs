@@ -76,6 +76,12 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 AgySignIn::Own(home) => Some(home),
                 AgySignIn::Unavailable => return Err(CliError::AgySignInUnavailable { id }),
             };
+            let _turn =
+                liftgate_resource_budget::Permit::maintenance().ok_or(CliError::AgyMemoryBusy)?;
+            let serial = liftgate_resource_budget::limits().max_workers > 0;
+            if serial {
+                run.host.prepare_agy_login().await?;
+            }
             // A new, empty home must start signed out: proof that agy keeps a sign-in in the home
             // it runs in here, so this one cannot reach the user's own.
             let shared = || {
@@ -116,12 +122,18 @@ pub(super) async fn cli_sign_in<H: SignInHost>(
                 takes_key: false,
                 owns_ctrl_c: true,
             };
-            surface.run_cli(run.session, &id, login).await?;
+            {
+                let _slot = liftgate_resource_budget::WorkerPermit::acquire()
+                    .map_err(|_| CliError::AgyMemoryBusy)?;
+                surface.run_cli(run.session, &id, login).await?;
+            }
             // An empty home still signed out (the new sign-in stayed in its own home), and the
-            // instance's home signed in: both asked at once.
+            // instance's home signed in. Never overlap the two CLIs on small hosts.
             let signed_in =
                 crate::agy_manager::agy_usage_answers(&agy_bin, proxy.as_ref(), home.as_ref());
-            let (leaked, signed_in) = if home.is_some() {
+            let (leaked, signed_in) = if serial && home.is_some() {
+                (shared().await?, signed_in.await)
+            } else if home.is_some() {
                 let (leaked, signed_in) = tokio::join!(shared(), signed_in);
                 (leaked?, signed_in)
             } else {

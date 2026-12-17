@@ -248,6 +248,16 @@ fn login_target(
     }
 }
 
+pub(super) fn verified_dashboard(req: &Request) -> bool {
+    req.extensions()
+        .get::<liftgate_web_access::VerifiedBrowser>()
+        .is_some()
+        && req
+            .headers()
+            .get("x-liftgate-client")
+            .is_some_and(|value| value == "dashboard")
+}
+
 fn run_the_command_on_the_host() -> Response {
     (
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -266,7 +276,8 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
     login: Option<axum::Extension<DashboardLogin>>,
     req: Request,
 ) -> Response {
-    if !local_login_origin(req.headers()) {
+    let verified = verified_dashboard(&req);
+    if !verified && !local_login_origin(req.headers()) {
         return forbidden_origin_response();
     }
     let loopback = local.is_some_and(|axum::Extension(LocalDashboard(local))| local);
@@ -314,7 +325,7 @@ pub(super) async fn handle_native_login<B: AcpBackend>(
         );
     }
 
-    let Some(axum::Extension(login)) = login.filter(|_| loopback) else {
+    let Some(axum::Extension(login)) = login.filter(|_| loopback || verified) else {
         return run_the_command_on_the_host();
     };
     let Some(root) = registry.state_root() else {

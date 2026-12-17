@@ -28,11 +28,6 @@ pub async fn inspect_agy_status(
         state_paths.resolve_effective_default_proxy(env_proxy.as_deref(), &settings)?;
     let resolved_bin = resolve_effective_agy_bin(explicit_agy_bin, &settings);
 
-    let installed_version = match &resolved_bin {
-        Some(bin_path) => probe_agy_version(bin_path, effective_proxy.as_ref()).await,
-        None => None,
-    };
-
     let latest_manifest = if args.offline {
         None
     } else if let Ok(slug) = detect_agy_platform_slug() {
@@ -65,6 +60,19 @@ pub async fn inspect_agy_status(
         None
     };
 
+    let installed_version = match &resolved_bin {
+        Some(path) if liftgate_resource_budget::limits().version_probes => {
+            probe_agy_version(path, effective_proxy.as_ref()).await
+        }
+        Some(path) => live_telemetry
+            .as_ref()
+            .map(|snapshot| &snapshot.acp_process)
+            .filter(|process| {
+                canonicalize_clean(Path::new(&process.binary_path)) == canonicalize_clean(path)
+            })
+            .and_then(|process| process.agent_version.clone()),
+        None => None,
+    };
     let update_available = match (&installed_version, &latest_manifest) {
         (Some(cur), Some(m)) => match (SemVer::parse(cur), SemVer::parse(&m.version)) {
             (Some(c), Some(l)) => l > c,
@@ -122,7 +130,7 @@ pub async fn execute_agy_install_with_progress(
     progress: Option<watch::Sender<TransferProgress>>,
 ) -> Result<AgyInstallOutcome, CliError> {
     let progress_tx = progress.as_ref();
-    let mut settings = state_paths.read_settings()?;
+    let settings = state_paths.read_settings()?;
     let cli_proxy = args
         .proxy
         .clone()
@@ -272,8 +280,10 @@ pub async fn execute_agy_install_with_progress(
     }
 
     // Persist custom `agy_bin` in `settings.json` so `lg` locates it immediately even before shell restart.
-    settings.agy_bin = Some(clean_installed.clone());
-    state_paths.write_settings(&settings)?;
+    state_paths.update_settings(|settings| {
+        settings.agy_bin = Some(clean_installed.clone());
+        Ok(())
+    })?;
 
     if was_daemon_running {
         let _ = daemon::restart_daemon(state_paths, RestartArgs::default()).await?;
@@ -334,7 +344,7 @@ pub async fn execute_agy_update_with_progress(
     progress: Option<watch::Sender<TransferProgress>>,
 ) -> Result<AgyUpdateOutcome, CliError> {
     let progress_tx = progress.as_ref();
-    let mut settings = state_paths.read_settings()?;
+    let settings = state_paths.read_settings()?;
     let cli_proxy = args
         .proxy
         .clone()
@@ -442,8 +452,10 @@ pub async fn execute_agy_update_with_progress(
         .map_err(|e| map_install_io_error(&target_bin, e))?;
     swap_guard.commit();
 
-    settings.agy_bin = Some(canonicalize_clean(&target_bin));
-    state_paths.write_settings(&settings)?;
+    state_paths.update_settings(|settings| {
+        settings.agy_bin = Some(canonicalize_clean(&target_bin));
+        Ok(())
+    })?;
 
     if should_restart_daemon {
         let _ = daemon::restart_daemon(state_paths, RestartArgs::default()).await?;

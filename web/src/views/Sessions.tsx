@@ -133,9 +133,9 @@ export function SessionsView({ navigate }: ViewProps): React.JSX.Element {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {acp && (
           <span className="inline-flex min-w-0 items-center gap-2 text-[13px]">
-            <Dot tone={acp.connected ? "ok" : "err"} />
+            <Dot tone={acp.connected ? "ok" : acp.standby ? "neutral" : "err"} />
             <span className="text-fg-3">{acp.agent_name ?? "Antigravity ACP Server"}</span>
-            <span className="text-fg-2">{acp.connected ? t.connected(acp.pid) : t.disconnected}</span>
+            <span className="text-fg-2">{acp.connected ? t.connected(acp.pid) : acp.standby ? t.standby : t.disconnected}</span>
           </span>
         )}
         <Button className="ml-auto" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}>

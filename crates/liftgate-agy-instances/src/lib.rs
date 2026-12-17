@@ -365,6 +365,21 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
         evicted
     }
 
+    /// Snapshots the default and custom backends without holding a lock over
+    /// asynchronous cleanup. Pending launches and their revision fences stay intact.
+    #[must_use]
+    pub fn backends(&self) -> Vec<Arc<B>> {
+        let inner = lock_inner(&self.inner);
+        std::iter::once(Arc::clone(&self.default_backend))
+            .chain(
+                inner
+                    .instances
+                    .values()
+                    .map(|instance| Arc::clone(&instance.backend)),
+            )
+            .collect()
+    }
+
     /// Drains all cached custom-instance backends and invalidates all in-flight spawns (used on daemon shutdown).
     pub fn drain_all(&self) -> Vec<Arc<B>> {
         let mut guard = lock_inner(&self.inner);

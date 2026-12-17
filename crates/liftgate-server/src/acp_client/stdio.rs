@@ -10,6 +10,9 @@ impl LiveAcpInner {
         P: Serialize,
         R: DeserializeOwned,
     {
+        if self.closed.is_cancelled() {
+            return Err(AcpError::TransportClosed);
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let req = JsonRpcRequest::new(id, method, params);
         let mut encoded =
@@ -33,12 +36,18 @@ impl LiveAcpInner {
         };
 
         self.rpc_stats.requests_sent.fetch_add(1, Ordering::Relaxed);
-        self.stdin_tx
-            .send(Bytes::from(encoded))
-            .await
-            .map_err(|_| AcpError::TransportClosed)?;
+        tokio::select! {
+            biased;
+            () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
+            sent = self.stdin_tx.send(Bytes::from(encoded)) => sent.map_err(|_| AcpError::TransportClosed)?,
+        }
 
-        let raw_res = rx.await.map_err(|_| AcpError::TransportClosed)?;
+        // EOF can race registration or arrive immediately after a valid reply.
+        let raw_res = tokio::select! {
+            biased;
+            reply = rx => reply.map_err(|_| AcpError::TransportClosed)?,
+            () = self.closed.cancelled() => return Err(AcpError::TransportClosed),
+        };
         match raw_res {
             Ok(raw_val) => serde_json::from_str(raw_val.get())
                 .map_err(|source| AcpError::DecodeJson { method, source }),
@@ -64,6 +73,7 @@ pub(super) async fn run_stdin_writer(
     mut rx: mpsc::Receiver<Bytes>,
     cancel: CancellationToken,
 ) {
+    let _on_exit = cancel.clone().drop_guard();
     loop {
         let next_frame = tokio::select! {
             biased;
@@ -91,6 +101,7 @@ pub(super) async fn run_stdout_reader(
     reply_stdin_tx: mpsc::Sender<Bytes>,
     cancel: CancellationToken,
 ) {
+    let _on_exit = cancel.clone().drop_guard();
     let mut reader = FramedRead::new(stdout, LinesCodec::new_with_max_length(max_line_bytes));
     loop {
         let next_item = tokio::select! {
@@ -204,6 +215,7 @@ pub(super) async fn run_stdout_reader(
         }
     }
 
+    cancel.cancel();
     // Fail any remaining pending requests immediately on EOF/shutdown
     let drained: Vec<_> = match pending.lock() {
         Ok(mut guard) => guard.drain().map(|(_, tx)| tx).collect(),

@@ -3,8 +3,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Eye, EyeOff, Layers, Network, Play, RefreshCw } from "lucide-react";
 import { AgentAccess, agentTabOf } from "@/components/AgentAccess";
 import { ChatCompletionsUrls } from "@/components/ChatCompletionsUrls";
-import { CopyButton } from "@/components/CopyButton";
+import { CopyButton, CopyRows } from "@/components/CopyButton";
 import { Button, Card, Dot, HarnessBadge, Note, Pill, Segmented, Tag, type Tone } from "@/components/ui";
+import { useWebAccess } from "@/hooks/webAccess";
+import { remoteTarget } from "@/lib/agents";
 import { useGateway } from "@/hooks/gateway";
 import { type Resource, useResource } from "@/hooks/useResource";
 import type { LauncherInventory, LauncherStorage } from "@/lib/api";
@@ -141,6 +143,7 @@ function SectionHead({ title, sub }: { title: string; sub?: string }): React.JSX
 function GatewayStrip({ showKey, onToggleKey, t }: { showKey: boolean; onToggleKey: () => void; t: ConnectText }): React.JSX.Element {
   const { client, snapshot, connectionState, lastError, apiKey } = useGateway();
   const { m } = useI18n();
+  const remote = useWebAccess() !== null;
   const st = m.shell.status;
   const status: { tone: Tone; label: string } = client.demo
     ? { tone: "ok", label: st.demo }
@@ -161,30 +164,32 @@ function GatewayStrip({ showKey, onToggleKey, t }: { showKey: boolean; onToggleK
           <code className="lg-num truncate text-[12.5px] text-fg">{client.origin}</code>
           <CopyButton value={client.origin} />
         </span>
-        <span className="inline-flex min-w-0 items-center gap-2">
-          <span className="text-fg-3">{t.apiKey}</span>
-          {apiKey ? (
-            <>
-              <code className="lg-num truncate text-[12.5px] text-fg">{showKey ? apiKey : maskKey(apiKey)}</code>
-              <Button
-                size="sm"
-                variant="ghost"
-                icon
-                aria-label={showKey ? t.hideKey : t.showKey}
-                aria-pressed={showKey}
-                title={showKey ? t.hideKey : t.showKey}
-                onClick={onToggleKey}
-              >
-                {showKey ? <EyeOff /> : <Eye />}
-              </Button>
-              <CopyButton value={apiKey} title={t.copyKey} />
-            </>
-          ) : (
-            <span className="text-fg-3" title={t.noKeyHint}>
-              {t.noKey}
-            </span>
-          )}
-        </span>
+        {remote ? <Pill tone="ok">{m.access.signedIn}</Pill> : (
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <span className="text-fg-3">{t.apiKey}</span>
+            {apiKey ? (
+              <>
+                <code className="lg-num truncate text-[12.5px] text-fg">{showKey ? apiKey : maskKey(apiKey)}</code>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon
+                  aria-label={showKey ? t.hideKey : t.showKey}
+                  aria-pressed={showKey}
+                  title={showKey ? t.hideKey : t.showKey}
+                  onClick={onToggleKey}
+                >
+                  {showKey ? <EyeOff /> : <Eye />}
+                </Button>
+                <CopyButton value={apiKey} title={t.copyKey} />
+              </>
+            ) : (
+              <span className="text-fg-3" title={t.noKeyHint}>
+                {t.noKey}
+              </span>
+            )}
+          </span>
+        )}
       </div>
     </section>
   );
@@ -490,6 +495,7 @@ function SelfCheck({
 }): React.JSX.Element {
   const { client, snapshot, connectionState, lastError, apiKey } = useGateway();
   const { m } = useI18n();
+  const remote = useWebAccess() !== null;
   const t = m.infra.connect.check;
   const checks: Check[] = [];
 
@@ -518,11 +524,11 @@ function SelfCheck({
     const active = providers.find((p) => p.active) ?? null;
     const usesAgy = active === null || active.driver === "agy_acp";
     const stderrLines = acp.recent_stderr.length;
-    const base = acp.connected ? t.acpUp : usesAgy ? t.acpDown : t.acpUnused;
+    const base = acp.connected ? t.acpUp : !usesAgy ? t.acpUnused : acp.standby ? m.infra.sessions.standby : t.acpDown;
     checks.push({
       key: "acp",
       label: t.acp,
-      tone: acp.connected ? (stderrLines > 0 ? "warn" : "ok") : usesAgy ? "err" : "neutral",
+      tone: acp.connected ? (stderrLines > 0 ? "warn" : "ok") : usesAgy && !acp.standby ? "err" : "neutral",
       value: stderrLines > 0 ? `${base} · ${t.stderr(stderrLines)}` : base,
       action: (
         <Button size="sm" variant="ghost" onClick={onOpenSessions}>
@@ -550,16 +556,18 @@ function SelfCheck({
     });
   }
 
-  checks.push({
-    key: "harnesses",
-    label: t.harnesses,
-    tone: launchers.data ? (detected > 0 ? "ok" : "warn") : launchers.status === "error" ? "err" : "neutral",
-    value: launchers.data
-      ? t.harnessesFound(detected, HARNESSES.length)
-      : launchers.status === "unsupported"
-        ? m.shell.storage.unsupported
-        : (launchers.error ?? t.loading),
-  });
+  if (!remote) {
+    checks.push({
+      key: "harnesses",
+      label: t.harnesses,
+      tone: launchers.data ? (detected > 0 ? "ok" : "warn") : launchers.status === "error" ? "err" : "neutral",
+      value: launchers.data
+        ? t.harnessesFound(detected, HARNESSES.length)
+        : launchers.status === "unsupported"
+          ? m.shell.storage.unsupported
+          : (launchers.error ?? t.loading),
+    });
+  }
 
   checks.push({
     key: "guide",
@@ -572,7 +580,7 @@ function SelfCheck({
         : (guide.error ?? t.loading),
   });
 
-  if (guide.data) {
+  if (guide.data && !remote) {
     const required = guide.data.auth.required;
     checks.push({
       key: "key",
@@ -609,7 +617,8 @@ export function ConnectView({ arg, navigate, onProbeChat }: ViewProps & { onProb
   const [showKey, setShowKey] = useState(false);
   const [selected, setSelected] = useState<HarnessEntry>(HARNESSES[0] ?? { id: "codex", launchers: ["cx", "cxa"] });
   const guide = useResource(() => client.guide(), client);
-  const launchers = useResource(() => client.launchers(), client);
+  const remote = useWebAccess() !== null;
+  const launchers = useResource(remote ? null : () => client.launchers(), client);
   const section = arg === "check" ? "check" : arg ? "developer" : "quick";
   type Watch = { since: number; until: number; harness: string; hit?: TaskSnapshot };
   const [check, setCheck] = useState<Watch | "arming" | "failed" | null>(null);
@@ -653,6 +662,8 @@ export function ConnectView({ arg, navigate, onProbeChat }: ViewProps & { onProb
     if (hit) setCheck((value) => (value === watch ? { ...watch, hit } : value));
   }, [watch, snapshot, selected]);
   const prefix = launchers.data?.command_prefix ?? "lg";
+  const command = (launcher: string): string =>
+    remote ? `lg ${launcher} --remote ${remoteTarget()}` : `${prefix} ${launcher}`;
   const hit = watch?.hit;
   const expired = watch && snapshot && snapshot.generated_at_unix_ms > watch.until;
 
@@ -692,7 +703,7 @@ export function ConnectView({ arg, navigate, onProbeChat }: ViewProps & { onProb
       </div>
       {section === "quick" && (
         <>
-          <Card title={t.start} sub={t.harness.sub}>
+          <Card title={t.start} sub={remote ? m.access.launchHint : t.harness.sub}>
             <div className="grid gap-5 lg:grid-cols-3">
               <div className="flex min-w-0 flex-col gap-3">
                 <strong className="text-[13px]">01 · {t.choose}</strong>
@@ -717,11 +728,9 @@ export function ConnectView({ arg, navigate, onProbeChat }: ViewProps & { onProb
                     className="flex items-center justify-between gap-2 rounded-lg border border-line px-3 py-1.5"
                     key={launcher}
                   >
-                    <code className="lg-clip">
-                      {prefix} {launcher}
-                    </code>
+                    <code className="min-w-0 break-all">{command(launcher)}</code>
                     <span className="ml-auto text-xs text-fg-3">{t.harness.variant[launcher]}</span>
-                    <CopyButton value={prefix + " " + launcher} />
+                    <CopyButton value={command(launcher)} />
                   </div>
                 ))}
               </div>
@@ -762,25 +771,41 @@ export function ConnectView({ arg, navigate, onProbeChat }: ViewProps & { onProb
               </div>
             </div>
           </Card>
-          <Card
-            title="OpenAI Chat Completions"
-            sub={t.chatClients}
-            actions={<Button size="sm" onClick={onProbeChat}><Play />{t.probeChat}</Button>}
-          >
-            <ChatCompletionsUrls />
-          </Card>
-          <details className="min-w-0">
-            <summary className="mb-3 cursor-pointer text-[13px] font-medium text-fg-2">{t.advanced}</summary>
-            <HarnessCard
-              launchers={launchers}
-              activity={activity}
-              status={status}
-              selected={selected}
-              onSelect={setSelected}
-              showKey={showKey}
-              onOpenSessions={() => navigate("sessions")}
-            />
-          </details>
+          {remote ? (
+            <Card title={m.access.switchTitle} sub={m.access.switchHint}>
+              <CopyRows
+                labelClassName="w-32"
+                wrap
+                rows={[
+                  [m.access.useRemote, `lg remote ${remoteTarget()}`],
+                  [m.access.listRemotes, "lg remote list"],
+                  [m.access.useLocal, "lg remote local"],
+                ]}
+              />
+            </Card>
+          ) : (
+            <>
+              <Card
+                title="OpenAI Chat Completions"
+                sub={t.chatClients}
+                actions={<Button size="sm" onClick={onProbeChat}><Play />{t.probeChat}</Button>}
+              >
+                <ChatCompletionsUrls />
+              </Card>
+              <details className="min-w-0">
+                <summary className="mb-3 cursor-pointer text-[13px] font-medium text-fg-2">{t.advanced}</summary>
+                <HarnessCard
+                  launchers={launchers}
+                  activity={activity}
+                  status={status}
+                  selected={selected}
+                  onSelect={setSelected}
+                  showKey={showKey}
+                  onOpenSessions={() => navigate("sessions")}
+                />
+              </details>
+            </>
+          )}
         </>
       )}
       {section === "developer" && (

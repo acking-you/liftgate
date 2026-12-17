@@ -1,5 +1,10 @@
 import type { GuideOperation } from "@/types/guide";
 
+/** Only called for a signed-in dashboard. Quote the IPv6 brackets for shells. */
+export function remoteTarget(): string {
+  return location.hostname.startsWith("[") ? `"${location.origin}"` : location.origin;
+}
+
 /** Ways the Agents view shows to connect an agent. */
 export type ConnectTab = "launcher" | "codex" | "claude" | "opencode" | "json" | "rest";
 

@@ -7,11 +7,6 @@ use std::path::{Path, PathBuf};
 use clap::builder::{Styles, styling};
 use clap::{Args, CommandFactory as _, Parser, Subcommand, ValueEnum};
 use clap_complete::Shell;
-use liftgate_config_defaults::{
-    DEFAULT_CHANNEL_CAPACITY, DEFAULT_MAX_BODY_BYTES, DEFAULT_MAX_IDLE_SESSIONS,
-    DEFAULT_MAX_LINE_BYTES, DEFAULT_MAX_STORED_RESPONSES, DEFAULT_TURN_TIMEOUT_SECS,
-};
-
 /// Sentinel placeholder token injected into client harnesses when the local gateway runs
 /// without API key authentication.
 pub const PLACEHOLDER_API_KEY: &str = "local-agy";
@@ -221,9 +216,12 @@ pub enum Commands {
     #[command(visible_alias = "px")]
     Proxy(ProxyArgs),
 
-    /// View, set (`lg remote 192.168.1.50:8787`), or clear (`lg remote local`) a remote Liftgate gateway target.
+    /// Pair and switch gateways (`lg remote add NAME IP`, `lg remote NAME`, `lg remote local`).
     #[command(visible_alias = "endpoint")]
     Remote(RemoteArgs),
+
+    /// Show detected RAM, CPU and effective limits, or tune the local gateway on its next start.
+    Resources(ResourcesArgs),
 
     /// Check GitHub Releases and automatically upgrade `lg` and `liftgate` with SHA-256 verification.
     #[command(visible_aliases = ["update", "self-update", "upg"])]
@@ -289,10 +287,10 @@ pub struct DesktopMsixLaunchArgs {
 #[derive(Clone, Debug, Args)]
 pub struct TopArgs {
     /// Target gateway socket address override.
-    #[arg(long)]
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint override (`host:port` or `http://host:port`).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -312,12 +310,17 @@ pub struct TopArgs {
 #[derive(Clone, Debug, Args)]
 pub struct ServeArgs {
     /// Local socket address to bind the HTTP gateway and embedded Web UI on.
-    #[arg(long, env = "AGY_GATEWAY_LISTEN", default_value = "127.0.0.1:8787")]
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen, env = "AGY_GATEWAY_LISTEN", default_value = "127.0.0.1:8787")]
     pub listen: SocketAddr,
 
     /// Optional extra socket address dedicated to serving the Web observability UI.
     #[arg(long, env = "AGY_UI_LISTEN")]
     pub ui_listen: Option<SocketAddr>,
+
+    /// Public HTTPS origin behind a local TLS proxy. Protects an extra loopback
+    /// Web listener (port 8788 by default) with this machine's key.
+    #[arg(long, env = "LIFTGATE_WEB_ORIGIN")]
+    pub web_origin: Option<String>,
 
     /// Path to `agy` (`agy.exe` on Windows). Auto-detected from `PATH` and standard install locations if omitted.
     #[arg(long, env = "AGY_BIN")]
@@ -332,7 +335,7 @@ pub struct ServeArgs {
     pub default_model: String,
 
     /// Default ACP session mode (`auto`, `accept-edits`, `default`, `plan`).
-    #[arg(long, env = "AGY_ACP_MODE", default_value = "auto")]
+    #[arg(long, env = "AGY_ACP_MODE", default_value = "default")]
     pub acp_mode: String,
 
     /// Working directory assigned to ACP sessions (defaults to an isolated empty directory under system temp).
@@ -418,28 +421,28 @@ pub struct ServeArgs {
     pub max_context_capture_mib: Option<usize>,
 
     /// Maximum ACP stdout JSON-RPC line size in bytes.
-    #[arg(long, default_value_t = DEFAULT_MAX_LINE_BYTES)]
-    pub max_line_bytes: usize,
+    #[arg(long)]
+    pub max_line_bytes: Option<usize>,
 
     /// Maximum HTTP request body size in bytes.
-    #[arg(long, default_value_t = DEFAULT_MAX_BODY_BYTES)]
-    pub max_body_bytes: usize,
+    #[arg(long)]
+    pub max_body_bytes: Option<usize>,
 
     /// Internal bounded channel capacity per stream.
-    #[arg(long, default_value_t = DEFAULT_CHANNEL_CAPACITY)]
-    pub channel_capacity: usize,
+    #[arg(long)]
+    pub channel_capacity: Option<usize>,
 
     /// Maximum idle multi-turn ACP sessions retained in LRU cache.
-    #[arg(long, default_value_t = DEFAULT_MAX_IDLE_SESSIONS)]
-    pub max_idle_sessions: usize,
+    #[arg(long)]
+    pub max_idle_sessions: Option<usize>,
 
     /// Maximum completed OpenAI `ResponseObject` records retained in memory.
-    #[arg(long, default_value_t = DEFAULT_MAX_STORED_RESPONSES)]
-    pub max_stored_responses: usize,
+    #[arg(long)]
+    pub max_stored_responses: Option<usize>,
 
     /// Per-turn overall timeout in seconds.
-    #[arg(long, default_value_t = DEFAULT_TURN_TIMEOUT_SECS)]
-    pub turn_timeout_secs: u64,
+    #[arg(long)]
+    pub turn_timeout_secs: Option<u64>,
 }
 
 impl Default for ServeArgs {
@@ -461,7 +464,7 @@ impl Default for ServeArgs {
         let acp_mode = std::env::var("AGY_ACP_MODE")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "auto".to_owned());
+            .unwrap_or_else(|| "default".to_owned());
         let acp_cwd = std::env::var_os("AGY_ACP_CWD")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
@@ -532,6 +535,7 @@ impl Default for ServeArgs {
         Self {
             listen,
             ui_listen,
+            web_origin: std::env::var("LIFTGATE_WEB_ORIGIN").ok(),
             agy_bin,
             default_model,
             acp_mode,
@@ -555,12 +559,12 @@ impl Default for ServeArgs {
             no_capture_full_context: false,
             max_context_captures,
             max_context_capture_mib,
-            max_line_bytes: DEFAULT_MAX_LINE_BYTES,
-            max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-            channel_capacity: DEFAULT_CHANNEL_CAPACITY,
-            max_idle_sessions: DEFAULT_MAX_IDLE_SESSIONS,
-            max_stored_responses: DEFAULT_MAX_STORED_RESPONSES,
-            turn_timeout_secs: DEFAULT_TURN_TIMEOUT_SECS,
+            max_line_bytes: None,
+            max_body_bytes: None,
+            channel_capacity: None,
+            max_idle_sessions: None,
+            max_stored_responses: None,
+            turn_timeout_secs: None,
         }
     }
 }
@@ -582,12 +586,20 @@ pub struct StartArgs {
 #[derive(Clone, Debug, Default, Args)]
 pub struct RestartArgs {
     /// Override bind socket address (`127.0.0.1:8787` by default).
-    #[arg(long)]
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
     /// Override extra Web UI socket address.
     #[arg(long)]
     pub ui_listen: Option<SocketAddr>,
+
+    /// Enable the machine-key dashboard behind this HTTPS origin.
+    #[arg(long)]
+    pub web_origin: Option<String>,
+
+    /// Switch to loopback only and close the remote dashboard listener.
+    #[arg(long, conflicts_with_all = ["web_origin", "ui_listen", "listen"])]
+    pub local: bool,
 
     /// Override default model ID.
     #[arg(long)]
@@ -681,10 +693,10 @@ pub struct RestartArgs {
 #[derive(Clone, Debug, Default, Args)]
 pub struct StatusArgs {
     /// Target gateway socket address override.
-    #[arg(long)]
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint override (`host:port` or `http://host:port`).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -728,13 +740,25 @@ pub struct LogsArgs {
     pub path: bool,
 }
 
+#[derive(Clone, Copy, Debug, clap::Subcommand)]
+pub enum WebCommand {
+    /// Show this machine's Web sign-in key on the terminal.
+    Key,
+    /// Replace the machine key and revoke all devices while the gateway is stopped.
+    RotateKey,
+}
+
 #[derive(Clone, Debug, Default, Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct UiArgs {
+    #[command(subcommand)]
+    pub command: Option<WebCommand>,
+
     /// Target gateway socket address override.
-    #[arg(long)]
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint override (`host:port` or `http://host:port`).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -754,10 +778,10 @@ pub struct UiArgs {
 #[derive(Clone, Debug, Default, Args)]
 pub struct ModelsArgs {
     /// Target gateway socket address override.
-    #[arg(long)]
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint override (`host:port` or `http://host:port`).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -785,10 +809,10 @@ pub struct DoctorArgs {
     pub agy_bin: Option<PathBuf>,
 
     /// Target gateway socket address override.
-    #[arg(long)]
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint override (`host:port` or `http://host:port`).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -801,31 +825,90 @@ pub struct DoctorArgs {
     pub json: bool,
 }
 
+#[derive(Clone, Debug, Subcommand)]
+pub enum ResourceEdit {
+    /// Save one or more overrides, for example max_active_turns=2 queue_timeout_secs=15.
+    Set {
+        #[arg(required = true, value_name = "KEY=VALUE")]
+        fields: Vec<String>,
+    },
+    /// Restore automatic values for the named settings, or for every setting if omitted.
+    Reset {
+        #[arg(value_name = "KEY")]
+        fields: Vec<String>,
+    },
+}
+
 #[derive(Clone, Debug, Default, Args)]
+pub struct ResourcesArgs {
+    #[command(subcommand)]
+    pub command: Option<ResourceEdit>,
+    /// Inspect a running remote gateway. Edit resources on its host.
+    #[arg(long)]
+    pub remote: Option<String>,
+    /// Show the machine, defaults, overrides and effective values as JSON.
+    #[arg(long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Clone, Debug, Subcommand)]
+pub enum RemoteCommand {
+    /// Pair, remember, and select a gateway. Bare IPs and domains use HTTPS.
+    Add { name: String, address: String },
+    /// Select an existing gateway (or local) without forgetting the others.
+    Use { name: String },
+    /// Show saved gateways without connecting or printing credentials.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Revoke this computer on the server and forget a saved gateway.
+    #[command(visible_alias = "rm")]
+    Remove { name: String },
+}
+
+#[derive(Clone, Debug, Default, Args)]
+#[command(
+    subcommand_precedence_over_arg = true,
+    args_conflicts_with_subcommands = true
+)]
 pub struct RemoteArgs {
-    /// Remote `liftgate` endpoint (`192.168.1.50:8787`, `http://devbox.lan:8787`, `[fd00::1]:8787`),
-    /// `status` (inspect current target), or `local` / `off` / `clear` (switch back to local daemon).
+    #[command(subcommand)]
+    pub command: Option<RemoteCommand>,
+
+    /// Saved name, IP, HTTPS URL, legacy host:port or local. Omit to show status.
     pub target: Option<String>,
 
-    /// Switch back to local managed daemon mode (`target_mode = "local"`).
-    #[arg(long, visible_aliases = ["local", "clear", "unset", "disable"])]
+    /// Return to the local gateway while retaining saved remotes.
+    #[arg(long, visible_aliases = ["local", "clear", "unset", "disable"], conflicts_with = "target")]
     pub off: bool,
 
-    /// Optional bearer API key saved alongside the remote endpoint (`--clear-key` to remove).
-    #[arg(long)]
+    /// Legacy HTTP gateway API key. HTTPS pairing uses a hidden prompt.
+    #[arg(long, global = true)]
     pub api_key: Option<String>,
 
-    /// Clear any saved `remote_api_key` in `~/.liftgate/settings.json`.
-    #[arg(long, conflicts_with = "api_key")]
+    /// Read the HTTPS machine key from standard input for first-time pairing.
+    #[arg(long, global = true, conflicts_with_all = ["api_key", "clear_key", "no_verify"])]
+    pub key_stdin: bool,
+
+    /// Forget the selected gateway's legacy API key.
+    #[arg(long, global = true, conflicts_with = "api_key")]
     pub clear_key: bool,
 
-    /// Save the remote endpoint without probing `/healthz` first.
-    #[arg(long)]
+    /// Skip network checks. When removing an offline gateway, forget it locally only.
+    #[arg(long, global = true)]
     pub no_verify: bool,
 
-    /// Emit structured JSON output.
-    #[arg(long)]
+    /// Emit structured JSON output, never a credential.
+    #[arg(long, global = true)]
     pub json: bool,
+}
+
+fn parse_listen(value: &str) -> Result<SocketAddr, String> {
+    if let Ok(port) = value.parse::<std::num::NonZeroU16>() {
+        return Ok(SocketAddr::from(([127, 0, 0, 1], port.get())));
+    }
+    value
+        .parse::<SocketAddr>()
+        .map_err(|_| "expected a port or an IP:port socket address".to_owned())
 }
 
 mod management;

@@ -2,6 +2,7 @@ use super::*;
 
 /// Queries `<agy> --version` with bounded timeout and returns the normalized version string.
 pub async fn probe_agy_version(agy_path: &Path, proxy: Option<&ProxyUrl>) -> Option<String> {
+    let _process = liftgate_resource_budget::WorkerPermit::acquire().ok()?;
     let mut cmd = Command::new(agy_path);
     cmd.arg("--version")
         .stdin(Stdio::null())
@@ -35,34 +36,122 @@ fn extract_version_token(raw: &str) -> Option<String> {
     Some(first_line.to_owned())
 }
 
-/// Checks whether `agy` is signed in using either an active local gateway catalog or `agy models`.
+fn matching_gateway(
+    state_paths: &StatePaths,
+    agy_path: &Path,
+    proxy: Option<&ProxyUrl>,
+) -> Option<GatewayClient> {
+    let running = state_paths.read_daemon().ok()??;
+    let same_bin = running
+        .agy_bin
+        .as_ref()
+        .is_none_or(|b| canonicalize_clean(b) == canonicalize_clean(agy_path));
+    let same_proxy = running.agy_proxy.as_deref() == proxy.map(ProxyUrl::as_str);
+    (same_bin && same_proxy && daemon::is_pid_alive(running.pid))
+        .then(|| GatewayClient::new(running.listen, running.api_key))
+}
+
+/// The CLI's models command can launch several additional processes. On
+/// constrained hosts ask the same official ACP catalog as the gateway.
+pub(super) async fn small_host_models(
+    state_paths: &StatePaths,
+    agy_path: &Path,
+    proxy: Option<&ProxyUrl>,
+) -> Result<Vec<liftgate_types::acp::AvailableModel>, CliError> {
+    use liftgate_types::acp::AvailableModel;
+
+    if let Some(client) = matching_gateway(state_paths, agy_path, proxy)
+        && client.check_health(Duration::from_millis(500)).await
+    {
+        let models = client.fetch_models_in("/p/agy").await?;
+        // A gateway with no live catalog advertises its configured default.
+        if models.len() <= 1 {
+            return Ok(Vec::new());
+        }
+        return Ok(models
+            .into_iter()
+            .map(|model| AvailableModel {
+                model_id: model.id,
+                name: model.display_name,
+            })
+            .collect());
+    }
+
+    standalone_models(agy_path, proxy, None).await
+}
+
+/// A login check must use the exact requested home, never a previous gateway catalog.
+pub(super) async fn standalone_models(
+    agy_path: &Path,
+    proxy: Option<&ProxyUrl>,
+    home: Option<&liftgate_provider_instances::AgyHome>,
+) -> Result<Vec<liftgate_types::acp::AvailableModel>, CliError> {
+    use liftgate_server::acp_client::{AcpBackend, LiveAcpConfig};
+    use liftgate_server::error::AcpError;
+    let policy = liftgate_resource_budget::limits();
+    let (_, session_cwd) = liftgate_server::platform::prepare_isolated_session_cwd(None)?;
+    let client = Arc::new(
+        LiveAcpClient::spawn_and_init(LiveAcpConfig {
+            binary_path: agy_path.to_owned(),
+            extra_args: Vec::new(),
+            session_cwd,
+            spill_dir: None,
+            limits: crate::resources::gateway_limits(policy)?,
+            agy_proxy: proxy.cloned(),
+            auto_update_enabled: false,
+            home: home.cloned(),
+        })
+        .await?,
+    );
+    let probe = async {
+        let session = client.create_session("").await?;
+        let _ = client.close_session(&session.session_id).await;
+        Ok::<_, AcpError>(session.models.available_models)
+    };
+    let seconds = policy.catalog_timeout_secs;
+    let result = timeout(Duration::from_secs(seconds), probe).await;
+    client.shutdown().await;
+    Ok(result.map_err(|_| AcpError::TurnTimeout { seconds })??)
+}
+
+/// Checks whether `agy` is signed in using its official model catalog.
 pub async fn probe_agy_auth(
     state_paths: &StatePaths,
     agy_path: &Path,
     proxy: Option<&ProxyUrl>,
 ) -> AgyAuthStatus {
-    if let Ok(Some(daemon)) = state_paths.read_daemon()
-        && daemon::is_pid_alive(daemon.pid)
+    if !liftgate_resource_budget::limits().agy_usage {
+        return match small_host_models(state_paths, agy_path, proxy).await {
+            Ok(models) if !models.is_empty() => AgyAuthStatus::SignedIn {
+                model_count: models.len(),
+                source: "Antigravity ACP",
+            },
+            Ok(_)
+            | Err(CliError::AcpInit {
+                source: liftgate_server::error::AcpError::Rpc { code: -32000, .. },
+            }) => AgyAuthStatus::NotSignedIn {
+                detail: "No account models available. Open `lg web` and check Providers.".into(),
+            },
+            Err(_) => AgyAuthStatus::NetworkError {
+                detail: "Could not check the Antigravity catalog. Retry when the gateway is idle."
+                    .into(),
+            },
+        };
+    }
+    if let Some(client) = matching_gateway(state_paths, agy_path, proxy)
+        && client.check_health(Duration::from_millis(500)).await
+        && let Ok(models) = client.fetch_models().await
+        && models.len() > 1
     {
-        let same_bin = daemon
-            .agy_bin
-            .as_ref()
-            .is_none_or(|b| canonicalize_clean(b) == canonicalize_clean(agy_path));
-        let same_proxy = daemon.agy_proxy.as_deref() == proxy.map(ProxyUrl::as_str);
-        if same_bin && same_proxy {
-            let client = GatewayClient::new(daemon.listen, daemon.api_key.clone());
-            if client.check_health(Duration::from_millis(500)).await
-                && let Ok(models) = client.fetch_models().await
-                && models.len() > 1
-            {
-                return AgyAuthStatus::SignedIn {
-                    model_count: models.len(),
-                    source: "live gateway",
-                };
-            }
-        }
+        return AgyAuthStatus::SignedIn {
+            model_count: models.len(),
+            source: "live gateway",
+        };
     }
 
+    let Ok(_slot) = liftgate_resource_budget::WorkerPermit::acquire() else {
+        return AgyAuthStatus::Skipped;
+    };
     let mut cmd = Command::new(agy_path);
     cmd.arg("models")
         .stdin(Stdio::null())

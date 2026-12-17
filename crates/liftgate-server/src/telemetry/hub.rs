@@ -481,6 +481,7 @@ impl TelemetryHub {
         self.notify_change();
 
         ActiveTaskGuard {
+            agy_turn: None,
             hub: Arc::clone(self),
             tool_ctx: Mutex::new(ToolCallTaskContext {
                 task_id: task_id.clone(),

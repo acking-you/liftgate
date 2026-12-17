@@ -28,6 +28,7 @@ pub(super) async fn test_state_with_mcp(
         pool: Arc::new(SessionPool::new(limits)),
         telemetry: Arc::new(TelemetryHub::new()),
         config: GatewayRuntimeConfig {
+            resources: None,
             title_model_file: None,
             spill_dir: Some(spill_dir),
             settings_path,

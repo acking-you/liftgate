@@ -2379,7 +2379,7 @@ export function createDemoClient(): GatewayClient {
         started_at_unix_ms: NOW - 6 * 3600_000,
         uptime_secs: 6 * 3600 + Math.round((Date.now() - NOW) / 1000),
         default_model: "gemini-4-carbon-high",
-        acp_mode: "auto",
+        acp_mode: "default",
         rpc_requests_sent: 412,
         rpc_responses_received: 412,
         rpc_notifications_received: 18_240,
