@@ -8,6 +8,7 @@
 pub mod agy_manager;
 pub mod auto_update;
 pub use liftgate_cli_args as cli;
+pub use liftgate_host_terminal::{grant as grant_terminal, revoke as revoke_terminal};
 pub use liftgate_web_access::{rotate_key as rotate_web_key, show_key as show_web_key};
 pub mod client;
 pub mod config_sync;

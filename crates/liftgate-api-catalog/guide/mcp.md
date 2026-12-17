@@ -9,6 +9,9 @@ Tools are named `liftgate_<operation id>` (`GET /api/guide` lists them). Argumen
 
 Annotations: reads are `readOnlyHint`; commits, deletions and immediate changes are `destructiveHint`. Drafts are neither: editing a changeset changes nothing until `liftgate_changeset_commit`.
 
+Call `liftgate_host_metrics` for the serving machine's resource use. See
+`liftgate://guide/host` for independently authorized terminal tools.
+
 Resources:
 
 - `liftgate://guide/<topic>` (Markdown): every guide topic.

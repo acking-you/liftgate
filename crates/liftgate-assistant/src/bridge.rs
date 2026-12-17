@@ -305,7 +305,12 @@ mod tests {
             .iter()
             .filter(|op| op.tool)
         {
-            assert!(
+            let allowed = !matches!(
+                op.tag,
+                liftgate_api_catalog::Tag::Host | liftgate_api_catalog::Tag::Terminal
+            );
+            assert_eq!(
+                allowed,
                 names
                     .iter()
                     .any(|entry| entry.get("name").and_then(Value::as_str)

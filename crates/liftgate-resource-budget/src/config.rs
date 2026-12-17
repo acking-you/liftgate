@@ -99,6 +99,14 @@ resource_fields! {
     allocator_park_ms: u32,
     #[serde(default)]
     snapshot_interval_ms: u64,
+    #[serde(default)]
+    host_sample_ms: u64,
+    #[serde(default)]
+    terminal_sessions: usize,
+    #[serde(default)]
+    terminal_scrollback_kib: usize,
+    #[serde(default)]
+    terminal_idle_secs: u64,
     max_body_bytes: usize,
     max_line_bytes: usize,
     channel_capacity: usize,
@@ -238,6 +246,10 @@ impl Limits {
                 default_collect_interval()
             },
             allocator_park_ms: if compact { 2_000 } else { 0 },
+            host_sample_ms: if small { 2_000 } else { 1_000 },
+            terminal_sessions: if compact { 1 } else { cpus.clamp(2, 4) },
+            terminal_scrollback_kib: if compact { 64 } else { 256 },
+            terminal_idle_secs: if compact { 120 } else { 300 },
             snapshot_interval_ms: if small {
                 500
             } else if compact {
@@ -322,6 +334,18 @@ impl Limits {
 
     fn validate(self) -> Result<(), BudgetError> {
         use BudgetError::Invalid;
+        if !(1_000..=60_000).contains(&self.host_sample_ms) {
+            return Err(Invalid("host_sample_ms must be 1000..60000"));
+        }
+        if self.terminal_sessions > 8 {
+            return Err(Invalid("terminal_sessions must be 0..8"));
+        }
+        if !(16..=1024).contains(&self.terminal_scrollback_kib) {
+            return Err(Invalid("terminal_scrollback_kib must be 16..1024"));
+        }
+        if !(30..=3600).contains(&self.terminal_idle_secs) {
+            return Err(Invalid("terminal_idle_secs must be 30..3600"));
+        }
         if self.snapshot_interval_ms > 5_000 {
             return Err(Invalid("snapshot_interval_ms must be 0..5000"));
         }

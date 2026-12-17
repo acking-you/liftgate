@@ -37,6 +37,9 @@ pub enum HeadlessPtyError {
         source: io::Error,
     },
 
+    #[error("failed to resize the pseudo-terminal")]
+    Resize(#[source] io::Error),
+
     #[error("failed to write to the pseudo-terminal")]
     WriteInput(#[source] io::Error),
 }
@@ -47,6 +50,9 @@ pub struct HeadlessPtyConfig {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// Login tools need the caller's environment. A service shell must opt out and
+    /// explicitly supply its own environment.
+    pub inherit_env: bool,
     pub env_set: Vec<(String, String)>,
     pub env_remove: Vec<String>,
     pub cols: u16,
@@ -61,6 +67,7 @@ impl HeadlessPtyConfig {
             program,
             args,
             cwd,
+            inherit_env: true,
             env_set: Vec::new(),
             env_remove: Vec::new(),
             cols: 160,
@@ -108,6 +115,16 @@ impl HeadlessPtySession {
             self.unread.fetch_sub(text.len(), Ordering::SeqCst);
         }
         event
+    }
+
+    /// Notify the foreground program that the visible terminal size has changed.
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), HeadlessPtyError> {
+        if cols == 0 || rows == 0 || cols > i16::MAX as u16 || rows > i16::MAX as u16 {
+            return Err(HeadlessPtyError::Resize(io::ErrorKind::InvalidInput.into()));
+        }
+        self.killer
+            .resize(cols, rows)
+            .map_err(HeadlessPtyError::Resize)
     }
 
     /// Types `bytes` (for example `"\x1b[B\r"`, Down then Enter), on the input thread: a child

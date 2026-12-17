@@ -21,10 +21,15 @@ const zh = {
   groups: {
     turns: "并发与排队",
     memory: "内存与进程",
+    host: "主机与终端",
     storage: "请求与缓存",
     probes: "探测与回收",
   },
   labels: {
+    host_sample_ms: "主机采样间隔（毫秒）",
+    terminal_sessions: "并发终端数（0 关闭）",
+    terminal_scrollback_kib: "每个终端的输出缓冲区（KiB）",
+    terminal_idle_secs: "终端断开后保留时间（秒）",
     low_memory: "小内存模式",
     runtime_threads: "网关运行时线程数",
     max_workers: "agy 主进程数",
@@ -86,12 +91,17 @@ const en: typeof zh = {
   summary: (turns, queue, body) => `${turns} active · ${queue} queued · ${body} per request`,
   unlimited: "Unlimited",
   groups: {
+    host: "Host and terminal",
     turns: "Concurrency and queue",
     memory: "Memory and processes",
     storage: "Requests and cache",
     probes: "Probes and cleanup",
   },
   labels: {
+    host_sample_ms: "Host sample interval (ms)",
+    terminal_sessions: "Concurrent terminals (0 disables)",
+    terminal_scrollback_kib: "Output buffer per terminal (KiB)",
+    terminal_idle_secs: "Disconnected terminal timeout (s)",
     low_memory: "Low-memory mode",
     runtime_threads: "Gateway runtime threads",
     max_workers: "agy main processes",

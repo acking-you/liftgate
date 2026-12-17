@@ -435,7 +435,7 @@ async fn proxy_endpoints_keep_passwords_to_themselves_and_guard_writes() {
 }
 
 #[tokio::test]
-async fn paired_domain_reads_quota_without_changing_keyless_or_browser_permissions()
+async fn paired_devices_can_monitor_the_host_but_need_separate_terminal_and_login_authorization()
 -> Result<(), Box<dyn std::error::Error>> {
     use liftgate_web_access::{Pairing, WebAccess};
 
@@ -480,6 +480,8 @@ async fn paired_domain_reads_quota_without_changing_keyless_or_browser_permissio
     );
     for (method, endpoint, expected) in [
         ("GET", quota, StatusCode::OK),
+        ("GET", "/api/host/metrics", StatusCode::OK),
+        ("POST", "/api/host/terminal", StatusCode::FORBIDDEN),
         (
             "POST",
             "/api/telemetry/providers/login",
@@ -492,5 +494,37 @@ async fn paired_domain_reads_quota_without_changing_keyless_or_browser_permissio
             .body(Body::empty())?;
         assert_eq!(remote.clone().oneshot(req).await?.status(), expected);
     }
+    let rpc = request("/mcp")
+        .method("POST")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&json!([
+            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "liftgate_host_metrics"}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "liftgate_terminal_open",
+                "arguments": {"cols":80, "rows":24}}}
+        ]))?))?;
+    let response = remote.oneshot(rpc).await?;
+    assert!(
+        response
+            .headers()
+            .get("cache-control")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|v| v.split(',').any(|part| part.trim() == "no-store"))
+    );
+    let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024).await?;
+    let result: Value = serde_json::from_slice(&bytes)?;
+    let tools = result[0]["result"]["tools"]
+        .as_array()
+        .ok_or("missing MCP tools")?;
+    assert!(tools.iter().any(|t| t["name"] == "liftgate_host_metrics"));
+    assert!(!tools.iter().any(|t| {
+        t["name"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("liftgate_terminal_"))
+    }));
+    assert_eq!(result[1]["result"]["isError"], false);
+    assert!(result[2]["error"].is_object());
+    assert!(!result.to_string().contains(&token));
     Ok(())
 }

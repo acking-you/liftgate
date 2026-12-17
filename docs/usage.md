@@ -17,6 +17,10 @@ Everyday commands at a glance; each is covered in detail further down.
 lg agy install                   # once: the official Antigravity CLI, SHA-512 verified
 lg up --open                     # choose the instance in Providers and sign in
 lg resources                     # effective and pending resource limits
+lg resources --live              # CPU, memory, disk and network on the selected host
+lg resources --live --remote sg --json
+lg terminal grant --minutes 10   # on the host, authorize an operator shell for ten minutes
+lg terminal revoke               # invalidate the grant and end its shells
 lg proxy 7890                    # optional: route agy through a proxy (lg proxy off: direct, the default)
 
 lg                               # command center

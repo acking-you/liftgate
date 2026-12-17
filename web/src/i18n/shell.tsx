@@ -8,6 +8,7 @@ const zh = {
   views: {
     chat: "对话",
     overview: "总览",
+    host: "主机",
     live: "实时对话",
     usage: "用量与费用",
     scheduler: "后台调度",
@@ -125,6 +126,7 @@ const en: ShellMessages = {
   views: {
     chat: "Chat",
     overview: "Overview",
+    host: "Host",
     live: "Live conversations",
     usage: "Usage & cost",
     scheduler: "Scheduler",

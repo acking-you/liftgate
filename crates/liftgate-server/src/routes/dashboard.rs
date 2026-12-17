@@ -185,6 +185,7 @@ pub(super) async fn no_store_for_private_dashboard_reads(req: Request, next: Nex
         path,
         QUOTA_PATH | QUOTA_ESTIMATES_PATH | LAUNCHERS_PATH | SCHEDULER_PATH
     ) || [
+        "/api/host/",
         "/api/sessions",
         "/api/traces",
         "/api/changesets",
@@ -202,6 +203,9 @@ pub(super) async fn no_store_for_private_dashboard_reads(req: Request, next: Nex
 }
 
 pub(super) async fn cors_middleware(req: Request, next: Next) -> Response {
+    if req.uri().path().starts_with("/api/host/") {
+        return next.run(req).await;
+    }
     let requested_headers = req
         .headers()
         .get(header::ACCESS_CONTROL_REQUEST_HEADERS)

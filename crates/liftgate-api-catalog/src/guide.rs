@@ -57,6 +57,12 @@ static TOPICS: &[Topic] = &[
         markdown: include_str!("../guide/instances.md"),
     },
     Topic {
+        id: "host",
+        title: "Host monitoring and interactive terminals",
+        summary: "Read host resource usage and operate a separately authorized service account terminal.",
+        markdown: include_str!("../guide/host.md"),
+    },
+    Topic {
         id: "mcp",
         title: "MCP",
         summary: "The MCP endpoint and `lg mcp`, tools and resources.",

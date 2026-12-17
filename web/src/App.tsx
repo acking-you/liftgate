@@ -22,6 +22,7 @@ import {
   Play,
   ScrollText,
   Settings2,
+  Server,
   Wrench,
 } from "lucide-react";
 import { useWebAccess } from "@/hooks/webAccess";
@@ -63,6 +64,7 @@ const CacheView = React.lazy(() => import("@/views/Cache").then((m) => ({ defaul
 const CatalogView = React.lazy(() => import("@/views/Catalog").then((m) => ({ default: m.CatalogView })));
 const ConnectView = React.lazy(() => import("@/views/Connect").then((m) => ({ default: m.ConnectView })));
 const ContextView = React.lazy(() => import("@/views/Context").then((m) => ({ default: m.ContextView })));
+const HostView = React.lazy(() => import("@/views/Host").then((m) => ({ default: m.HostView })));
 const LiveView = React.lazy(() => import("@/views/Live").then((m) => ({ default: m.LiveView })));
 const ModelsView = React.lazy(() => import("@/views/Models").then((m) => ({ default: m.ModelsView })));
 const RoutingView = React.lazy(() => import("@/views/Routing").then((m) => ({ default: m.RoutingView })));
@@ -92,6 +94,7 @@ const NAV: ReadonlyArray<{ group: "use" | "observe" | "infra"; items: ReadonlyAr
     items: [
       { id: "overview", icon: LayoutDashboard },
       { id: "live", icon: MessagesSquare },
+      { id: "host", icon: Server },
       { id: "usage", icon: CircleDollarSign },
       { id: "scheduler", icon: Timer },
       { id: "tools", icon: Wrench },
@@ -241,6 +244,7 @@ export function App(): React.JSX.Element {
             <div className="lg-nav-group" key={group.group}>
               <div className="lg-nav-label">{m.shell.groups[group.group]}</div>
               {group.items.map((item) => {
+                if (item.id === "host" && client.demo) return null;
                 const Icon = item.icon;
                 const count = counts[item.id];
                 const label = m.shell.views[item.id];
@@ -348,6 +352,7 @@ export function App(): React.JSX.Element {
             <React.Suspense key={page} fallback={<PageSkeleton />}>
               {inProviders && <ProviderTabs view={view} arg={arg} navigate={navigate} />}
               {view === "chat" && arg !== "assistant" && <ChatView key={arg?.startsWith("instance:") ? arg : "chat"} arg={arg} navigate={navigate} />}
+              {view === "host" && <HostView />}
               {view === "overview" && <OverviewView arg={arg} navigate={navigate} />}
               {view === "live" && <LiveView arg={arg} navigate={navigate} />}
               {view === "scheduler" && <SchedulerView key={arg} arg={arg} navigate={navigate} />}

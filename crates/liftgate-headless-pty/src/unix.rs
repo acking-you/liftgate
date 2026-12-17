@@ -15,11 +15,26 @@ use super::{HeadlessPtyConfig, HeadlessPtyError, HeadlessPtySession, PtyEvent};
 /// Stops the child's process group.
 pub(super) struct ChildKiller {
     pgid: libc::pid_t,
+    control: OwnedFd,
 }
 
 impl ChildKiller {
+    pub(super) fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        resize(self.control.as_raw_fd(), cols, rows)
+    }
+
     pub(super) fn kill_now(&self) {
         if self.pgid > 0 {
+            // An interactive shell gives the foreground job its own process group. It
+            // still belongs to this private controlling terminal.
+            // SAFETY: the master stays open while we read its foreground group.
+            let foreground = unsafe { libc::tcgetpgrp(self.control.as_raw_fd()) };
+            if foreground > 0 && foreground != self.pgid {
+                // SAFETY: the kernel supplied a positive group ID for this terminal.
+                unsafe {
+                    let _ = libc::killpg(foreground, libc::SIGKILL);
+                }
+            }
             // SAFETY: `killpg` takes plain integers and has no memory-safety preconditions; the
             // group is the one the child leads (`setsid`).
             unsafe {
@@ -63,22 +78,27 @@ fn open_pty(cfg: &HeadlessPtyConfig) -> io::Result<(OwnedFd, OwnedFd)> {
     let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
     set_cloexec(master.as_raw_fd())?;
     set_cloexec(slave.as_raw_fd())?;
+    resize(master.as_raw_fd(), cfg.cols.max(1), cfg.rows.max(1))?;
+    Ok((master, slave))
+}
+
+fn resize(master: RawFd, cols: u16, rows: u16) -> io::Result<()> {
     let size = libc::winsize {
-        ws_row: cfg.rows.max(24),
-        ws_col: cfg.cols.max(80),
+        ws_row: rows,
+        ws_col: cols,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };
-    // SAFETY: `master` is an open pseudo-terminal and `size` a valid `winsize`; a failure only
-    // leaves the default size.
-    unsafe {
-        let _ = libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &raw const size);
+    // SAFETY: `master` is an open pseudo-terminal and `size` is valid for this ioctl.
+    if unsafe { libc::ioctl(master, libc::TIOCSWINSZ, &raw const size) } < 0 {
+        return Err(io::Error::last_os_error());
     }
-    Ok((master, slave))
+    Ok(())
 }
 
 pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, HeadlessPtyError> {
     let (master, slave) = open_pty(cfg).map_err(HeadlessPtyError::AllocatePty)?;
+    let control = master.try_clone().map_err(HeadlessPtyError::AllocatePty)?;
     let master_write = master.try_clone().map_err(HeadlessPtyError::AllocatePty)?;
     let stdin = slave.try_clone().map_err(HeadlessPtyError::AllocatePty)?;
     let stdout = slave.try_clone().map_err(HeadlessPtyError::AllocatePty)?;
@@ -93,6 +113,9 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_PAGER", "cat")
         .env("NO_UPDATE_NOTIFIER", "1");
+    if !cfg.inherit_env {
+        cmd.env_clear();
+    }
     for key in &cfg.env_remove {
         cmd.env_remove(key);
     }
@@ -123,6 +146,7 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
     drop(cmd);
 
     let killer = Arc::new(ChildKiller {
+        control,
         pgid: libc::pid_t::try_from(child.id()).unwrap_or(0),
     });
     let (events_tx, events_rx) = mpsc::unbounded_channel::<PtyEvent>();

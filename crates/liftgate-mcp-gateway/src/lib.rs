@@ -131,6 +131,21 @@ pub fn parse_error() -> Value {
 /// Handles one JSON-RPC message.
 #[must_use]
 pub fn handle(message: &Value, version: &str) -> Outcome {
+    handle_visible(message, version, |op| {
+        !matches!(
+            op.tag,
+            liftgate_api_catalog::Tag::Host | liftgate_api_catalog::Tag::Terminal
+        )
+    })
+}
+
+/// Use the same caller policy for discovery and invocation, including direct calls by name.
+#[must_use]
+pub fn handle_visible(
+    message: &Value,
+    version: &str,
+    visible: impl Fn(&Operation) -> bool,
+) -> Outcome {
     let Some(obj) = message.as_object() else {
         return Outcome::Reply(error(
             Value::Null,
@@ -156,8 +171,8 @@ pub fn handle(message: &Value, version: &str) -> Outcome {
     match method {
         "initialize" => Outcome::Reply(reply(id, initialize(&params, version))),
         "ping" => Outcome::Reply(reply(id, json!({}))),
-        "tools/list" => Outcome::Reply(reply(id, json!({ "tools": tools() }))),
-        "tools/call" => call(id, &params),
+        "tools/list" => Outcome::Reply(reply(id, json!({ "tools": tools_matching(visible) }))),
+        "tools/call" => call(id, &params, visible),
         "resources/list" => Outcome::Reply(reply(id, json!({ "resources": resources() }))),
         "resources/templates/list" => Outcome::Reply(reply(
             id,
@@ -347,12 +362,12 @@ fn scalar(value: &Value, kind: ParamType) -> Option<String> {
     }
 }
 
-fn call(id: Value, params: &Value) -> Outcome {
+fn call(id: Value, params: &Value, visible: impl Fn(&Operation) -> bool) -> Outcome {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(op) = liftgate_api_catalog::by_tool(name) else {
+    let Some(op) = liftgate_api_catalog::by_tool(name).filter(|op| visible(op)) else {
         return Outcome::Reply(error(id, INVALID_PARAMS, format!("unknown tool `{name}`")));
     };
     let mut args: Map<String, Value> = match params.get("arguments") {

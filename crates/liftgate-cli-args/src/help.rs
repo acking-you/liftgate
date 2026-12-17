@@ -10,6 +10,7 @@ Quick Examples (both `lg` and `liftgate` work identically):
   lg proxy 7890           Force `http://127.0.0.1:7890` into `agy` (`lg proxy off` to clear)
   lg remote add sg <IP>   Pair once over HTTPS and select this gateway
   lg resources            See automatic limits and tune them for the next start
+  lg terminal grant       Authorize a temporary Web or agent terminal on this machine
   lg remote list          Show saved gateways. Switch with `lg remote sg` or `lg remote local`
   lg cc --remote sg       Use sg just for this launch
   lg cx --port 8787       Use a local gateway or a private pb-mapper port

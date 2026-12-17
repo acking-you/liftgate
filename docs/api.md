@@ -164,6 +164,48 @@ for 30 days, sign out or revoke a device. Paired terminals use revocable
 credentials and `POST /api/web/unpair`. Provider sign-in on that listener
 requires an authenticated browser. Local administrative endpoints remain private.
 
+### Host operations
+
+Host routes require the actual loopback listener and a loopback Host header,
+or a verified device on the HTTPS dashboard. The usual gateway key still
+applies where configured. A public HTTP API listener cannot serve these
+operations. A terminal additionally needs the short-lived
+`X-Liftgate-Terminal-Key` header on every request, including reads and
+closure. Issue it with `lg terminal grant` in a trusted TTY on the gateway host.
+Never put this key in a URL, a command argument or an MCP message.
+
+| HTTP route | MCP tool | Request and result |
+| --- | --- | --- |
+| `GET /api/host/metrics` | `liftgate_host_metrics` | One host sample shared for `interval_ms` |
+| `POST /api/host/terminal` | `liftgate_terminal_open` | `{"cols":100,"rows":30}` returns `id` and `expires_at` in Unix seconds |
+| `GET /api/host/terminal/{terminal_id}` | `liftgate_terminal_read` | `after` is the last byte cursor, initially 0. `wait_ms` defaults to 0 and is capped at 15000 |
+| `POST /api/host/terminal/{terminal_id}/input` | `liftgate_terminal_input` | `{"data":"pwd\r"}` writes 1–8192 UTF-8 bytes. A carriage return sends Enter |
+| `POST /api/host/terminal/{terminal_id}/resize` | `liftgate_terminal_resize` | `cols` 2–500 and `rows` 2–300, the same dimensions as open |
+| `DELETE /api/host/terminal/{terminal_id}` | `liftgate_terminal_close` | End the shell and release its slot |
+
+`timestamp_ms` is wall time. `cpu_percent` is host utilization across
+`logical_cpus`. Subtract `memory_available_bytes` from `memory_total_bytes`
+for used memory. Swap has `swap_used_bytes` and `swap_total_bytes`.
+`disk_read_bps`, `disk_write_bps`, `network_rx_bps` and `network_tx_bps`
+are bytes per second over monotonic time. Rates can be null on first read,
+after a long gap or when counters are unavailable or reset. These numbers
+describe the host visible to the service, independent of the gateway's resource limits.
+
+A read returns `{data, next, dropped_bytes, end}` with up to 16 KiB of UTF-8
+and terminal control sequences. Use `next` as the next `after`, even when
+`dropped_bytes` reports a gap. Only one read per terminal may wait at a time.
+A non-null `end` reports exit (with an optional code) or output overflow.
+The final page is available for up to 15 seconds, subject to authorization
+and eviction when new sessions open. Close and revocation discard access.
+Treat output as untrusted data. Never repeat uncertain writes automatically.
+
+The same device must make all calls. A browser uses the dashboard's REST
+client. A paired CLI uses the MCP endpoint or `lg mcp --terminal-key-file PATH`
+with a private local file (mode 0600 on Unix). The bridge reads it once and
+does not inherit a launcher scope. Normal launches have no terminal authority.
+See [operator instructions](remote.md#host-monitor-and-terminal) and
+[the agent guide](../crates/liftgate-api-catalog/guide/host.md).
+
 ### Resource limits
 
 `GET /api/telemetry/resources` returns `active`, `next` and `restart_required`.

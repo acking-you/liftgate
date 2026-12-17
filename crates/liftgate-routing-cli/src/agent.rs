@@ -67,6 +67,30 @@ fn bridge_error(message: &[u8], text: &str) -> Option<Vec<u8>> {
     .ok()
 }
 
+fn read_grant(path: &std::path::Path) -> Option<String> {
+    use std::{fs, io::Read as _};
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 64 {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o077 != 0 {
+            return None;
+        }
+    }
+    let mut value = String::new();
+    file.take(65).read_to_string(&mut value).ok()?;
+    let key = value.trim_ascii();
+    liftgate_host_terminal::Proof::new(key.as_bytes(), None).ok()?;
+    Some(key.to_owned())
+}
+
 /// Bridges MCP on stdio to the gateway's `/mcp` until standard input closes. Only MCP messages
 /// go to standard output.
 pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<(), CliError> {
@@ -83,12 +107,19 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
             }
         }
     };
+    let grant = match &args.terminal_key_file {
+        Some(path) if client.permits_operator_key() => {
+            Some(read_grant(path).ok_or(RoutingError::TerminalGrant)?)
+        }
+        Some(_) => return Err(RoutingError::TerminalGrant.into()),
+        None => None,
+    };
     let launch = args
         .launch
         .clone()
         .or_else(|| std::env::var(LAUNCH_ID_ENV).ok())
         .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty());
+        .filter(|l| grant.is_none() && !l.is_empty());
     let mut input = BufReader::new(tokio::io::stdin());
     let mut output = tokio::io::stdout();
     let mut line = Vec::with_capacity(4096);
@@ -106,15 +137,16 @@ pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<
         if message.is_empty() {
             continue;
         }
-        let answer = match gateway::post_mcp(&client, message, launch.as_deref()).await {
-            Ok((200, body)) if !body.trim_ascii().is_empty() => Some(body),
-            Ok((200 | 202, _)) => None,
-            Ok((status, _)) => bridge_error(
-                message,
-                &format!("the Liftgate gateway answered HTTP {status}"),
-            ),
-            Err(_) => bridge_error(message, "the Liftgate gateway is unreachable"),
-        };
+        let answer =
+            match gateway::post_mcp(&client, message, launch.as_deref(), grant.as_deref()).await {
+                Ok((200, body)) if !body.trim_ascii().is_empty() => Some(body),
+                Ok((200 | 202, _)) => None,
+                Ok((status, _)) => bridge_error(
+                    message,
+                    &format!("the Liftgate gateway answered HTTP {status}"),
+                ),
+                Err(_) => bridge_error(message, "the Liftgate gateway is unreachable"),
+            };
         if let Some(mut answer) = answer {
             answer.retain(|b| *b != b'\n' && *b != b'\r');
             answer.push(b'\n');

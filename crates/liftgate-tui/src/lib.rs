@@ -106,6 +106,7 @@ fn bootstrap(
         cli.command,
         Some(
             Commands::Resources(_)
+                | Commands::Terminal(_)
                 | Commands::Stop
                 | Commands::Logs(_)
                 | Commands::Ui(UiArgs {
@@ -289,6 +290,22 @@ async fn dispatch(
         Some(Commands::Quota(args)) => render::run_quota(&state_paths, &args).await,
         Some(Commands::Resources(args)) => {
             render::run_resources(&state_paths, args).await?;
+            Ok(0)
+        }
+        Some(Commands::Terminal(command)) => {
+            use liftgate_cli_args::TerminalCommand;
+            match command {
+                TerminalCommand::Grant { minutes } => {
+                    eprintln!(
+                        "Full shell access as the gateway account for {minutes} min. Share only with a trusted operator. Run 'lg terminal revoke' to end access."
+                    );
+                    liftgate_core::grant_terminal(state_paths.root(), minutes)?;
+                }
+                TerminalCommand::Revoke => {
+                    liftgate_core::revoke_terminal(state_paths.root())?;
+                    eprintln!("Terminal grant revoked.");
+                }
+            }
             Ok(0)
         }
         Some(Commands::Remote(args)) => {

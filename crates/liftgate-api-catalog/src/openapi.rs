@@ -36,6 +36,17 @@ pub fn openapi(version: &str, base_url: &str) -> Value {
             "x-liftgate-kind": op.kind.as_str(),
         });
         if let Some(obj) = operation.as_object_mut() {
+            if op.tag == crate::Tag::Terminal {
+                obj.insert(
+                    "security".to_owned(),
+                    json!([
+                        {"bearer": [], "terminalGrant": []},
+                        {"apiKey": [], "terminalGrant": []},
+                        {"webDevice": [], "terminalGrant": []},
+                        {"terminalGrant": []}
+                    ]),
+                );
+            }
             if op.tool {
                 obj.insert("x-mcp-tool".to_owned(), json!(op.tool_name()));
             }
@@ -95,7 +106,9 @@ pub fn openapi(version: &str, base_url: &str) -> Value {
         "components": {
             "securitySchemes": {
                 "bearer": { "type": "http", "scheme": "bearer", "description": "The gateway key, when it has one." },
-                "apiKey": { "type": "apiKey", "in": "header", "name": "x-api-key" }
+                "apiKey": { "type": "apiKey", "in": "header", "name": "x-api-key" },
+                "webDevice": { "type": "apiKey", "in": "cookie", "name": "__Host-lg_session" },
+                "terminalGrant": { "type": "apiKey", "in": "header", "name": "x-liftgate-terminal-key", "description": "Short-lived key issued locally by lg terminal grant. The key alone is accepted only on a keyless loopback gateway." }
             },
             "schemas": schemas,
         },

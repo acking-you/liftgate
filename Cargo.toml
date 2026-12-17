@@ -13,6 +13,8 @@ members = [
     "crates/liftgate-resource-budget",
     "crates/liftgate-remotes",
     "crates/liftgate-headless-pty",
+    "crates/liftgate-host-metrics",
+    "crates/liftgate-host-terminal",
     "crates/liftgate-acp-banners",
     "crates/liftgate-v4a",
     "crates/liftgate-ts-sdk-compact",
@@ -111,6 +113,8 @@ indexmap = { version = "2.14.2", features = ["serde"] }
 liftgate-process-group = { path = "crates/liftgate-process-group" }
 liftgate-resource-budget = { path = "crates/liftgate-resource-budget" }
 liftgate-headless-pty = { path = "crates/liftgate-headless-pty" }
+liftgate-host-metrics = { path = "crates/liftgate-host-metrics" }
+liftgate-host-terminal = { path = "crates/liftgate-host-terminal" }
 liftgate-acp-banners = { path = "crates/liftgate-acp-banners" }
 liftgate-v4a = { path = "crates/liftgate-v4a" }
 liftgate-ts-sdk-compact = { path = "crates/liftgate-ts-sdk-compact" }
@@ -196,12 +200,15 @@ http-body-util = { version = "0.1.5", default-features = false }
 junction = { version = "2.1.0", default-features = false }
 libc = { version = "0.2.191", default-features = false }
 owo-colors = { version = "4.4.0", default-features = false }
+objc2-core-foundation = { version = "0.3.2", default-features = false }
+objc2-io-kit = { version = "0.3.2", default-features = false }
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde = { version = "1.0.229", default-features = false, features = ["derive", "std", "rc"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std", "raw_value", "preserve_order"] }
 sha1 = { version = "0.11.0", default-features = false }
 sha2 = { version = "0.11.1", default-features = false }
+sysinfo = { version = "0.40.5", default-features = false }
 tar = { version = "0.4.46", default-features = false }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 toml = { version = "1.2.0", default-features = false, features = ["std", "serde", "parse", "display"] }

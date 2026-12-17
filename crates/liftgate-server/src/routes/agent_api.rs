@@ -97,6 +97,7 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
             None,
         );
     }
+    let caller = host::Caller::from_request(&req);
     let forwarded: Vec<(header::HeaderName, HeaderValue)> = [
         header::AUTHORIZATION,
         header::HeaderName::from_static("x-api-key"),
@@ -117,33 +118,62 @@ pub(super) async fn handle_mcp<B: AcpBackend>(
         Value::Array(items) => (items, true),
         single => (vec![single], false),
     };
+    let terminals = if messages
+        .iter()
+        .any(|m| m.get("method").and_then(Value::as_str) == Some("tools/list"))
+    {
+        match &caller {
+            Some(caller) => caller.can_list_terminals(&state.config).await,
+            None => false,
+        }
+    } else {
+        // Invocation still checks the device and grant against the requested session.
+        caller.as_ref().is_some_and(host::Caller::has_proof)
+    };
     let mut replies = Vec::with_capacity(messages.len());
     for message in &messages {
-        match liftgate_mcp_gateway::handle(message, version()) {
+        match liftgate_mcp_gateway::handle_visible(message, version(), |op| match op.tag {
+            liftgate_api_catalog::Tag::Host => caller.is_some(),
+            liftgate_api_catalog::Tag::Terminal => terminals,
+            _ => true,
+        }) {
             liftgate_mcp_gateway::Outcome::Reply(reply) => replies.push(reply),
             liftgate_mcp_gateway::Outcome::Accepted => {}
             liftgate_mcp_gateway::Outcome::Call(call) => {
-                let (status, body) = run_operation(&router, &forwarded, &call).await;
+                let (status, body) =
+                    run_operation(&router, &forwarded, &call, caller.as_ref()).await;
                 replies.push(call.finish(status, &body));
             }
         }
     }
-    match (replies.len(), batch) {
+    let mut response = match (replies.len(), batch) {
         (0, _) => StatusCode::ACCEPTED.into_response(),
         (_, true) => Json(Value::Array(replies)).into_response(),
         (_, false) => Json(replies.into_iter().next().unwrap_or(Value::Null)).into_response(),
-    }
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn run_operation(
     router: &Router,
     forwarded: &[(header::HeaderName, HeaderValue)],
     call: &liftgate_mcp_gateway::ApiCall,
+    caller: Option<&host::Caller>,
 ) -> (u16, Vec<u8>) {
     let mut builder = axum::http::Request::builder()
         .method(call.method.as_str())
         .uri(&call.path_and_query)
         .header("x-liftgate-client", "agent");
+    // Keep the verified device and the proof on host operations only. Never forward
+    // the raw terminal key into a tool request or another gateway operation.
+    if call.path_and_query.starts_with("/api/host/")
+        && let Some(caller) = caller
+    {
+        builder = builder.extension(caller.clone());
+    }
     for (name, value) in forwarded {
         builder = builder.header(name, value);
     }

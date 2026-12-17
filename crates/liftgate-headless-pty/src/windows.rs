@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
     System::{
-        Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON},
+        Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole},
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -49,6 +49,26 @@ pub(super) struct ChildKiller {
 }
 
 impl ChildKiller {
+    pub(super) fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        let handles = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let console = handles.as_ref().ok_or(io::ErrorKind::BrokenPipe)?.console;
+        let size = COORD {
+            X: i16::try_from(cols).map_err(|_| io::ErrorKind::InvalidInput)?,
+            Y: i16::try_from(rows).map_err(|_| io::ErrorKind::InvalidInput)?,
+        };
+        // SAFETY: the lock prevents the live console handle from closing during resize.
+        let hr = unsafe { ResizePseudoConsole(console, size) };
+        if hr < 0 {
+            return Err(io::Error::other(format!(
+                "ResizePseudoConsole HRESULT {hr:#x}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Terminates the Job Object: the child and everything it started. Never closes the console,
     /// so it never waits on the output pipe.
     pub(super) fn kill_now(&self) {
@@ -151,9 +171,13 @@ fn command_line(cfg: &HeadlessPtyConfig) -> String {
 /// `env_remove`, plus `env_set`.
 fn environment_block(cfg: &HeadlessPtyConfig) -> Vec<u16> {
     let upper = |key: &OsStr| key.to_string_lossy().to_ascii_uppercase();
-    let mut vars: BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
-        .map(|(k, v)| (upper(&k), (k, v)))
-        .collect();
+    let mut vars: BTreeMap<String, (OsString, OsString)> = if cfg.inherit_env {
+        std::env::vars_os()
+            .map(|(k, v)| (upper(&k), (k, v)))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     for key in &cfg.env_remove {
         vars.remove(&key.to_ascii_uppercase());
     }
@@ -163,7 +187,7 @@ fn environment_block(cfg: &HeadlessPtyConfig) -> Vec<u16> {
         ("GIT_PAGER", "cat"),
         ("NO_UPDATE_NOTIFIER", "1"),
     ];
-    for (k, v) in fixed {
+    for (k, v) in fixed.into_iter().filter(|_| cfg.inherit_env) {
         vars.insert(k.to_owned(), (k.into(), v.into()));
     }
     for (k, v) in &cfg.env_set {
@@ -238,8 +262,8 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
     }
 
     let size = COORD {
-        X: i16::try_from(cfg.cols.max(80)).unwrap_or(160),
-        Y: i16::try_from(cfg.rows.max(24)).unwrap_or(40),
+        X: i16::try_from(cfg.cols.max(1)).unwrap_or(160),
+        Y: i16::try_from(cfg.rows.max(1)).unwrap_or(40),
     };
     let mut console: HPCON = 0;
     // SAFETY: valid pipe handles and out-pointer.

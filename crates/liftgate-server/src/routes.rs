@@ -674,6 +674,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     let assistant_telemetry = state.telemetry.clone();
     let mcp_state = state.clone();
     let app = control_routes
+        .merge(host::router(&state.config))
         .merge(turn_routes)
         .layer(middleware::from_fn(cors_middleware))
         .layer(middleware::from_fn(no_store_for_private_dashboard_reads))
@@ -878,6 +879,7 @@ use message_items::*;
 mod wire;
 use wire::*;
 
+mod host;
 mod resources;
 mod telemetry_api;
 use telemetry_api::*;

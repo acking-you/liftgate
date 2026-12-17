@@ -94,6 +94,19 @@ impl GatewayClient {
     }
 
     #[must_use]
+    pub fn permits_operator_key(&self) -> bool {
+        if self.endpoint.is_https() {
+            return self
+                .api_key
+                .as_ref()
+                .is_some_and(|key| liftgate_web_access::is_device_token(key));
+        }
+        self.endpoint
+            .socket_addr()
+            .is_some_and(|addr| addr.ip().is_loopback())
+    }
+
+    #[must_use]
     pub const fn endpoint(&self) -> &GatewayEndpoint {
         &self.endpoint
     }
