@@ -26,6 +26,7 @@ const zh = {
   },
   labels: {
     low_memory: "小内存模式",
+    runtime_threads: "网关运行时线程数",
     max_workers: "agy 主进程数",
     max_active_turns: "agy 并发数",
     max_queued_turns: "等候队列长度",
@@ -92,6 +93,7 @@ const en: typeof zh = {
   },
   labels: {
     low_memory: "Low-memory mode",
+    runtime_threads: "Gateway runtime threads",
     max_workers: "agy main processes",
     max_active_turns: "Concurrent agy turns",
     max_queued_turns: "Queued turns",

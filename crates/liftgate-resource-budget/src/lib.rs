@@ -72,6 +72,9 @@ fn env_bool(key: &str) -> Option<bool> {
 fn environment() -> Overrides {
     Overrides {
         low_memory: env_bool("LIFTGATE_LOW_MEMORY"),
+        runtime_threads: std::env::var("TOKIO_WORKER_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok()),
         quota_warmup: env_bool("LIFTGATE_QUOTA_WARMUP"),
         agy_cpus: std::env::var("GOMAXPROCS")
             .ok()
@@ -324,6 +327,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(active.effective.max_active_turns, 1);
+        assert_eq!(active.effective.runtime_threads, 2);
         let future = serde_json::json!({"next_version": {"limit": 42}});
         liftgate_state_file::write_json_private(&root.join(FILE), &future).unwrap();
         let first = edit(&root, &active, |saved| {
@@ -364,6 +368,7 @@ mod tests {
         .unwrap();
         assert!(moved.effective.max_active_turns > 1);
         assert_eq!(moved.effective.max_stored_responses, 8);
+        assert_eq!(moved.effective.runtime_threads, machine.cpus);
         assert_eq!(moved.saved.max_active_turns, None);
         edit(&root, &active, |saved| {
             *saved = Overrides::default();

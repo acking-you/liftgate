@@ -12,6 +12,10 @@ Group=liftgate
 WorkingDirectory=/home/liftgate
 Environment=HOME=/home/liftgate
 Environment=PATH=/home/liftgate/.local/bin:/usr/local/bin:/usr/bin:/bin
+# The allocator can reserve its first arena before the gateway reads resources.json.
+# Commit those startup pages on demand. Liftgate applies its runtime policy next.
+Environment=MIMALLOC_ARENA_EAGER_COMMIT=0
+Environment=MIMALLOC_EAGER_COMMIT=0
 UMask=0077
 ExecStart=/home/liftgate/.local/bin/lg start --listen 127.0.0.1:8787 --ui-listen 127.0.0.1:8788 --web-origin https://192.0.2.7 --no-lg-auto-update --no-agy-auto-update --no-low-cache-capture-payload
 ExecStop=/home/liftgate/.local/bin/lg stop

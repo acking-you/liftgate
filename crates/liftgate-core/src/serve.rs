@@ -200,6 +200,7 @@ async fn serve_inner(
     tracing::info!(
         memory_mib = resources.machine.memory_mib(),
         cpus = resources.machine.cpus,
+        runtime_threads = resources.effective.runtime_threads,
         max_workers = resources.effective.max_workers,
         max_active_turns = resources.effective.max_active_turns,
         lazy_workers = resources.effective.lazy_workers,

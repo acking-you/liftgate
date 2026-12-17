@@ -9,8 +9,10 @@ use crate::{
 use liftgate_resource_budget::{self as budget, BudgetError, Limits, Overrides, Report, Status};
 use liftgate_types::config::GatewayLimits;
 
-pub fn initialize(paths: &StatePaths) -> Result<(), CliError> {
-    Ok(budget::initialize(paths.root())?)
+/// Resolve once, before the Tokio runtime allocates its worker threads.
+pub fn initialize(paths: &StatePaths) -> Result<&'static Limits, CliError> {
+    budget::initialize(paths.root())?;
+    Ok(budget::limits())
 }
 
 pub(crate) fn for_gateway(args: &ServeArgs) -> Result<Report, CliError> {

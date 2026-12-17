@@ -114,8 +114,12 @@ fn bootstrap(
                 })
         )
     ) {
-        liftgate_core::resources::initialize(&state_paths)?;
+        let limits = liftgate_core::resources::initialize(&state_paths)?;
+        builder.worker_threads(limits.runtime_threads);
         configure_allocator(&mut builder);
+    } else {
+        // Stop, diagnosis and repair must still run with invalid settings.
+        builder.worker_threads(1);
     }
     let runtime = builder
         .enable_all()

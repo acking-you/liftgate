@@ -12,7 +12,7 @@ lg resources reset
 
 - 第一条查看本机。第二条通过已配对的远端读取服务端实际设置。远端写入请使用已登录的面板或登录服务器后运行本机命令。
 - 保存只影响下次启动，正在进行的请求会继续。空闲时用原来的方式重启网关。普通后台服务使用 `lg restart`，systemd 服务使用 `sudo systemctl restart liftgate`。改动 systemd 单元文件后先执行 `sudo systemctl daemon-reload`。
-- 优先级从高到低依次为启动参数、环境变量、`~/.liftgate/resources.json` 的手动设置、自动值。非默认状态目录也会使用该目录内的 `resources.json`。环境变量包括 `LIFTGATE_LOW_MEMORY`、`LIFTGATE_QUOTA_WARMUP`（均为 1 或 0）、`GOMEMLIMIT`、`GOMAXPROCS`。
+- 优先级从高到低依次为启动参数、环境变量、`~/.liftgate/resources.json` 的手动设置、自动值。非默认状态目录也会使用该目录内的 `resources.json`。环境变量包括 `LIFTGATE_LOW_MEMORY`、`LIFTGATE_QUOTA_WARMUP`（均为 1 或 0）、`TOKIO_WORKER_THREADS`、`GOMEMLIMIT`、`GOMAXPROCS`。
 - 保存的配置文件上限为 64 KiB，超限时原文件保持不变。编辑或重置当前版本支持的设置时，会保留较新版本写入的其他字段。
 - `lg resources --json` 中的 `active` 是运行中的服务，`next` 是在相同服务环境里重启后的预估结果。两者都包含机器规格、自动值、各层覆盖和最终结果。没有托管服务时按当前进程估算。重启时重新读取硬件和服务上限。
 
@@ -27,6 +27,7 @@ lg resources reset
 | 参数 | 小内存 | 紧凑 | 标准 | 作用 |
 | --- | ---: | ---: | ---: | --- |
 | `low_memory` | true | false | false | 强制选用小内存或标准设置。留空自动识别 |
+| `runtime_threads` | ≤ 2 | ≤ 4 | ≤ 256 | 网关工作线程数。默认不超过可用 CPU 数，可手动设置为 1 到 256 |
 | `max_workers` | 1 | N | 0 | agy 主进程数。Linux 同一用户的多个 lg 进程共享名额 |
 | `max_active_turns` | 1 | N | N | 并行执行的 agy 对话数，直到流结束 |
 | `max_queued_turns` | 1 | N | N | 排队的 agy 对话数。0 表示立即返回忙碌 |
@@ -69,6 +70,7 @@ lg resources reset
 - `max_workers`、`max_active_turns`、`max_inflight_requests` 的 0 表示取消该项限制。不限并发时队列也应为 0。Go 参数为 0 时沿用运行时设置。布尔值写 `true` 或 `false`，`low_memory=false` 强制标准档。空闲清理由现有的 `session-cleanup` 任务执行，达到阈值后在下一次清理时检查。挂起的工具交互仍保留原进程。
 - 三个余量阈值仅在 Linux 生效，设为 0 关闭对应检查。实时余量取主机 `MemAvailable` 和受限 cgroup 余量估计的较小值，后者扣除匿名页、内核、共享内存和待写回的文件页。余量不足会拒绝新进程，持续内存压力可能中止正在进行的生成。下一次请求可重新启动 agy。已发送的请求不会因进程退出而自动重放。
 - 网关过载时返回 `503`。请求正文超限时返回 `413`。先核对 `lg resources`，再检查[反向代理和 systemd](remote.zh-CN.md) 的独立限制。nginx 示例的 `client_max_body_size` 为 64 MiB，systemd 的 `MemoryMax` 限制整个服务及子进程。网关设置不能提高这些外部上限。
+- [systemd 示例](../packaging/remote/liftgate.service) 设置了 `MIMALLOC_ARENA_EAGER_COMMIT=0` 和 `MIMALLOC_EAGER_COMMIT=0`，让读取配置前的首次分配按需提交内存页。初始化后新分配由 `allocator_eager_commit` 控制。mimalloc 预留的虚拟地址空间可能大于常驻内存。
 - 两个入口都使用 [better_mimalloc_rs](https://github.com/acking-you/better_mimalloc_rs) 及其嵌套的 [mimalloc](https://github.com/acking-you/mimalloc) 子模块，在启动工作线程前设置 Rust 进程的内存分配策略。agy 仍由单独的 Go 运行时参数控制。源码对照构建可运行 `cargo build --locked --release -p liftgate --no-default-features`，此时使用系统分配器，分配器调优项不生效。
 - `version_probes=false` 时，状态页不再启动各个 CLI 来查版本，自动更新任务也跳过外部 CLI。仍可主动执行 `lg auto-update run agy`。systemd 示例允许整个服务最多使用 64 MiB 已配置的 swap，不会为主机创建 swap。
 - 打开「用量与费用 → 套餐额度」或运行 `lg quota`。`lg quota --remote sg -P agy --refresh` 主动刷新指定实例。`--cache-only` 只读缓存，`--json` 输出与面板相同的结构。并发查询只刷新一次，普通查询一分钟内复用成功结果。对话占满名额时，面板保留上次成功的读数和时间。

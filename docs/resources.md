@@ -21,7 +21,7 @@ lg resources reset
 - Startup flags take precedence over the environment, then saved values in
   `resources.json` in the state directory (normally `~/.liftgate`), then automatic
   sizing. The environment layer reads `LIFTGATE_LOW_MEMORY`, `LIFTGATE_QUOTA_WARMUP`
-  (both 1 or 0), `GOMEMLIMIT` and `GOMAXPROCS`.
+  (both 1 or 0), `TOKIO_WORKER_THREADS`, `GOMEMLIMIT` and `GOMAXPROCS`.
 - The saved file is limited to 64 KiB. An edit that exceeds this limit leaves
   the original file intact. Editing or resetting known settings preserves fields
   written by newer versions.
@@ -45,6 +45,7 @@ the process.
 | Field | Small | Compact | Standard | Purpose |
 | --- | ---: | ---: | ---: | --- |
 | `low_memory` | true | false | false | Select the small or standard preset. Leave unset to detect all three tiers |
+| `runtime_threads` | ≤ 2 | ≤ 4 | ≤ 256 | Gateway worker threads, up to the available CPU count by default. Override with 1–256 |
 | `max_workers` | 1 | N | 0 | agy main processes. Linux shares slots across lg processes for the same user |
 | `max_active_turns` | 1 | N | N | Concurrent agy turns through end of stream |
 | `max_queued_turns` | 1 | N | N | Waiting agy turns. Zero rejects immediately |
@@ -100,6 +101,7 @@ Only completed sessions and cumulative cache diagnostics share this timer. The f
   The nginx example uses a 64 MiB `client_max_body_size`. The service manager's
   `MemoryMax` covers the whole service, including its children. A gateway setting
   cannot raise either external cap.
+- The [systemd example](../packaging/remote/liftgate.service) sets `MIMALLOC_ARENA_EAGER_COMMIT=0` and `MIMALLOC_EAGER_COMMIT=0` for allocations made before settings load. After initialization, `allocator_eager_commit` controls new allocations. The address space reserved by mimalloc can exceed resident memory.
 - Both executable names select [better_mimalloc_rs](https://github.com/acking-you/better_mimalloc_rs) and its nested [mimalloc](https://github.com/acking-you/mimalloc) submodule. The Rust process sets its policy before starting the runtime. The Go settings apply to agy separately. A source build with `cargo build --locked --release -p liftgate --no-default-features` uses the system allocator and ignores allocator tuning.
 - With `version_probes=false`, status views do not spawn CLIs to read versions. Scheduled upgrades of external tools are skipped. Explicit commands such as `lg auto-update run agy` still work. The systemd example allows at most 64 MiB of existing swap for the service. It does not allocate any swap on the host.
 - Check **Usage → Plan quota** or run `lg quota`. Use `lg quota --remote sg -P agy --refresh` for a specific instance. `--cache-only` reads the last completed answer without starting a probe. `--json` emits the dashboard report. Concurrent readers share the same refresh. Normal reads reuse a good answer for one minute. A refresh that finds all turns busy preserves the previous reading and its timestamp.

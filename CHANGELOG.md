@@ -4,14 +4,14 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-## [0.3.38] - 2026-12-17
+## [0.3.38] - 2026-12-18
 
 ### Added
 
 - Run the [remote dashboard](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/remote.md) behind HTTPS. Sign in with the machine key, trust a browser for up to 30 days, revoke individual devices and sign in to provider instances from the dashboard.
 - Pair a terminal once with `lg remote add NAME HOST`. Switch with `lg remote use NAME` or choose a gateway for one launch with `--remote NAME`. Use `lg remote local` or `--port` for local sessions.
 - Check a subscription's plan, remaining quota and reset times with `lg quota`. Use `--refresh` to request a new reading or `--cache-only` to read the cache without waking a worker.
-- [Resource limits](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/resources.md) adapt to RAM, Linux cgroup limits and available CPUs. Inspect or override them with `lg resources` or in **Session pool → Pool settings**.
+- [Resource limits](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/resources.md) adapt to RAM, Linux cgroup limits and available CPUs. Small gateways use up to two runtime threads by default, even when the host has many CPUs. Inspect or override them with `lg resources` or in **Session pool → Pool settings**.
 
 ### Changed
 

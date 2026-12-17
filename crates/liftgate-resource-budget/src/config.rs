@@ -63,6 +63,8 @@ macro_rules! resource_fields {
 
 resource_fields! {
     low_memory: bool,
+    #[serde(default)]
+    runtime_threads: usize,
     max_workers: usize,
     max_active_turns: usize,
     max_queued_turns: usize,
@@ -194,6 +196,15 @@ impl Limits {
         let linux_guard = compact && cfg!(target_os = "linux");
         Self {
             low_memory: small,
+            // A container can see dozens of CPUs but only a few hundred MiB.
+            // Limit per-thread stacks and allocator caches independently of agy.
+            runtime_threads: cpus.min(if small {
+                2
+            } else if compact {
+                4
+            } else {
+                256
+            }),
             // Larger hosts can keep all configured accounts warm. Their turn
             // and intake limits still bound concurrent requests.
             max_workers: if compact { parallel } else { 0 },
@@ -336,6 +347,9 @@ impl Limits {
             return Err(Invalid(
                 "channel_capacity, max_idle_sessions and max_stored_responses must be positive",
             ));
+        }
+        if !(1..=256).contains(&self.runtime_threads) {
+            return Err(Invalid("runtime_threads must be 1..256"));
         }
         if self.max_workers > 1024
             || [
