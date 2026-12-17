@@ -4,21 +4,22 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.38] - 2026-12-17
+
 ### Added
 
-- A [remote dashboard](docs/remote.md) with machine-key sign-in, trusted browsers, revocable terminals and provider sign-in. `lg remote add`, `use`, `list`, `remove` and `local` manage named gateways. `--port` selects a local gateway for one launch.
-- `lg quota` shows the same plan windows and refresh times as the dashboard, locally or on a paired gateway. Smaller machines read Antigravity quota through an isolated ACP command session.
-- [Automatic resource limits](docs/resources.md) based on host RAM, Linux cgroup v2 and CPU availability. Use `lg resources` or **Session pool → Pool settings** to inspect and override individual settings. Small hosts start agy on demand and release it when idle.
+- Run the [remote dashboard](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/remote.md) behind HTTPS. Sign in with the machine key, trust a browser for up to 30 days, revoke individual devices and sign in to provider instances from the dashboard.
+- Pair a terminal once with `lg remote add NAME HOST`. Switch with `lg remote use NAME` or choose a gateway for one launch with `--remote NAME`. Use `lg remote local` or `--port` for local sessions.
+- Check a subscription's plan, remaining quota and reset times with `lg quota`. Use `--refresh` to request a new reading or `--cache-only` to read the cache without waking a worker.
+- [Resource limits](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/resources.md) adapt to RAM, Linux cgroup limits and available CPUs. Inspect or override them with `lg resources` or in **Session pool → Pool settings**.
 
 ### Changed
 
-- After a successful provider sign-in, the dashboard and terminal retire the previous account's plan quota, resumable sessions and Antigravity model list. Forks sharing a CLI login refresh together. A local `lg agy login` refreshes a compatible gateway without restarting it.
-
-- [Harness tools](docs/harness-tools.md) use the current session’s required arguments, Code Mode dialect and permissions. DSH uses the current PTC registry. Oh My Pi keeps direct file tools available and supports explicit-only provider loading.
-- Large ledgers stream to private temporary files. Small hosts batch completed sessions and cache statistics during bursts. `snapshot_interval_ms` controls the delay and normal shutdown flushes pending updates.
-- Both executables use the pinned mimalloc submodules with host-sized purge and collection settings. On small and compact hosts, workers can also release unused pages as they park. Use `allocator_park_ms` to tune or disable this. Source checkouts now require `git submodule update --init --recursive`.
-- Antigravity sessions use `default` by default. Small hosts avoid per-session worker processes and heavyweight background probes. Requests above capacity receive an explicit busy response.
-- Non-loopback listeners now require an API key. Local loopback remains keyless by default. For public access use the separate authenticated HTTPS listener.
+- **Upgrade note for network listeners.** Non-loopback listeners require an API key. Local loopback stays keyless by default. Use the separate authenticated listener behind HTTPS for public access.
+- Small hosts share one on-demand Antigravity worker across model discovery, quota reads and turns, then release it when idle. A full queue returns a busy response. Antigravity uses the `default` session mode.
+- A new provider sign-in invalidates the previous account's quota, sessions and Antigravity catalog for every instance sharing that sign-in. Remote launches use the gateway's selected provider and default model.
+- [Harness tool instructions](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/harness-tools.md) follow the current session's tool names, required arguments, code mode and permissions. DSH supports the current PTC registry. Oh My Pi keeps its direct file tools.
+- Both executables use mimalloc with host-specific memory settings. Source builds require `git submodule update --init --recursive`. On smaller hosts the gateway batches session indexes and cache diagnostics during bursts and flushes pending updates on shutdown. Set `snapshot_interval_ms=0` to disable batching.
 
 ## [0.3.37] - 2026-12-16
 
