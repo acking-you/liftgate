@@ -152,7 +152,7 @@ pub(super) fn build_openai_responses_request(
                 "name": t.name,
                 "parameters": t.input_schema,
             });
-            if let Some(rules) = constraints {
+            if let Some(rules) = constraints.filter(|rules| !rules.tools.is_empty()) {
                 obj["strict"] = Value::Bool(rules.is_strict(&t.name));
             }
             if let Some(ref desc) = t.description

@@ -318,7 +318,20 @@ pub(super) fn build_google_gemini_request(
                 d
             })
             .collect();
-        if !tools.is_empty() {
+        if let Some(rules) = input
+            .tool_constraints
+            .as_deref()
+            .filter(|r| r.requires_call())
+        {
+            let mut config = json!({"mode":"ANY"});
+            if let Some(name) = rules.named() {
+                config["allowedFunctionNames"] = json!([name]);
+            }
+            body.insert(
+                "toolConfig".to_owned(),
+                json!({"functionCallingConfig":config}),
+            );
+        } else if !tools.is_empty() {
             body.insert(
                 "toolConfig".to_owned(),
                 json!({"includeServerSideToolInvocations":true}),

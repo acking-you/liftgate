@@ -10,6 +10,28 @@ Liftgate builds a compact index of names and required arguments from the final t
 
 [Antigravity CLI](https://antigravity.google/docs/changelog/?tab=cli) 1.5.32 can expose `lg` tools directly or load them lazily over ACP. Direct tools have the `mcp_lg_` prefix. For a [lazy call](https://antigravity.google/docs/hooks/), `call_mcp_tool` takes server `lg` and the exact case-sensitive name without that prefix. `search_client_tools` queries the gateway catalog. The harness still handles its own deferred tools. After a tool failure, check permissions and the actual state of each affected file before retrying an edit.
 
+## Explicit tool choice
+
+Chat Completions, Responses and Messages can select a declared client tool by name.
+Liftgate recognizes the harness before narrowing the catalog. Required client calls
+(`required` or Messages `any`) stay separate from forced web search and fetch.
+Setting `parallel_tool_calls: false` or `disable_parallel_tool_use: true` limits
+parallelism without requiring a tool when the choice is automatic.
+
+- [OpenAI Responses](https://developers.openai.com/api/docs/guides/function-calling)
+  and compatible [Claude models](https://platform.claude.com/docs/en/agents-and-tools/tool-use/define-tools)
+  receive native choices. Claude models that reject forced calls get a one-step
+  instruction. [Gemini](https://cloud.google.com/vertex-ai/generative-ai/docs/model-reference/function-calling)
+  uses `ANY` and an allowlist for a named function.
+- CLI prompts refer to the active tool name, including Codex aliases, the
+  Grok and CodeBuddy MCP namespaces, and Antigravity's direct or lazy tools.
+  A fresh prompt on a reused session gets its own instruction. A tool result
+  continues the pending operation. An automatic follow-up inherits no requirement
+  to repeat the call.
+
+Instructions guide a model. They do not grant tool permissions or guarantee a
+particular response time. Chat Completions additionally rejects mismatched replies.
+
 ## Versions checked
 
 These are reference versions. Flags, extensions and permissions can change the active tools.

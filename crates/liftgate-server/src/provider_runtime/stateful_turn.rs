@@ -330,6 +330,26 @@ pub(super) fn execute_stateful_dialect_turn(
     }
     let alias_to_client: Arc<HashMap<String, String>> =
         Arc::new(codex_aliases.iter().cloned().collect());
+    // Resolve after both layers of renaming. ACP loopback names are only known
+    // after registering the actual session and are resolved by the step driver.
+    let dynamic_name = req
+        .tool_constraints
+        .as_deref()
+        .and_then(|rules| rules.named())
+        .and_then(|name| {
+            let wire = match &dynamic_catalog {
+                Some(catalog) => catalog.direct_name(name)?,
+                None => name,
+            };
+            let active = codex_aliases
+                .iter()
+                .find_map(|(alias, original)| (original == wire).then_some(alias.as_str()))
+                .unwrap_or(wire);
+            dynamic_tools
+                .iter()
+                .find(|tool| tool.name == active)
+                .map(|tool| tool.name.clone())
+        });
 
     let forwarded_tool_count = if let Some(ref c) = fresh_mcp_catalog {
         c.wire_tools.len()
@@ -637,6 +657,8 @@ pub(super) fn execute_stateful_dialect_turn(
                     system_fp,
                     tools_fp,
                     &dynamic_tools,
+                    req.tool_constraints.as_deref(),
+                    dynamic_name.as_deref(),
                     &custom_names_for_run,
                     &conv_msgs_for_run,
                     history_spill.as_ref(),

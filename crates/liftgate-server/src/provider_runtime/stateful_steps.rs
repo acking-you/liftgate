@@ -155,6 +155,34 @@ fn is_retryable_dead_peer_error(err: &StatefulRpcError) -> bool {
     )
 }
 
+fn apply_step_choice(
+    prompt: &mut String,
+    rules: Option<&liftgate_types::canonical::ToolCallConstraints>,
+    dialect: StatefulDialect,
+    handle: Option<&McpSessionHandle>,
+    dynamic_name: Option<&str>,
+) {
+    use liftgate_types::session_key::ToolPromptTarget;
+    let Some(rules) = rules else { return };
+    let target = match handle {
+        Some(handle) => rules
+            .named()
+            .and_then(|name| handle.direct_name(name))
+            .map(|name| {
+                if dialect == StatefulDialect::CodeBuddyAcp {
+                    ToolPromptTarget::CodeBuddyMcp(name)
+                } else {
+                    ToolPromptTarget::GrokMcp(name)
+                }
+            }),
+        None => dynamic_name.map(ToolPromptTarget::Direct),
+    };
+    if let Some(instruction) = rules.step_instruction(None, target) {
+        prompt.push('\n');
+        prompt.push_str(&instruction);
+    }
+}
+
 async fn format_stateful_prompt_slice(
     msgs: &[CanonicalMessage],
     start: usize,
@@ -374,6 +402,8 @@ pub(super) async fn drive_stateful_session_step<F, Fut>(
     system_fp: u64,
     tools_fp: u64,
     dynamic_tools: &[StatefulClientToolSpec],
+    tool_choice: Option<&liftgate_types::canonical::ToolCallConstraints>,
+    dynamic_name: Option<&str>,
     custom_tool_names: &std::collections::HashSet<String>,
     conv_msgs: &[CanonicalMessage],
     history: Option<&liftgate_spill::HistorySpill>,
@@ -523,8 +553,14 @@ where
             }
 
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
-            let (delta_text, delta_images) =
+            let (mut delta_text, delta_images) =
                 format_stateful_prompt_slice(delta_slice, delta_start, history).await?;
+            let handle = session
+                .attached_state
+                .as_ref()
+                .and_then(|b| b.downcast_ref::<AttachedGrokMcpState>())
+                .map(|s| s.handle.as_ref());
+            apply_step_choice(&mut delta_text, tool_choice, dialect, handle, dynamic_name);
             match execute_session_turn_step(
                 &session.peer,
                 &mut session.handle,
@@ -569,7 +605,7 @@ where
     if let Some(history) = history {
         history.restore(&[]);
     }
-    let (full_prompt_text, full_turn_images) =
+    let (mut full_prompt_text, full_turn_images) =
         format_stateful_prompt_slice(conv_msgs, 0, history).await?;
     let mut mcp_servers = Vec::new();
     let mut codebuddy_catalog = None;
@@ -589,11 +625,26 @@ where
             handle.record_bridge_rules(rules);
         }
         mcp_servers.push(handle.server_config().clone());
+        apply_step_choice(
+            &mut full_prompt_text,
+            tool_choice,
+            dialect,
+            Some(&handle),
+            dynamic_name,
+        );
         match shared_mcp_handle.lock() {
             Ok(mut g) => *g = Some(handle),
             Err(p) => *p.into_inner() = Some(handle),
         }
         mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
+    } else {
+        apply_step_choice(
+            &mut full_prompt_text,
+            tool_choice,
+            dialect,
+            None,
+            dynamic_name,
+        );
     }
 
     let turn_input = StatefulTurnInput {

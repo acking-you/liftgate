@@ -296,6 +296,34 @@ pub fn normalize_anthropic_request_with_policy(
         client_tools.retain(|t| t.name != "DeferredToolPlaceholder");
     }
 
+    use crate::canonical::{ClientToolKind, ToolCallConstraints};
+    let named = if choice_type == Some("tool")
+        && !(choice_tool_name == Some("web_search") && enable_native_web_search)
+        && !(choice_tool_name == Some("web_fetch") && enable_native_web_fetch)
+    {
+        Some((
+            choice_tool_name.ok_or(ProtocolError::InvalidToolChoice)?,
+            ClientToolKind::Function { strict: false },
+        ))
+    } else {
+        None
+    };
+    let tool_constraints = ToolCallConstraints::select(
+        &mut client_tools,
+        named,
+        choice_type == Some("any") && !enable_native_web_search && !enable_native_web_fetch,
+        !req.tool_choice
+            .as_ref()
+            .and_then(|v| v.get("disable_parallel_tool_use"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    )?;
+    if named.is_some() {
+        enable_native_web_search = false;
+        enable_native_web_fetch = false;
+        hosted_web_policy = Default::default();
+    }
+
     let auxiliary_task = detect_auxiliary_task(
         aux_system.as_deref(),
         &conv_messages,
@@ -326,7 +354,12 @@ pub fn normalize_anthropic_request_with_policy(
         crate::canonical::missing_hosted_web_tools(
             detected_harness,
             &client_tools,
-            !tool_choice_is_none && auxiliary_task.is_none() && !is_compaction,
+            !tool_choice_is_none
+                && !tool_constraints
+                    .as_deref()
+                    .is_some_and(ToolCallConstraints::requires_call)
+                && auxiliary_task.is_none()
+                && !is_compaction,
             enable_native_web_search,
             enable_native_web_fetch || hosted_web_policy.offline_only,
         );
@@ -409,7 +442,7 @@ pub fn normalize_anthropic_request_with_policy(
         system_instructions: None,
         messages,
         client_tools,
-        tool_constraints: None,
+        tool_constraints: tool_constraints.filter(|_| auxiliary_task.is_none()),
         enable_native_web_search,
         force_native_web_search,
         enable_native_web_fetch,

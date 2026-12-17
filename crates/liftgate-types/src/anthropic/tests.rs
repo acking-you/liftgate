@@ -86,13 +86,21 @@ fn unknown_messages_clients_keep_their_system_prompt_and_tools() {
     let req = serde_json::from_value(json!({
         "model": "test",
         "system": system,
-        "tools": [{"name": "studio_lookup", "input_schema": {"type": "object"}}],
+        "tools": [
+            {"name": "studio_lookup", "input_schema": {"type": "object"}},
+            {"name": "unrelated", "input_schema": {"type": "object"}},
+            {"name": "web_search", "type": "web_search_20250305"}
+        ],
+        "tool_choice": {"type": "tool", "name": "studio_lookup", "disable_parallel_tool_use":true},
         "messages": [{"role": "user", "content": "Review the draft."}]
     }))
     .unwrap();
     let turn = normalize_anthropic_request(req).unwrap();
     assert_eq!(turn.detected_harness, None);
     assert_eq!(turn.client_tools.len(), 1);
+    let choice = turn.tool_constraints.as_deref().unwrap();
+    assert_eq!(choice.named(), Some("studio_lookup"));
+    assert!(!choice.parallel && !turn.enable_native_web_search);
     assert!(
         turn.messages
             .iter()

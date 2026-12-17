@@ -241,6 +241,69 @@ fn prompt_identifier(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
 }
 
+/// Name advertised to a CLI, after catalog partitioning and reserved-name aliases.
+#[derive(Clone, Copy)]
+pub enum ToolPromptTarget<'a> {
+    AgyMcp(&'a str),
+    GrokMcp(&'a str),
+    CodeBuddyMcp(&'a str),
+    Direct(&'a str),
+}
+
+impl crate::canonical::ToolCallConstraints {
+    /// CLIs do not all expose a native tool_choice. This belongs in the current
+    /// prompt, never the cached session instructions or the original history.
+    #[must_use]
+    pub fn step_instruction(
+        &self,
+        mut directive: Option<String>,
+        target: Option<ToolPromptTarget<'_>>,
+    ) -> Option<String> {
+        use ToolPromptTarget::{AgyMcp, CodeBuddyMcp, Direct, GrokMcp};
+        use std::fmt::Write as _;
+
+        if !self.requires_call() && self.parallel {
+            return directive;
+        }
+        let text = directive.get_or_insert_with(|| String::with_capacity(256));
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str("For this step only (tool_choice), ");
+        if !self.requires_call() {
+            text.push_str("make at most one client tool call.\n");
+            return directive;
+        }
+        // A caller-supplied label must never become a free-form instruction.
+        match target {
+            Some(AgyMcp(name)) if prompt_identifier(name) => {
+                let _ = write!(
+                    text,
+                    "call mcp_lg_{name} directly if declared, otherwise call_mcp_tool with ServerName=lg, ToolName={name} and Arguments as an object. Skip discovery when arguments are known."
+                );
+            }
+            Some(GrokMcp(name)) if prompt_identifier(name) => {
+                let _ = write!(
+                    text,
+                    "invoke use_tool with tool_name=lg__{name} and tool_input."
+                );
+            }
+            Some(CodeBuddyMcp(name)) if prompt_identifier(name) => {
+                let _ = write!(text, "call mcp__lg__{name} directly.");
+            }
+            Some(Direct(name)) if prompt_identifier(name) => {
+                let _ = write!(text, "call the declared client tool {name}.");
+            }
+            _ => text.push_str("call a declared client tool before answering."),
+        }
+        if !self.parallel {
+            text.push_str(" Make only one call.");
+        }
+        text.push_str(" Wait for the result.\n");
+        directive
+    }
+}
+
 fn append_signatures(out: &mut String, tools: &[McpWireTool]) {
     const MAX_INDEX_BYTES: usize = 1_200;
     let start = out.len();

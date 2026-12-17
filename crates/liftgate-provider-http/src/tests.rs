@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use liftgate_types::{
-    canonical::{CanonicalMessage, CanonicalPart, CanonicalRole},
+    canonical::{
+        CanonicalMessage, CanonicalPart, CanonicalRole, ClientToolChoice, ToolCallConstraints,
+    },
     provider::ProviderDriverKind,
 };
 use serde_json::{Value, json};
@@ -276,6 +278,35 @@ async fn anthropic_driver_aligns_cache_breakpoints_and_parses_cache_metrics() {
         connect_timeout: Duration::from_secs(5),
         total_timeout: Duration::from_secs(10),
     };
+
+    // Exercise the same restricted catalog on each native wire, including a
+    // model where sending a forced choice would reject the entire turn.
+    let encode = |driver, model: &str| -> Value {
+        let trial = NativeDriverInput {
+            driver,
+            model: model.to_owned(),
+            tool_constraints: Some(std::sync::Arc::new(ToolCallConstraints {
+                choice: ClientToolChoice::Named("Bash".to_owned()),
+                parallel: false,
+                tools: Default::default(),
+            })),
+            ..input.clone()
+        };
+        let (spec, _) = crate::build_driver_http_request(&trial).unwrap();
+        serde_json::from_slice(spec.body.as_deref().unwrap()).unwrap()
+    };
+    assert_eq!(
+        encode(ProviderDriverKind::AnthropicMessages, "claude-sonnet-4-6")["tool_choice"],
+        json!({"type":"tool","name":"Bash","disable_parallel_tool_use":true})
+    );
+    assert_eq!(
+        encode(ProviderDriverKind::AnthropicMessages, "claude-opus-5-5")["tool_choice"],
+        json!({"type":"auto","disable_parallel_tool_use":true})
+    );
+    assert_eq!(
+        encode(ProviderDriverKind::GoogleGemini, "gemini-2.5-pro")["toolConfig"]["functionCallingConfig"],
+        json!({"mode":"ANY","allowedFunctionNames":["Bash"]})
+    );
 
     let (tx, mut rx) = mpsc::channel(32);
     let metrics = execute_driver_sse_step(&DefaultHttpTransport, &input, &tx)

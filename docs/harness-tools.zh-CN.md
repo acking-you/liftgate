@@ -10,6 +10,12 @@ Liftgate 根据每次启动实际声明的工具生成调用说明。工具的�
 
 在 [Antigravity CLI](https://antigravity.google/docs/changelog/?tab=cli) 1.5.32 的 ACP 会话里，`lg` 工具既可能直接声明，也可能延迟加载。直接调用使用 `mcp_lg_` 前缀。延迟调用走 [`call_mcp_tool`](https://antigravity.google/docs/hooks/)，服务器为 `lg`，工具名保留大小写并去掉前缀。`search_client_tools` 查询网关现有目录，客户端自己的延迟发现工具仍由客户端处理。工具失败或需要审批时，先查看调用结果和权限，不要假设出错的多文件修改已整体回滚。
 
+## 指定工具
+
+Chat Completions、Responses 和 Messages 都可以指定已声明的客户端工具。网关先识别客户端，再按名称筛选工具。要求调用客户端工具（`required` 或 Messages 的 `any`）和指定网页搜索、抓取分别处理。自动选择时，`parallel_tool_calls: false` 或 `disable_parallel_tool_use: true` 只限制并行调用。
+
+OpenAI Responses 和支持强制调用的 Claude 模型使用原生参数。Gemini 使用 `ANY`，指定函数时附带允许调用的名称。CLI 和不支持强制调用的 Claude 模型按本轮提示选择工具，名称以实际注册的别名为准。后续切回自动选择时，不会把上轮的强制要求写进复用的会话指令。调用仍需客户端授权，Chat Completions 还会检查返回结果是否符合约束。
+
 ## 已核对的版本
 
 下表记录本次核对的客户端和上游实现。命令行选项、扩展和权限都会改变最终目录。

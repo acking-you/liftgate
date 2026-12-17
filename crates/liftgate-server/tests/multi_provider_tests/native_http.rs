@@ -513,6 +513,7 @@ for raw in sys.stdin:
                             {"type":"input_text","text":"Inspect README.md"},
                             {"type":"input_image","image_url":"data:image/png;base64,/9j/4AAQSkZJRgAB"}
                         ]}],
+                        "tool_choice": {"type":"function", "name":"read_file"},
                         "tools": [{
                             "type": "function",
                             "name": "read_file",
@@ -622,8 +623,15 @@ for raw in sys.stdin:
 
     let logged = std::fs::read_to_string(&log_path).unwrap_or_default();
     assert!(
-        logged.contains("read_file"),
-        "dynamicTools must include read_file: {logged}"
+        logged
+            .lines()
+            .any(|line| line.starts_with("TOOLS:") && line.contains("read_file"))
+    );
+    assert_eq!(
+        logged
+            .matches("call the declared client tool read_file")
+            .count(),
+        1
     );
     assert!(
         logged.contains("<tool_call id=\\\"call_read_1\\\" name=\\\"read_file\\\">")

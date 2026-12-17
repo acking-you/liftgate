@@ -208,6 +208,8 @@ pub enum CanonicalToolKind {
 pub struct ToolCallConstraints {
     pub choice: ClientToolChoice,
     pub parallel: bool,
+    /// Chat Completions checks the reply against this typed allowlist. The
+    /// other protocols already carry the selected catalog in client_tools.
     pub tools: std::collections::HashMap<String, ClientToolKind>,
 }
 
@@ -225,6 +227,59 @@ pub enum ClientToolKind {
 }
 
 impl ToolCallConstraints {
+    /// Resolve a caller's explicit choice against the active catalog, after
+    /// harness recognition. Automatic calls take no extra allocation or scan.
+    pub(crate) fn select(
+        tools: &mut Vec<CanonicalToolSpec>,
+        named: Option<(&str, ClientToolKind)>,
+        required: bool,
+        parallel: bool,
+    ) -> Result<Option<std::sync::Arc<Self>>, crate::error::ProtocolError> {
+        let choice = if let Some((name, kind)) = named {
+            tools.retain(|tool| {
+                tool.name == name
+                    && matches!(
+                        (&tool.kind, kind),
+                        (
+                            CanonicalToolKind::Function { .. },
+                            ClientToolKind::Function { .. }
+                        ) | (CanonicalToolKind::Custom { .. }, ClientToolKind::Custom)
+                    )
+            });
+            if tools.len() != 1 {
+                return Err(crate::error::ProtocolError::InvalidToolChoice);
+            }
+            ClientToolChoice::Named(name.to_owned())
+        } else if tools.is_empty() || (!required && parallel) {
+            return Ok(None);
+        } else if required {
+            ClientToolChoice::Required
+        } else {
+            ClientToolChoice::Auto
+        };
+        Ok(Some(std::sync::Arc::new(Self {
+            choice,
+            parallel,
+            tools: Default::default(),
+        })))
+    }
+
+    #[must_use]
+    pub const fn requires_call(&self) -> bool {
+        matches!(
+            self.choice,
+            ClientToolChoice::Named(_) | ClientToolChoice::Required
+        )
+    }
+
+    #[must_use]
+    pub fn named(&self) -> Option<&str> {
+        match &self.choice {
+            ClientToolChoice::Named(name) => Some(name),
+            ClientToolChoice::Required | ClientToolChoice::Auto => None,
+        }
+    }
+
     #[must_use]
     pub fn is_strict(&self, name: &str) -> bool {
         self.tools.get(name) == Some(&ClientToolKind::Function { strict: true })

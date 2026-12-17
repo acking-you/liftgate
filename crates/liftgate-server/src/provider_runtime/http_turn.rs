@@ -1,6 +1,5 @@
 use super::*;
 use liftgate_provider_http::CONTENT_FILTER_STOP_REASON;
-use liftgate_types::canonical::ClientToolChoice;
 
 pub(super) async fn execute_stateless_http_turn(
     telemetry: &Arc<TelemetryHub>,
@@ -140,7 +139,10 @@ pub(super) async fn execute_stateless_http_turn(
         .filter(|_| resolved.profile.driver == ProviderDriverKind::OpenAiResponses);
     let strict_schema = native_rules.is_some_and(|rules| rules.requires_strict_schema());
     let preserve_tools = strict_schema
-        || native_rules.is_some_and(|rules| matches!(rules.choice, ClientToolChoice::Named(_)));
+        || req
+            .tool_constraints
+            .as_deref()
+            .is_some_and(|rules| rules.named().is_some());
     let native_call_kinds =
         native_rules.is_some() && resolved.capabilities.supports_custom_freeform_tools;
     let native_catalog: Option<McpSessionCatalog> = if !preserve_tools
@@ -311,6 +313,21 @@ pub(super) async fn execute_stateless_http_turn(
     };
     if let Some(ref rules) = bridge_rules {
         sys_blocks.push(rules.clone());
+    }
+    if let Some(rules) = req.tool_constraints.as_deref() {
+        if resolved.profile.driver == ProviderDriverKind::AnthropicMessages
+            && rules.requires_call()
+            && !liftgate_provider_http::codecs::anthropic_supports_forced_tool_choice(
+                resolved_model.as_str(),
+            )
+        {
+            let target = rules
+                .named()
+                .map(liftgate_types::session_key::ToolPromptTarget::Direct);
+            sys_blocks.extend(rules.step_instruction(None, target));
+        } else if resolved.profile.driver == ProviderDriverKind::GoogleGemini && !rules.parallel {
+            sys_blocks.push("For this step only, make at most one client tool call.".to_owned());
+        }
     }
     if !matches!(resolved.optimization.mode(), OptimizationMode::Passthrough)
         && (req.gateway_web_search_injected || req.gateway_web_fetch_injected)

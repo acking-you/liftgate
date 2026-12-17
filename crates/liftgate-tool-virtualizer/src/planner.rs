@@ -210,6 +210,14 @@ pub struct McpSessionCatalog {
 }
 
 impl McpSessionCatalog {
+    /// A hub or a dynamically discovered tool has no directly callable alias.
+    #[must_use]
+    pub fn direct_name(&self, client: &str) -> Option<&str> {
+        self.bridged_pairs
+            .iter()
+            .find_map(|(name, wire)| (name == client).then_some(wire.as_str()))
+    }
+
     /// Exposes the same final catalog to the prompt as to MCP tools/list.
     #[must_use]
     pub fn prompt_spec(&self) -> liftgate_types::session_key::McpBridgePromptSpec<'_> {

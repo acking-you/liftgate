@@ -446,11 +446,41 @@ pub fn normalize_responses_request_with_options(
         }
     }
 
+    let detected_harness = crate::harness_prompt::detect_harness_by_tools(&declared_tools);
     let mut client_tools = if tool_choice_is_none {
         Vec::new()
     } else {
-        declared_tools.clone()
+        declared_tools
     };
+    use crate::canonical::{ClientToolKind, ToolCallConstraints};
+    let choice = req.tool_choice.as_ref();
+    let named = match choice.and_then(|v| v.get("type")).and_then(Value::as_str) {
+        Some("function") => Some(ClientToolKind::Function { strict: false }),
+        Some("custom") => Some(ClientToolKind::Custom),
+        _ => None,
+    };
+    let named = named
+        .map(|kind| {
+            choice
+                .and_then(|v| v.get("name"))
+                .and_then(Value::as_str)
+                .map(|name| (name, kind))
+                .ok_or(ProtocolError::InvalidToolChoice)
+        })
+        .transpose()?;
+    let tool_constraints = ToolCallConstraints::select(
+        &mut client_tools,
+        named,
+        choice.and_then(Value::as_str) == Some("required")
+            && !enable_native_web_search
+            && !enable_native_web_fetch,
+        req.parallel_tool_calls.unwrap_or(true),
+    )?;
+    if named.is_some() {
+        enable_native_web_search = false;
+        enable_native_web_fetch = false;
+        hosted_web_policy = Default::default();
+    }
 
     let aux_system_hint = (!aux_system_parts.is_empty()).then(|| aux_system_parts.join("\n\n"));
 
@@ -480,12 +510,16 @@ pub fn normalize_responses_request_with_options(
     ) || aux_system_hint
         .as_deref()
         .is_some_and(is_compaction_instructions_prompt);
-    let detected_harness = crate::harness_prompt::detect_harness_by_tools(&declared_tools);
     let (gateway_web_search_injected, gateway_web_fetch_injected) =
         crate::canonical::missing_hosted_web_tools(
             detected_harness,
             &client_tools,
-            !tool_choice_is_none && auxiliary_task.is_none() && !is_compaction,
+            !tool_choice_is_none
+                && !tool_constraints
+                    .as_deref()
+                    .is_some_and(ToolCallConstraints::requires_call)
+                && auxiliary_task.is_none()
+                && !is_compaction,
             enable_native_web_search,
             enable_native_web_fetch || hosted_web_policy.offline_only,
         );
@@ -549,7 +583,7 @@ pub fn normalize_responses_request_with_options(
         system_instructions: None,
         messages,
         client_tools,
-        tool_constraints: None,
+        tool_constraints: tool_constraints.filter(|_| auxiliary_task.is_none()),
         enable_native_web_search,
         force_native_web_search,
         enable_native_web_fetch,

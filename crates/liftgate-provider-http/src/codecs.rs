@@ -480,6 +480,7 @@ mod openai;
 use openai::*;
 
 mod anthropic;
+pub use anthropic::anthropic_supports_forced_tool_choice;
 use anthropic::*;
 
 mod gemini;
