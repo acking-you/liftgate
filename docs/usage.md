@@ -77,6 +77,7 @@ were when the session ends.
   [GitHub Releases](https://github.com/acking-you/liftgate/releases/latest),
   or build from source with **Rust 1.100.0**:
   ```bash
+  git submodule update --init --recursive
   cargo install --path crates/liftgate --locked
   ```
   When **Bun** is installed at build time, `build.rs` compiles `web/` and embeds

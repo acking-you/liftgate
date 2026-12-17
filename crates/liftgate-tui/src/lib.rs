@@ -29,7 +29,9 @@ use tracing_subscriber::EnvFilter;
 
 use crate::tui::CockpitAction;
 
-pub async fn entry() -> ExitCode {
+/// Parse per-installation resource settings before starting worker threads.
+/// Only the executable owns the process allocator.
+pub fn entry(configure_allocator: impl FnOnce()) -> ExitCode {
     install_panic_cleanup_hook();
     upgrade::sweep_stale_backups();
 
@@ -69,7 +71,12 @@ pub async fn entry() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
-    match dispatch(parsed, bare_interactive_invocation, &bin_name).await {
+    match bootstrap(
+        parsed,
+        bare_interactive_invocation,
+        &bin_name,
+        configure_allocator,
+    ) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(err) => {
             if is_foreground_server {
@@ -87,12 +94,13 @@ pub async fn entry() -> ExitCode {
     }
 }
 
-async fn dispatch(
-    cli: Cli,
+fn bootstrap(
+    mut cli: Cli,
     bare_interactive_invocation: bool,
     bin_name: &str,
+    configure_allocator: impl FnOnce(),
 ) -> Result<i32, CliError> {
-    let state_paths = StatePaths::resolve(cli.state_dir)?;
+    let state_paths = StatePaths::resolve(cli.state_dir.take())?;
     if !matches!(
         cli.command,
         Some(
@@ -106,7 +114,26 @@ async fn dispatch(
         )
     ) {
         liftgate_core::resources::initialize(&state_paths)?;
+        configure_allocator();
     }
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(CliError::RuntimeInit)?;
+    runtime.block_on(dispatch(
+        cli,
+        state_paths,
+        bare_interactive_invocation,
+        bin_name,
+    ))
+}
+
+async fn dispatch(
+    cli: Cli,
+    state_paths: StatePaths,
+    bare_interactive_invocation: bool,
+    bin_name: &str,
+) -> Result<i32, CliError> {
     agy_manager::sweep_stale_agy_backups(&state_paths);
     if !matches!(
         cli.command,

@@ -213,6 +213,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "better_mimalloc_rs"
+version = "0.1.2"
+dependencies = [
+ "better_mimalloc_sys",
+]
+
+[[package]]
+name = "better_mimalloc_sys"
+version = "0.1.2"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1106,10 +1120,11 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 name = "liftgate"
 version = "0.3.37"
 dependencies = [
+ "better_mimalloc_rs",
  "libc",
+ "liftgate-resource-budget",
  "liftgate-tui",
  "serde_json",
- "tokio",
  "uuid",
 ]
 

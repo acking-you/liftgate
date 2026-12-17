@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Both executables use the pinned mimalloc submodules with host-sized purge and collection settings. Source checkouts now require `git submodule update --init --recursive`.
 - Antigravity sessions use `default` by default. Small hosts avoid per-session worker processes and heavyweight background probes. Requests above capacity receive an explicit busy response.
 - Non-loopback listeners now require an API key. Local loopback remains keyless by default. For public access use the separate authenticated HTTPS listener.
 

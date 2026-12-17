@@ -87,12 +87,22 @@ resource_fields! {
     memory_poll_ms: u64,
     agy_heap_mib: usize,
     agy_cpus: usize,
+    #[serde(default)]
+    allocator_eager_commit: bool,
+    #[serde(default)]
+    allocator_purge_ms: u32,
+    #[serde(default = "default_collect_interval")]
+    allocator_collect_interval: u32,
     max_body_bytes: usize,
     max_line_bytes: usize,
     channel_capacity: usize,
     max_idle_sessions: usize,
     max_stored_responses: usize,
     turn_timeout_secs: u64,
+}
+
+const fn default_collect_interval() -> u32 {
+    10_000
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +207,21 @@ impl Limits {
             park_idle_worker: compact,
             process_per_session: !small,
             lazy_workers: compact,
+            allocator_eager_commit: !compact,
+            // A short reuse window avoids repeatedly faulting the same
+            // scratch pages while translating a large request.
+            allocator_purge_ms: if small {
+                1
+            } else if compact {
+                2
+            } else {
+                10
+            },
+            allocator_collect_interval: if compact {
+                1000
+            } else {
+                default_collect_interval()
+            },
             quota_warmup: !compact,
             agy_quota_acp: compact,
             agy_usage: !small,
@@ -274,6 +299,13 @@ impl Limits {
 
     fn validate(self) -> Result<(), BudgetError> {
         use BudgetError::Invalid;
+        if self.allocator_purge_ms > 60_000
+            || !(1..=1_000_000).contains(&self.allocator_collect_interval)
+        {
+            return Err(Invalid(
+                "allocator_purge_ms must be 0..60000 and allocator_collect_interval 1..1000000",
+            ));
+        }
         if self.max_line_bytes <= self.max_body_bytes || self.max_body_bytes == 0 {
             return Err(Invalid(
                 "max_line_bytes must exceed a positive max_body_bytes",

@@ -69,6 +69,7 @@ lg down                          # 停止后台网关
   ```
   也可运行 `cargo binstall liftgate`、从 [最新 CLI Release](https://github.com/acking-you/liftgate/releases/latest) 手动下载归档，或使用 **Rust 1.100.0** 从源码全局安装：
   ```bash
+  git submodule update --init --recursive
   cargo install --path crates/liftgate --locked
   ```
   编译 Release 时若本机装有 **Bun**，`build.rs` 会自动构建 `web/` 并将完整 React 监控面板直接内嵌进 `liftgate` 单二进制中（运行时无需外部 `web/dist` 目录）；未安装 Bun 时所有 API 照常可用，且 `/` 仍提供内置的轻量级实时遥测页面。

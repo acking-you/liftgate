@@ -52,6 +52,9 @@ the process.
 | `process_per_session` | false | true | true | Pass `--process-per-session` to agy |
 | `lazy_workers` | true | true | false | Start agy on the first catalog query or turn |
 | `quota_warmup` | false | false | true | Background quota cache warmup |
+| `allocator_eager_commit` | false | false | true | Commit Rust gateway pages ahead of use |
+| `allocator_purge_ms` | 1 | 2 | 10 | Delay before returning pages, 0–60000 ms. Zero means immediate |
+| `allocator_collect_interval` | 1000 | 1000 | 10000 | Generic allocations between mimalloc collection checks, 1–1000000 |
 | `agy_quota_acp` | true | true | false | Check the plan through the instance’s ACP worker in a separate `/usage` session |
 | `agy_usage` | false | true | true | Allow the heavier `agy usage` and standalone `agy models` |
 | `version_probes` | false | false | true | Background version checks and unattended external CLI upgrades |
@@ -90,6 +93,7 @@ the process.
   The nginx example uses a 64 MiB `client_max_body_size`. The service manager's
   `MemoryMax` covers the whole service, including its children. A gateway setting
   cannot raise either external cap.
+- Both executable names select [better_mimalloc_rs](https://github.com/acking-you/better_mimalloc_rs) and its nested [mimalloc](https://github.com/acking-you/mimalloc) submodule. The Rust process sets its policy before starting the runtime. The Go settings apply to agy separately. A source build with `cargo build --locked --release -p liftgate --no-default-features` uses the system allocator and ignores allocator tuning.
 - With `version_probes=false`, status views do not spawn CLIs to read versions. Scheduled upgrades of external tools are skipped. Explicit commands such as `lg auto-update run agy` still work. The systemd example allows at most 64 MiB of existing swap for the service. It does not allocate any swap on the host.
 - Check **Usage → Plan quota** or run `lg quota`. Use `lg quota --remote sg -P agy --refresh` for a specific instance. `--cache-only` reads the last completed answer without starting a probe. `--json` emits the dashboard report. Concurrent readers share the same refresh. Normal reads reuse a good answer for one minute. A refresh that finds all turns busy preserves the previous reading and its timestamp.
 - With `agy_quota_acp=true`, the gateway opens a clean session with no client tools. Only a session advertising `usage` gets the slash command. Update an older CLI if it does not advertise the command. `agy_usage` permits separate, heavier commands. With the small preset `lg agy usage` uses the local ACP path and its `--json` returns the dashboard format. Standard hosts keep the native command's output.

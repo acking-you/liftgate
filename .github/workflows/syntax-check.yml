@@ -32,6 +32,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          submodules: recursive
 
       - id: filter
         shell: bash
@@ -69,7 +70,7 @@ jobs:
           while IFS= read -r -d '' file; do
             printf 'Changed: %q\n' "$file"
             case "$file" in
-              crates/*|*.rs|Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml|Cross.toml|rustfmt.toml|.rustfmt.toml|clippy.toml|.clippy.toml|.cargo/*|*/Cargo.toml)
+              crates/*|deps/better_mimalloc_rs|.gitmodules|*.rs|Cargo.toml|Cargo.lock|rust-toolchain|rust-toolchain.toml|Cross.toml|rustfmt.toml|.rustfmt.toml|clippy.toml|.clippy.toml|.cargo/*|*/Cargo.toml)
                 rust=true
                 ;;
               scripts/ci/*)
@@ -137,6 +138,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 1
+          submodules: recursive
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@1.100.1

@@ -306,6 +306,9 @@ pub enum DesktopLaunchError {
 
 #[derive(Debug, Error)]
 pub enum CliError {
+    #[error("could not start the async runtime")]
+    RuntimeInit(#[source] std::io::Error),
+
     #[error(transparent)]
     WebAccess(#[from] liftgate_web_access::AccessError),
 

@@ -154,6 +154,8 @@ leaves `PATH` alone, and `lg upgrade` updates in place. Also:
 (Rust 1.100.0; embeds the web UI when Bun is installed) or the 17-target
 archives on the [latest release](https://github.com/acking-you/liftgate/releases/latest).
 
+For source builds run `git submodule update --init --recursive` first to fetch the allocator and its C sources.
+
 ## Quick start
 
 ```bash

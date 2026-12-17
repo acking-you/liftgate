@@ -240,6 +240,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Download prebuilt Web UI bundle
         uses: actions/download-artifact@v8
@@ -317,6 +319,8 @@ jobs:
           mkdir -p "${stage}"
 
           cp README.md README.zh-CN.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "${stage}/"
+          cp deps/better_mimalloc_rs/LICENSE.txt "${stage}/LICENSE-better_mimalloc_rs"
+          cp deps/better_mimalloc_rs/libmimalloc-sys/c_src/mimalloc/LICENSE "${stage}/LICENSE-mimalloc"
 
           if [ "${{ runner.os }}" = "Windows" ]; then
             cp "target/${target}/release/liftgate.exe" "${stage}/"

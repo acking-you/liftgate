@@ -36,6 +36,9 @@ lg resources reset
 | `process_per_session` | false | true | true | 向 agy 传递 `--process-per-session` |
 | `lazy_workers` | true | true | false | 首次查询目录或对话时启动 agy |
 | `quota_warmup` | false | false | true | 后台预热额度缓存 |
+| `allocator_eager_commit` | false | false | true | Rust 网关是否预先提交内存页 |
+| `allocator_purge_ms` | 1 | 2 | 10 | 回收延迟，0 到 60000 毫秒。0 表示立即回收 |
+| `allocator_collect_interval` | 1000 | 1000 | 10000 | 每 1 到 1000000 次 mimalloc 通用分配触发一次回收检查 |
 | `agy_quota_acp` | true | true | false | 复用同一实例的 agy 进程，通过独立会话执行官方 `/usage` |
 | `agy_usage` | false | true | true | 允许开销较大的 `agy usage` 和独立的 `agy models` |
 | `version_probes` | false | false | true | 后台版本探测和外部 CLI 的无人值守升级 |
@@ -61,6 +64,7 @@ lg resources reset
 - `max_workers`、`max_active_turns`、`max_inflight_requests` 的 0 表示取消该项限制。不限并发时队列也应为 0。Go 参数为 0 时沿用运行时设置。布尔值写 `true` 或 `false`，`low_memory=false` 强制标准档。空闲清理由现有的 `session-cleanup` 任务执行，达到阈值后在下一次清理时检查。挂起的工具交互仍保留原进程。
 - 三个余量阈值仅在 Linux 生效，设为 0 关闭对应检查。实时余量取主机 `MemAvailable` 和受限 cgroup 余量估计的较小值，后者扣除匿名页、内核、共享内存和待写回的文件页。余量不足会拒绝新进程，持续内存压力可能中止正在进行的生成。下一次请求可重新启动 agy。已发送的请求不会因进程退出而自动重放。
 - 网关过载时返回 `503`。请求正文超限时返回 `413`。先核对 `lg resources`，再检查[反向代理和 systemd](remote.zh-CN.md) 的独立限制。nginx 示例的 `client_max_body_size` 为 64 MiB，systemd 的 `MemoryMax` 限制整个服务及子进程。网关设置不能提高这些外部上限。
+- 两个入口都使用 [better_mimalloc_rs](https://github.com/acking-you/better_mimalloc_rs) 及其嵌套的 [mimalloc](https://github.com/acking-you/mimalloc) 子模块，在启动工作线程前设置 Rust 进程的内存分配策略。agy 仍由单独的 Go 运行时参数控制。源码对照构建可运行 `cargo build --locked --release -p liftgate --no-default-features`，此时使用系统分配器，分配器调优项不生效。
 - `version_probes=false` 时，状态页不再启动各个 CLI 来查版本，自动更新任务也跳过外部 CLI。仍可主动执行 `lg auto-update run agy`。systemd 示例允许整个服务最多使用 64 MiB 已配置的 swap，不会为主机创建 swap。
 - 打开「用量与费用 → 套餐额度」或运行 `lg quota`。`lg quota --remote sg -P agy --refresh` 主动刷新指定实例。`--cache-only` 只读缓存，`--json` 输出与面板相同的结构。并发查询只刷新一次，普通查询一分钟内复用成功结果。对话占满名额时，面板保留上次成功的读数和时间。
 - `agy_quota_acp=true` 时，网关通过本实例的独立空会话查询，不挂载客户端工具。只有会话声明支持 `usage` 才发送命令。旧 CLI 未声明支持时请升级。`agy_usage` 单独控制是否允许启动高开销命令。小内存档下 `lg agy usage` 查询本机 ACP，`--json` 使用面板结构。标准档保持官方命令输出。

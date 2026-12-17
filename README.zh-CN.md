@@ -122,6 +122,8 @@ irm https://raw.githubusercontent.com/acking-you/liftgate/main/scripts/install.p
 
 安装脚本会按 `SHA256SUMS` 校验二进制。`LIFTGATE_VERSION=v0.3.6` 指定版本，`LIFTGATE_BIN_DIR` 指定目录，`LIFTGATE_NO_MODIFY_PATH=1` 不修改 `PATH`，`lg upgrade` 原地升级。也可以用 `cargo binstall liftgate`、`cargo install --path crates/liftgate --locked`（Rust 1.100.0；装有 Bun 时内嵌 Web 面板），或在[最新 Release](https://github.com/acking-you/liftgate/releases/latest) 下载 17 个平台目标的压缩包。
 
+从源码编译前请执行 `git submodule update --init --recursive`，拉取内存分配器及底层 C 源码。
+
 ## 快速开始
 
 ```bash
