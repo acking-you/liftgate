@@ -55,6 +55,7 @@ the process.
 | `allocator_eager_commit` | false | false | true | Commit Rust gateway pages ahead of use |
 | `allocator_purge_ms` | 1 | 2 | 10 | Delay before returning pages, 0–60000 ms. Zero means immediate |
 | `allocator_collect_interval` | 1000 | 1000 | 10000 | Generic allocations between mimalloc collection checks, 1–1000000 |
+| `allocator_park_ms` | 2000 | 2000 | 0 | Minimum interval per Rust worker between extra collections when parking, 100–60000 ms. Zero disables them. No periodic wakeups. |
 | `agy_quota_acp` | true | true | false | Check the plan through the instance’s ACP worker in a separate `/usage` session |
 | `agy_usage` | false | true | true | Allow the heavier `agy usage` and standalone `agy models` |
 | `version_probes` | false | false | true | Background version checks and unattended external CLI upgrades |

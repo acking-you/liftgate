@@ -92,6 +92,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/acking-you/liftgate"
 
 [workspace.dependencies]
+better_mimalloc_sys = { path = "deps/better_mimalloc_rs/libmimalloc-sys", default-features = false, features = ["extended"] }
 better_mimalloc_rs = { path = "deps/better_mimalloc_rs", default-features = false, features = ["config"] }
 liftgate-remotes = { path = "crates/liftgate-remotes" }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }

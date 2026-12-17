@@ -32,11 +32,12 @@ pkg-fmt = "zip"
 
 [features]
 default = ["mimalloc"]
-mimalloc = ["dep:better_mimalloc_rs", "dep:liftgate-resource-budget"]
+mimalloc = ["dep:better_mimalloc_rs", "dep:better_mimalloc_sys", "dep:liftgate-resource-budget"]
 
 [dependencies]
 liftgate-tui.workspace = true
 better_mimalloc_rs = { workspace = true, optional = true }
+better_mimalloc_sys = { workspace = true, optional = true }
 liftgate-resource-budget = { workspace = true, optional = true }
 
 [dev-dependencies]

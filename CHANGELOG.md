@@ -14,7 +14,7 @@ All notable changes to this project will be documented in this file.
 
 - [Harness tools](docs/harness-tools.md) use the current session’s required arguments, Code Mode dialect and permissions. DSH uses the current PTC registry. Oh My Pi keeps direct file tools available and supports explicit-only provider loading.
 - Large ledgers stream to private temporary files. Small hosts batch completed sessions and cache statistics during bursts. `snapshot_interval_ms` controls the delay and normal shutdown flushes pending updates.
-- Both executables use the pinned mimalloc submodules with host-sized purge and collection settings. Source checkouts now require `git submodule update --init --recursive`.
+- Both executables use the pinned mimalloc submodules with host-sized purge and collection settings. On small and compact hosts, workers can also release unused pages as they park. Use `allocator_park_ms` to tune or disable this. Source checkouts now require `git submodule update --init --recursive`.
 - Antigravity sessions use `default` by default. Small hosts avoid per-session worker processes and heavyweight background probes. Requests above capacity receive an explicit busy response.
 - Non-loopback listeners now require an API key. Local loopback remains keyless by default. For public access use the separate authenticated HTTPS listener.
 

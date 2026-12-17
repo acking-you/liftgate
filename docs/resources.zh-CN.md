@@ -39,6 +39,7 @@ lg resources reset
 | `allocator_eager_commit` | false | false | true | Rust 网关是否预先提交内存页 |
 | `allocator_purge_ms` | 1 | 2 | 10 | 回收延迟，0 到 60000 毫秒。0 表示立即回收 |
 | `allocator_collect_interval` | 1000 | 1000 | 10000 | 每 1 到 1000000 次 mimalloc 通用分配触发一次回收检查 |
+| `allocator_park_ms` | 2000 | 2000 | 0 | Rust 工作线程进入等待时尝试额外回收。每个线程最短间隔 100 到 60000 毫秒，0 关闭，不定时唤醒线程。 |
 | `agy_quota_acp` | true | true | false | 复用同一实例的 agy 进程，通过独立会话执行官方 `/usage` |
 | `agy_usage` | false | true | true | 允许开销较大的 `agy usage` 和独立的 `agy models` |
 | `version_probes` | false | false | true | 后台版本探测和外部 CLI 的无人值守升级 |

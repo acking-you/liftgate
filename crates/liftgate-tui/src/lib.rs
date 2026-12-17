@@ -31,7 +31,7 @@ use crate::tui::CockpitAction;
 
 /// Parse per-installation resource settings before starting worker threads.
 /// Only the executable owns the process allocator.
-pub fn entry(configure_allocator: impl FnOnce()) -> ExitCode {
+pub fn entry(configure_allocator: impl FnOnce(&mut tokio::runtime::Builder)) -> ExitCode {
     install_panic_cleanup_hook();
     upgrade::sweep_stale_backups();
 
@@ -98,9 +98,10 @@ fn bootstrap(
     mut cli: Cli,
     bare_interactive_invocation: bool,
     bin_name: &str,
-    configure_allocator: impl FnOnce(),
+    configure_allocator: impl FnOnce(&mut tokio::runtime::Builder),
 ) -> Result<i32, CliError> {
     let state_paths = StatePaths::resolve(cli.state_dir.take())?;
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
     if !matches!(
         cli.command,
         Some(
@@ -114,9 +115,9 @@ fn bootstrap(
         )
     ) {
         liftgate_core::resources::initialize(&state_paths)?;
-        configure_allocator();
+        configure_allocator(&mut builder);
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = builder
         .enable_all()
         .build()
         .map_err(CliError::RuntimeInit)?;

@@ -1121,6 +1121,7 @@ name = "liftgate"
 version = "0.3.37"
 dependencies = [
  "better_mimalloc_rs",
+ "better_mimalloc_sys",
  "libc",
  "liftgate-resource-budget",
  "liftgate-tui",

@@ -94,6 +94,8 @@ resource_fields! {
     #[serde(default = "default_collect_interval")]
     allocator_collect_interval: u32,
     #[serde(default)]
+    allocator_park_ms: u32,
+    #[serde(default)]
     snapshot_interval_ms: u64,
     max_body_bytes: usize,
     max_line_bytes: usize,
@@ -224,6 +226,7 @@ impl Limits {
             } else {
                 default_collect_interval()
             },
+            allocator_park_ms: if compact { 2_000 } else { 0 },
             snapshot_interval_ms: if small {
                 500
             } else if compact {
@@ -310,6 +313,9 @@ impl Limits {
         use BudgetError::Invalid;
         if self.snapshot_interval_ms > 5_000 {
             return Err(Invalid("snapshot_interval_ms must be 0..5000"));
+        }
+        if !matches!(self.allocator_park_ms, 0 | 100..=60_000) {
+            return Err(Invalid("allocator_park_ms must be 0 or 100..60000"));
         }
         if self.allocator_purge_ms > 60_000
             || !(1..=1_000_000).contains(&self.allocator_collect_interval)
