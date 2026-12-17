@@ -489,7 +489,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         )
         .route("/api/guide", get(handle_guide::<B>))
         .route("/api/guide/{topic}", get(handle_guide_topic))
-        .route("/api/openapi.json", get(handle_openapi))
+        .route("/api/openapi.json", get(handle_openapi::<B>))
         .route("/llms.txt", get(handle_llms_txt))
         .route("/api/routing", get(handle_routing_overview::<B>))
         .route("/api/routing/history", get(handle_routing_history::<B>))

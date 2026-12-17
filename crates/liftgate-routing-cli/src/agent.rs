@@ -28,20 +28,23 @@ pub enum GuideOutcome {
 }
 
 pub async fn execute_guide_command(state_paths: &StatePaths, args: &GuideArgs) -> GuideOutcome {
-    let base_url = match gateway_link(state_paths).await {
-        Ok(GatewayLink::Local(c) | GatewayLink::Remote(c)) => c.base_url().to_owned(),
-        _ => DEFAULT_GATEWAY_BASE_URL.to_owned(),
+    let client = gateway_link(state_paths).await;
+    let (base_url, keyed) = match &client {
+        Ok(GatewayLink::Local(c) | GatewayLink::Remote(c)) => (c.base_url(), c.has_credential()),
+        _ => (DEFAULT_GATEWAY_BASE_URL, false),
     };
     let version = env!("CARGO_PKG_VERSION");
     if args.openapi {
-        return GuideOutcome::OpenApi(liftgate_api_catalog::openapi(version, &base_url));
+        return GuideOutcome::OpenApi(liftgate_api_catalog::openapi_with_auth(
+            version, base_url, keyed,
+        ));
     }
     match &args.topic {
         Some(topic) => liftgate_api_catalog::topic(topic.trim()).map_or_else(
             || GuideOutcome::UnknownTopic(topic.clone()),
             |t| GuideOutcome::Topic(t.markdown),
         ),
-        None => GuideOutcome::Index(liftgate_api_catalog::guide_index(version, &base_url, false)),
+        None => GuideOutcome::Index(liftgate_api_catalog::guide_index(version, base_url, keyed)),
     }
 }
 

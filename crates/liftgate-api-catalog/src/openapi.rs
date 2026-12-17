@@ -7,6 +7,27 @@ use crate::registry::{Kind, Location, operations};
 /// The OpenAPI document of every operation, served from `base_url`.
 #[must_use]
 pub fn openapi(version: &str, base_url: &str) -> Value {
+    openapi_with_auth(version, base_url, false)
+}
+
+/// Describe the active transport. The HTTPS listener only accepts paired devices
+/// or signed-in browsers, even when the private loopback listener has no key.
+#[must_use]
+pub fn openapi_with_auth(version: &str, base_url: &str, keyed: bool) -> Value {
+    let protected = base_url.starts_with("https://");
+    let security = if protected {
+        json!([{"bearer": []}, {"webDevice": []}])
+    } else if keyed {
+        json!([{"bearer": []}, {"apiKey": []}])
+    } else {
+        json!([{}])
+    };
+    let mut terminal_security = security.clone();
+    if let Some(options) = terminal_security.as_array_mut() {
+        for option in options.iter_mut().filter_map(Value::as_object_mut) {
+            option.insert("terminalGrant".to_owned(), json!([]));
+        }
+    }
     let mut paths: Map<String, Value> = Map::new();
     let mut defs: Map<String, Value> = Map::new();
     for op in operations() {
@@ -37,15 +58,7 @@ pub fn openapi(version: &str, base_url: &str) -> Value {
         });
         if let Some(obj) = operation.as_object_mut() {
             if op.tag == crate::Tag::Terminal {
-                obj.insert(
-                    "security".to_owned(),
-                    json!([
-                        {"bearer": [], "terminalGrant": []},
-                        {"apiKey": [], "terminalGrant": []},
-                        {"webDevice": [], "terminalGrant": []},
-                        {"terminalGrant": []}
-                    ]),
-                );
+                obj.insert("security".to_owned(), terminal_security.clone());
             }
             if op.tool {
                 obj.insert("x-mcp-tool".to_owned(), json!(op.tool_name()));
@@ -102,10 +115,10 @@ pub fn openapi(version: &str, base_url: &str) -> Value {
             "description": "The Liftgate gateway's API. Read the guide first: GET /api/guide. Routing rules change only when a changeset is committed.",
         },
         "servers": [{ "url": base_url }],
-        "security": [{ "bearer": [] }, { "apiKey": [] }, {}],
+        "security": security,
         "components": {
             "securitySchemes": {
-                "bearer": { "type": "http", "scheme": "bearer", "description": "The gateway key, when it has one." },
+                "bearer": { "type": "http", "scheme": "bearer", "description": if protected { "A paired device token." } else { "The gateway key, when it has one." } },
                 "apiKey": { "type": "apiKey", "in": "header", "name": "x-api-key" },
                 "webDevice": { "type": "apiKey", "in": "cookie", "name": "__Host-lg_session" },
                 "terminalGrant": { "type": "apiKey", "in": "header", "name": "x-liftgate-terminal-key", "description": "Short-lived key issued locally by lg terminal grant. The key alone is accepted only on a keyless loopback gateway." }

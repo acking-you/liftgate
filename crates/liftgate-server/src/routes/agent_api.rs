@@ -14,9 +14,20 @@ fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// `http://<Host>`: the address the caller reached the gateway at.
-fn base_url(headers: &HeaderMap) -> String {
-    let host = headers
+/// Only the protected listener can attest the external scheme. It has already
+/// checked the exact Host and removed the forwarding headers.
+fn base_url(req: &Request) -> String {
+    let scheme = if req
+        .extensions()
+        .get::<liftgate_web_access::VerifiedAccess>()
+        .is_some()
+    {
+        "https"
+    } else {
+        "http"
+    };
+    let host = req
+        .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .filter(|h| {
@@ -26,16 +37,16 @@ fn base_url(headers: &HeaderMap) -> String {
                 })
         })
         .unwrap_or("127.0.0.1:8787");
-    format!("http://{host}")
+    format!("{scheme}://{host}")
 }
 
 pub(super) async fn handle_guide<B: AcpBackend>(
     State(state): State<AppState<B>>,
-    headers: HeaderMap,
+    req: Request,
 ) -> Response {
     Json(liftgate_api_catalog::guide_index(
         version(),
-        &base_url(&headers),
+        &base_url(&req),
         state.config.api_key.is_some(),
     ))
     .into_response()
@@ -53,19 +64,23 @@ pub(super) async fn handle_guide_topic(Path(topic): Path<String>) -> Response {
     }
 }
 
-pub(super) async fn handle_openapi(headers: HeaderMap) -> Response {
-    Json(liftgate_api_catalog::openapi(
+pub(super) async fn handle_openapi<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    req: Request,
+) -> Response {
+    Json(liftgate_api_catalog::openapi_with_auth(
         version(),
-        &base_url(&headers),
+        &base_url(&req),
+        state.config.api_key.is_some(),
     ))
     .into_response()
 }
 
-pub(super) async fn handle_llms_txt(headers: HeaderMap) -> Response {
+pub(super) async fn handle_llms_txt(req: Request) -> Response {
     (
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
-        liftgate_api_catalog::llms_txt(&base_url(&headers)),
+        liftgate_api_catalog::llms_txt(&base_url(&req)),
     )
         .into_response()
 }
@@ -167,12 +182,17 @@ async fn run_operation(
         .method(call.method.as_str())
         .uri(&call.path_and_query)
         .header("x-liftgate-client", "agent");
-    // Keep the verified device and the proof on host operations only. Never forward
-    // the raw terminal key into a tool request or another gateway operation.
+    // Only host operations receive the operator proof. Never forward the raw
+    // terminal key into a tool request or another gateway operation.
     if call.path_and_query.starts_with("/api/host/")
         && let Some(caller) = caller
     {
         builder = builder.extension(caller.clone());
+    } else if call.path_and_query == "/api/guide"
+        && let Some(device) = caller.and_then(host::Caller::device)
+    {
+        // Guide URLs must match direct REST discovery even through MCP.
+        builder = builder.extension(device.clone());
     }
     for (name, value) in forwarded {
         builder = builder.header(name, value);

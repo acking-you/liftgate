@@ -94,6 +94,11 @@ impl GatewayClient {
     }
 
     #[must_use]
+    pub const fn has_credential(&self) -> bool {
+        self.api_key.is_some()
+    }
+
+    #[must_use]
     pub fn permits_operator_key(&self) -> bool {
         if self.endpoint.is_https() {
             return self

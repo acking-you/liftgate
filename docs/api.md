@@ -174,6 +174,10 @@ operations. A terminal additionally needs the short-lived
 closure. Issue it with `lg terminal grant` in a trusted TTY on the gateway host.
 Never put this key in a URL, a command argument or an MCP message.
 
+The guide, OpenAPI document and MCP guide use the verified HTTPS origin for
+paired connections. The terminal operations in OpenAPI require a grant in
+addition to the authentication method for that listener.
+
 | HTTP route | MCP tool | Request and result |
 | --- | --- | --- |
 | `GET /api/host/metrics` | `liftgate_host_metrics` | One host sample shared for `interval_ms` |

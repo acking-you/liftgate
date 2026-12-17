@@ -128,7 +128,13 @@ pub fn guide_index(version: &str, base_url: &str, keyed: bool) -> Value {
         "name": "Liftgate",
         "version": version,
         "base_url": base_url,
-        "auth": if keyed {
+        "auth": if base_url.starts_with("https://") {
+            json!({
+                "required": true,
+                "header": "Authorization: Bearer <paired device token>",
+                "note": "Use a paired CLI or a signed-in browser. A terminal also needs a separate operator grant."
+            })
+        } else if keyed {
             json!({ "required": true, "header": "Authorization: Bearer $LIFTGATE_API_KEY (or x-api-key)" })
         } else {
             json!({ "required": false, "note": "This gateway has no key; it answers on loopback only." })

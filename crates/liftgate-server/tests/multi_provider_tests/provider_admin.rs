@@ -494,6 +494,18 @@ async fn paired_devices_can_monitor_the_host_but_need_separate_terminal_and_logi
             .body(Body::empty())?;
         assert_eq!(remote.clone().oneshot(req).await?.status(), expected);
     }
+    let spec = request("/api/openapi.json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())?;
+    let response = remote.clone().oneshot(spec).await?;
+    let spec: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2 * 1024 * 1024).await?)?;
+    assert_eq!(spec["servers"][0]["url"], "https://gateway.example");
+    assert_eq!(
+        spec["paths"]["/api/host/terminal"]["post"]["security"],
+        json!([{"bearer":[],"terminalGrant":[]},{"webDevice":[],"terminalGrant":[]}])
+    );
+
     let rpc = request("/mcp")
         .method("POST")
         .header("authorization", format!("Bearer {token}"))
@@ -502,7 +514,8 @@ async fn paired_devices_can_monitor_the_host_but_need_separate_terminal_and_logi
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "liftgate_host_metrics"}},
             {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "liftgate_terminal_open",
-                "arguments": {"cols":80, "rows":24}}}
+                "arguments": {"cols":80, "rows":24}}},
+            {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "liftgate_guide"}}
         ]))?))?;
     let response = remote.oneshot(rpc).await?;
     assert!(
@@ -525,6 +538,9 @@ async fn paired_devices_can_monitor_the_host_but_need_separate_terminal_and_logi
     }));
     assert_eq!(result[1]["result"]["isError"], false);
     assert!(result[2]["error"].is_object());
+    let guide = &result[3]["result"]["structuredContent"];
+    assert_eq!(guide["base_url"], "https://gateway.example");
+    assert_eq!(guide["auth"]["required"], true);
     assert!(!result.to_string().contains(&token));
     Ok(())
 }

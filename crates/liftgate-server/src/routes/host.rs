@@ -68,6 +68,10 @@ impl Caller {
         self.proof.is_some()
     }
 
+    pub(super) fn device(&self) -> Option<&VerifiedAccess> {
+        self.device.as_ref()
+    }
+
     fn active(&self) -> bool {
         self.device.as_ref().is_none_or(VerifiedAccess::active)
     }
