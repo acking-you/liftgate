@@ -218,6 +218,7 @@ impl AcpBackend for MockAcpBackend {
             .insert(sid_str.clone(), Arc::new(tokio::sync::Notify::new()));
 
         Ok(SessionNewResult {
+            tier_name: None,
             session_id: SessionId::try_new(sid_str).unwrap(),
             models: ModelsCatalog {
                 available_models: mock_available_models(),
@@ -267,6 +268,7 @@ impl AcpBackend for MockAcpBackend {
         );
 
         Ok(SessionNewResult {
+            tier_name: None,
             session_id: session_id.clone(),
             models: ModelsCatalog {
                 available_models: mock_available_models(),

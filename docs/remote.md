@@ -156,9 +156,10 @@ after 90 seconds. Suspended tool exchanges stay pinned. One overlapping turn
 can wait up to eight seconds. Excess load returns `503`. Turn bodies are capped
 at 4 MiB, the ACP line limit at 12 MiB and stored responses at 16.
 
-Use `lg models` for the catalog and the dashboard for recorded usage. Live
-`agy usage`, process-per-session mode and background quota probes for agy are
-disabled on small hosts. Direct invocations of the standalone `agy` binary
+Use `lg models` for the catalog. **Usage → Plan quota** and `lg quota --remote sg`
+read the instance's allowance on demand through its existing ACP process.
+The small preset skips standalone usage processes, per-session processes and
+periodic prefetching. Direct invocations of the standalone `agy` binary
 are outside Liftgate's controls. Override detection with
 `LIFTGATE_LOW_MEMORY=1` or `0` before startup. The
 [systemd example](../packaging/remote/liftgate.service) sets a hard limit of

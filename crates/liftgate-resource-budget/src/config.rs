@@ -28,9 +28,9 @@ pub enum BudgetError {
 // One list keeps saved JSON, CLI overrides and the resolved runtime types in sync.
 // Missing fields stay automatic, including after moving to a different machine.
 macro_rules! resource_fields {
-    ($($key:ident: $value:ty),+ $(,)?) => {
+    ($($(#[$attrs:meta])* $key:ident: $value:ty),+ $(,)?) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-        pub struct Limits { $(pub $key: $value),+ }
+        pub struct Limits { $($(#[$attrs])* pub $key: $value),+ }
 
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(default, deny_unknown_fields)]
@@ -73,6 +73,8 @@ resource_fields! {
     process_per_session: bool,
     lazy_workers: bool,
     quota_warmup: bool,
+    #[serde(default)]
+    agy_quota_acp: bool,
     agy_usage: bool,
     version_probes: bool,
     catalog_timeout_secs: u64,
@@ -196,6 +198,7 @@ impl Limits {
             process_per_session: !small,
             lazy_workers: compact,
             quota_warmup: !compact,
+            agy_quota_acp: compact,
             agy_usage: !small,
             version_probes: !compact,
             catalog_timeout_secs: 30,

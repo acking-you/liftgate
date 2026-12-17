@@ -140,7 +140,12 @@ pub(super) async fn run_stdout_reader(
                 if let Some(params_raw) = frame.params {
                     match serde_json::from_str::<SessionUpdateNotification>(params_raw.get()) {
                         Ok(notif) => {
-                            let sender = match session_streams.lock() {
+                            if let SessionUpdatePayload::AvailableCommands { usage } = notif.update
+                            {
+                                let _ = session_streams.commands.send((notif.session_id, usage));
+                                continue;
+                            }
+                            let sender = match session_streams.prompts.lock() {
                                 Ok(guard) => guard.get(&notif.session_id).cloned(),
                                 Err(poisoned) => {
                                     poisoned.into_inner().get(&notif.session_id).cloned()
@@ -157,7 +162,6 @@ pub(super) async fn run_stdout_reader(
                         Err(err) => {
                             tracing::warn!(
                                 error = ?err,
-                                raw_snippet = %truncate_snippet(params_raw.get(), 256),
                                 "failed to decode session/update payload"
                             );
                         }

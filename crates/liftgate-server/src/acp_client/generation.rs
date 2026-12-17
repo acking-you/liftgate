@@ -91,7 +91,10 @@ impl LiveAcpGeneration {
         let (stdin_tx, stdin_rx) = mpsc::channel::<Bytes>(cap);
         let (abort_tx, abort_rx) = mpsc::channel::<AbortCommand>(cap);
         let pending: Arc<PendingResponseMap> = Arc::new(Mutex::new(HashMap::new()));
-        let session_streams: Arc<SessionStreamMap> = Arc::new(Mutex::new(HashMap::new()));
+        let session_streams = Arc::new(SessionStreamMap {
+            prompts: Mutex::new(HashMap::new()),
+            commands: tokio::sync::broadcast::channel(8).0,
+        });
         let rpc_stats = Arc::new(RpcCounters::default());
         let stderr_log: Arc<Mutex<VecDeque<StderrLogEntry>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_LINES)));

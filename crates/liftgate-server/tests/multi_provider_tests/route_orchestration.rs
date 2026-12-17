@@ -59,6 +59,7 @@ impl AcpBackend for RouteMockBackend {
     async fn create_session(&self, _system_append: &str) -> Result<SessionNewResult, AcpError> {
         let n = self.sessions_created.fetch_add(1, Ordering::SeqCst) + 1;
         Ok(SessionNewResult {
+            tier_name: None,
             session_id: SessionId::try_new(format!("{}_sess_{n}", self.tag)).unwrap(),
             modes: ModesCatalog::default(),
             models: ModelsCatalog {

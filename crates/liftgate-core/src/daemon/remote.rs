@@ -374,6 +374,37 @@ pub fn set_title_model(state_paths: &StatePaths, model_id: &str) -> Result<Model
     Ok(validated)
 }
 
+pub async fn inspect_quota(
+    state_paths: &StatePaths,
+    args: &liftgate_cli_args::QuotaArgs,
+) -> Result<liftgate_types::quota::QuotaReport, CliError> {
+    let provider = args
+        .provider
+        .as_ref()
+        .map(|raw| {
+            liftgate_types::provider::ProviderId::try_new(raw).map_err(|source| {
+                CliError::InvalidProviderId {
+                    raw: raw.clone(),
+                    source,
+                }
+            })
+        })
+        .transpose()?;
+    let target = ensure_gateway_ready_for_target(
+        state_paths,
+        args.listen,
+        args.remote.as_deref(),
+        None,
+        None,
+        !args.cache_only,
+    )
+    .await?;
+    target
+        .client
+        .fetch_quota(provider.as_ref(), args.refresh, args.cache_only)
+        .await
+}
+
 pub async fn inspect_models(
     state_paths: &StatePaths,
     args: &ModelsArgs,

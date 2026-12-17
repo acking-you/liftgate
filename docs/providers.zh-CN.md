@@ -30,7 +30,7 @@ lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 2. 在本机同源面板上，网关会在本机打开一个终端，运行 `lg provider login agy-2 --driver agy_acp`，由它启动官方的 `agy acp --login`，在那里完成 Google 登录即可。对话框会实时显示每一步。只有登录成功、并且 `agy usage` 能为它回答时才会创建实例：关掉终端或点 **取消登录**，什么都不会创建。远程网关、无桌面环境或自定义命令、参数、代理、目录的实例，在网关主机运行页面给出的命令。Codex 和 Grok 实例同理，分别在它们自己的 `CODEX_HOME` 里执行 `codex login`、在自己的 `GROK_HOME` 里执行 `grok login`，并且要 `codex login status` 或 `grok whoami` 确认已登录才算登录成功（需要 Grok Build 2 或更新版本）。
 3. 每次登录（无论来自面板还是 `lg provider login`）结束后都会自动测试，测试不通过的实例会被立即禁用（默认 Provider 不会被禁用，只报告失败）。**测试** 按钮随时做同样的检查：agy 实例要能建立会话；Codex、Grok 实例要 `codex login status`、`grok whoami` 显示已登录；API 实例的端点要能用它的密钥访问。账号由 CLI 自己管理，网关从不读取令牌。agy 实例在自己的 HOME 里建立会话，所以它在那里登录之前，测试都会失败。
 4. 用 `lg cx -P agy-2` 为新客户端指定实例，或点 **设为默认**。可通过 `#/providers/agy-2` 直接打开这个实例。它正在处理请求时，连线上会有流动的圆点，实例行显示「回答中」和请求数。
-5. 实例面板会显示它的套餐额度和费用：在实例自己的 HOME 里运行 `agy usage --json`，读到的是它自己账号的额度，不会是默认账号的。
+5. 实例面板会显示它的套餐额度和费用：网关用实例自己的登录状态执行 ACP `/usage` 或 `agy usage --json`。
 
 **agy 实例如何彼此隔开。** agy 把 Google 登录保存在系统钥匙串里，`--gemini-dir` 挪不走它。所以实例的每个 `agy` 进程（`acp`、`acp --login`、`usage`）都以实例目录作为 `HOME`（Windows 上同时设 `USERPROFILE`）运行，agy 把这个实例的数据（`.gemini`）和登录都放在那里。macOS 上这个目录里有一个只属于它的钥匙串 `Library/Keychains/liftgate-agy.keychain-db`，是这个 HOME 唯一且默认的钥匙串。它没有密码，靠目录「仅所有者可访问」的权限保护，和 agy 自己的令牌文件一样。Linux 上实例不连接 D-Bus 会话总线，agy 会把登录存进这个 `HOME` 下的文件。Windows 上实例将该目录设为 `USERPROFILE`、清除 `HOMEDRIVE`/`HOMEPATH` 并设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`，让 agy 跳过 Windows 凭据管理器，把登录存进这个目录下的文件。你自己的 `agy`、内置的 `agy` 实例和它的 Fork 继续使用你的 `HOME`、数据和登录。登录前会先确认一个全新的空 HOME 处于未登录状态，登录后再确认一次；如果某个 agy 版本对所有 HOME 只保留一份登录，登录会被拒绝，而不会覆盖你的登录。无法按 HOME 隔开登录的情况（不支持的平台，或参数里指定了 `--gemini-dir` 的配置）下，实例不能单独登录：请 Fork `agy`，添加一个共用你账号的实例。此前添加的实例用的其实是你自己的登录，需要各自重新登录一次。
 
@@ -280,7 +280,7 @@ printf %s "$OPENAI_API_KEY" | lg provider login openai
 连接远程网关（`lg remote …`）时，CLI 通过网关 API 读取；`use` 与 `opt` 直接作用于远程网关，
 Provider 配置与密钥则需要在网关所在主机上修改。
 
-**套餐额度。** 对订阅制 Provider（`agy`、`codex-app-server`、`grok-acp`、`grok-bot`），仪表盘「用量与费用」页的
+**套餐额度。** 可用 `lg quota` 或 `lg quota --remote sg --refresh` 查询。小内存机器优先使用当前会话明确支持的 ACP `/usage` 命令，详见[资源设置](resources.zh-CN.md)。对订阅制 Provider（`agy`、`codex-app-server`、`grok-acp`、`grok-bot`），仪表盘「用量与费用」页的
 「套餐额度」标签页会显示每个窗口（5 小时、每周、计费周期）还剩多少额度、何时重置，以及积分余额。网关通过各 CLI
 自己的官方接口和登录状态读取：`agy usage --json`（不发起模型调用；未登录时直接报错，不会打开登录页；
 独立实例在自己的 HOME 里读取）、`codex app-server` 的 `account/rateLimits/read`、`grok usage --json`（Grok Build 2，

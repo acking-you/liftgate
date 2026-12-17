@@ -52,6 +52,7 @@ the process.
 | `process_per_session` | false | true | true | Pass `--process-per-session` to agy |
 | `lazy_workers` | true | true | false | Start agy on the first catalog query or turn |
 | `quota_warmup` | false | false | true | Background quota cache warmup |
+| `agy_quota_acp` | true | true | false | Check the plan through the instance’s ACP worker in a separate `/usage` session |
 | `agy_usage` | false | true | true | Allow the heavier `agy usage` and standalone `agy models` |
 | `version_probes` | false | false | true | Background version checks and unattended external CLI upgrades |
 | `catalog_timeout_secs` | 30 | 30 | 30 | Seconds allowed for a catalog probe |
@@ -90,6 +91,7 @@ the process.
   `MemoryMax` covers the whole service, including its children. A gateway setting
   cannot raise either external cap.
 - With `version_probes=false`, status views do not spawn CLIs to read versions. Scheduled upgrades of external tools are skipped. Explicit commands such as `lg auto-update run agy` still work. The systemd example allows at most 64 MiB of existing swap for the service. It does not allocate any swap on the host.
-- On small hosts use `lg models` or `lg agy models` and the dashboard's recorded
-  usage. Running standalone `agy` directly is outside these controls. Leave room
+- Check **Usage → Plan quota** or run `lg quota`. Use `lg quota --remote sg -P agy --refresh` for a specific instance. `--cache-only` reads the last completed answer without starting a probe. `--json` emits the dashboard report. Concurrent readers share the same refresh. Normal reads reuse a good answer for one minute. A refresh that finds all turns busy preserves the previous reading and its timestamp.
+- With `agy_quota_acp=true`, the gateway opens a clean session with no client tools. Only a session advertising `usage` gets the slash command. Update an older CLI if it does not advertise the command. `agy_usage` permits separate, heavier commands. With the small preset `lg agy usage` uses the local ACP path and its `--json` returns the dashboard format. Standard hosts keep the native command's output.
+- Use `lg models` or `lg agy models` for the catalog. Running standalone `agy` directly is outside these controls. Leave room
   for other programs, large images and long contexts.

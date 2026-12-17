@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - A [remote dashboard](docs/remote.md) with machine-key sign-in, trusted browsers, revocable terminals and provider sign-in. `lg remote add`, `use`, `list`, `remove` and `local` manage named gateways. `--port` selects a local gateway for one launch.
+- `lg quota` shows the same plan windows and refresh times as the dashboard, locally or on a paired gateway. Smaller machines read Antigravity quota through an isolated ACP command session.
 - [Automatic resource limits](docs/resources.md) based on host RAM, Linux cgroup v2 and CPU availability. Use `lg resources` or **Session pool → Pool settings** to inspect and override individual settings. Small hosts start agy on demand and release it when idle.
 
 ### Changed

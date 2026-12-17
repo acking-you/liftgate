@@ -223,6 +223,9 @@ pub enum Commands {
     /// Show detected RAM, CPU and effective limits, or tune the local gateway on its next start.
     Resources(ResourcesArgs),
 
+    /// Show plan allowances from the selected gateway. Use --refresh for a new reading.
+    Quota(QuotaArgs),
+
     /// Check GitHub Releases and automatically upgrade `lg` and `liftgate` with SHA-256 verification.
     #[command(visible_aliases = ["update", "self-update", "upg"])]
     Upgrade(UpgradeArgs),
@@ -837,6 +840,28 @@ pub enum ResourceEdit {
         #[arg(value_name = "KEY")]
         fields: Vec<String>,
     },
+}
+
+#[derive(Clone, Debug, Default, Args)]
+pub struct QuotaArgs {
+    /// Local port or socket address. Overrides any selected remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
+    pub listen: Option<SocketAddr>,
+    /// Saved gateway name, address, or local.
+    #[arg(long, conflicts_with = "listen")]
+    pub remote: Option<String>,
+    /// Limit the read to one provider instance.
+    #[arg(long, short = 'P')]
+    pub provider: Option<String>,
+    /// Ask for an updated reading, subject to request coalescing.
+    #[arg(long, conflicts_with = "cache_only")]
+    pub refresh: bool,
+    /// Never start a provider process or wait for an outstanding read.
+    #[arg(long)]
+    pub cache_only: bool,
+    /// Emit the same JSON report as the dashboard.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Clone, Debug, Default, Args)]

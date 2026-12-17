@@ -19,7 +19,8 @@ use liftgate_types::{
 use tokio::time::Instant;
 
 use crate::{
-    acp_client::AgyLaunch,
+    acp_client::{AcpBackend, AgyLaunch, LiveAcpClient, acp_quota_failure},
+    agy_instances::AgyBackendPool,
     platform::acp_child_env,
     provider_runtime::{ProviderRuntimeRegistry, stateful_child_env},
     telemetry::TelemetryHub,
@@ -129,7 +130,14 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
 }
 
 /// What reads an enabled instance's plan quota.
-pub(crate) enum PlannedQuotaProbe {
+pub(crate) enum PlannedQuotaProbe<'a, B: AcpBackend> {
+    Acp {
+        backends: &'a Arc<AgyBackendPool<B>>,
+        profile: &'a ProviderProfileConfig,
+        proxy: Option<&'a ProxyUrl>,
+        key: String,
+        automatic: bool,
+    },
     Cli {
         driver: QuotaDriver,
         probe: Box<QuotaProbe>,
@@ -143,11 +151,11 @@ pub(crate) enum PlannedQuotaProbe {
     },
 }
 
-impl PlannedQuotaProbe {
+impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
     pub(crate) fn is_automatic(&self, profile: &ProviderProfileConfig, ctx: &QuotaContext) -> bool {
         match self {
             Self::Cli { probe, .. } => automatic(profile, probe, ctx),
-            Self::GrokBot { automatic, .. } => *automatic,
+            Self::Acp { automatic, .. } | Self::GrokBot { automatic, .. } => *automatic,
         }
     }
 
@@ -159,7 +167,7 @@ impl PlannedQuotaProbe {
         let cache = registry.quota_cache();
         match self {
             Self::Cli { driver, probe } => cache.cached(provider_id, driver, probe),
-            Self::GrokBot { key, .. } => cache.cached_for(provider_id, key),
+            Self::Acp { key, .. } | Self::GrokBot { key, .. } => cache.cached_for(provider_id, key),
         }
     }
 
@@ -175,6 +183,25 @@ impl PlannedQuotaProbe {
             Self::Cli { driver, probe } => {
                 cache.begin(provider_id, driver, *probe, force, deadline)
             }
+            Self::Acp {
+                backends,
+                profile,
+                proxy,
+                key,
+                ..
+            } => cache.begin_external(provider_id, &key, force, deadline, || {
+                let pool = Arc::clone(backends);
+                let dir = registry.resolved_data_dir(profile);
+                let profile = profile.clone();
+                let proxy = proxy.cloned();
+                async move {
+                    let backend = pool
+                        .resolve(&profile, dir.as_deref(), proxy.as_ref())
+                        .await
+                        .map_err(|err| acp_quota_failure(&err.into()))?;
+                    backend.read_plan_quota().await
+                }
+            }),
             Self::GrokBot { config, key, .. } => {
                 let registry = Arc::clone(registry);
                 cache.begin_external(provider_id, &key, force, deadline, move || async move {
@@ -201,17 +228,31 @@ impl PlannedQuotaProbe {
 /// Plans the quota read of an enabled instance: its CLI, or Grok Bot's RPC. Grok Bot.app's
 /// sign-in is read (which may show a keychain prompt) only for the active instance or one that
 /// passed a test.
-pub(crate) fn plan_quota_probe(
+pub(crate) fn plan_quota_probe<'a, B: AcpBackend>(
     registry: &ProviderRuntimeRegistry,
     ctx: &QuotaContext,
-    profile: &ProviderProfileConfig,
-    proxy: Option<&ProxyUrl>,
-) -> Option<PlannedQuotaProbe> {
+    profile: &'a ProviderProfileConfig,
+    proxy: Option<&'a ProxyUrl>,
+    backends: Option<&'a Arc<AgyBackendPool<B>>>,
+) -> Option<PlannedQuotaProbe<'a, B>> {
     if !profile.enabled {
         return None;
     }
     if profile.driver != ProviderDriverKind::GrokBot {
         let (driver, probe) = probe_for(registry, ctx, profile, proxy)?;
+        if let Some(backends) = backends
+            && matches!(driver, QuotaDriver::Agy(_))
+            && probe.login == ProbeLogin::Cli
+            && liftgate_resource_budget::limits().agy_quota_acp
+        {
+            return Some(PlannedQuotaProbe::Acp {
+                backends,
+                profile,
+                proxy,
+                key: launch_revision(profile, proxy),
+                automatic: automatic(profile, &probe, ctx),
+            });
+        }
         return Some(PlannedQuotaProbe::Cli {
             driver,
             probe: Box::new(probe),
@@ -294,6 +335,16 @@ pub async fn read_quota_report(
     only: Option<ProviderId>,
     mode: QuotaRead,
 ) -> QuotaReport {
+    read_with_backends::<Arc<LiveAcpClient>>(registry, ctx, only, mode, None).await
+}
+
+pub(crate) async fn read_with_backends<B: AcpBackend>(
+    registry: Arc<ProviderRuntimeRegistry>,
+    ctx: QuotaContext,
+    only: Option<ProviderId>,
+    mode: QuotaRead,
+    backends: Option<&Arc<AgyBackendPool<B>>>,
+) -> QuotaReport {
     // One snapshot decides eligibility, command and proxy, so a concurrent edit cannot mix
     // two versions of a profile.
     let profiles = registry.profiles_with_effective_proxy();
@@ -316,7 +367,8 @@ pub async fn read_quota_report(
             pending.push(Pending::Ready(observed_quota(&profile, revision, seen)));
             continue;
         }
-        let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref()) else {
+        let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref(), backends)
+        else {
             continue;
         };
         let revision = launch_revision(&profile, proxy.as_ref());

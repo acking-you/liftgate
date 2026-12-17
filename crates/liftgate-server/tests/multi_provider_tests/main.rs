@@ -135,6 +135,7 @@ impl AcpBackend for DummyAcpBackend {
 
     async fn create_session(&self, _system_append: &str) -> Result<SessionNewResult, AcpError> {
         Ok(SessionNewResult {
+            tier_name: None,
             session_id: SessionId::try_new("dummy_sess").unwrap(),
             modes: ModesCatalog::default(),
             models: ModelsCatalog {

@@ -542,9 +542,12 @@ pub enum CliError {
     AgyMemoryBusy,
 
     #[error(
-        "Antigravity's multi-process command is disabled by the resource settings. Use `lg agy models` for the live catalog or `lg web` for recorded usage"
+        "Antigravity's multi-process command is disabled by the resource settings. Use `lg agy models` for the live catalog or `lg quota` for plan allowances"
     )]
     AgyMultiProcess,
+
+    #[error("failed to serialize the plan quota report")]
+    QuotaJson(#[source] serde_json::Error),
 
     #[error("Antigravity did not confirm whether it is signed in")]
     AgyUsageNoAnswer,

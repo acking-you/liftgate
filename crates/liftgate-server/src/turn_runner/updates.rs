@@ -214,7 +214,9 @@ pub(super) fn is_meaningful_acp_step_activity(
                 || is_acp_web_search(&call.kind, &call.name, &call.title)
                 || is_acp_web_fetch(&call.kind, &call.name)
         }
-        SessionUpdatePayload::UsageUpdate { .. } | SessionUpdatePayload::Unknown => false,
+        SessionUpdatePayload::UsageUpdate { .. }
+        | SessionUpdatePayload::AvailableCommands { .. }
+        | SessionUpdatePayload::Unknown => false,
     }
 }
 
@@ -319,7 +321,7 @@ pub(super) async fn forward_acp_update(
             state.observe_usage_update(used, size);
             true
         }
-        SessionUpdatePayload::Unknown => true,
+        SessionUpdatePayload::AvailableCommands { .. } | SessionUpdatePayload::Unknown => true,
     }
 }
 

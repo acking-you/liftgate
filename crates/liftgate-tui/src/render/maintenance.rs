@@ -393,6 +393,15 @@ pub async fn run_agy(state_paths: &StatePaths, args: AgyArgs) -> Result<i32, Cli
         Some(AgyCommand::Run(fwd)) => {
             run_agy_passthrough(state_paths, args.agy_bin, &fwd.args).await
         }
+        Some(AgyCommand::External(ext))
+            if liftgate_core::agy_manager::use_acp_for_usage()
+                && (matches!(ext.as_slice(), [cmd] if cmd == "usage")
+                    || matches!(ext.as_slice(), [cmd, fmt] if cmd == "usage" && fmt == "--json")) =>
+        {
+            let report =
+                liftgate_core::agy_manager::local_acp_quota(state_paths, args.agy_bin).await?;
+            show_quota(&report, ext.len() == 2)
+        }
         Some(AgyCommand::External(ext)) => {
             run_agy_passthrough(state_paths, args.agy_bin, &ext).await
         }
@@ -459,4 +468,92 @@ pub async fn run_resources(
         );
     }
     Ok(())
+}
+
+pub async fn run_quota(
+    paths: &StatePaths,
+    args: &liftgate_cli_args::QuotaArgs,
+) -> Result<i32, CliError> {
+    let report = liftgate_core::daemon::inspect_quota(paths, args).await?;
+    show_quota(&report, args.json)
+}
+
+fn show_quota(report: &liftgate_types::quota::QuotaReport, json: bool) -> Result<i32, CliError> {
+    use liftgate_types::quota::MeterStatus;
+    let code = i32::from(
+        !report.providers.is_empty() && report.providers.iter().all(|p| p.snapshot.is_none()),
+    );
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(report).map_err(CliError::QuotaJson)?
+        );
+        return Ok(code);
+    }
+    if report.providers.is_empty() {
+        println!("No plan quota available for this selection.");
+    }
+    let now = liftgate_server::telemetry::unix_timestamp_ms();
+    for row in &report.providers {
+        let age = ui::format_relative_ms(row.fetched_at_unix_ms, now);
+        let plan = row
+            .snapshot
+            .as_ref()
+            .and_then(|q| q.plan.as_deref())
+            .unwrap_or(&row.display_name);
+        let source = if row.error.is_some() && row.snapshot.is_some() {
+            "last known"
+        } else if row.cached {
+            "cached"
+        } else {
+            "checked"
+        };
+        ui::kv_accent(&row.provider_id, &format!("{plan}  ({source} {age})"));
+        if let Some(error) = &row.error {
+            ui::kv("Status", &error.message);
+        }
+        let Some(snapshot) = &row.snapshot else {
+            continue;
+        };
+        if snapshot.blocked {
+            ui::kv("Plan", "Blocked");
+        }
+        if let Some(credits) = &snapshot.credits {
+            if let Some(value) = &credits.balance {
+                ui::kv("Balance", value);
+            }
+            if credits.unlimited {
+                ui::kv("Credits", "Unlimited");
+            }
+            if let Some(count) = credits.reset_credits {
+                ui::kv("Reset credits", &count.to_string());
+            }
+        }
+        for group in &snapshot.groups {
+            for meter in &group.meters {
+                let window = meter.label.as_deref().unwrap_or(&meter.id);
+                let remaining = match meter.status {
+                    MeterStatus::Paused => "paused".to_owned(),
+                    MeterStatus::Exhausted => "exhausted".to_owned(),
+                    _ => meter.remaining.map_or_else(
+                        || "unknown".to_owned(),
+                        |f| format!("{:.1}% left", f.get() * 100.0),
+                    ),
+                };
+                let reset = match meter.resets_at_unix_ms {
+                    Some(ms) if ms > now => format!(
+                        " · resets in {}",
+                        ui::format_duration_secs((ms - now).div_ceil(1000))
+                    ),
+                    Some(_) => " · reset due, refresh".to_owned(),
+                    None => String::new(),
+                };
+                ui::kv(
+                    &format!("{} · {window}", group.label),
+                    &format!("{remaining}{reset}"),
+                );
+            }
+        }
+    }
+    Ok(code)
 }

@@ -132,6 +132,7 @@ lg cx                            # 在当前目录启动 Codex CLI；同理 cc�
 lg cc -P grok                    # 本次会话使用你的 Grok 订阅
 lg provider login openai         # 隐藏输入保存 API 密钥并测试
 lg web                           # 再次打开面板
+lg quota                         # 查看套餐剩余额度和重置时间
 lg resources                     # 查看网关的推荐值、手动设置与生效值
 ```
 

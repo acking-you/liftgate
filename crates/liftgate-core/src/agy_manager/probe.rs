@@ -86,7 +86,73 @@ pub(super) async fn standalone_models(
     proxy: Option<&ProxyUrl>,
     home: Option<&liftgate_provider_instances::AgyHome>,
 ) -> Result<Vec<liftgate_types::acp::AvailableModel>, CliError> {
-    use liftgate_server::acp_client::{AcpBackend, LiveAcpConfig};
+    use liftgate_server::acp_client::AcpBackend;
+    standalone_read(agy_path, proxy, home, async |client| {
+        let session = client.create_session("").await?;
+        let _ = client.close_session(&session.session_id).await;
+        Ok(session.models.available_models)
+    })
+    .await
+}
+
+/// A direct CLI invocation concerns this local installation even when a
+/// different remote is selected for harnesses.
+pub async fn local_acp_quota(
+    paths: &StatePaths,
+    explicit_agy_bin: Option<PathBuf>,
+) -> Result<liftgate_types::quota::QuotaReport, CliError> {
+    use liftgate_server::acp_client::AcpBackend;
+    use liftgate_types::{
+        provider::{ProviderDriverKind, ProviderId},
+        quota::{ProviderQuota, QuotaReport},
+    };
+    let settings = paths.read_settings()?;
+    let env_proxy = std::env::var("AGY_PROXY").ok();
+    let proxy = paths.resolve_effective_default_proxy(env_proxy.as_deref(), &settings)?;
+    let agy = resolve_effective_agy_bin(explicit_agy_bin, &settings)
+        .ok_or(CliError::AgyBinaryNotFound)?;
+    if let Some(client) = matching_gateway(paths, &agy, proxy.as_ref())
+        && client.check_health(Duration::from_millis(500)).await
+    {
+        return client
+            .fetch_quota(Some(&ProviderId::agy()), true, false)
+            .await;
+    }
+    let reading = standalone_read(&agy, proxy.as_ref(), None, async |client| {
+        Ok(client.read_plan_quota().await)
+    })
+    .await?;
+    let (snapshot, error) = match reading {
+        Ok(snapshot) => (Some(snapshot), None),
+        Err(error) => (None, Some(error)),
+    };
+    Ok(QuotaReport {
+        providers: vec![ProviderQuota {
+            provider_id: ProviderId::AGY.to_owned(),
+            display_name: ProviderDriverKind::AgyAcp.display_name().to_owned(),
+            driver: ProviderDriverKind::AgyAcp,
+            launch_revision: None,
+            fetched_at_unix_ms: liftgate_server::telemetry::unix_timestamp_ms(),
+            cached: false,
+            background_refresh: None,
+            snapshot,
+            error,
+        }],
+    })
+}
+
+pub fn use_acp_for_usage() -> bool {
+    let limits = liftgate_resource_budget::limits();
+    limits.agy_quota_acp && !limits.agy_usage
+}
+
+async fn standalone_read<T>(
+    agy_path: &Path,
+    proxy: Option<&ProxyUrl>,
+    home: Option<&liftgate_provider_instances::AgyHome>,
+    read: impl AsyncFnOnce(&Arc<LiveAcpClient>) -> Result<T, CliError>,
+) -> Result<T, CliError> {
+    use liftgate_server::acp_client::LiveAcpConfig;
     use liftgate_server::error::AcpError;
     let policy = liftgate_resource_budget::limits();
     let (_, session_cwd) = liftgate_server::platform::prepare_isolated_session_cwd(None)?;
@@ -103,15 +169,10 @@ pub(super) async fn standalone_models(
         })
         .await?,
     );
-    let probe = async {
-        let session = client.create_session("").await?;
-        let _ = client.close_session(&session.session_id).await;
-        Ok::<_, AcpError>(session.models.available_models)
-    };
     let seconds = policy.catalog_timeout_secs;
-    let result = timeout(Duration::from_secs(seconds), probe).await;
+    let result = timeout(Duration::from_secs(seconds), read(&client)).await;
     client.shutdown().await;
-    Ok(result.map_err(|_| AcpError::TurnTimeout { seconds })??)
+    result.map_err(|_| AcpError::TurnTimeout { seconds })?
 }
 
 /// Checks whether `agy` is signed in using its official model catalog.

@@ -36,6 +36,7 @@ lg resources reset
 | `process_per_session` | false | true | true | 向 agy 传递 `--process-per-session` |
 | `lazy_workers` | true | true | false | 首次查询目录或对话时启动 agy |
 | `quota_warmup` | false | false | true | 后台预热额度缓存 |
+| `agy_quota_acp` | true | true | false | 复用同一实例的 agy 进程，通过独立会话执行官方 `/usage` |
 | `agy_usage` | false | true | true | 允许开销较大的 `agy usage` 和独立的 `agy models` |
 | `version_probes` | false | false | true | 后台版本探测和外部 CLI 的无人值守升级 |
 | `catalog_timeout_secs` | 30 | 30 | 30 | 首次目录探测超时秒数 |
@@ -61,4 +62,6 @@ lg resources reset
 - 三个余量阈值仅在 Linux 生效，设为 0 关闭对应检查。实时余量取主机 `MemAvailable` 和受限 cgroup 余量估计的较小值，后者扣除匿名页、内核、共享内存和待写回的文件页。余量不足会拒绝新进程，持续内存压力可能中止正在进行的生成。下一次请求可重新启动 agy。已发送的请求不会因进程退出而自动重放。
 - 网关过载时返回 `503`。请求正文超限时返回 `413`。先核对 `lg resources`，再检查[反向代理和 systemd](remote.zh-CN.md) 的独立限制。nginx 示例的 `client_max_body_size` 为 64 MiB，systemd 的 `MemoryMax` 限制整个服务及子进程。网关设置不能提高这些外部上限。
 - `version_probes=false` 时，状态页不再启动各个 CLI 来查版本，自动更新任务也跳过外部 CLI。仍可主动执行 `lg auto-update run agy`。systemd 示例允许整个服务最多使用 64 MiB 已配置的 swap，不会为主机创建 swap。
-- 小内存主机优先用 `lg models` 或 `lg agy models` 查询目录，用面板查看已记录的用量。直接运行独立的 `agy` 不受网关限制。大图片、长上下文和其他进程也会占用内存，请按实际工作负载留出余量。
+- 打开「用量与费用 → 套餐额度」或运行 `lg quota`。`lg quota --remote sg -P agy --refresh` 主动刷新指定实例。`--cache-only` 只读缓存，`--json` 输出与面板相同的结构。并发查询只刷新一次，普通查询一分钟内复用成功结果。对话占满名额时，面板保留上次成功的读数和时间。
+- `agy_quota_acp=true` 时，网关通过本实例的独立空会话查询，不挂载客户端工具。只有会话声明支持 `usage` 才发送命令。旧 CLI 未声明支持时请升级。`agy_usage` 单独控制是否允许启动高开销命令。小内存档下 `lg agy usage` 查询本机 ACP，`--json` 使用面板结构。标准档保持官方命令输出。
+- 小内存主机优先用 `lg models` 或 `lg agy models` 查询目录。直接运行独立的 `agy` 不受网关限制。大图片、长上下文和其他进程也会占用内存，请按实际工作负载留出余量。

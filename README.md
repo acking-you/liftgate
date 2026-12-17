@@ -164,6 +164,7 @@ lg cx                            # Codex CLI here; likewise cc, oc, omp, pi, dsh
 lg cc -P grok                    # this session on your Grok plan
 lg provider login openai         # store an API key (hidden prompt) and test it
 lg web                           # reopen the dashboard
+lg quota                         # show subscription windows and reset times
 lg resources                     # inspect automatic sizing and overrides
 ```
 

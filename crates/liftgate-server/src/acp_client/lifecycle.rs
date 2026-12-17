@@ -75,7 +75,7 @@ impl LiveAcpClient {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
         };
-        let streams = match active.inner.session_streams.lock() {
+        let streams = match active.inner.session_streams.prompts.lock() {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
         };
@@ -237,7 +237,7 @@ impl LiveAcpClient {
         }
     }
 
-    async fn ensure_generation(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
+    pub(super) async fn ensure_generation(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
         let failed = match self.active_gen() {
             Some(active) if !active.cancel.is_cancelled() => return Ok(active),
             Some(active) => Some(active.id),
@@ -420,16 +420,7 @@ impl LiveAcpClient {
 
     async fn close_session_inner(&self, session_id: &SessionId) -> Result<(), AcpError> {
         let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
-        let _: serde::de::IgnoredAny = active
-            .inner
-            .call_rpc(
-                "session/close",
-                SessionCloseParams {
-                    session_id: session_id.as_str(),
-                },
-            )
-            .await?;
-        Ok(())
+        active.inner.close(session_id).await
     }
 }
 
@@ -448,6 +439,10 @@ impl liftgate_agy_instances::ManagedAgyBackend for LiveAcpClient {
 impl AcpBackend for Arc<LiveAcpClient> {
     fn available_models(&self) -> Vec<AvailableModel> {
         self.models_rx.borrow().to_vec()
+    }
+
+    async fn read_plan_quota(&self) -> Result<QuotaSnapshot, QuotaFailure> {
+        self.quota_session().await
     }
 
     fn needs_worker(&self) -> bool {
@@ -557,31 +552,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
     ) -> Result<PromptTurnResult, AcpError> {
         let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
-        let _slot_guard = {
-            match active.inner.session_streams.lock() {
-                Ok(mut guard) => {
-                    guard.insert(session_id.clone(), updates_tx);
-                }
-                Err(poisoned) => {
-                    poisoned.into_inner().insert(session_id.clone(), updates_tx);
-                }
-            }
-            StreamSlotGuard {
-                map: Arc::clone(&active.inner.session_streams),
-                session_id: session_id.clone(),
-            }
-        };
-
-        active
-            .inner
-            .call_rpc(
-                "session/prompt",
-                SessionPromptParams {
-                    session_id: session_id.as_str(),
-                    prompt,
-                },
-            )
-            .await
+        active.inner.prompt(session_id, prompt, updates_tx).await
     }
 
     fn cancel_prompt_nonblocking(&self, session_id: &SessionId) {
@@ -668,7 +639,7 @@ impl LiveAcpClient {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
         };
-        let active_prompt_streams = match inner.session_streams.lock() {
+        let active_prompt_streams = match inner.session_streams.prompts.lock() {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
         };
@@ -718,5 +689,50 @@ impl LiveAcpClient {
             last_auto_updated_from: auto_meta.last_auto_updated_from,
             auto_update_note: auto_meta.auto_update_note,
         }
+    }
+}
+
+impl LiveAcpInner {
+    pub(super) async fn prompt(
+        &self,
+        session_id: &SessionId,
+        prompt: &[AcpPromptBlock],
+        updates_tx: mpsc::Sender<SessionUpdatePayload>,
+    ) -> Result<PromptTurnResult, AcpError> {
+        let _slot_guard = {
+            match self.session_streams.prompts.lock() {
+                Ok(mut guard) => {
+                    guard.insert(session_id.clone(), updates_tx);
+                }
+                Err(poisoned) => {
+                    poisoned.into_inner().insert(session_id.clone(), updates_tx);
+                }
+            }
+            StreamSlotGuard {
+                map: Arc::clone(&self.session_streams),
+                session_id: session_id.clone(),
+            }
+        };
+
+        self.call_rpc(
+            "session/prompt",
+            SessionPromptParams {
+                session_id: session_id.as_str(),
+                prompt,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn close(&self, session_id: &SessionId) -> Result<(), AcpError> {
+        let _: serde::de::IgnoredAny = self
+            .call_rpc(
+                "session/close",
+                SessionCloseParams {
+                    session_id: session_id.as_str(),
+                },
+            )
+            .await?;
+        Ok(())
     }
 }

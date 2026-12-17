@@ -6,7 +6,10 @@ pub use liftgate_harness::DiscoveredModel;
 use liftgate_remotes::{Connection, connect};
 use liftgate_server::provider_runtime::ProviderProbeReport;
 use liftgate_server::routes::ADMIN_SHUTDOWN_HEADER;
-use liftgate_types::{config::GatewayEndpoint, telemetry::GatewayTelemetrySnapshot};
+use liftgate_types::{
+    config::GatewayEndpoint, provider::ProviderId, quota::QuotaReport,
+    telemetry::GatewayTelemetrySnapshot,
+};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -208,8 +211,37 @@ impl GatewayClient {
         &self,
         path: &str,
     ) -> Result<T, CliError> {
+        self.fetch_report_with_timeout(path, DEFAULT_TIMEOUT).await
+    }
+
+    pub async fn fetch_quota(
+        &self,
+        provider: Option<&ProviderId>,
+        refresh: bool,
+        cache_only: bool,
+    ) -> Result<QuotaReport, CliError> {
+        let mut path = format!("/api/telemetry/quota?refresh={refresh}&cache_only={cache_only}");
+        if let Some(id) = provider {
+            let _ = write!(
+                path,
+                "&provider={}",
+                percent_encode_query_component(id.as_str())
+            );
+        }
+        // Cover the server's whole read deadline, including a cold CLI launch.
+        let deadline = liftgate_provider_quota::QuotaLimits::default().timeout + DEFAULT_TIMEOUT;
+        self.fetch_report_with_timeout(&path, deadline).await
+    }
+
+    async fn fetch_report_with_timeout<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        deadline: Duration,
+    ) -> Result<T, CliError> {
         let url = format!("{}{path}", self.base_url());
-        let (status, body) = self.authed_get(path, DEFAULT_TIMEOUT).await?;
+        let (status, body) = self
+            .request("GET", path, &[("X-Liftgate-Client", "cli")], None, deadline)
+            .await?;
         if !(200..300).contains(&status) {
             return Err(CliError::GatewayHttpStatus {
                 url,

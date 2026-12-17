@@ -21,6 +21,7 @@ use liftgate_types::{
         SessionUpdateNotification, SessionUpdatePayload, SystemPromptAppendMeta,
     },
     config::{AcpModeId, GatewayLimits, ModelId, ProxyUrl, SessionId},
+    quota::{QuotaFailure, QuotaFailureKind, QuotaSnapshot},
     telemetry::{AcpProcessTelemetry, StderrLogEntry},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -72,6 +73,11 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
     /// The caller holds the small-host turn permit and checked the session pool.
     fn park_if_idle(&self) -> impl Future<Output = ()> + Send {
         async {}
+    }
+
+    /// Use a separate command session on the instance, never a conversation.
+    fn read_plan_quota(&self) -> impl Future<Output = Result<QuotaSnapshot, QuotaFailure>> + Send {
+        async { Err(quota::unsupported()) }
     }
 
     /// How this backend starts `agy acp`, reused for `agy usage` quota reads.
@@ -209,6 +215,16 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
     async fn park_if_idle(&self) {
         if let Some(backend) = self {
             backend.park_if_idle().await;
+        }
+    }
+
+    async fn read_plan_quota(&self) -> Result<QuotaSnapshot, QuotaFailure> {
+        match self {
+            Some(backend) => backend.read_plan_quota().await,
+            None => Err(QuotaFailure {
+                kind: QuotaFailureKind::NotInstalled,
+                message: AGY_NOT_INSTALLED.to_owned(),
+            }),
         }
     }
 
@@ -414,7 +430,12 @@ struct RpcCounters {
 
 type PendingResponseMap =
     Mutex<HashMap<u64, oneshot::Sender<Result<Box<RawValue>, JsonRpcErrorPayload>>>>;
-type SessionStreamMap = Mutex<HashMap<SessionId, mpsc::Sender<SessionUpdatePayload>>>;
+struct SessionStreamMap {
+    prompts: Mutex<HashMap<SessionId, mpsc::Sender<SessionUpdatePayload>>>,
+    // Commands can arrive in the same read as session/new, before a caller
+    // has the session ID. A subscriber listens only while opening its probe.
+    commands: tokio::sync::broadcast::Sender<(SessionId, bool)>,
+}
 
 /// Configuration for launching the `agy acp` subprocess.
 #[derive(Clone, Debug)]
@@ -562,7 +583,7 @@ struct StreamSlotGuard {
 
 impl Drop for StreamSlotGuard {
     fn drop(&mut self) {
-        match self.map.lock() {
+        match self.map.prompts.lock() {
             Ok(mut guard) => {
                 let _ = guard.remove(&self.session_id);
             }
@@ -594,6 +615,8 @@ impl Drop for PendingSlotGuard {
 mod generation;
 
 mod lifecycle;
+mod quota;
+pub(crate) use quota::acp_failure as acp_quota_failure;
 
 mod stdio;
 use stdio::*;

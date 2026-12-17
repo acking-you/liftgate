@@ -3,6 +3,9 @@
 //! reading it never consumes quota, and signed out it fails instead of starting the interactive
 //! sign-in that `agy -p /usage` would.
 
+mod acp;
+pub use acp::parse_acp_quota;
+
 use liftgate_types::quota::{
     MeterStatus, QuotaGroup, QuotaMeter, QuotaSnapshot, RemainingFraction,
 };

@@ -258,6 +258,12 @@ impl Permit {
         runtime().turn(true)
     }
 
+    /// Never let a background refresh take a place in the user queue.
+    #[must_use]
+    pub fn try_turn() -> Option<Self> {
+        runtime().turn(false)
+    }
+
     pub async fn wait_for_turn() -> Option<Self> {
         let runtime = runtime();
         if let Some(permit) = runtime.turn(false) {
