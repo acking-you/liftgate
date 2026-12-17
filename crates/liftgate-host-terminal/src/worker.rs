@@ -133,12 +133,17 @@ impl Worker {
                 code = exit.code() => {
                     // A foreground process can exit before its last bytes are read. A
                     // descendant may also keep the slave open, so bound the final drain.
-                    let _ = time::timeout(Duration::from_millis(200), async {
-                        while let Some(PtyEvent::Output(text)) = child.next_event().await {
-                            self.output.send_modify(|out| out.push(&text));
+                    let exited = End::Exit { code: code.ok() };
+                    let drain = time::timeout(Duration::from_millis(200), async {
+                        while let Some(event) = child.next_event().await {
+                            match event {
+                                PtyEvent::Output(text) => self.output.send_modify(|out| out.push(&text)),
+                                PtyEvent::OutputOverflow { .. } => return End::Overflow,
+                            }
                         }
+                        exited
                     }).await;
-                    break End::Exit { code: code.ok() };
+                    break drain.unwrap_or(exited);
                 }
                 command = self.commands.recv() => {
                     let Some(Command { action, ack }) = command else { break End::Closed };
