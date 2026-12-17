@@ -192,5 +192,16 @@ fn agents_sdk_responses_bodies_are_accepted() -> Result<(), Box<dyn std::error::
         CanonicalPart::ToolResult { call_id, output, .. }
             if call_id == "call_1" && output == "hello"
     )));
+    assert!(norm.tool_constraints.is_none());
+    let mut next = req;
+    next.tool_choice = Some(json!({"type":"custom","name":"read_file"}));
+    assert!(matches!(
+        normalize_responses_request(&next),
+        Err(ProtocolError::InvalidToolChoice)
+    ));
+    next.tool_choice = Some(json!("none"));
+    let disabled = normalize_responses_request(&next)?;
+    assert!(disabled.client_tools.is_empty() && disabled.tool_constraints.is_none());
+    assert!(!disabled.enable_native_web_fetch && !disabled.enable_native_web_search);
     Ok(())
 }

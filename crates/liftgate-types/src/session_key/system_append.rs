@@ -253,26 +253,20 @@ pub enum ToolPromptTarget<'a> {
 impl crate::canonical::ToolCallConstraints {
     /// CLIs do not all expose a native tool_choice. This belongs in the current
     /// prompt, never the cached session instructions or the original history.
-    #[must_use]
-    pub fn step_instruction(
-        &self,
-        mut directive: Option<String>,
-        target: Option<ToolPromptTarget<'_>>,
-    ) -> Option<String> {
+    pub fn append_step_instruction(&self, text: &mut String, target: Option<ToolPromptTarget<'_>>) {
         use ToolPromptTarget::{AgyMcp, CodeBuddyMcp, Direct, GrokMcp};
         use std::fmt::Write as _;
 
         if !self.requires_call() && self.parallel {
-            return directive;
+            return;
         }
-        let text = directive.get_or_insert_with(|| String::with_capacity(256));
         if !text.is_empty() {
             text.push('\n');
         }
         text.push_str("For this step only (tool_choice), ");
         if !self.requires_call() {
             text.push_str("make at most one client tool call.\n");
-            return directive;
+            return;
         }
         // A caller-supplied label must never become a free-form instruction.
         match target {
@@ -294,13 +288,17 @@ impl crate::canonical::ToolCallConstraints {
             Some(Direct(name)) if prompt_identifier(name) => {
                 let _ = write!(text, "call the declared client tool {name}.");
             }
+            // A warm or compacted session may only expose this client tool via
+            // a dispatcher. Do not invent a direct alias for it.
+            None if let Some(name) = self.named().filter(|name| prompt_identifier(name)) => {
+                let _ = write!(text, "use the active catalog to call client tool {name}.");
+            }
             _ => text.push_str("call a declared client tool before answering."),
         }
         if !self.parallel {
             text.push_str(" Make only one call.");
         }
         text.push_str(" Wait for the result.\n");
-        directive
     }
 }
 

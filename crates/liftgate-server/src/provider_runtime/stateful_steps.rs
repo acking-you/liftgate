@@ -177,10 +177,7 @@ fn apply_step_choice(
             }),
         None => dynamic_name.map(ToolPromptTarget::Direct),
     };
-    if let Some(instruction) = rules.step_instruction(None, target) {
-        prompt.push('\n');
-        prompt.push_str(&instruction);
-    }
+    rules.append_step_instruction(prompt, target);
 }
 
 async fn format_stateful_prompt_slice(
@@ -539,15 +536,16 @@ where
         } => {
             let idle_ms =
                 u64::try_from(session.last_active.elapsed().as_millis()).unwrap_or(u64::MAX);
-            if let Some(attached) = session
+            let handle = session
                 .attached_state
                 .as_ref()
                 .and_then(|b| b.downcast_ref::<AttachedGrokMcpState>())
-            {
-                attached.handle.sync_client_tools(active_client_tools);
+                .map(|s| &s.handle);
+            if let Some(handle) = handle {
+                handle.sync_client_tools(active_client_tools);
                 match shared_mcp_handle.lock() {
-                    Ok(mut g) => *g = Some(Arc::clone(&attached.handle)),
-                    Err(p) => *p.into_inner() = Some(Arc::clone(&attached.handle)),
+                    Ok(mut g) => *g = Some(Arc::clone(handle)),
+                    Err(p) => *p.into_inner() = Some(Arc::clone(handle)),
                 }
                 mcp_gen_tx.send_modify(|v| *v = v.wrapping_add(1));
             }
@@ -555,12 +553,13 @@ where
             let delta_slice = conv_msgs.get(delta_start..).unwrap_or(&[]);
             let (mut delta_text, delta_images) =
                 format_stateful_prompt_slice(delta_slice, delta_start, history).await?;
-            let handle = session
-                .attached_state
-                .as_ref()
-                .and_then(|b| b.downcast_ref::<AttachedGrokMcpState>())
-                .map(|s| s.handle.as_ref());
-            apply_step_choice(&mut delta_text, tool_choice, dialect, handle, dynamic_name);
+            apply_step_choice(
+                &mut delta_text,
+                tool_choice,
+                dialect,
+                handle.map(Arc::as_ref),
+                dynamic_name,
+            );
             match execute_session_turn_step(
                 &session.peer,
                 &mut session.handle,

@@ -138,7 +138,9 @@ pub(super) fn with_tool_choice(
         Some(handle) => handle.direct_name(name).map(ToolPromptTarget::AgyMcp),
         None => Some(ToolPromptTarget::Direct(name)),
     });
-    rules.step_instruction(directive, target)
+    let mut text = directive.unwrap_or_default();
+    rules.append_step_instruction(&mut text, target);
+    (!text.is_empty()).then_some(text)
 }
 
 pub(super) fn sync_and_build_warm_tools_delta<

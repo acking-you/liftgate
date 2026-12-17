@@ -324,7 +324,9 @@ pub(super) async fn execute_stateless_http_turn(
             let target = rules
                 .named()
                 .map(liftgate_types::session_key::ToolPromptTarget::Direct);
-            sys_blocks.extend(rules.step_instruction(None, target));
+            let mut instruction = String::new();
+            rules.append_step_instruction(&mut instruction, target);
+            sys_blocks.push(instruction);
         } else if resolved.profile.driver == ProviderDriverKind::GoogleGemini && !rules.parallel {
             sys_blocks.push("For this step only, make at most one client tool call.".to_owned());
         }
