@@ -14,10 +14,12 @@ struct Gateway {
 impl Gateway {
     fn new() -> Self {
         let dir = std::env::temp_dir().join(format!("liftgate-start-{}", Uuid::new_v4()));
-        let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&dir).unwrap();
+        std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700)
+            .create(&dir)
+            .unwrap();
+        #[cfg(not(unix))]
+        fs::create_dir(&dir).unwrap();
         fs::write(
             dir.join("providers.json"),
             r#"{"active_provider":"codex-app-server"}"#,
