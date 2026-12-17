@@ -11,6 +11,9 @@ on:
       - ".github/workflows/release.yml"
       - ".github/actions/setup-forge/**"
       - "scripts/ci/setup-release-toolchain.sh"
+      - "scripts/release/verify_archive.py"
+      - "deps/better_mimalloc_rs"
+      - ".gitmodules"
   workflow_dispatch:
     inputs:
       publish_draft:
@@ -72,6 +75,7 @@ jobs:
         working-directory: web
         run: |
           bun install --frozen-lockfile
+          bun test
           bun run build
           test -f dist/index.html
 
@@ -318,6 +322,7 @@ jobs:
           stage="dist/${pkg}"
           mkdir -p "${stage}"
 
+          export COPYFILE_DISABLE=1
           cp README.md README.zh-CN.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "${stage}/"
           cp deps/better_mimalloc_rs/LICENSE.txt "${stage}/LICENSE-better_mimalloc_rs"
           cp deps/better_mimalloc_rs/libmimalloc-sys/c_src/mimalloc/LICENSE "${stage}/LICENSE-mimalloc"
@@ -351,12 +356,20 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/release
+          persist-credentials: false
+
       - name: Download all platform archives
         uses: actions/download-artifact@v8
         with:
           pattern: pkg-*
           merge-multiple: true
           path: release-assets
+
+      - name: Check archive layout, executable aliases and allocator licenses
+        run: python3 scripts/release/verify_archive.py release-assets/liftgate-*
 
       - name: Generate SHA256SUMS
         shell: bash

@@ -212,10 +212,11 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-bun-
 
-      - name: Install dependencies and build web dashboard
+      - name: Install dependencies, test and build web dashboard
         working-directory: web
         run: |
           bun install --frozen-lockfile
+          bun test
           bun run build
 
   release-scripts-check:
