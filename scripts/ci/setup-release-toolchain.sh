@@ -94,6 +94,11 @@ case "${kind}" in
     # doesn't select a C compiler or the matching sysroot for build scripts.
     {
       echo "CARGO_TARGET_${target_upper}_LINKER=${compiler}"
+      # RISC-V musl defaults to dynamic CRT linkage. All musl downloads must
+      # run without a loader or shared libraries on the destination host.
+      if [[ "${target}" == *-linux-musl* ]]; then
+        echo "CARGO_TARGET_${target_upper}_RUSTFLAGS=-C target-feature=+crt-static"
+      fi
       echo "CC_${target//-/_}=${compiler}"
       if [ -x "/usr/local/bin/${target}-ar" ]; then
         echo "AR_${target//-/_}=/usr/local/bin/${target}-ar"

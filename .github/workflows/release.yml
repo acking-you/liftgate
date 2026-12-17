@@ -301,6 +301,20 @@ jobs:
           "$@" --locked --release --target "$target" \
             -p liftgate --bin liftgate
 
+      - name: Verify static musl linkage
+        if: contains(matrix.platform.target, '-linux-musl')
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="target/${{ matrix.platform.target }}/release/liftgate"
+          # A static PIE can have a dynamic section, but needs neither an
+          # interpreter nor a shared library. Inspect it without executing it.
+          headers="$(LC_ALL=C readelf --wide --program-headers --dynamic "$bin")"
+          if grep -E '^[[:space:]]*INTERP[[:space:]]|\(NEEDED\)' <<< "$headers"; then
+            echo "::error::$bin requires a dynamic loader or shared library"
+            exit 1
+          fi
+
       - name: Smoke-test release binary on its native host
         shell: bash
         run: |
