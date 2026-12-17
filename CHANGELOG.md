@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.39] - 2026-12-18
+
+### Fixed
+
+- The RISC-V 64 Linux musl download now runs without a system musl loader or shared libraries. Release builds check every musl executable for an interpreter and shared library dependencies before packaging.
+
+### Upgrading
+
+- This patch keeps the [v0.3.38 changes](https://github.com/acking-you/liftgate/releases/tag/v0.3.38), including named gateways, subscription quota and adaptive resource limits. Loopback stays keyless by default. Non-loopback listeners require an API key. See the [remote setup guide](https://github.com/acking-you/liftgate/blob/v0.3.39/docs/remote.md).
+
 ## [0.3.38] - 2026-12-18
 
 ### Added
