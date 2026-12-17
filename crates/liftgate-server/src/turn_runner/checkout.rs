@@ -46,27 +46,15 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         req.auxiliary_task,
         &req.messages,
     );
+    if let Some(backends) = &agy_backends {
+        pool.prepare_worker(&backend, backends, &permit).await;
+    }
     task_guard.agy_turn = Some(permit);
     task_guard.set_provider_and_optimization(&provider_id, route, optimization.mode());
 
     let timeout_secs = cfg.limits.turn_timeout_secs().get();
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
 
-    if liftgate_resource_budget::limits().max_workers == 1
-        && backend.needs_worker()
-        && !pool.has_in_use_sessions()
-    {
-        // Make room for the selected instance immediately. A suspended tool
-        // exchange still owns its process. Durable resume records remain.
-        drop(pool.take_all_idle_sessions());
-        if let Some(backends) = &agy_backends {
-            for other in backends.backends() {
-                if !Arc::ptr_eq(&other, &backend) {
-                    other.park_if_idle().await;
-                }
-            }
-        }
-    }
     let available = backend.refresh_models_if_empty().await;
     let resolved_model = match req.auxiliary_task {
         Some(AuxiliaryTaskKind::SessionTitleOrTopic) => {

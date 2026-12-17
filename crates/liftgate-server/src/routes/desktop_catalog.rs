@@ -141,10 +141,7 @@ pub(super) async fn claude_desktop_available_models<B: AcpBackend>(
         profile.driver,
         liftgate_types::provider::ProviderDriverKind::AgyAcp
     ) {
-        match state.resolve_agy_backend(profile).await {
-            Ok(backend) => backend.refresh_models_if_empty().await,
-            Err(_) => Vec::new(),
-        }
+        resolve_agy_models(state, profile).await.unwrap_or_default()
     } else {
         Vec::new()
     };

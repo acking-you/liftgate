@@ -53,10 +53,6 @@ impl Drop for Probe<'_> {
 
 impl LiveAcpClient {
     pub(super) async fn quota_session(&self) -> Result<QuotaSnapshot, QuotaFailure> {
-        let _permit = liftgate_resource_budget::Permit::try_turn().ok_or_else(|| QuotaFailure {
-            kind: QuotaFailureKind::Upstream,
-            message: "A turn is in progress. Refresh the quota after it finishes.".to_owned(),
-        })?;
         let mut backoff = self.catalog_probe.lock().await;
         let active = self
             .ensure_generation()

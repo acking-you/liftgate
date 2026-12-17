@@ -31,6 +31,7 @@ impl SessionPool {
             limits,
             max_idle_retained_bytes,
             max_stored_response_bytes,
+            worker_probes: tokio::sync::Mutex::const_new(()),
             lifecycle_seq,
             inner: Mutex::new(PoolInner {
                 active_leases: BTreeMap::new(),
@@ -612,6 +613,28 @@ impl SessionPool {
             Err(poisoned) => poisoned.into_inner(),
         };
         (guard.active_leases.len(), guard.idle_sessions.len())
+    }
+
+    /// Hand a single process slot to a different instance. Callers hold the
+    /// turn permit. Suspended tool calls and durable resume records survive.
+    pub(crate) async fn prepare_worker<B: AcpBackend>(
+        &self,
+        selected: &Arc<B>,
+        backends: &crate::agy_instances::AgyBackendPool<B>,
+        _permit: &liftgate_resource_budget::Permit,
+    ) {
+        if liftgate_resource_budget::limits().max_workers != 1
+            || !selected.needs_worker()
+            || self.has_in_use_sessions()
+        {
+            return;
+        }
+        drop(self.take_all_idle_sessions());
+        for other in backends.backends() {
+            if !Arc::ptr_eq(&other, selected) {
+                other.park_if_idle().await;
+            }
+        }
     }
 
     /// Whether retiring the idle cache would interrupt a live lease or a

@@ -442,7 +442,10 @@ impl AcpBackend for Arc<LiveAcpClient> {
         self.models_tx.send_replace(Arc::from([]));
     }
 
-    async fn read_plan_quota(&self) -> Result<QuotaSnapshot, QuotaFailure> {
+    async fn read_plan_quota(
+        &self,
+        _permit: &liftgate_resource_budget::Permit,
+    ) -> Result<QuotaSnapshot, QuotaFailure> {
         self.quota_session().await
     }
 

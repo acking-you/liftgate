@@ -20,9 +20,9 @@ use tokio::time::Instant;
 
 use crate::{
     acp_client::{AcpBackend, AgyLaunch, LiveAcpClient, acp_quota_failure},
-    agy_instances::AgyBackendPool,
     platform::acp_child_env,
     provider_runtime::{ProviderRuntimeRegistry, stateful_child_env},
+    routes::AppState,
     telemetry::TelemetryHub,
 };
 
@@ -132,7 +132,7 @@ pub(crate) async fn check_cli_sign_in<B: crate::acp_client::AcpBackend>(
 /// What reads an enabled instance's plan quota.
 pub(crate) enum PlannedQuotaProbe<'a, B: AcpBackend> {
     Acp {
-        backends: &'a Arc<AgyBackendPool<B>>,
+        state: &'a AppState<B>,
         profile: &'a ProviderProfileConfig,
         proxy: Option<&'a ProxyUrl>,
         key: String,
@@ -184,22 +184,38 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
                 cache.begin(provider_id, driver, *probe, force, deadline)
             }
             Self::Acp {
-                backends,
+                state,
                 profile,
                 proxy,
                 key,
                 ..
             } => cache.begin_external(provider_id, &key, force, deadline, || {
-                let pool = Arc::clone(backends);
+                let pool = Arc::clone(&state.agy_backends);
+                let sessions = Arc::clone(&state.pool);
                 let dir = registry.resolved_data_dir(profile);
                 let profile = profile.clone();
                 let proxy = proxy.cloned();
                 async move {
+                    // Single-flight already merges readers of the same account.
+                    // Share a single slot across accounts too, behind any turn.
+                    let _serial = if liftgate_resource_budget::limits().max_workers == 1 {
+                        Some(sessions.worker_probes.lock().await)
+                    } else {
+                        None
+                    };
+                    let permit = liftgate_resource_budget::Permit::try_turn().ok_or_else(|| {
+                        QuotaFailure {
+                            kind: QuotaFailureKind::Upstream,
+                            message: "A turn is in progress. Refresh the quota after it finishes."
+                                .to_owned(),
+                        }
+                    })?;
                     let backend = pool
                         .resolve(&profile, dir.as_deref(), proxy.as_ref())
                         .await
                         .map_err(|err| acp_quota_failure(&err.into()))?;
-                    backend.read_plan_quota().await
+                    sessions.prepare_worker(&backend, &pool, &permit).await;
+                    backend.read_plan_quota(&permit).await
                 }
             }),
             Self::GrokBot { config, key, .. } => {
@@ -233,20 +249,20 @@ pub(crate) fn plan_quota_probe<'a, B: AcpBackend>(
     ctx: &QuotaContext,
     profile: &'a ProviderProfileConfig,
     proxy: Option<&'a ProxyUrl>,
-    backends: Option<&'a Arc<AgyBackendPool<B>>>,
+    state: Option<&'a AppState<B>>,
 ) -> Option<PlannedQuotaProbe<'a, B>> {
     if !profile.enabled {
         return None;
     }
     if profile.driver != ProviderDriverKind::GrokBot {
         let (driver, probe) = probe_for(registry, ctx, profile, proxy)?;
-        if let Some(backends) = backends
+        if let Some(state) = state
             && matches!(driver, QuotaDriver::Agy(_))
             && probe.login == ProbeLogin::Cli
             && liftgate_resource_budget::limits().agy_quota_acp
         {
             return Some(PlannedQuotaProbe::Acp {
-                backends,
+                state,
                 profile,
                 proxy,
                 key: launch_revision(profile, proxy),
@@ -327,7 +343,8 @@ pub enum QuotaRead {
     CacheOnly,
 }
 
-/// Reads the quota of every enabled quota-capable provider (or only `only`), in parallel.
+/// Reads quota for enabled providers (or just `only`). On small hosts
+/// Antigravity instances can take turns with one worker.
 /// Providers keep their `providers.json` order.
 pub async fn read_quota_report(
     registry: Arc<ProviderRuntimeRegistry>,
@@ -343,7 +360,7 @@ pub(crate) async fn read_with_backends<B: AcpBackend>(
     ctx: QuotaContext,
     only: Option<ProviderId>,
     mode: QuotaRead,
-    backends: Option<&Arc<AgyBackendPool<B>>>,
+    state: Option<&AppState<B>>,
 ) -> QuotaReport {
     // One snapshot decides eligibility, command and proxy, so a concurrent edit cannot mix
     // two versions of a profile.
@@ -371,7 +388,7 @@ pub(crate) async fn read_with_backends<B: AcpBackend>(
             ));
             continue;
         }
-        let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref(), backends)
+        let Some(planned) = plan_quota_probe(&registry, &ctx, &profile, proxy.as_ref(), state)
         else {
             continue;
         };

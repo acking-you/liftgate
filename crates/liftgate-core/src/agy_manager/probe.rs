@@ -119,7 +119,8 @@ pub async fn local_acp_quota(
             .await;
     }
     let reading = standalone_read(&agy, proxy.as_ref(), None, async |client| {
-        Ok(client.read_plan_quota().await)
+        let permit = liftgate_resource_budget::Permit::try_turn().ok_or(CliError::AgyMemoryBusy)?;
+        Ok(client.read_plan_quota(&permit).await)
     })
     .await?;
     let (snapshot, error) = match reading {

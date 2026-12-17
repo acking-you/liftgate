@@ -76,7 +76,10 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
     }
 
     /// Use a separate command session on the instance, never a conversation.
-    fn read_plan_quota(&self) -> impl Future<Output = Result<QuotaSnapshot, QuotaFailure>> + Send {
+    fn read_plan_quota(
+        &self,
+        _permit: &liftgate_resource_budget::Permit,
+    ) -> impl Future<Output = Result<QuotaSnapshot, QuotaFailure>> + Send {
         async { Err(quota::unsupported()) }
     }
 
@@ -229,9 +232,12 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         }
     }
 
-    async fn read_plan_quota(&self) -> Result<QuotaSnapshot, QuotaFailure> {
+    async fn read_plan_quota(
+        &self,
+        permit: &liftgate_resource_budget::Permit,
+    ) -> Result<QuotaSnapshot, QuotaFailure> {
         match self {
-            Some(backend) => backend.read_plan_quota().await,
+            Some(backend) => backend.read_plan_quota(permit).await,
             None => Err(QuotaFailure {
                 kind: QuotaFailureKind::NotInstalled,
                 message: AGY_NOT_INSTALLED.to_owned(),

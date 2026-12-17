@@ -557,14 +557,9 @@ pub(super) async fn handle_get_quota<B: AcpBackend>(
     };
     let ctx = crate::quota::QuotaContext::for_gateway(&state);
     let registry = state.telemetry.provider_registry();
-    let report = crate::quota::read_with_backends(
-        Arc::clone(&registry),
-        ctx,
-        only,
-        mode,
-        Some(&state.agy_backends),
-    )
-    .await;
+    let report =
+        crate::quota::read_with_backends(Arc::clone(&registry), ctx, only, mode, Some(&state))
+            .await;
     crate::quota::record_quota_samples(
         &state.telemetry,
         &registry,

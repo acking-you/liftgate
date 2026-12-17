@@ -178,6 +178,31 @@ fn instance_labels<'a>(
         .collect()
 }
 
+/// Cold catalogs must be able to switch accounts just like turns and
+/// quota probes. A passive refresh cannot evict an active session.
+pub(super) async fn resolve_agy_models<B: AcpBackend>(
+    state: &AppState<B>,
+    profile: &ProviderProfileConfig,
+) -> Result<Vec<AvailableModel>, AcpError> {
+    let backend = state.resolve_agy_backend(profile).await?;
+    if liftgate_resource_budget::limits().max_workers != 1 {
+        return Ok(backend.refresh_models_if_empty().await);
+    }
+    let cached = backend.available_models();
+    if !cached.is_empty() {
+        return Ok(cached);
+    }
+    let _serial = state.pool.worker_probes.lock().await;
+    let Some(permit) = liftgate_resource_budget::Permit::try_turn() else {
+        return Ok(backend.available_models());
+    };
+    state
+        .pool
+        .prepare_worker(&backend, &state.agy_backends, &permit)
+        .await;
+    Ok(backend.refresh_models_if_empty().await)
+}
+
 /// One instance's models; `start` starts its `agy` backend when it is not running yet.
 pub(super) async fn instance_models<B: AcpBackend>(
     state: &AppState<B>,
@@ -186,11 +211,7 @@ pub(super) async fn instance_models<B: AcpBackend>(
 ) -> Result<(ModelId, Vec<AvailableModel>), GatewayError> {
     let agy_models = if profile.driver == ProviderDriverKind::AgyAcp {
         if start {
-            state
-                .resolve_agy_backend(profile)
-                .await?
-                .refresh_models_if_empty()
-                .await
+            resolve_agy_models(state, profile).await?
         } else {
             state
                 .agy_backends
