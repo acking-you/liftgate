@@ -27,7 +27,8 @@ lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 ![Provider 页面的 Antigravity 实例，agy-2 正在处理请求（演示数据）。](assets/provider-instance-flow.png)
 
 1. 打开 **Provider**，切到 **Antigravity** 标签，点列表末尾的 **添加实例**（或点 **添加 Provider** 再选 **Antigravity**）。保留建议的 ID（例如 `agy-2`）或自己填写，点 **登录并创建**。新实例有自己的登录目录 `~/.liftgate/providers/agy-2`，不会沿用其他实例的账号；默认路由保持不变。
-2. 在本机同源面板上，网关会在本机打开一个终端，运行 `lg provider login agy-2 --driver agy_acp`，由它启动官方的 `agy acp --login`，在那里完成 Google 登录即可。对话框会实时显示每一步。只有登录成功、并且 `agy usage` 能为它回答时才会创建实例：关掉终端或点 **取消登录**，什么都不会创建。远程网关、无桌面环境或自定义命令、参数、代理、目录的实例，在网关主机运行页面给出的命令。Codex 和 Grok 实例同理，分别在它们自己的 `CODEX_HOME` 里执行 `codex login`、在自己的 `GROK_HOME` 里执行 `grok login`，并且要 `codex login status` 或 `grok whoami` 确认已登录才算登录成功（需要 Grok Build 2 或更新版本）。
+2. 在本机面板或已登录的 [HTTPS 远程面板](remote.zh-CN.md) 中打开登录对话框给出的链接。网关会在后台运行官方的 `agy acp --login`。完成 Google 授权后，如需输入授权码，回到同一个对话框填写即可。服务器无需桌面环境。Liftgate 会通过该实例的 ACP 模型列表或 `agy usage --json` 确认登录成功，再创建实例。点 **取消登录** 可终止流程。
+   如果面板提示在网关主机运行命令，请按提示操作。自定义启动命令、参数、代理、端点或状态目录的实例可能需要通过 CLI 登录。普通的第二个实例也可以在网关主机运行 `lg provider login agy-2 --driver agy_acp`。
 3. 每次登录（无论来自面板还是 `lg provider login`）结束后都会自动测试，测试不通过的实例会被立即禁用（默认 Provider 不会被禁用，只报告失败）。**测试** 按钮随时做同样的检查：agy 实例要能建立会话；Codex、Grok 实例要 `codex login status`、`grok whoami` 显示已登录；API 实例的端点要能用它的密钥访问。账号由 CLI 自己管理，网关从不读取令牌。agy 实例在自己的 HOME 里建立会话，所以它在那里登录之前，测试都会失败。
 4. 用 `lg cx -P agy-2` 为新客户端指定实例，或点 **设为默认**。可通过 `#/providers/agy-2` 直接打开这个实例。它正在处理请求时，连线上会有流动的圆点，实例行显示「回答中」和请求数。
 5. 实例面板会显示它的套餐额度和费用：网关用实例自己的登录状态执行 ACP `/usage` 或 `agy usage --json`。
@@ -161,7 +162,7 @@ lg cx -P omp                                     # 用 Oh My Pi 的模型跑 Cod
 
 面板的 **路由** 页面会实时画出这一过程：每个客户端、网关和所有实例按最近的请求连线，并标出每个请求命中的规则。任务遥测用 `route` 字段记录这条规则：`path`、`header`、`session_pin`、`overlay`、`session`、`harness` 或 `default`，并带上所用的图（`route_graph`）和轨迹（`route_trace`）。
 
-![路由页面：客户端、网关与实例按最近的请求连线（演示数据）。](assets/provider-routing.png)
+![路由页面：客户端、网关与实例按最近的请求连线（演示数据）。](assets/routing/overview.webp)
 
 `<spec>` 的写法是 `<provider>`、`<provider>@<mode>` 或 `@<mode>`，mode 为 `optimized` 或
 `passthrough`。`@passthrough` 沿用上面的 Provider 选择规则，只改变优化模式。

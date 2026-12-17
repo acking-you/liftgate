@@ -60,9 +60,19 @@ pub enum AccessError {
     State(#[from] StateFileError),
 }
 
-/// Only the authenticated HTTPS middleware can construct this request extension.
+/// Only the HTTPS middleware can attest the external authority and device.
+/// A paired terminal is authenticated but cannot perform browser-only actions.
 #[derive(Clone, Copy)]
-pub struct VerifiedBrowser(());
+pub struct VerifiedAccess {
+    browser: bool,
+}
+
+impl VerifiedAccess {
+    #[must_use]
+    pub const fn is_browser(&self) -> bool {
+        self.browser
+    }
+}
 
 fn canonical_origin(value: &str) -> Result<String, AccessError> {
     let url = url::Url::parse(value).map_err(|_| AccessError::Origin)?;

@@ -16,7 +16,7 @@ use tokio_stream::StreamExt as _;
 use uuid::Uuid;
 
 use super::{
-    Access, AccessError, VerifiedBrowser, WebAccess,
+    Access, AccessError, VerifiedAccess, WebAccess,
     devices::{Change, TRUST_SECONDS},
 };
 
@@ -311,9 +311,8 @@ impl Access {
         if let Some(key) = self.api_key.clone() {
             req.headers_mut().insert("x-api-key", key);
         }
-        if !cli {
-            req.extensions_mut().insert(VerifiedBrowser(()));
-        }
+        req.extensions_mut()
+            .insert(VerifiedAccess { browser: !cli });
         let mut response = next.run(req).await;
         response.headers_mut().remove(header::SET_COOKIE);
         if single(response.headers(), "content-type")

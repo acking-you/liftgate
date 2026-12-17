@@ -25,7 +25,11 @@ impl Fixture {
             .route(
                 "/api/private",
                 get(|req: Request| async move {
-                    assert!(req.extensions().get::<VerifiedBrowser>().is_some());
+                    assert!(
+                        req.extensions()
+                            .get::<VerifiedAccess>()
+                            .is_some_and(VerifiedAccess::is_browser)
+                    );
                     assert_eq!(req.headers()["x-api-key"], "fixture");
                     assert!(!req.headers().contains_key(header::COOKIE));
                     StatusCode::NO_CONTENT
@@ -34,7 +38,11 @@ impl Fixture {
             .route(
                 "/l/codex/launch/v1/models",
                 get(|req: Request| async move {
-                    assert!(req.extensions().get::<VerifiedBrowser>().is_none());
+                    assert!(
+                        req.extensions()
+                            .get::<VerifiedAccess>()
+                            .is_some_and(|access| !access.is_browser())
+                    );
                     assert_eq!(req.headers()["x-api-key"], "fixture");
                     assert!(!req.headers().contains_key(header::AUTHORIZATION));
                     StatusCode::NO_CONTENT

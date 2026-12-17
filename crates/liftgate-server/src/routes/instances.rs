@@ -250,8 +250,8 @@ fn login_target(
 
 pub(super) fn verified_dashboard(req: &Request) -> bool {
     req.extensions()
-        .get::<liftgate_web_access::VerifiedBrowser>()
-        .is_some()
+        .get::<liftgate_web_access::VerifiedAccess>()
+        .is_some_and(liftgate_web_access::VerifiedAccess::is_browser)
         && req
             .headers()
             .get("x-liftgate-client")

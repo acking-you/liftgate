@@ -433,3 +433,64 @@ async fn proxy_endpoints_keep_passwords_to_themselves_and_guard_writes() {
     assert!(detail["effective_proxy"].is_null(), "{detail}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn paired_domain_reads_quota_without_changing_keyless_or_browser_permissions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_web_access::{Pairing, WebAccess};
+
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let state = Fixture(std::env::temp_dir().join(format!("lg-quota-{}", uuid::Uuid::new_v4())));
+    let key = "A".repeat(43);
+    liftgate_state_file::write_private(&state.0.join("web-access/machine.key"), key.as_bytes())?;
+    let (router, _) = build_test_router(
+        ProviderRuntimeRegistry::in_memory(ProviderRegistryConfig::default(), None),
+        None,
+    );
+    let request = |path| {
+        Request::builder()
+            .uri(path)
+            .header("host", "gateway.example")
+            .header("x-forwarded-proto", "https")
+            .header("x-liftgate-client", "cli")
+    };
+    let quota = "/api/telemetry/quota?cache_only=1";
+    let direct = router
+        .clone()
+        .oneshot(request(quota).body(Body::empty())?)
+        .await?;
+    assert_eq!(direct.status(), StatusCode::FORBIDDEN);
+
+    let access = WebAccess::open(&state.0, "https://gateway.example", None)?;
+    let remote = liftgate_server::routes::protected_dashboard(router, access);
+    let (registration, token) = Pairing::new(key, "test CLI".to_owned())?;
+    let pair = request("/api/web/pair")
+        .method("POST")
+        .header("content-type", "application/json")
+        .body(Body::from(serde_json::to_vec(&registration)?))?;
+    assert_eq!(
+        remote.clone().oneshot(pair).await?.status(),
+        StatusCode::NO_CONTENT
+    );
+    for (method, endpoint, expected) in [
+        ("GET", quota, StatusCode::OK),
+        (
+            "POST",
+            "/api/telemetry/providers/login",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let req = request(endpoint)
+            .method(method)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())?;
+        assert_eq!(remote.clone().oneshot(req).await?.status(), expected);
+    }
+    Ok(())
+}

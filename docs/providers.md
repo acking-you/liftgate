@@ -50,7 +50,8 @@ provider and optimization mode in its header.
 ![The Antigravity instances of the Providers page, agy-2 answering a request (demo data).](assets/provider-instance-flow.png)
 
 1. Open **Providers**, pick the **Antigravity** tab and choose **Add instance** at the end of its list (or **Add provider**, then **Antigravity**). Keep the suggested ID, such as `agy-2`, or type one, and choose **Sign in and create**. The instance gets a login directory of its own, `~/.liftgate/providers/agy-2`, and never reuses another instance's account. The default provider stays unchanged.
-2. On a same-origin loopback dashboard a terminal opens on the gateway host and runs `lg provider login agy-2 --driver agy_acp`, which starts the official `agy acp --login`; complete Google's sign-in there. The dialog follows each step. The instance is created only once that sign-in succeeds and `agy usage` answers for it: close the terminal or choose **Cancel sign-in** and nothing is created. On a remote or headless gateway, run the displayed command on the gateway host. Profiles with a custom command, arguments, proxy or state path also use the CLI. Codex and Grok instances sign in the same way, with `codex login` in their own `CODEX_HOME` or `grok login` in their own `GROK_HOME`, and only count as signed in once `codex login status` or `grok whoami` says so (Grok Build 2 or later).
+2. On the local dashboard or in a signed-in [HTTPS dashboard](remote.md), follow the link in the sign-in dialog. The gateway runs the official `agy acp --login` command. Complete Google's authorization and return any requested code to the same dialog. This also works on a server without a desktop. Liftgate checks the new account through the instance's ACP model catalog or `agy usage --json` before creating the instance. Choose **Cancel sign-in** to stop the flow.
+   If the UI asks you to run a command on the gateway, use the command it shows. Custom launch commands, arguments, proxies, endpoints or state directories can require CLI sign-in. For a standard second instance you can also run `lg provider login agy-2 --driver agy_acp` on the gateway.
 3. Every sign-in, from the dashboard or `lg provider login`, ends with a test, and an instance that fails it is disabled at once (the default provider stays on and the failure is reported). **Test** runs the same check any time: an agy instance must start a session; Codex and Grok instances must be signed in according to `codex login status` and `grok whoami`; an API instance's endpoint must answer with its key. The CLI owns the login: the gateway never inspects tokens. An agy instance starts its session in its own home, so its test fails until it is signed in there.
 4. Route a client with `lg cx -P agy-2`, or select **Make default** for new unpinned requests. Open the instance directly at `#/providers/agy-2`. While it answers requests, dots move along its wire and its row shows **Answering** with a count.
 5. The instance's panel shows its plan quota and what it cost: the gateway reads the instance’s own sign-in through ACP `/usage` or `agy usage --json`.
@@ -260,7 +261,7 @@ each request. Task telemetry reports that rule as `route`: `path`, `header`,
 `session_pin`, `overlay`, `session`, `harness` or `default`, with the graph
 (`route_graph`) and the trace (`route_trace`).
 
-![The Routing view: clients, the gateway and instances, wired by recent requests (demo data).](assets/provider-routing.png)
+![The Routing view: clients, the gateway and instances, wired by recent requests (demo data).](assets/routing/overview.webp)
 
 A `<spec>` is `<provider>`, `<provider>@<mode>` or `@<mode>`, where mode is
 `optimized` or `passthrough`. `@passthrough` keeps the provider rule above and
