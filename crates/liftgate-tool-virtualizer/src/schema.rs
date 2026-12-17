@@ -10,7 +10,6 @@ use liftgate_types::{
     canonical::{CanonicalToolKind, CanonicalToolSpec},
     parser::CodeModeJsOptions,
 };
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::profile::V4aPatchContract;
@@ -28,15 +27,7 @@ pub fn code_mode_js_options_for_tools(active_tools: &[CanonicalToolSpec]) -> Cod
     }
 }
 
-/// Wire tool descriptor serialized in MCP `tools/list` responses.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct McpWireTool {
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(rename = "inputSchema")]
-    pub input_schema: Value,
-}
+pub use liftgate_types::session_key::McpWireTool;
 
 /// Mapping from an exposed MCP tool name back to the original client tool contract.
 #[derive(Clone, Debug)]
@@ -83,7 +74,7 @@ pub fn code_mode_exec_input_schema() -> Value {
         "properties": {
             "code": {
                 "type": "string",
-                "description": "Raw JavaScript source code to execute in the bare-V8 Code Mode runtime (do not wrap in markdown code fences; no Node `Buffer`/`require`/`fs`/`process`/`console`, while `btoa`/`atob` are available; never pass `toolSummary` to inner `tools.*` calls). `tools.exec_command(...)` returns `{ output, exit_code, session_id, wall_time_seconds }` with `stdout` + `stderr` merged in `output` (redirect `2>/dev/null` and emit one JSON document before `JSON.parse(r.output)`). Prefer top-level `mcp_lg_apply_patch` for 1-4 file edits, and use `String.raw\\`...\\`` (escaping inner `\\`` and `\\${...}`) for multi-line Bash/Python heredocs so `\\n` and Shell variables are preserved."
+                "description": "Raw JavaScript for a fresh V8 isolate. Await declared tools and emit bounded output with text() or image(). No Node globals or Markdown fences."
             }
         },
         "required": ["code"]
@@ -98,7 +89,7 @@ pub fn pi_codemode_input_schema() -> Value {
         "properties": {
             "code": {
                 "type": "string",
-                "description": "Raw JavaScript source code to execute in Pi's QuickJS codemode sandbox (do not wrap in markdown code fences; supports top-level `await` and `return`, `await tools.<name>(args)`, `ALL_TOOLS`, `searchTools(query)`, `await describeTool(name)`, `text(value)`, `image(...)`, `exit()`, `store(key, value)` / `load(key)`, `btoa`/`atob`, and optional first-line `// @options: {\"max_output_tokens\": 2000, \"timeout_ms\": 60000}`; no Node `fs`/`process`/`Buffer`/timers)."
+                "description": "Raw JavaScript for Pi QuickJS. Await tools.<name>(args) and return a small result. No Node globals or Markdown fences."
             }
         },
         "required": ["code"]

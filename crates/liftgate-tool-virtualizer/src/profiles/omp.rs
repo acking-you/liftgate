@@ -286,21 +286,10 @@ impl HarnessToolProfile for OmpToolProfile {
             OmpNameFamily::WaitBarrier => ToolPlacement::Orchestrator {
                 custom_unwrap_key: None,
             },
-            OmpNameFamily::CoreDirect { rank } => {
-                if prepass.has_eval_orchestrator
-                    && matches!(
-                        spec.name.as_str(),
-                        "bash" | "read" | "grep" | "glob" | "find" | "ast_grep" | "lsp"
-                    )
-                {
-                    // Code Mode elision (matching Codex `code_mode_only`): omit subordinate
-                    // read/shell/search/LSP tools from top-level `wire_tools` while keeping them
-                    // callable inside `eval` via `await tool.<name>(args)` / `sh(...)`.
-                    ToolPlacement::FoldedIntoOrchestrator
-                } else {
-                    ToolPlacement::CoreDirect { rank }
-                }
-            }
+            // Eval needs its own approvals and can be unavailable in print
+            // mode. Keep independently declared workspace tools reachable
+            // with their native schemas and permission checks.
+            OmpNameFamily::CoreDirect { rank } => ToolPlacement::CoreDirect { rank },
             OmpNameFamily::MemoryBuiltin { action } => {
                 if prepass.memory_builtins >= 2 {
                     ToolPlacement::Namespaced {

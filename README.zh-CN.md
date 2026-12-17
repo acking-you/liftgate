@@ -138,7 +138,7 @@ lg quota                         # 查看套餐剩余额度和重置时间
 lg resources                     # 查看网关的推荐值、手动设置与生效值
 ```
 
-本机默认免密。用 SSH 管理服务器时，也可以运行 `lg agy login`。使用[远端网关](docs/remote.zh-CN.md)时，运行 `lg remote add sg 192.0.2.7` 配对一次，之后直接用 `lg cx` 或 `lg cc`。用 `lg remote local` 切回本机。网关会按内存和 CPU [自动调整资源限制](docs/resources.zh-CN.md)。
+本机默认免密。用 SSH 管理服务器时，也可以运行 `lg agy login`。使用[远端网关](docs/remote.zh-CN.md)时，运行 `lg remote add sg 192.0.2.7` 配对一次，之后直接用 `lg cx` 或 `lg cc`。用 `lg remote local` 切回本机。网关会按内存和 CPU [自动调整资源限制](docs/resources.zh-CN.md)。各客户端的工具调用和审批区别见[本机工具和远端模型](docs/harness-tools.zh-CN.md)。
 
 路由、会话、追踪、远端网关等更多命令见[常用命令速查](docs/usage.zh-CN.md#常用命令速查)和[使用指南](docs/usage.zh-CN.md)。
 

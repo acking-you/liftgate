@@ -129,7 +129,18 @@ pub(super) async fn build_omp_invocation(
         OmpCodeModePolicy::Standard
     };
 
-    let inherited_extensions = collect_existing_omp_extensions(cwd.as_deref());
+    // --no-extensions disables discovery, but OMP still accepts explicitly
+    // requested extension files. Supply only this launch's provider that way.
+    let explicit_only = args
+        .passthrough_args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--no-extensions");
+    let inherited_extensions = if explicit_only {
+        Vec::new()
+    } else {
+        collect_existing_omp_extensions(cwd.as_deref())
+    };
     let mut provider_ts =
         build_omp_provider_extension_ts(&sync_params, Some(OMP_EPHEMERAL_API_KEY_ENV))?;
     if args.mcp {
@@ -187,6 +198,10 @@ pub(super) async fn build_omp_invocation(
         .iter()
         .map(OsString::from)
         .collect();
+    if explicit_only {
+        full_args.push(OsString::from("--extension"));
+        full_args.push(provider_guard.path().as_os_str().to_owned());
+    }
     full_args.extend(args.passthrough_args.iter().map(OsString::from));
 
     Ok((

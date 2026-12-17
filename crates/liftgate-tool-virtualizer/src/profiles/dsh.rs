@@ -2,7 +2,7 @@
 //!
 //! Models DeepSeek Harness's plugin-modular tool catalog (`packages/*/tool-*`) and PTC runtime:
 //! - Tier 0: `@deepseek-ai/dsh-tool-registry-ptc` `run_code` (`{ code, description }`,
-//!   `await tools.<name>(args)`, `return` / `console.log(...)`);
+//!   `await tools.<name>(args)`, `inspect(...)` in the TypeScript REPL);
 //! - Tier 1: Core coding & delegation tools (`bash` / `pwsh`, `read` / `read_image`, `edit` /
 //!   `apply_patch` / `str_replace_editor`, `write`, `grep` / `glob` / `lsp`, `subagent` /
 //!   `wait_agent`, `todo_write` / `ask_user_question` / `exit_plan_mode` / `skill`, `web_search` /
@@ -198,8 +198,13 @@ impl HarnessToolProfile for DshToolProfile {
         _has_folded_tools: bool,
         _client_tools: &[CanonicalToolSpec],
     ) -> Option<McpOrchestratorContract<'a>> {
-        is_dsh_run_code_orchestrator_tool(spec)
-            .then_some(McpOrchestratorContract::DshRunCode { mcp_name })
+        is_dsh_run_code_orchestrator_tool(spec).then(|| McpOrchestratorContract::DshRunCode {
+            mcp_name,
+            repl: spec.description.as_deref().is_some_and(|desc| {
+                desc.contains("inspect(")
+                    && (desc.contains("REPL") || desc.contains("top-level return is not supported"))
+            }),
+        })
     }
 
     fn v4a_patch_contract(self, spec: &CanonicalToolSpec) -> Option<V4aPatchContract> {

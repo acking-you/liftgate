@@ -67,6 +67,8 @@ pb-mapper connect tcp --key liftgate --addr 127.0.0.1:18787 --server relay.examp
 
 ## 2. 本机启动客户端，随时切换网关
 
+各客户端支持的代码模式、工具参数和审批要求见[本机工具和远端模型](harness-tools.zh-CN.md)。
+
 ```sh
 lg remote add sg 192.0.2.7          # 首次配对，保存为 sg 并设为默认
 lg cx                               # 在本机启动 Codex，使用 sg
@@ -506,13 +508,13 @@ pi
   config:
     provider: agy
     model: gemini-4-carbon-high
-- id: tool-executor-native
+- id: tool-registry-native
   disabled: true
-- id: tool-executor-ptc
+- id: tool-registry-ptc
   disabled: false
 ```
 
-两个 `tool-executor-*` 条目把 DSH 切换为 PTC TypeScript `run_code` 执行器；删掉它们则保留 DSH 原生工具注册表。所选 DSH Profile 需要包含 `llm-pi-ai` 适配器，官方发布的 Profile 均已包含。
+Liftgate 也会为旧版本保留 `tool-executor-*` 条目。当前两个 `tool-registry-*` 条目把 DSH 切换为 PTC TypeScript `run_code` 执行器；删掉它们则保留 DSH 原生工具注册表。所选 DSH Profile 需要包含 `llm-pi-ai` 适配器，官方发布的 Profile 均已包含。
 
 **2. 导出密钥、让远端地址绕过本机代理，并带补丁启动 `dsh`：**
 

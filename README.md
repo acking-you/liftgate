@@ -174,6 +174,7 @@ Loopback works without a key by default. For terminal sign-in, use `lg agy login
 To use a [remote gateway](docs/remote.md), pair once with `lg remote add sg 192.0.2.7`,
 then run `lg cx` or `lg cc`. Use `lg remote local` to switch back.
 [Resource limits](docs/resources.md) adapt to available memory and CPUs.
+See [Local tools with a remote model](docs/harness-tools.md) for each client’s tools and approval behavior.
 
 Routing, sessions, traces, remote gateways and the rest:
 [command cheat sheet](docs/usage.md#cheat-sheet) and [usage guide](docs/usage.md).

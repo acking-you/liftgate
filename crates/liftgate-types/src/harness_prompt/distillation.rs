@@ -2,7 +2,7 @@ use super::*;
 
 /// Distills a single raw `system` / `instructions` string for a positively identified `harness`,
 /// preserving embedded workspace metadata (`<env>`, `<project-context>`, `Instructions from:`,
-/// `gitStatus:`, compacted `<skills>`) and short custom role overrides.
+/// `gitStatus:`, compacted `<skills>`) and custom role overrides of any length.
 #[must_use]
 pub fn distill_harness_base_prompt(harness: DetectedHarness, raw_system: &str) -> String {
     let cleaned = strip_billing_noise(raw_system);
@@ -30,7 +30,7 @@ pub fn distill_harness_base_prompt(harness: DetectedHarness, raw_system: &str) -
     }
 
     let normalized_short = strip_legacy_distilled_prefix(trimmed);
-    if normalized_short.len() == trimmed.len() && trimmed.len() >= BUILTIN_BASE_PROMPT_MIN_BYTES {
+    if normalized_short.len() == trimmed.len() && is_builtin_base(harness, trimmed) {
         let mut sections = vec![base_prompt.to_owned()];
         append_extracted_structured_sections(&mut sections, normalized_short);
         return sections.join("\n\n");
@@ -42,6 +42,34 @@ pub fn distill_harness_base_prompt(harness: DetectedHarness, raw_system: &str) -
         base_prompt.to_owned()
     } else {
         format!("{base_prompt}\n\n{custom_trimmed}")
+    }
+}
+
+// Tool detection identifies the harness, not the owner of its instructions.
+// Treat unfamiliar prologues as user instructions, including long role files.
+fn is_builtin_base(harness: DetectedHarness, text: &str) -> bool {
+    if text.len() < BUILTIN_BASE_PROMPT_MIN_BYTES {
+        return false;
+    }
+    match harness {
+        DetectedHarness::Codex => {
+            text.starts_with("You are Codex,")
+                || text.starts_with("You are a coding agent running in the Codex CLI")
+        }
+        DetectedHarness::ClaudeCode => {
+            text.starts_with("You are Claude Code,")
+                || text.starts_with("You are an agent working with the user toward their goals,")
+        }
+        DetectedHarness::OpenCode => {
+            text.starts_with("You are opencode, an interactive CLI")
+                || text.starts_with("You are OpenCode, an interactive CLI")
+        }
+        DetectedHarness::Omp => text.starts_with("You are omp's trusted coding assistant."),
+        DetectedHarness::Pi => text.starts_with("You are a coding assistant running inside pi,"),
+        DetectedHarness::Dsh => {
+            text.starts_with("You are an AI agent powered by DeepSeek Harness.")
+        }
+        DetectedHarness::Generic => false,
     }
 }
 
@@ -325,9 +353,6 @@ pub fn distill_harness_developer_item(harness: DetectedHarness, raw_inner: &str)
         }
         processed = compact_claude_environment_block(&processed);
     }
-    if harness == DetectedHarness::Omp && processed.contains("</project-context>") {
-        processed = transform_tag_blocks(&processed, "<critical>", "</critical>", |_| None);
-    }
 
     let final_trimmed = processed.trim();
     if final_trimmed.is_empty() {
@@ -447,9 +472,9 @@ fn is_omp_internal_prelude_item(trimmed: &str) -> bool {
     {
         return false;
     }
-    trimmed.contains("help://eval/")
-        || trimmed.contains("eval `commit` namespace")
-        || (trimmed.starts_with("# Browser user sessions") && trimmed.contains("Tern block"))
+    trimmed.starts_with("Binary analysis lives in eval")
+        && trimmed.contains("help://eval/")
+        && !trimmed.contains("<critical>")
 }
 
 fn append_extracted_structured_sections(sections: &mut Vec<String>, raw: &str) {
@@ -471,6 +496,9 @@ fn append_extracted_structured_sections(sections: &mut Vec<String>, raw: &str) {
         ("<INSTRUCTIONS>", "</INSTRUCTIONS>"),
         ("<permissions instructions>", "</permissions instructions>"),
         ("<preview_tools>", "</preview_tools>"),
+        ("<critical>", "</critical>"),
+        ("<user-rules>", "</user-rules>"),
+        ("<repo-rules>", "</repo-rules>"),
     ] {
         for block in extract_all_tag_blocks(raw, open_tag, close_tag) {
             let trimmed_block = block.trim();

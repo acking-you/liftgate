@@ -119,6 +119,21 @@ impl HarnessToolProfile for CodexToolProfile {
         }
 
         match name {
+            // Model discovery is part of delegation. A generic "list_*" stem
+            // otherwise groups it with MCP resources when both are enabled.
+            "list_agent_models" | "list_agents" | "send_message" | "followup_task"
+            | "interrupt_agent" => {
+                return ToolPlacement::Namespaced {
+                    namespace: Cow::Borrowed("collaboration"),
+                    action: Cow::Borrowed(name),
+                };
+            }
+            "get_context_remaining" | "new_context" => {
+                return ToolPlacement::Namespaced {
+                    namespace: Cow::Borrowed("context"),
+                    action: Cow::Borrowed(name),
+                };
+            }
             "spawn_agent" | "send_input" | "wait_agent" | "resume_agent" | "close_agent" => {
                 return ToolPlacement::Namespaced {
                     namespace: Cow::Borrowed("multi_agent_v1"),
@@ -194,8 +209,14 @@ impl HarnessToolProfile for CodexToolProfile {
         match namespace {
             Some("github") => "pr pull request issue commit branch workflow actions review",
             Some("codex_tui") => "thread worktree fork archive",
-            Some("multi_agent_v1") => "subagent agent spawn parallel delegate",
-            Some("user_input") => "ask question clarify notify user",
+            Some("multi_agent_v1" | "multi_agent_v2" | "collaboration") => {
+                "subagent agent models spawn delegate followup interrupt wait status"
+            }
+            Some("user_input") => "ask question clarify notify user message asynchronous",
+            Some("context") => "tokens budget remaining window handoff",
+            Some("clock") => "current time sleep timer wait duration",
+            Some("goals") => "objective progress status completion",
+            Some("mcp_resources") => "resource list template read server uri",
             Some("cua_repl") => "computer desktop browser ui automation",
             Some("node_repl" | "js_repl") => "javascript node repl eval",
             _ => "",
@@ -204,19 +225,10 @@ impl HarnessToolProfile for CodexToolProfile {
 }
 
 fn description_declares_builtin_update_plan(desc: &str) -> bool {
-    let bytes = desc.as_bytes();
-    for (idx, _) in desc.match_indices("update_plan") {
-        let prev_ok = idx == 0
-            || bytes
-                .get(idx - 1)
-                .is_none_or(|&b| !b.is_ascii_alphanumeric() && b != b'_');
-        let end = idx + "update_plan".len();
-        let next_ok = bytes
-            .get(end)
-            .is_none_or(|&b| !b.is_ascii_alphanumeric() && b != b'_');
-        if prev_ok && next_ok {
-            return true;
-        }
-    }
-    false
+    desc.lines().any(|line| {
+        let line = line.trim();
+        line == "### `update_plan`"
+            || line.starts_with("declare const tools: { update_plan(")
+            || line.starts_with("tools.update_plan(")
+    })
 }

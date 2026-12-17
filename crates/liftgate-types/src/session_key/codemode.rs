@@ -60,8 +60,10 @@ pub enum McpOrchestratorContract<'a> {
         only_mode: bool,
     },
     /// DeepSeek Harness (`@deepseek-ai/dsh`) PTC `run_code` async TypeScript orchestrator
-    /// (`{ code, description }`, `await tools.<name>(args)`, `return` / `console.log(...)`).
+    /// (`{ code, description }`, `await tools.<name>(args)`).
     DshRunCode {
+        /// The active registry declares a TypeScript REPL with inspect output.
+        repl: bool,
         /// Sanitized MCP tool name mounted on `lg` (e.g. `"run_code"` -> `mcp_lg_run_code`).
         mcp_name: &'a str,
     },

@@ -666,17 +666,13 @@ modelRoles:
   widget: agy/gemini-4-hydrogen-low
 ```
 
-- **Polyglot Code Mode (`eval` + `wait` + `tools.commands`)**: Oh My Pi's
-  persistent Python (`py`) and Bun JavaScript (`js`) `eval` kernels stay at Tier
-  0 with full `<prelude>` / `<browser>` / `<computer>` / `<dsm>` documentation
-  preserved (`64 KiB` budget, backed by `inlineToolDescriptors: "off"` so Gemini
-  models keep wire tool descriptions), folding subordinate read/search/shell
-  tools (`read`, `bash`, `grep`, `glob`, `lsp`, etc.) into `mcp_lg_eval` via
-  dehydrated `<eval_session_tools>` signatures while keeping `edit`, `write`,
-  `task`, `ask`, and `wait` top-level.
-  Pass `lg omp --full-code-mode` to activate `mcp.evalNamespaces: true` (binding
-  MCP servers directly as globals inside `eval`), or `lg omp --no-code-mode` to
-  disable `eval` (`PI_PY=0`, `PI_JS=0`) and run all tools directly.
+- **Code Mode and permissions**. Liftgate keeps independently declared file
+  and shell tools available alongside `eval` and `wait`. A print-mode client may
+  reject `eval` when it cannot ask for approval. Direct tools keep their own
+  schemas and permissions. Use `lg omp --full-code-mode` to expose MCP servers
+  inside `eval` or `lg omp --no-code-mode` to disable `eval`. When OMP receives
+  `--no-extensions`, Liftgate supplies its provider explicitly and skips automatic
+  extension discovery. See [harness tools](harness-tools.md).
 - **Hashline-safe `edit` & MCP virtualization**: Oh My Pi's default `hashline`
   `edit` tool (`[path#TAG]` + `PUT N.=M:` envelopes inside `*** Begin Patch`,
   both JSON `{ input }` and custom Lark grammar) passes through untouched without

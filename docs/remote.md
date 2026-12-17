@@ -117,6 +117,8 @@ Open `http://127.0.0.1:18787/` and verify the tunnel before using
 
 ## 2. Use local harnesses with saved gateways
 
+See [Local tools with a remote model](harness-tools.md) for supported modes, tool arguments and approvals.
+
 ```sh
 lg remote add sg 192.0.2.7          # pair once and make sg the default
 lg cx                               # launch Codex locally against sg
@@ -592,13 +594,13 @@ pi
   config:
     provider: agy
     model: gemini-4-carbon-high
-- id: tool-executor-native
+- id: tool-registry-native
   disabled: true
-- id: tool-executor-ptc
+- id: tool-registry-ptc
   disabled: false
 ```
 
-The two `tool-executor-*` entries switch DSH to the PTC TypeScript `run_code` executor; drop
+Liftgate also emits `tool-executor-*` rows for older profiles. The two `tool-registry-*` entries switch DSH to the PTC TypeScript `run_code` executor; drop
 them to keep DSH's native tool registry. The selected DSH profile must include
 the `llm-pi-ai` adapter, as the published profiles do.
 

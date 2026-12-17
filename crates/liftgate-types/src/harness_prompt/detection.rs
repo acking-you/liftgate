@@ -245,6 +245,8 @@ pub fn detect_harness_by_tools(client_tools: &[CanonicalToolSpec]) -> Option<Det
                     | "__codex_tool_search"
                     | "request_user_input_async"
                     | "send_message_to_user_async"
+                    | "get_context_remaining"
+                    | "list_agent_models"
                     | "send_user_message_async"
                     | "js_repl"
                     | "js_repl_reset"
@@ -254,6 +256,8 @@ pub fn detect_harness_by_tools(client_tools: &[CanonicalToolSpec]) -> Option<Det
             || name.starts_with("mcp__node_repl")
             || name.starts_with("mcp__cua_repl")
             || name.starts_with("multi_agent_v1.")
+            || name.starts_with("multi_agent_v2.")
+            || name.starts_with("collaboration.")
             || (name == "apply_patch" && matches!(spec.kind, CanonicalToolKind::Custom { .. }))
             || spec
                 .description
