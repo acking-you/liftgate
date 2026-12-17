@@ -282,7 +282,7 @@ jobs:
         run: |
           set -euo pipefail
           # Keep the packaged alias in sync if the two Cargo entry points ever diverge.
-          cmp crates/liftgate/src/main.rs crates/liftgate/src/bin/lg.rs
+          cmp crates/liftgate/src/main.rs crates/liftgate/src/lg.rs
           target="${{ matrix.platform.target }}"
           case "$target" in
             aarch64-unknown-linux-gnu|aarch64-unknown-linux-musl|aarch64-apple-darwin)
