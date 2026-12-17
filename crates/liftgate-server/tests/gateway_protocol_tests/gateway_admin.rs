@@ -106,6 +106,46 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
 }
 
 #[tokio::test]
+async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
+-> Result<(), Box<dyn std::error::Error>> {
+    let probe = "/api/telemetry/agy/models";
+    let model = AvailableModel {
+        model_id: "gemini-4-carbon-high".to_owned(),
+        name: "One account model".to_owned(),
+    };
+    for catalog in [Vec::new(), vec![model.clone()]] {
+        let mut backend = MockAcpBackend::new(Vec::new());
+        backend.catalog.clone_from(&catalog);
+        let app = test_app_with_key(Arc::new(backend), 30, Some("test-key"));
+        let anonymous = app
+            .clone()
+            .oneshot(Request::get(probe).body(Body::empty())?)
+            .await?;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        for uri in ["/p/agy/v1/models", probe] {
+            let request = Request::get(uri)
+                .header("authorization", "Bearer test-key")
+                .header("x-liftgate-client", "cli")
+                .header("host", "127.0.0.1")
+                .body(Body::empty())?;
+            let response = app.clone().oneshot(request).await?;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = response.into_body().collect().await?.to_bytes();
+            if uri == probe {
+                assert_eq!(
+                    serde_json::from_slice::<Vec<AvailableModel>>(&body)?,
+                    catalog
+                );
+            } else {
+                let menu = serde_json::from_slice::<Value>(&body)?;
+                assert_eq!(menu["data"][0]["id"], model.model_id);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn assistant_requires_the_local_dashboard_origin_and_gateway_key()
 -> Result<(), Box<dyn std::error::Error>> {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

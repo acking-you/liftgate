@@ -185,22 +185,33 @@ pub(super) async fn resolve_agy_models<B: AcpBackend>(
     profile: &ProviderProfileConfig,
 ) -> Result<Vec<AvailableModel>, AcpError> {
     let backend = state.resolve_agy_backend(profile).await?;
-    if liftgate_resource_budget::limits().max_workers != 1 {
-        return Ok(backend.refresh_models_if_empty().await);
+    // Harness menus may still show the configured default during an outage.
+    Ok(read_agy_catalog(state, &backend).await.unwrap_or_default())
+}
+
+pub(super) async fn read_agy_catalog<B: AcpBackend>(
+    state: &AppState<B>,
+    backend: &Arc<B>,
+) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
+    if liftgate_resource_budget::limits().max_workers == 0 {
+        return backend.live_catalog().await;
     }
     let cached = backend.available_models();
     if !cached.is_empty() {
         return Ok(cached);
     }
     let _serial = state.pool.worker_probes.lock().await;
-    let Some(permit) = liftgate_resource_budget::Permit::try_turn() else {
-        return Ok(backend.available_models());
-    };
-    state
+    let cached = backend.available_models();
+    if !cached.is_empty() {
+        return Ok(cached);
+    }
+    let permit = liftgate_resource_budget::Permit::try_turn()
+        .ok_or(liftgate_route_graph::ErrorClass::UpstreamUnavailable)?;
+    let _turn = state
         .pool
-        .prepare_worker(&backend, &state.agy_backends, &permit)
+        .prepare_worker(backend, Some(&state.agy_backends), permit)
         .await;
-    Ok(backend.refresh_models_if_empty().await)
+    backend.live_catalog().await
 }
 
 /// One instance's models; `start` starts its `agy` backend when it is not running yet.

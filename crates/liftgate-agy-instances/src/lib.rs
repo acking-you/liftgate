@@ -380,6 +380,23 @@ impl<B: ManagedAgyBackend, E> AgyBackendPool<B, E> {
             .collect()
     }
 
+    /// Snapshot ownership only on a cold handoff. An overridden default no
+    /// longer owns the sessions of the replacement with the same provider ID.
+    #[must_use]
+    pub fn worker_candidates(&self) -> Vec<(Option<String>, Arc<B>)> {
+        let inner = lock_inner(&self.inner);
+        let default_id =
+            (!inner.instances.contains_key(ProviderId::AGY)).then(|| ProviderId::AGY.to_owned());
+        std::iter::once((default_id, Arc::clone(&self.default_backend)))
+            .chain(
+                inner
+                    .instances
+                    .iter()
+                    .map(|(id, instance)| (Some(id.clone()), Arc::clone(&instance.backend))),
+            )
+            .collect()
+    }
+
     /// Drains all cached custom-instance backends and invalidates all in-flight spawns (used on daemon shutdown).
     pub fn drain_all(&self) -> Vec<Arc<B>> {
         let mut guard = lock_inner(&self.inner);

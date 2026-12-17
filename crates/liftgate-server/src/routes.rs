@@ -311,6 +311,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             "/api/telemetry/snapshot",
             get(handle_telemetry_snapshot::<B>),
         )
+        .route("/api/telemetry/agy/models", get(handle_agy_catalog::<B>))
         .route(
             "/api/telemetry/resources",
             get(resources::handle::<B>).put(resources::handle::<B>),

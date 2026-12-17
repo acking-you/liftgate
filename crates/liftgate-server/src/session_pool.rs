@@ -272,7 +272,7 @@ struct StoredResponseEntry {
 /// Bounded LRU pool of idle ACP sessions, active leases, and recent OpenAI `ResponseObject` records.
 pub struct SessionPool {
     /// Serialize cold catalogs and quota reads across accounts on a
-    /// single-worker gateway without reserving places in the user queue.
+    /// capped gateway without reserving places in the user queue.
     pub(crate) worker_probes: tokio::sync::Mutex<()>,
     limits: GatewayLimits,
     max_idle_retained_bytes: usize,

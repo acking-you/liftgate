@@ -615,26 +615,93 @@ impl SessionPool {
         (guard.active_leases.len(), guard.idle_sessions.len())
     }
 
-    /// Hand a single process slot to a different instance. Callers hold the
-    /// turn permit. Suspended tool calls and durable resume records survive.
+    /// Pin before looking for an idle victim. Another cold checkout can
+    /// neither park this instance nor use its sessions during a handoff.
     pub(crate) async fn prepare_worker<B: AcpBackend>(
         &self,
         selected: &Arc<B>,
+        backends: Option<&crate::agy_instances::AgyBackendPool<B>>,
+        permit: liftgate_resource_budget::Permit,
+    ) -> liftgate_resource_budget::WorkerTurn {
+        liftgate_resource_budget::WorkerTurn::prepare(
+            permit,
+            selected.worker_gate(),
+            || selected.needs_worker(),
+            async {
+                if let Some(backends) = backends {
+                    self.release_worker_slot(backends).await;
+                }
+            },
+        )
+        .await
+    }
+
+    /// Only a full pool needs a handoff. Prefer a worker without sessions,
+    /// then the least recently used idle instance. A live lease, checkout
+    /// or suspended tool call pins that instance, not every worker.
+    pub(crate) async fn release_worker_slot<B: AcpBackend>(
+        &self,
         backends: &crate::agy_instances::AgyBackendPool<B>,
-        _permit: &liftgate_resource_budget::Permit,
-    ) {
-        if liftgate_resource_budget::limits().max_workers != 1
-            || !selected.needs_worker()
-            || self.has_in_use_sessions()
-        {
-            return;
+    ) -> bool {
+        use liftgate_resource_budget::WorkerPermit;
+        if !WorkerPermit::at_capacity() {
+            return true;
         }
-        drop(self.take_all_idle_sessions());
-        for other in backends.backends() {
-            if !Arc::ptr_eq(&other, selected) {
-                other.park_if_idle().await;
+        let mut candidates = backends.worker_candidates();
+        candidates.retain(|(_, backend)| !backend.needs_worker());
+        {
+            let mut pool = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.purge_closed_suspended();
+            candidates.sort_by_cached_key(|(id, _)| {
+                pool.idle_sessions
+                    .iter()
+                    .rposition(|entry| Some(&entry.provider_id) == id.as_ref())
+            });
+        }
+        for (id, backend) in candidates {
+            let Some(gate) = backend.worker_gate() else {
+                continue;
+            };
+            let Some(_exclusive) = gate.try_park() else {
+                continue;
+            };
+            if let Some(id) = &id {
+                let pool = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if pool
+                    .active_leases
+                    .values()
+                    .any(|lease| &lease.provider_id == id)
+                    || pool
+                        .suspended_sessions
+                        .iter()
+                        .any(|entry| &entry.provider_id == id)
+                {
+                    continue;
+                }
+            }
+            if !WorkerPermit::at_capacity() {
+                return true;
+            }
+            let mut released = false;
+            backend
+                .park_if_idle(|| {
+                    if let Some(id) = &id {
+                        self.evict_provider_sessions(id, backend.as_ref());
+                    }
+                    released = true;
+                })
+                .await;
+            if released {
+                return true;
             }
         }
+        !WorkerPermit::at_capacity()
     }
 
     /// Whether retiring the idle cache would interrupt a live lease or a

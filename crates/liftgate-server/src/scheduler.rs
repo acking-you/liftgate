@@ -378,7 +378,7 @@ async fn cleanup<B: AcpBackend>(state: &AppState<B>) {
         && state.pool.suspended_count() == 0
     {
         for backend in state.agy_backends.backends() {
-            backend.park_if_idle().await;
+            backend.park_if_idle(|| {}).await;
         }
     }
 }

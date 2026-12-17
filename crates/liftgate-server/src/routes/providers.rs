@@ -130,7 +130,20 @@ impl<B: AcpBackend> AppState<B> {
             .filter(|profile| profile.driver == ProviderDriverKind::AgyAcp);
         let probed = match agy {
             Some(profile) => match self.resolve_agy_backend(&profile).await {
-                Ok(agy_backend) => registry.probe_provider(id, agy_backend.as_ref()).await,
+                Ok(agy_backend) => {
+                    let permit = liftgate_resource_budget::Permit::try_turn().ok_or_else(|| {
+                        ProviderTestFailure {
+                            kind: "busy",
+                            error: "The gateway is busy. Retry after the active turn finishes."
+                                .into(),
+                        }
+                    })?;
+                    let _turn = self
+                        .pool
+                        .prepare_worker(&agy_backend, Some(&self.agy_backends), permit)
+                        .await;
+                    registry.probe_provider(id, agy_backend.as_ref()).await
+                }
                 Err(err) => {
                     tracing::warn!(provider = %id, error = ?err, "failed to start agy instance for probe");
                     return Err(ProviderTestFailure {
@@ -197,27 +210,7 @@ impl<B: AcpBackend> AppState<B> {
     /// The caller holds the maintenance permit, so a turn cannot race
     /// the idle check. A pending tool call keeps its process and session.
     pub async fn prepare_agy_login(&self, _guard: &liftgate_resource_budget::Permit) -> bool {
-        let max = liftgate_resource_budget::limits().max_workers;
-        if max == 0 {
-            return true;
-        }
-        let backends = self.agy_backends.backends();
-        if backends
-            .iter()
-            .filter(|backend| !backend.needs_worker())
-            .count()
-            < max
-        {
-            return true;
-        }
-        if self.pool.has_in_use_sessions() {
-            return false;
-        }
-        drop(self.pool.take_all_idle_sessions());
-        for backend in backends {
-            backend.park_if_idle().await;
-        }
-        true
+        self.pool.release_worker_slot(&self.agy_backends).await
     }
 
     /// Retire the previous account's answers and continuation handles only
@@ -247,7 +240,7 @@ impl<B: AcpBackend> AppState<B> {
         {
             if let Some(backend) = self.agy_backends.cached_backend(instance) {
                 if let Some(_guard) = liftgate_resource_budget::Permit::maintenance() {
-                    backend.park_if_idle().await;
+                    backend.park_if_idle(|| {}).await;
                 }
                 backend.clear_login_catalog().await;
             }

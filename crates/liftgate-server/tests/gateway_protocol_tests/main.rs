@@ -132,6 +132,7 @@ struct RecordedPrompt {
 }
 
 struct MockAcpBackend {
+    catalog: Vec<AvailableModel>,
     next_session_num: AtomicUsize,
     aborted_count: AtomicUsize,
     fail_model_on_session: Option<&'static str>,
@@ -152,6 +153,7 @@ struct MockAcpBackend {
 impl MockAcpBackend {
     fn new(scripts: Vec<MockScript>) -> Self {
         Self {
+            catalog: mock_available_models(),
             next_session_num: AtomicUsize::new(1),
             aborted_count: AtomicUsize::new(0),
             fail_model_on_session: None,
@@ -185,7 +187,7 @@ impl liftgate_server::agy_instances::ManagedAgyBackend for MockAcpBackend {}
 
 impl AcpBackend for MockAcpBackend {
     fn available_models(&self) -> Vec<AvailableModel> {
-        mock_available_models()
+        self.catalog.clone()
     }
 
     async fn create_session(&self, system_append: &str) -> Result<SessionNewResult, AcpError> {
@@ -221,7 +223,7 @@ impl AcpBackend for MockAcpBackend {
             tier_name: None,
             session_id: SessionId::try_new(sid_str).unwrap(),
             models: ModelsCatalog {
-                available_models: mock_available_models(),
+                available_models: self.available_models(),
                 current_model_id: Some("gemini-4-carbon-medium".to_owned()),
             },
             modes: ModesCatalog::default(),
@@ -271,7 +273,7 @@ impl AcpBackend for MockAcpBackend {
             tier_name: None,
             session_id: session_id.clone(),
             models: ModelsCatalog {
-                available_models: mock_available_models(),
+                available_models: self.available_models(),
                 current_model_id: Some("gemini-4-carbon-medium".to_owned()),
             },
             modes: ModesCatalog::default(),

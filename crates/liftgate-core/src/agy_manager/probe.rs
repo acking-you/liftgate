@@ -58,23 +58,10 @@ pub(super) async fn small_host_models(
     agy_path: &Path,
     proxy: Option<&ProxyUrl>,
 ) -> Result<Vec<liftgate_types::acp::AvailableModel>, CliError> {
-    use liftgate_types::acp::AvailableModel;
-
     if let Some(client) = matching_gateway(state_paths, agy_path, proxy)
         && client.check_health(Duration::from_millis(500)).await
     {
-        let models = client.fetch_models_in("/p/agy").await?;
-        // A gateway with no live catalog advertises its configured default.
-        if models.len() <= 1 {
-            return Ok(Vec::new());
-        }
-        return Ok(models
-            .into_iter()
-            .map(|model| AvailableModel {
-                model_id: model.id,
-                name: model.display_name,
-            })
-            .collect());
+        return client.fetch_agy_catalog().await;
     }
 
     standalone_models(agy_path, proxy, None).await
@@ -202,8 +189,8 @@ pub async fn probe_agy_auth(
     }
     if let Some(client) = matching_gateway(state_paths, agy_path, proxy)
         && client.check_health(Duration::from_millis(500)).await
-        && let Ok(models) = client.fetch_models().await
-        && models.len() > 1
+        && let Ok(models) = client.fetch_agy_catalog().await
+        && !models.is_empty()
     {
         return AgyAuthStatus::SignedIn {
             model_count: models.len(),

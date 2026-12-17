@@ -9,6 +9,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
+use liftgate_resource_budget::WorkerGate;
 use liftgate_types::{
     acp::{
         ACP_PROTOCOL_VERSION, AcpPromptBlock, AntigravityNewMeta, AvailableModel,
@@ -64,14 +65,21 @@ pub struct AgyLaunch {
 pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 'static {
     fn available_models(&self) -> Vec<AvailableModel>;
 
-    /// A cold or dead transport needs the small host’s single worker slot.
+    /// A turn pins its worker before checkout, including the gap before its
+    /// first session lease. Only bounded process pools need this gate.
+    fn worker_gate(&self) -> Option<&WorkerGate> {
+        None
+    }
+
+    /// A cold or dead transport needs a worker slot.
     fn needs_worker(&self) -> bool {
         false
     }
 
     /// Releases an idle process while keeping the instance and its catalog.
-    /// The caller holds the small-host turn permit and checked the session pool.
-    fn park_if_idle(&self) -> impl Future<Output = ()> + Send {
+    /// Run `on_park` after detaching it and before the first shutdown await,
+    /// so cancellation cannot leave cached session IDs pointing to a dead process.
+    fn park_if_idle(&self, _on_park: impl FnOnce() + Send) -> impl Future<Output = ()> + Send {
         async {}
     }
 
@@ -93,10 +101,17 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
         None
     }
 
+    /// Login probes must distinguish a missing catalog from a busy or offline worker.
+    fn live_catalog(
+        &self,
+    ) -> impl Future<Output = Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass>> + Send
+    {
+        async { Ok(self.available_models()) }
+    }
+
     /// Returns cached models or triggers a one-shot warm-up probe when empty (e.g. right after sign-in).
     fn refresh_models_if_empty(&self) -> impl Future<Output = Vec<AvailableModel>> + Send {
-        let current = self.available_models();
-        async move { current }
+        async { self.live_catalog().await.unwrap_or_default() }
     }
 
     fn create_session(
@@ -220,9 +235,13 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         self.as_ref().is_some_and(AcpBackend::needs_worker)
     }
 
-    async fn park_if_idle(&self) {
+    fn worker_gate(&self) -> Option<&WorkerGate> {
+        self.as_ref().and_then(AcpBackend::worker_gate)
+    }
+
+    async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {
         if let Some(backend) = self {
-            backend.park_if_idle().await;
+            backend.park_if_idle(on_park).await;
         }
     }
 
@@ -249,13 +268,10 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
         self.as_ref().and_then(AcpBackend::agy_launch)
     }
 
-    fn refresh_models_if_empty(&self) -> impl Future<Output = Vec<AvailableModel>> + Send {
-        let inner = self.as_ref().map(AcpBackend::refresh_models_if_empty);
-        async move {
-            match inner {
-                Some(fut) => fut.await,
-                None => Vec::new(),
-            }
+    async fn live_catalog(&self) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
+        match self {
+            Some(backend) => backend.live_catalog().await,
+            None => Err(liftgate_route_graph::ErrorClass::Connection),
         }
     }
 
@@ -533,6 +549,7 @@ pub struct LiveAcpClient {
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
     generation: std::sync::RwLock<WorkerState>,
+    worker_gate: Option<WorkerGate>,
     catalog_probe: tokio::sync::Mutex<Option<CatalogBackoff>>,
     stopped: std::sync::atomic::AtomicBool,
     respawn_lock: tokio::sync::Mutex<()>,

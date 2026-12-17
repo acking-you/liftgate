@@ -509,6 +509,34 @@ fn private_dashboard_denial(req: &Request, api_key: Option<&str>) -> Option<Resp
     None
 }
 
+/// Return only the built-in account's ACP models. The public model menu also
+/// includes overrides and a synthetic default, neither of which proves login.
+pub(super) async fn handle_agy_catalog<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    req: Request,
+) -> Response {
+    if let Some(response) = private_dashboard_denial(&req, state.config.api_key.as_deref()) {
+        return response;
+    }
+    let Some(profile) = state
+        .telemetry
+        .provider_registry()
+        .profile(&liftgate_types::provider::ProviderId::agy())
+        .filter(|p| p.driver == ProviderDriverKind::AgyAcp)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(backend) = state.resolve_agy_backend(&profile).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let models = match read_agy_catalog(&state, &backend).await {
+        Ok(models) => models,
+        Err(liftgate_route_graph::ErrorClass::AuthFailed) => Vec::new(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(models)).into_response()
+}
+
 pub(super) async fn handle_get_launchers<B: AcpBackend>(
     State(state): State<AppState<B>>,
     inventory: Option<axum::Extension<InspectLaunchers>>,

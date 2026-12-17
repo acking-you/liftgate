@@ -208,6 +208,16 @@ impl GatewayClient {
         self.fetch_report("/api/telemetry/snapshot").await
     }
 
+    /// The raw account catalog never includes the gateway's configured fallback.
+    pub(crate) async fn fetch_agy_catalog(
+        &self,
+    ) -> Result<Vec<liftgate_types::acp::AvailableModel>, CliError> {
+        let deadline = Duration::from_secs(liftgate_resource_budget::limits().catalog_timeout_secs)
+            + DEFAULT_TIMEOUT;
+        self.fetch_report_with_timeout("/api/telemetry/agy/models", deadline)
+            .await
+    }
+
     pub(crate) async fn fetch_launch_snapshot(
         &self,
     ) -> Result<liftgate_types::telemetry::LaunchSnapshot, CliError> {

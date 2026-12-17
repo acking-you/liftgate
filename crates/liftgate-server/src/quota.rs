@@ -198,7 +198,7 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
                 async move {
                     // Single-flight already merges readers of the same account.
                     // Share a single slot across accounts too, behind any turn.
-                    let _serial = if liftgate_resource_budget::limits().max_workers == 1 {
+                    let _serial = if liftgate_resource_budget::limits().max_workers != 0 {
                         Some(sessions.worker_probes.lock().await)
                     } else {
                         None
@@ -214,8 +214,8 @@ impl<B: AcpBackend> PlannedQuotaProbe<'_, B> {
                         .resolve(&profile, dir.as_deref(), proxy.as_ref())
                         .await
                         .map_err(|err| acp_quota_failure(&err.into()))?;
-                    sessions.prepare_worker(&backend, &pool, &permit).await;
-                    backend.read_plan_quota(&permit).await
+                    let turn = sessions.prepare_worker(&backend, Some(&pool), permit).await;
+                    backend.read_plan_quota(turn.permit()).await
                 }
             }),
             Self::GrokBot { config, key, .. } => {

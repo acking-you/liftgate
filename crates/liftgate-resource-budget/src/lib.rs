@@ -5,11 +5,14 @@ mod config;
 #[cfg(target_os = "linux")]
 mod linux;
 mod machine;
+mod worker;
+
+pub use worker::{WorkerGate, WorkerPermit, WorkerTurn};
 
 pub use config::{BudgetError, Limits, Overrides, Report, Status};
 use liftgate_state_file::{read_json_bounded, update_json_private_bounded};
 pub use machine::Machine;
-use std::{io, path::Path, sync::OnceLock, time::Duration};
+use std::{path::Path, sync::OnceLock, time::Duration};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 pub const FILE: &str = "resources.json";
@@ -117,6 +120,7 @@ pub fn initialize(root: &Path) -> Result<(), BudgetError> {
 struct Runtime {
     report: Report,
     workers: Semaphore,
+    worker_starts: tokio::sync::Mutex<()>,
     requests: Semaphore,
     turns: Semaphore,
     waiting: Semaphore,
@@ -138,6 +142,7 @@ impl Runtime {
         Self {
             report,
             workers: Semaphore::new(limits.max_workers),
+            worker_starts: tokio::sync::Mutex::const_new(()),
             requests: Semaphore::new(limits.max_inflight_requests),
             turns: Semaphore::new(Self::turn_capacity(&limits)),
             waiting: Semaphore::new(limits.max_queued_turns),
@@ -206,49 +211,6 @@ pub fn agy_env() -> impl Iterator<Item = (&'static str, String)> {
     .into_iter()
     .filter(|(key, value, _)| *value > 0 && std::env::var_os(key).is_none())
     .map(|(key, value, unit)| (key, format!("{value}{unit}")))
-}
-
-/// Reserve the process slot before spawning and hold it until the child exits.
-#[derive(Debug)]
-pub struct WorkerPermit {
-    #[cfg(target_os = "linux")]
-    _host: Option<std::os::unix::net::UnixDatagram>,
-    _slot: Permit,
-}
-
-impl WorkerPermit {
-    pub fn acquire() -> io::Result<Self> {
-        let busy = || {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Antigravity worker limit reached or insufficient memory to start another worker",
-            )
-        };
-        let runtime = runtime();
-        let policy = &runtime.report.effective;
-        let slot = Permit::take(&runtime.workers, policy.max_workers).ok_or_else(busy)?;
-        #[cfg(target_os = "linux")]
-        let host = if policy.max_workers > 0 {
-            Some(linux::worker_lock(policy.max_workers).map_err(|err| {
-                if err.kind() == io::ErrorKind::AddrInUse {
-                    busy()
-                } else {
-                    err
-                }
-            })?)
-        } else {
-            None
-        };
-        if policy.min_start_mib > 0 && available_mib().is_some_and(|mib| mib < policy.min_start_mib)
-        {
-            return Err(busy());
-        }
-        Ok(Self {
-            #[cfg(target_os = "linux")]
-            _host: host,
-            _slot: slot,
-        })
-    }
 }
 
 #[derive(Debug)]

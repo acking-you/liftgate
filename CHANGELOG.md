@@ -16,7 +16,8 @@ All notable changes to this project will be documented in this file.
 ### Changed
 
 - **Upgrade note for network listeners.** Non-loopback listeners require an API key. Local loopback stays keyless by default. Use the separate authenticated listener behind HTTPS for public access.
-- Small hosts share one on-demand Antigravity worker across model discovery, quota reads and turns, then release it when idle. A full queue returns a busy response. Antigravity uses the `default` session mode.
+- Small hosts share one on-demand Antigravity worker across model discovery, quota reads and turns. When a bounded pool fills, switching accounts releases only one idle worker and preserves active turns and pending tool calls. A full queue returns a busy response.
+- Antigravity uses the `default` session mode. Sign-in checks recognize an account with a single model and exclude the menu fallback.
 - A new provider sign-in invalidates the previous account's quota, sessions and Antigravity catalog for every instance sharing that sign-in. Remote launches use the gateway's selected provider and default model.
 - [Harness tool instructions](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/harness-tools.md) follow the current session's tool names, required arguments, code mode and permissions. DSH supports the current PTC registry. Oh My Pi keeps its direct file tools.
 - Both executables use mimalloc with host-specific memory settings. Source builds require `git submodule update --init --recursive`. On smaller hosts the gateway batches session indexes and cache diagnostics during bursts and flushes pending updates on shutdown. Set `snapshot_interval_ms=0` to disable batching.

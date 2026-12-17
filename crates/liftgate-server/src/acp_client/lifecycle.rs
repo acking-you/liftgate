@@ -3,7 +3,11 @@ use super::*;
 impl LiveAcpClient {
     /// Starts the supervised CLI and probes its catalog, deferring both on small hosts.
     pub async fn spawn_and_init(cfg: LiveAcpConfig) -> Result<Self, AcpError> {
-        let initial_gen = if liftgate_resource_budget::limits().lazy_workers {
+        // A capped eager pool must still be able to resolve a new instance
+        // and reclaim a slot before the first handshake.
+        let limits = liftgate_resource_budget::limits();
+        let standby = limits.lazy_workers || liftgate_resource_budget::WorkerPermit::at_capacity();
+        let initial_gen = if standby {
             WorkerState::Standby
         } else {
             WorkerState::Running(Arc::new(
@@ -18,6 +22,7 @@ impl LiveAcpClient {
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
             generation: std::sync::RwLock::new(initial_gen),
+            worker_gate: (limits.max_workers != 0).then(Default::default),
             respawn_lock: tokio::sync::Mutex::new(()),
             catalog_probe: tokio::sync::Mutex::new(None),
             stopped: std::sync::atomic::AtomicBool::new(false),
@@ -26,8 +31,8 @@ impl LiveAcpClient {
             auto_update_state: Mutex::new(AutoUpdateTelemetryState::default()),
         };
 
-        if !liftgate_resource_budget::limits().lazy_workers {
-            client.probe_catalog().await;
+        if !standby {
+            let _ = client.probe_catalog().await;
         }
         Ok(client)
     }
@@ -263,7 +268,8 @@ impl LiveAcpClient {
             new_generation = new_id,
             "starting supervised Antigravity process"
         );
-        let fresh = match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg).await {
+        let gate = self.worker_gate.as_ref();
+        let fresh = match LiveAcpGeneration::start(new_id, &self.cfg, gate).await {
             Ok(worker) => Arc::new(worker),
             Err(err) => {
                 if liftgate_resource_budget::limits().lazy_workers
@@ -282,15 +288,18 @@ impl LiveAcpClient {
         Ok(fresh)
     }
 
-    async fn probe_catalog(&self) {
+    async fn probe_catalog(&self) -> Result<(), liftgate_route_graph::ErrorClass> {
         use liftgate_route_graph::ErrorClass;
         use tokio::time::{Duration, Instant, timeout};
 
         let mut retry = self.catalog_probe.lock().await;
-        if !self.models_rx.borrow().is_empty()
-            || retry.is_some_and(|failed| Instant::now() < failed.until)
+        if !self.models_rx.borrow().is_empty() {
+            return Ok(());
+        }
+        if let Some(failed) = *retry
+            && Instant::now() < failed.until
         {
-            return;
+            return Err(failed.class);
         }
         // Set the deadline before awaiting: a client may disconnect mid-probe.
         let policy = liftgate_resource_budget::limits();
@@ -308,7 +317,7 @@ impl LiveAcpClient {
         let class = match timeout(Duration::from_secs(policy.catalog_timeout_secs), probe).await {
             Ok(Ok(())) => {
                 *retry = None;
-                return;
+                return Ok(());
             }
             // Contention says nothing about this provider’s health. The next
             // turn can park the previous worker and immediately try again.
@@ -316,7 +325,7 @@ impl LiveAcpClient {
                 if source.kind() == std::io::ErrorKind::WouldBlock =>
             {
                 *retry = None;
-                return;
+                return Err(ErrorClass::UpstreamUnavailable);
             }
             Ok(Err(err)) => crate::error::acp_error_class(&err).unwrap_or(ErrorClass::Connection),
             Err(_) => ErrorClass::Timeout,
@@ -333,6 +342,7 @@ impl LiveAcpClient {
             let _guard = self.respawn_lock.lock().await;
             self.stop_generation().await;
         }
+        Err(class)
     }
 
     /// On an empty catalog a turn has just attempted session/new. Do not
@@ -454,7 +464,11 @@ impl AcpBackend for Arc<LiveAcpClient> {
             .is_none_or(|worker| worker.cancel.is_cancelled())
     }
 
-    async fn park_if_idle(&self) {
+    fn worker_gate(&self) -> Option<&WorkerGate> {
+        self.worker_gate.as_ref()
+    }
+
+    async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {
         let Ok(_probe) = self.catalog_probe.try_lock() else {
             return;
         };
@@ -467,6 +481,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
                 .is_some_and(|active| !active.cancel.is_cancelled())
             && let WorkerState::Running(old) = self.replace_worker(WorkerState::Standby)
         {
+            on_park();
             old.shutdown().await;
             tracing::info!("released idle Antigravity process");
         }
@@ -479,13 +494,11 @@ impl AcpBackend for Arc<LiveAcpClient> {
         })
     }
 
-    async fn refresh_models_if_empty(&self) -> Vec<AvailableModel> {
-        let existing = self.available_models();
-        if !existing.is_empty() {
-            return existing;
+    async fn live_catalog(&self) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
+        if self.models_rx.borrow().is_empty() {
+            self.probe_catalog().await?;
         }
-        self.probe_catalog().await;
-        self.available_models()
+        Ok(self.available_models())
     }
 
     async fn create_session(&self, system_append: &str) -> Result<SessionNewResult, AcpError> {

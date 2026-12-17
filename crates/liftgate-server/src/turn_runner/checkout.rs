@@ -46,10 +46,10 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         req.auxiliary_task,
         &req.messages,
     );
-    if let Some(backends) = &agy_backends {
-        pool.prepare_worker(&backend, backends, &permit).await;
-    }
-    task_guard.agy_turn = Some(permit);
+    task_guard.agy_turn = Some(
+        pool.prepare_worker(&backend, agy_backends.as_deref(), permit)
+            .await,
+    );
     task_guard.set_provider_and_optimization(&provider_id, route, optimization.mode());
 
     let timeout_secs = cfg.limits.turn_timeout_secs().get();
