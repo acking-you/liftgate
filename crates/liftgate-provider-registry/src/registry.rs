@@ -16,7 +16,7 @@ use liftgate_types::provider::{
     ProviderId, ProviderModelEntry, ProviderProfileConfig, ProviderRegistryConfig,
     ProviderRouteSource, ProxyChoice,
 };
-use liftgate_types::telemetry::{ProviderReadiness, ProviderTelemetrySummary};
+use liftgate_types::telemetry::{ProviderLaunchModel, ProviderReadiness, ProviderTelemetrySummary};
 use serde::{Deserialize, Serialize};
 
 use crate::continuation::{
@@ -739,6 +739,34 @@ impl ProviderRegistry {
     #[must_use]
     pub fn state_root(&self) -> Option<PathBuf> {
         self.read_guard().state_root()
+    }
+
+    /// A CLI login changes all forks using the same state directory.
+    /// Equal API keys in separate vault entries change independently.
+    #[must_use]
+    pub fn signed_in_instances(&self, id: &ProviderId) -> Vec<ProviderId> {
+        let guard = self.read_guard();
+        let Some(profile) = guard.config.get(id) else {
+            return Vec::new();
+        };
+        let mut affected = vec![id.clone()];
+        if matches!(profile.auth, ApiKeySource::None)
+            && let Some(login) = guard.sign_in(profile, guard.resolved_data_dir(profile).as_deref())
+        {
+            for candidate in &guard.config.providers {
+                if &candidate.id != id
+                    && candidate.driver == profile.driver
+                    && matches!(candidate.auth, ApiKeySource::None)
+                    && guard
+                        .sign_in(candidate, guard.resolved_data_dir(candidate).as_deref())
+                        .as_ref()
+                        == Some(&login)
+                {
+                    affected.push(candidate.id.clone());
+                }
+            }
+        }
+        affected
     }
 
     #[must_use]
@@ -1482,6 +1510,23 @@ impl ProviderRegistry {
     pub fn readiness(&self, id: &ProviderId) -> Option<ProviderReadiness> {
         let guard = self.read_guard();
         guard.config.get(id).map(|p| guard.readiness(p))
+    }
+
+    /// Read launch defaults under one lock. No sign-in or readiness probes
+    /// are needed just to start a harness.
+    #[must_use]
+    pub fn launch_models(&self) -> (ProviderId, Vec<ProviderLaunchModel>) {
+        let guard = self.read_guard();
+        let config = &guard.config;
+        let models = config
+            .providers
+            .iter()
+            .map(|profile| ProviderLaunchModel {
+                id: profile.id.clone(),
+                default_model: profile.default_model.as_str().to_owned(),
+            })
+            .collect();
+        (config.active_provider.clone(), models)
     }
 
     /// Redacted view of every provider (secrets are never included).

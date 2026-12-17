@@ -233,9 +233,8 @@ impl ActiveTaskGuard {
                                             None,
                                         ),
                                     };
-                                cs.file_state
-                                    .low_cache_records
-                                    .push_back(LowCacheHitRecord {
+                                cs.file_state.low_cache_records.push_back(Arc::new(
+                                    LowCacheHitRecord {
                                         task_id: task.task_id.clone(),
                                         recorded_at_unix_ms: now_ms,
                                         protocol: task.protocol,
@@ -259,7 +258,8 @@ impl ActiveTaskGuard {
                                         prompt_preview: task.prompt_preview.clone(),
                                         request_metrics,
                                         request_capture,
-                                    });
+                                    },
+                                ));
                                 cs.revision = cs.revision.saturating_add(1);
                             }
                         }
@@ -306,7 +306,7 @@ impl ActiveTaskGuard {
                     compute_cache_hit_bps(guard.metrics.total_cached_tokens, cumulative_prompt)
                 };
 
-            let prep = if persist_needed {
+            let prep = if persist_needed && !guard.cache_store.pending_snapshot.defer() {
                 guard.cache_store.prepare_persist_payload(now_ms)
             } else {
                 None

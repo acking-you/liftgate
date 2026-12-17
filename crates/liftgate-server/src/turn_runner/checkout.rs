@@ -35,13 +35,20 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
         .clone()
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cfg.default_model.get().as_str().to_owned());
-    let task_guard = telemetry.begin_task(
+    let permit = liftgate_resource_budget::Permit::wait_for_turn()
+        .await
+        .ok_or_else(GatewayError::gateway_busy)?;
+    let mut task_guard = telemetry.begin_task(
         response_id.clone(),
         protocol,
         req.stream,
         requested_label,
         req.auxiliary_task,
         &req.messages,
+    );
+    task_guard.agy_turn = Some(
+        pool.prepare_worker(&backend, agy_backends.as_deref(), permit)
+            .await,
     );
     task_guard.set_provider_and_optimization(&provider_id, route, optimization.mode());
 
@@ -1158,7 +1165,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             guard.session_id(),
             resolved_model,
             &cfg.acp_mode,
-            resumed.modes.current_mode_id.as_deref(),
+            &resumed.modes,
         ),
     )
     .await;

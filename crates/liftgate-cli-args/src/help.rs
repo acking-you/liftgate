@@ -5,9 +5,14 @@ Quick Examples (both `lg` and `liftgate` work identically):
   lg                      Open interactive command center (when run in a terminal)
   lg agy                  Inspect `agy` version, login status, proxy & auto-update
   lg agy install          Download & install Antigravity CLI (`agy`) automatically
-  lg agy login            Sign in to Antigravity interactively (with proxy applied)
+  lg up --open            Sign in to a provider instance in the Web dashboard
+  lg agy login            Sign in to Antigravity from the terminal
   lg proxy 7890           Force `http://127.0.0.1:7890` into `agy` (`lg proxy off` to clear)
-  lg remote <ip:port>     Route CLI/GUI harnesses to a remote Liftgate (`lg remote local` to reset)
+  lg remote add sg <IP>   Pair once over HTTPS and select this gateway
+  lg resources            See automatic limits and tune them for the next start
+  lg remote list          Show saved gateways. Switch with `lg remote sg` or `lg remote local`
+  lg cc --remote sg       Use sg just for this launch
+  lg cx --port 8787       Use a local gateway or a private pb-mapper port
   lg cx                   Launch Codex CLI in current dir (0 side effects on exit)
   lg cx resume            Browse & resume Codex sessions (`--last`, `--all`, `<ID>`)
   lg cxa                  Launch Codex App GUI via Liftgate (0 pollution on exit)
@@ -22,7 +27,7 @@ Quick Examples (both `lg` and `liftgate` work identically):
   lg pi                   Launch Pi (`pi`) in current dir with QuickJS `codemode` (0 side effects)
   lg dsh                  Launch DeepSeek Harness (`dsh`, default `web` profile, 0 side effects)
   lg top                  Open real-time terminal observability dashboard (TUI)
-  lg up --open            Start background gateway and open Web UI
+  lg web                  Open Providers, sessions and usage in the Web dashboard
   lg m -i                 Interactively pick & switch default Antigravity model
   lg st                   Inspect gateway health, session pool & token metrics
   lg auto-update          Open Auto-Update Manager TUI for `lg`, `agy` & harnesses (alias: `lg au`)

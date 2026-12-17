@@ -122,6 +122,7 @@ pub fn acp_child_env(agy_proxy: Option<&ProxyUrl>) -> AcpChildEnv {
         .map(|&(key, val)| (key, val.to_owned()))
         .collect();
 
+    set.extend(liftgate_resource_budget::agy_env());
     let merged_no_proxy = merge_loopback_no_proxy(
         std::env::var("NO_PROXY")
             .ok()

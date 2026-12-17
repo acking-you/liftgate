@@ -91,7 +91,9 @@ for raw in sys.stdin:
         if prompt_idx == 1 and mcp_url:
             payload = json.dumps({{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"read_file","arguments":{{"path":"Cargo.toml"}}}}}}).encode("utf-8")
             req = urllib.request.Request(mcp_url, data=payload, headers={{"Content-Type":"application/json","Content-Length":str(len(payload))}}, method="POST")
-            with urllib.request.urlopen(req, timeout=10) as resp:
+            # This fixture talks only to its loopback bridge, even on macOS with a system proxy.
+            direct = urllib.request.build_opener(urllib.request.ProxyHandler({{}}))
+            with direct.open(req, timeout=10) as resp:
                 mcp_res = json.loads(resp.read().decode("utf-8"))
             tool_out = mcp_res["result"]["content"][0]["text"]
             chunk = {{"jsonrpc":"2.0","method":"session/update","params":{{"update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"Grok MCP resumed: " + tool_out}}}}}}}}
@@ -273,6 +275,10 @@ for raw in sys.stdin:
         ProviderDriverKind::CodexAppServer,
     );
     codex_prof.command = Some(codex_script);
+    let mut fork = codex_prof.clone();
+    fork.id = ProviderId::try_new("codex-fork").unwrap();
+    fork.cli_default_state = true;
+    reg_cfg.upsert(fork);
     reg_cfg.upsert(codex_prof);
 
     let mut grok_prof = ProviderProfileConfig::builtin(
@@ -307,6 +313,7 @@ for raw in sys.stdin:
         pool: Arc::new(SessionPool::new(limits)),
         telemetry: Arc::clone(&telemetry),
         config: GatewayRuntimeConfig {
+            resources: None,
             title_model_file: None,
             spill_dir: None,
             settings_path: None,
@@ -324,6 +331,53 @@ for raw in sys.stdin:
         admin_shutdown: None,
     };
     let router = build_router(state.clone());
+
+    // A CLI sign-in can change accounts without editing the launch settings.
+    // A late answer from a fork of that login must not repopulate the cache.
+    let registry = state.telemetry.provider_registry();
+    let cache = registry.quota_cache();
+    let revision = |id: &str| {
+        registry
+            .snapshot()
+            .providers
+            .into_iter()
+            .find(|p| p.id == id)
+            .unwrap()
+            .launch_revision
+            .unwrap()
+    };
+    let old = revision("codex-app-server");
+    let independent = revision("pi");
+    cache.observe("codex-app-server", Default::default(), 1);
+    cache.observe("pi", Default::default(), 1);
+    let (release, wait) = tokio::sync::oneshot::channel::<()>();
+    let late = cache.begin_external(
+        "codex-fork",
+        &(),
+        false,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(10),
+        || async move {
+            wait.await.unwrap();
+            Ok(Default::default())
+        },
+    );
+    let reload = router
+        .clone()
+        .oneshot(
+            Request::post("/api/admin/providers/reload?signed_in=codex-app-server")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reload.status(), StatusCode::OK);
+    release.send(()).unwrap();
+    assert!(late.wait().await.outcome.is_ok());
+    assert!(cache.cached_for("codex-fork", &()).is_none());
+    assert!(cache.observed("codex-app-server").is_none());
+    assert_ne!(revision("codex-app-server"), old);
+    assert_eq!(revision("pi"), independent);
+    assert!(cache.observed("pi").is_some());
 
     let tool_decl = json!([{
         "type": "function",
@@ -397,7 +451,9 @@ for raw in sys.stdin:
             .expect("expected read_file function_call on Turn 1");
         let call_id = fc["call_id"].as_str().unwrap().to_owned();
         // Another instance signing in meanwhile leaves this suspended session where it is.
-        state.refresh_signed_in(&ProviderId::try_new(other).unwrap());
+        state
+            .refresh_signed_in(&ProviderId::try_new(other).unwrap())
+            .await;
 
         let r2 = router
             .clone()

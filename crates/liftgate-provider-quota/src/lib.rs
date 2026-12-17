@@ -31,7 +31,7 @@ mod probe;
 mod rfc3339;
 mod transport;
 
-pub use agy::{AGY_USAGE_ARGS, parse_agy_usage};
+pub use agy::{AGY_USAGE_ARGS, parse_acp_quota, parse_agy_usage};
 pub use cache::{LastGood, PendingQuota, QuotaCache, QuotaFailed, QuotaReading};
 pub use codex::{parse_codex_account, parse_codex_rate_limits};
 pub use error::{JsonFault, QuotaError};

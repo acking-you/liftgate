@@ -11,7 +11,7 @@ use super::prompt_plan::MAX_TOOL_DIRECTIVE_BYTES;
 use super::spill::{
     NoopSpillSink, TruncationSpillSink, compact_middle_chars, truncate_head_tail_lines_with_spill,
 };
-use super::{DSH_PTC_RUNTIME_GUIDANCE, strip_billing_noise, strip_tag_blocks};
+use super::{strip_billing_noise, strip_tag_blocks};
 
 /// Markdown tool list shared by the XML/MCP bridge prompts and the dashboard trace.
 pub const AGY_FORBIDDEN_HOST_TOOLS: &str = "`read_file`, `write_file`, `edit_file`, `run_command`, \
@@ -88,9 +88,21 @@ fn compact_caller_system<S: TruncationSpillSink>(raw_sys: &str, spill: &mut S) -
     compacted.to_owned()
 }
 
+/// Wire tool descriptor serialized in MCP `tools/list` responses.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct McpWireTool {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(rename = "inputSchema")]
+    pub input_schema: serde_json::Value,
+}
+
 /// Native loopback MCP bridge tool partition passed when constructing `_meta.antigravity.systemPrompt.append`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct McpBridgePromptSpec<'a> {
+    /// The final catalog, after aliasing, wrapping and virtualizing tools.
+    pub wire_tools: &'a [McpWireTool],
     /// `(client_tool_name, mcp_tool_name)` pairs exposed natively on the `lg` loopback MCP server.
     pub bridged_tools: &'a [(String, String)],
     /// `(hub_mcp_name, namespace_label, action_count)` summaries when adaptive namespace
@@ -104,103 +116,178 @@ pub struct McpBridgePromptSpec<'a> {
     pub orchestrator: Option<McpOrchestratorContract<'a>>,
 }
 
-/// Renders the `<api_gateway_bridge_rules>` bullet that teaches the model how to drive the
-/// session's CodeMode or compound-I/O orchestrator (byte-identical to the rules sent at `session/new`).
+/// Render once for ACP, native HTTP and the dashboard, using the caller's tool names.
 #[must_use]
 pub fn orchestrator_contract_rules(contract: McpOrchestratorContract<'_>) -> String {
-    let mut out = String::with_capacity(1024);
-    match contract {
-        McpOrchestratorContract::CodexExec {
-            mcp_name,
-            has_apply_patch,
-            has_update_plan,
-        } => {
-            out.push_str(&format!(
-                "- Codex Code Mode & Elastic I/O (`mcp_lg_{mcp_name}`) is the default for workspace work: run any step that needs 2+ fast reads, searches, or checks as ONE `mcp_lg_{mcp_name}` script (dependent calls chained in the same script), and call top-level `mcp_lg_exec_command` for builds/tests that share a build lock (e.g. `cargo`, chained with `&&` and polled via `mcp_lg_write_stdin`) or may run `>20s`, an interactive PTY session, or a single command. Pass concise raw JS in `{{\"code\": \"...\"}}` (no markdown fences; bare V8 isolate with `btoa`/`atob`, no Node `Buffer`/`require`/`fs`/`process`/`console`; pass `toolSummary` to nested calls only when the callee declares it; escape `\\`` and `\\${{...}}` in JS template literals, and pass multi-line or backtick-bearing Markdown/commit/PR text to shell CLIs via single-quoted `<<'EOF'` heredocs like `git commit -F - <<'EOF'` / `gh pr create --body-file - <<'EOF'`—never double-quoted `JSON.stringify`, which expands backticks and `$var` in `sh`/`zsh`), fan out parallel lock-free reads via `await Promise.all([tools.exec_command(...), ...])`, cache raw state in `store`/`load`, emit `<= 8 KB` via `text(...)` (always bound slice lengths like `s.slice(off, off + 7000)`, never unbounded `s.slice(off)`), call `mcp_lg_wait` on `cell_id`, and emit a concise 1-sentence progress commentary (ending with `.` / `。`, no pleasantries or filler) in the same turn right before calling `lg` tools when starting tool work, shifting phases, or reporting key findings. `tools.exec_command(...)` resolves to `{{ output, exit_code, session_id, wall_time_seconds }}` where `output` merges `stdout` + `stderr` and prepends truncation headers past `max_output_tokens`: before calling `JSON.parse(r.output)`, redirect `2>/dev/null` and emit a single JSON document (never NDJSON like `--jq '.[]'` or chained `&&` banners)."
-            ));
-            if has_update_plan {
-                out.push_str(&format!(
-                    " For multi-step work (3+ steps, never in `Plan Mode`), maintain live step status at 0-RTT via `await tools.update_plan({{ explanation, plan }})` inside `mcp_lg_{mcp_name}` (or top-level `mcp_lg_update_plan` when mounted on non-`{mcp_name}` turns), keeping at most one `in_progress` step and marking all steps `completed` when done without repeating the checklist in prose."
-                ));
+    let mut out = String::with_capacity(512);
+    contract.append_rules(&mut out, "mcp_lg_");
+    out
+}
+
+impl McpOrchestratorContract<'_> {
+    pub(crate) fn append_rules(self, out: &mut String, prefix: &str) {
+        use std::fmt::Write as _;
+
+        match self {
+            Self::CodexExec {
+                mcp_name,
+                has_apply_patch,
+                has_update_plan,
+            } => {
+                let _ = write!(
+                    out,
+                    "- Codex `{prefix}{mcp_name}` takes raw JavaScript in `code`. Each call has a fresh V8 isolate. Await declared `tools.<name>` calls and emit bounded output with `text(...)` or `image(...)`. No Node globals, shell source or code fences. "
+                );
+                out.push_str("If a cell yields, resume that cell with `wait(cell_id)`. A running command instead needs `write_stdin(session_id)`. Use the declared surface for each, including nested-only tools.");
+                if has_apply_patch {
+                    let _ = write!(
+                        out,
+                        " Use the declared `{prefix}apply_patch` schema for edits."
+                    );
+                }
+                if has_update_plan {
+                    out.push_str(" Use `update_plan` only when the caller's mode allows it.");
+                }
             }
-            if has_apply_patch {
-                out.push_str(&format!(
-                    " Always call top-level `mcp_lg_apply_patch` directly for surgical 1-4 file edits (never wrap 1-4 file patches in `tools.apply_patch` inside `mcp_lg_{mcp_name}`, avoiding JS template-literal backtick/`${{...}}` escaping errors and preserving 0-RTT V4A preflight). Only for 5+ file patches needing fault isolation after reading exact target lines, use `await Promise.allSettled(patches.map(p => tools.apply_patch(p)))` in `mcp_lg_{mcp_name}` (never `Promise.all` with `tools.apply_patch`, and escape inner backticks); when permissions allow non-interactive writes (never in `Plan Mode` or `read-only`), stream large new files + checks in one `exec_command`."
-                ));
+            Self::ClaudeBashFirst {
+                bash_mcp_name,
+                file_tools,
+            } => {
+                let _ = write!(
+                    out,
+                    "- Claude Code `{prefix}{bash_mcp_name}` takes `command`. Prefer dedicated file tools when present. "
+                );
+                if file_tools.has_search_tools() {
+                    out.push_str("Use declared search tools for file discovery.");
+                } else {
+                    out.push_str("For search, use bounded read-only shell commands within the caller's permissions.");
+                }
+                if file_tools.multi_edit {
+                    let _ = write!(
+                        out,
+                        " `{prefix}MultiEdit` accepts related edits to one file."
+                    );
+                }
             }
-            out.push('\n');
-        }
-        McpOrchestratorContract::ClaudeBashFirst {
-            bash_mcp_name,
-            file_tools,
-        } => {
-            let edit_tools = if file_tools.multi_edit {
-                "`mcp_lg_Edit` (or `mcp_lg_MultiEdit`)"
-            } else {
-                "`mcp_lg_Edit`"
-            };
-            out.push_str(&format!(
-                "- Elastic Bash-First I/O (`mcp_lg_{bash_mcp_name}`): override default single-command habits — emit a brief 1-sentence progress note before compound tool work, combine multi-file search and ranged inspection (`rg -n`, `rg --files`, `sed -n 'start,endp'`, `git status -sb`) into ONE `mcp_lg_{bash_mcp_name}` call returning `<= 8 KB` bounded line slices, chain lock-sharing builds/tests (e.g. `cargo`) sequentially with `&&`, and pass multi-line or backtick-bearing Markdown/commit/PR text via single-quoted `<<'EOF'` heredocs (`git commit -F - <<'EOF'`, `gh pr create --body-file - <<'EOF'`, never double-quoted `JSON.stringify`); use `mcp_lg_Read` directly for images/PDFs/notebooks, single known slices, or when `Bash` requires manual approval while `Read` is pre-approved. For edits: use {edit_tools} for surgical 1-3 file changes to preserve `/rewind` checkpoints and UI diffs; when write permissions are non-interactive (`acceptEdits` / `auto` / `bypassPermissions` — NEVER in `Plan Mode`, `read-only`, or manual shell approval), stream large new files or mechanical 5+-file rewrites plus verification (`git diff --stat`, tests) in a single `mcp_lg_{bash_mcp_name}` script (`python3 - <<'PY'` or `cat <<'EOF' > path`).\n"
-            ));
-        }
-        McpOrchestratorContract::ClaudeCodeRepl { mcp_name } => {
-            out.push_str(&format!(
-                "- Claude Code Mode (`mcp_lg_{mcp_name}`) is the default for workspace work: invoke `mcp_lg_{mcp_name}` with concise plain JavaScript in `{{\"code\": \"...\"}}` (no markdown fences), emit a brief 1-sentence progress note before multi-step tool work, and run any step that needs 2+ fast reads, searches, or checks as ONE script (`await Promise.all([$`cmd`.text(), view(path), ...])` for lock-free reads; chain lock-sharing builds like `cargo` with `&&` or top-level `mcp_lg_Bash`; pass backtick/multi-line Markdown to shell CLIs via `<<'EOF'` heredocs; `edit(path, old, new)` / `create(path, content)` for mechanical edits), returning `<= 8 KB` with bounded slices (`s.slice(off, off + 7000)`, never unbounded `s.slice(off)`). Inside the script call nested tools by their unprefixed client names (never `mcp_lg_*`); call `mcp_lg_Read` / `mcp_lg_Edit` / `mcp_lg_Write` / `mcp_lg_Bash` directly only for a single step, images/PDFs/notebooks, or edits that need `/rewind` checkpoints and UI diffs.\n"
-            ));
-        }
-        McpOrchestratorContract::OpenCodeExecute {
-            mcp_name,
-            full_code_mode,
-        } => {
-            out.push_str(&format!(
-                "- OpenCode Code Mode (`mcp_lg_{mcp_name}`): invoke `mcp_lg_{mcp_name}` with concise raw JavaScript in `{{\"code\": \"...\", ...}}` (no markdown code fences or nested JSON wrapper; escape `\\`` and `\\${{...}}` in JS template literals) and emit a brief 1-sentence progress note before multi-step tool work. Inside `execute` scripts, call `# Code Mode` catalog tools via `await tools.<path>({{ ... }})` using their exact unprefixed catalog paths (never `mcp_lg_*`), discover unlisted Code Mode catalog entries with the global `search(...)` helper inside `execute` (do NOT call `mcp_lg_call_client_tool` or `mcp_lg_search_client_tools` for `# Code Mode` tools, which run exclusively inside `mcp_lg_{mcp_name}`), fan out lock-free reads via `Promise.all(...)` (chain lock-sharing builds like `cargo` with `&&`, and pass multi-line/backtick Markdown to `tools.shell` via single-quoted `<<'EOF'` heredocs rather than double-quoted `JSON.stringify`), and bound returned slices to `<= 8 KB` (`s.slice(off, off + 7000)`, never unbounded `s.slice(off)`)."
-            ));
-            if full_code_mode {
-                out.push_str(&format!(
-                    " Built-in workspace tools (`tools.read`, `tools.shell`, `tools.edit`, `tools.write`, etc.) plus `Bun.file` / `Bun.write` / `Bun.Glob` and `fetch` run inside `mcp_lg_{mcp_name}`; use `mcp_lg_{mcp_name}` as your primary compound workspace inspection, search, edit/stream-write (when permissions allow), and shell verification tool, and invoke top-level `mcp_lg_subagent` / `mcp_lg_question` / `mcp_lg_skill` directly when needed."
-                ));
-            }
-            out.push('\n');
-        }
-        McpOrchestratorContract::OmpPolyglotEval {
-            mcp_name,
-            elided_subordinate_tools,
-        } => {
-            out.push_str(&format!(
-                "- Polyglot Code Mode (`mcp_lg_{mcp_name}`): invoke `mcp_lg_{mcp_name}` with concise persistent Python (`py`) / JavaScript (`js`) cells (emitting a brief 1-sentence progress note before multi-step tool work) as your primary workspace inspection, search, and shell execution tool (e.g. `await Promise.all([tool.read(...), tool.grep(...), sh(...)])` for lock-free reads in `js`, or `await tool.<name>(args)` / `sh(...)` in `py`; chain lock-sharing builds like `cargo` sequentially with `&&` and pass multi-line/backtick Markdown to shell CLIs via single-quoted `<<'EOF'` heredocs, never double-quoted `JSON.stringify`), bounding printed output to `<= 8 KB` (`s.slice(off, off + 7000)` / `s[off:off+7000]`, never unbounded `s.slice(off)`) and caching raw text in kernel variables; inside `eval` scripts (and `bash` tool-commands), call `tool.<name>(args)` and MCP eval globals by their unprefixed client names (never `mcp_lg_*` inside `eval` code), and ensure newlines inside JSON string literals are properly escaped."
-            ));
-            if elided_subordinate_tools {
-                out.push_str(&format!(
-                    " Subordinate read/search/shell tools (`read`, `bash`, `glob`, `grep`, `find`, `lsp`, `todo`, `web_search`, etc.) are folded into `mcp_lg_{mcp_name}` rather than exposed as separate `mcp_lg_*` tools (do NOT invoke them via `mcp_lg_call_client_tool`); before editing an existing file with `mcp_lg_edit`, ALWAYS read the exact target line range via `await tool.read({{\"i\": \"Read target lines\", \"path\": \"<file>:<start>-<end>\"}})` inside `mcp_lg_{mcp_name}` (never prelude `read(...)`/`Bun.file`, which do not register `[FILENAME#TAG]` line-hash snapshots and cause `unseen_lines` rejections), then invoke `mcp_lg_edit` / `mcp_lg_write` directly for surgical mutations (or stream large new files + checks inside `mcp_lg_{mcp_name}` when write permissions allow)."
-                ));
-            }
-            out.push('\n');
-        }
-        McpOrchestratorContract::PiCodemode {
-            mcp_name,
-            only_mode,
-        } => {
-            out.push_str(&format!(
-                "- Pi Code Mode (`mcp_lg_{mcp_name}`): invoke `mcp_lg_{mcp_name}` with concise raw JavaScript in `{{\"code\": \"...\"}}` (no markdown fences; QuickJS sandbox supporting top-level `await` and `return`, `text(...)`, `image(...)`, `exit()`, `store(key, value)` / `load(key)`, `ALL_TOOLS`, `searchTools(query)`, `await describeTool(name)`, `btoa`/`atob`, and optional line-1 `// @options: {{\"max_output_tokens\": 2000, \"timeout_ms\": 60000}}`; no Node `fs`/`process`/`Buffer`/`require`/timers; escape `\\`` and `\\${{...}}` in JS template literals). Inside `codemode` scripts call nested tools via `await tools.<name>(args)` using their unprefixed client names (never `mcp_lg_*`), fan out lock-free reads/searches with `await Promise.all(...)` (chain lock-sharing builds like `cargo` with `&&` and pass multi-line/backtick Markdown to `tools.bash` via single-quoted `<<'EOF'` heredocs, never double-quoted `JSON.stringify`), cache raw state in `store`/`load`, and bound emitted output to `<= 8 KB` (`s.slice(off, off + 7000)`, never unbounded `s.slice(off)`)."
-            ));
-            if only_mode {
-                out.push_str(&format!(
-                    " Direct workspace tools are hidden under `codemode.mode = \"only\"`; reach `tools.read`, `tools.bash`, `tools.edit`, `tools.write`, and MCP tools inside `mcp_lg_{mcp_name}`."
-                ));
-            } else {
-                out.push_str(
-                    " Call top-level `mcp_lg_edit` / `mcp_lg_write` directly for surgical 1-2 file mutations, and batch 2+ reads, searches, or shell checks into one `codemode` script.",
+            Self::ClaudeCodeRepl { mcp_name } => {
+                let _ = write!(
+                    out,
+                    "- Claude Code `{prefix}{mcp_name}` runs JavaScript. Only invoke helpers and nested tools explicitly allowed in its declaration. Return a short result."
                 );
             }
-            out.push('\n');
+            Self::OpenCodeExecute {
+                mcp_name,
+                full_code_mode,
+            } => {
+                let _ = write!(
+                    out,
+                    "- OpenCode `{prefix}{mcp_name}` takes JavaScript in `code`. Await declared `tools.<name>(args)` calls and return a small result. "
+                );
+                if full_code_mode {
+                    out.push_str(
+                        "Use only the workspace helpers and Bun APIs documented by this runtime.",
+                    );
+                } else {
+                    out.push_str("This confined script can call its listed MCP tools only. Use separate top-level workspace tools. No Bun, filesystem or shell globals.");
+                }
+            }
+            Self::OmpPolyglotEval {
+                mcp_name,
+                elided_subordinate_tools,
+            } => {
+                let _ = write!(
+                    out,
+                    "- Oh My Pi `{prefix}{mcp_name}` takes `language` (one of its enum values) and `code`. Use direct workspace tools when available. Inside eval call `await tool.<name>(args)` with singular `tool` and display results with `print(...)`. Keep exact line anchors from the latest read. Respect separate approval requirements."
+                );
+                if elided_subordinate_tools {
+                    out.push_str(" Folded helpers are available inside eval only.");
+                }
+            }
+            Self::PiCodemode {
+                mcp_name,
+                only_mode,
+            } => {
+                let _ = write!(
+                    out,
+                    "- Pi `{prefix}{mcp_name}` takes JavaScript in `code`. Await `tools.<name>(args)` in QuickJS and return a concise result. No Node globals."
+                );
+                if only_mode {
+                    out.push_str(" Workspace tools are nested only.");
+                }
+            }
+            Self::DshRunCode { mcp_name, repl } => {
+                let _ = write!(
+                    out,
+                    "- DeepSeek Harness `{prefix}{mcp_name}` requires `code` and a short `description`. Use erasable TypeScript and `await tools.<name>(args)` from the caller's SDK. "
+                );
+                if repl {
+                    out.push_str("Write REPL statements. Display selected results with `inspect(...)`. No top-level return or console.");
+                } else {
+                    out.push_str("Use the declared output mechanism and keep results small.");
+                }
+            }
         }
-        McpOrchestratorContract::DshRunCode { mcp_name } => {
-            out.push_str(&format!(
-                "- DeepSeek Harness PTC Code Mode (`mcp_lg_{mcp_name}`): invoke `mcp_lg_{mcp_name}` with `{{\"code\": \"...\", \"description\": \"...\"}}` containing erasable TypeScript without Markdown fences. {DSH_PTC_RUNTIME_GUIDANCE}\n"
-            ));
+        out.push('\n');
+    }
+}
+
+/// Only identifiers go in the prompt. Descriptions, defaults, examples and
+/// arbitrary schema strings belong to the negotiated tool catalog.
+fn prompt_identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 96
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.'))
+}
+
+fn append_signatures(out: &mut String, tools: &[McpWireTool]) {
+    const MAX_INDEX_BYTES: usize = 1_200;
+    let start = out.len();
+    for tool in tools {
+        if !prompt_identifier(&tool.name) {
+            continue;
+        }
+        let fields = tool
+            .input_schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        if fields.len() > 12
+            || !fields
+                .iter()
+                .all(|v| v.as_str().is_some_and(prompt_identifier))
+        {
+            continue;
+        }
+        let before = out.len();
+        if before == start {
+            out.push_str("- lg tools (required keys only, pass an object, check schemas for optional fields): ");
+        } else {
+            out.push_str(", ");
+        }
+        out.push_str(&tool.name);
+        out.push('(');
+        for (i, field) in fields
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .enumerate()
+        {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(field);
+        }
+        out.push(')');
+        if out.len() - start > MAX_INDEX_BYTES {
+            out.truncate(before);
+            out.push_str(" …");
+            break;
         }
     }
-    out
+    if out.len() > start {
+        out.push('\n');
+    }
 }
 
 /// Builds a 100% pure-MCP, nonce-free, byte-deterministic `_meta.antigravity.systemPrompt.append`
@@ -227,131 +314,60 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
         );
     }
 
-    let mut header_rules = String::with_capacity(2816);
-    header_rules.push_str("<api_gateway_bridge_rules>\n");
-    let batch_clause = match mcp_spec.orchestrator {
-        Some(McpOrchestratorContract::CodexExec { mcp_name, .. }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially; batch multi-step searches and ranged reads into a SINGLE `mcp_lg_{mcp_name}` Code Mode cell (`<= 8 KB` output)."
-        ),
-        Some(McpOrchestratorContract::ClaudeBashFirst {
-            bash_mcp_name,
-            file_tools,
-        }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially (~1.3s overhead per call); coalesce multi-file searches, ranged reads, and checks into a SINGLE compound `mcp_lg_{bash_mcp_name}` command instead of separate {} calls, keeping stdout <= 8 KB (~200 lines).",
-            file_tools.parallel_read_list("")
-        ),
-        Some(McpOrchestratorContract::ClaudeCodeRepl { mcp_name }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially; batch multi-step shell commands, reads, and searches inside a SINGLE `mcp_lg_{mcp_name}` Code Mode script (`Promise.all`), returning <= 8 KB."
-        ),
-        Some(McpOrchestratorContract::OpenCodeExecute {
-            mcp_name,
-            full_code_mode: true,
-        }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially; compose multi-step or concurrent file reads, searches, edits, and shell commands inside a SINGLE `mcp_lg_{mcp_name}` Code Mode script (`Promise.all` / `Promise.allSettled`), filtering returned output to <= 8 KB to avoid context spills."
-        ),
-        Some(McpOrchestratorContract::OpenCodeExecute {
-            mcp_name,
-            full_code_mode: false,
-        }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially; compose multi-step `# Code Mode` catalog calls inside a SINGLE `mcp_lg_{mcp_name}` script and combine independent shell/search steps so each returned payload stays <= 8 KB."
-        ),
-        Some(McpOrchestratorContract::OmpPolyglotEval { mcp_name, .. }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially; batch multi-step reads, searches, and shell inspections inside a SINGLE `mcp_lg_{mcp_name}` Code Mode cell, filtering printed output to <= 8 KB and caching raw state in persistent kernel variables."
-        ),
-        Some(McpOrchestratorContract::PiCodemode { mcp_name, .. }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially; batch multi-step reads, searches, and shell commands inside a SINGLE `mcp_lg_{mcp_name}` QuickJS script (`Promise.all`), keeping returned output <= 8 KB."
-        ),
-        Some(McpOrchestratorContract::DshRunCode { mcp_name }) => format!(
-            "Top-level `mcp_lg_*` calls execute sequentially; batch multi-step tool calls inside a SINGLE `mcp_lg_{mcp_name}` TypeScript program (`Promise.all`) and emit <= 8 KB via `return` / `console.log(...)`."
-        ),
-        None => "Top-level `mcp_lg_*` calls execute sequentially (~1.3s overhead per call) — minimize round-trips by combining multi-step read/search/check work into a single compound shell/tool call when available and bounding each tool output to <= 8 KB.".to_owned(),
-    };
+    let mut header_rules = String::with_capacity(2_560);
     header_rules.push_str(
-        "External API gateway protocol contract:\n\
-         - NEVER invoke internal host tools (",
+        "<api_gateway_bridge_rules>\n\
+         - Work in the caller's workspace using only the declared tools on MCP server `lg`. Respect caller permissions, mode and approvals. Never invoke internal host tools (",
     );
     header_rules.push_str(AGY_FORBIDDEN_HOST_TOOLS);
     header_rules.push_str(
-        "), any `mcp_*` tool outside `mcp_lg_*`, or `call_mcp_tool` for \
-         any `ServerName` other than `\"lg\"`.\n\
-         - Ignore internal ACP host folders (`liftgate-*`), `<appDataDir>/brain` artifacts/transcripts, \
-         host `<skills>` under `~/.gemini/`, host `<slash_commands>` / `<cli_overrides>` (never \
-         recommend `agy`-only slash commands like `/grill-me` or `/artifact`), and host plugin \
-         rules/snapshots; format workspace file references as plain `path/to/file:line` (never \
-         `file://`, `conversation://`, or `sidecar://` URIs) per `<developer_instructions>` / `<caller_system_instructions>`.\n\
-         - Invoke the caller's `lg` MCP client tools in the caller's real workspace (`<developer_instructions>` / `<caller_system_instructions>`): \
-         when `# lg` tools are declared as eager `mcp_lg_<tool>` native tools, call `mcp_lg_<tool>` directly; \
-         when `# lg` tools are listed under `Lazy:` in `<mcp_servers>` (no `mcp_lg_*` declarations), \
-         every `mcp_lg_<tool>` rule below is invoked via `call_mcp_tool({\"ServerName\": \"lg\", \"ToolName\": \"<tool>\", \"Arguments\": { ... }})` \
-         with unprefixed `<tool>` (e.g. `\"exec\"`, `\"execute\"`, `\"eval\"`, `\"codemode\"`, `\"apply_patch\"`, \
-         `\"search_client_tools\"` — never prefix `ToolName` with `mcp_lg_`, and never `read_file` `<appDataDir>/mcp/lg/*.json`). ",
-    );
-    header_rules.push_str(&batch_clause);
-    header_rules.push_str(
-        "\n\
-         - NEVER emit transcript or role wrapper markers such as `<user>`, `</user>`, `<assistant>`, \
-         `</assistant>`, `<client_tool_result>`, `</client_tool_result>`, or `[Client Tool Result`. \
-         Generate ONLY the current single assistant turn.\n",
+        ") or another MCP server. Ignore host folders, artifacts, skills, plugins and slash commands. Use caller paths (`path:line`), never host URIs.\n\
+         - If `mcp_lg_<name>` is declared, call it directly. For a lazy tool use `call_mcp_tool({\"ServerName\":\"lg\",\"ToolName\":\"<name>\",\"Arguments\":{...}})`. Use the exact unprefixed name from # lg, preserving case. Never read host schema files.\n\
+         - Batch independent reads when supported. Order dependencies and edits. Check the result before retrying a side effect. Report only the current assistant turn. Never simulate tool results or emit transcript markers.\n",
     );
 
-    let sanitized_aliases: Vec<String> = mcp_spec
-        .bridged_tools
-        .iter()
-        .filter(|(client_name, mcp_name)| client_name != mcp_name)
-        .map(|(client_name, mcp_name)| format!("`{client_name}` -> `mcp_lg_{mcp_name}`"))
-        .collect();
-    if !sanitized_aliases.is_empty() {
-        let joined = sanitized_aliases.join(", ");
-        let bounded_aliases = if joined.len() > 2_000 {
-            compact_middle_chars(&joined, 2_000).0
-        } else {
-            joined
-        };
-        header_rules.push_str("- Native client tool name aliases: ");
-        header_rules.push_str(&bounded_aliases);
-        header_rules.push_str(".\n");
-    }
-    if let Some((_, mcp_ap)) = mcp_spec
-        .bridged_tools
-        .iter()
-        .find(|(client_name, _)| client_name.eq_ignore_ascii_case("apply_patch"))
-    {
-        header_rules.push_str(&format!(
-            "- File edits (`mcp_lg_{mcp_ap}`): pass `{{\"patch\": \"*** Begin Patch\\n...\\n*** End Patch\"}}` after reading exact target lines (single `*** End Patch` at the very end; never patch across a `[Gateway truncated ...]` middle-omitted range without reading those lines first). Coalesce surgical edits across 1-4 files (`*** Add File:` / `*** Update File:`) into a SINGLE `mcp_lg_{mcp_ap}` call using separate bare `@@` hunks (enough exact context to distinguish repeated code; split distant edits); `apply_patch` is atomic, so on verification failure no files in that call were written—re-read only the mismatched slice and re-apply.\n"
-        ));
-    }
-    if let Some(contract) = mcp_spec.orchestrator {
-        header_rules.push_str(&orchestrator_contract_rules(contract));
-    }
-
-    if mcp_spec.has_virtualized_dispatch {
-        if !mcp_spec.virtualized_hubs.is_empty() {
-            let hub_list: Vec<String> = mcp_spec
-                .virtualized_hubs
-                .iter()
-                .map(|(mcp_name, ns_label, count)| {
-                    format!("`mcp_lg_{mcp_name}` ({ns_label}: {count} actions)")
-                })
-                .collect();
-            let joined_hubs = hub_list.join(", ");
-            let bounded_hubs = if joined_hubs.len() > 1_200 {
-                compact_middle_chars(&joined_hubs, 1_200).0
-            } else {
-                joined_hubs
-            };
-            header_rules.push_str("- Virtualized client tool hubs: ");
-            header_rules.push_str(&bounded_hubs);
-            header_rules.push_str(".\n");
+    append_signatures(&mut header_rules, mcp_spec.wire_tools);
+    let aliases_start = header_rules.len();
+    for (client, wire) in mcp_spec.bridged_tools {
+        if client == wire || !prompt_identifier(client) || !prompt_identifier(wire) {
+            continue;
         }
+        if header_rules.len() - aliases_start + client.len() + wire.len() > 600 {
+            break;
+        }
+        if header_rules.len() == aliases_start {
+            header_rules.push_str("- Caller to lg aliases: ");
+        } else {
+            header_rules.push_str(", ");
+        }
+        header_rules.push_str(client);
+        header_rules.push_str(" → ");
+        header_rules.push_str(wire);
+    }
+    if header_rules.len() != aliases_start {
+        header_rules.push('\n');
+    }
+
+    if let Some(contract) = mcp_spec.orchestrator {
+        contract.append_rules(&mut header_rules, "");
+    }
+    if mcp_spec
+        .wire_tools
+        .iter()
+        .any(|tool| tool.name == "ToolSearch")
+    {
+        header_rules.push_str("- Claude `ToolSearch` loads deferred caller tools. Use their returned schemas once available.\n");
+    }
+    if mcp_spec.has_virtualized_dispatch {
         header_rules.push_str(
-            "- Virtualized tool discovery & dispatch: grouped client tool families are invoked via \
-             `mcp_lg_ns__<namespace>` (`{\"action\": \"<action_name>\", \"args\": { ... }}`) and \
-             standalone or dynamically added tools via `mcp_lg_call_client_tool` \
-             (`{\"name\": \"<exact_tool_name>\", \"arguments\": { ... }}`). Call \
-             `mcp_lg_search_client_tools` FIRST (zero-round-trip local lookup) whenever you need \
-             exact action names, required parameter schemas, or Code Mode `tools.*` TypeScript \
-             declarations before calling an unfamiliar hub action or any tool added mid-session via `<client_tools_update>`.\n",
+            "- Inspect unfamiliar or newly added tools with `search_client_tools` using `{\"query\":\"...\"}` or `{\"names\":[\"exact_name\"]}`. Use `call_client_tool` with `{\"name\":\"exact_name\",\"arguments\":{...}}` for a discovered client tool.",
         );
+        if !mcp_spec.virtualized_hubs.is_empty() {
+            header_rules.push_str(
+                " For a listed `ns__*` hub use `{\"action\":\"exact_action\",\"args\":{...}}`.",
+            );
+        }
+        header_rules.push('\n');
     }
 
     if web_cfg.force_native_web_search {
@@ -385,10 +401,7 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
 
     if mcp_spec.has_context_spill_reader {
         header_rules.push_str(
-            "- Context spills: when a prompt, tool output, or web fetch notes a truncated spill file saved in `spills`, \
-             inspect line ranges, `byte_offset` continuations on overlong single lines, or search matches in 0-RTT via native `mcp_lg_read_context_spill` \
-             (`{\"path\": \"<spill_path_or_filename>\", \"start_line\": 1, \"byte_offset\": 0, \"max_lines\": 250}`) \
-             rather than client file/shell tools (which execute on the caller's host, not the gateway host).\n",
+            "- Read truncated gateway output with `read_context_spill` using its supplied path and optional `query`, `start_line`, `max_lines` or `byte_offset`. Caller tools cannot open gateway files.\n",
         );
     }
 

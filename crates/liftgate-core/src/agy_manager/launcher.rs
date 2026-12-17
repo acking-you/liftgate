@@ -256,6 +256,22 @@ pub struct AgyCapturedOutput {
     pub binary_path: PathBuf,
 }
 
+fn check_agy_command(argv: &[OsString]) -> Result<(), CliError> {
+    let policy = liftgate_resource_budget::limits();
+    if (!policy.agy_usage
+        && argv
+            .first()
+            .is_some_and(|arg| arg == "usage" || arg == "models"))
+        || (!policy.process_per_session
+            && argv
+                .iter()
+                .any(|arg| arg == "--process-per-session" || arg == "--process-per-session=true"))
+    {
+        return Err(CliError::AgyMultiProcess);
+    }
+    Ok(())
+}
+
 pub async fn run_agy_captured(
     state_paths: &StatePaths,
     explicit_agy_bin: Option<PathBuf>,
@@ -269,6 +285,9 @@ pub async fn run_agy_captured(
     let agy_bin = resolve_effective_agy_bin(explicit_agy_bin, &settings)
         .ok_or(CliError::AgyBinaryNotFound)?;
 
+    check_agy_command(argv)?;
+    let _slot =
+        liftgate_resource_budget::WorkerPermit::acquire().map_err(|_| CliError::AgyMemoryBusy)?;
     let mut cmd = Command::new(&agy_bin);
     cmd.args(argv)
         .stdin(Stdio::null())
@@ -308,28 +327,21 @@ pub async fn execute_agy_auto_update(
     state_paths: &StatePaths,
     args: &AgyAutoUpdateArgs,
 ) -> Result<AgyAutoUpdateOutcome, CliError> {
-    let mut settings = state_paths.read_settings()?;
-    let previous = settings.agy_auto_update;
-    let mutated = match args.mode {
-        AutoUpdateToggle::Status => false,
-        AutoUpdateToggle::On => {
-            settings.agy_auto_update = true;
-            true
-        }
-        AutoUpdateToggle::Off => {
-            settings.agy_auto_update = false;
-            true
-        }
+    let mutated = !matches!(args.mode, AutoUpdateToggle::Status);
+    let mut changed = false;
+    let settings = if mutated {
+        state_paths.update_settings(|s| {
+            let enable = matches!(args.mode, AutoUpdateToggle::On);
+            changed = s.agy_auto_update != enable;
+            s.agy_auto_update = enable;
+            Ok(())
+        })?
+    } else {
+        state_paths.read_settings()?
     };
-
-    if mutated {
-        state_paths.write_settings(&settings)?;
-    }
-
     let mut daemon_restarted = false;
-    if mutated
+    if changed
         && !args.no_restart
-        && previous != settings.agy_auto_update
         && let Some(d) = state_paths.read_daemon()?
         && daemon::is_pid_alive(d.pid)
     {
@@ -356,11 +368,38 @@ pub async fn run_agy_passthrough(
         state_paths.resolve_effective_default_proxy(env_proxy.as_deref(), &settings)?;
     let agy_bin = resolve_effective_agy_bin(explicit_agy_bin, &settings)
         .ok_or(CliError::AgyBinaryNotFound)?;
+    if !liftgate_resource_budget::limits().agy_usage && matches!(argv, [arg] if arg == "models") {
+        let models =
+            probe::small_host_models(state_paths, &agy_bin, effective_proxy.as_ref()).await?;
+        if models.is_empty() {
+            return Err(CliError::AgyUsageNoAnswer);
+        }
+        for model in models {
+            println!("{}\t{}", model.model_id, model.name);
+        }
+        return Ok(0);
+    }
     spawn_interactive_agy(&agy_bin, argv, effective_proxy.as_ref()).await
 }
 
-/// Runs `agy` in this terminal, in `home` when given (made ready first) or else in the user's
-/// own state.
+/// Ask only this installation's running local daemon to release an idle
+/// worker before the terminal takes the Linux user-wide process slot.
+pub async fn prepare_local_agy_login(paths: &StatePaths) -> Result<(), CliError> {
+    if liftgate_resource_budget::limits().max_workers > 0
+        && let Some(daemon) = paths.read_daemon()?
+        && daemon.listen.ip().is_loopback()
+        && !daemon.shutdown_token.is_empty()
+        && !daemon.phase.is_starting()
+        && daemon::registration::owns_process(paths, &daemon)?
+    {
+        GatewayClient::new(daemon.listen, None)
+            .prepare_agy_login(&daemon.shutdown_token)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Runs `agy` in this terminal with the user's own state.
 pub async fn spawn_interactive_agy(
     agy_bin: &Path,
     argv: &[OsString],
@@ -403,6 +442,9 @@ pub async fn run_interactive_agy(
     if let Some(home) = home {
         prepare_agy_home(home).await?;
     }
+    check_agy_command(argv)?;
+    let _slot =
+        liftgate_resource_budget::WorkerPermit::acquire().map_err(|_| CliError::AgyMemoryBusy)?;
     let mut cmd = Command::new(agy_bin);
     cmd.args(argv)
         .stdin(Stdio::inherit())

@@ -1,57 +1,8 @@
 use super::*;
 
-#[derive(Debug, Error)]
-pub(super) enum CachePersistError {
-    #[error("failed to create cache telemetry directory `{}`", path.display())]
-    CreateDir {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-
-    #[error("failed to serialize cache telemetry state `{}`", path.display())]
-    Serialize {
-        path: PathBuf,
-        #[source]
-        source: serde_json::Error,
-    },
-
-    #[error("failed to write temporary cache telemetry file `{}`", path.display())]
-    WriteTemp {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-
-    #[error("failed to atomically persist cache telemetry file `{}`", path.display())]
-    Rename {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-}
-
-struct TempUnlinkGuard {
-    pub(super) path: Option<PathBuf>,
-}
-
-impl TempUnlinkGuard {
-    pub(super) fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn disarm(&mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for TempUnlinkGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.path.take() {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
+use liftgate_state_file::{
+    StateFileError, create_private_dir_all, write_compact_json_private, write_private,
+};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(super) struct PersistedCacheTelemetryFile {
@@ -88,7 +39,7 @@ pub(super) struct PersistedCacheTelemetryFile {
     #[serde(default)]
     pub(super) auxiliary_prompt_tokens: u64,
     #[serde(default)]
-    pub(super) low_cache_records: VecDeque<LowCacheHitRecord>,
+    pub(super) low_cache_records: VecDeque<Arc<LowCacheHitRecord>>,
     #[serde(flatten)]
     extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -102,6 +53,7 @@ pub(super) struct CacheTelemetryStore {
     pub(super) capture_request_details: bool,
     pub(super) revision: u64,
     persist_seq: u64,
+    pub(super) pending_snapshot: crate::scheduler::PendingSnapshot,
     pub(super) file_state: PersistedCacheTelemetryFile,
 }
 
@@ -138,6 +90,7 @@ impl CacheTelemetryStore {
             capture_request_details: config.capture_request_details,
             revision: 1,
             persist_seq: 0,
+            pending_snapshot: Default::default(),
             file_state,
         }
     }
@@ -184,6 +137,7 @@ impl CacheTelemetryStore {
         &mut self,
         now_ms: u64,
     ) -> Option<(PathBuf, u64, PersistedCacheTelemetryFile)> {
+        self.pending_snapshot.take();
         let path = self.persist_path.clone()?;
         self.persist_seq = self.persist_seq.saturating_add(1);
         self.file_state.version = PERSISTED_CACHE_SCHEMA_VERSION;
@@ -196,9 +150,9 @@ impl CacheTelemetryStore {
 }
 
 pub(super) fn trim_records_to_cap(
-    records: &mut VecDeque<LowCacheHitRecord>,
+    records: &mut VecDeque<Arc<LowCacheHitRecord>>,
     max_records: usize,
-) -> Vec<LowCacheHitRecord> {
+) -> Vec<Arc<LowCacheHitRecord>> {
     let mut evicted = Vec::new();
     while records.len() > max_records {
         if let Some(old) = records.pop_front() {
@@ -236,77 +190,32 @@ fn load_persisted_cache_file(path: &Path) -> Option<PersistedCacheTelemetryFile>
     }
 }
 
-pub(super) fn write_bytes_atomic_private(
-    target: &Path,
-    bytes: &[u8],
-) -> Result<(), CachePersistError> {
-    if let Some(parent) = target.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|source| CachePersistError::CreateDir {
-            path: parent.to_path_buf(),
-            source,
-        })?;
+fn prepare_telemetry_dir(target: &Path) -> Result<(), StateFileError> {
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        create_private_dir_all(parent)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
         }
     }
-
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("cache-telemetry.json");
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", Uuid::new_v4().simple()));
-    let mut temp_guard = TempUnlinkGuard::new(tmp_path.clone());
-
-    let mut opts = OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-
-    let mut file = opts
-        .open(&tmp_path)
-        .map_err(|source| CachePersistError::WriteTemp {
-            path: tmp_path.clone(),
-            source,
-        })?;
-    file.write_all(bytes)
-        .map_err(|source| CachePersistError::WriteTemp {
-            path: tmp_path.clone(),
-            source,
-        })?;
-    file.sync_all()
-        .map_err(|source| CachePersistError::WriteTemp {
-            path: tmp_path.clone(),
-            source,
-        })?;
-    drop(file);
-
-    fs::rename(&tmp_path, target).map_err(|source| CachePersistError::Rename {
-        path: target.to_path_buf(),
-        source,
-    })?;
-    temp_guard.disarm();
     Ok(())
+}
+
+pub(super) fn write_bytes_atomic_private(
+    target: &Path,
+    bytes: &[u8],
+) -> Result<(), StateFileError> {
+    prepare_telemetry_dir(target)?;
+    write_private(target, bytes)
 }
 
 pub(super) fn persist_cache_file_atomic(
     target: &Path,
     payload: &PersistedCacheTelemetryFile,
-) -> Result<(), CachePersistError> {
-    let mut json =
-        serde_json::to_vec_pretty(payload).map_err(|source| CachePersistError::Serialize {
-            path: target.to_path_buf(),
-            source,
-        })?;
-    json.push(b'\n');
-    write_bytes_atomic_private(target, &json)
+) -> Result<(), StateFileError> {
+    prepare_telemetry_dir(target)?;
+    write_compact_json_private(target, payload)
 }
 
 /// Atomically updates a single boolean field inside `settings.json` (creating the file if absent)
@@ -316,42 +225,29 @@ pub fn sync_settings_json_bool_field(settings_path: &Path, key: &str, value: boo
     sync_settings_json_fields(settings_path, &[(key, serde_json::Value::from(value))]);
 }
 
+fn persist_settings_fields(path: &Path, fields: &[(&str, serde_json::Value)]) -> bool {
+    use liftgate_state_file::{StateFileError, update_json_private};
+    let result = update_json_private::<serde_json::Map<String, serde_json::Value>, StateFileError>(
+        path,
+        |map| {
+            for (key, value) in fields {
+                map.insert((*key).to_owned(), value.clone());
+            }
+            Ok(())
+        },
+    );
+    if let Err(error) = result {
+        tracing::warn!(path = %path.display(), ?error, "failed to persist runtime settings");
+        return false;
+    }
+    true
+}
+
 /// Atomically sets `fields` inside `settings.json` (creating the file if absent) while preserving
 /// all other keys, and mirrors them into a sibling `daemon.json` owned by this process.
 pub fn sync_settings_json_fields(settings_path: &Path, fields: &[(&str, serde_json::Value)]) {
-    let mut map: serde_json::Map<String, serde_json::Value> = match fs::read(settings_path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(err) => {
-            tracing::warn!(
-                path = %settings_path.display(),
-                error = ?err,
-                "failed to read settings.json while syncing runtime settings"
-            );
-            return;
-        }
-    };
-    for (key, value) in fields {
-        map.insert((*key).to_owned(), value.clone());
-    }
-    match serde_json::to_vec_pretty(&map) {
-        Ok(mut json) => {
-            json.push(b'\n');
-            if let Err(err) = write_bytes_atomic_private(settings_path, &json) {
-                tracing::warn!(
-                    path = %settings_path.display(),
-                    error = ?err,
-                    "failed to persist updated runtime settings to settings.json"
-                );
-            }
-        }
-        Err(err) => {
-            tracing::warn!(
-                path = %settings_path.display(),
-                error = ?err,
-                "failed to serialize updated settings.json"
-            );
-        }
+    if !persist_settings_fields(settings_path, fields) {
+        return;
     }
 
     if let Some(parent) = settings_path.parent() {
@@ -396,49 +292,20 @@ pub(super) fn sync_settings_json_cache_fields(
     low_cache_threshold_bps: CacheHitThresholdBps,
     capture_request_details: bool,
 ) {
-    let mut map: serde_json::Map<String, serde_json::Value> = match fs::read(settings_path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(err) => {
-            tracing::warn!(
-                path = %settings_path.display(),
-                error = ?err,
-                "failed to read settings.json while syncing cache telemetry config"
-            );
-            return;
-        }
-    };
-    map.insert(
-        "max_low_cache_records".to_owned(),
-        serde_json::Value::from(max_low_cache_records.get()),
+    persist_settings_fields(
+        settings_path,
+        &[
+            ("max_low_cache_records", max_low_cache_records.get().into()),
+            (
+                "low_cache_threshold_bps",
+                low_cache_threshold_bps.get().into(),
+            ),
+            (
+                "capture_low_cache_request_details",
+                capture_request_details.into(),
+            ),
+        ],
     );
-    map.insert(
-        "low_cache_threshold_bps".to_owned(),
-        serde_json::Value::from(low_cache_threshold_bps.get()),
-    );
-    map.insert(
-        "capture_low_cache_request_details".to_owned(),
-        serde_json::Value::from(capture_request_details),
-    );
-    match serde_json::to_vec_pretty(&map) {
-        Ok(mut json) => {
-            json.push(b'\n');
-            if let Err(err) = write_bytes_atomic_private(settings_path, &json) {
-                tracing::warn!(
-                    path = %settings_path.display(),
-                    error = ?err,
-                    "failed to persist updated cache config to settings.json"
-                );
-            }
-        }
-        Err(err) => {
-            tracing::warn!(
-                path = %settings_path.display(),
-                error = ?err,
-                "failed to serialize updated settings.json"
-            );
-        }
-    }
 }
 
 /// Serializes cumulative ledger snapshots off the async runtime, holding one pending snapshot.

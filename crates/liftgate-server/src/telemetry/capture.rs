@@ -445,7 +445,7 @@ pub(super) fn load_full_payload_for_record(
     serde_json::from_slice(&bytes).ok()
 }
 
-pub(super) fn remove_payload_files(payload_dir: Option<&Path>, records: &[LowCacheHitRecord]) {
+pub(super) fn remove_payload_files(payload_dir: Option<&Path>, records: &[Arc<LowCacheHitRecord>]) {
     let Some(dir) = payload_dir else {
         return;
     };
@@ -473,7 +473,7 @@ pub(super) fn clear_payload_directory(payload_dir: Option<&Path>) {
 
 pub(super) fn prune_orphan_payload_files(
     payload_dir: Option<&Path>,
-    retained_records: &VecDeque<LowCacheHitRecord>,
+    retained_records: &VecDeque<Arc<LowCacheHitRecord>>,
 ) {
     let Some(dir) = payload_dir else {
         return;

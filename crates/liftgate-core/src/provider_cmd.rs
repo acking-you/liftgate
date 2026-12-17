@@ -30,7 +30,7 @@ use crate::cli::{
 };
 use crate::client::GatewayClient;
 use crate::daemon::{is_pid_alive, resolve_client_api_key};
-use crate::error::{CliError, GatewayTransportError};
+use crate::error::CliError;
 use crate::state::{
     EffectiveTargetMode, ProxyArg, StatePaths, parse_proxy_arg, resolve_effective_agy_bin,
     resolve_effective_target_mode,
@@ -240,9 +240,17 @@ impl GatewayLink {
 
     /// Hot-reloads `providers.json` / `credentials.json` into a running local gateway.
     pub(crate) async fn sync_local_change(&self) -> GatewaySync {
+        self.sync_providers(None).await
+    }
+
+    async fn sync_providers(&self, signed_in: Option<&ProviderId>) -> GatewaySync {
         match self {
             Self::Local(c) => {
-                if c.reload_providers().await.is_ok() {
+                let reload = match signed_in {
+                    Some(id) => c.reload_signed_in(id).await.map(drop),
+                    None => c.reload_providers().await,
+                };
+                if reload.is_ok() {
                     GatewaySync::Reloaded
                 } else {
                     GatewaySync::ReloadFailed
@@ -310,14 +318,10 @@ pub async fn gateway_link(state_paths: &StatePaths) -> Result<GatewayLink, CliEr
     match resolve_effective_target_mode(None, None, None, &settings)? {
         EffectiveTargetMode::Remote { endpoint, api_key } => {
             let client = GatewayClient::from_endpoint(endpoint, api_key);
-            if client.check_health(Duration::from_secs(3)).await {
-                Ok(GatewayLink::Remote(client))
-            } else {
-                Err(CliError::GatewayUnreachable {
-                    url: format!("{}/healthz", client.base_url()),
-                    source: GatewayTransportError::NotRunning,
-                })
-            }
+            client
+                .require_health(crate::client::DEFAULT_TIMEOUT)
+                .await?;
+            Ok(GatewayLink::Remote(client))
         }
         EffectiveTargetMode::Local { explicit_listen } => {
             let daemon = state_paths.read_daemon().ok().flatten();

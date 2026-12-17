@@ -41,87 +41,151 @@ standard `/v1/responses` and `/v1/messages` HTTP + SSE streams:
     sub-requests route to ephemeral Flash sessions without evicting your active
     coding session.
 
-## 1. Start Liftgate on the remote server
+## 1. Start the gateway and sign in
 
-Install `lg` and sign in to `agy` once on the remote host:
+Install [the same version of `lg`](../README.md#quick-start) on the server and
+on the computer that runs the harness. Only the server needs the provider CLI.
+Choose one of these setups.
 
-```bash
-# Install lg + liftgate
-curl -fsSL https://raw.githubusercontent.com/acking-you/liftgate/main/scripts/install.sh | sh
+| Where you use it | Gateway setup | How you connect |
+| --- | --- | --- |
+| Same computer | `lg up --open` | `lg cx` or `lg cc`. No key by default. |
+| Private tunnel | `lg up` plus [pb-mapper](https://github.com/acking-you/pb-mapper) | Open the mapped loopback port. Anyone with access has local privileges. |
+| Public IP or domain | `lg up --web-origin https://192.0.2.7` plus a TLS proxy | Open `https://192.0.2.7/` or run `lg remote add sg 192.0.2.7`. |
 
-# Install official agy CLI and sign in
-lg agy install
-lg agy login
+For Antigravity, run `lg agy install` on the server. In the dashboard, open
+**Providers**, choose the instance, and select **Sign in**. Complete the
+provider's own authorization and return any requested code to that sign-in
+form. The machine key signs you into Liftgate. Provider sign-in is separate.
+`lg agy login` remains available from the server terminal.
 
-# Optional: if the remote host needs an outbound proxy to reach Google Antigravity
-# lg proxy http://127.0.0.1:7890
+### Public IP or domain
+
+The examples use the documentation address `192.0.2.7`. Replace it everywhere.
+Obtain a publicly trusted TLS certificate covering the IP address or DNS name
+and arrange renewal and a proxy reload. A domain is optional.
+
+1. Keep both Liftgate listeners on loopback. Run the following as the account
+   that owns the gateway, or configure the [systemd example](../packaging/remote/liftgate.service)
+   with your account, paths and origin. Use only one service manager.
+
+   ```sh
+   lg up --listen 127.0.0.1:8787 --ui-listen 127.0.0.1:8788 --web-origin https://192.0.2.7
+   lg web key
+   ```
+
+2. Use the [nginx example](../packaging/remote/liftgate.nginx.conf) in the
+   `http` context. Replace the certificate paths, test with `nginx -t`, then
+   reload nginx. Forward HTTPS to **127.0.0.1:8788**. Set the exact external
+   Host and `X-Forwarded-Proto: https`, overwrite forwarded headers and leave
+   streaming unbuffered. Only TCP 443 needs external access for this service.
+   Never forward 8787 publicly. It includes local management operations.
+3. Check that `/api/web/session` reports `remote` and that an anonymous
+   `GET /v1/models` returns `401`. Open the HTTPS address, enter the key shown
+   by `lg web key` in your own terminal, and optionally trust this browser for
+   30 days. An ordinary session uses a session cookie with a 12-hour server
+   limit. Manage browsers and paired terminals in **Devices**.
+
+Keep the gateway's state directory private and unique to this installation.
+The gateway generates a random machine key there. Do not put it in a URL,
+command argument, shell history, configuration snippet, chat or harness.
+To replace a lost key, stop the gateway, run `lg web rotate-key` as its owner,
+start it again with the same options and run `lg web key`. This revokes all
+browsers and paired terminals. To disable public access, remove the proxy
+mapping and firewall rule and use `lg restart --local` or change the service
+unit before restarting it.
+
+### Private access through pb-mapper
+
+Keep both ends of the mapping on loopback. Give each end a scoped
+`MSG_HEADER_KEY` for just this service and its role. The service name passed to
+`--key` is not a credential. Enable encrypted relay data with `--codec`.
+
+```sh
+# Gateway host
+lg up
+pb-mapper register tcp --key liftgate --addr 127.0.0.1:8787 --server relay.example.com:7666 --codec
+
+# Harness host, in a separate terminal
+pb-mapper connect tcp --key liftgate --addr 127.0.0.1:18787 --server relay.example.com:7666
 ```
 
-By default `liftgate` binds to `127.0.0.1:8787`. On a remote server, bind
-`--listen` to a private Tailscale/LAN interface (recommended) or `0.0.0.0:8787`,
-and require `--api-key` (which protects `/v1/*`, `/claude-desktop/*`, and
-`/api/telemetry/*`):
+Open `http://127.0.0.1:18787/` and verify the tunnel before using
+`lg cx --port 18787`. For a tunnel that may be offline, use
+`lg cx --remote 127.0.0.1:18787` to require an existing gateway. A local
+`--port` can start a local daemon if the port is free.
 
-```bash
-# Background daemon (recommended: bind to your Tailscale/WireGuard/LAN IP or 0.0.0.0)
-lg up --listen 0.0.0.0:8787 --api-key "<YOUR_API_KEY>"
+## 2. Use local harnesses with saved gateways
 
-# Or run in the foreground (e.g. inside systemd, tmux, or Docker)
-liftgate serve --listen 0.0.0.0:8787 --api-key "<YOUR_API_KEY>"
+See [Local tools with a remote model](harness-tools.md) for supported modes, tool arguments and approvals.
+
+```sh
+lg remote add sg 192.0.2.7          # pair once and make sg the default
+lg cx                               # launch Codex locally against sg
+lg remote add lab https://lab.example.com
+lg remote list                      # no connection or secrets
+lg cc --remote sg                   # one launch, default stays lab
+lg remote use sg                    # shorthand: lg remote sg
+lg web --remote sg                  # opens the dashboard for browser sign-in
+lg cx --port 8787                   # use a local gateway for this launch
+lg remote local                     # keep all profiles and return to local
+lg remote remove lab                # revoke this device on lab and forget it
 ```
 
-Verify from your local machine (replace `100.64.0.10:8787` below with your
-remote host and port):
+You can start with `lg cc --remote 192.0.2.7`. The hidden prompt pairs the
+terminal and saves the endpoint for reuse without changing the default.
+`lg remote 192.0.2.7` selects it, and `lg remote add sg 192.0.2.7` names it.
+The `--mcp` bridge stays with its original gateway even when the default changes.
+You can save up to 64 gateways. Each address has one entry. Giving an existing
+address a new name keeps its pairing. Names must be unique and cannot be local
+ports or commands such as `use`, `list` or `remove`.
 
-```bash
-curl -fsS http://100.64.0.10:8787/healthz
-curl -fsS -H "Authorization: Bearer <YOUR_API_KEY>" http://100.64.0.10:8787/v1/models
-```
+Use `--key-stdin` on `lg remote` for first pairing from a secure input stream.
+Only the revocable device credential is saved in private settings. Each scheme,
+host and port has its own credential. Use `lg remote use sg` to pair again
+after revocation. Removing the active profile switches to local. An offline
+`remote remove NAME --no-verify` only forgets the local copy. Revoke it in
+**Devices** as well.
 
-## 2. Option A: Simplified local setup with `lg` (recommended)
+A bare remote IP or name and port 443 use HTTPS. Include `https://` for
+nonstandard TLS ports. Digits alone mean a local port. Explicit HTTP and
+legacy `host:port` other than 443 still work on private networks. Explicit
+`--port` or `--remote` overrides `AGY_REMOTE`, then `LIFTGATE_REMOTE`, then the
+saved target. Unset any environment override to follow the saved target.
 
-Install **only** the `lg` binary on your local machine — **no local `agy`
-binary, no Google login, and no local gateway daemon are needed**. `lg` fetches
-the live model catalog from the remote server, calibrates per-model context and
-compaction limits, enables Code Mode, and adds the remote host to `NO_PROXY`
-automatically.
+### Small Linux hosts
 
-### Zero-pollution launchers (`lg remote` + `lg cx` / `omp` / `pi` / `dsh` / `cc` / `oc`)
+With at most 768 MiB of physical memory or a cgroup v2 limit this small,
+Liftgate starts a single Antigravity worker on demand. The panel shows
+**Standby** when the worker is parked. Idle sessions become eligible for cleanup
+after 90 seconds. Suspended tool exchanges stay pinned. One overlapping turn
+can wait up to eight seconds. Excess load returns `503`. Turn bodies are capped
+at 4 MiB, the ACP line limit at 12 MiB and stored responses at 16.
 
-Save the remote target once in `~/.liftgate/settings.json`:
+Use `lg models` for the catalog. **Usage → Plan quota** and `lg quota --remote sg`
+read the instance's allowance on demand through its existing ACP process.
+Add `--cache-only` to read saved quota without starting a worker. A remote
+quota read goes straight to the quota endpoint. A harness uses the remote
+gateway's active provider and default model unless you pass `--provider` or
+`--model`. Switching gateways checks the authenticated launch defaults without
+waking an idle provider.
 
-```bash
-# Save remote endpoint and API key (verifies /healthz automatically)
-lg remote http://100.64.0.10:8787 --api-key "<YOUR_API_KEY>"
+The small preset skips standalone usage processes, per-session processes and
+periodic prefetching. Direct invocations of the standalone `agy` binary
+are outside Liftgate's controls. Override detection with
+`LIFTGATE_LOW_MEMORY=1` or `0` before startup. The
+[systemd example](../packaging/remote/liftgate.service) sets a hard limit of
+52% of host RAM for the gateway and its children and disables automatic updates.
+Use an absolute cap for shared hosts. Check `lg resources`, or edit individual
+limits under **Session pool → Pool settings → Resource limits**. When the service
+is idle, run `sudo systemctl restart liftgate` to apply staged changes.
+See [resource settings](resources.md) for units and defaults.
 
-# Launch any coding agent in your local repo against the remote gateway
-lg cx        # OpenAI Codex CLI (lg cxa for Codex App GUI)
-lg omp       # Oh My Pi
-lg pi        # Pi (QuickJS codemode)
-lg dsh       # DeepSeek Harness (web profile + PTC run_code)
-lg cc        # Claude Code (lg cd for Claude Desktop GUI)
-lg oc        # OpenCode
+## 3. Legacy private API-key gateways
 
-# Inspect remote status, switch default models, or open the live TUI remotely
-lg st
-lg m -i
-lg top
-```
-
-Useful one-off overrides and reset commands:
-
-```bash
-# One-off remote session without changing saved settings
-lg cx --remote 100.64.0.10:8787 --api-key "<YOUR_API_KEY>"
-
-# Or via environment variables
-export AGY_REMOTE="http://100.64.0.10:8787"
-export AGY_GATEWAY_API_KEY="<YOUR_API_KEY>"
-lg omp
-
-# Switch back to a local managed daemon anytime
-lg remote local
-```
+The manual examples below are for a separate gateway on a trusted private
+network protected by its own API key. Use the launchers above for paired
+HTTPS gateways. `lg config` will not export device credentials to shared files.
 
 ### Sync persistent config files (`lg config`)
 
@@ -136,7 +200,7 @@ files:
 export AGY_GATEWAY_API_KEY="<YOUR_API_KEY>"
 
 # Sync all six harnesses globally against the saved `lg remote` target (or pass --remote)
-lg config --global --remote http://100.64.0.10:8787 --api-key "<YOUR_API_KEY>"
+lg config --global --remote http://100.64.0.10:8787
 
 # Or sync individual harnesses:
 lg config codex --global
@@ -152,14 +216,14 @@ exported variable. Project-local `lg config pi` / `lg config dsh` files only
 reference `LIFTGATE_PI_API_KEY` / `LIFTGATE_DSH_API_KEY`; export it in the shell
 that launches the harness.
 
-## 3. Option B: Manual copy-paste setup (no local `lg` required)
+### Manual setup for a private API-key gateway
 
 If you do not want to install `lg` on your local machine, copy the configuration
 for your harness below. Replace:
 
 - `http://100.64.0.10:8787` (or `https://lg.example.com` behind an HTTPS reverse proxy) with your remote gateway URL
 - `100.64.0.10` in `NO_PROXY` with your remote IP or domain so local HTTP proxies do not intercept gateway traffic
-- `<YOUR_API_KEY>` with your gateway `--api-key` (or `local-agy` if running on a trusted network without `--api-key`)
+- `<YOUR_API_KEY>` with the private gateway API key. Keep the machine key and device credentials out of these files.
 
 ---
 
@@ -540,13 +604,13 @@ pi
   config:
     provider: agy
     model: gemini-4-carbon-high
-- id: tool-executor-native
+- id: tool-registry-native
   disabled: true
-- id: tool-executor-ptc
+- id: tool-registry-ptc
   disabled: false
 ```
 
-The two `tool-executor-*` entries switch DSH to the PTC TypeScript `run_code` executor; drop
+Liftgate also emits `tool-executor-*` rows for older profiles. The two `tool-registry-*` entries switch DSH to the PTC TypeScript `run_code` executor; drop
 them to keep DSH's native tool registry. The selected DSH profile must include
 the `llm-pi-ai` adapter, as the published profiles do.
 
@@ -564,19 +628,6 @@ dsh --profile web --patch .dsh/liftgate.patch.yml
   Passing `--no-mcp-tool-bridge` falls back to XML-only tool routing and removes
   `mcp_lg_read_context_spill`, which prevents remote sessions from reading
   truncated spill files stored in the remote host's `~/.liftgate/spills/`.
-- **`lg remote` / `--remote` uses plain HTTP (`http://<host>:<port>`)**:
-  Liftgate's built-in CLI control client speaks HTTP/1.1 directly over TCP
-  (supporting IPv4, bracketed IPv6 like `[fd00::1]:8787`, and Tailscale/DNS
-  hostnames without TLS or custom path prefixes). Use it over Tailscale,
-  WireGuard, SSH local port forwarding (`ssh -L 8787:127.0.0.1:8787 user@host`),
-  or a trusted LAN.
-- **HTTPS reverse proxies (Nginx, Caddy, Cloudflare Tunnel)**: if you terminate
-  TLS in front of the remote gateway, configure your local harnesses directly
-  using **Option B (manual setup)** above with `https://your-domain.example/v1`
-  (or `https://your-domain.example` for Claude Code). Ensure your reverse proxy:
-  - Disables SSE response buffering (`proxy_buffering off;` in Nginx)
-  - Allows `>= 64 MiB` request bodies (`client_max_body_size 64m;`)
-  - Sets upstream read/send timeouts to at least `1800s` (`proxy_read_timeout 1800s;`)
 - **Refreshing manual model catalogs**: `lg cx` / `lg omp` / `lg pi` / `lg dsh`
   / `lg cc` / `lg oc` query live models on startup, whereas manual config files
   (`agy-models.json`, `models.yml`, Pi `models.json`, DSH patches,

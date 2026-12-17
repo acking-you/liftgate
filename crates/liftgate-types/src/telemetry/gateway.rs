@@ -244,6 +244,48 @@ impl ProviderReadiness {
     }
 }
 
+/// Model selection only. Older gateways ignore `?view=launch` and send a full
+/// snapshot, so these fields use the same names and nesting.
+#[derive(Debug, Deserialize, Serialize)]
+pub struct LaunchSnapshot {
+    #[serde(default)]
+    pub active_provider: ProviderId,
+    #[serde(default)]
+    pub providers: Vec<ProviderLaunchModel>,
+    pub acp_process: AcpLaunchModel,
+    #[serde(default)]
+    pub available_models: Vec<AvailableModel>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ProviderLaunchModel {
+    pub id: ProviderId,
+    pub default_model: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct AcpLaunchModel {
+    pub default_model: String,
+}
+
+impl LaunchSnapshot {
+    /// Match the model advertised by the gateway for the selected provider.
+    /// Only the built-in agy instance accepts the daemon's startup override.
+    #[must_use]
+    pub fn model_for(&self, provider: Option<&ProviderId>) -> Option<&str> {
+        let target = provider.unwrap_or(&self.active_provider);
+        let startup = self.acp_process.default_model.trim();
+        if target.as_str() == ProviderId::AGY && !startup.is_empty() {
+            return Some(startup);
+        }
+        self.providers
+            .iter()
+            .find(|p| p.id == *target)
+            .map(|p| p.default_model.trim())
+            .filter(|model| !model.is_empty())
+    }
+}
+
 /// Top-level observability payload served over `GET /api/telemetry/snapshot` and SSE.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct GatewayTelemetrySnapshot {

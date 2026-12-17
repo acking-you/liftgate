@@ -50,10 +50,11 @@ provider and optimization mode in its header.
 ![The Antigravity instances of the Providers page, agy-2 answering a request (demo data).](assets/provider-instance-flow.png)
 
 1. Open **Providers**, pick the **Antigravity** tab and choose **Add instance** at the end of its list (or **Add provider**, then **Antigravity**). Keep the suggested ID, such as `agy-2`, or type one, and choose **Sign in and create**. The instance gets a login directory of its own, `~/.liftgate/providers/agy-2`, and never reuses another instance's account. The default provider stays unchanged.
-2. On a same-origin loopback dashboard a terminal opens on the gateway host and runs `lg provider login agy-2 --driver agy_acp`, which starts the official `agy acp --login`; complete Google's sign-in there. The dialog follows each step. The instance is created only once that sign-in succeeds and `agy usage` answers for it: close the terminal or choose **Cancel sign-in** and nothing is created. On a remote or headless gateway, run the displayed command on the gateway host. Profiles with a custom command, arguments, proxy or state path also use the CLI. Codex and Grok instances sign in the same way, with `codex login` in their own `CODEX_HOME` or `grok login` in their own `GROK_HOME`, and only count as signed in once `codex login status` or `grok whoami` says so (Grok Build 2 or later).
+2. On the local dashboard or in a signed-in [HTTPS dashboard](remote.md), follow the link in the sign-in dialog. The gateway runs the official `agy acp --login` command. Complete Google's authorization and return any requested code to the same dialog. This also works on a server without a desktop. Liftgate checks the new account through the instance's ACP model catalog or `agy usage --json` before creating the instance. Choose **Cancel sign-in** to stop the flow.
+   If the UI asks you to run a command on the gateway, use the command it shows. Custom launch commands, arguments, proxies, endpoints or state directories can require CLI sign-in. For a standard second instance you can also run `lg provider login agy-2 --driver agy_acp` on the gateway.
 3. Every sign-in, from the dashboard or `lg provider login`, ends with a test, and an instance that fails it is disabled at once (the default provider stays on and the failure is reported). **Test** runs the same check any time: an agy instance must start a session; Codex and Grok instances must be signed in according to `codex login status` and `grok whoami`; an API instance's endpoint must answer with its key. The CLI owns the login: the gateway never inspects tokens. An agy instance starts its session in its own home, so its test fails until it is signed in there.
 4. Route a client with `lg cx -P agy-2`, or select **Make default** for new unpinned requests. Open the instance directly at `#/providers/agy-2`. While it answers requests, dots move along its wire and its row shows **Answering** with a count.
-5. The instance's panel shows its plan quota and what it cost: `agy usage --json`, run in the instance's own home, reads its own account, never the default one.
+5. The instance's panel shows its plan quota and what it cost: the gateway reads the instance’s own sign-in through ACP `/usage` or `agy usage --json`.
 
 **How agy instances stay apart.** agy keeps its Google sign-in in the system keychain, which `--gemini-dir` does not move. Every `agy` process of an instance (`acp`, `acp --login`, `usage`) therefore runs with the instance's directory as `HOME` (and `USERPROFILE` on Windows), where agy keeps that instance's data (`.gemini`) and its sign-in. On macOS the directory holds a keychain of its own, `Library/Keychains/liftgate-agy.keychain-db`, as that home's only and default keychain. It has no password: the directory's owner-only permissions protect it, as they protect agy's own token file. On Linux an instance runs without the D-Bus session bus, so agy keeps the sign-in in its file under that `HOME`. On Windows an instance sets `USERPROFILE` to that directory, clears `HOMEDRIVE`/`HOMEPATH`, and sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so agy skips Windows Credential Manager and keeps the sign-in in its file under that home. Your own `agy`, the built-in `agy` instance and forks of it keep your `HOME`, data and sign-in. Before a sign-in the run makes sure a new, empty home starts signed out, and it checks again afterwards, so an agy version that kept one sign-in for every home would be refused instead of replacing yours. Where no home keeps a sign-in apart (an unsupported platform, or a profile whose arguments set `--gemini-dir`), an instance cannot sign in on its own: fork `agy` to add one on your own sign-in. Instances added before this change used your own sign-in; sign each one in again.
 
@@ -260,7 +261,7 @@ each request. Task telemetry reports that rule as `route`: `path`, `header`,
 `session_pin`, `overlay`, `session`, `harness` or `default`, with the graph
 (`route_graph`) and the trace (`route_trace`).
 
-![The Routing view: clients, the gateway and instances, wired by recent requests (demo data).](assets/provider-routing.png)
+![The Routing view: clients, the gateway and instances, wired by recent requests (demo data).](assets/routing/overview.webp)
 
 A `<spec>` is `<provider>`, `<provider>@<mode>` or `@<mode>`, where mode is
 `optimized` or `passthrough`. `@passthrough` keeps the provider rule above and
@@ -428,7 +429,7 @@ running, every change is hot-reloaded. Against a remote gateway (`lg remote
 …`) the CLI reads through the gateway's API; `use` and `opt` apply remotely,
 while profiles and keys must be edited on the gateway host.
 
-**Plan quota.** For subscription providers (`agy`, `codex-app-server`,
+**Plan quota.** Use `lg quota` or `lg quota --remote sg --refresh`. Smaller hosts use the official ACP `/usage` command when the session advertises it. See [resource settings](resources.md). For subscription providers (`agy`, `codex-app-server`,
 `grok-acp`, `grok-bot`), the dashboard's **Usage** view shows, on its **Plan quota** tab, the plan
 allowance that is left in each window (5-hour, weekly, billing period), when it resets, and any
 credits. The gateway reads it through each CLI's own official interface and

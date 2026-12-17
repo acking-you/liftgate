@@ -32,9 +32,9 @@ use liftgate_core::{
     config_sync::execute_config_sync,
     daemon::{
         AliasActionStatus, GatewayStatusMode, build_authenticated_dashboard_url, clear_gateway_log,
-        execute_alias, execute_remote, inspect_doctor, inspect_gateway_status, inspect_models,
-        is_pid_alive, open_browser, read_log_tail, resolve_client_api_key, resolve_ui_target,
-        restart_daemon, start_daemon, stop_daemon,
+        execute_alias, execute_remote_with_prompt, inspect_doctor, inspect_gateway_status,
+        inspect_models, is_pid_alive, open_browser, read_log_tail, resolve_client_api_key,
+        resolve_ui_target, restart_daemon, start_daemon, stop_daemon,
     },
     desktop::{DesktopLaunchOutcome, launch_claude_desktop, launch_codex_app, launch_workbuddy},
     error::CliError,
@@ -139,6 +139,13 @@ pub async fn run_restart(state_paths: &StatePaths, args: RestartArgs) -> Result<
 fn print_daemon_summary(d: &DaemonState, live_model_count: usize) {
     ui::kv_accent("Gateway API", &format!("{}/", d.connect_base_url()));
     ui::kv_accent("Web Dashboard", &format!("{}/", d.dashboard_base_url()));
+    if d.web_origin.is_some() {
+        ui::cmd_hint("Show the machine key in this terminal", "lg web key");
+    }
+    ui::note(
+        Tone::Info,
+        "Open Providers in the dashboard to sign in to an instance.",
+    );
     ui::kv(
         "Default Model",
         &format!("{} (mode: {})", d.default_model, d.acp_mode),
@@ -286,32 +293,38 @@ pub async fn run_status(state_paths: &StatePaths, args: StatusArgs) -> Result<()
         println!();
         let mut table = ui::new_table(&["Subsystem", "Status", "Telemetry Summary"]);
 
-        let acp_tone = if snap.acp_process.connected {
-            Tone::Ok
+        let acp = &snap.acp_process;
+        let (label, tone, detail) = if acp.standby {
+            (
+                "standby",
+                Tone::Info,
+                format!(
+                    "starts on demand · model={} · mode={}",
+                    acp.default_model, acp.acp_mode
+                ),
+            )
         } else {
-            Tone::Err
+            let (label, tone) = if acp.connected {
+                ("connected", Tone::Ok)
+            } else {
+                ("disconnected", Tone::Err)
+            };
+            let pid = acp.pid.map_or_else(|| "—".to_owned(), |p| p.to_string());
+            (
+                label,
+                tone,
+                format!(
+                    "up {} · model={} · mode={} · agy_pid={pid}",
+                    ui::format_duration_secs(acp.uptime_secs),
+                    acp.default_model,
+                    acp.acp_mode
+                ),
+            )
         };
-        let agy_pid = snap
-            .acp_process
-            .pid
-            .map_or_else(|| "—".to_owned(), |p| p.to_string());
-        let acp_detail = format!(
-            "up {} · model={} · mode={} · agy_pid={agy_pid}",
-            ui::format_duration_secs(snap.acp_process.uptime_secs),
-            snap.acp_process.default_model,
-            snap.acp_process.acp_mode,
-        );
         table.add_row(vec![
             ui::accent_cell("ACP Engine"),
-            ui::status_cell(
-                if snap.acp_process.connected {
-                    "connected"
-                } else {
-                    "disconnected"
-                },
-                acp_tone,
-            ),
-            Cell::new(acp_detail),
+            ui::status_cell(label, tone),
+            Cell::new(detail),
         ]);
 
         let cached_total = snap
@@ -468,7 +481,7 @@ pub async fn run_status(state_paths: &StatePaths, args: StatusArgs) -> Result<()
                 Cell::new(if list.len() > 1 {
                     "Antigravity live catalog synchronized".to_owned()
                 } else {
-                    format!("Fallback catalog only (run `{bin} agy login` to authenticate)")
+                    format!("Fallback catalog only (check Providers in `{bin} web`)")
                 }),
             ]);
         }

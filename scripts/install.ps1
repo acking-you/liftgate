@@ -317,7 +317,9 @@ Usage:
       Write-Info "done. Run 'lg r' if a background gateway is running, or 'lg --help' to explore."
     }
     else {
-      Write-Info "done. Next: run 'lg agy install; lg agy login', then 'lg cx' or 'lg cc'."
+      Write-Info "Installed. For Antigravity run 'lg agy install', then 'lg up --open'."
+      Write-Info "Open Providers in the Web dashboard to sign in to an instance. Use 'lg web' to reopen it."
+      Write-Info "On a remote host, use a private pb-mapper tunnel or configure HTTPS with --web-origin. See 'lg up --help'."
     }
   }
   finally {

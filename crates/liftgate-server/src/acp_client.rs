@@ -9,6 +9,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
+use liftgate_resource_budget::{WorkerGate, WorkerPermit};
 use liftgate_types::{
     acp::{
         ACP_PROTOCOL_VERSION, AcpPromptBlock, AntigravityNewMeta, AvailableModel,
@@ -21,6 +22,7 @@ use liftgate_types::{
         SessionUpdateNotification, SessionUpdatePayload, SystemPromptAppendMeta,
     },
     config::{AcpModeId, GatewayLimits, ModelId, ProxyUrl, SessionId},
+    quota::{QuotaFailure, QuotaFailureKind, QuotaSnapshot},
     telemetry::{AcpProcessTelemetry, StderrLogEntry},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -63,15 +65,53 @@ pub struct AgyLaunch {
 pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 'static {
     fn available_models(&self) -> Vec<AvailableModel>;
 
+    /// A turn pins its worker before checkout, including the gap before its
+    /// first session lease. Only bounded process pools need this gate.
+    fn worker_gate(&self) -> Option<&WorkerGate> {
+        None
+    }
+
+    /// A cold or dead transport needs a worker slot.
+    fn needs_worker(&self) -> bool {
+        false
+    }
+
+    /// Releases an idle process while keeping the instance and its catalog.
+    /// Run `on_park` after detaching it and before the first shutdown await,
+    /// so cancellation cannot leave cached session IDs pointing to a dead process.
+    fn park_if_idle(&self, _on_park: impl FnOnce() + Send) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
+    /// Use a separate command session on the instance, never a conversation.
+    fn read_plan_quota(
+        &self,
+        _permit: &liftgate_resource_budget::Permit,
+    ) -> impl Future<Output = Result<QuotaSnapshot, QuotaFailure>> + Send {
+        async { Err(quota::unsupported()) }
+    }
+
+    /// Discard the last account's catalog and any signed-out probe backoff.
+    fn clear_login_catalog(&self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
+
     /// How this backend starts `agy acp`, reused for `agy usage` quota reads.
     fn agy_launch(&self) -> Option<AgyLaunch> {
         None
     }
 
+    /// Login probes must distinguish a missing catalog from a busy or offline worker.
+    fn live_catalog(
+        &self,
+    ) -> impl Future<Output = Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass>> + Send
+    {
+        async { Ok(self.available_models()) }
+    }
+
     /// Returns cached models or triggers a one-shot warm-up probe when empty (e.g. right after sign-in).
     fn refresh_models_if_empty(&self) -> impl Future<Output = Vec<AvailableModel>> + Send {
-        let current = self.available_models();
-        async move { current }
+        async { self.live_catalog().await.unwrap_or_default() }
     }
 
     fn create_session(
@@ -154,6 +194,7 @@ pub trait AcpBackend: liftgate_agy_instances::ManagedAgyBackend + Send + Sync + 
     fn process_telemetry(&self, default_model: &str, acp_mode: &str) -> AcpProcessTelemetry {
         AcpProcessTelemetry {
             connected: true,
+            standby: false,
             pid: None,
             binary_path: "mock-acp".to_owned(),
             session_cwd: String::new(),
@@ -190,17 +231,47 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
             .map_or_else(Vec::new, AcpBackend::available_models)
     }
 
+    fn needs_worker(&self) -> bool {
+        self.as_ref().is_some_and(AcpBackend::needs_worker)
+    }
+
+    fn worker_gate(&self) -> Option<&WorkerGate> {
+        self.as_ref().and_then(AcpBackend::worker_gate)
+    }
+
+    async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {
+        if let Some(backend) = self {
+            backend.park_if_idle(on_park).await;
+        }
+    }
+
+    async fn clear_login_catalog(&self) {
+        if let Some(backend) = self {
+            backend.clear_login_catalog().await;
+        }
+    }
+
+    async fn read_plan_quota(
+        &self,
+        permit: &liftgate_resource_budget::Permit,
+    ) -> Result<QuotaSnapshot, QuotaFailure> {
+        match self {
+            Some(backend) => backend.read_plan_quota(permit).await,
+            None => Err(QuotaFailure {
+                kind: QuotaFailureKind::NotInstalled,
+                message: AGY_NOT_INSTALLED.to_owned(),
+            }),
+        }
+    }
+
     fn agy_launch(&self) -> Option<AgyLaunch> {
         self.as_ref().and_then(AcpBackend::agy_launch)
     }
 
-    fn refresh_models_if_empty(&self) -> impl Future<Output = Vec<AvailableModel>> + Send {
-        let inner = self.as_ref().map(AcpBackend::refresh_models_if_empty);
-        async move {
-            match inner {
-                Some(fut) => fut.await,
-                None => Vec::new(),
-            }
+    async fn live_catalog(&self) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
+        match self {
+            Some(backend) => backend.live_catalog().await,
+            None => Err(liftgate_route_graph::ErrorClass::Connection),
         }
     }
 
@@ -351,6 +422,7 @@ impl<T: AcpBackend> AcpBackend for Option<T> {
             Some(b) => b.process_telemetry(default_model, acp_mode),
             None => AcpProcessTelemetry {
                 connected: false,
+                standby: false,
                 pid: None,
                 binary_path: "not installed".to_owned(),
                 session_cwd: String::new(),
@@ -391,7 +463,12 @@ struct RpcCounters {
 
 type PendingResponseMap =
     Mutex<HashMap<u64, oneshot::Sender<Result<Box<RawValue>, JsonRpcErrorPayload>>>>;
-type SessionStreamMap = Mutex<HashMap<SessionId, mpsc::Sender<SessionUpdatePayload>>>;
+struct SessionStreamMap {
+    prompts: Mutex<HashMap<SessionId, mpsc::Sender<SessionUpdatePayload>>>,
+    // Commands can arrive in the same read as session/new, before a caller
+    // has the session ID. A subscriber listens only while opening its probe.
+    commands: tokio::sync::broadcast::Sender<(SessionId, bool)>,
+}
 
 /// Configuration for launching the `agy acp` subprocess.
 #[derive(Clone, Debug)]
@@ -466,16 +543,41 @@ impl Drop for BinarySwapGuard {
     }
 }
 
-/// Self-healing supervised `agy acp --process-per-session --dangerously-skip-permissions` client over stdio.
+/// Supervised `agy acp` client. Small hosts start the process on first use.
 pub struct LiveAcpClient {
     cfg: LiveAcpConfig,
     auto_update_enabled: std::sync::atomic::AtomicBool,
     next_gen_id: AtomicU64,
-    generation: std::sync::RwLock<Arc<LiveAcpGeneration>>,
+    generation: std::sync::RwLock<WorkerState>,
+    worker_gate: Option<WorkerGate>,
+    catalog_probe: tokio::sync::Mutex<Option<CatalogBackoff>>,
+    stopped: std::sync::atomic::AtomicBool,
     respawn_lock: tokio::sync::Mutex<()>,
     models_tx: watch::Sender<Arc<[AvailableModel]>>,
     models_rx: watch::Receiver<Arc<[AvailableModel]>>,
     auto_update_state: Mutex<AutoUpdateTelemetryState>,
+}
+
+#[derive(Clone, Copy)]
+struct CatalogBackoff {
+    until: tokio::time::Instant,
+    class: liftgate_route_graph::ErrorClass,
+}
+
+#[derive(Clone)]
+enum WorkerState {
+    Standby,
+    Offline,
+    Running(Arc<LiveAcpGeneration>),
+}
+
+impl WorkerState {
+    fn active(self) -> Option<Arc<LiveAcpGeneration>> {
+        match self {
+            Self::Running(worker) => Some(worker),
+            Self::Offline | Self::Standby => None,
+        }
+    }
 }
 
 struct LiveAcpGeneration {
@@ -487,6 +589,7 @@ struct LiveAcpGeneration {
 }
 
 struct LiveAcpInner {
+    closed: CancellationToken,
     next_id: AtomicU64,
     stdin_tx: mpsc::Sender<Bytes>,
     abort_tx: mpsc::Sender<AbortCommand>,
@@ -514,7 +617,7 @@ struct StreamSlotGuard {
 
 impl Drop for StreamSlotGuard {
     fn drop(&mut self) {
-        match self.map.lock() {
+        match self.map.prompts.lock() {
             Ok(mut guard) => {
                 let _ = guard.remove(&self.session_id);
             }
@@ -546,6 +649,8 @@ impl Drop for PendingSlotGuard {
 mod generation;
 
 mod lifecycle;
+mod quota;
+pub(crate) use quota::acp_failure as acp_quota_failure;
 
 mod stdio;
 use stdio::*;

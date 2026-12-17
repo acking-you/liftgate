@@ -5,6 +5,7 @@ export interface StderrLogEntry {
 
 export interface AcpProcessTelemetry {
   connected: boolean;
+  standby?: boolean;
   pid: number | null;
   binary_path: string;
   session_cwd: string;

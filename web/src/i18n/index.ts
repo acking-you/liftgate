@@ -1,3 +1,4 @@
+import access from "./access";
 import assistant from "./assistant";
 import agents from "./agents";
 import cache from "./cache";
@@ -10,6 +11,7 @@ import live from "./live";
 import overview from "./overview";
 import providers from "./providers";
 import proxies from "./proxies";
+import resources from "./resources";
 import routing from "./routing";
 import scheduler from "./scheduler";
 import shell from "./shell";
@@ -19,6 +21,7 @@ import usage from "./usage";
 /** Every UI string, grouped by area. Chinese defines the shape every locale must fill. */
 const zh = {
   common: common.zh,
+  access: access.zh,
   shell: shell.zh,
   overview: overview.zh,
   live: live.zh,
@@ -30,6 +33,7 @@ const zh = {
   infra: infra.zh,
   providers: providers.zh,
   proxies: proxies.zh,
+  resources: resources.zh,
   routing: routing.zh,
   scheduler: scheduler.zh,
   agents: agents.zh,
@@ -41,6 +45,7 @@ export type Messages = typeof zh;
 
 const en: Messages = {
   common: common.en,
+  access: access.en,
   shell: shell.en,
   overview: overview.en,
   live: live.en,
@@ -52,6 +57,7 @@ const en: Messages = {
   infra: infra.en,
   providers: providers.en,
   proxies: proxies.en,
+  resources: resources.en,
   routing: routing.en,
   scheduler: scheduler.en,
   agents: agents.en,

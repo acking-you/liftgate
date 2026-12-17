@@ -61,7 +61,7 @@ pub async fn inspect_doctor(
             name: "Target Mode",
             status: "local",
             tone: ReportTone::Ok,
-            detail: format!("local managed daemon (`{bin_hint} remote <host:port>` for remote)"),
+            detail: format!("local managed daemon (`{bin_hint} remote add NAME IP` for remote)"),
         }),
     }
 
@@ -338,9 +338,9 @@ pub async fn inspect_doctor(
                     status: "login needed",
                     tone: ReportTone::Warn,
                     detail: if is_remote_target {
-                        "remote gateway returned fallback model only; sign in with `lg agy login` on the remote host".to_owned()
+                        "remote catalog unavailable. Open `lg web` and check Providers".to_owned()
                     } else {
-                        format!("only fallback model returned; run `{bin_hint} agy login`")
+                        format!("only fallback model returned. Check Providers in `{bin_hint} web`")
                     },
                 });
             }
@@ -398,7 +398,7 @@ pub async fn inspect_doctor(
                         name: "ACP Auth/Models",
                         status: "login needed",
                         tone: ReportTone::Warn,
-                        detail: format!("{detail} (run `{bin_hint} agy login`)"),
+                        detail: format!("{detail} (check Providers in `{bin_hint} web`)"),
                     });
                 }
                 AgyAuthStatus::NetworkError { detail } => {
@@ -408,7 +408,7 @@ pub async fn inspect_doctor(
                         status: "check failed",
                         tone: ReportTone::Warn,
                         detail: format!(
-                            "{detail} (verify `{bin_hint} proxy` or run `{bin_hint} agy login`)"
+                            "{detail} (verify `{bin_hint} proxy` or check Providers in `{bin_hint} web`)"
                         ),
                     });
                 }

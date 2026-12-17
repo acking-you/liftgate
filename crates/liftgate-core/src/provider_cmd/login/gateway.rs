@@ -49,10 +49,20 @@ impl<B: AcpBackend> SignInHost for GatewayHost<'_, B> {
         &self.registry
     }
 
+    async fn prepare_agy_login(
+        &self,
+        guard: &liftgate_resource_budget::Permit,
+    ) -> Result<(), CliError> {
+        if self.app.prepare_agy_login(guard).await {
+            Ok(())
+        } else {
+            Err(CliError::AgyMemoryBusy)
+        }
+    }
+
     async fn sync(&self, id: &ProviderId) -> GatewaySync {
-        // The change is already in this gateway's registry: only the instance signed in is
-        // refreshed; other instances' sessions keep running.
-        self.app.refresh_signed_in(id);
+        // The registry is already up to date. Independent accounts keep running.
+        self.app.refresh_signed_in(id).await;
         GatewaySync::Reloaded
     }
 

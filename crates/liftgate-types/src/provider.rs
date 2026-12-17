@@ -18,9 +18,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::{ModelId, ProxyId, ProxyUrl};
-use crate::session_key::{
-    DSH_PTC_RUNTIME_GUIDANCE, MAX_ACP_PROMPT_TEXT_BYTES, McpOrchestratorContract,
-};
+use crate::session_key::{MAX_ACP_PROMPT_TEXT_BYTES, McpOrchestratorContract};
 use crate::telemetry::TaskProtocol;
 
 /// Maximum length in ASCII bytes of a validated [`ProviderId`].

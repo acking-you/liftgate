@@ -178,6 +178,42 @@ fn instance_labels<'a>(
         .collect()
 }
 
+/// Cold catalogs must be able to switch accounts just like turns and
+/// quota probes. A passive refresh cannot evict an active session.
+pub(super) async fn resolve_agy_models<B: AcpBackend>(
+    state: &AppState<B>,
+    profile: &ProviderProfileConfig,
+) -> Result<Vec<AvailableModel>, AcpError> {
+    let backend = state.resolve_agy_backend(profile).await?;
+    // Harness menus may still show the configured default during an outage.
+    Ok(read_agy_catalog(state, &backend).await.unwrap_or_default())
+}
+
+pub(super) async fn read_agy_catalog<B: AcpBackend>(
+    state: &AppState<B>,
+    backend: &Arc<B>,
+) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
+    if liftgate_resource_budget::limits().max_workers == 0 {
+        return backend.live_catalog().await;
+    }
+    let cached = backend.available_models();
+    if !cached.is_empty() {
+        return Ok(cached);
+    }
+    let _serial = state.pool.worker_probes.lock().await;
+    let cached = backend.available_models();
+    if !cached.is_empty() {
+        return Ok(cached);
+    }
+    let permit = liftgate_resource_budget::Permit::try_turn()
+        .ok_or(liftgate_route_graph::ErrorClass::UpstreamUnavailable)?;
+    let _turn = state
+        .pool
+        .prepare_worker(backend, Some(&state.agy_backends), permit)
+        .await;
+    backend.live_catalog().await
+}
+
 /// One instance's models; `start` starts its `agy` backend when it is not running yet.
 pub(super) async fn instance_models<B: AcpBackend>(
     state: &AppState<B>,
@@ -186,11 +222,7 @@ pub(super) async fn instance_models<B: AcpBackend>(
 ) -> Result<(ModelId, Vec<AvailableModel>), GatewayError> {
     let agy_models = if profile.driver == ProviderDriverKind::AgyAcp {
         if start {
-            state
-                .resolve_agy_backend(profile)
-                .await?
-                .refresh_models_if_empty()
-                .await
+            resolve_agy_models(state, profile).await?
         } else {
             state
                 .agy_backends

@@ -134,7 +134,7 @@ struct Inflight {
 }
 
 struct Slot {
-    /// Bumped when the provider is removed: reads still running for the removed provider
+    /// Bumped when a provider signs in or is removed: reads for the previous account
     /// answer their own callers but store nothing for one added back under the same id.
     generation: u64,
     /// The newest answer of each probe read lately, oldest first.
@@ -159,6 +159,12 @@ impl Default for Slot {
 }
 
 impl Slot {
+    fn invalidate(&mut self) {
+        self.entries.clear();
+        self.reads.clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     fn entry(&self, fingerprint: u64) -> Option<&Entry> {
         self.entries
             .iter()
@@ -246,13 +252,34 @@ impl QuotaCache {
             if keep(provider_id) {
                 return true;
             }
-            slot.entries.clear();
-            slot.reads.clear();
-            slot.generation = slot.generation.wrapping_add(1);
+            slot.invalidate();
             // Every read task holds a clone of its slot's permit until it ends; a slot dropped
             // here has no read left that could store into a new one.
             Arc::strong_count(&slot.permit) > 1
         });
+    }
+
+    /// A successful CLI sign-in may change the account without changing any
+    /// launch options. Keep the pending reader's permit but retire its answer.
+    /// Call this only for configured instances.
+    pub fn signed_in(&self, provider_id: &str) {
+        self.observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(provider_id);
+        lock(&self.slots)
+            .entry(provider_id.to_owned())
+            .or_default()
+            .invalidate();
+    }
+
+    /// Match a result to the account that started the read. Zero is the
+    /// process's initial sign-in, including providers with no quota reads.
+    #[must_use]
+    pub fn generation(&self, provider_id: &str) -> u64 {
+        lock(&self.slots)
+            .get(provider_id)
+            .map_or(0, |slot| slot.generation)
     }
 
     /// The newest good answer of any of `provider_id`'s probes, without starting or waiting

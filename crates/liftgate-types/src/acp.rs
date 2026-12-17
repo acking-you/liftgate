@@ -195,6 +195,24 @@ pub struct SessionNewResult {
     pub models: ModelsCatalog,
     #[serde(default)]
     pub modes: ModesCatalog,
+    /// Display name only. Do not retain account links or other CLI metadata.
+    #[serde(default, rename = "_meta", deserialize_with = "tier_name")]
+    pub tier_name: Option<String>,
+}
+
+fn tier_name<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<String>, D::Error> {
+    // This is optional vendor metadata. Its shape must not decide whether a
+    // new ACP session can be used, including on older CLIs.
+    let mut meta = serde_json::Value::deserialize(de)?;
+    Ok(
+        match meta
+            .pointer_mut("/antigravity/tier/name")
+            .map(serde_json::Value::take)
+        {
+            Some(serde_json::Value::String(name)) => Some(name),
+            _ => None,
+        },
+    )
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -414,6 +432,11 @@ pub enum SessionUpdatePayload {
     },
     ToolCall(AcpToolCall),
     ToolCallUpdate(AcpToolCall),
+    /// Advertised commands are session-scoped. Never infer command support
+    /// from a version number or from another session.
+    AvailableCommands {
+        usage: bool,
+    },
     UsageUpdate {
         used: u64,
         size: u64,
@@ -478,6 +501,22 @@ impl SessionUpdatePayload {
             }
             "tool_call" => serde_json::from_str(raw_json).map(Self::ToolCall),
             "tool_call_update" => serde_json::from_str(raw_json).map(Self::ToolCallUpdate),
+            "available_commands_update" => {
+                #[derive(Deserialize)]
+                struct Command<'a> {
+                    #[serde(borrow, default)]
+                    name: Cow<'a, str>,
+                }
+                #[derive(Deserialize)]
+                struct Commands<'a> {
+                    #[serde(default, borrow, rename = "availableCommands")]
+                    commands: Vec<Command<'a>>,
+                }
+                let list: Commands<'_> = serde_json::from_str(raw_json)?;
+                Ok(Self::AvailableCommands {
+                    usage: list.commands.iter().any(|cmd| cmd.name == "usage"),
+                })
+            }
             "usage_update" => {
                 let f: RawUsageFields = serde_json::from_str(raw_json)?;
                 Ok(Self::UsageUpdate {

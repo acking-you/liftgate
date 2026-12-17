@@ -14,7 +14,7 @@ path = "src/main.rs"
 
 [[bin]]
 name = "lg"
-path = "src/bin/lg.rs"
+path = "src/lg.rs"
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }.{ archive-format }"
@@ -30,9 +30,15 @@ pkg-fmt = "zip"
 [package.metadata.binstall.overrides.i686-pc-windows-msvc]
 pkg-fmt = "zip"
 
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:better_mimalloc_rs", "dep:better_mimalloc_sys", "dep:liftgate-resource-budget"]
+
 [dependencies]
-liftgate-tui = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+liftgate-tui.workspace = true
+better_mimalloc_rs = { workspace = true, optional = true }
+better_mimalloc_sys = { workspace = true, optional = true }
+liftgate-resource-budget = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true

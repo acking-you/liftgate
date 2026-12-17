@@ -345,6 +345,16 @@ impl From<ProviderRegistryError> for GatewayError {
 }
 
 impl GatewayError {
+    pub(crate) fn gateway_busy() -> Self {
+        Self::UpstreamProviderHttp {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            openai_type: "server_error",
+            openai_code: "gateway_busy",
+            anthropic_type: "overloaded_error",
+            message: "This gateway is at its memory or concurrency limit. Retry shortly.".into(),
+        }
+    }
+
     #[must_use]
     pub fn status_code(&self) -> StatusCode {
         match self {
@@ -388,10 +398,15 @@ impl GatewayError {
         }
     }
 
-    const fn acp_status(source: &AcpError) -> StatusCode {
+    fn acp_status(source: &AcpError) -> StatusCode {
         match source {
             AcpError::ContextLengthExceeded { .. } => StatusCode::BAD_REQUEST,
             AcpError::TurnTimeout { .. } => StatusCode::GATEWAY_TIMEOUT,
+            AcpError::SpawnProcess { source, .. }
+                if source.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             AcpError::UpstreamRateLimited { .. } | AcpError::UpstreamQuotaExhausted { .. } => {
                 StatusCode::TOO_MANY_REQUESTS
             }
@@ -422,10 +437,15 @@ impl GatewayError {
         }
     }
 
-    const fn acp_anthropic_status(source: &AcpError) -> StatusCode {
+    fn acp_anthropic_status(source: &AcpError) -> StatusCode {
         match source {
             AcpError::ContextLengthExceeded { .. } => StatusCode::BAD_REQUEST,
             AcpError::TurnTimeout { .. } => StatusCode::GATEWAY_TIMEOUT,
+            AcpError::SpawnProcess { source, .. }
+                if source.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
             AcpError::UpstreamRateLimited { .. } => StatusCode::TOO_MANY_REQUESTS,
             AcpError::UpstreamQuotaExhausted { .. } | AcpError::EmptyUpstreamResponse { .. } => {
                 StatusCode::BAD_REQUEST

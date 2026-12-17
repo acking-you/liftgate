@@ -64,13 +64,7 @@ impl<'a> ColdSessionPlan<'a> {
             } else {
                 build_session_system_append_for_mcp_with_spill_sink(
                     req.system_instructions.as_deref(),
-                    McpBridgePromptSpec {
-                        bridged_tools: &catalog.bridged_pairs,
-                        virtualized_hubs: &catalog.virtualized_hubs,
-                        has_virtualized_dispatch: catalog.has_virtualized_dispatch,
-                        has_context_spill_reader: catalog.has_context_spill_reader,
-                        orchestrator: catalog.orchestrator_contract(),
-                    },
+                    catalog.prompt_spec(),
                     web_cfg,
                     &nonce,
                     spill_store,
@@ -191,7 +185,7 @@ impl<'a> ColdSessionPlan<'a> {
                 guard.session_id(),
                 self.model,
                 mode,
-                created.modes.current_mode_id.as_deref(),
+                &created.modes,
             )
             .await?;
             Ok::<_, AcpError>(guard)

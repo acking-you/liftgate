@@ -70,13 +70,17 @@ fn bridge_error(message: &[u8], text: &str) -> Option<Vec<u8>> {
 /// Bridges MCP on stdio to the gateway's `/mcp` until standard input closes. Only MCP messages
 /// go to standard output.
 pub async fn run_mcp_bridge(state_paths: &StatePaths, args: &McpArgs) -> Result<(), CliError> {
-    let client = match gateway_link(state_paths).await? {
-        GatewayLink::Local(c) | GatewayLink::Remote(c) => c,
-        GatewayLink::Offline => {
-            return Err(RoutingError::NeedsGateway {
-                what: "Liftgate's MCP server",
+    let client = if let Some(gateway) = &args.gateway {
+        liftgate_core::daemon::launch_gateway_client(state_paths, gateway)?
+    } else {
+        match gateway_link(state_paths).await? {
+            GatewayLink::Local(c) | GatewayLink::Remote(c) => c,
+            GatewayLink::Offline => {
+                return Err(RoutingError::NeedsGateway {
+                    what: "Liftgate's MCP server",
+                }
+                .into());
             }
-            .into());
         }
     };
     let launch = args

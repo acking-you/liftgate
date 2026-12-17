@@ -87,6 +87,23 @@ export interface SnapshotHandlers {
   onError: (message: string | null) => void;
 }
 
+export type ResourceOverrides = Record<string, boolean | number>;
+
+export interface ResourceReport {
+  machine: { physical_mib: number | null; cgroup_mib: number | null; cpus: number };
+  defaults: ResourceOverrides;
+  saved: ResourceOverrides;
+  environment: ResourceOverrides;
+  command_line: ResourceOverrides;
+  effective: ResourceOverrides;
+}
+
+export interface ResourceSettings {
+  active: ResourceReport;
+  next: ResourceReport;
+  restart_required: boolean;
+}
+
 export interface CacheConfigUpdate {
   max_low_cache_records?: number;
   low_cache_threshold_pct?: number;
@@ -154,6 +171,8 @@ export interface GatewayClient {
   closeSession(sessionId: string): Promise<boolean>;
   setVisionOffload(enabled: boolean): Promise<void>;
   setMcpToolBridge(enabled: boolean): Promise<void>;
+  resources?(): Promise<ResourceSettings>;
+  saveResources?(previous: ResourceOverrides, saved: ResourceOverrides): Promise<ResourceSettings>;
   /** Copies an instance under a new ID that signs in to the same account. */
   forkProvider(providerId: string, fork?: { new_id?: string; display_name?: string }): Promise<{ provider_id: string }>;
   /**
@@ -399,7 +418,7 @@ export class HttpGatewayClient implements GatewayClient {
 
   get origin(): string {
     if (this.base.length > 0) return this.base;
-    if (typeof window !== "undefined" && window.location.port !== "5173") {
+    if (typeof window !== "undefined" && (window.location.protocol === "https:" || window.location.port !== "5173")) {
       return window.location.origin;
     }
     return "http://127.0.0.1:8787";
@@ -514,6 +533,18 @@ export class HttpGatewayClient implements GatewayClient {
 
   async setVisionOffload(enabled: boolean): Promise<void> {
     await this.request(`/api/telemetry/vision-offload?enabled=${enabled}`, { method: "POST" });
+  }
+
+  resources(): Promise<ResourceSettings> {
+    return this.request("/api/telemetry/resources", { cache: "no-store" });
+  }
+
+  saveResources(previous: ResourceOverrides, saved: ResourceOverrides): Promise<ResourceSettings> {
+    return this.request("/api/telemetry/resources", {
+      method: "PUT",
+      headers: { "x-liftgate-client": "dashboard" },
+      body: { previous, saved },
+    });
   }
 
   async setMcpToolBridge(enabled: boolean): Promise<void> {

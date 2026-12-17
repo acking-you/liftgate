@@ -21,7 +21,7 @@ use liftgate_server::{
     tool_calls::ToolCallLimits,
     turn_runner::GatewayRuntimeConfig,
 };
-use liftgate_types::config::{AcpModeId, GatewayLimits, ModelId};
+use liftgate_types::config::{AcpModeId, ModelId};
 
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -182,20 +182,30 @@ fn serve<'a>(
 
 async fn serve_inner(
     state_paths: &StatePaths,
-    args: ServeArgs,
+    mut args: ServeArgs,
     on_ready: Option<&(dyn Fn(&ServeReadyInfo) + Send + Sync)>,
     mut managed: Option<(&mut ManagedLaunch, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<(), CliError> {
+    let api_key = normalize_optional_api_key(args.api_key.as_deref()).map(Arc::<str>::from);
+    liftgate_web_access::configure(
+        args.listen,
+        &mut args.ui_listen,
+        &mut args.web_origin,
+        api_key.is_some(),
+    )?;
     let default_model = ModelId::try_new(&args.default_model)?;
     let acp_mode = AcpModeId::try_new(&args.acp_mode)?;
-    let limits = GatewayLimits::try_new(
-        args.max_line_bytes,
-        args.max_body_bytes,
-        args.channel_capacity,
-        args.max_idle_sessions,
-        args.max_stored_responses,
-        args.turn_timeout_secs,
-    )?;
+    let resources = crate::resources::for_gateway(&args)?;
+    let limits = crate::resources::gateway_limits(&resources.effective)?;
+    tracing::info!(
+        memory_mib = resources.machine.memory_mib(),
+        cpus = resources.machine.cpus,
+        runtime_threads = resources.effective.runtime_threads,
+        max_workers = resources.effective.max_workers,
+        max_active_turns = resources.effective.max_active_turns,
+        lazy_workers = resources.effective.lazy_workers,
+        "resolved gateway resources"
+    );
 
     let settings = state_paths.read_settings()?;
     let lg_auto_update_enabled =
@@ -275,6 +285,7 @@ async fn serve_inner(
     };
 
     if let Some((launch, _)) = &mut managed {
+        launch.state.resources = Some(Box::new(resources.clone()));
         launch.publish(state_paths, DaemonPhase::Starting)?;
     }
 
@@ -357,9 +368,20 @@ async fn serve_inner(
         let registry = Arc::clone(&provider_registry);
         tokio::spawn(async move { registry.refresh_http_catalogs(None).await });
     }
-    let ui_dist_dir = resolve_ui_dist_dir(args.ui_dir);
+    // A public page must not pick up arbitrary assets from the working directory.
+    let web_access = args
+        .web_origin
+        .as_deref()
+        .map(|origin| {
+            liftgate_web_access::WebAccess::open(state_paths.root(), origin, api_key.as_deref())
+        })
+        .transpose()?;
+    let ui_dist_dir = if web_access.is_some() {
+        args.ui_dir
+    } else {
+        resolve_ui_dist_dir(args.ui_dir)
+    };
     let (embedded_ui, full_bundle_embedded) = active_embedded_ui();
-    let api_key = normalize_optional_api_key(args.api_key.as_deref()).map(Arc::<str>::from);
     let auth_enabled = api_key.is_some();
     let default_model_str = default_model.as_str().to_owned();
     let acp_mode_str = acp_mode.as_str().to_owned();
@@ -456,6 +478,7 @@ async fn serve_inner(
         pool: Arc::clone(&pool),
         telemetry: Arc::clone(&telemetry),
         config: GatewayRuntimeConfig {
+            resources: Some(Arc::new(resources)),
             title_model_file: Some(state_paths.title_model_file()),
             spill_dir: Some(spill_dir),
             settings_path: Some(state_paths.settings_file()),
@@ -509,6 +532,11 @@ async fn serve_inner(
         });
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut bg_tasks = JoinSet::new();
+    let snapshots = liftgate_server::scheduler::SnapshotWorker::start(
+        Arc::clone(&pool),
+        Arc::clone(&telemetry),
+        Duration::from_millis(liftgate_resource_budget::limits().snapshot_interval_ms),
+    );
     let shutdown_telemetry = Arc::clone(&telemetry);
     let shutdown_stop_tx = stop_tx.clone();
     bg_tasks.spawn(async move {
@@ -573,9 +601,10 @@ async fn serve_inner(
     );
 
     let listen_url = format_connect_url(args.listen);
-    let dash_url = args
-        .ui_listen
-        .map_or_else(|| listen_url.clone(), format_connect_url);
+    let dash_url = args.web_origin.unwrap_or_else(|| {
+        args.ui_listen
+            .map_or_else(|| listen_url.clone(), format_connect_url)
+    });
     let proxy_banner = agy_proxy
         .as_ref()
         .map(|p| p.redacted_display().into_owned());
@@ -597,7 +626,10 @@ async fn serve_inner(
     }
 
     if let Some(extra_listener) = ui_listener {
-        let ui_router = router.clone();
+        let ui_router = match web_access {
+            Some(access) => liftgate_server::routes::protected_dashboard(router.clone(), access),
+            None => router.clone(),
+        };
         let mut ui_stop_rx = stop_rx.clone();
         bg_tasks.spawn(async move {
             let _ = serve_router(extra_listener, ui_router, async move {
@@ -639,6 +671,9 @@ async fn serve_inner(
         liftgate_server::agy_instances::ManagedAgyBackend::shutdown(&*extra_backend).await;
     }
     provider_registry.grok_bot_pool().shutdown().await;
+    if let Some(worker) = snapshots {
+        worker.shutdown().await;
+    }
     pool.clear_for_shutdown();
     pool.flush_resumable_sessions().await;
     drop(app_state);

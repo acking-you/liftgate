@@ -24,6 +24,8 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
         ProviderDriverKind::AnthropicMessages,
     );
     corp.auth = ApiKeySource::Stored;
+    corp.default_model = ModelId::try_new("corp-choice")?;
+    let startup = state.config.default_model.get();
     registry.upsert_provider(corp, Some("sk-test-only".into()))?;
     state.telemetry.set_provider_registry(Arc::clone(&registry));
     let app = build_router(state);
@@ -66,7 +68,80 @@ async fn forking_an_instance_shares_its_sign_in_and_never_returns_the_key()
             .iter()
             .any(|p| p.id == "corp" && p.shares_sign_in_with == ["corp-fork"])
     );
+    // A remote launch must see the active account's model with both the
+    // compact and legacy response, without learning the shared credential.
+    registry.set_active_provider(&ProviderId::try_new("corp")?)?;
+    let launch = "/api/telemetry/snapshot?view=launch";
+    let anonymous = app
+        .clone()
+        .oneshot(Request::get(launch).body(Body::empty())?)
+        .await?;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    for uri in [launch, "/api/telemetry/snapshot"] {
+        let request = Request::get(uri)
+            .header("authorization", "Bearer test-key")
+            .body(Body::empty())?;
+        let response = app.clone().oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.into_body().collect().await?.to_bytes();
+        assert!(!String::from_utf8_lossy(&body).contains("sk-test-only"));
+        let view: liftgate_types::telemetry::LaunchSnapshot = serde_json::from_slice(&body)?;
+        assert_eq!(view.model_for(None), Some("corp-choice"));
+        assert_eq!(
+            view.model_for(Some(&ProviderId::default())),
+            Some(startup.as_str())
+        );
+        if uri == launch {
+            let fields = serde_json::from_slice::<Value>(&body)?;
+            assert!(fields.get("recent_tasks").is_none());
+            assert!(fields["providers"].as_array().is_some_and(|providers| {
+                providers
+                    .iter()
+                    .all(|p| p.get("shares_sign_in_with").is_none())
+            }));
+        }
+    }
     std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn login_probe_distinguishes_one_account_model_from_the_same_fallback()
+-> Result<(), Box<dyn std::error::Error>> {
+    let probe = "/api/telemetry/agy/models";
+    let model = AvailableModel {
+        model_id: "gemini-4-carbon-high".to_owned(),
+        name: "One account model".to_owned(),
+    };
+    for catalog in [Vec::new(), vec![model.clone()]] {
+        let mut backend = MockAcpBackend::new(Vec::new());
+        backend.catalog.clone_from(&catalog);
+        let app = test_app_with_key(Arc::new(backend), 30, Some("test-key"));
+        let anonymous = app
+            .clone()
+            .oneshot(Request::get(probe).body(Body::empty())?)
+            .await?;
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        for uri in ["/p/agy/v1/models", probe] {
+            let request = Request::get(uri)
+                .header("authorization", "Bearer test-key")
+                .header("x-liftgate-client", "cli")
+                .header("host", "127.0.0.1")
+                .body(Body::empty())?;
+            let response = app.clone().oneshot(request).await?;
+            assert_eq!(response.status(), StatusCode::OK, "{uri}");
+            let body = response.into_body().collect().await?.to_bytes();
+            if uri == probe {
+                assert_eq!(
+                    serde_json::from_slice::<Vec<AvailableModel>>(&body)?,
+                    catalog
+                );
+            } else {
+                let menu = serde_json::from_slice::<Value>(&body)?;
+                assert_eq!(menu["data"][0]["id"], model.model_id);
+            }
+        }
+    }
     Ok(())
 }
 

@@ -55,7 +55,7 @@ pub const ACP_LAZY_MCP_CALL_TOOL: &str = "call_mcp_tool";
 
 /// MCP `initialize.result.instructions` of [`LoopbackMcpServer`], which ACP hosts (`agy`, `grok`)
 /// put in the `<mcp_servers>` section of their system prompt.
-pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
+pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools on server `lg`. Use the declared tool directly. For lazy tools use `call_mcp_tool` with ServerName `lg`, the exact unprefixed ToolName and an Arguments object. Use `search_client_tools` for schemas when listed. Do not read host files.";
 
 /// CodeBuddy loads each tool directly and does not provide agy's lazy dispatcher.
 pub(crate) const CODEBUDDY_MCP_INSTRUCTIONS: &str = "Use the registered mcp__lg__ tools directly for the caller's workspace. Use mcp__lg__search_client_tools when listed to discover grouped actions. Only native MCP calls run. Never write a tool invocation into a message.";

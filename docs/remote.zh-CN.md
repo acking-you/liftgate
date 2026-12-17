@@ -17,79 +17,100 @@ Liftgate 通过标准 `/v1/responses` 与 `/v1/messages` HTTP + SSE 协议将“
   - **超长输出无损截断与跨机 0-RTT Spill 读取**：超长命令输出与网页内容按头尾行截断，完整原文原子落盘到远端服务器的 `~/.liftgate/spills/`；模型通过网关内置的 `mcp_lg_read_context_spill` 工具在远端内部 0-RTT 按行号、字节偏移或关键词读取，本机无需访问远端磁盘。
   - **Provider 托管网页抓取与 Flash 极速分流**：网页由 Provider 读取，而非远端网关；会话起标题、摘要生成与分类器子请求自动路由至独立的临时 Flash 会话，绝不驱逐主编码热会话。
 
-## 1. 在远端服务器启动 Liftgate
+## 1. 启动网关并登录
 
-首次在远端机器安装 `lg` 并完成官方 `agy` 登录：
+在服务器和运行客户端工具的电脑上安装[相同版本的 lg](../README.zh-CN.md)。只有服务器需要安装对应的 Provider CLI。
 
-```bash
-# 安装 lg 与 liftgate
-curl -fsSL https://raw.githubusercontent.com/acking-you/liftgate/main/scripts/install.sh | sh
+| 使用场景 | 网关端 | 本机操作 |
+| --- | --- | --- |
+| 只在本机使用 | `lg up --open` | 直接运行 `lg cx` 或 `lg cc`，默认免密 |
+| 私有映射 | `lg up` 配合 [pb-mapper](https://github.com/acking-you/pb-mapper) | 访问映射到本机的端口。能访问该端口的人拥有本地权限 |
+| 公网 IP 或域名 | `lg up --web-origin https://192.0.2.7` 配合 HTTPS 反向代理 | 浏览器打开 `https://192.0.2.7/`，或运行 `lg remote add sg 192.0.2.7` |
 
-# 安装官方 agy CLI 并完成 Google 登录
-lg agy install
-lg agy login
+使用 Antigravity 时，在网关所在的机器上执行 `lg agy install`。打开面板的「Provider」，在对应实例点「登录」，按提供商页面提示授权。需要回填授权码时，只填回发起登录的表单。
+机器密钥用于登录 Liftgate，Provider 的授权由各实例单独管理。也可以在网关终端使用 `lg agy login`。
 
-# 可选：若远端机器访问 Google Antigravity 需要走出口代理
-# lg proxy http://127.0.0.1:7890
+### 公网 IP 或域名
+
+下文使用示例 IP `192.0.2.7`。请在所有配置中换成自己的固定 IP 或域名。
+证书必须覆盖访问时使用的 IP 或域名。直接使用 IP 时可以申请有效的 IP 证书，配置自动续期和代理重载。
+
+1. 两个监听端口都留在回环地址。用运行网关的系统账号执行以下命令。也可使用 [systemd 示例](../packaging/remote/liftgate.service)，替换账号、路径和访问地址。只选一种方式管理进程。
+
+   ```sh
+   lg up --listen 127.0.0.1:8787 --ui-listen 127.0.0.1:8788 --web-origin https://192.0.2.7
+   lg web key
+   ```
+
+2. 在 nginx 的 `http` 配置中引入 [nginx 示例](../packaging/remote/liftgate.nginx.conf)，替换证书路径，用 `nginx -t` 检查后重载。HTTPS 只转发到 **127.0.0.1:8788**，以实际公网地址重设 Host，覆盖客户端转发头，设置 `X-Forwarded-Proto: https` 并关闭流式响应缓冲。此服务只需放行 TCP 443。8787 保留本地管理权限，严禁公开转发。
+3. 用公网地址核对 `/api/web/session` 返回 `remote`，未登录的 `GET /v1/models` 返回 `401`。打开面板，输入刚才在自己终端查看的机器密钥。勾选「信任此浏览器」可保留 30 天。普通登录使用会话 Cookie，服务端最多保留 12 小时。可在「登录设备」移除已登录的浏览器和已配对的终端。
+
+每次独立部署都使用单独的私有状态目录，首次启用公网入口时由网关生成随机密钥。请勿把密钥放入链接、命令行参数、配置文件示例、聊天或客户端工具。
+需要换密钥时，先停网关，以原账号执行 `lg web rotate-key`，再用原参数启动并执行 `lg web key`。此操作会撤销所有浏览器和终端的授权。
+关闭公网入口时移除代理映射和防火墙规则，执行 `lg restart --local`，或修改 systemd 服务配置并重启。
+
+### 使用 pb-mapper 做私有映射
+
+两端只绑定回环地址。分别通过 `MSG_HEADER_KEY` 提供限于此服务和对应操作的凭据。`--key` 后面填服务名。注册时加 `--codec` 启用中继数据加密。
+
+```sh
+# 在网关所在的机器上
+lg up
+pb-mapper register tcp --key liftgate --addr 127.0.0.1:8787 --server relay.example.com:7666 --codec
+
+# 在运行客户端工具的电脑上，另开终端
+pb-mapper connect tcp --key liftgate --addr 127.0.0.1:18787 --server relay.example.com:7666
 ```
 
-`liftgate` 默认仅监听本地回环地址 `127.0.0.1:8787`。在远端服务器上，请通过 `--listen` 绑定到 Tailscale/WireGuard/内网网卡 IP（推荐）或 `0.0.0.0:8787`，并务必开启 `--api-key`（统一保护 `/v1/*`、`/claude-desktop/*` 与 `/api/telemetry/*`）：
+打开 `http://127.0.0.1:18787/` 确认映射已通，再用 `lg cx --port 18787`。
+本机端口空闲时，`--port` 可以自动启动本地网关。如果要求映射断开时直接报错，用 `lg cx --remote 127.0.0.1:18787`。
 
-```bash
-# 后台守护模式启动（推荐绑定 Tailscale/内网 IP 或 0.0.0.0）
-lg up --listen 0.0.0.0:8787 --api-key "<YOUR_API_KEY>"
+## 2. 本机启动客户端，随时切换网关
 
-# 或前台运行（适合 systemd、tmux 或容器编排）
-liftgate serve --listen 0.0.0.0:8787 --api-key "<YOUR_API_KEY>"
+各客户端支持的代码模式、工具参数和审批要求见[本机工具和远端模型](harness-tools.zh-CN.md)。
+
+```sh
+lg remote add sg 192.0.2.7          # 首次配对，保存为 sg 并设为默认
+lg cx                               # 在本机启动 Codex，使用 sg
+lg remote add lab https://lab.example.com
+lg remote list                      # 查看已保存的网关和当前选择，不联网、不显示凭据
+lg cc --remote sg                   # 仅本次使用 sg，默认仍为 lab
+lg remote use sg                    # 也可简写为 lg remote sg
+lg web --remote sg                  # 打开浏览器，单独登录
+lg cx --port 8787                   # 仅本次使用本机端口
+lg remote local                     # 切回本机，保留已保存的远端
+lg remote remove lab                # 在 lab 撤销此终端的授权并删除本地记录
 ```
 
-在本机验证远端连通性（下文均以 `100.64.0.10:8787` 代表你的远端地址与端口）：
+也可以从 `lg cc --remote 192.0.2.7` 开始。首次在隐藏输入框里输入密钥，后续按地址复用配对，默认网关保持不变。
+用 `lg remote 192.0.2.7` 设为默认，用 `lg remote add sg 192.0.2.7` 补上别名。
+已经启动的会话和它的 `--mcp` 连接始终使用启动时的网关。
 
-```bash
-curl -fsS http://100.64.0.10:8787/healthz
-curl -fsS -H "Authorization: Bearer <YOUR_API_KEY>" http://100.64.0.10:8787/v1/models
-```
+最多保存 64 个网关。每个地址只保留一条记录，更换别名会保留原有配对。名称不能重复，也不能使用纯数字端口或 `use`、`list`、`remove` 等命令名。
 
-## 2. 方案 A：在本机用 `lg` 一键简化接入（推荐）
+首次配对也可给 `lg remote` 加 `--key-stdin`，从安全的标准输入流提供密钥。
+本机私有设置只保存可撤销的设备凭据，按协议、主机和端口分开。撤销后可用 `lg remote use sg` 重新配对。
+删除当前网关会自动切回本机。离线时 `lg remote remove 名称 --no-verify` 只忘记本地记录，还需在服务器面板的「登录设备」中撤销授权。
 
-你只需在本机安装单文件 `lg` 二进制——**本机无需安装 `agy`、无需登录账号，也不会启动本地网关守护进程**。`lg` 会自动向远端拉取实时模型目录、校准逐模型上下文窗口与自动压缩阈值、开启 Code Mode，并自动将远端地址并入子进程的 `NO_PROXY`。
+只写远端 IP、域名或指定 443 端口时默认使用 HTTPS。其他 TLS 端口请写完整的 `https://` 地址。纯数字表示本机端口。
+兼容私有网络里的显式 HTTP 地址和非 443 端口的旧式 `主机:端口` 写法。
+命令行 `--port` 或 `--remote` 优先级最高，其后依次为 `AGY_REMOTE`、`LIFTGATE_REMOTE` 和持久化选择。如果希望随保存结果切换，请取消对应环境变量。
 
-### 零配置污染直连启动（`lg remote` + `lg cx` / `omp` / `pi` / `dsh` / `cc` / `oc`）
+### 小内存 Linux 主机
 
-将远端网关地址与密钥保存至本机 `~/.liftgate/settings.json`：
+物理内存或 cgroup v2 上限不超过 768 MiB 时，网关按需启动单个 Antigravity 进程。正常释放后面板显示「待机」。
+会话空闲满 90 秒后可被下一次清理任务回收。等待工具返回的挂起会话保留原进程。
+允许一个请求执行，另一个最多等待 8 秒。超出负载返回 `503`。请求正文最多 4 MiB，ACP 单行最多 12 MiB，最多保留 16 条响应。
 
-```bash
-# 保存远端网关目标与密钥（自动校验 /healthz 连通性）
-lg remote http://100.64.0.10:8787 --api-key "<YOUR_API_KEY>"
+切换远端时只读取已缓存的启动信息，不唤醒待机中的进程。未指定 `--provider` 或 `--model` 时，harness 使用远端当前启用的实例和该实例的默认模型。`lg quota --remote sg --cache-only` 只请求一次额度缓存，不启动 provider。
 
-# 在本地任意代码仓库直接拉起智能体连接远端网关
-lg cx        # OpenAI Codex CLI（桌面端 GUI 可用 lg cxa）
-lg omp       # Oh My Pi
-lg pi        # Pi（QuickJS codemode）
-lg dsh       # DeepSeek Harness（默认 web Profile + PTC run_code）
-lg cc        # Claude Code（桌面端 GUI 可用 lg cd）
-lg oc        # OpenCode
+用 `lg models` 获取模型目录，通过「用量与费用 → 套餐额度」或 `lg quota --remote sg` 按需查看套餐和余额。小内存模式复用同一个 ACP 进程查询，默认关闭定时预热和每会话独立进程。
+直接运行独立的 `agy` 不受 Liftgate 的限制。启动前设置 `LIFTGATE_LOW_MEMORY=1` 可强制开启，设为 `0` 可关闭。
+[systemd 示例](../packaging/remote/liftgate.service) 将网关和子进程的硬上限设为主机内存的 52%，并关闭自动升级。共享主机可单独设置绝对上限。使用 `lg resources` 查看实际取值，或在「会话池 → 会话池设置 → 资源限制」中按需覆盖。保存后在空闲时执行 `sudo systemctl restart liftgate`。详见[全部参数](resources.zh-CN.md)。
 
-# 远程查看网关健康状态、切换默认模型或打开实时全屏 TUI 面板
-lg st
-lg m -i
-lg top
-```
+## 3. 兼容旧的私有 API 密钥网关
 
-单次临时指定或切回本地网关：
-
-```bash
-# 单次临时连接远端，不修改已保存设置
-lg cx --remote 100.64.0.10:8787 --api-key "<YOUR_API_KEY>"
-
-# 或通过环境变量指定
-export AGY_REMOTE="http://100.64.0.10:8787"
-export AGY_GATEWAY_API_KEY="<YOUR_API_KEY>"
-lg omp
-
-# 随时切回本机托管网关模式
-lg remote local
-```
+以下手动配置仅用于有独立 API 密钥的私有网关。公网 HTTPS 配对请使用上面的启动命令。`lg config` 不会把设备凭据导出到共享配置文件。
 
 ### 一键持久化生成客户端配置文件（`lg config`）
 
@@ -101,7 +122,7 @@ lg remote local
 export AGY_GATEWAY_API_KEY="<YOUR_API_KEY>"
 
 # 一键同步全部六个客户端的全局配置（若已执行过 lg remote 可省略 --remote 与 --api-key）
-lg config --global --remote http://100.64.0.10:8787 --api-key "<YOUR_API_KEY>"
+lg config --global --remote http://100.64.0.10:8787
 
 # 也可只同步指定客户端：
 lg config codex --global
@@ -114,13 +135,13 @@ lg config opencode --global
 
 Pi 与 DSH 的全局配置自带网关密钥，无需额外导出环境变量。项目级 `lg config pi` / `lg config dsh` 生成的文件只引用 `LIFTGATE_PI_API_KEY` / `LIFTGATE_DSH_API_KEY`，请在启动对应 Harness 的终端中导出。
 
-## 3. 方案 B：纯手动配置（本机不装 `lg`，一键复制即用）
+### 手动配置私有网关
 
 如果本机不想安装 `lg`，可直接复制下方对应客户端的配置片段。请将示例中的占位符替换为你的实际值：
 
 - `http://100.64.0.10:8787`（挂了 HTTPS 反代则为 `https://lg.example.com`）：你的远端网关地址
 - `NO_PROXY` 中的 `100.64.0.10`：你的远端 IP 或域名，避免本机系统代理拦截网关请求
-- `<YOUR_API_KEY>`：远端 `--api-key` 设置的密钥（若远端在内网未开启 `--api-key`，保留非空占位符 `local-agy` 即可）
+- `<YOUR_API_KEY>` 为私有网关的 API 密钥。请勿在这里填写机器密钥或配对凭据。
 
 ---
 
@@ -491,13 +512,13 @@ pi
   config:
     provider: agy
     model: gemini-4-carbon-high
-- id: tool-executor-native
+- id: tool-registry-native
   disabled: true
-- id: tool-executor-ptc
+- id: tool-registry-ptc
   disabled: false
 ```
 
-两个 `tool-executor-*` 条目把 DSH 切换为 PTC TypeScript `run_code` 执行器；删掉它们则保留 DSH 原生工具注册表。所选 DSH Profile 需要包含 `llm-pi-ai` 适配器，官方发布的 Profile 均已包含。
+Liftgate 也会为旧版本保留 `tool-executor-*` 条目。当前两个 `tool-registry-*` 条目把 DSH 切换为 PTC TypeScript `run_code` 执行器；删掉它们则保留 DSH 原生工具注册表。所选 DSH Profile 需要包含 `llm-pi-ai` 适配器，官方发布的 Profile 均已包含。
 
 **2. 导出密钥、让远端地址绕过本机代理，并带补丁启动 `dsh`：**
 
@@ -510,9 +531,4 @@ dsh --profile web --patch .dsh/liftgate.patch.yml
 ## 注意事项与已知边界
 
 - **远端网关切勿传入 `--no-mcp-tool-bridge`**（保持默认开启）：关闭 MCP 桥接退回纯 XML 模式后，远端将不再挂载 `mcp_lg_read_context_spill`，落盘在远端 `~/.liftgate/spills/` 的超长截断全文将无法被跨机客户端读取。
-- **`lg remote` / `--remote` 目前仅支持明文 `http://<host>:<port>`**：`lg` 内置的控制面客户端使用无 TLS 依赖的裸 TCP HTTP/1.1（支持 IPv4、带方括号的 IPv6 如 `[fd00::1]:8787` 以及 Tailscale/DNS 域名，不支持 `https://` 或自定义 URL 子路径），适合在 Tailscale、WireGuard、SSH 本地端口转发（`ssh -L 8787:127.0.0.1:8787 user@host`）或受信任内网中使用。
-- **挂公网 HTTPS 反向代理（Nginx / Caddy / Cloudflare Tunnel）**：若在远端网关前加了 TLS 反向代理，请直接采用上方**方案 B（纯手动配置）**，将各客户端的 `base_url` / `baseUrl` / `baseURL` 指向 `https://你的域名/v1`（Claude Code 的 `ANTHROPIC_BASE_URL` 指向 `https://你的域名`），并在反代侧确保：
-  - 关闭流式响应缓冲（如 Nginx `proxy_buffering off;`）
-  - 放宽请求体大小上限至 `>= 64 MiB`（`client_max_body_size 64m;`）
-  - 将上游读写超时调至 `>= 1800s`（`proxy_read_timeout 1800s;`）
 - **手动配置的模型目录刷新**：`lg cx` / `lg omp` / `lg pi` / `lg dsh` / `lg cc` / `lg oc` 每次启动都会向远端拉取最新模型列表，而手动导出的 `agy-models.json`、`models.yml`、Pi `models.json`、DSH 补丁与 `opencode.json` 是静态快照；当远端 `agy` 更新增加新模型后，重新执行一次 `curl /v1/codex-models`（或 `lg config --global`）即可同步。

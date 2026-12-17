@@ -8,6 +8,7 @@ fn managed_daemon_api_key_takes_precedence_over_ambient_env_unless_explicitly_ov
         pid: std::process::id(),
         listen,
         ui_listen: None,
+        web_origin: None,
         default_model: "gemini-4-carbon-high".to_owned(),
         acp_mode: "auto".to_owned(),
         api_key: Some("daemon-secret".to_owned()),
@@ -25,6 +26,7 @@ fn managed_daemon_api_key_takes_precedence_over_ambient_env_unless_explicitly_ov
         capture_full_context: false,
         max_context_captures: liftgate_types::config::ContextCaptureRecordLimit::default(),
         max_context_capture_mib: liftgate_types::config::ContextCaptureDiskMib::default(),
+        resources: None,
         max_line_bytes: liftgate_types::config::DEFAULT_MAX_LINE_BYTES,
         max_body_bytes: liftgate_types::config::DEFAULT_MAX_BODY_BYTES,
         channel_capacity: liftgate_types::config::DEFAULT_CHANNEL_CAPACITY,
@@ -35,6 +37,7 @@ fn managed_daemon_api_key_takes_precedence_over_ambient_env_unless_explicitly_ov
         started_at_unix_ms: 1,
         log_file: Path::new("gateway.log").to_path_buf(),
     };
+    assert!(!format!("{daemon:?}").contains("daemon-secret"));
     assert_eq!(
         resolve_client_api_key(None, Some(&daemon), listen).as_deref(),
         Some("daemon-secret")

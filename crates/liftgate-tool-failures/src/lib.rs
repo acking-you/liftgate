@@ -183,6 +183,23 @@ pub fn reports_apply_patch_failure(text: &str) -> bool {
 pub fn reports_command_launch_or_rejection(text: &str) -> Option<ToolCallErrorKind> {
     let head = text.trim_start();
     let prefix = clip_utf8(head, 600);
+    // OMP --print can return plain text without an error bit when an
+    // approval dialog is required. Match only the wrapper's first line.
+    let approval = prefix.strip_prefix("Error: ").unwrap_or(prefix);
+    if let Some(quoted) = approval
+        .strip_prefix("Tool \"")
+        .or_else(|| approval.strip_prefix("Eval prelude \""))
+        && let Some((name, reason)) = quoted.split_once("\" ")
+        && !name.is_empty()
+        && !name.contains(['\n', '\r'])
+        && (reason.starts_with("requires approval but no interactive UI available.")
+            || reason.starts_with("requires approval but no interactive UI is available.")
+            || reason.starts_with(
+                "has pending provider safety checks but no interactive UI is available.",
+            ))
+    {
+        return Some(ToolCallErrorKind::SandboxRejected);
+    }
     if prefix.starts_with("exec_command failed:")
         || prefix.starts_with("shell_command failed:")
         || prefix.starts_with("local_shell failed:")

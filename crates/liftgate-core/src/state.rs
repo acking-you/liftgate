@@ -353,16 +353,23 @@ impl StatePaths {
         Ok(parsed)
     }
 
+    /// Apply a short edit to the latest on-disk settings. Other terminals and
+    /// the running gateway may have changed them since a command started.
+    pub fn update_settings(
+        &self,
+        edit: impl FnOnce(&mut LiftgateSettings) -> Result<(), CliError>,
+    ) -> Result<LiftgateSettings, CliError> {
+        self.ensure_root_dir()?;
+        liftgate_state_file::update_json_private(&self.settings_file(), edit)
+    }
+
+    /// Replace all settings, including profiles. Prefer [Self::update_settings] for edits.
     pub fn write_settings(&self, settings: &LiftgateSettings) -> Result<(), CliError> {
         self.ensure_root_dir()?;
-        let path = self.settings_file();
-        let mut json =
-            serde_json::to_vec_pretty(settings).map_err(|source| CliError::StateJson {
-                path: path.clone(),
-                source,
-            })?;
-        json.push(b'\n');
-        write_file_atomic(&path, &json, true)
+        Ok(liftgate_state_file::write_json_private(
+            &self.settings_file(),
+            settings,
+        )?)
     }
 
     pub fn read_auto_update_ledger(&self) -> Result<AutoUpdateLedger, CliError> {
@@ -442,7 +449,7 @@ fn map_ledger_error(err: LedgerError) -> CliError {
 }
 
 /// Persistent user-level preferences stored at `~/.liftgate/settings.json`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct LiftgateSettings {
     /// Forced outbound proxy URL injected into `agy` subprocesses (`None` = no proxy by default).
     #[serde(default)]
@@ -493,7 +500,10 @@ pub struct LiftgateSettings {
     /// Default gateway target mode (`local` managed daemon by default, or `remote` endpoint).
     #[serde(default)]
     pub target_mode: GatewayTargetMode,
-    /// Saved remote `liftgate` endpoint (`http://host:port`) used when `target_mode == Remote`.
+    /// Saved gateways and their per-origin device credentials.
+    #[serde(default, skip_serializing_if = "liftgate_remotes::Profiles::is_empty")]
+    pub remotes: liftgate_remotes::Profiles,
+    /// Selected endpoint. Retain the two original fields for existing HTTP installs.
     #[serde(default)]
     pub remote_endpoint: Option<GatewayEndpoint>,
     /// Optional bearer API key paired with `remote_endpoint`.
@@ -502,6 +512,16 @@ pub struct LiftgateSettings {
     /// Forward-compatible unknown keys preserved across versions.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl std::fmt::Debug for LiftgateSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiftgateSettings")
+            .field("target_mode", &self.target_mode)
+            .field("remote_endpoint", &self.remote_endpoint)
+            .field("remotes", &self.remotes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for LiftgateSettings {
@@ -523,6 +543,7 @@ impl Default for LiftgateSettings {
             max_context_capture_mib: ContextCaptureDiskMib::default(),
             agy_bin: None,
             target_mode: GatewayTargetMode::Local,
+            remotes: liftgate_remotes::Profiles::default(),
             remote_endpoint: None,
             remote_api_key: None,
             extra: serde_json::Map::new(),
@@ -588,7 +609,7 @@ impl LiftgateSettings {
 }
 
 /// Effective gateway routing target after combining CLI flags, environment variables, and `settings.json`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum EffectiveTargetMode {
     Local {
         explicit_listen: Option<SocketAddr>,
@@ -597,6 +618,20 @@ pub enum EffectiveTargetMode {
         endpoint: GatewayEndpoint,
         api_key: Option<String>,
     },
+}
+
+impl std::fmt::Debug for EffectiveTargetMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local { explicit_listen } => {
+                f.debug_tuple("Local").field(explicit_listen).finish()
+            }
+            Self::Remote { endpoint, .. } => f
+                .debug_struct("Remote")
+                .field("endpoint", endpoint)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Resolves whether a command targets a local gateway (`--listen` / `daemon.json`) or a remote
@@ -626,35 +661,48 @@ pub fn resolve_effective_target_mode(
                 .filter(|s| !s.is_empty())
         });
 
-    let clean_cli_key = crate::cli::normalize_optional_api_key(explicit_api_key);
-    let clean_saved_remote_key =
-        crate::cli::normalize_optional_api_key(settings.remote_api_key.as_deref());
-    let env_key = ambient_gateway_api_key();
-
-    if let Some(raw) = raw_override {
-        if is_endpoint_local_keyword(raw) {
-            return Ok(EffectiveTargetMode::Local {
-                explicit_listen: None,
-            });
-        }
-        let endpoint = GatewayEndpoint::try_new(raw)?;
-        let matching_saved_key = settings
+    let profile = match raw_override {
+        Some(raw) if is_endpoint_local_keyword(raw) => None,
+        Some(raw) => Some(settings.remotes.resolve(raw)?),
+        None if settings.target_mode == GatewayTargetMode::Remote => settings
             .remote_endpoint
             .as_ref()
-            .filter(|saved| *saved == &endpoint)
-            .and_then(|_| clean_saved_remote_key.clone());
-        let api_key = clean_cli_key.or(matching_saved_key).or(env_key);
-        return Ok(EffectiveTargetMode::Remote { endpoint, api_key });
-    }
-
-    if settings.target_mode == GatewayTargetMode::Remote
-        && let Some(ref endpoint) = settings.remote_endpoint
+            .map(|endpoint| liftgate_remotes::Profile {
+                credential: settings
+                    .remotes
+                    .by_endpoint(endpoint)
+                    .and_then(|(_, p)| p.credential.clone()),
+                endpoint: endpoint.clone(),
+            }),
+        None => None,
+    };
+    if let Some(liftgate_remotes::Profile {
+        endpoint,
+        credential,
+    }) = profile
     {
-        let api_key = clean_cli_key.or(clean_saved_remote_key).or(env_key);
-        return Ok(EffectiveTargetMode::Remote {
-            endpoint: endpoint.clone(),
-            api_key,
+        let saved = credential.or_else(|| {
+            (settings.remote_endpoint.as_ref() == Some(&endpoint))
+                .then(|| crate::cli::normalize_optional_api_key(settings.remote_api_key.as_deref()))
+                .flatten()
         });
+        // A session may launch its own lg commands. Never pass its device token
+        // on to another origin through the inherited environment.
+        let api_key = crate::cli::normalize_optional_api_key(explicit_api_key)
+            .or(saved)
+            .or_else(|| {
+                if endpoint.is_https() || explicit_remote.is_some() {
+                    return None;
+                }
+                ambient_gateway_api_key().filter(|key| !liftgate_web_access::is_device_token(key))
+            });
+        if api_key
+            .as_deref()
+            .is_some_and(|key| !crate::client::accepts_gateway_key(&endpoint, key))
+        {
+            return Err(CliError::RemoteKeyOption);
+        }
+        return Ok(EffectiveTargetMode::Remote { endpoint, api_key });
     }
 
     Ok(EffectiveTargetMode::Local {
@@ -877,7 +925,7 @@ impl DaemonPhase {
 }
 
 /// Persisted metadata describing a background `liftgate` daemon managed via `~/.liftgate/daemon.json`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct DaemonState {
     #[serde(default)]
     pub phase: DaemonPhase,
@@ -885,6 +933,8 @@ pub struct DaemonState {
     pub listen: SocketAddr,
     #[serde(default)]
     pub ui_listen: Option<SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_origin: Option<String>,
     #[serde(default)]
     pub default_model: String,
     #[serde(default)]
@@ -919,6 +969,10 @@ pub struct DaemonState {
     pub max_context_captures: ContextCaptureRecordLimit,
     #[serde(default)]
     pub max_context_capture_mib: ContextCaptureDiskMib,
+    /// Resolved by the service inside its own cgroup. Only command-line
+    /// overrides are reapplied on restart, so automatic limits remain adaptive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Box<liftgate_resource_budget::Report>>,
     #[serde(default = "default_max_line_bytes")]
     pub max_line_bytes: usize,
     #[serde(default = "default_max_body_bytes")]
@@ -939,6 +993,17 @@ pub struct DaemonState {
     pub log_file: PathBuf,
 }
 
+impl std::fmt::Debug for DaemonState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonState")
+            .field("phase", &self.phase)
+            .field("pid", &self.pid)
+            .field("listen", &self.listen)
+            .field("ui_listen", &self.ui_listen)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DaemonState {
     #[must_use]
     pub fn connect_base_url(&self) -> String {
@@ -947,6 +1012,9 @@ impl DaemonState {
 
     #[must_use]
     pub fn dashboard_base_url(&self) -> String {
+        if let Some(origin) = &self.web_origin {
+            return origin.clone();
+        }
         self.ui_listen
             .map_or_else(|| self.connect_base_url(), format_connect_url)
     }

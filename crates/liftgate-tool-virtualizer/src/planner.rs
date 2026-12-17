@@ -79,6 +79,7 @@ enum OwnedOrchestratorContract {
         only_mode: bool,
     },
     DshRunCode {
+        repl: bool,
         mcp_name: String,
     },
 }
@@ -126,7 +127,8 @@ impl OwnedOrchestratorContract {
                 mcp_name: mcp_name.to_owned(),
                 only_mode,
             },
-            McpOrchestratorContract::DshRunCode { mcp_name } => Self::DshRunCode {
+            McpOrchestratorContract::DshRunCode { mcp_name, repl } => Self::DshRunCode {
+                repl,
                 mcp_name: mcp_name.to_owned(),
             },
         }
@@ -174,7 +176,10 @@ impl OwnedOrchestratorContract {
                 mcp_name,
                 only_mode: *only_mode,
             },
-            Self::DshRunCode { mcp_name } => McpOrchestratorContract::DshRunCode { mcp_name },
+            Self::DshRunCode { mcp_name, repl } => McpOrchestratorContract::DshRunCode {
+                mcp_name,
+                repl: *repl,
+            },
         }
     }
 }
@@ -205,6 +210,19 @@ pub struct McpSessionCatalog {
 }
 
 impl McpSessionCatalog {
+    /// Exposes the same final catalog to the prompt as to MCP tools/list.
+    #[must_use]
+    pub fn prompt_spec(&self) -> liftgate_types::session_key::McpBridgePromptSpec<'_> {
+        liftgate_types::session_key::McpBridgePromptSpec {
+            wire_tools: &self.wire_tools,
+            bridged_tools: &self.bridged_pairs,
+            virtualized_hubs: &self.virtualized_hubs,
+            has_virtualized_dispatch: self.has_virtualized_dispatch,
+            has_context_spill_reader: self.has_context_spill_reader,
+            orchestrator: self.orchestrator_contract(),
+        }
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.wire_tools.is_empty()

@@ -1,0 +1,25 @@
+[package]
+name = "liftgate-resource-budget"
+description = "Host and cgroup memory sizing and admission for local CLI processes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["sync", "time"] }
+liftgate-config-defaults = { workspace = true }
+liftgate-state-file = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
+
+[dev-dependencies]
+uuid = { workspace = true }

@@ -8,7 +8,7 @@ kind="${2:?cross_kind required}"
 target_upper="$(printf '%s' "${target}" | tr '[:lower:]-.' '[:upper:]__')"
 
 ensure_llvm_symlinks() {
-  for tool in clang ld.lld; do
+  for tool in clang ld.lld llvm-ar; do
     if ! command -v "${tool}" >/dev/null 2>&1; then
       for cand in /usr/bin/${tool}-*; do
         if [ -x "${cand}" ]; then
@@ -76,20 +76,31 @@ case "${kind}" in
           "exec \"/${target}/bin/${target}-clang\" \"\$@\"" \
           | sudo tee "/usr/local/bin/${target}-linker" >/dev/null
         sudo chmod +x "/usr/local/bin/${target}-linker"
-        echo "CARGO_TARGET_${target_upper}_LINKER=/usr/local/bin/${target}-linker" >> "${GITHUB_ENV}"
+        compiler="/usr/local/bin/${target}-linker"
         ;;
       *)
         sudo cp -r "${tmp_tc}/." /usr/local/
         if [ -x "/usr/local/bin/${target}-gcc" ]; then
-          echo "CARGO_TARGET_${target_upper}_LINKER=${target}-gcc" >> "${GITHUB_ENV}"
+          compiler="/usr/local/bin/${target}-gcc"
         elif [ -x "/usr/local/bin/${target}-clang" ]; then
-          echo "CARGO_TARGET_${target_upper}_LINKER=${target}-clang" >> "${GITHUB_ENV}"
+          compiler="/usr/local/bin/${target}-clang"
         else
           echo "::error::No cross linker found under /usr/local/bin for ${target}"
           exit 1
         fi
         ;;
     esac
+    # cc-rs builds mimalloc for the target. Cargo's linker override alone
+    # doesn't select a C compiler or the matching sysroot for build scripts.
+    {
+      echo "CARGO_TARGET_${target_upper}_LINKER=${compiler}"
+      echo "CC_${target//-/_}=${compiler}"
+      if [ -x "/usr/local/bin/${target}-ar" ]; then
+        echo "AR_${target//-/_}=/usr/local/bin/${target}-ar"
+      elif command -v llvm-ar >/dev/null 2>&1; then
+        echo "AR_${target//-/_}=llvm-ar"
+      fi
+    } >> "${GITHUB_ENV}"
     ;;
   *)
     echo "::error::Unknown cross_kind '${kind}'"

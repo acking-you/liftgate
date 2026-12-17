@@ -114,8 +114,10 @@ warm `>=300k`-token coding sessions when `vision_offload` is enabled.
 
 ### Inference-only sessions
 
-Each ACP session runs in its own `agy acp --process-per-session --include-default-customizations=false`
-process, inside an isolated empty directory, with `mcpServers: []`, non-interactive
+On standard hosts the gateway starts `agy acp --process-per-session`.
+[Resource limits](resources.md) let a small host run one shared agy process on
+demand with one active turn. The gateway sets `--include-default-customizations=false`
+and uses an isolated empty directory, `mcpServers: []`, non-interactive
 git/updater environment isolation (`GIT_TERMINAL_PROMPT=0`, `GIT_PAGER=cat`,
 `AGY_FAST_AUTO_UPDATE=off`, `NO_UPDATE_NOTIFIER=1`), and explicit bridge rules
 prohibiting internal host or plugin MCP tools (`call_mcp_tool`, `mcp_*`). `agy`
@@ -128,9 +130,10 @@ SSRF-safe `web_fetch` that refuses private, loopback and link-local addresses.
 
 HTTP clients resend the whole conversation every turn. Liftgate hashes the
 normalized message prefix and looks it up in `SessionPool`, a bounded LRU of
-warm ACP sessions (`--max-idle-sessions`, default 64, with KV-cache warmth
-telemetry across `<60s` hot / `1–5m` warm / `>=5m` cold tiers and a 45-minute
-idle worker reaper). On a hit it sends only
+warm ACP sessions (`--max-idle-sessions`, up to 64 by default, with KV-cache warmth
+telemetry across `<60s` hot / `1–5m` warm / `>=5m` cold tiers). The scheduler
+reaps idle sessions after 90 seconds, 5 minutes or 45 minutes by capacity.
+A parked process restarts on demand. Suspended tool calls keep their process. On a hit it sends only
 the new turn or tool results (plus an incremental `<client_tools_update>` if
 tools changed, or `session/set_model` if effort/model changed). Local `/compact`
 summarization turns match the warm coding session via a dialogue hash and retire
@@ -321,6 +324,9 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-routing` | the routing coordinator: graph choice, sessions, traces, cooldowns, and changesets that only a commit applies (conflict check, rebase, revisions); no async runtime or HTTP |
 | `crates/liftgate-routing-store` | `routing/` on disk: graphs, bindings, revisions, commit history and config drafts, written atomically |
 | `crates/liftgate-session-registry` | routing sessions (`ses_` ids, aliases, launch scope, per-graph routes) and `session-affinity.json` |
+| `crates/liftgate-resource-budget` | machine and cgroup capacity, persisted overrides, worker slots and bounded request admission |
+| `crates/liftgate-web-access` | HTTPS origin checks, machine identity, browser sessions and terminal pairing for the protected listener |
+| `crates/liftgate-remotes` | named remote profiles and endpoint-scoped device credentials |
 | `crates/liftgate-state-file` | lenient and strict JSON state reads, owner-only atomic writes and owner-only directories |
 | `crates/liftgate-api-catalog` | every HTTP operation declared once; the agent guide, OpenAPI document, `llms.txt` and MCP tools are generated from it |
 | `crates/liftgate-assistant` | Local dashboard client discovery, native launcher supervision and turn-scoped MCP relay |

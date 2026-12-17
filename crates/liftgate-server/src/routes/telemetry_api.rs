@@ -65,6 +65,30 @@ pub(super) async fn handle_telemetry_snapshot<B: AcpBackend>(
     if let Err(err) = check_auth_with_query(&headers, &uri, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
+    if raw_query_param(&uri, "view") == Some("launch") {
+        use liftgate_types::telemetry::{AcpLaunchModel, LaunchSnapshot};
+
+        let registry = state.telemetry.provider_registry();
+        let (active_provider, providers) = registry.launch_models();
+        let default_model = state.config.default_model.get();
+        // A remote switch must not wake a parked worker to count models.
+        let cached = state
+            .agy_backends
+            .cached_backend(active_provider.as_str())
+            .map(|backend| backend.available_models())
+            .unwrap_or_default();
+        let (_, available_models) =
+            registry.models_for_provider(&active_provider, &cached, &default_model);
+        return Json(LaunchSnapshot {
+            active_provider,
+            providers,
+            available_models,
+            acp_process: AcpLaunchModel {
+                default_model: default_model.as_str().to_owned(),
+            },
+        })
+        .into_response();
+    }
     Json(build_telemetry_snapshot(&state)).into_response()
 }
 
@@ -457,50 +481,76 @@ pub(super) async fn handle_set_cache_config<B: AcpBackend>(
     Json(summary).into_response()
 }
 
-fn private_dashboard_denial(
-    headers: &HeaderMap,
-    uri: &Uri,
-    api_key: Option<&str>,
-) -> Option<Response> {
+fn private_dashboard_denial(req: &Request, api_key: Option<&str>) -> Option<Response> {
+    let headers = req.headers();
+    let uri = req.uri();
     if let Err(err) = check_auth_with_query(headers, uri, api_key) {
         return Some(err.into_openai_response());
     }
-    // These reads expose account or filesystem metadata, so a cross-origin page must
-    // not trigger one. Browsers send `GET`s without `Origin` (and to a plain-HTTP host without
-    // `Sec-Fetch-*`), so a keyless gateway also requires a host DNS rebinding cannot reach,
-    // whoever asks.
-    let keyed = api_key.is_some();
+    // The separate HTTPS listener already verified the configured external
+    // authority, origin and device before forwarding. Only uncredentialed
+    // direct requests are limited to a loopback or IP-literal host.
+    let authenticated = api_key.is_some()
+        || req
+            .extensions()
+            .get::<liftgate_web_access::VerifiedAccess>()
+            .is_some();
     let host = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .or_else(|| uri.authority().map(|a| a.as_str()))
         .unwrap_or_default();
-    if !(keyed || rebinding_safe_host(host))
-        || !dashboard_origin_ok(headers, keyed)
-        || !dashboard_client_ok(headers, host, keyed)
+    if !(authenticated || rebinding_safe_host(host))
+        || !dashboard_origin_ok(headers, authenticated)
+        || !dashboard_client_ok(headers, host, authenticated)
     {
         return Some(forbidden_origin_response());
     }
     None
 }
 
+/// Return only the built-in account's ACP models. The public model menu also
+/// includes overrides and a synthetic default, neither of which proves login.
+pub(super) async fn handle_agy_catalog<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    req: Request,
+) -> Response {
+    if let Some(response) = private_dashboard_denial(&req, state.config.api_key.as_deref()) {
+        return response;
+    }
+    let Some(profile) = state
+        .telemetry
+        .provider_registry()
+        .profile(&liftgate_types::provider::ProviderId::agy())
+        .filter(|p| p.driver == ProviderDriverKind::AgyAcp)
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(backend) = state.resolve_agy_backend(&profile).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let models = match read_agy_catalog(&state, &backend).await {
+        Ok(models) => models,
+        Err(liftgate_route_graph::ErrorClass::AuthFailed) => Vec::new(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    ([(header::CACHE_CONTROL, "no-store")], Json(models)).into_response()
+}
+
 pub(super) async fn handle_get_launchers<B: AcpBackend>(
     State(state): State<AppState<B>>,
     inventory: Option<axum::Extension<InspectLaunchers>>,
     local: Option<axum::Extension<LocalDashboard>>,
-    headers: HeaderMap,
-    uri: Uri,
+    req: Request,
 ) -> Response {
-    if let Some(response) =
-        private_dashboard_denial(&headers, &uri, state.config.api_key.as_deref())
-    {
+    if let Some(response) = private_dashboard_denial(&req, state.config.api_key.as_deref()) {
         return response;
     }
     let Some(axum::Extension(inspect)) = inventory else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let local_titles = local.is_some_and(|axum::Extension(LocalDashboard(local))| local)
-        && launcher_titles_allowed(&headers);
+        && launcher_titles_allowed(req.headers());
     match tokio::task::spawn_blocking(move || inspect(local_titles)).await {
         Ok(Some(rows)) => Json(rows).into_response(),
         _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -534,22 +584,19 @@ fn launcher_titles_allowed(headers: &HeaderMap) -> bool {
 /// the body, so the endpoint answers `200` whenever the request itself is valid.
 pub(super) async fn handle_get_quota<B: AcpBackend>(
     State(state): State<AppState<B>>,
-    headers: HeaderMap,
-    uri: Uri,
+    req: Request,
 ) -> Response {
-    if let Some(response) =
-        private_dashboard_denial(&headers, &uri, state.config.api_key.as_deref())
-    {
+    if let Some(response) = private_dashboard_denial(&req, state.config.api_key.as_deref()) {
         return response;
     }
-    let only = match provider_filter(&uri) {
+    let only = match provider_filter(req.uri()) {
         Ok(only) => only,
         Err(response) => return response,
     };
-    let force =
-        query_param(&uri, "refresh").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let cache_only =
-        query_param(&uri, "cache_only").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let force = query_param(req.uri(), "refresh")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let cache_only = query_param(req.uri(), "cache_only")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let mode = match (cache_only, force) {
         (true, _) => crate::quota::QuotaRead::CacheOnly,
         (false, true) => crate::quota::QuotaRead::Force,
@@ -557,7 +604,9 @@ pub(super) async fn handle_get_quota<B: AcpBackend>(
     };
     let ctx = crate::quota::QuotaContext::for_gateway(&state);
     let registry = state.telemetry.provider_registry();
-    let report = crate::quota::read_quota_report(Arc::clone(&registry), ctx, only, mode).await;
+    let report =
+        crate::quota::read_with_backends(Arc::clone(&registry), ctx, only, mode, Some(&state))
+            .await;
     crate::quota::record_quota_samples(
         &state.telemetry,
         &registry,
@@ -588,19 +637,16 @@ const MAX_ESTIMATE_LOOKBACK_HOURS: u64 = liftgate_quota_ledger::RETENTION_MS / 3
 /// (or only `?provider=`) is worth in USD, from the gateway's own samples. Never starts a read.
 pub(super) async fn handle_get_quota_estimates<B: AcpBackend>(
     State(state): State<AppState<B>>,
-    headers: HeaderMap,
-    uri: Uri,
+    req: Request,
 ) -> Response {
-    if let Some(response) =
-        private_dashboard_denial(&headers, &uri, state.config.api_key.as_deref())
-    {
+    if let Some(response) = private_dashboard_denial(&req, state.config.api_key.as_deref()) {
         return response;
     }
-    let only = match provider_filter(&uri) {
+    let only = match provider_filter(req.uri()) {
         Ok(only) => only,
         Err(response) => return response,
     };
-    let lookback_hours = match query_param(&uri, "lookback_hours") {
+    let lookback_hours = match query_param(req.uri(), "lookback_hours") {
         None => liftgate_quota_ledger::DEFAULT_LOOKBACK_MS / 3_600_000,
         Some(raw) => match raw.parse::<u64>() {
             Ok(hours) if (1..=MAX_ESTIMATE_LOOKBACK_HOURS).contains(&hours) => hours,
@@ -690,9 +736,7 @@ pub(super) async fn handle_scheduler_run<B: AcpBackend>(
     State(state): State<AppState<B>>,
     req: Request,
 ) -> Response {
-    if let Some(response) =
-        private_dashboard_denial(req.headers(), req.uri(), state.config.api_key.as_deref())
-    {
+    if let Some(response) = private_dashboard_denial(&req, state.config.api_key.as_deref()) {
         return response;
     }
     let payload: RunJobPayload = match read_authenticated_json_body(&state, req).await {
@@ -724,9 +768,7 @@ pub(super) async fn handle_auto_update<B: AcpBackend>(
     State(state): State<AppState<B>>,
     req: Request,
 ) -> Response {
-    if let Some(response) =
-        private_dashboard_denial(req.headers(), req.uri(), state.config.api_key.as_deref())
-    {
+    if let Some(response) = private_dashboard_denial(&req, state.config.api_key.as_deref()) {
         return response;
     }
     let change: crate::scheduler::FleetChange =
@@ -772,9 +814,7 @@ pub(super) async fn handle_scheduler<B: AcpBackend>(
     State(state): State<AppState<B>>,
     req: Request,
 ) -> Response {
-    if let Some(response) =
-        private_dashboard_denial(req.headers(), req.uri(), state.config.api_key.as_deref())
-    {
+    if let Some(response) = private_dashboard_denial(&req, state.config.api_key.as_deref()) {
         return response;
     }
     let registry = state.telemetry.provider_registry();

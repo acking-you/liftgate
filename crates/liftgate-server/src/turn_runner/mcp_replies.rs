@@ -124,12 +124,10 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
         return (sanitized, spilled);
     }
     if is_patch_tool && crate::tool_calls::reports_apply_patch_failure(&sanitized) {
-        sanitized.push_str(
-            "\n[Hint: `apply_patch` is atomic across files (no files in this call were modified). Re-read the mismatched file's exact target line range verbatim first (or call `mcp_lg_read_context_spill` if prior file output was truncated), then re-apply the patch with 1-3 exact unchanged context lines.]",
-        );
+        sanitized.push_str(PATCH_RECOVERY);
     } else if is_edit_replacement_tool(client_tool_name) && sanitized.contains("unseen_lines") {
         sanitized.push_str(
-            "\n[Hint: OMP hashline `edit` rejected unseen or stale `LINE#TAG` anchors — read the exact target line range via `await tool.read({\"i\": \"Read target lines\", \"path\": \"<file>:<start>-<end>\"})` inside `eval` (or top-level `read`) and copy its verbatim `LINE#TAG` anchors.]",
+            "\n[Read the affected lines again using the available read tool. Copy fresh LINE#TAG anchors into the next edit.]",
         );
     } else if is_edit_replacement_tool(client_tool_name)
         && reports_edit_target_mismatch_or_ambiguity(&sanitized)
@@ -147,19 +145,17 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
             );
         } else if sanitized.contains("SyntaxError:") && sanitized.contains("JSON.parse") {
             sanitized.push_str(
-                "\n[Hint: `tools.exec_command(...).output` merges `stdout` + `stderr` (e.g. CLI `hint:` / `warning:` lines) and prepends truncation headers past `max_output_tokens`; redirect `2>/dev/null` and emit a single JSON document (or parse NDJSON line-by-line) before calling `JSON.parse`.]",
+                "\n[Check that the requested output is complete JSON. Shell output can include diagnostics and truncation markers. Parse only the complete data.]",
             );
         } else if sanitized.contains("apply_patch verification failed:") {
-            sanitized.push_str(
-                "\n[Hint: re-read the failed file's exact target line range verbatim first, then invoke top-level `mcp_lg_apply_patch` directly for 1-4 files (which runs 0-RTT V4A preflight without JS string escaping) or wrap 5+ file patches in `await Promise.allSettled(...)` so one hunk mismatch does not abort the script.]",
-            );
+            sanitized.push_str(PATCH_RECOVERY);
         } else if client_tool_name == "run_code" && sanitized.contains("SyntaxError") {
             sanitized.push_str(
-                "\n[Hint: `run_code` executes an erasable TypeScript async function body — omit Markdown code fences, avoid non-erasable TypeScript (`enum`, `namespace`), and escape inner `` ` `` / `${...}` inside template literals.]",
+                "\n[Use erasable TypeScript without Markdown fences. In the REPL display results with `inspect(...)` and omit top-level return.]",
             );
         } else if sanitized.contains("SyntaxError:") {
             sanitized.push_str(
-                "\n[Hint: JavaScript syntax error in Code Mode script — check for unescaped backticks (`` ` ``) or `${...}` interpolations inside template literals; use JSON-quoted strings or invoke top-level `mcp_lg_apply_patch` directly instead of embedding raw patch/markdown text in JS backticks.]",
+                "\n[Check quoting, backticks and template interpolation. Send raw source in the language required by this tool.]",
             );
         } else if sanitized.contains("unknown field `toolSummary`") {
             sanitized.push_str(
@@ -180,7 +176,7 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     if crate::tool_calls::reports_command_launch_or_rejection(&sanitized)
         == Some(ToolCallErrorKind::SandboxRejected)
     {
-        sanitized.push_str("\n[Hint: The caller denied this command. Check its permission policy before retrying.]");
+        sanitized.push_str("\n[Hint: The caller denied this command. Respect the denial and its permission policy.]");
     } else if is_shell_or_codemode_tool_name(client_tool_name)
         && reports_shell_backtick_expansion(&sanitized)
     {
@@ -725,3 +721,5 @@ pub(super) fn record_forwarded_mcp_call(
     };
     (info, reply_tx, ev, arg_chars)
 }
+
+const PATCH_RECOVERY: &str = "\n[Check which edits were applied. Read the current target lines and retry only the missing changes with the declared patch schema.]";

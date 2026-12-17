@@ -41,7 +41,7 @@ impl GatewayTargetMode {
     }
 }
 
-/// Validated HTTP gateway endpoint (`http://<host>:<port>`) used to connect local harnesses
+/// Validated HTTP or HTTPS gateway endpoint used to connect local harnesses
 /// and observability commands to a local or remote `liftgate` instance.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -59,6 +59,7 @@ impl GatewayEndpoint {
     /// - `<ip>:<port>` / `<host>:<port>` (`"192.168.1.50:8787"`, `"[fd00::1]:8787"`, `"devbox.lan:9000"`)
     /// - Bare `<ip>` / `<host>` (`"192.168.1.50"`, `"[fd00::1]"`, `"devbox.lan"`) -> defaults port to `8787`
     /// - Port shorthand (`"9000"`) -> `"http://127.0.0.1:9000"`
+    /// - HTTPS URL (default port 443, including IP addresses)
     /// - Explicit HTTP URL (`"http://192.168.1.50:8787"`, `"http://192.168.1.50:8787/v1"`)
     pub fn try_new(raw: impl AsRef<str>) -> Result<Self, ValidationError> {
         let raw_ref = raw.as_ref();
@@ -67,6 +68,12 @@ impl GatewayEndpoint {
             return Err(ValidationError::InvalidGatewayEndpoint {
                 value: raw_ref.to_owned(),
                 source: GatewayEndpointError::Empty,
+            });
+        }
+        if trimmed.contains(['@', '#', '?', '\\']) {
+            return Err(ValidationError::InvalidGatewayEndpoint {
+                value: "[redacted]".to_owned(),
+                source: GatewayEndpointError::ContainsCredentials,
             });
         }
         if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
@@ -85,11 +92,13 @@ impl GatewayEndpoint {
                     value: trimmed.to_owned(),
                     source: GatewayEndpointError::InvalidPort,
                 })?;
-            return Ok(Self::from_validated_parts("127.0.0.1", false, port));
+            return Ok(Self::from_validated_parts("127.0.0.1", false, port, false));
         }
 
+        let mut https = false;
         let authority = if let Some((scheme_raw, rest_raw)) = trimmed.split_once("://") {
-            if !scheme_raw.eq_ignore_ascii_case("http") {
+            https = scheme_raw.eq_ignore_ascii_case("https");
+            if !https && !scheme_raw.eq_ignore_ascii_case("http") {
                 return Err(ValidationError::InvalidGatewayEndpoint {
                     value: trimmed.to_owned(),
                     source: GatewayEndpointError::UnsupportedScheme,
@@ -100,12 +109,6 @@ impl GatewayEndpoint {
             strip_optional_v1_path(trimmed, trimmed)?
         };
 
-        if authority.contains('@') {
-            return Err(ValidationError::InvalidGatewayEndpoint {
-                value: trimmed.to_owned(),
-                source: GatewayEndpointError::ContainsCredentials,
-            });
-        }
         if authority.is_empty() {
             return Err(ValidationError::InvalidGatewayEndpoint {
                 value: trimmed.to_owned(),
@@ -157,6 +160,17 @@ impl GatewayEndpoint {
             });
         }
 
+        if (is_ipv6 && raw_host.parse::<Ipv6Addr>().is_err())
+            || (!is_ipv6
+                && !raw_host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_')))
+        {
+            return Err(ValidationError::InvalidGatewayEndpoint {
+                value: "[invalid host]".to_owned(),
+                source: GatewayEndpointError::InvalidHost,
+            });
+        }
         let port = match port_opt {
             Some(p_str) => p_str
                 .parse::<u16>()
@@ -166,12 +180,14 @@ impl GatewayEndpoint {
                     value: trimmed.to_owned(),
                     source: GatewayEndpointError::InvalidPort,
                 })?,
-            None => NonZeroU16::new(DEFAULT_GATEWAY_PORT)
+            None => NonZeroU16::new(if https { 443 } else { DEFAULT_GATEWAY_PORT })
                 .expect("DEFAULT_GATEWAY_PORT is a non-zero compile-time constant"),
         };
 
         let (norm_host, norm_ipv6) = normalize_connectable_host(raw_host, is_ipv6);
-        Ok(Self::from_validated_parts(&norm_host, norm_ipv6, port))
+        Ok(Self::from_validated_parts(
+            &norm_host, norm_ipv6, port, https,
+        ))
     }
 
     /// Builds a [`GatewayEndpoint`] from a local or remote [`SocketAddr`], mapping unspecified
@@ -189,7 +205,7 @@ impl GatewayEndpoint {
                 } else {
                     *v4.ip()
                 };
-                Self::from_validated_parts(&ip.to_string(), false, port)
+                Self::from_validated_parts(&ip.to_string(), false, port, false)
             }
             SocketAddr::V6(v6) => {
                 let ip = if v6.ip().is_unspecified() {
@@ -197,25 +213,35 @@ impl GatewayEndpoint {
                 } else {
                     *v6.ip()
                 };
-                Self::from_validated_parts(&ip.to_string(), true, port)
+                Self::from_validated_parts(&ip.to_string(), true, port, false)
             }
         }
     }
 
-    fn from_validated_parts(host: &str, is_ipv6: bool, port: NonZeroU16) -> Self {
+    fn from_validated_parts(host: &str, is_ipv6: bool, port: NonZeroU16, https: bool) -> Self {
         let p = port.get();
-        let host_header = if is_ipv6 {
-            format!("[{host}]:{p}")
+        let mut host_header = if is_ipv6 {
+            format!("[{host}]")
         } else {
-            format!("{host}:{p}")
+            host.to_owned()
         };
-        let base_url = format!("http://{host_header}");
+        if !https || p != 443 {
+            host_header.push(':');
+            host_header.push_str(&p.to_string());
+        }
+        let scheme = if https { "https" } else { "http" };
+        let base_url = format!("{scheme}://{host_header}");
         Self {
             base_url: Arc::from(base_url),
             host: Arc::from(host),
             host_header: Arc::from(host_header),
             port,
         }
+    }
+
+    #[must_use]
+    pub fn is_https(&self) -> bool {
+        self.base_url.starts_with("https://")
     }
 
     #[must_use]
@@ -289,7 +315,7 @@ fn normalize_connectable_host(raw_host: &str, is_ipv6: bool) -> (String, bool) {
         };
         return (norm.to_string(), false);
     }
-    (raw_host.to_owned(), false)
+    (raw_host.to_ascii_lowercase(), false)
 }
 
 impl fmt::Display for GatewayEndpoint {

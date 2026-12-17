@@ -221,15 +221,37 @@ pub async fn run_proxy(state_paths: &StatePaths, args: ProxyArgs) -> Result<(), 
     Ok(())
 }
 
-pub async fn run_remote(state_paths: &StatePaths, args: RemoteArgs) -> Result<(), CliError> {
-    let sp = (!args.json && !args.no_verify)
-        .then(|| Spinner::start("Inspecting Liftgate gateway target…"));
-    let out_res = execute_remote(state_paths, &args).await;
-    if let Some(s) = sp {
-        s.finish_and_clear().await;
+pub(crate) fn prompt_machine_key(endpoint: &str) -> Result<String, CliError> {
+    if !stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Err(CliError::PairingRequired {
+            endpoint: endpoint.to_owned(),
+        });
     }
-    let out = out_res?;
+    ui::prompt_hidden(&format!(
+        "Machine key for {endpoint} (run `lg web key` there, input hidden): "
+    ))
+    .map_err(|source| CliError::ReadApiKey { source })
+}
 
+fn read_machine_key(endpoint: &str, args: &RemoteArgs) -> Result<String, CliError> {
+    if !args.key_stdin && !args.json {
+        return prompt_machine_key(endpoint);
+    }
+    if !args.key_stdin || stdin().is_terminal() {
+        return Err(CliError::PairingRequired {
+            endpoint: endpoint.to_owned(),
+        });
+    }
+    let mut key = String::new();
+    std::io::Read::take(stdin().lock(), 130)
+        .read_line(&mut key)
+        .map_err(|source| CliError::ReadApiKey { source })?;
+    Ok(key)
+}
+
+pub async fn run_remote(state_paths: &StatePaths, args: RemoteArgs) -> Result<(), CliError> {
+    let out =
+        execute_remote_with_prompt(state_paths, &args, |url| read_machine_key(url, &args)).await?;
     if args.json {
         println!(
             "{}",
@@ -237,91 +259,60 @@ pub async fn run_remote(state_paths: &StatePaths, args: RemoteArgs) -> Result<()
         );
         return Ok(());
     }
-
     let bin = invoked_bin_name();
-    if out.updated {
-        match &out.configured_endpoint {
-            Some(ep) => ui::headline(
-                Tone::Ok,
-                &format!("Configured remote Liftgate endpoint -> {ep}/"),
-            ),
-            None => ui::headline(
-                Tone::Ok,
-                "Switched Liftgate target back to local managed daemon mode",
-            ),
+    ui::kv_accent("Active", &out.effective_endpoint);
+    if out.env_override.is_some() {
+        ui::note(
+            Tone::Warn,
+            "AGY_REMOTE or LIFTGATE_REMOTE overrides the saved selection.",
+        );
+    }
+    if let Some(liftgate_cli_args::RemoteCommand::Remove { name }) = &args.command {
+        ui::kv("Removed", name);
+        if args.no_verify {
+            ui::note(
+                Tone::Warn,
+                "Forgot locally only. Revoke this computer on the remote dashboard.",
+            );
         }
-    } else {
-        let badge = if out.effective_is_remote {
-            (Tone::Info, "REMOTE ENDPOINT")
-        } else {
-            (Tone::Ok, "LOCAL DAEMON")
-        };
-        ui::banner("Liftgate Target Routing", Some(badge), None);
     }
-
-    ui::kv_accent(
-        "Active Target",
-        &format!(
-            "{}/ ({})",
-            out.effective_endpoint,
-            if out.effective_is_remote {
-                "remote"
+    if !out.updated {
+        for item in &out.profiles {
+            let marker = if item.active { "*" } else { " " };
+            let state = match (item.authenticated, item.endpoint.starts_with("https://")) {
+                (true, true) => "paired",
+                (false, true) => "sign-in needed",
+                (true, false) => "API key",
+                (false, false) => "no key",
+            };
+            let label = if item.name == item.endpoint {
+                state.to_owned()
             } else {
-                "local"
-            }
-        ),
-    );
-    ui::kv(
-        "Saved Remote",
-        out.configured_endpoint
-            .as_deref()
-            .unwrap_or("none (local daemon by default)"),
-    );
-    ui::kv(
-        "Saved API Key",
-        if out.has_saved_api_key {
-            "configured (Bearer)"
-        } else {
-            "none"
-        },
-    );
-    if let Some(ref env_val) = out.env_override {
-        ui::kv("Env Override", env_val);
+                format!("{}  {state}", item.endpoint)
+            };
+            ui::kv(&format!("{marker} {}", item.name), &label);
+        }
     }
-    ui::kv("Settings File", &out.settings_file.display().to_string());
-
     if let Some(probe) = &out.probe {
         if probe.healthy {
-            let model_str = probe.default_model.as_deref().unwrap_or("unknown");
-            let cnt_str = probe
-                .live_model_count
-                .map_or_else(String::new, |n| format!(", {n} live models"));
             ui::headline(
                 Tone::Ok,
-                &format!(
-                    "Remote gateway reachable in {} (default={model_str}{cnt_str})",
-                    ui::format_latency_ms(probe.latency_ms)
-                ),
+                &format!("Connected in {}", ui::format_latency_ms(probe.latency_ms)),
             );
         } else {
             ui::note(
                 Tone::Warn,
-                "Remote gateway did not respond to `/healthz` yet.",
+                "Could not verify this gateway. Check the address or pair again.",
             );
         }
     }
-
     if !out.updated {
-        println!();
-        ui::cmd_hint(
-            "Target a remote Liftgate host",
-            &format!("{bin} remote 192.168.1.50:8787"),
-        );
-        ui::cmd_hint(
-            "One-off override for any harness",
-            &format!("{bin} cx --remote 192.168.1.50:8787"),
-        );
-        ui::cmd_hint("Reset to local daemon", &format!("{bin} remote local"));
+        ui::cmd_hint("Add a remote", &format!("{bin} remote add sg <IP>"));
+        if let Some(first) = out.profiles.first() {
+            ui::cmd_hint("Switch", &format!("{bin} remote use {}", first.name));
+            ui::cmd_hint("One launch", &format!("{bin} cx --remote {}", first.name));
+        }
+        ui::cmd_hint("Use local", &format!("{bin} remote local"));
     }
     Ok(())
 }
@@ -402,8 +393,167 @@ pub async fn run_agy(state_paths: &StatePaths, args: AgyArgs) -> Result<i32, Cli
         Some(AgyCommand::Run(fwd)) => {
             run_agy_passthrough(state_paths, args.agy_bin, &fwd.args).await
         }
+        Some(AgyCommand::External(ext))
+            if liftgate_core::agy_manager::use_acp_for_usage()
+                && (matches!(ext.as_slice(), [cmd] if cmd == "usage")
+                    || matches!(ext.as_slice(), [cmd, fmt] if cmd == "usage" && fmt == "--json")) =>
+        {
+            let report =
+                liftgate_core::agy_manager::local_acp_quota(state_paths, args.agy_bin).await?;
+            show_quota(&report, ext.len() == 2)
+        }
         Some(AgyCommand::External(ext)) => {
             run_agy_passthrough(state_paths, args.agy_bin, &ext).await
         }
     }
+}
+
+pub async fn run_resources(
+    paths: &StatePaths,
+    args: liftgate_cli_args::ResourcesArgs,
+) -> Result<(), CliError> {
+    let status = liftgate_core::resources::execute(paths, &args).await?;
+    if args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&status).map_err(CliError::ResourceJson)?
+        );
+        return Ok(());
+    }
+    let machine = status.next.machine;
+    let mib = |n: Option<u64>| n.map_or_else(|| "—".to_owned(), |n| format!("{n} MiB"));
+    ui::kv_accent("Gateway", args.remote.as_deref().unwrap_or("local"));
+    ui::kv("Physical memory", &mib(machine.physical_mib));
+    ui::kv("Cgroup limit", &mib(machine.cgroup_mib));
+    ui::kv("Available CPUs", &machine.cpus.to_string());
+    let view = serde_json::to_value(&status).map_err(CliError::ResourceJson)?;
+    let next = &view["next"];
+    let mut table = ui::new_table(&["Setting", "Running", "Next start", "Source"]);
+    if let Some(values) = next["effective"].as_object() {
+        for (name, value) in values {
+            let current = &view["active"]["effective"][name];
+            let source = [
+                ("command_line", "flag"),
+                ("environment", "env"),
+                ("saved", "saved"),
+            ]
+            .into_iter()
+            .find(|(layer, _)| !next[*layer][name].is_null())
+            .map_or("auto", |(_, label)| label);
+            table.add_row([
+                Cell::new(name),
+                if current.is_null() {
+                    Cell::new("—")
+                } else {
+                    Cell::new(current)
+                },
+                Cell::new(value),
+                Cell::new(source),
+            ]);
+        }
+    }
+    println!("{table}");
+    if status.restart_required {
+        ui::note(
+            Tone::Warn,
+            "Pending changes. Restart the gateway through its service manager when idle.",
+        );
+    }
+    if args.remote.is_none() {
+        let bin = invoked_bin_name();
+        ui::cmd_hint("Set", &format!("{bin} resources set queue_timeout_secs=15"));
+        ui::cmd_hint(
+            "Restore auto",
+            &format!("{bin} resources reset queue_timeout_secs"),
+        );
+    }
+    Ok(())
+}
+
+pub async fn run_quota(
+    paths: &StatePaths,
+    args: &liftgate_cli_args::QuotaArgs,
+) -> Result<i32, CliError> {
+    let report = liftgate_core::daemon::inspect_quota(paths, args).await?;
+    show_quota(&report, args.json)
+}
+
+fn show_quota(report: &liftgate_types::quota::QuotaReport, json: bool) -> Result<i32, CliError> {
+    use liftgate_types::quota::MeterStatus;
+    let code = i32::from(
+        !report.providers.is_empty() && report.providers.iter().all(|p| p.snapshot.is_none()),
+    );
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(report).map_err(CliError::QuotaJson)?
+        );
+        return Ok(code);
+    }
+    if report.providers.is_empty() {
+        println!("No plan quota available for this selection.");
+    }
+    let now = liftgate_server::telemetry::unix_timestamp_ms();
+    for row in &report.providers {
+        let age = ui::format_relative_ms(row.fetched_at_unix_ms, now);
+        let plan = row
+            .snapshot
+            .as_ref()
+            .and_then(|q| q.plan.as_deref())
+            .unwrap_or(&row.display_name);
+        let source = if row.error.is_some() && row.snapshot.is_some() {
+            "last known"
+        } else if row.cached {
+            "cached"
+        } else {
+            "checked"
+        };
+        ui::kv_accent(&row.provider_id, &format!("{plan}  ({source} {age})"));
+        if let Some(error) = &row.error {
+            ui::kv("Status", &error.message);
+        }
+        let Some(snapshot) = &row.snapshot else {
+            continue;
+        };
+        if snapshot.blocked {
+            ui::kv("Plan", "Blocked");
+        }
+        if let Some(credits) = &snapshot.credits {
+            if let Some(value) = &credits.balance {
+                ui::kv("Balance", value);
+            }
+            if credits.unlimited {
+                ui::kv("Credits", "Unlimited");
+            }
+            if let Some(count) = credits.reset_credits {
+                ui::kv("Reset credits", &count.to_string());
+            }
+        }
+        for group in &snapshot.groups {
+            for meter in &group.meters {
+                let window = meter.label.as_deref().unwrap_or(&meter.id);
+                let remaining = match meter.status {
+                    MeterStatus::Paused => "paused".to_owned(),
+                    MeterStatus::Exhausted => "exhausted".to_owned(),
+                    _ => meter.remaining.map_or_else(
+                        || "unknown".to_owned(),
+                        |f| format!("{:.1}% left", f.get() * 100.0),
+                    ),
+                };
+                let reset = match meter.resets_at_unix_ms {
+                    Some(ms) if ms > now => format!(
+                        " · resets in {}",
+                        ui::format_duration_secs((ms - now).div_ceil(1000))
+                    ),
+                    Some(_) => " · reset due, refresh".to_owned(),
+                    None => String::new(),
+                };
+                ui::kv(
+                    &format!("{} · {window}", group.label),
+                    &format!("{remaining}{reset}"),
+                );
+            }
+        }
+    }
+    Ok(code)
 }

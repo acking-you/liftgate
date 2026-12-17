@@ -49,11 +49,7 @@ fn answer<T: DeserializeOwned>(url: String, status: u16, bytes: &[u8]) -> Result
     if !(200..300).contains(&status) {
         return Err(match refusal(status, bytes) {
             Some(refusal) => RoutingError::Refused(Box::new(refusal)).into(),
-            None => CliError::GatewayHttpStatus {
-                url,
-                status,
-                body: String::from_utf8_lossy(bytes).into_owned(),
-            },
+            None => CliError::gateway_http_status(url, status),
         });
     }
     let bytes: &[u8] = if bytes.iter().all(u8::is_ascii_whitespace) {

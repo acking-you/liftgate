@@ -389,17 +389,18 @@ impl UpdateJob for ScheduledFleet {
 /// Saves a dashboard change to the fleet switches and interval in `settings.json`, as
 /// `lg auto-update enable|disable|interval|reset` do.
 fn apply_fleet_change(state_paths: &StatePaths, change: &FleetChange) -> Result<(), CliError> {
-    let mut settings = state_paths.read_settings()?;
-    if change.reset {
-        settings.reset_auto_update_defaults();
-    }
-    for (&target, &enabled) in &change.targets {
-        settings.set_auto_update_enabled(target, enabled);
-    }
-    if let Some(interval) = change.interval_mins {
-        settings.auto_update_interval_mins = interval;
-    }
-    state_paths.write_settings(&settings)?;
+    let settings = state_paths.update_settings(|settings| {
+        if change.reset {
+            settings.reset_auto_update_defaults();
+        }
+        for (&target, &enabled) in &change.targets {
+            settings.set_auto_update_enabled(target, enabled);
+        }
+        if let Some(interval) = change.interval_mins {
+            settings.auto_update_interval_mins = interval;
+        }
+        Ok(())
+    })?;
     sync_daemon_state_toggles(state_paths, &settings);
     Ok(())
 }
@@ -518,12 +519,16 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
         self.telemetry.provider_registry().default_proxy()
     }
 
+    fn background_version_probes(&self) -> bool {
+        liftgate_resource_budget::limits().version_probes
+    }
+
     async fn probe_lg_and_agy(
         &self,
         _switches: FleetSwitchSnapshot,
     ) -> (ProbedTargetInfo, ProbedTargetInfo) {
         let settings = self.state_paths.read_settings().unwrap_or_default();
-        probe_lg_and_agy_infos(&self.state_paths, &settings).await
+        probe_lg_and_agy_infos(&self.state_paths, &settings, self.live_client.as_deref()).await
     }
 
     async fn run_idle_lg_pass(
@@ -574,6 +579,7 @@ impl FleetUpdateBackend for CoreFleetUpdateBackend {
 async fn probe_lg_and_agy_infos(
     state_paths: &StatePaths,
     settings: &LiftgateSettings,
+    live: Option<&LiveAcpClient>,
 ) -> (ProbedTargetInfo, ProbedTargetInfo) {
     let lg_info = ProbedTargetInfo {
         binary_path: std::env::current_exe()
@@ -585,6 +591,17 @@ async fn probe_lg_and_agy_infos(
         .resolve_effective_default_proxy(None, settings)
         .ok()
         .flatten();
+    // The first scheduled sweep also runs when updates are disabled.
+    // On a small machine a version probe alone can exhaust the headroom.
+    if !liftgate_resource_budget::limits().version_probes {
+        return (
+            lg_info,
+            ProbedTargetInfo {
+                binary_path: live.map(|client| client.binary_path().display().to_string()),
+                installed_version: live.and_then(LiveAcpClient::current_agent_version),
+            },
+        );
+    }
     let agy_info = match resolve_effective_agy_bin(None, settings) {
         Some(bin) => {
             let ver = probe_agy_version(&bin, proxy.as_ref()).await;
@@ -613,6 +630,13 @@ async fn probe_host_targets(
         .ok()
         .flatten();
     let agy_bin = resolve_effective_agy_bin(None, settings);
+    if !liftgate_resource_budget::limits().version_probes {
+        let agy_info = ProbedTargetInfo {
+            binary_path: agy_bin.map(|bin| bin.display().to_string()),
+            installed_version: None,
+        };
+        return liftgate_auto_update::targets_without_probes(lg_info, agy_info);
+    }
     let agy_fut = async move {
         match agy_bin {
             Some(bin) => {

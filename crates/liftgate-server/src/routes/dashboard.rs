@@ -7,16 +7,34 @@ pub(super) async fn handle_admin_shutdown<B: AcpBackend>(
     let Some(handle) = &state.admin_shutdown else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let provided = headers
-        .get(ADMIN_SHUTDOWN_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .unwrap_or_default();
-    if !handle.verify_and_trigger(provided) {
+    if !handle.authorized(&headers) {
         return GatewayError::Unauthorized.into_openai_response();
     }
+    handle.trigger.send_replace(true);
     state.telemetry.signal_shutdown();
     Json(json!({ "status": "shutting_down" })).into_response()
+}
+
+/// A local CLI must be able to take the only Linux worker slot from an
+/// idle gateway. Remote dashboards cannot request lifecycle operations.
+pub(super) async fn handle_prepare_agy_login<B: AcpBackend>(
+    State(state): State<AppState<B>>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(handle) = &state.admin_shutdown else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !handle.authorized(&headers) {
+        return GatewayError::Unauthorized.into_openai_response();
+    }
+    let Some(guard) = liftgate_resource_budget::Permit::maintenance() else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    if state.prepare_agy_login(&guard).await {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        StatusCode::CONFLICT.into_response()
+    }
 }
 
 pub(super) async fn handle_ui_static<B: AcpBackend>(

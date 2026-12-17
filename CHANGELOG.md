@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.38] - 2026-12-18
+
+### Added
+
+- Run the [remote dashboard](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/remote.md) behind HTTPS. Sign in with the machine key, trust a browser for up to 30 days, revoke individual devices and sign in to provider instances from the dashboard.
+- Pair a terminal once with `lg remote add NAME HOST`. Switch with `lg remote use NAME` or choose a gateway for one launch with `--remote NAME`. Use `lg remote local` or `--port` for local sessions.
+- Check a subscription's plan, remaining quota and reset times with `lg quota`. Use `--refresh` to request a new reading or `--cache-only` to read the cache without waking a worker.
+- [Resource limits](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/resources.md) adapt to RAM, Linux cgroup limits and available CPUs. Small gateways use up to two runtime threads by default, even when the host has many CPUs. Inspect or override them with `lg resources` or in **Session pool → Pool settings**.
+
+### Changed
+
+- **Upgrade note for network listeners.** Non-loopback listeners require an API key. Local loopback stays keyless by default. Use the separate authenticated listener behind HTTPS for public access.
+- Small hosts share one on-demand Antigravity worker across model discovery, quota reads and turns. When a bounded pool fills, switching accounts releases only one idle worker and preserves active turns and pending tool calls. A full queue returns a busy response.
+- Antigravity uses the `default` session mode. Sign-in checks recognize an account with a single model and exclude the menu fallback.
+- A new provider sign-in invalidates the previous account's quota, sessions and Antigravity catalog for every instance sharing that sign-in. Remote launches use the gateway's selected provider and default model.
+- [Harness tool instructions](https://github.com/acking-you/liftgate/blob/v0.3.38/docs/harness-tools.md) follow the current session's tool names, required arguments, code mode and permissions. DSH supports the current PTC registry. Oh My Pi keeps its direct file tools.
+- Both executables use mimalloc with host-specific memory settings. Source builds require `git submodule update --init --recursive`. On smaller hosts the gateway batches session indexes and cache diagnostics during bursts and flushes pending updates on shutdown. Set `snapshot_interval_ms=0` to disable batching.
+
 ## [0.3.37] - 2026-12-16
 
 ### Added

@@ -19,7 +19,7 @@ use liftgate_types::{
     parser::{IncrementalToolParser, ParsedStreamItem, ParsedToolCall},
     provider::OptimizationPolicy,
     session_key::{
-        ConversationHash, MAX_ACP_PROMPT_TEXT_BYTES, McpBridgePromptSpec, WebToolBridgeConfig,
+        ConversationHash, MAX_ACP_PROMPT_TEXT_BYTES, WebToolBridgeConfig,
         build_acp_prompt_plan_with_options, build_client_tools_delta_xml_with_spill,
         build_compaction_directive_xml_with_spill,
         build_mcp_virtualized_tools_delta_xml_with_spill,
@@ -233,6 +233,8 @@ impl From<ModelId> for SharedModel {
 /// Shared gateway runtime configuration.
 #[derive(Clone, Debug)]
 pub struct GatewayRuntimeConfig {
+    /// Immutable snapshot computed inside this process's service boundary.
+    pub resources: Option<Arc<liftgate_resource_budget::Report>>,
     pub title_model_file: Option<std::path::PathBuf>,
     pub spill_dir: Option<std::path::PathBuf>,
     pub settings_path: Option<std::path::PathBuf>,

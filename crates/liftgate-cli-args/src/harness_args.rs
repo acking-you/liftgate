@@ -8,11 +8,11 @@ use clap::{Args, ValueEnum};
 
 #[derive(Clone, Debug, Args)]
 pub struct ClaudeArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -104,11 +104,11 @@ impl ClaudeArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct ClaudeDesktopArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -172,11 +172,11 @@ impl ClaudeDesktopArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct CodexArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -283,11 +283,11 @@ impl CodexArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct CodexAppArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -417,11 +417,11 @@ pub enum WorkBuddyBuild {
 
 #[derive(Clone, Debug, Args)]
 pub struct WorkBuddyArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -504,11 +504,11 @@ pub enum ConfigTarget {
 
 #[derive(Clone, Debug, Args)]
 pub struct OpencodeArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -592,11 +592,11 @@ impl OpencodeArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct OmpArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -675,11 +675,11 @@ impl OmpArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct PiArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -749,11 +749,11 @@ impl PiArgs {
 
 #[derive(Clone, Debug, Args)]
 pub struct DshArgs {
-    /// Target gateway socket address (auto-starts background gateway if offline).
-    #[arg(long)]
+    /// Use a local port or socket address, overriding any saved remote.
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`; never spawns a local daemon).
+    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
 
@@ -836,7 +836,7 @@ pub struct ConfigArgs {
     pub dir: Option<PathBuf>,
 
     /// Target gateway socket address.
-    #[arg(long)]
+    #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
     /// Target remote `liftgate` endpoint (`host:port` or `http://host:port`).

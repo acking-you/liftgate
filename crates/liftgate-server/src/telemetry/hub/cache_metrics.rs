@@ -15,7 +15,7 @@ impl TelemetryHub {
             .low_cache_records
             .iter()
             .rev()
-            .cloned()
+            .map(|record| record.as_ref().clone())
             .collect();
         LowCacheHitsResponse { summary, records }
     }
@@ -42,7 +42,7 @@ impl TelemetryHub {
 
         let full_payload = load_full_payload_for_record(&record, payload_dir.as_deref());
         Some(LowCachePayloadDetailResponse {
-            record,
+            record: Arc::unwrap_or_clone(record),
             full_payload,
         })
     }
@@ -112,7 +112,7 @@ impl TelemetryHub {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            let cleared: Vec<LowCacheHitRecord> = guard
+            let cleared: Vec<Arc<LowCacheHitRecord>> = guard
                 .cache_store
                 .file_state
                 .low_cache_records

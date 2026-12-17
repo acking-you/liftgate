@@ -68,10 +68,13 @@ pub fn render_dsh_managed_patch_block(
     ));
 
     if enable_ptc_code_mode {
-        out.push_str("- id: tool-executor-native\n");
-        out.push_str("  disabled: true\n");
-        out.push_str("- id: tool-executor-ptc\n");
-        out.push_str("  disabled: false\n");
+        // Cordis patches apply by row id. Current DSH profiles use the two
+        // registry rows, older ones still use executor rows. Absent rows
+        // without a plugin name are inert.
+        out.push_str("- id: tool-registry-native\n  disabled: true\n");
+        out.push_str("- id: tool-registry-ptc\n  disabled: false\n");
+        out.push_str("- id: tool-executor-native\n  disabled: true\n");
+        out.push_str("- id: tool-executor-ptc\n  disabled: false\n");
     }
 
     out.push_str(DSH_MANAGED_END_MARKER);

@@ -64,7 +64,8 @@ use crate::{
     web_fetch::WebFetchOutcome,
 };
 
-/// Header name required by `POST /api/admin/shutdown` for managed daemon lifecycle control.
+/// Owner capability for managed-daemon lifecycle operations. Keep the
+/// original header name for older clients.
 pub const ADMIN_SHUTDOWN_HEADER: &str = "x-liftgate-shutdown-token";
 
 const CONTROL_ROUTE_BODY_LIMIT_BYTES: usize = 256 * 1024;
@@ -75,10 +76,17 @@ const MAX_BODY_READ_TIMEOUT: Duration = Duration::from_secs(60);
 pub type EmbeddedUiAsset = (&'static str, &'static [u8]);
 
 /// Token-authenticated graceful shutdown trigger exposed to the local `liftgate` CLI.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct AdminShutdownHandle {
     token: Arc<str>,
     trigger: tokio::sync::watch::Sender<bool>,
+}
+
+impl std::fmt::Debug for AdminShutdownHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminShutdownHandle")
+            .finish_non_exhaustive()
+    }
 }
 
 impl AdminShutdownHandle {
@@ -90,12 +98,11 @@ impl AdminShutdownHandle {
         (Self { token, trigger }, rx)
     }
 
-    fn verify_and_trigger(&self, provided: &str) -> bool {
-        if self.token.is_empty() || !constant_time_eq(self.token.as_bytes(), provided.as_bytes()) {
-            return false;
-        }
-        let _ = self.trigger.send_replace(true);
-        true
+    fn authorized(&self, headers: &HeaderMap) -> bool {
+        !self.token.is_empty()
+            && headers
+                .get(ADMIN_SHUTDOWN_HEADER)
+                .is_some_and(|v| constant_time_eq(self.token.as_bytes(), v.as_bytes()))
     }
 }
 
@@ -251,6 +258,10 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
 
     let mut control_routes = Router::new()
         .route("/healthz", get(handle_healthz))
+        .route(
+            "/api/web/session",
+            get(async || Json(json!({"mode": "local"}))),
+        )
         .route("/p/{provider_spec}/healthz", get(handle_healthz))
         .route("/v1/models", get(handle_list_models::<B>))
         .route("/models", get(handle_list_models::<B>))
@@ -299,6 +310,11 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         .route(
             "/api/telemetry/snapshot",
             get(handle_telemetry_snapshot::<B>),
+        )
+        .route("/api/telemetry/agy/models", get(handle_agy_catalog::<B>))
+        .route(
+            "/api/telemetry/resources",
+            get(resources::handle::<B>).put(resources::handle::<B>),
         )
         .route("/api/telemetry/events", get(handle_telemetry_events::<B>))
         .route(
@@ -599,6 +615,10 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
             "/api/admin/providers/reload",
             post(handle_reload_providers::<B>),
         )
+        .route(
+            "/api/admin/agy/prepare-login",
+            post(handle_prepare_agy_login::<B>),
+        )
         .route("/api/admin/shutdown", post(handle_admin_shutdown::<B>))
         .fallback(handle_ui_static::<B>);
     for prefix in [
@@ -640,6 +660,14 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     }
     let control_routes =
         control_routes.layer(DefaultBodyLimit::max(CONTROL_ROUTE_BODY_LIMIT_BYTES));
+    // Scoped launcher routes re-enter this router and share its request budget.
+    // Omit the admission layer when the operator explicitly removes the cap.
+    if liftgate_resource_budget::limits().max_inflight_requests > 0 {
+        turn_routes = turn_routes.layer(middleware::from_fn_with_state(
+            state.config.api_key.clone(),
+            bound_turn_requests,
+        ));
+    }
     let turn_routes = turn_routes.layer(DefaultBodyLimit::disable());
 
     let assistant_key = state.config.api_key.clone();
@@ -774,6 +802,12 @@ async fn forward_launch_scope(router: Router, mut req: Request) -> Response {
     }
 }
 
+/// The TLS proxy connects from loopback, but its browser is remote. Do not
+/// give it the assistant launcher or any local-only install capability.
+pub fn protected_dashboard(router: Router, access: liftgate_web_access::WebAccess) -> Router {
+    access.protect(router.layer(axum::Extension(LocalDashboard(false))))
+}
+
 /// Serves `router` over `listener` with graceful shutdown without exposing `axum`
 /// directly to the thin binary crate.
 pub async fn serve_router(
@@ -844,6 +878,7 @@ use message_items::*;
 mod wire;
 use wire::*;
 
+mod resources;
 mod telemetry_api;
 use telemetry_api::*;
 

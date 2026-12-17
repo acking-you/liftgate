@@ -191,6 +191,13 @@ impl QuotaSource for AgyUsage {
         deadline: Instant,
         _login: &mut LoginSeen,
     ) -> Result<QuotaSnapshot, QuotaError> {
+        // Even a single signed-in usage command starts another Go process.
+        if !liftgate_resource_budget::limits().agy_usage {
+            return Err(QuotaError::Unsupported {
+                reason: "Antigravity quota probing is disabled by the gateway resource settings",
+            });
+        }
+        let _slot = liftgate_resource_budget::WorkerPermit::acquire().map_err(QuotaError::Io)?;
         let out = run_one_shot(probe, deadline).await?;
         let parsed = parse_agy_usage(&String::from_utf8_lossy(&out.stdout));
         if out.status.success() {

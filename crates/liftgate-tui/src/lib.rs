@@ -29,7 +29,9 @@ use tracing_subscriber::EnvFilter;
 
 use crate::tui::CockpitAction;
 
-pub async fn entry() -> ExitCode {
+/// Parse per-installation resource settings before starting worker threads.
+/// Only the executable owns the process allocator.
+pub fn entry(configure_allocator: impl FnOnce(&mut tokio::runtime::Builder)) -> ExitCode {
     install_panic_cleanup_hook();
     upgrade::sweep_stale_backups();
 
@@ -69,7 +71,12 @@ pub async fn entry() -> ExitCode {
         .with_writer(std::io::stderr)
         .init();
 
-    match dispatch(parsed, bare_interactive_invocation, &bin_name).await {
+    match bootstrap(
+        parsed,
+        bare_interactive_invocation,
+        &bin_name,
+        configure_allocator,
+    ) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(err) => {
             if is_foreground_server {
@@ -87,12 +94,51 @@ pub async fn entry() -> ExitCode {
     }
 }
 
+fn bootstrap(
+    mut cli: Cli,
+    bare_interactive_invocation: bool,
+    bin_name: &str,
+    configure_allocator: impl FnOnce(&mut tokio::runtime::Builder),
+) -> Result<i32, CliError> {
+    let state_paths = StatePaths::resolve(cli.state_dir.take())?;
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if !matches!(
+        cli.command,
+        Some(
+            Commands::Resources(_)
+                | Commands::Stop
+                | Commands::Logs(_)
+                | Commands::Ui(UiArgs {
+                    command: Some(_),
+                    ..
+                })
+        )
+    ) {
+        let limits = liftgate_core::resources::initialize(&state_paths)?;
+        builder.worker_threads(limits.runtime_threads);
+        configure_allocator(&mut builder);
+    } else {
+        // Stop, diagnosis and repair must still run with invalid settings.
+        builder.worker_threads(1);
+    }
+    let runtime = builder
+        .enable_all()
+        .build()
+        .map_err(CliError::RuntimeInit)?;
+    runtime.block_on(dispatch(
+        cli,
+        state_paths,
+        bare_interactive_invocation,
+        bin_name,
+    ))
+}
+
 async fn dispatch(
     cli: Cli,
+    state_paths: StatePaths,
     bare_interactive_invocation: bool,
     bin_name: &str,
 ) -> Result<i32, CliError> {
-    let state_paths = StatePaths::resolve(cli.state_dir)?;
     agy_manager::sweep_stale_agy_backups(&state_paths);
     if !matches!(
         cli.command,
@@ -105,6 +151,13 @@ async fn dispatch(
         desktop::sweep_stale_desktop_sessions(&state_paths);
     }
 
+    if let Some(raw) = cli
+        .command
+        .as_ref()
+        .and_then(liftgate_core::harness::harness_remote)
+    {
+        daemon::prepare_harness_remote(&state_paths, raw, render::prompt_machine_key).await?;
+    }
     match cli.command {
         None if bare_interactive_invocation => {
             let Some(action) = tui::run_cockpit(&state_paths).await? else {
@@ -233,6 +286,11 @@ async fn dispatch(
             render::run_proxy(&state_paths, args).await?;
             Ok(0)
         }
+        Some(Commands::Quota(args)) => render::run_quota(&state_paths, &args).await,
+        Some(Commands::Resources(args)) => {
+            render::run_resources(&state_paths, args).await?;
+            Ok(0)
+        }
         Some(Commands::Remote(args)) => {
             render::run_remote(&state_paths, args).await?;
             Ok(0)
@@ -340,6 +398,7 @@ async fn dispatch_cockpit_action(
             render::run_ui(
                 state_paths,
                 UiArgs {
+                    command: None,
                     listen: None,
                     remote: None,
                     api_key: None,

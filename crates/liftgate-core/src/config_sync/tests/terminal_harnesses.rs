@@ -61,6 +61,8 @@ fn dsh_global_and_local_sync_preserve_user_patches_enforce_0600_credentials_and_
     let synced_patch = fs::read_to_string(&global_paths.config_path).unwrap();
     assert!(synced_patch.contains("id: custom-plugin"));
     assert!(synced_patch.contains("id: llm-pi-ai"));
+    assert!(synced_patch.contains("id: tool-registry-native\n  disabled: true"));
+    assert!(synced_patch.contains("id: tool-registry-ptc\n  disabled: false"));
     assert!(synced_patch.contains("id: tool-executor-ptc"));
     assert_eq!(
         inspect_dsh_default_model(&synced_patch).as_deref(),

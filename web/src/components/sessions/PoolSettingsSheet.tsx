@@ -1,6 +1,7 @@
 import type * as React from "react";
 import { useEffect, useState } from "react";
 import { CircleAlert } from "lucide-react";
+import { ResourceSettingsCard } from "./ResourceSettingsCard";
 import { AutoUpdateCard } from "@/components/AutoUpdateCard";
 import { Card, Figure, KV, Note, Pill, SwitchRow, Tag } from "@/components/ui";
 import { Sheet } from "@/components/ui/dialog";
@@ -56,6 +57,7 @@ export function PoolSettingsSheet({
         </Note>
       )}
 
+      {open && <ResourceSettingsCard />}
       <Card title={t.switches}>
         <div className="flex flex-col gap-4">
           <SwitchRow
@@ -82,7 +84,7 @@ export function PoolSettingsSheet({
         actions={
           acp && (
             <>
-              <Pill tone={acp.connected ? "ok" : "err"}>{acp.connected ? t.connected(acp.pid) : t.disconnected}</Pill>
+              <Pill tone={acp.connected ? "ok" : acp.standby ? "neutral" : "err"}>{acp.connected ? t.connected(acp.pid) : acp.standby ? t.standby : t.disconnected}</Pill>
               <Tag>
                 {acp.os} / {acp.arch}
               </Tag>

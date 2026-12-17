@@ -229,7 +229,14 @@ impl HarnessToolProfile for ClaudeCodeToolProfile {
         })
     }
 
-    fn search_aliases(self, _spec: &CanonicalToolSpec, namespace: Option<&str>) -> &'static str {
+    fn search_aliases(self, spec: &CanonicalToolSpec, namespace: Option<&str>) -> &'static str {
+        match spec.name.as_str() {
+            "ToolSearch" => return "deferred tools discovery query select load",
+            "ReportFindings" => return "report findings results evidence",
+            "Workflow" => return "workflow script automate tasks execution",
+            "ListAgents" => return "list agents teammates status",
+            _ => {}
+        }
         match namespace {
             Some("tasks") => "todo task checklist background output stop progress",
             Some("workflow") => "plan mode worktree branch isolation",

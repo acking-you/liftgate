@@ -130,7 +130,20 @@ impl<B: AcpBackend> AppState<B> {
             .filter(|profile| profile.driver == ProviderDriverKind::AgyAcp);
         let probed = match agy {
             Some(profile) => match self.resolve_agy_backend(&profile).await {
-                Ok(agy_backend) => registry.probe_provider(id, agy_backend.as_ref()).await,
+                Ok(agy_backend) => {
+                    let permit = liftgate_resource_budget::Permit::try_turn().ok_or_else(|| {
+                        ProviderTestFailure {
+                            kind: "busy",
+                            error: "The gateway is busy. Retry after the active turn finishes."
+                                .into(),
+                        }
+                    })?;
+                    let _turn = self
+                        .pool
+                        .prepare_worker(&agy_backend, Some(&self.agy_backends), permit)
+                        .await;
+                    registry.probe_provider(id, agy_backend.as_ref()).await
+                }
                 Err(err) => {
                     tracing::warn!(provider = %id, error = ?err, "failed to start agy instance for probe");
                     return Err(ProviderTestFailure {
@@ -194,16 +207,50 @@ impl<B: AcpBackend> AppState<B> {
         Ok(report)
     }
 
-    /// Applies a sign-in this gateway ran for `id` (its registry already holds the change): the
-    /// instance's pooled CLI sessions start over and a Grok Bot runtime whose credential changed
-    /// is replaced (an agy backend keeps running), routing and the catalog see it, and every
-    /// other instance's sessions, warm or waiting on a tool result, keep running.
-    pub fn refresh_signed_in(&self, id: &liftgate_types::provider::ProviderId) {
+    /// The caller holds the maintenance permit, so a turn cannot race
+    /// the idle check. A pending tool call keeps its process and session.
+    pub async fn prepare_agy_login(&self, _guard: &liftgate_resource_budget::Permit) -> bool {
+        // The login may run in another process. Release the checked slot for
+        // the login child, which must still acquire its own host reservation.
+        liftgate_resource_budget::WorkerPermit::acquire_or_reclaim(
+            self.pool.park_one_idle_worker(&self.agy_backends),
+        )
+        .await
+        .is_ok()
+    }
+
+    /// Retire the previous account's answers and continuation handles only
+    /// for the instance that signed in and forks sharing its CLI state.
+    /// Usage history and unrelated sessions stay intact.
+    pub async fn refresh_signed_in(&self, id: &liftgate_types::provider::ProviderId) {
         let registry = self.telemetry.provider_registry();
         let profiles = registry.profiles_with_effective_proxy();
         evict_stale_provider_runtimes(self, &registry, &profiles);
-        registry.evict_stateful_provider(id.as_str());
+        let affected = registry.signed_in_instances(id);
+        for instance in affected
+            .iter()
+            .map(liftgate_types::provider::ProviderId::as_str)
+        {
+            registry.quota_cache().signed_in(instance);
+            registry.evict_stateful_provider(instance);
+            if let Some(backend) = self.agy_backends.cached_backend(instance) {
+                self.pool.evict_provider_sessions(instance, &*backend);
+            }
+        }
+        self.pool
+            .retain_resumable_providers(|pid| !affected.iter().any(|id| id.as_str() == pid));
         registry.forget_removed_quota(&profiles);
+        for instance in affected
+            .iter()
+            .map(liftgate_types::provider::ProviderId::as_str)
+        {
+            if let Some(backend) = self.agy_backends.cached_backend(instance) {
+                if let Some(_guard) = liftgate_resource_budget::Permit::maintenance() {
+                    backend.park_if_idle(|| {}).await;
+                }
+                backend.clear_login_catalog().await;
+            }
+        }
         let refresh = Arc::clone(&registry);
         let id = id.clone();
         tokio::spawn(async move { refresh.refresh_http_catalogs(Some(&id)).await });
@@ -254,12 +301,30 @@ pub(super) async fn handle_test_provider<B: AcpBackend>(
 pub(super) async fn handle_reload_providers<B: AcpBackend>(
     State(state): State<AppState<B>>,
     headers: HeaderMap,
+    uri: Uri,
 ) -> Response {
     if let Err(err) = check_auth(&headers, state.config.api_key.as_deref()) {
         return err.into_openai_response();
     }
-    match state.reload_providers() {
-        Ok(reloaded) => Json(json!({ "ok": true, "reloaded": reloaded })).into_response(),
+    let Ok(signed_in) = query_param(&uri, "signed_in")
+        .map(liftgate_types::provider::ProviderId::try_new)
+        .transpose()
+    else {
+        return invalid_provider_id_response();
+    };
+    let reload = if signed_in.is_some() {
+        state.telemetry.provider_registry().reload_from_disk()
+    } else {
+        state.reload_providers()
+    };
+    match reload {
+        Ok(reloaded) => {
+            if let Some(id) = &signed_in {
+                state.refresh_signed_in(id).await;
+            }
+            Json(json!({ "ok": true, "reloaded": reloaded, "signed_in": signed_in }))
+                .into_response()
+        }
         Err(err) => registry_error_response(err),
     }
 }

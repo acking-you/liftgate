@@ -1,3 +1,4 @@
+import { useWebAccess } from "./webAccess";
 import * as React from "react";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -95,6 +96,7 @@ function isSameSnapshot(prev: GatewayTelemetrySnapshot, next: GatewayTelemetrySn
     (next.usage?.revision ?? 0) === (prev.usage?.revision ?? 0) &&
     next.vision_offload_enabled === prev.vision_offload_enabled &&
     next.mcp_tool_bridge_enabled === prev.mcp_tool_bridge_enabled &&
+    next.acp_process.standby === prev.acp_process.standby &&
     next.acp_process.connected === prev.acp_process.connected &&
     next.acp_process.recent_stderr.length === prev.acp_process.recent_stderr.length &&
     next.session_pool.sessions.length === prev.session_pool.sessions.length &&
@@ -140,7 +142,10 @@ export function GatewayProvider({
   demoClient?: GatewayClient;
   children: React.ReactNode;
 }): React.JSX.Element {
-  const [config, setConfig] = useState<ConnectionConfig>(initialConnection);
+  const remote = useWebAccess() !== null;
+  const [config, setConfig] = useState<ConnectionConfig>(() =>
+    remote ? { baseUrl: "", apiKey: "" } : initialConnection(),
+  );
   const client = useMemo<GatewayClient>(
     () => demoClient ?? new HttpGatewayClient(config.baseUrl, config.apiKey),
     [demoClient, config],
@@ -312,12 +317,13 @@ export function GatewayProvider({
   }, [toolCalls]);
 
   const updateConnection = useCallback((baseUrl: string, apiKey: string): void => {
+    if (remote) return;
     const next = { baseUrl: baseUrl.trim().replace(/\/+$/, ""), apiKey: apiKey.trim() };
     writeStorage(STORAGE_BASE_URL, next.baseUrl);
     writeStorage(STORAGE_API_KEY, next.apiKey);
     bootstrapped = next;
     setConfig(next);
-  }, []);
+  }, [remote]);
 
   const value = useMemo<GatewayState>(
     () => ({

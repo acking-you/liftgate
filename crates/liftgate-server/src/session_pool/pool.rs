@@ -31,6 +31,7 @@ impl SessionPool {
             limits,
             max_idle_retained_bytes,
             max_stored_response_bytes,
+            worker_probes: tokio::sync::Mutex::const_new(()),
             lifecycle_seq,
             inner: Mutex::new(PoolInner {
                 active_leases: BTreeMap::new(),
@@ -48,6 +49,7 @@ impl SessionPool {
                 last_activity_unix_ms: unix_timestamp_ms(),
                 resumable_ledger,
                 resumable_persist_seq: 0,
+                pending_snapshot: Default::default(),
             }),
             codex_rollovers: RolloverLedger::default(),
             resumable_enabled,
@@ -61,8 +63,34 @@ impl SessionPool {
         self.resumable_enabled
     }
 
+    pub(crate) fn set_snapshot_wake(&self, wake: Option<Arc<tokio::sync::Notify>>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .pending_snapshot
+            .set_wake(wake);
+    }
+
+    pub(crate) fn stage_pending_resumable(&self) {
+        let should_spawn = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !guard.pending_snapshot.take() {
+                return;
+            }
+            let snapshot = guard.resumable_ledger.snapshot();
+            guard.stage_resumable_snapshot(&self.resumable_flusher, snapshot)
+        };
+        if should_spawn {
+            self.resumable_flusher.spawn_drain();
+        }
+    }
+
     /// Waits for any queued background writes to `resumable-sessions.json` to reach disk.
     pub async fn flush_resumable_sessions(&self) {
+        self.stage_pending_resumable();
         self.resumable_flusher.flush().await;
     }
 
@@ -585,6 +613,99 @@ impl SessionPool {
             Err(poisoned) => poisoned.into_inner(),
         };
         (guard.active_leases.len(), guard.idle_sessions.len())
+    }
+
+    /// Pin before looking for an idle victim. Another cold checkout can
+    /// neither park this instance nor use its sessions during a handoff.
+    pub(crate) async fn prepare_worker<B: AcpBackend>(
+        &self,
+        selected: &Arc<B>,
+        backends: Option<&crate::agy_instances::AgyBackendPool<B>>,
+        permit: liftgate_resource_budget::Permit,
+    ) -> liftgate_resource_budget::WorkerTurn {
+        liftgate_resource_budget::WorkerTurn::prepare(
+            permit,
+            selected.worker_gate(),
+            || selected.needs_worker(),
+            async {
+                if let Some(backends) = backends {
+                    self.park_one_idle_worker(backends).await;
+                }
+            },
+        )
+        .await
+    }
+
+    /// Only a full pool needs a handoff. Prefer a worker without sessions,
+    /// then the least recently used idle instance. A live lease, checkout
+    /// or suspended tool call pins that instance, not every worker.
+    pub(crate) async fn park_one_idle_worker<B: AcpBackend>(
+        &self,
+        backends: &crate::agy_instances::AgyBackendPool<B>,
+    ) {
+        let mut candidates = backends.worker_candidates();
+        candidates.retain(|(_, backend)| !backend.needs_worker());
+        {
+            let mut pool = self
+                .inner
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pool.purge_closed_suspended();
+            candidates.sort_by_cached_key(|(id, _)| {
+                pool.idle_sessions
+                    .iter()
+                    .rposition(|entry| Some(&entry.provider_id) == id.as_ref())
+            });
+        }
+        for (id, backend) in candidates {
+            let Some(gate) = backend.worker_gate() else {
+                continue;
+            };
+            let Some(_exclusive) = gate.try_park() else {
+                continue;
+            };
+            if let Some(id) = &id {
+                let pool = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if pool
+                    .active_leases
+                    .values()
+                    .any(|lease| &lease.provider_id == id)
+                    || pool
+                        .suspended_sessions
+                        .iter()
+                        .any(|entry| &entry.provider_id == id)
+                {
+                    continue;
+                }
+            }
+            let mut released = false;
+            backend
+                .park_if_idle(|| {
+                    if let Some(id) = &id {
+                        self.evict_provider_sessions(id, backend.as_ref());
+                    }
+                    released = true;
+                })
+                .await;
+            if released {
+                break;
+            }
+        }
+    }
+
+    /// Whether retiring the idle cache would interrupt a live lease or a
+    /// pending tool result. Cached, completed sessions do not block a handoff.
+    #[must_use]
+    pub(crate) fn has_in_use_sessions(&self) -> bool {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.purge_closed_suspended();
+        !guard.active_leases.is_empty() || !guard.suspended_sessions.is_empty()
     }
 
     /// Returns the number of currently parked MCP-suspended sessions.
@@ -1131,8 +1252,7 @@ impl SessionPool {
                 guard.last_activity_unix_ms = entry.last_active_unix_ms;
                 let _ = guard.active_leases.remove(entry.session_id.as_str());
                 guard.total_sessions_closed_or_evicted += 1;
-                let snap = resumable_record.and_then(|rec| guard.resumable_ledger.upsert(rec));
-                guard.stage_resumable_snapshot(&self.resumable_flusher, snap)
+                guard.record_completion(&self.resumable_flusher, resumable_record)
             };
             if should_spawn {
                 self.resumable_flusher.spawn_drain();
@@ -1152,8 +1272,7 @@ impl SessionPool {
             guard.purge_closed_suspended();
             guard.last_activity_unix_ms = entry.last_active_unix_ms;
             let _ = guard.active_leases.remove(entry.session_id.as_str());
-            let snap = resumable_record.and_then(|rec| guard.resumable_ledger.upsert(rec));
-            let should_spawn = guard.stage_resumable_snapshot(&self.resumable_flusher, snap);
+            let should_spawn = guard.record_completion(&self.resumable_flusher, resumable_record);
             let mut evicted = Vec::new();
             while guard.cached_slot_count() >= self.limits.max_idle_sessions().get()
                 || (guard.cached_slot_count() > 0

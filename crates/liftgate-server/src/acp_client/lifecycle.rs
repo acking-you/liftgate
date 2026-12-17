@@ -1,10 +1,26 @@
 use super::*;
 
 impl LiveAcpClient {
-    /// Spawns `agy acp`, attaches a Job Object / process group, completes `initialize`,
-    /// and probes the initial `availableModels` catalog.
+    /// Starts the supervised CLI and probes its catalog, deferring both on small hosts.
     pub async fn spawn_and_init(cfg: LiveAcpConfig) -> Result<Self, AcpError> {
-        let initial_gen = Arc::new(LiveAcpGeneration::spawn_and_handshake(1, &cfg).await?);
+        // A capped eager pool must still be able to resolve a new instance
+        // and reclaim a slot before the first handshake.
+        let limits = liftgate_resource_budget::limits();
+        let slot = if limits.lazy_workers {
+            None
+        } else {
+            WorkerPermit::try_acquire().map_err(|source| AcpError::SpawnProcess {
+                path: cfg.binary_path.clone(),
+                source,
+            })?
+        };
+        let initial_gen = match slot {
+            Some(slot) => {
+                WorkerState::Running(Arc::new(LiveAcpGeneration::start(1, &cfg, slot).await?))
+            }
+            None => WorkerState::Standby,
+        };
+        let started = matches!(initial_gen, WorkerState::Running(_));
         let (models_tx, models_rx) = watch::channel::<Arc<[AvailableModel]>>(Arc::from([]));
         let initial_auto_update = cfg.auto_update_enabled;
 
@@ -13,30 +29,18 @@ impl LiveAcpClient {
             auto_update_enabled: std::sync::atomic::AtomicBool::new(initial_auto_update),
             next_gen_id: AtomicU64::new(2),
             generation: std::sync::RwLock::new(initial_gen),
+            worker_gate: (limits.max_workers != 0).then(Default::default),
             respawn_lock: tokio::sync::Mutex::new(()),
+            catalog_probe: tokio::sync::Mutex::new(None),
+            stopped: std::sync::atomic::AtomicBool::new(false),
             models_tx,
             models_rx,
             auto_update_state: Mutex::new(AutoUpdateTelemetryState::default()),
         };
 
-        // Warm up model catalog so `GET /v1/models` immediately sees all account models; if `agy`
-        // requires interactive login first, log a clear hint instead of failing gateway startup.
-        match client
-            .active_gen()
-            .create_session_once("", &[], &client.models_tx)
-            .await
-        {
-            Ok(probe_session) => {
-                let _ = client.close_session_inner(&probe_session.session_id).await;
-            }
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    "initial model catalog probe deferred (sign in with `lg agy login`, or `lg provider login <id>` for an instance with a sign-in of its own); gateway will auto-reconnect on next request"
-                );
-            }
+        if started {
+            let _ = client.probe_catalog().await;
         }
-
         Ok(client)
     }
 
@@ -65,7 +69,7 @@ impl LiveAcpClient {
     /// Returns the `agentInfo.version` reported by the active `agy acp` handshake, if available.
     #[must_use]
     pub fn current_agent_version(&self) -> Option<String> {
-        let active = self.active_gen();
+        let active = self.active_gen()?;
         let guard = match active.inner.agent_meta.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -76,12 +80,14 @@ impl LiveAcpClient {
     /// Returns `(rpc_pending_in_flight, active_prompt_streams)` on the active ACP generation.
     #[must_use]
     pub fn active_activity_counts(&self) -> (usize, usize) {
-        let active = self.active_gen();
+        let Some(active) = self.active_gen() else {
+            return (0, 0);
+        };
         let rpc_pending = match active.inner.pending.lock() {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
         };
-        let streams = match active.inner.session_streams.lock() {
+        let streams = match active.inner.session_streams.prompts.lock() {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
         };
@@ -133,10 +139,7 @@ impl LiveAcpClient {
         SwapFn: FnOnce(&Path) -> std::io::Result<BinarySwapGuard>,
     {
         let _guard = self.respawn_lock.lock().await;
-        if !is_still_idle()
-            || self.active_activity_counts() != (0, 0)
-            || pool.idle_and_active_counts().0 > 0
-            || pool.suspended_count() > 0
+        if !is_still_idle() || self.active_activity_counts() != (0, 0) || pool.has_in_use_sessions()
         {
             return Ok(None);
         }
@@ -146,29 +149,21 @@ impl LiveAcpClient {
             let _ = self.close_session_inner(&entry.session_id).await;
         }
 
-        if !is_still_idle()
-            || self.active_activity_counts() != (0, 0)
-            || pool.idle_and_active_counts().0 > 0
-            || pool.suspended_count() > 0
+        if !is_still_idle() || self.active_activity_counts() != (0, 0) || pool.has_in_use_sessions()
         {
             return Ok(None);
         }
 
-        let previous = self.active_gen();
-        previous.shutdown().await;
+        self.stop_generation().await;
 
         let swap_guard = match swap_binary(&self.cfg.binary_path) {
             Ok(g) => g,
             Err(source) => {
                 let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
                 if let Ok(recovered) =
-                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg).await
+                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg, None).await
                 {
-                    let mut write_guard = match self.generation.write() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    *write_guard = Arc::new(recovered);
+                    self.install(Arc::new(recovered));
                 }
                 return Err(AcpError::SpawnProcess {
                     path: self.cfg.binary_path.clone(),
@@ -178,11 +173,13 @@ impl LiveAcpClient {
         };
 
         let new_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-        match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg).await {
+        match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg, None).await {
             Ok(fresh_raw) => {
                 swap_guard.commit();
                 let fresh = Arc::new(fresh_raw);
-                if let Ok(probe) = fresh.create_session_once("", &[], &self.models_tx).await {
+                if !liftgate_resource_budget::limits().lazy_workers
+                    && let Ok(probe) = fresh.create_session_once("", &[], &self.models_tx).await
+                {
                     let _: Result<serde::de::IgnoredAny, AcpError> = fresh
                         .inner
                         .call_rpc(
@@ -196,13 +193,7 @@ impl LiveAcpClient {
                 if let Some((previous_version, new_version, note)) = auto_update_record {
                     self.record_auto_update_applied(previous_version, new_version, note);
                 }
-                {
-                    let mut write_guard = match self.generation.write() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    *write_guard = Arc::clone(&fresh);
-                }
+                self.install(fresh);
                 Ok(Some(
                     self.current_agent_version()
                         .unwrap_or_else(|| "updated".to_owned()),
@@ -212,58 +203,177 @@ impl LiveAcpClient {
                 drop(swap_guard);
                 let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
                 if let Ok(recovered) =
-                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg).await
+                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg, None).await
                 {
-                    let mut write_guard = match self.generation.write() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    *write_guard = Arc::new(recovered);
+                    self.install(Arc::new(recovered));
                 }
                 Err(spawn_err)
             }
         }
     }
 
-    fn active_gen(&self) -> Arc<LiveAcpGeneration> {
-        match self.generation.read() {
-            Ok(g) => Arc::clone(&*g),
-            Err(poisoned) => Arc::clone(&*poisoned.into_inner()),
+    fn worker_state(&self) -> WorkerState {
+        self.generation
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn active_gen(&self) -> Option<Arc<LiveAcpGeneration>> {
+        self.worker_state().active()
+    }
+
+    fn replace_worker(&self, next: WorkerState) -> WorkerState {
+        let mut state = self
+            .generation
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::replace(&mut *state, next)
+    }
+
+    fn install(&self, generation: Arc<LiveAcpGeneration>) {
+        self.replace_worker(WorkerState::Running(generation));
+    }
+
+    // Serialized with startup and binary replacement by respawn_lock. Never
+    // hold the synchronous generation lock over child I/O.
+    async fn stop_generation(&self) {
+        if let WorkerState::Running(old) = self.replace_worker(WorkerState::Offline) {
+            old.shutdown().await;
         }
+    }
+
+    pub(super) async fn ensure_generation(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
+        let failed = match self.active_gen() {
+            Some(active) if !active.cancel.is_cancelled() => return Ok(active),
+            Some(active) => Some(active.id),
+            None => None,
+        };
+        self.respawn_if_still_on(failed).await
     }
 
     async fn respawn_if_still_on(
         &self,
-        failed_gen_id: u64,
+        failed_gen_id: Option<u64>,
     ) -> Result<Arc<LiveAcpGeneration>, AcpError> {
         let _guard = self.respawn_lock.lock().await;
-        let current = self.active_gen();
-        if current.id != failed_gen_id {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(AcpError::TransportClosed);
+        }
+        if let Some(current) = self.active_gen()
+            && Some(current.id) != failed_gen_id
+            && !current.cancel.is_cancelled()
+        {
             return Ok(current);
         }
-
+        if liftgate_resource_budget::limits().max_workers > 0 && failed_gen_id.is_some() {
+            self.stop_generation().await;
+        }
         let new_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
-            previous_generation = failed_gen_id,
+            previous_generation = ?failed_gen_id,
             new_generation = new_id,
-            "respawning `agy acp` subprocess to recover transport/authentication state"
+            "starting supervised Antigravity process"
         );
-        let fresh = Arc::new(LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg).await?);
-        let old = {
-            let mut write_guard = match self.generation.write() {
-                Ok(g) => g,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            std::mem::replace(&mut *write_guard, Arc::clone(&fresh))
+        let gate = self.worker_gate.as_ref();
+        let fresh = match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg, gate).await {
+            Ok(worker) => Arc::new(worker),
+            Err(err) => {
+                if liftgate_resource_budget::limits().lazy_workers
+                    && !matches!(&err, AcpError::SpawnProcess { source, .. } if source.kind() == std::io::ErrorKind::WouldBlock)
+                {
+                    self.replace_worker(WorkerState::Offline);
+                }
+                return Err(err);
+            }
         };
-        old.shutdown().await;
+        if let WorkerState::Running(old) =
+            self.replace_worker(WorkerState::Running(Arc::clone(&fresh)))
+        {
+            old.shutdown().await;
+        }
         Ok(fresh)
+    }
+
+    async fn probe_catalog(&self) -> Result<(), liftgate_route_graph::ErrorClass> {
+        use liftgate_route_graph::ErrorClass;
+        use tokio::time::{Duration, Instant, timeout};
+
+        let mut retry = self.catalog_probe.lock().await;
+        if !self.models_rx.borrow().is_empty() {
+            return Ok(());
+        }
+        if let Some(failed) = *retry
+            && Instant::now() < failed.until
+        {
+            return Err(failed.class);
+        }
+        // Set the deadline before awaiting: a client may disconnect mid-probe.
+        let policy = liftgate_resource_budget::limits();
+        let backoff = Duration::from_secs(policy.catalog_backoff_secs);
+        *retry = Some(CatalogBackoff {
+            until: Instant::now() + backoff,
+            class: ErrorClass::Connection,
+        });
+        let probe = async {
+            let active = self.ensure_generation().await?;
+            let session = active.create_session_once("", &[], &self.models_tx).await?;
+            let _ = self.close_session_inner(&session.session_id).await;
+            Ok::<_, AcpError>(())
+        };
+        let class = match timeout(Duration::from_secs(policy.catalog_timeout_secs), probe).await {
+            Ok(Ok(())) => {
+                *retry = None;
+                return Ok(());
+            }
+            // Contention says nothing about this provider’s health. The next
+            // turn can park the previous worker and immediately try again.
+            Ok(Err(AcpError::SpawnProcess { source, .. }))
+                if source.kind() == std::io::ErrorKind::WouldBlock =>
+            {
+                *retry = None;
+                return Err(ErrorClass::UpstreamUnavailable);
+            }
+            Ok(Err(err)) => crate::error::acp_error_class(&err).unwrap_or(ErrorClass::Connection),
+            Err(_) => ErrorClass::Timeout,
+        };
+        tracing::warn!(
+            ?class,
+            "Antigravity catalog unavailable. Check Providers in `lg web`"
+        );
+        *retry = Some(CatalogBackoff {
+            until: Instant::now() + backoff,
+            class,
+        });
+        if liftgate_resource_budget::limits().lazy_workers {
+            let _guard = self.respawn_lock.lock().await;
+            self.stop_generation().await;
+        }
+        Err(class)
+    }
+
+    /// On an empty catalog a turn has just attempted session/new. Do not
+    /// immediately repeat that same failed login or launch another process.
+    async fn generation_for_session(&self) -> Result<Arc<LiveAcpGeneration>, AcpError> {
+        if liftgate_resource_budget::limits().lazy_workers
+            && self.models_rx.borrow().is_empty()
+            && let Some(failed) = *self.catalog_probe.lock().await
+            && tokio::time::Instant::now() < failed.until
+        {
+            return Err(AcpError::UpstreamFailed {
+                class: failed.class,
+                detail: "Antigravity catalog unavailable. Check Providers in `lg web` and retry shortly."
+                    .into(),
+            });
+        }
+        self.ensure_generation().await
     }
 
     /// Gracefully shuts down background tasks and terminates the active ACP process group.
     pub async fn shutdown(&self) {
-        let active = self.active_gen();
-        active.shutdown().await;
+        self.stopped.store(true, Ordering::Release);
+        let _guard = self.respawn_lock.lock().await;
+        self.stop_generation().await;
     }
 
     /// Gracefully shuts down background tasks and terminates the ACP process group.
@@ -277,14 +387,16 @@ impl LiveAcpClient {
         system_append: &str,
         mcp_servers: &[McpServerConfig],
     ) -> Result<SessionNewResult, AcpError> {
-        let current = self.active_gen();
+        let current = self.generation_for_session().await?;
         match current
             .create_session_once(system_append, mcp_servers, &self.models_tx)
             .await
         {
             Ok(res) => Ok(res),
             Err(err) if should_respawn_on_session_new_error(&err) => {
-                let fresh = self.respawn_if_still_on(current.id).await?;
+                let failed = current.id;
+                drop(current);
+                let fresh = self.respawn_if_still_on(Some(failed)).await?;
                 fresh
                     .create_session_once(system_append, mcp_servers, &self.models_tx)
                     .await
@@ -299,14 +411,16 @@ impl LiveAcpClient {
         system_append: &str,
         mcp_servers: &[McpServerConfig],
     ) -> Result<SessionNewResult, AcpError> {
-        let current = self.active_gen();
+        let current = self.generation_for_session().await?;
         match current
             .resume_session_once(session_id, system_append, mcp_servers, &self.models_tx)
             .await
         {
             Ok(res) => Ok(res),
             Err(err) if should_respawn_on_session_new_error(&err) => {
-                let fresh = self.respawn_if_still_on(current.id).await?;
+                let failed = current.id;
+                drop(current);
+                let fresh = self.respawn_if_still_on(Some(failed)).await?;
                 fresh
                     .resume_session_once(session_id, system_append, mcp_servers, &self.models_tx)
                     .await
@@ -316,25 +430,15 @@ impl LiveAcpClient {
     }
 
     async fn close_session_inner(&self, session_id: &SessionId) -> Result<(), AcpError> {
-        let active = self.active_gen();
-        let _: serde::de::IgnoredAny = active
-            .inner
-            .call_rpc(
-                "session/close",
-                SessionCloseParams {
-                    session_id: session_id.as_str(),
-                },
-            )
-            .await?;
-        Ok(())
+        let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
+        active.inner.close(session_id).await
     }
 }
 
-const fn should_respawn_on_session_new_error(err: &AcpError) -> bool {
-    matches!(
-        err,
-        AcpError::TransportClosed | AcpError::Rpc { code: -32000, .. }
-    )
+fn should_respawn_on_session_new_error(err: &AcpError) -> bool {
+    matches!(err, AcpError::TransportClosed)
+        || (!liftgate_resource_budget::limits().lazy_workers
+            && matches!(err, AcpError::Rpc { code: -32000, .. }))
 }
 
 impl liftgate_agy_instances::ManagedAgyBackend for LiveAcpClient {
@@ -348,6 +452,48 @@ impl AcpBackend for Arc<LiveAcpClient> {
         self.models_rx.borrow().to_vec()
     }
 
+    async fn clear_login_catalog(&self) {
+        // Wait for a stale catalog read to finish before clearing its result.
+        let mut retry = self.catalog_probe.lock().await;
+        *retry = None;
+        self.models_tx.send_replace(Arc::from([]));
+    }
+
+    async fn read_plan_quota(
+        &self,
+        _permit: &liftgate_resource_budget::Permit,
+    ) -> Result<QuotaSnapshot, QuotaFailure> {
+        self.quota_session().await
+    }
+
+    fn needs_worker(&self) -> bool {
+        self.active_gen()
+            .is_none_or(|worker| worker.cancel.is_cancelled())
+    }
+
+    fn worker_gate(&self) -> Option<&WorkerGate> {
+        self.worker_gate.as_ref()
+    }
+
+    async fn park_if_idle(&self, on_park: impl FnOnce() + Send) {
+        let Ok(_probe) = self.catalog_probe.try_lock() else {
+            return;
+        };
+        let Ok(_start) = self.respawn_lock.try_lock() else {
+            return;
+        };
+        if self.active_activity_counts() == (0, 0)
+            && self
+                .active_gen()
+                .is_some_and(|active| !active.cancel.is_cancelled())
+            && let WorkerState::Running(old) = self.replace_worker(WorkerState::Standby)
+        {
+            on_park();
+            old.shutdown().await;
+            tracing::info!("released idle Antigravity process");
+        }
+    }
+
     fn agy_launch(&self) -> Option<AgyLaunch> {
         Some(AgyLaunch {
             binary: self.cfg.binary_path.clone(),
@@ -355,15 +501,11 @@ impl AcpBackend for Arc<LiveAcpClient> {
         })
     }
 
-    async fn refresh_models_if_empty(&self) -> Vec<AvailableModel> {
-        let existing = self.available_models();
-        if !existing.is_empty() {
-            return existing;
+    async fn live_catalog(&self) -> Result<Vec<AvailableModel>, liftgate_route_graph::ErrorClass> {
+        if self.models_rx.borrow().is_empty() {
+            self.probe_catalog().await?;
         }
-        if let Ok(probe) = self.create_session_resilient("", &[]).await {
-            let _ = self.close_session_inner(&probe.session_id).await;
-        }
-        self.available_models()
+        Ok(self.available_models())
     }
 
     async fn create_session(&self, system_append: &str) -> Result<SessionNewResult, AcpError> {
@@ -394,7 +536,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
         session_id: &SessionId,
         model_id: &ModelId,
     ) -> Result<(), AcpError> {
-        let active = self.active_gen();
+        let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
         let _: serde::de::IgnoredAny = active
             .inner
             .call_rpc(
@@ -413,7 +555,7 @@ impl AcpBackend for Arc<LiveAcpClient> {
         session_id: &SessionId,
         mode_id: &AcpModeId,
     ) -> Result<(), AcpError> {
-        let active = self.active_gen();
+        let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
         let _: serde::de::IgnoredAny = active
             .inner
             .call_rpc(
@@ -433,36 +575,14 @@ impl AcpBackend for Arc<LiveAcpClient> {
         prompt: &[AcpPromptBlock],
         updates_tx: mpsc::Sender<SessionUpdatePayload>,
     ) -> Result<PromptTurnResult, AcpError> {
-        let active = self.active_gen();
-        let _slot_guard = {
-            match active.inner.session_streams.lock() {
-                Ok(mut guard) => {
-                    guard.insert(session_id.clone(), updates_tx);
-                }
-                Err(poisoned) => {
-                    poisoned.into_inner().insert(session_id.clone(), updates_tx);
-                }
-            }
-            StreamSlotGuard {
-                map: Arc::clone(&active.inner.session_streams),
-                session_id: session_id.clone(),
-            }
-        };
-
-        active
-            .inner
-            .call_rpc(
-                "session/prompt",
-                SessionPromptParams {
-                    session_id: session_id.as_str(),
-                    prompt,
-                },
-            )
-            .await
+        let active = self.active_gen().ok_or(AcpError::TransportClosed)?;
+        active.inner.prompt(session_id, prompt, updates_tx).await
     }
 
     fn cancel_prompt_nonblocking(&self, session_id: &SessionId) {
-        let active = self.active_gen();
+        let Some(active) = self.active_gen() else {
+            return;
+        };
         let _ = active
             .inner
             .abort_tx
@@ -470,7 +590,9 @@ impl AcpBackend for Arc<LiveAcpClient> {
     }
 
     fn cancel_prompt_for_reuse(&self, session_id: &SessionId) -> bool {
-        let active = self.active_gen();
+        let Some(active) = self.active_gen() else {
+            return false;
+        };
         active
             .inner
             .abort_tx
@@ -479,7 +601,9 @@ impl AcpBackend for Arc<LiveAcpClient> {
     }
 
     fn abort_session_nonblocking(&self, session_id: &SessionId) {
-        let active = self.active_gen();
+        let Some(active) = self.active_gen() else {
+            return;
+        };
         let _ = active
             .inner
             .abort_tx
@@ -491,7 +615,9 @@ impl AcpBackend for Arc<LiveAcpClient> {
     }
 
     fn recent_stderr_since(&self, since_unix_ms: u64) -> Vec<String> {
-        let active = self.active_gen();
+        let Some(active) = self.active_gen() else {
+            return Vec::new();
+        };
         let guard = match active.inner.stderr_log.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -511,7 +637,21 @@ impl AcpBackend for Arc<LiveAcpClient> {
 impl LiveAcpClient {
     #[must_use]
     pub fn process_telemetry(&self, default_model: &str, acp_mode: &str) -> AcpProcessTelemetry {
-        let active = self.active_gen();
+        let state = self.worker_state();
+        let WorkerState::Running(active) = state else {
+            return AcpProcessTelemetry {
+                standby: matches!(state, WorkerState::Standby),
+                binary_path: self.cfg.binary_path.display().to_string(),
+                session_cwd: self.cfg.session_cwd.display().to_string(),
+                agy_proxy: self
+                    .cfg
+                    .agy_proxy
+                    .as_ref()
+                    .map(|p| p.redacted_display().into_owned()),
+                auto_update_enabled: self.is_auto_update_enabled(),
+                ..Option::<Arc<LiveAcpClient>>::None.process_telemetry(default_model, acp_mode)
+            };
+        };
         let inner = &active.inner;
         let now_ms = unix_timestamp_ms();
         let uptime_secs = now_ms.saturating_sub(inner.started_at_unix_ms) / 1000;
@@ -523,7 +663,7 @@ impl LiveAcpClient {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
         };
-        let active_prompt_streams = match inner.session_streams.lock() {
+        let active_prompt_streams = match inner.session_streams.prompts.lock() {
             Ok(g) => g.len(),
             Err(p) => p.into_inner().len(),
         };
@@ -538,6 +678,7 @@ impl LiveAcpClient {
 
         AcpProcessTelemetry {
             connected: !inner.stdin_tx.is_closed() && !active.cancel.is_cancelled(),
+            standby: false,
             pid: inner.child_pid,
             binary_path: inner.binary_path.as_ref().to_owned(),
             session_cwd: inner.session_cwd.as_ref().to_owned(),
@@ -572,5 +713,50 @@ impl LiveAcpClient {
             last_auto_updated_from: auto_meta.last_auto_updated_from,
             auto_update_note: auto_meta.auto_update_note,
         }
+    }
+}
+
+impl LiveAcpInner {
+    pub(super) async fn prompt(
+        &self,
+        session_id: &SessionId,
+        prompt: &[AcpPromptBlock],
+        updates_tx: mpsc::Sender<SessionUpdatePayload>,
+    ) -> Result<PromptTurnResult, AcpError> {
+        let _slot_guard = {
+            match self.session_streams.prompts.lock() {
+                Ok(mut guard) => {
+                    guard.insert(session_id.clone(), updates_tx);
+                }
+                Err(poisoned) => {
+                    poisoned.into_inner().insert(session_id.clone(), updates_tx);
+                }
+            }
+            StreamSlotGuard {
+                map: Arc::clone(&self.session_streams),
+                session_id: session_id.clone(),
+            }
+        };
+
+        self.call_rpc(
+            "session/prompt",
+            SessionPromptParams {
+                session_id: session_id.as_str(),
+                prompt,
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn close(&self, session_id: &SessionId) -> Result<(), AcpError> {
+        let _: serde::de::IgnoredAny = self
+            .call_rpc(
+                "session/close",
+                SessionCloseParams {
+                    session_id: session_id.as_str(),
+                },
+            )
+            .await?;
+        Ok(())
     }
 }

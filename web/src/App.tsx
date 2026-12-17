@@ -24,6 +24,8 @@ import {
   Settings2,
   Wrench,
 } from "lucide-react";
+import { useWebAccess } from "@/hooks/webAccess";
+import { DevicesModal } from "@/components/DevicesModal";
 import { Assistant } from "@/components/assistant/Assistant";
 import { LiftgateMark } from "@/components/Brand";
 import { LocaleToggle } from "@/components/LocaleToggle";
@@ -114,6 +116,7 @@ const NAV: ReadonlyArray<{ group: "use" | "observe" | "infra"; items: ReadonlyAr
 export function App(): React.JSX.Element {
   const { client, snapshot, connectionState, lastError, lowCacheRecords, toolCalls } = useGateway();
   const { m } = useI18n();
+  const access = useWebAccess();
   const { view, arg, navigate } = useHashRoute();
   const [loads, setLoads] = useState(0);
   const page = view === "chat" && arg === "assistant" ? "assistant" : view;
@@ -212,7 +215,7 @@ export function App(): React.JSX.Element {
           label: connectionState === "connecting" ? st.connecting : st.reconnecting,
           title: st.connectingTitle,
         }
-      : acp && !acp.connected && (activeProvider === null || activeProvider.driver === "agy_acp")
+      : acp && !acp.connected && !acp.standby && (activeProvider === null || activeProvider.driver === "agy_acp")
         ? { tone: "err", label: st.acpDown, title: st.acpDownTitle }
         : connectionState === "polling"
           ? { tone: "ok", label: st.polling, title: st.pollingTitle }
@@ -320,9 +323,9 @@ export function App(): React.JSX.Element {
               <Play />
               <span className="max-sm:hidden">{m.shell.probe}</span>
             </Button>
-            <Button aria-label={m.shell.connectionSettings} onClick={() => setConnectionOpen(true)}>
+            <Button aria-label={access ? m.access.devices : m.shell.connectionSettings} onClick={() => setConnectionOpen(true)}>
               <Settings2 />
-              <span className="max-sm:hidden">{m.shell.connection}</span>
+              <span className="max-sm:hidden">{access ? m.access.devices : m.shell.connection}</span>
             </Button>
             <LocaleToggle />
             <ThemeToggle />
@@ -379,11 +382,13 @@ export function App(): React.JSX.Element {
               )}
             </React.Suspense>
           </PageLoads>
-          <Assistant key={client.demo ? "demo" : client.origin} view={view} arg={arg} navigate={navigate} />
+          {!access && <Assistant key={client.demo ? "demo" : client.origin} view={view} arg={arg} navigate={navigate} />}
         </main>
       </div>
 
-      <ConnectionModal open={connectionOpen} onOpenChange={setConnectionOpen} />
+      {access
+        ? <DevicesModal open={connectionOpen} onOpenChange={setConnectionOpen} />
+        : <ConnectionModal open={connectionOpen} onOpenChange={setConnectionOpen} />}
       <ProbeModal
         key={chatGatewayOf(client)}
         open={probeOpen}

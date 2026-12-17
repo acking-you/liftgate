@@ -28,6 +28,7 @@ pub(super) async fn test_state_with_mcp(
         pool: Arc::new(SessionPool::new(limits)),
         telemetry: Arc::new(TelemetryHub::new()),
         config: GatewayRuntimeConfig {
+            resources: None,
             title_model_file: None,
             spill_dir: Some(spill_dir),
             settings_path,
@@ -160,6 +161,10 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
     let state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
     let app = build_router(state.clone());
 
+    let role = format!(
+        "Review the caller's repository. {}\nPreserve my custom review scope.\n<permissions instructions>Only read local fixtures.</permissions instructions>",
+        "Check each item for compatibility. ".repeat(60)
+    );
     let tools_json = json!([
         {
             "type": "function",
@@ -396,7 +401,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                         "model": "gpt-5.4",
                         "stream": false,
                         "store": false,
-                        "instructions": "Read README statelessly.",
+                        "instructions": role,
                         "tools": tools_json,
                         "input": [{ "role": "user", "content": "Read README.md" }]
                     })
@@ -428,7 +433,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
                         "model": "gpt-5.4",
                         "stream": false,
                         "store": false,
-                        "instructions": "Read README statelessly.",
+                        "instructions": role,
                         "tools": tools_json,
                         "input": [
                             { "role": "user", "content": "Read README.md" },
@@ -460,4 +465,25 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
     );
     assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 2);
     assert_eq!(state.pool.snapshot().mcp_continuations, 4);
+    let appends = backend.recorded_system_appends.lock().unwrap();
+    assert!(appends.iter().any(|append| {
+        append.contains("Read(file_path)")
+            && append.contains("Bash(command)")
+            && !append.contains("MultiEdit")
+    }));
+    let kept = |text: &str| {
+        text.contains("Preserve my custom review scope.")
+            && text.contains("Only read local fixtures.")
+    };
+    let kept_in_system = appends.iter().any(|value| kept(value));
+    drop(appends);
+    assert!(
+        kept_in_system
+            || backend
+                .recorded_prompts
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|prompt| kept(&prompt.text_joined))
+    );
 }

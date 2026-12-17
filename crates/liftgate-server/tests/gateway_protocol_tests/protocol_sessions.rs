@@ -413,3 +413,76 @@ async fn models_count_tokens_and_api_key_enforcement() {
     assert!(count_json["input_tokens"].as_u64().unwrap() >= 256);
     assert!(count_json["input_tokens"].as_u64().unwrap() > 0);
 }
+
+#[tokio::test(start_paused = true)]
+async fn snapshot_burst_preserves_clears_and_drains_the_final_turn()
+-> Result<(), Box<dyn std::error::Error>> {
+    use liftgate_resumable_sessions::ResumableSessionLedger;
+    use liftgate_server::{scheduler::SnapshotWorker, telemetry::CacheTelemetryConfig};
+    use std::{fs, path::PathBuf, time::Duration};
+
+    struct TestDir(PathBuf);
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let dir = TestDir(std::env::temp_dir().join(format!("lg-burst-{}", uuid::Uuid::new_v4())));
+    fs::create_dir(&dir.0)?;
+    let sessions = dir.0.join("resumable-sessions.json");
+    let cache = dir.0.join("cache-telemetry.json");
+    let scripts = (0..4)
+        .map(|_| MockScript::Immediate {
+            thoughts: Vec::new(),
+            chunks_template: vec!["ok".to_owned()],
+        })
+        .collect();
+    let mut state = test_state(Arc::new(MockAcpBackend::new(scripts)), 30, None);
+    let pool = Arc::new(SessionPool::with_resumable_store_path(
+        state.config.limits,
+        sessions.clone(),
+    ));
+    let hub = Arc::new(TelemetryHub::with_config(CacheTelemetryConfig {
+        persist_path: Some(cache.clone()),
+        capture_request_details: false,
+        ..Default::default()
+    }));
+    state.pool = Arc::clone(&pool);
+    state.telemetry = Arc::clone(&hub);
+    let worker = SnapshotWorker::start(Arc::clone(&pool), Arc::clone(&hub), Duration::from_secs(5))
+        .ok_or("batching disabled")?;
+    let router = build_router(state);
+    for turn in 0..4 {
+        let body = json!({
+            "model":"gemini-4-carbon-high",
+            "messages":[{"role":"user","content":format!("Isolated request {turn}")}]
+        });
+        let response = router
+            .clone()
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        response.into_body().collect().await?;
+        if turn == 1 {
+            pool.retain_resumable_providers(|_| false);
+            hub.clear_low_cache_hits(true);
+            pool.flush_resumable_sessions().await;
+            assert!(ResumableSessionLedger::open(sessions.clone())?.is_empty());
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(&cache)?)?["evaluated_turns"],
+                0
+            );
+        }
+    }
+    worker.shutdown().await;
+    pool.flush_resumable_sessions().await;
+    assert_eq!(ResumableSessionLedger::open(sessions)?.len(), 2);
+    let after: Value = serde_json::from_slice(&fs::read(&cache)?)?;
+    assert_eq!(after["evaluated_turns"], 2);
+    Ok(())
+}

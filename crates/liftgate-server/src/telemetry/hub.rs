@@ -208,6 +208,26 @@ impl TelemetryHub {
         self.lock_inner().auto_update.clone()
     }
 
+    pub(crate) fn set_snapshot_wake(&self, wake: Option<Arc<tokio::sync::Notify>>) {
+        self.lock_inner()
+            .cache_store
+            .pending_snapshot
+            .set_wake(wake);
+    }
+
+    pub(crate) fn flush_pending_cache(&self) {
+        let prepared = {
+            let mut guard = self.lock_inner();
+            if !guard.cache_store.pending_snapshot.take() {
+                return;
+            }
+            guard
+                .cache_store
+                .prepare_persist_payload(unix_timestamp_ms())
+        };
+        self.flush_prepared_persist(prepared);
+    }
+
     pub(super) fn flush_prepared_persist(
         &self,
         prepared: Option<(PathBuf, u64, PersistedCacheTelemetryFile)>,
@@ -481,6 +501,7 @@ impl TelemetryHub {
         self.notify_change();
 
         ActiveTaskGuard {
+            agy_turn: None,
             hub: Arc::clone(self),
             tool_ctx: Mutex::new(ToolCallTaskContext {
                 task_id: task_id.clone(),

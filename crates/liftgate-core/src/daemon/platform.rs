@@ -6,6 +6,10 @@ pub fn build_authenticated_dashboard_url(
     api_key: Option<&str>,
 ) -> String {
     let clean_dash = dashboard_base_url.trim_end_matches('/');
+    // A protected HTTPS dashboard uses only its own short-lived cookie.
+    if clean_dash.starts_with("https://") {
+        return format!("{clean_dash}/");
+    }
     let clean_gw = gateway_base_url.trim_end_matches('/');
     let mut fragment_parts: Vec<String> = Vec::new();
     if !clean_dash.eq_ignore_ascii_case(clean_gw) {

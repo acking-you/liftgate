@@ -135,6 +135,7 @@ impl AcpBackend for DummyAcpBackend {
 
     async fn create_session(&self, _system_append: &str) -> Result<SessionNewResult, AcpError> {
         Ok(SessionNewResult {
+            tier_name: None,
             session_id: SessionId::try_new("dummy_sess").unwrap(),
             modes: ModesCatalog::default(),
             models: ModelsCatalog {
@@ -183,6 +184,7 @@ impl AcpBackend for DummyAcpBackend {
     fn process_telemetry(&self, default_model: &str, acp_mode: &str) -> AcpProcessTelemetry {
         AcpProcessTelemetry {
             connected: true,
+            standby: false,
             pid: None,
             binary_path: "dummy".to_owned(),
             session_cwd: ".".to_owned(),
@@ -281,6 +283,7 @@ fn build_test_router(
         pool,
         telemetry: Arc::clone(&telemetry),
         config: GatewayRuntimeConfig {
+            resources: None,
             title_model_file: None,
             spill_dir,
             settings_path: None,

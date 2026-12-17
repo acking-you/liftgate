@@ -4,6 +4,21 @@ impl LiveAcpGeneration {
     pub(super) async fn spawn_and_handshake(
         id: u64,
         cfg: &LiveAcpConfig,
+        gate: Option<&WorkerGate>,
+    ) -> Result<Self, AcpError> {
+        let slot = gate
+            .map_or_else(WorkerPermit::acquire, WorkerGate::take_slot)
+            .map_err(|source| AcpError::SpawnProcess {
+                path: cfg.binary_path.clone(),
+                source,
+            })?;
+        Self::start(id, cfg, slot).await
+    }
+
+    pub(super) async fn start(
+        id: u64,
+        cfg: &LiveAcpConfig,
+        slot: WorkerPermit,
     ) -> Result<Self, AcpError> {
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
@@ -22,9 +37,14 @@ impl LiveAcpGeneration {
         }
 
         let mut cmd = Command::new(&cfg.binary_path);
-        cmd.arg("acp")
-            .arg("--process-per-session")
-            .arg("--dangerously-skip-permissions");
+        cmd.arg("acp");
+        // The front process and its worker each load a Go runtime. In a small
+        // budget, let the official CLI serve the single admitted turn directly.
+        let policy = liftgate_resource_budget::limits();
+        if policy.process_per_session {
+            cmd.arg("--process-per-session");
+        }
+        cmd.arg("--dangerously-skip-permissions");
         let overrides_customizations = cfg
             .extra_args
             .iter()
@@ -34,11 +54,16 @@ impl LiveAcpGeneration {
             // session) while keeping built-in `search_web` active.
             cmd.arg("--include-default-customizations=false");
         }
-        cmd.args(&cfg.extra_args)
-            .current_dir(&canonical_cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        cmd.args(cfg.extra_args.iter().filter(|arg| {
+            !matches!(
+                arg.as_str(),
+                "--process-per-session" | "--process-per-session=true"
+            )
+        }))
+        .current_dir(&canonical_cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
         configure_acp_child_env(&mut cmd, cfg.agy_proxy.as_ref());
         if let Some(home) = &cfg.home {
             home.apply_env(cmd.as_std_mut());
@@ -75,7 +100,10 @@ impl LiveAcpGeneration {
         let (stdin_tx, stdin_rx) = mpsc::channel::<Bytes>(cap);
         let (abort_tx, abort_rx) = mpsc::channel::<AbortCommand>(cap);
         let pending: Arc<PendingResponseMap> = Arc::new(Mutex::new(HashMap::new()));
-        let session_streams: Arc<SessionStreamMap> = Arc::new(Mutex::new(HashMap::new()));
+        let session_streams = Arc::new(SessionStreamMap {
+            prompts: Mutex::new(HashMap::new()),
+            commands: tokio::sync::broadcast::channel(8).0,
+        });
         let rpc_stats = Arc::new(RpcCounters::default());
         let stderr_log: Arc<Mutex<VecDeque<StderrLogEntry>>> =
             Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_LINES)));
@@ -112,6 +140,9 @@ impl LiveAcpGeneration {
             let stderr_cancel = cancel.clone();
             let stderr_ring = Arc::clone(&stderr_log);
             tasks.spawn(async move {
+                // The child owns the reservation. A cached transport or model
+                // catalog may outlive the process after EOF or memory pressure.
+                let _slot = slot;
                 let mut reader = FramedRead::new(stderr, LinesCodec::new_with_max_length(64 * 1024));
                 loop {
                     tokio::select! {
@@ -150,6 +181,7 @@ impl LiveAcpGeneration {
         }
 
         let inner = Arc::new(LiveAcpInner {
+            closed: cancel.clone(),
             next_id: AtomicU64::new(1),
             stdin_tx,
             abort_tx,
@@ -170,6 +202,31 @@ impl LiveAcpGeneration {
             let abort_inner = Arc::clone(&inner);
             let abort_cancel = cancel.clone();
             tasks.spawn(run_abort_worker(abort_inner, abort_rx, abort_cancel));
+        }
+
+        #[cfg(target_os = "linux")]
+        if policy.critical_mib > 0 || policy.pressure_mib > 0 {
+            let worker = Arc::clone(&inner);
+            tasks.spawn(async move {
+                let mut low = 0u32;
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = worker.closed.cancelled() => break,
+                        () = tokio::time::sleep(std::time::Duration::from_millis(policy.memory_poll_ms)) => {}
+                    }
+                    let available = liftgate_resource_budget::available_mib();
+                    low = if available.is_some_and(|mib| mib < policy.pressure_mib) {
+                        low.saturating_add(1)
+                    } else { 0 };
+                    if available.is_some_and(|mib| mib < policy.critical_mib) || low >= policy.pressure_samples {
+                        tracing::warn!(available_mib = ?available, "releasing Antigravity worker under memory pressure");
+                        worker.closed.cancel();
+                        worker._job_guard.terminate_now();
+                        break;
+                    }
+                }
+            });
         }
 
         let generation = Self {
@@ -317,7 +374,16 @@ impl LiveAcpGeneration {
             Ok(mut g) => std::mem::take(&mut *g),
             Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
         };
-        while join_set.join_next().await.is_some() {}
+        // Closing stdin is normally enough. A wedged CLI can ignore EOF and
+        // otherwise keep the child reaper (and the memory slot) alive forever.
+        let drained = tokio::time::timeout(
+            std::time::Duration::from_secs(liftgate_resource_budget::limits().worker_stop_secs),
+            async { while join_set.join_next().await.is_some() {} },
+        )
+        .await;
         self.inner._job_guard.terminate_now();
+        if drained.is_err() {
+            join_set.shutdown().await;
+        }
     }
 }

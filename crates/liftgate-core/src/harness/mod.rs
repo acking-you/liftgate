@@ -32,6 +32,84 @@ pub use pi::{prepare_pi_terminal_spec, run_pi};
 
 pub(super) const DEFAULT_REQUEST_TIMEOUT_MS: u64 = DEFAULT_TURN_TIMEOUT_SECS * 1_000;
 
+/// Only a launcher explicitly pointed at a new remote may request its key.
+/// Management commands, forwarded harness arguments and local runs stay noninteractive.
+pub fn harness_remote(command: &crate::cli::Commands) -> Option<&str> {
+    use crate::cli::Commands;
+    use liftgate_harness::{claude, codex, dsh, omp, opencode, pi};
+
+    let (remote, key) = match command {
+        Commands::Claude(a)
+            if a.remote.is_some()
+                && !a.desktop
+                && matches!(
+                    claude::classify_claude_invocation(&a.passthrough_args),
+                    claude::ClaudeInvocationKind::DirectPassthrough
+                ) =>
+        {
+            return None;
+        }
+        Commands::Claude(a) => (&a.remote, &a.api_key),
+        Commands::ClaudeDesktop(a) => (&a.remote, &a.api_key),
+        Commands::Codex(a)
+            if a.remote.is_some()
+                && !a.app
+                && matches!(
+                    codex::classify_codex_invocation(&a.passthrough_args),
+                    codex::CodexInvocationKind::DirectPassthrough
+                        | codex::CodexInvocationKind::NativeUpdate
+                ) =>
+        {
+            return None;
+        }
+        Commands::Codex(a) => (&a.remote, &a.api_key),
+        Commands::CodexApp(a) => (&a.remote, &a.api_key),
+        Commands::WorkBuddy(a) | Commands::WorkBuddyAi(a) => (&a.remote, &a.api_key),
+        Commands::Opencode(a)
+            if a.remote.is_some()
+                && matches!(
+                    opencode::classify_opencode_invocation(&a.passthrough_args),
+                    opencode::OpenCodeInvocationKind::DirectPassthrough
+                ) =>
+        {
+            return None;
+        }
+        Commands::Opencode(a) => (&a.remote, &a.api_key),
+        Commands::Omp(a)
+            if a.remote.is_some()
+                && matches!(
+                    omp::classify_omp_invocation(&a.passthrough_args),
+                    omp::OmpInvocationKind::DirectPassthrough
+                ) =>
+        {
+            return None;
+        }
+        Commands::Omp(a) => (&a.remote, &a.api_key),
+        Commands::Pi(a)
+            if a.remote.is_some()
+                && matches!(
+                    pi::classify_pi_invocation(&a.passthrough_args),
+                    pi::PiInvocationKind::DirectPassthrough
+                ) =>
+        {
+            return None;
+        }
+        Commands::Pi(a) => (&a.remote, &a.api_key),
+        Commands::Dsh(a)
+            if a.remote.is_some()
+                && matches!(
+                    dsh::classify_dsh_invocation(&a.passthrough_args),
+                    dsh::DshInvocationKind::DirectPassthrough
+                ) =>
+        {
+            return None;
+        }
+        Commands::Dsh(a) => (&a.remote, &a.api_key),
+        _ => return None,
+    };
+    remote.as_deref().filter(|_| key.is_none())
+}
+
 pub fn resolve_claude_command(explicit: Option<&Path>) -> Result<ResolvedCommand, CliError> {
     Ok(liftgate_harness::claude::resolve_claude_command(explicit)?)
 }
@@ -70,6 +148,16 @@ pub(super) fn launch_env_set(
 pub(super) fn command_from_terminal_spec(spec: &TerminalLaunchSpec) -> Command {
     let mut cmd = Command::new(&spec.program);
     cmd.env_remove("LG_ASSISTANT_SEGMENT");
+    // Never inherit credentials or target overrides from an enclosing launch.
+    // The selected target supplies its own environment below.
+    for key in [
+        "AGY_GATEWAY_API_KEY",
+        "LIFTGATE_API_KEY",
+        "AGY_REMOTE",
+        "LIFTGATE_REMOTE",
+    ] {
+        cmd.env_remove(key);
+    }
     cmd.args(&spec.args);
     if let Some(ref cwd) = spec.cwd {
         cmd.current_dir(cwd);

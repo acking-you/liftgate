@@ -24,6 +24,7 @@ async fn pre_body_auth_payload_caps_and_aggregate_memory_budgets_hold() {
         pool: Arc::new(SessionPool::new(limits)),
         telemetry: Arc::new(TelemetryHub::new()),
         config: GatewayRuntimeConfig {
+            resources: None,
             title_model_file: None,
             spill_dir: None,
             settings_path: None,
