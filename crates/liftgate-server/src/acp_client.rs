@@ -9,7 +9,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
-use liftgate_resource_budget::WorkerGate;
+use liftgate_resource_budget::{WorkerGate, WorkerPermit};
 use liftgate_types::{
     acp::{
         ACP_PROTOCOL_VERSION, AcpPromptBlock, AntigravityNewMeta, AvailableModel,

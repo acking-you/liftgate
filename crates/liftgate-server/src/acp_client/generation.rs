@@ -4,24 +4,22 @@ impl LiveAcpGeneration {
     pub(super) async fn spawn_and_handshake(
         id: u64,
         cfg: &LiveAcpConfig,
+        gate: Option<&WorkerGate>,
     ) -> Result<Self, AcpError> {
-        Self::start(id, cfg, None).await
+        let slot = gate
+            .map_or_else(WorkerPermit::acquire, WorkerGate::take_slot)
+            .map_err(|source| AcpError::SpawnProcess {
+                path: cfg.binary_path.clone(),
+                source,
+            })?;
+        Self::start(id, cfg, slot).await
     }
 
     pub(super) async fn start(
         id: u64,
         cfg: &LiveAcpConfig,
-        gate: Option<&WorkerGate>,
+        slot: WorkerPermit,
     ) -> Result<Self, AcpError> {
-        let slot = gate
-            .map_or_else(
-                liftgate_resource_budget::WorkerPermit::acquire,
-                WorkerGate::take_slot,
-            )
-            .map_err(|source| AcpError::SpawnProcess {
-                path: cfg.binary_path.clone(),
-                source,
-            })?;
         let canonical_cwd = canonicalize_or_keep(&cfg.session_cwd);
         let cwd_str: Arc<str> = Arc::from(canonical_cwd.to_string_lossy().as_ref());
         if let Some(home) = &cfg.home {

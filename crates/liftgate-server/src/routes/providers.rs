@@ -210,7 +210,13 @@ impl<B: AcpBackend> AppState<B> {
     /// The caller holds the maintenance permit, so a turn cannot race
     /// the idle check. A pending tool call keeps its process and session.
     pub async fn prepare_agy_login(&self, _guard: &liftgate_resource_budget::Permit) -> bool {
-        self.pool.release_worker_slot(&self.agy_backends).await
+        // The login may run in another process. Release the checked slot for
+        // the login child, which must still acquire its own host reservation.
+        liftgate_resource_budget::WorkerPermit::acquire_or_reclaim(
+            self.pool.park_one_idle_worker(&self.agy_backends),
+        )
+        .await
+        .is_ok()
     }
 
     /// Retire the previous account's answers and continuation handles only

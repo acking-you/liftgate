@@ -18,45 +18,56 @@ pub struct WorkerPermit {
 }
 
 impl WorkerPermit {
-    /// Local pressure hint for reclaiming a cached process. Only `acquire`
-    /// reserves a slot and checks host-wide limits.
-    #[must_use]
-    pub fn at_capacity() -> bool {
-        let runtime = runtime();
-        runtime.report.effective.max_workers != 0 && runtime.workers.available_permits() == 0
-    }
-
-    pub fn acquire() -> io::Result<Self> {
-        let busy = || {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Antigravity worker limit reached or insufficient memory to start another worker",
-            )
-        };
+    /// A missing slot is the only recoverable contention signal. A memory
+    /// refusal or an OS error must never cause an idle account to be evicted.
+    pub fn try_acquire() -> io::Result<Option<Self>> {
         let runtime = runtime();
         let policy = &runtime.report.effective;
-        let slot = Permit::take(&runtime.workers, policy.max_workers).ok_or_else(busy)?;
+        let Some(slot) = Permit::take(&runtime.workers, policy.max_workers) else {
+            return Ok(None);
+        };
         #[cfg(target_os = "linux")]
         let host = if policy.max_workers > 0 {
-            Some(linux::worker_lock(policy.max_workers).map_err(|err| {
-                if err.kind() == io::ErrorKind::AddrInUse {
-                    busy()
-                } else {
-                    err
-                }
-            })?)
+            match linux::worker_lock(policy.max_workers) {
+                Ok(lock) => Some(lock),
+                Err(err) if err.kind() == io::ErrorKind::AddrInUse => return Ok(None),
+                Err(err) => return Err(err),
+            }
         } else {
             None
         };
         if policy.min_start_mib > 0 && available_mib().is_some_and(|mib| mib < policy.min_start_mib)
         {
-            return Err(busy());
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "insufficient memory to start another Antigravity worker",
+            ));
         }
-        Ok(Self {
+        Ok(Some(Self {
             #[cfg(target_os = "linux")]
             _host: host,
             _slot: slot,
+        }))
+    }
+
+    pub fn acquire() -> io::Result<Self> {
+        Self::try_acquire()?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Antigravity worker limit reached",
+            )
         })
+    }
+
+    /// The local semaphore can have space while another gateway holds the
+    /// last shared Linux slot. Try the actual reservation before reclaiming,
+    /// and retry just once even if a competing process wins the freed slot.
+    pub async fn acquire_or_reclaim(reclaim: impl Future<Output = ()>) -> io::Result<Self> {
+        if let Some(slot) = Self::try_acquire()? {
+            return Ok(slot);
+        }
+        reclaim.await;
+        Self::acquire()
     }
 }
 
@@ -101,9 +112,9 @@ impl WorkerGate {
             .unwrap_or_else(WorkerPermit::acquire)
     }
 
-    fn reserve(&self) -> Arc<WorkerStart> {
+    fn reserve(&self, slot: io::Result<WorkerPermit>) -> Arc<WorkerStart> {
         let start = Arc::new(WorkerStart {
-            slot: Mutex::new(Some(WorkerPermit::acquire())),
+            slot: Mutex::new(Some(slot)),
         });
         *self.pending() = Arc::downgrade(&start);
         start
@@ -142,12 +153,7 @@ impl WorkerTurn {
                 let shared = gate.pending().upgrade();
                 turn._start = Some(match shared {
                     Some(start) => start,
-                    None => {
-                        if WorkerPermit::at_capacity() {
-                            reclaim.await;
-                        }
-                        gate.reserve()
-                    }
+                    None => gate.reserve(WorkerPermit::acquire_or_reclaim(reclaim).await),
                 });
             }
         }

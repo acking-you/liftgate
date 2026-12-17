@@ -74,7 +74,7 @@ lg resources reset
 - 两个入口都使用 [better_mimalloc_rs](https://github.com/acking-you/better_mimalloc_rs) 及其嵌套的 [mimalloc](https://github.com/acking-you/mimalloc) 子模块，在启动工作线程前设置 Rust 进程的内存分配策略。agy 仍由单独的 Go 运行时参数控制。源码对照构建可运行 `cargo build --locked --release -p liftgate --no-default-features`，此时使用系统分配器，分配器调优项不生效。
 - `version_probes=false` 时，状态页不再启动各个 CLI 来查版本，自动更新任务也跳过外部 CLI。仍可主动执行 `lg auto-update run agy`。systemd 示例允许整个服务最多使用 64 MiB 已配置的 swap，不会为主机创建 swap。
 - 打开「用量与费用 → 套餐额度」或运行 `lg quota`。`lg quota --remote sg -P agy --refresh` 主动刷新指定实例。`--cache-only` 只读缓存，`--json` 输出与面板相同的结构。并发查询只刷新一次，普通查询一分钟内复用成功结果。对话占满名额时，面板保留上次成功的读数和时间。
-- 设置工作进程上限后，不同 Antigravity 实例首次读取模型与刷新套餐额度会依次进行。新账号优先使用空余名额。名额用满时，网关只释放一个空闲进程，先选没有缓存会话的实例，再选最久没用的实例。正在处理请求或等待工具结果的会话会保留。同时访问同一个尚未启动的账号只预留一个名额。
+- 设置工作进程上限后，不同 Antigravity 实例首次读取模型与刷新套餐额度会依次进行。新账号优先使用空余名额。名额用满时，网关只释放一个空闲进程，先选没有缓存会话的实例，再选最久没用的实例。Linux 上，同一用户运行的其他网关也可能占用最后一个名额。当前网关只能释放自己的空闲进程，随后重试一次。仅内存不足时不会回收进程。正在处理请求或等待工具结果的会话会保留。同时访问同一个尚未启动的账号只预留一个名额。
 - 小内存机器上的 `lg agy models` 会优先读取本机网关里的 Antigravity 账号模型。只有一个真实模型也能识别为已登录。菜单里的兜底模型不会计入账号模型。
 - 登录已有实例后会重新读取模型和套餐。共用同一 CLI 登录目录的实例会一起刷新，旧账号的会话不再复用，用量记录保留。`lg agy login` 和 `lg provider login agy` 均支持 `AGY_BIN`。远程实例请在网关页面的「提供商」中登录。
 - `agy_quota_acp=true` 时，网关通过本实例的独立空会话查询，不挂载客户端工具。只有会话声明支持 `usage` 才发送命令。旧 CLI 未声明支持时请升级。`agy_usage` 单独控制是否允许启动高开销命令。小内存档下 `lg agy usage` 查询本机 ACP，`--json` 使用面板结构。标准档保持官方命令输出。

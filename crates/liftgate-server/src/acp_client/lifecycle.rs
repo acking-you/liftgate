@@ -6,14 +6,21 @@ impl LiveAcpClient {
         // A capped eager pool must still be able to resolve a new instance
         // and reclaim a slot before the first handshake.
         let limits = liftgate_resource_budget::limits();
-        let standby = limits.lazy_workers || liftgate_resource_budget::WorkerPermit::at_capacity();
-        let initial_gen = if standby {
-            WorkerState::Standby
+        let slot = if limits.lazy_workers {
+            None
         } else {
-            WorkerState::Running(Arc::new(
-                LiveAcpGeneration::spawn_and_handshake(1, &cfg).await?,
-            ))
+            WorkerPermit::try_acquire().map_err(|source| AcpError::SpawnProcess {
+                path: cfg.binary_path.clone(),
+                source,
+            })?
         };
+        let initial_gen = match slot {
+            Some(slot) => {
+                WorkerState::Running(Arc::new(LiveAcpGeneration::start(1, &cfg, slot).await?))
+            }
+            None => WorkerState::Standby,
+        };
+        let started = matches!(initial_gen, WorkerState::Running(_));
         let (models_tx, models_rx) = watch::channel::<Arc<[AvailableModel]>>(Arc::from([]));
         let initial_auto_update = cfg.auto_update_enabled;
 
@@ -31,7 +38,7 @@ impl LiveAcpClient {
             auto_update_state: Mutex::new(AutoUpdateTelemetryState::default()),
         };
 
-        if !standby {
+        if started {
             let _ = client.probe_catalog().await;
         }
         Ok(client)
@@ -154,7 +161,7 @@ impl LiveAcpClient {
             Err(source) => {
                 let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
                 if let Ok(recovered) =
-                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg).await
+                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg, None).await
                 {
                     self.install(Arc::new(recovered));
                 }
@@ -166,7 +173,7 @@ impl LiveAcpClient {
         };
 
         let new_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
-        match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg).await {
+        match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg, None).await {
             Ok(fresh_raw) => {
                 swap_guard.commit();
                 let fresh = Arc::new(fresh_raw);
@@ -196,7 +203,7 @@ impl LiveAcpClient {
                 drop(swap_guard);
                 let recovery_id = self.next_gen_id.fetch_add(1, Ordering::Relaxed);
                 if let Ok(recovered) =
-                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg).await
+                    LiveAcpGeneration::spawn_and_handshake(recovery_id, &self.cfg, None).await
                 {
                     self.install(Arc::new(recovered));
                 }
@@ -269,7 +276,7 @@ impl LiveAcpClient {
             "starting supervised Antigravity process"
         );
         let gate = self.worker_gate.as_ref();
-        let fresh = match LiveAcpGeneration::start(new_id, &self.cfg, gate).await {
+        let fresh = match LiveAcpGeneration::spawn_and_handshake(new_id, &self.cfg, gate).await {
             Ok(worker) => Arc::new(worker),
             Err(err) => {
                 if liftgate_resource_budget::limits().lazy_workers

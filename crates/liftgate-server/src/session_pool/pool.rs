@@ -629,7 +629,7 @@ impl SessionPool {
             || selected.needs_worker(),
             async {
                 if let Some(backends) = backends {
-                    self.release_worker_slot(backends).await;
+                    self.park_one_idle_worker(backends).await;
                 }
             },
         )
@@ -639,14 +639,10 @@ impl SessionPool {
     /// Only a full pool needs a handoff. Prefer a worker without sessions,
     /// then the least recently used idle instance. A live lease, checkout
     /// or suspended tool call pins that instance, not every worker.
-    pub(crate) async fn release_worker_slot<B: AcpBackend>(
+    pub(crate) async fn park_one_idle_worker<B: AcpBackend>(
         &self,
         backends: &crate::agy_instances::AgyBackendPool<B>,
-    ) -> bool {
-        use liftgate_resource_budget::WorkerPermit;
-        if !WorkerPermit::at_capacity() {
-            return true;
-        }
+    ) {
         let mut candidates = backends.worker_candidates();
         candidates.retain(|(_, backend)| !backend.needs_worker());
         {
@@ -685,9 +681,6 @@ impl SessionPool {
                     continue;
                 }
             }
-            if !WorkerPermit::at_capacity() {
-                return true;
-            }
             let mut released = false;
             backend
                 .park_if_idle(|| {
@@ -698,10 +691,9 @@ impl SessionPool {
                 })
                 .await;
             if released {
-                return true;
+                break;
             }
         }
-        !WorkerPermit::at_capacity()
     }
 
     /// Whether retiring the idle cache would interrupt a live lease or a
