@@ -232,3 +232,108 @@ pub(super) async fn restart_codex_profile(
     }
     cleanup_locked_journal(path, journal)
 }
+
+#[cfg(unix)]
+pub(super) fn control_socket(journal: &Path, id: &str) -> PathBuf {
+    // macOS has a 104-byte sockaddr_un path limit.
+    let key = liftgate_home_links::home_id(&[id.as_bytes()]);
+    journal.with_file_name(format!("{}.sock", key.get(..16).unwrap_or(&key)))
+}
+
+#[cfg(unix)]
+pub(super) fn install_catalog_refresh(
+    env: &mut Vec<(String, String)>,
+    app: &DesktopAppBinary,
+    cli: Option<&Path>,
+    guard: &ForegroundJournalGuard,
+) -> Result<(), CliError> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let DesktopAppBinary::Direct { executable, .. } = app;
+    let resources = executable
+        .parent()
+        .filter(|p| p.ends_with("Contents/MacOS"))
+        .and_then(Path::parent)
+        .map(|p| p.join("Resources"));
+    let bundled = resources.as_ref().and_then(|p| {
+        [
+            p.join("codex-cli/CodexCLI.app/Contents/MacOS/codex"),
+            p.join("codex"),
+        ]
+        .into_iter()
+        .find(|path| is_executable_file(path))
+    });
+    let Some(program) = cli.or(bundled.as_deref()) else {
+        return Ok(());
+    };
+    let socket = control_socket(&guard.journal_path, &guard.journal.session_id);
+    if socket.as_os_str().len() >= 104 {
+        return Ok(());
+    }
+    let wrapper = socket.with_extension("cli");
+    let map = |source| CliError::StateIo {
+        path: wrapper.clone(),
+        source,
+    };
+    let host = std::env::current_exe().map_err(map)?;
+    // The App also invokes CODEX_CLI_PATH from MCP servers with a filtered
+    // environment. Those launches need the real CLI even without our variables.
+    // Quote the executable as one POSIX literal. No credentials go in the shim.
+    let literal = program.to_string_lossy().replace('\'', "'\\''");
+    let script = format!("#!/bin/sh\nset -eu\ncli='{literal}'\n")
+        + r#"server=no
+desktop=no
+for arg do
+  case "$arg" in
+    app-server) server=yes ;;
+    --analytics-default-enabled) desktop=yes ;;
+    --startup-*|--print-startup-config|--help|--version|--listen*|daemon|proxy)
+      exec "$cli" "$@" ;;
+  esac
+done
+if [ "$server" = yes ] && [ "$desktop" = yes ] && [ -n "${LIFTGATE_APP_HOST:-}" ]; then
+  exec "$LIFTGATE_APP_HOST" __codex-app-stdio -- "$@"
+fi
+exec "$cli" "$@"
+"#;
+    write_file_atomic(&wrapper, script.as_bytes(), true)?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).map_err(map)?;
+    env.retain(|(k, _)| k != "CODEX_CLI_PATH");
+    env.extend([
+        ("LIFTGATE_APP_HOST".into(), host.display().to_string()),
+        ("LIFTGATE_APP_CLI".into(), program.display().to_string()),
+        ("LIFTGATE_APP_SYNC".into(), socket.display().to_string()),
+        ("CODEX_CLI_PATH".into(), wrapper.display().to_string()),
+    ]);
+    Ok(())
+}
+
+#[cfg(unix)]
+pub async fn run_codex_app_stdio(args: &[std::ffi::OsString]) -> Result<i32, CliError> {
+    let env_path = |key| {
+        std::env::var_os(key)
+            .map(PathBuf::from)
+            .ok_or(CliError::CodexAppConfig(
+                "missing App Server launch environment",
+            ))
+    };
+    let socket = env_path("LIFTGATE_APP_SYNC")?;
+    if args.is_empty() {
+        return liftgate_codex_bridge::app_server::relay(&socket, &env_path("LIFTGATE_APP_PIPE")?)
+            .await
+            .map_err(|source| CliError::DesktopAppLaunchFailed {
+                app: "Codex App Server",
+                source: DesktopLaunchError::Bridge(source),
+            });
+    }
+    let cli = env_path("LIFTGATE_APP_CLI")?;
+    liftgate_codex_bridge::app_server::launch(&cli, args, &socket)
+        .await
+        .map_err(|source| CliError::DesktopAppLaunchFailed {
+            app: "Codex App Server",
+            source: DesktopLaunchError::Spawn {
+                executable: cli,
+                source,
+            },
+        })
+}

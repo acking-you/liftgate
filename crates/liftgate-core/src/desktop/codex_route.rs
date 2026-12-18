@@ -38,6 +38,7 @@ pub(super) struct Selection {
     pub(super) target: ActiveGatewayTarget,
     pub(super) mode: String,
     pub(super) catalog: Vec<u8>,
+    model_alias: Option<String>,
 }
 
 impl Selection {
@@ -59,7 +60,7 @@ impl Selection {
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 keep.filter(|_| args.provider.is_none())
-                    .map(|r| r.model.as_str())
+                    .map(|r| r.model_alias.as_deref().unwrap_or(&r.model))
             });
         let ssh = match &args.remote {
             Some(raw) => codex_ssh_target(paths, raw)?,
@@ -120,10 +121,17 @@ impl Selection {
         } else {
             current.map_or("code_mode", |r| r.tool_mode.as_str())
         };
+        if !args.gateway_info {
+            if let Some(running) = current.filter(|_| !args.restart_app) {
+                target.launch = Some(running.launch.clone());
+            } else {
+                target = target.with_launch("codex");
+            }
+        }
         let spec = target.route_spec.as_deref();
         let catalog = match target
             .client
-            .fetch_codex_catalog_json_for_route(spec, &target.default_model, Some(mode))
+            .fetch_codex_catalog_json_in(&target.scope_path(), &target.default_model, Some(mode))
             .await
         {
             Ok(bytes) => bytes,
@@ -139,11 +147,11 @@ impl Selection {
             }
             Err(error) => return Err(error),
         };
-        if let Some(primary) = liftgate_codex_models::primary(&catalog, &target.default_model) {
-            target.default_model = primary;
-        }
+        let model_alias = liftgate_codex_models::primary(&catalog, &target.default_model)
+            .map(|primary| std::mem::replace(&mut target.default_model, primary));
         Ok(Self {
             target,
+            model_alias,
             mode: mode.to_owned(),
             catalog,
         })
@@ -154,16 +162,16 @@ impl Selection {
         route.ssh.clone_from(&self.target.client.ssh);
         route.provider.clone_from(&self.target.route_spec);
         route.model.clone_from(&self.target.default_model);
+        route.model_alias.clone_from(&self.model_alias);
         route.tool_mode.clone_from(&self.mode);
     }
 
     pub(super) fn new_route(
-        mut self,
+        self,
         session_id: String,
         port: u16,
         no_bypass: bool,
     ) -> Result<(Route, Vec<u8>), CliError> {
-        self.target = self.target.with_launch("codex");
         let route = Route {
             session_id,
             port,
@@ -177,6 +185,7 @@ impl Selection {
                 .ok_or(CliError::CodexAppConfig("missing launch scope"))?,
             provider: self.target.route_spec,
             model: self.target.default_model,
+            model_alias: self.model_alias,
             tool_mode: self.mode,
             no_bypass,
         };

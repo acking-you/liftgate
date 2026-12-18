@@ -64,6 +64,7 @@ async fn scoped_stream_stays_on_its_gateway_and_a_switch_replaces_credentials() 
         launch: "codex/launch".to_owned(),
         provider: Some("agy".to_owned()),
         model: "demo".to_owned(),
+        model_alias: None,
         tool_mode: "direct".to_owned(),
         no_bypass: true,
     };

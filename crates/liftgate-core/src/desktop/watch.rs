@@ -24,7 +24,7 @@ pub async fn run_desktop_watch(args: DesktopWatchArgs) -> Result<(), CliError> {
         }
         return run_codex_bridge(args.journal, journal).await;
     }
-    wait_for_desktop_session_exit(&journal, false).await;
+    wait_for_desktop_session_exit(&args.journal, &journal, false).await;
     finish_session_journal(&args.journal, &journal).await
 }
 
@@ -113,13 +113,14 @@ pub(super) async fn finalize_or_watch_session(
 
     let mut watcher_fallback_warn = false;
     let mut waited_foreground =
-        wait_foreground && wait_for_desktop_session_exit(journal, true).await;
+        wait_foreground && wait_for_desktop_session_exit(&guard.journal_path, journal, true).await;
     if !waited_foreground {
         match spawn_detached_watcher(&guard.journal_path, &journal.session_id) {
             Ok(()) => guard.disarm(),
             Err(_) => {
                 watcher_fallback_warn = true;
-                waited_foreground = wait_for_desktop_session_exit(journal, false).await;
+                waited_foreground =
+                    wait_for_desktop_session_exit(&guard.journal_path, journal, false).await;
             }
         }
     }
@@ -178,12 +179,27 @@ fn spawn_detached_watcher(journal_path: &Path, session_id: &str) -> Result<(), C
 }
 
 pub(super) async fn wait_for_desktop_session_exit(
+    path: &Path,
     journal: &DesktopSessionJournal,
     honor_ctrl_c: bool,
 ) -> bool {
     let mut consecutive_dead_checks: u8 = 0;
     loop {
-        if !is_journal_session_still_running(journal) {
+        let tracked = journal.tracked_pids.iter().copied().any(is_pid_alive);
+        // A fast restart may replace the Electron lock between two polls.
+        // A watcher must never follow a new owner of the same directory.
+        if !tracked && journal.kind == DesktopKind::CodexApp {
+            match read_journal_file(path) {
+                Ok(active) if active.session_id != journal.session_id => return true,
+                Err(CliError::StateIo { source, .. })
+                    if source.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !tracked && !profile_is_running(journal) {
             consecutive_dead_checks = consecutive_dead_checks.saturating_add(1);
             if consecutive_dead_checks >= 2 {
                 return true;
@@ -205,9 +221,10 @@ pub(super) async fn wait_for_desktop_session_exit(
 }
 
 pub(super) fn is_journal_session_still_running(journal: &DesktopSessionJournal) -> bool {
-    if journal.tracked_pids.iter().copied().any(is_pid_alive) {
-        return true;
-    }
+    journal.tracked_pids.iter().copied().any(is_pid_alive) || profile_is_running(journal)
+}
+
+fn profile_is_running(journal: &DesktopSessionJournal) -> bool {
     match &journal.payload {
         DesktopSessionPayload::CodexProfile {
             user_data_dir: Some(dir),
@@ -309,6 +326,6 @@ async fn run_codex_bridge(path: PathBuf, initial: DesktopSessionJournal) -> Resu
     }
     tokio::select! {
         result = liftgate_codex_bridge::serve(listener, path.clone(), initial.session_id) => result.map_err(bridge_io),
-        _ = wait_for_desktop_session_exit(&journal, false) => finish_session_journal(&path, &journal).await,
+        _ = wait_for_desktop_session_exit(&path, &journal, false) => finish_session_journal(&path, &journal).await,
     }
 }

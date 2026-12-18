@@ -255,6 +255,14 @@ pub enum Commands {
     #[command(name = "__desktop-watch", hide = true)]
     InternalDesktopWatch(DesktopWatchArgs),
 
+    /// Stdio connection to the bundled Codex App Server.
+    #[cfg(unix)]
+    #[command(name = "__codex-app-stdio", hide = true)]
+    InternalCodexAppStdio {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+
     /// Internal Windows MSIX in-container launcher that injects environment variables across the
     /// out-of-process `IDesktopAppXActivator` COM boundary.
     #[command(name = "__desktop-msix-launch", hide = true)]

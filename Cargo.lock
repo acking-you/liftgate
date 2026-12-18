@@ -1333,6 +1333,7 @@ dependencies = [
  "liftgate-state-file",
  "liftgate-types",
  "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
 ]

@@ -243,6 +243,8 @@ SSH 连接使用非交互式认证并验证主机密钥。可以在私有文件 
 
 启动器隔离 `CODEX_HOME`、SQLite 和 Electron 数据，支持 macOS 上名为 `ChatGPT.app` 的新版应用。同一份 Liftgate 配置在本机、远端及重启后共用项目、会话和归档。原账号登录和历史记录独立保留。App 拿到的是临时回环令牌，退出时由监控进程清理令牌、临时路由和生成的配置。更改程序路径或工具模式时可用 `--restart-app`，重启范围限于所选 Liftgate 实例。`--ephemeral` 用于一次性窗口。
 
+在 macOS 上，目录变化时启动器会请求内置 App Server 刷新模型菜单。官方 CLI 仍由 App 直接启动，负责桌面工具和审批。Unix 上也可以在启动时用 `--codex-bin` 指定自定义 CLI。若菜单仍显示旧目录，等当前回复完成后运行 `lg cxa --restart-app`。Windows 上也可以用这条命令刷新。
+
 **先选模型，再选 Effort。** Codex App 和 CLI 共用模型目录。比如 Hydrogen 提供全部四档时只显示一项，可选 Low 到 XHigh。Carbon 只有三档时最高显示 High。旧会话和 `-m` 仍能用带档位的旧 ID。共享目录会用 `@实例名` 区分不同来源，避免选错同名模型。其他 API 客户端仍可使用 `/v1/models` 返回的原始 ID。
 
 使用[内置浏览器](https://learn.chatgpt.com/docs/browser)时，先在桌面窗口中打开目标聊天。要在 macOS 操作其他应用，请检查 Settings → Computer use → Any App 以及系统辅助功能、屏幕录制权限，详见 [Computer Use](https://learn.chatgpt.com/docs/computer-use)。持久配置会记住内置浏览器和电脑操作插件的启用开关，原配置中的显式设置优先。新授予的网站和应用权限不会写入这些开关。工具结果和截图会随请求发给网关及模型提供商，请使用可信端点。

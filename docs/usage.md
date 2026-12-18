@@ -330,6 +330,8 @@ lg cxa --resume THREAD_UUID     # reopen a thread from this App profile
 
 A fresh launch uses your configured gateway. While the window is open, a plain invocation keeps its current destination. An explicit change applies to the next request in every open thread. A streaming response finishes on the original gateway. Launch overrides leave the global selection unchanged. See [paired remotes](remote.md) for HTTPS setup.
 
+On macOS the launcher asks the bundled App Server to refresh the model picker when the catalog changes. The official CLI remains the App's direct child and handles desktop tools and approvals. A custom CLI on Unix can opt in with `--codex-bin` at launch. If the App still shows the old catalog, run `lg cxa --restart-app` after the current turn finishes. This can also be necessary on Windows.
+
 OpenSSH uses noninteractive authentication and checks the host key. An optional private file at `~/.liftgate/desktop/ssh/workbox.conf` can define `Host workbox`, `HostName`, `User` and `IdentityFile`. This also enables the short form `--remote workbox`. A saved gateway with that name takes precedence. The launcher forwards each connection over SSH without opening a public port.
 
 The launcher isolates `CODEX_HOME`, SQLite and Electron data, including on macOS builds named `ChatGPT.app`. One Liftgate profile keeps its projects, threads and archives across local and remote launches. Your personal account and its history stay separate. The App gets a temporary loopback token. The watcher cleans up the token, route and generated settings on exit. Use `--restart-app` to reopen only the selected Liftgate profile after changing binaries or tool mode. Use `--ephemeral` for a disposable window.

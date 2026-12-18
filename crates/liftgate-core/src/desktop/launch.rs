@@ -125,10 +125,30 @@ pub async fn launch_codex_app(
                         "the App closed while switching, run the command again",
                     ));
                 }
+                let catalog = codex_home.join("agy-models.json");
+                let changed = !read_bounded_bytes(&catalog, MAX_DESKTOP_CONFIG_BYTES)
+                    .is_ok_and(|old| old == new.catalog);
                 new.update(route);
-                write_file_atomic(&codex_home.join("agy-models.json"), &new.catalog, false)?;
+                if changed {
+                    write_file_atomic(&catalog, &new.catalog, false)?;
+                }
                 liftgate_codex_home::update_desktop_model(&codex_home, &route.model)?;
                 route.save(&path)?;
+                if changed {
+                    #[cfg(unix)]
+                    let refreshed = liftgate_codex_bridge::app_server::refresh(&control_socket(
+                        &path,
+                        &journal.session_id,
+                    ))
+                    .await;
+                    #[cfg(not(unix))]
+                    let refreshed = false;
+                    if !refreshed {
+                        tracing::warn!(
+                            "gateway switched. Use --restart-app if the model picker still shows the prior catalog"
+                        );
+                    }
+                }
             }
             let env = codex_app_env(route, &codex_home, &user_data_dir, None);
             // Launch the exact same profile. Electron hands this invocation
@@ -143,7 +163,7 @@ pub async fn launch_codex_app(
             )
             .await?;
             drop(reservation);
-            return codex_outcome(journal, route, &codex_home, true, args.wait).await;
+            return codex_outcome(&path, journal, route, &codex_home, true, args.wait).await;
         }
         // Resolve before closing a good session. A wrong target/key must
         // leave the active window and its in-flight requests untouched.
@@ -200,7 +220,13 @@ pub async fn launch_codex_app(
         source,
     })?;
     let env = codex_app_env(&route, &codex_home, &user_data_dir, cli.as_deref());
-    let mut pids = spawn_desktop_application(
+    #[cfg(unix)]
+    let env = {
+        let mut env = env;
+        install_catalog_refresh(&mut env, &app_bin, cli.as_deref(), &guard)?;
+        env
+    };
+    let pids = spawn_desktop_application(
         state_paths,
         DesktopKind::CodexApp,
         &app_bin,
@@ -212,29 +238,35 @@ pub async fn launch_codex_app(
     // Wait for the actual profile owner, not any other instance of the
     // same executable that happened to start at the same time.
     #[cfg(unix)]
-    {
+    let pids = {
         let until = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(owner) =
                 electron_lock_owner(&user_data_dir).filter(|&pid| is_pid_alive(pid))
             {
-                pids = vec![owner];
-                break;
+                break vec![owner];
             }
             if tokio::time::Instant::now() >= until {
-                pids.retain(|&pid| is_pid_alive(pid));
-                break;
+                break pids.into_iter().filter(|&pid| is_pid_alive(pid)).collect();
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-    }
+    };
     if pids.is_empty() {
         return Err(CliError::CodexAppConfig(
             "the App exited before acquiring its profile",
         ));
     }
     pending.commit(&mut guard, pids).await?;
-    codex_outcome(&guard.journal, &route, &codex_home, false, args.wait).await
+    codex_outcome(
+        &guard.journal_path,
+        &guard.journal,
+        &route,
+        &codex_home,
+        false,
+        args.wait,
+    )
+    .await
 }
 
 fn codex_open_args(
@@ -305,13 +337,14 @@ fn codex_app_env(
 }
 
 async fn codex_outcome(
+    path: &Path,
     journal: &DesktopSessionJournal,
     route: &Route,
     home: &Path,
     reused: bool,
     wait: bool,
 ) -> Result<DesktopLaunchOutcome, CliError> {
-    let waited = wait && wait_for_desktop_session_exit(journal, true).await;
+    let waited = wait && wait_for_desktop_session_exit(path, journal, true).await;
     Ok(DesktopLaunchOutcome {
         kind: DesktopKind::CodexApp,
         headline: if reused {

@@ -55,6 +55,12 @@ pub(super) fn cleanup_locked_journal(
     }
     if journal.kind == DesktopKind::CodexApp {
         liftgate_state_file::remove_if_exists(&journal_path.with_extension("route"))?;
+        #[cfg(unix)]
+        {
+            let socket = control_socket(journal_path, &journal.session_id);
+            liftgate_state_file::remove_if_exists(&socket)?;
+            liftgate_state_file::remove_if_exists(&socket.with_extension("cli"))?;
+        }
     }
     match &journal.payload {
         DesktopSessionPayload::CodexApp {

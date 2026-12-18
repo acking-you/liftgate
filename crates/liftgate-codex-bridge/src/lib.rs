@@ -1,6 +1,8 @@
 //! Authenticated loopback origin for one running Codex App profile. The
 //! App Server caches a provider on each open thread, so a TOML rewrite alone
 //! would leave those threads using the old gateway.
+#[cfg(unix)]
+pub mod app_server;
 mod transport;
 pub use transport::{SshTarget, connect};
 
@@ -41,6 +43,10 @@ pub struct Route {
     pub launch: String,
     pub provider: Option<String>,
     pub model: String,
+    /// Rebuild the same default Effort after --restart-app, even though
+    /// the official model slug intentionally lacks the effort suffix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_alias: Option<String>,
     pub tool_mode: String,
     pub no_bypass: bool,
 }
