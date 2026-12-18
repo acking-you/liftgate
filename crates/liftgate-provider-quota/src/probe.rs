@@ -275,7 +275,18 @@ impl QuotaSource for GrokUsage {
         deadline: Instant,
         _login: &mut LoginSeen,
     ) -> Result<QuotaSnapshot, QuotaError> {
-        let out = run_one_shot(probe, deadline).await?;
+        // Grok starts a multithreaded background service even for usage.
+        // A cgroup refusal can surface as a plain exit 1. Do not start
+        // another process for whoami when the service just ran out of tasks.
+        let before = liftgate_resource_budget::task_limit_hits();
+        let result = run_one_shot(probe, deadline).await;
+        if !result.as_ref().is_ok_and(|out| out.status.success())
+            && let Some(before) = before
+            && liftgate_resource_budget::task_limit_hits().is_some_and(|now| now > before)
+        {
+            return Err(QuotaError::TaskLimit);
+        }
+        let out = result?;
         if out.status.success() {
             return parse_grok_usage(&String::from_utf8_lossy(&out.stdout));
         }

@@ -41,7 +41,7 @@ static LOOKUPS: Semaphore = Semaphore::const_new(2);
 /// gets, the way a shell would (Windows `exe`/`cmd`/`bat` shims too), else where the probe says
 /// its installers put it. Searching never runs on an async worker. A name found nowhere fails as
 /// not installed.
-async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaError> {
+pub(crate) async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaError> {
     let timed_out = || QuotaError::Timeout {
         after: probe.limits.timeout,
     };

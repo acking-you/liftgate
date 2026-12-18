@@ -13,9 +13,10 @@ struct Scope {
     limit: u64,
 }
 
-static SCOPES: LazyLock<Vec<Scope>> = LazyLock::new(|| {
-    let root = Path::new("/sys/fs/cgroup");
-    let mut dir = root.to_path_buf();
+const ROOT: &str = "/sys/fs/cgroup";
+
+static CGROUP: LazyLock<PathBuf> = LazyLock::new(|| {
+    let mut dir = PathBuf::from(ROOT);
     if let Ok(membership) = fs::read_to_string("/proc/self/cgroup")
         && let Some(path) = membership.lines().find_map(|l| l.strip_prefix("0::/"))
         && Path::new(path)
@@ -24,8 +25,20 @@ static SCOPES: LazyLock<Vec<Scope>> = LazyLock::new(|| {
     {
         dir.push(path);
     }
-    dir.ancestors()
-        .take_while(|p| p.starts_with(root))
+    dir
+});
+
+pub(super) fn task_limit_hits() -> Option<u64> {
+    fs::read_to_string(CGROUP.join("pids.events"))
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("max ")?.trim().parse().ok())
+}
+
+static SCOPES: LazyLock<Vec<Scope>> = LazyLock::new(|| {
+    CGROUP
+        .ancestors()
+        .take_while(|p| p.starts_with(ROOT))
         .filter_map(|dir| {
             let limit = fs::read_to_string(dir.join("memory.max"))
                 .ok()?

@@ -202,6 +202,27 @@ pub fn available_mib() -> Option<u64> {
     }
 }
 
+/// Cumulative task creation failures in this Linux cgroup. A change during
+/// a probe describes the service as a whole, not necessarily that one child.
+#[must_use]
+pub fn task_limit_hits() -> Option<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::task_limit_hits()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        None
+    }
+}
+
+/// Serialize cold catalogs and quota CLI probes across provider accounts.
+/// Take this before a turn or worker permit, never while holding one.
+pub async fn worker_probe() -> tokio::sync::MutexGuard<'static, ()> {
+    static PROBES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    PROBES.lock().await
+}
+
 pub fn agy_env() -> impl Iterator<Item = (&'static str, String)> {
     let limits = limits();
     [

@@ -38,6 +38,7 @@ lg resources reset
 | `process_per_session` | false | true | true | 向 agy 传递 `--process-per-session` |
 | `lazy_workers` | true | true | false | 首次查询目录或对话时启动 agy |
 | `quota_warmup` | false | false | true | 后台预热额度缓存 |
+| `quota_guard` | true | true | false | 额度查询资源保护，串行运行 CLI 并共用进程和对话名额 |
 | `allocator_eager_commit` | false | false | true | Rust 网关是否预先提交内存页 |
 | `allocator_purge_ms` | 1 | 2 | 10 | 回收延迟，0 到 60000 毫秒。0 表示立即回收 |
 | `allocator_collect_interval` | 1000 | 1000 | 10000 | 每 1 到 1000000 次 mimalloc 通用分配触发一次回收检查 |
@@ -78,6 +79,9 @@ lg resources reset
 - 两个入口都使用 [better_mimalloc_rs](https://github.com/acking-you/better_mimalloc_rs) 及其嵌套的 [mimalloc](https://github.com/acking-you/mimalloc) 子模块，在启动工作线程前设置 Rust 进程的内存分配策略。agy 仍由单独的 Go 运行时参数控制。源码对照构建可运行 `cargo build --locked --release -p liftgate --no-default-features`，此时使用系统分配器，分配器调优项不生效。
 - `version_probes=false` 时，状态页不再启动各个 CLI 来查版本，自动更新任务也跳过外部 CLI。仍可主动执行 `lg auto-update run agy`。systemd 示例允许整个服务最多使用 64 MiB 已配置的 swap，不会为主机创建 swap。
 - 打开「用量与费用 → 套餐额度」或运行 `lg quota`。`lg quota --remote sg -P agy --refresh` 主动刷新指定实例。`--cache-only` 只读缓存，`--json` 输出与面板相同的结构。并发查询只刷新一次，普通查询一分钟内复用成功结果。对话占满名额时，面板保留上次成功的读数和时间。
+- 开启 `quota_guard` 后，各账号的 CLI 额度查询与后台 CLI 模型目录刷新依次执行。Grok Build、Codex 和 Oh My Pi 也共用工作进程名额，启动前检查 Linux 可用内存。等待时间计入额度查询的 30 秒期限。读取缓存和纯 HTTP 查询不占用进程名额。网关忙碌时保留该账号上次成功的额度。此开关与后台预热 `quota_warmup` 相互独立。
+- Grok 已登录但查额度时提示达到任务上限，可执行 `systemctl show liftgate -p TasksMax -p TasksCurrent` 检查。系统会把线程计入任务数，实测单次刷新时服务达到 83 个任务。示例使用 128，已有服务可执行 `sudo systemctl set-property liftgate.service TasksMax=128` 即时生效并持久化。请按机器配置和实际并发量调整。
+- 如果主机有交换空间，且查询期间服务的 `memory.swap.events` 中 `max` 计数增加，也要检查交换空间上限。在配有 1 GiB 交换空间的小内存主机上，执行 `sudo systemctl set-property liftgate.service MemorySwapMax=128M` 后，实测峰值约为 96 MiB，物理内存上限 `MemoryMax` 保持不变。
 - 设置工作进程上限后，不同 Antigravity 实例首次读取模型与刷新套餐额度会依次进行。新账号优先使用空余名额。名额用满时，网关只释放一个空闲进程，先选没有缓存会话的实例，再选最久没用的实例。Linux 上，同一用户运行的其他网关也可能占用最后一个名额。当前网关只能释放自己的空闲进程，随后重试一次。仅内存不足时不会回收进程。正在处理请求或等待工具结果的会话会保留。同时访问同一个尚未启动的账号只预留一个名额。
 - 小内存机器上的 `lg agy models` 会优先读取本机网关里的 Antigravity 账号模型。只有一个真实模型也能识别为已登录。菜单里的兜底模型不会计入账号模型。
 - 登录已有实例后会重新读取模型和套餐。共用同一 CLI 登录目录的实例会一起刷新，旧账号的会话不再复用，用量记录保留。`lg agy login` 和 `lg provider login agy` 均支持 `AGY_BIN`。远程实例请在网关页面的「提供商」中登录。
