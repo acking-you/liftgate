@@ -68,7 +68,19 @@ pub(super) fn cleanup_locked_journal(
             disposable: true,
             ..
         } => {
+            #[cfg(unix)]
+            prepare_disposable_runtime(session_dir, &journal.session_id);
             remove_dir_all_best_effort(session_dir);
+            // Leave a journal for the next sweep if a late helper still
+            // holds files open, instead of abandoning a partial profile.
+            if let Err(source) = fs::remove_dir(session_dir)
+                && source.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(CliError::StateIo {
+                    path: session_dir.clone(),
+                    source,
+                });
+            }
         }
         DesktopSessionPayload::CodexProfile { session_dir, .. }
         | DesktopSessionPayload::CodexApp { session_dir, .. } => {
@@ -98,6 +110,44 @@ pub(super) fn cleanup_locked_journal(
         path: journal_path.to_owned(),
         source,
     })
+}
+
+/// The signed App installs read-only (0500) runtime generations. Deleting
+/// their contents needs owner write permission on directories only. Never
+/// follow links to a shared runtime or change the modes of its files.
+#[cfg(unix)]
+fn prepare_disposable_runtime(session: &Path, id: &str) {
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+    if !session.ends_with(format!("disposable-{id}")) || Uuid::parse_str(id).is_err() {
+        return;
+    }
+    let root = session.join("user-data/artifact-sessions/runtime-generations");
+    if !fs::canonicalize(&root).is_ok_and(|path| path == root) {
+        return;
+    }
+    let mut dirs = vec![root];
+    while let Some(path) = dirs.pop() {
+        let Ok(dir) = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(&path)
+        else {
+            continue;
+        };
+        if let Ok(meta) = dir.metadata()
+            && meta.permissions().mode() & 0o200 == 0
+        {
+            let _ = dir.set_permissions(fs::Permissions::from_mode(0o700));
+        }
+        if let Ok(entries) = fs::read_dir(path) {
+            dirs.extend(
+                entries
+                    .flatten()
+                    .filter_map(|e| e.file_type().ok()?.is_dir().then(|| e.path())),
+            );
+        }
+    }
 }
 
 pub(super) fn lock_profile_journal(
