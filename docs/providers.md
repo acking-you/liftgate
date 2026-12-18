@@ -545,7 +545,7 @@ header). Changes never affect sessions already running.
 | --- | --- | --- |
 | Process / transport | local CLIs: one supervised child per session in an isolated empty directory; `grok-bot`: Connect RPC streams on `api2.cursor.sh`, one hidden bot per session | none; pure-Rust HTTP/1.1, or `curl` reading its config (and the key) from stdin for HTTPS |
 | Reuse | warm session pool; only the new turn or tool result is sent | `previous_response_id` history is restored from `~/.liftgate/continuations.json` |
-| Tools | `agy`/`grok`/`codebuddy`: loopback MCP (`mcp_lg_*`, CodeBuddy `mcp__lg__*`); `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
+| Tools | `agy` uses a [per-registration MCP name](harness-tools.md), Grok uses `lg__*`, CodeBuddy uses `mcp__lg__*`; `codex`: dynamic tools; `pi`: tools of a bridge extension, unprefixed; `omp`: host tools of its RPC, unprefixed; `grok-bot`: a reverse desktop MCP server (`lg`) | native API tools, unprefixed |
 | Gateway-local tools | tool-catalog search and spill reads answered without a model round-trip | same, as automatic 0-RTT continuation steps on one open client stream |
 | Caching | session KV | implicit prefix caching; Anthropic `cache_control` breakpoints aligned automatically |
 | Reasoning replay | in-session | Gemini thought signatures and Anthropic signed thinking replayed on tool continuations |

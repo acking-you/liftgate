@@ -87,9 +87,14 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
     );
     let spill_enabled = agy_caps.effective_spill_limit(&optimization).is_some();
     let mut spill_store = if spill_enabled {
-        cfg.spill_dir
-            .as_ref()
-            .map(|dir| task_guard.spill_store(dir, &provider_id))
+        cfg.spill_dir.as_ref().map(|dir| {
+            let store = task_guard.spill_store(dir, &provider_id);
+            if mcp_enabled && cfg.mcp_server.is_some() {
+                store.with_reader_name(liftgate_types::session_key::SpillReaderName::Local)
+            } else {
+                store
+            }
+        })
     } else {
         None
     };
@@ -818,6 +823,7 @@ pub async fn execute_normalized_turn_with_provider<B: AcpBackend>(
                     &routing,
                     &resolved_model,
                     &optimization,
+                    web_cfg,
                     mcp_enabled,
                     &task_guard,
                     &mut spill_store,
@@ -1021,6 +1027,7 @@ async fn try_resume_persisted_session<B: AcpBackend>(
     routing: &liftgate_types::session_key::SessionRoutingPlan,
     resolved_model: &ModelId,
     optimization: &liftgate_types::provider::OptimizationPolicy,
+    web_cfg: WebToolBridgeConfig,
     mcp_enabled: bool,
     task_guard: &ActiveTaskGuard,
     spill_store: &mut Option<SpillStore>,
@@ -1041,9 +1048,12 @@ async fn try_resume_persisted_session<B: AcpBackend>(
             optimization.code_mode_enhancements,
         )
     };
-    // Compaction turns send no tools and retire immediately afterward; they only require the
-    // loopback MCP server to be available when the original session bound one.
-    let compat_compaction = |rec: &ResumableSessionRecord| !rec.config.mcp_enabled || want_mcp;
+    // Compaction sends no tools, but a resumed MCP append must still be valid
+    // for its new endpoint. Passthrough sessions never received bridge rules.
+    let compat_compaction = |rec: &ResumableSessionRecord| {
+        !rec.config.mcp_enabled
+            || (want_mcp && (rec.config.passthrough || rec.config.relative_mcp_prompt))
+    };
 
     let matched: Option<(ResumableSessionRecord, ConversationHash, usize, bool)> = routing
         .prefix_lookup
@@ -1080,39 +1090,32 @@ async fn try_resume_persisted_session<B: AcpBackend>(
                 })
         });
 
-    let Some((record, matched_hash, delta_start, is_compaction_resume)) = matched else {
+    let Some((mut record, matched_hash, delta_start, is_compaction_resume)) = matched else {
         return Ok(None);
     };
 
-    let proto_hint = match protocol {
-        TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
-        TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
-    };
-    let mcp_handle = if record.config.mcp_enabled {
-        let Some(mcp_srv) = cfg.mcp_server.as_deref() else {
+    let (mcp_handle, tools_spill) = if record.config.mcp_enabled {
+        let Some(server) = cfg.mcp_server.as_deref() else {
             return Ok(None);
         };
-        let mut noop_spill: Option<SpillStore> = None;
-        let catalog = liftgate_tool_virtualizer::partition_tools_with_config(
-            proto_hint,
-            &record.declared_tools,
-            liftgate_tool_virtualizer::VirtualizerPlanConfig {
-                session: crate::mcp_bridge::McpSessionOptions {
-                    enable_context_spill_reader: record.config.enable_context_spill_reader
-                        && spill_store.is_some(),
-                },
-                target_mode: liftgate_tool_virtualizer::VirtualizationTargetMode::AcpLoopbackMcp,
-                budget_override: None,
-                disable_virtualization: !record.config.tool_virtualization,
-                disable_code_mode_enhancements: !record.config.code_mode_enhancements,
-            },
-            &mut noop_spill,
+        let registration = AgyMcpRegistration::prepare(
+            server,
+            protocol,
+            req,
+            web_cfg,
+            record.config,
+            &record.tool_nonce,
+            spill_store,
         );
-        let handle = mcp_srv.register_session(catalog);
-        handle.record_bridge_rules(&record.system_append);
-        Some(handle)
+        if !is_compaction_resume && record.system_append.as_ref() != registration.system_append {
+            record.system_append = registration.system_append.into();
+        }
+        registration
+            .handle
+            .record_bridge_rules(&record.system_append);
+        (Some(registration.handle), registration.tools_spill)
     } else {
-        None
+        (None, None)
     };
 
     let mcp_configs = mcp_handle
@@ -1194,13 +1197,21 @@ async fn try_resume_persisted_session<B: AcpBackend>(
         return Ok(None);
     };
 
-    let tools_delta = sync_and_build_warm_tools_delta(
-        guard.mcp_handle(),
-        &record.declared_tools,
-        req,
-        &record.tool_nonce,
-        spill_store,
-    );
+    let tools_delta = if let Some(handle) = guard.mcp_handle()
+        && !is_compaction_resume
+    {
+        // session/resume just received the full active catalog. Describing
+        // restored direct tools as dispatcher-only would contradict tools/list.
+        with_tool_choice(tools_spill, Some(handle), req)
+    } else {
+        sync_and_build_warm_tools_delta(
+            guard.mcp_handle(),
+            &record.declared_tools,
+            req,
+            &record.tool_nonce,
+            spill_store,
+        )
+    };
 
     let (prompt_blocks, directive_xml, distill_harness, system_bytes) = if is_compaction_resume {
         let directive = build_compaction_directive_xml_with_spill(

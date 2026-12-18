@@ -301,7 +301,7 @@ pub fn build_client_tools_delta_xml_with_spill<S: TruncationSpillSink>(
 }
 
 /// Builds a compact `<client_tools_update>` block for warm MCP sessions where virtualized
-/// dispatch (`mcp_lg_search_client_tools` + `mcp_lg_call_client_tool`) is active, avoiding
+/// dispatch (`search_client_tools` + `call_client_tool`) is active, avoiding
 /// multi-kilobyte JSON schema dumps when standard `Function` tools are added or updated mid-session.
 #[must_use]
 pub fn build_mcp_virtualized_tools_delta_xml_with_spill<S: TruncationSpillSink>(
@@ -317,7 +317,7 @@ pub fn build_mcp_virtualized_tools_delta_xml_with_spill<S: TruncationSpillSink>(
     out.push_str("<client_tools_update>\n");
     if next_tools.is_empty() {
         out.push_str(
-            "External client tools are disabled for this turn; respond in plain text without invoking any `mcp_lg_*` client tools.\n",
+            "External client tools are disabled for this turn; respond in plain text without calling any client tools.\n",
         );
         out.push_str("</client_tools_update>\n");
         return Some(out);
@@ -354,7 +354,7 @@ pub fn build_mcp_virtualized_tools_delta_xml_with_spill<S: TruncationSpillSink>(
 
     if !added_mcp_names.is_empty() {
         out.push_str(
-            "Added/updated native client tools (inspect schemas via `mcp_lg_search_client_tools` and invoke via `mcp_lg_call_client_tool` or matching `mcp_lg_ns__*` hub): ",
+            "Active client tools added or updated (use the listed name when present, otherwise use a matching hub or `call_client_tool` if available): ",
         );
         let joined = added_mcp_names.join(", ");
         if joined.len() > 2_000 {

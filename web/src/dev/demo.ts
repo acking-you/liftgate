@@ -339,7 +339,7 @@ const drafts = {
       signature: "(args: { owner: string; repo: string; title: string; body?: string }) => Promise<unknown>",
     }));
     return {
-      wire: "mcp_lg_search_client_tools",
+      wire: "search_client_tools",
       route: "zero_rtt_search",
       wireArgs: JSON.stringify({ query, limit: hits.length }),
       blocks: [jsonBlock({ query, hits })],
@@ -349,7 +349,7 @@ const drafts = {
   spillRead(): Draft {
     const body = fileBody(between(120, 220));
     return {
-      wire: "mcp_lg_read_context_spill",
+      wire: "read_context_spill",
       route: "zero_rtt_spill_read",
       wireArgs: JSON.stringify({ spill_id: `spill_${hex(8)}`, offset: 9600, limit: 9600 }),
       blocks: [textBlock(body)],
@@ -366,7 +366,7 @@ const drafts = {
       draft: true,
     };
     return {
-      wire: "mcp_lg_ns__github",
+      wire: "ns__github",
       client: "mcp__github__create_pull_request",
       route: "namespace_hub",
       wireArgs: JSON.stringify({ action: "create_pull_request", arguments: clientArgs }),
@@ -381,7 +381,7 @@ const drafts = {
     const failed = chance(0.3);
     const clientArgs = { id: `LG-${between(100, 400)}`, include_comments: true };
     return {
-      wire: "mcp_lg_call_client_tool",
+      wire: "call_client_tool",
       client: "mcp__linear__get_issue",
       route: "generic_dispatcher",
       wireArgs: JSON.stringify({ name: "mcp__linear__get_issue", arguments: clientArgs }),
@@ -481,7 +481,7 @@ const drafts = {
   },
   screenshot(): Draft {
     return {
-      wire: "mcp_lg_ns__playwright",
+      wire: "ns__playwright",
       client: "mcp__playwright__browser_take_screenshot",
       route: "namespace_hub",
       wireArgs: JSON.stringify({ action: "browser_take_screenshot", arguments: { fullPage: false, type: "png" } }),
@@ -640,6 +640,10 @@ const details = new Map<string, ToolCallDetail>();
 const callOrder: string[] = [];
 const turnTask = new Map<string, string>();
 
+function demoMcpServer(session: DemoSession): string {
+  return `lgcafe${SESSIONS.indexOf(session) + 1}`;
+}
+
 function taskIdFor(session: DemoSession, turn: number): string {
   const key = `${session.id}:${turn}`;
   let id = turnTask.get(key);
@@ -660,7 +664,7 @@ function spillExcerpt(raw: string, toolName: string): string {
   const tail = lines.slice(-14).join("\n");
   const omitted = lines.length - 32;
   const omittedBytes = Math.max(0, bytes(raw) - bytes(head) - bytes(tail));
-  return `${head}\n... [Gateway truncated tool_result:${toolName}: ${bytes(raw)} bytes (${lines.length} lines) total; omitted middle ${omittedBytes} bytes (${omitted} lines, lines 19..=${lines.length - 14}) to fit single-turn limit. Full lossless content saved locally at \`~/.liftgate/spills/tool-result-${hex(12)}.txt\` — inspect in 0-RTT via \`mcp_lg_read_context_spill\`.] ...\n${tail}`;
+  return `${head}\n... [Gateway truncated tool_result:${toolName}: ${bytes(raw)} bytes (${lines.length} lines) total; omitted middle ${omittedBytes} bytes (${omitted} lines, lines 19..=${lines.length - 14}) to fit single-turn limit. Full lossless content saved locally at \`~/.liftgate/spills/tool-result-${hex(12)}.txt\` — inspect in 0-RTT via \`read_context_spill\`.] ...\n${tail}`;
 }
 
 function outputFields(draft: Draft): Pick<
@@ -731,7 +735,7 @@ function materialize(
     orchestrator_mode: session.mode,
     model_id: session.model,
     route: draft.route,
-    wire_tool_name: draft.wire,
+    wire_tool_name: draft.route === "provider_hosted" ? draft.wire : `mcp_${demoMcpServer(session)}_${draft.wire}`,
     client_tool_name: draft.client ?? null,
     provider_id: session.harness === "omp" ? "agy-2" : session.harness === "codex" ? "codex-app-server" : "agy",
     is_orchestrator: draft.orchestrator ?? false,
@@ -997,7 +1001,7 @@ function buildCatalog(session: DemoSession): SessionToolCatalog {
   const groups = Object.entries(MCP_GROUPS).slice(0, Math.max(session.hubs, session.passthrough ? 0 : 1));
   let remaining = session.declared - core.length;
   groups.forEach(([server, actions], groupIdx) => {
-    const hubName = `mcp_lg_ns__${server}`;
+    const hubName = `ns__${server}`;
     const hubbed = groupIdx < session.hubs;
     const folded: string[] = [];
     let hubBytes = 0;
@@ -1040,9 +1044,9 @@ function buildCatalog(session: DemoSession): SessionToolCatalog {
 
   if (!session.passthrough) {
     for (const [name, description] of [
-      ["mcp_lg_search_client_tools", "Search the full client tool catalog by keyword. Answers locally (0-RTT)."],
-      ["mcp_lg_call_client_tool", "Call any client tool by its exact name with a JSON arguments object."],
-      ["mcp_lg_read_context_spill", "Page through a tool output that was spilled because it exceeded the inline limit."],
+      ["search_client_tools", "Search the full client tool catalog by keyword. Answers locally (0-RTT)."],
+      ["call_client_tool", "Call any client tool by its exact name with a JSON arguments object."],
+      ["read_context_spill", "Page through a tool output that was spilled because it exceeded the inline limit."],
     ] as const) {
       const schema = JSON.stringify({ type: "object", properties: { query: { type: "string" } }, required: ["query"] });
       wire.push({ wire_name: name, role: "gateway", description, input_schema: schema, bytes: bytes(description) + bytes(schema), folded_actions: [] });
@@ -1054,7 +1058,7 @@ function buildCatalog(session: DemoSession): SessionToolCatalog {
   const seg = (key: ContextSegmentKey, b: number): ContextSegment => ({ key, bytes: Math.round(b), tokens_est: Math.round(b / 4) });
   const bridgeRules = session.passthrough
     ? null
-    : `<api_gateway_bridge_rules>\n  <rule>Client tools are mounted on the \`lg\` MCP server. Call them natively; never emit XML tool calls.</rule>\n  <rule>Tools not listed are still reachable: search with mcp_lg_search_client_tools, then call through mcp_lg_call_client_tool.</rule>\n  <rule>Outputs above 9.6 KB are spilled. Page them with mcp_lg_read_context_spill instead of re-running the tool.</rule>\n  <rule>Prefer one orchestrated script over several sequential calls: every round-trip costs about 1.3 s.</rule>\n</api_gateway_bridge_rules>`;
+    : `<api_gateway_bridge_rules>\n  <rule>Use the Liftgate caller workspace. Call Lazy tools via call_mcp_tool using the current server heading and the unprefixed ToolName.</rule>\n  <rule>Tools not listed are still reachable: search with search_client_tools, then call through call_client_tool.</rule>\n  <rule>Outputs above 9.6 KB are spilled. Page them with read_context_spill instead of re-running the tool.</rule>\n  <rule>Prefer one orchestrated script over several sequential calls: every round-trip costs about 1.3 s.</rule>\n</api_gateway_bridge_rules>`;
   const contract =
     orchestrator === null || session.passthrough
       ? null
@@ -1119,9 +1123,9 @@ You are a coding agent working in the user's repository. Follow AGENTS.md.
 /** The `agy acp` built-in tools the bridge rules forbid (`host_prompt_trace.rs`). */
 const AGY_FORBIDDEN_HOST_TOOLS =
   "read_file, write_file, edit_file, run_command, manage_task, update_steps, ask_question, list_resources, read_resource, invoke_subagent, define_subagent, manage_subagents, run_workflow, swarm, schedule, send_message";
-/** `initialize.result.instructions` of the loopback `lg` MCP server (`mcp_bridge.rs`). */
-const LOOPBACK_MCP_INSTRUCTIONS =
-  "Caller workspace tools bridged by Liftgate on MCP server `lg`. When listed under `Lazy:` in `<mcp_servers>`, invoke directly via `call_mcp_tool` with `ServerName: \"lg\"` and the exact unprefixed `ToolName` listed under `# lg` (e.g. `\"exec\"`, `\"apply_patch\"`, `\"search_client_tools\"`, `\"read_context_spill\"`). Core schemas are already specified in `<api_gateway_bridge_rules>` and virtualized schemas are queryable in 0-RTT via `search_client_tools`; do not read local schema files.";
+/** `initialize.result.instructions` of the agy loopback MCP server (`mcp_bridge.rs`). */
+const AGY_MCP_INSTRUCTIONS =
+  "Liftgate caller workspace. Use the current server heading as ServerName and each Lazy tool name as ToolName in call_mcp_tool. Pass Arguments as an object. Invoke directly declared tools as listed.";
 
 function followUp(session: DemoSession, turn: number): string | null {
   if (turn < 2 || turn !== session.turns) return null;
@@ -1272,7 +1276,7 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
                 bytes: 132,
               },
             ]),
-        { kind: "mcp_server_instructions", text: LOOPBACK_MCP_INSTRUCTIONS, bytes: bytes(LOOPBACK_MCP_INSTRUCTIONS) },
+        { kind: "mcp_server_instructions", text: AGY_MCP_INSTRUCTIONS, bytes: bytes(AGY_MCP_INSTRUCTIONS) },
       ]
     : [];
   return {
@@ -1306,12 +1310,12 @@ function buildPayload(session: DemoSession, turn: number, taskId: string): FullC
       host_components: [
         "Host prompt sections: <identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>",
         `Host built-in tools: ${AGY_FORBIDDEN_HOST_TOOLS}, call_mcp_tool, search_web`,
-        "Loopback MCP server `lg` in `mcpServers` with its `initialize` instructions: eager `mcp_lg_*` tools, or `call_mcp_tool` with `ServerName: \"lg\"` where `agy` 1.5.28+ lists it under `Lazy:`",
+        `Loopback MCP server \`${demoMcpServer(session)}\` in \`mcpServers\`. Direct tools use \`mcp_${demoMcpServer(session)}_*\`. Lazy tools use \`call_mcp_tool\` with \`ServerName=${demoMcpServer(session)}\`.`,
       ],
       suppressed_or_neutralized: session.passthrough
         ? []
         : [
-            `Bridge rules forbid host tools ${AGY_FORBIDDEN_HOST_TOOLS} and \`call_mcp_tool\` for any \`ServerName\` but \`lg\` and \`mcp_*\` tools outside \`mcp_lg_*\``,
+            `Bridge rules forbid host tools ${AGY_FORBIDDEN_HOST_TOOLS} and calls to MCP servers other than the current Liftgate caller workspace`,
             "Bridge rules set aside host context: the `liftgate-*` working directory, `<appDataDir>/brain`, `~/.gemini/` `<skills>`, `<slash_commands>`, `<cli_overrides>` and `file://` / `conversation://` / `sidecar://` URIs",
           ],
       effective_system_prompt: sessionPrompt || null,

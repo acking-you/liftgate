@@ -25,9 +25,25 @@ use liftgate_types::{
     config::{AcpModeId, GatewayLimits, ModelId, SessionId},
     test_support::{mock_acp_usage, mock_available_models},
 };
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tower::ServiceExt;
+
+struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    fn new() -> std::io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("lg-gateway-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Scripted behavior for a single mock ACP turn.
 enum MockScript {
@@ -43,6 +59,7 @@ enum MockScript {
 }
 
 enum McpMockStep {
+    OtherServer,
     CallTool {
         usage_used: u64,
         thoughts: Vec<String>,
@@ -384,14 +401,15 @@ impl AcpBackend for MockAcpBackend {
                 steps,
                 cancelled_usage,
             } => {
-                let mcp_url = self
+                let (server, mcp_url) = self
                     .session_mcp_servers
                     .lock()
                     .unwrap()
                     .iter()
+                    .rev()
                     .find(|(sid, _)| sid == session_id.as_str())
                     .and_then(|(_, cfgs)| cfgs.first())
-                    .and_then(|cfg| cfg.url.clone())
+                    .and_then(|cfg| Some((cfg.name.clone(), cfg.url.clone()?)))
                     .expect("McpInteractive requires loopback MCP server URL on session/new");
                 let sess_cancel = self
                     .session_cancel_notifiers
@@ -432,10 +450,11 @@ impl AcpBackend for MockAcpBackend {
                 )
                 .await;
                 assert_eq!(init_status, 200);
-                assert_eq!(
-                    init_body.unwrap()["result"]["protocolVersion"],
-                    "2025-11-25"
-                );
+                let init = init_body.unwrap();
+                assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+                let instructions = init["result"]["instructions"].as_str().unwrap();
+                assert!(instructions.contains("call_mcp_tool"));
+                assert!(!instructions.contains("`lg`") && !instructions.contains("/mcp/"));
 
                 // 3) `notifications/initialized` -> `202 Accepted`
                 let (notif_status, notif_body) = post_loopback_mcp_json(
@@ -465,6 +484,36 @@ impl AcpBackend for MockAcpBackend {
 
                 for (step_idx, step) in steps.into_iter().enumerate() {
                     match step {
+                        McpMockStep::OtherServer => {
+                            // Simulate an unrelated lazy tool with a lookalike
+                            // server name. Its terminal frame omits the inputs.
+                            let call = AcpToolCall {
+                                tool_call_id: "tc_other".to_owned(),
+                                name: "call_mcp_tool".to_owned(),
+                                status: "in_progress".to_owned(),
+                                raw_input: Some(
+                                    serde_json::value::to_raw_value(&json!({"ToolName":"Read"}))
+                                        .unwrap(),
+                                ),
+                                args: Some(
+                                    serde_json::value::to_raw_value(
+                                        &json!({"ServerName":format!("{server}_other")}),
+                                    )
+                                    .unwrap(),
+                                ),
+                                ..AcpToolCall::default()
+                            };
+                            let done = AcpToolCall {
+                                tool_call_id: call.tool_call_id.clone(),
+                                name: call.name.clone(),
+                                status: "completed".to_owned(),
+                                ..AcpToolCall::default()
+                            };
+                            let _ = updates_tx.send(SessionUpdatePayload::ToolCall(call)).await;
+                            let _ = updates_tx
+                                .send(SessionUpdatePayload::ToolCallUpdate(done))
+                                .await;
+                        }
                         McpMockStep::CallTool {
                             usage_used,
                             thoughts,
@@ -503,15 +552,33 @@ impl AcpBackend for MockAcpBackend {
                                     .await;
                             }
                             let acp_tc_id = format!("tc_mcp_{}_{}", session_id.as_str(), step_idx);
-                            let raw_args = RawValue::from_string(arguments.to_string()).unwrap();
+                            // agy emits both eager calls and lazy calls, sometimes
+                            // splitting the server and tool across input fields.
+                            let (name, input, args) = if step_idx == 0 {
+                                (
+                                    "call_mcp_tool".to_owned(),
+                                    json!({"ToolName":mcp_name, "Arguments":arguments}),
+                                    Some(
+                                        serde_json::value::to_raw_value(
+                                            &json!({"ServerName":server}),
+                                        )
+                                        .unwrap(),
+                                    ),
+                                )
+                            } else {
+                                (format!("mcp_{server}_{mcp_name}"), arguments.clone(), None)
+                            };
                             let _ = updates_tx
                                 .send(SessionUpdatePayload::ToolCall(AcpToolCall {
                                     tool_call_id: acp_tc_id.clone(),
-                                    name: format!("mcp_lg_{mcp_name}"),
+                                    name,
+                                    args,
                                     status: "in_progress".to_owned(),
                                     kind: "other".to_owned(),
                                     title: format!("Run {mcp_name}"),
-                                    raw_input: Some(raw_args),
+                                    raw_input: Some(
+                                        serde_json::value::to_raw_value(&input).unwrap(),
+                                    ),
                                     ..AcpToolCall::default()
                                 }))
                                 .await;

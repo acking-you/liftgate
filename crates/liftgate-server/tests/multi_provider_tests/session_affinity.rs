@@ -77,6 +77,7 @@ for raw in sys.stdin:
     elif method == "session/new":
         servers = msg["params"].get("mcpServers") or []
         if servers:
+            assert servers[0]["name"] == "lg", "Grok expects its fixed MCP registration"
             mcp_url = servers[0].get("url")
         sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"sessionId":"grok_live"}}}}) + "\n")
         sys.stdout.flush()

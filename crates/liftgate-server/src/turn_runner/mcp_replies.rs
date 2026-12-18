@@ -141,7 +141,7 @@ pub(super) fn sanitize_mcp_tool_result_text_with_policy(
     {
         if crate::tool_calls::reports_wire_prefixed_nested_call(&sanitized) {
             sanitized.push_str(
-                "\n[Hint: Inside Code Mode scripts (`exec`, `execute`, `codemode`, `eval`, `REPL`, `run_code`), call nested tools by their unprefixed client names (e.g. `tools.read(...)` / `tool.read(...)`), never with the `mcp_lg_` wire prefix.]",
+                "\n[Hint: Inside Code Mode scripts (`exec`, `execute`, `codemode`, `eval`, `REPL`, `run_code`), call nested tools by their unprefixed client names (e.g. `tools.read(...)` / `tool.read(...)`), without an MCP server prefix.]",
             );
         } else if sanitized.contains("SyntaxError:") && sanitized.contains("JSON.parse") {
             sanitized.push_str(
@@ -575,7 +575,7 @@ pub(super) fn tool_attribution(
 }
 
 /// Route of a call forwarded to the client, judged by the wire tool the model invoked.
-fn client_tool_route(wire_mcp_name: &str) -> ToolCallRoute {
+pub(super) fn client_tool_route(wire_mcp_name: &str) -> ToolCallRoute {
     if wire_mcp_name.starts_with(NAMESPACE_HUB_MCP_PREFIX) {
         ToolCallRoute::NamespaceHub
     } else if wire_mcp_name == CALL_CLIENT_TOOL_MCP_NAME {
@@ -588,13 +588,13 @@ fn client_tool_route(wire_mcp_name: &str) -> ToolCallRoute {
 /// Start of a call answered inside the gateway.
 pub(super) fn local_tool_start(
     route: ToolCallRoute,
-    wire_mcp_name: &str,
+    wire_tool_name: String,
     wire_arguments: String,
 ) -> ToolCallStart {
     ToolCallStart {
         call_id: format!("lg_{}", generate_short_nonce()),
         route,
-        wire_tool_name: format!("{ACP_MCP_TOOL_PREFIX}{wire_mcp_name}"),
+        wire_tool_name,
         client_tool_name: None,
         is_orchestrator: false,
         code_language: None,
@@ -620,7 +620,7 @@ fn mcp_reply_text(reply: &McpToolCallReply) -> String {
 /// Records a 0-RTT search, spill read, preflight rejection, or disabled-tool reply.
 pub(super) fn record_local_mcp_reply(
     task_guard: &ActiveTaskGuard,
-    wire_mcp_name: &str,
+    wire_tool_name: String,
     wire_arguments: String,
     reply: &McpToolCallReply,
     kind: LocalReplyKind,
@@ -629,7 +629,7 @@ pub(super) fn record_local_mcp_reply(
     let (route, status, error_kind) =
         crate::tool_calls::local_reply_classification(kind, reply.is_error);
     task_guard.record_local_tool_call(
-        local_tool_start(route, wire_mcp_name, wire_arguments),
+        local_tool_start(route, wire_tool_name, wire_arguments),
         ToolCallOutcome::local(mcp_reply_text(reply), status, error_kind),
         started_ms,
     );
@@ -644,8 +644,9 @@ pub(super) struct ForwardedMcpCall {
     pub(super) arguments: String,
     pub(super) is_custom: bool,
     pub(super) reply_tx: oneshot::Sender<McpToolCallReply>,
-    /// MCP-local tool name the model invoked (`exec`, `ns__github`, `call_client_tool`, ...).
-    pub(super) wire_mcp_name: String,
+    pub(super) route: ToolCallRoute,
+    /// ACP display name on the registration that accepted the call.
+    pub(super) wire_tool_name: String,
     /// Arguments exactly as the model sent them to the wire tool.
     pub(super) wire_arguments: String,
     /// The virtualizer's V4A auto-repair rewrote the patch (judged on the unwrapped call, so hub
@@ -670,7 +671,8 @@ pub(super) fn record_forwarded_mcp_call(
         arguments,
         is_custom,
         reply_tx,
-        wire_mcp_name,
+        route,
+        wire_tool_name,
         wire_arguments,
         patch_repaired,
     } = forwarded;
@@ -684,8 +686,8 @@ pub(super) fn record_forwarded_mcp_call(
     let is_orchestrator = spec.is_some_and(is_code_mode_orchestrator_tool);
     task_guard.begin_tool_call(ToolCallStart {
         call_id: call_id.clone(),
-        route: client_tool_route(&wire_mcp_name),
-        wire_tool_name: format!("{ACP_MCP_TOOL_PREFIX}{wire_mcp_name}"),
+        route,
+        wire_tool_name,
         client_tool_name: Some(client_name.clone()),
         is_orchestrator,
         code_language: if is_orchestrator {

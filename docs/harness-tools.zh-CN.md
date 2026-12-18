@@ -8,7 +8,9 @@
 
 Liftgate 根据每次启动实际声明的工具生成调用说明。工具的名称和必填参数取自最终发给模型的目录。未启用的工具不会因版本号较新而自动获得授权。对话中途收窄工具权限时，旧会话也要通过当前目录的校验。长角色说明只有在匹配内置开头时才会按对应客户端模板压缩。要逐字保留客户端的原始提示，可用 `--opt passthrough`。
 
-在 [Antigravity CLI](https://antigravity.google/docs/changelog/?tab=cli) 1.5.32 的 ACP 会话里，`lg` 工具既可能直接声明，也可能延迟加载。直接调用使用 `mcp_lg_` 前缀。延迟调用走 [`call_mcp_tool`](https://antigravity.google/docs/hooks/)，服务器为 `lg`，工具名保留大小写并去掉前缀。`search_client_tools` 查询网关现有目录，客户端自己的延迟发现工具仍由客户端处理。工具失败或需要审批时，先查看调用结果和权限，不要假设出错的多文件修改已整体回滚。
+同一 [Antigravity ACP](https://antigravity.google/docs/cli/acp/) 进程里，如果用已经注册过的名称指向另一个地址，agy 可能会把新服务改名。Liftgate 为每个新注册的端点分配独立的短名称，复用会话时沿用该名称。延迟加载的工具通过 `call_mcp_tool` 调用。`ServerName` 取当前服务标题，`ToolName` 取工具清单中的原名并保留大小写，`Arguments` 用对象。直接声明的工具按清单调用。客户端的 `tool_choice` 仍然填写原工具名。
+
+恢复会话时，网关按当前轮允许的工具重新注册。上一轮的 `tool_choice: "none"` 只影响当轮。旧版优化提示写死了服务名，这类会话会按请求携带的对话历史重建。`search_client_tools` 查询网关目录，客户端自己的延迟发现仍由客户端处理。工具失败或需要审批时，重试前先检查权限和受影响文件的实际状态。
 
 ## 指定工具
 

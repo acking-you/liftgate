@@ -109,7 +109,16 @@ async fn chat_tool_choice_reaches_only_the_current_acp_prompt_and_still_rejects_
     let [named, required, serial, auto] = prompts.as_slice() else {
         panic!("expected four independent prompts")
     };
-    assert!(named.text_joined.contains("mcp_lg_lookup__code"));
+    let sessions = backend.session_mcp_servers.lock().unwrap();
+    let server = &sessions
+        .iter()
+        .find(|(sid, _)| *sid == named.session_id)
+        .unwrap()
+        .1[0]
+        .name;
+    assert_ne!(server, "lg");
+    assert!(named.text_joined.contains(&format!("ServerName={server}")));
+    assert!(!named.text_joined.contains("mcp_lg_") && !named.text_joined.contains("/mcp/"));
     assert!(named.text_joined.contains("ToolName=lookup__code"));
     assert!(required.text_joined.contains("only one call"));
     assert!(serial.text_joined.contains("at most one"));
@@ -121,8 +130,73 @@ async fn chat_tool_choice_reaches_only_the_current_acp_prompt_and_still_rejects_
             .lock()
             .unwrap()
             .iter()
-            .all(|s| !s.contains("tool_choice"))
+            .all(|s| !s.contains("tool_choice")
+                && !s.contains(server)
+                && !s.contains("mcp_lg_")
+                && !s.contains("server `lg`"))
     );
+}
+
+#[tokio::test]
+async fn agy_resume_registers_current_tools_after_a_tool_free_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TestDir::new()?;
+    let path = dir.0.join("resumable-sessions.json");
+    let backend = Arc::new(MockAcpBackend::new(Vec::new()));
+    backend.resume_enabled.store(true, Ordering::SeqCst);
+    let mut state = test_state_with_mcp(Arc::clone(&backend), 30, None).await;
+    let mut messages = vec![json!({"role":"user","content":"Ready?"})];
+    let mut send = async |messages: &[Value],
+                          choice: Value|
+           -> Result<_, Box<dyn std::error::Error>> {
+        state.pool = Arc::new(SessionPool::with_resumable_store_path(
+            state.config.limits,
+            path.clone(),
+        ));
+        let body = json!({
+            "model":"gemini-4-carbon-high",
+            "messages":messages,
+            "tools":[{"type":"function","function":{"name":"lookup.code","parameters":{"type":"object"}}}],
+            "tool_choice":choice
+        });
+        let response = build_router(state.clone())
+            .oneshot(
+                Request::post("/v1/chat/completions")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))?,
+            )
+            .await?;
+        let status = response.status();
+        response.into_body().collect().await?;
+        state.pool.flush_resumable_sessions().await;
+        Ok(status)
+    };
+    assert_eq!(send(&messages, json!("none")).await?, StatusCode::OK);
+    messages.extend([
+        json!({"role":"assistant","content":"OK"}),
+        json!({"role":"user","content":"Get the code"}),
+    ]);
+    let named = json!({"type":"function","function":{"name":"lookup.code"}});
+    // The text-only mock must still be rejected on a required step.
+    assert_eq!(send(&messages, named).await?, StatusCode::BAD_GATEWAY);
+    let resumes = backend.recorded_resumes.lock().unwrap();
+    let [(_, append, servers)] = resumes.as_slice() else {
+        panic!("expected one session/resume")
+    };
+    let name = &servers[0].name;
+    assert!(append.contains("lookup__code") && !append.contains(name));
+    assert_ne!(
+        backend.session_mcp_servers.lock().unwrap()[0].1[0].name,
+        *name
+    );
+    let prompts = backend.recorded_prompts.lock().unwrap();
+    assert!(
+        prompts[1]
+            .text_joined
+            .contains(&format!("ServerName={name}"))
+    );
+    assert!(prompts[1].text_joined.contains("ToolName=lookup__code"));
+    Ok(())
 }
 
 #[tokio::test]
@@ -149,6 +223,7 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
         // pops (`U_2 == 0` on second sibling!) + 1 follow-up tool + final reply inside ONE `start_prompt`!
         MockScript::McpInteractive {
             steps: vec![
+                McpMockStep::OtherServer,
                 McpMockStep::CallTool {
                     usage_used: 9_800,
                     thoughts: vec!["Inspecting Cargo.toml and src/lib.rs in parallel.".to_owned()],
@@ -520,6 +595,40 @@ async fn openai_responses_stateful_and_stateless_mcp_multi_step_cascade_and_para
     );
     assert_eq!(backend.recorded_prompts.lock().unwrap().len(), 2);
     assert_eq!(state.pool.snapshot().mcp_continuations, 4);
+    // An ACP activity and its loopback call describe one client execution,
+    // including when the next session registers a different capability URL.
+    let sessions = backend.session_mcp_servers.lock().unwrap();
+    let [(_, first), (_, second)] = sessions.as_slice() else {
+        panic!("expected two MCP registrations");
+    };
+    assert_ne!(first[0].name, second[0].name);
+    let records = state.telemetry.tool_calls(None).records;
+    use liftgate_types::telemetry::{ToolCallRoute, ToolCallStatus};
+    assert_eq!(records.len(), 5);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|r| r.route == ToolCallRoute::ProviderHosted)
+            .count(),
+        1
+    );
+    for record in &records {
+        assert_eq!(record.status, ToolCallStatus::Ok);
+        if record.route == ToolCallRoute::ProviderHosted {
+            assert_eq!(record.wire_tool_name, "call_mcp_tool");
+            continue;
+        }
+        assert_eq!(record.route, ToolCallRoute::ClientRoundtrip);
+        let (_, servers) = sessions
+            .iter()
+            .find(|(sid, _)| Some(sid) == record.session_id.as_ref())
+            .unwrap();
+        let name = record.client_tool_name.as_deref().unwrap();
+        assert_eq!(
+            record.wire_tool_name,
+            format!("mcp_{}_{name}", servers[0].name)
+        );
+    }
     let appends = backend.recorded_system_appends.lock().unwrap();
     assert!(appends.iter().any(|append| {
         append.contains("Read(file_path)")

@@ -393,9 +393,9 @@ evicts large coding tools (`exec`, `exec_command`, `Bash`):
   connector packs are attached (e.g. 128+ tools across GitHub, TUI, and
   multi-agent plugins), core coding tools (`exec`, `wait`, `REPL`,
   `exec_command`, `write_stdin`, `Bash`, `Read`, `Edit`, `Write`, `Grep`, `Glob`)
-  stay 1:1 while connector families collapse into `mcp_lg_ns__<namespace>` hubs
-  paired with `mcp_lg_call_client_tool` and gateway-local
-  `mcp_lg_search_client_tools` (resolved in-memory in `< 0.1 ms` with zero
+  stay 1:1 while connector families collapse into `ns__<namespace>` hubs
+  paired with `call_client_tool` and gateway-local
+  `search_client_tools` (resolved in-memory in `< 0.1 ms` with zero
   client round-trips and automatic required-parameter preflight self-healing;
   see [MCP tool virtualization](mcp-tool-virtualization.md)).
 - **Seamless XML coexistence & clean unwind**: freeform `Custom` tools (such as
@@ -682,7 +682,7 @@ modelRoles:
   both JSON `{ input }` and custom Lark grammar) passes through untouched without
   false OpenAI V4A rejections, while `apply_patch` receives 0-RTT V4A healing and
   large `mcp__<server>_<tool>`, `memory`, and `session_state` toolsets fold
-  cleanly into `mcp_lg_ns__*` hubs via `OmpToolProfile`.
+  cleanly into `ns__*` hubs via `OmpToolProfile`.
 
 ## Pi (`pi`)
 

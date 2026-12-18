@@ -446,7 +446,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
     let options = config.session;
     let target_mode = config.target_mode;
     let budget = config.budget_override.unwrap_or(match target_mode {
-        VirtualizationTargetMode::AcpLoopbackMcp => P::BUDGET,
+        VirtualizationTargetMode::AcpLoopbackMcp | VirtualizationTargetMode::AgyAcp => P::BUDGET,
         VirtualizationTargetMode::NativeApiTools => VirtualizerBudget::NATIVE_PLATFORM_API,
     });
     budget.assert_valid_for_mode(target_mode);
@@ -653,9 +653,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         .then(build_read_context_spill_wire_tool);
 
     if !should_virtualize {
-        let direct_cap = if config.disable_virtualization
-            && matches!(target_mode, VirtualizationTargetMode::AcpLoopbackMcp)
-        {
+        let direct_cap = if config.disable_virtualization && target_mode.is_loopback() {
             let aux_slots = usize::from(options.enable_context_spill_reader);
             budget.max_eager_tools.saturating_sub(aux_slots)
         } else {
@@ -710,9 +708,7 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         if let Some(sp_wire) = spill_reader_wire {
             wire_tools.push(sp_wire);
         }
-        if !config.disable_virtualization
-            && matches!(target_mode, VirtualizationTargetMode::AcpLoopbackMcp)
-        {
+        if !config.disable_virtualization && target_mode.is_loopback() {
             wire_tools.push(call_tool_wire);
             wire_tools.push(search_tool_wire);
         }
@@ -935,8 +931,8 @@ pub fn plan_virtualization_with_config<P: HarnessToolProfile, S: TruncationSpill
         ))
     });
 
-    let has_virtualized_dispatch = !config.disable_virtualization
-        && (should_virtualize || matches!(target_mode, VirtualizationTargetMode::AcpLoopbackMcp));
+    let has_virtualized_dispatch =
+        !config.disable_virtualization && (should_virtualize || target_mode.is_loopback());
 
     let mut routing_obj = McpRoutingTable::build_with_prepass_and_target_mode(
         profile,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::host_prompt_trace::{AgyBridgeRules, AgyTurn, agy_trace};
-use crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS;
+use crate::mcp_bridge::AGY_MCP_INSTRUCTIONS;
 
 /// Inline byte ceiling for a single MCP `tools/call` text result when `SpillStore` is active.
 ///
@@ -135,7 +135,19 @@ pub(super) fn with_tool_choice(
         return directive;
     };
     let target = rules.named().and_then(|name| match handle {
-        Some(handle) => handle.direct_name(name).map(ToolPromptTarget::AgyMcp),
+        Some(handle) => {
+            let server = handle.server_config().name.as_str();
+            match handle.direct_name(name) {
+                Some(tool) => Some(ToolPromptTarget::AgyMcp { server, tool }),
+                None if handle.has_virtualized_dispatch() => {
+                    Some(ToolPromptTarget::AgyDispatcher {
+                        server,
+                        client: name,
+                    })
+                }
+                None => None,
+            }
+        }
         None => Some(ToolPromptTarget::Direct(name)),
     });
     let mut text = directive.unwrap_or_default();
@@ -212,7 +224,7 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
     let sent_session_prompt = if opens_session { session_prompt } else { "" };
     let sent_mcp_instructions = mcp_handle
         .filter(|_| opens_session)
-        .map(|_| LOOPBACK_MCP_INSTRUCTIONS);
+        .map(|_| AGY_MCP_INSTRUCTIONS);
     let sent_messages = full_messages
         .get(route_meta.delta_start_index..)
         .unwrap_or_default();
@@ -264,7 +276,7 @@ pub(super) fn record_agy_turn_context_trace<B: AcpBackend>(
         agy_trace(AgyTurn {
             agent_name: agent.agent_name.filter(|name| !name.is_empty()),
             agent_version: agent.agent_version.filter(|version| !version.is_empty()),
-            loopback_mcp: mcp_handle.is_some(),
+            mcp_server: mcp_handle.map(|handle| handle.server_config().name.as_str()),
             bridge_rules,
             resumed,
             session_reused,

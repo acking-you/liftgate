@@ -9,6 +9,11 @@ use sha2::{Digest, Sha256};
 /// can tell client agents (`Read`, `Grep`, `rg`, shell tools) exactly where the lossless
 /// content is stored on disk.
 pub trait TruncationSpillSink {
+    /// How this session advertises the context reader in generated hints.
+    fn spill_reader(&self) -> SpillReaderName {
+        SpillReaderName::default()
+    }
+
     fn spill_truncated_content(&mut self, kind_label: &str, full_content: &str) -> Option<String>;
 
     /// Report the exact allocation when the planner clipped to a byte budget.
@@ -35,6 +40,25 @@ pub trait TruncationSpillSink {
     }
 }
 
+/// Reference a context reader by its fixed display name or its MCP-local name
+/// when the host supplies the server separately.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpillReaderName {
+    #[default]
+    Qualified,
+    Local,
+}
+
+impl SpillReaderName {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Qualified => "mcp_lg_read_context_spill",
+            Self::Local => "read_context_spill",
+        }
+    }
+}
+
 /// No-op [`TruncationSpillSink`] used when local spill persistence is not configured.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoopSpillSink;
@@ -50,6 +74,10 @@ impl TruncationSpillSink for NoopSpillSink {
 }
 
 impl<S: TruncationSpillSink + ?Sized> TruncationSpillSink for &mut S {
+    fn spill_reader(&self) -> SpillReaderName {
+        (**self).spill_reader()
+    }
+
     fn spill_for_budget(&mut self, kind: &str, text: &str, budget: usize) -> Option<String> {
         (**self).spill_for_budget(kind, text, budget)
     }
@@ -72,6 +100,12 @@ impl<S: TruncationSpillSink + ?Sized> TruncationSpillSink for &mut S {
 }
 
 impl<S: TruncationSpillSink> TruncationSpillSink for Option<S> {
+    fn spill_reader(&self) -> SpillReaderName {
+        self.as_ref()
+            .map(TruncationSpillSink::spill_reader)
+            .unwrap_or_default()
+    }
+
     fn spill_for_budget(&mut self, kind: &str, text: &str, budget: usize) -> Option<String> {
         self.as_mut()
             .and_then(|sink| sink.spill_for_budget(kind, text, budget))
@@ -635,6 +669,7 @@ pub(super) fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
 
     let omitted_bytes = omitted_slice.len();
 
+    let reader = spill.spill_reader().as_str();
     let mut notice = if omitted_slice.contains('\n') {
         let total_lines = count_logical_lines(input);
         let head_lines = if head.is_empty() {
@@ -648,7 +683,7 @@ pub(super) fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
         let omitted_lines = last_omitted.saturating_sub(first_omitted) + 1;
         if let Some(path) = &spilled_path {
             format!(
-                "\n... [Gateway truncated {kind_label}: {total_bytes} bytes ({total_lines} lines) total; omitted middle {omitted_bytes} bytes ({omitted_lines} lines, lines {first_omitted}..={last_omitted}) to fit single-turn limit. Full lossless content saved locally at `{path}` — beginning and end are preserved intact; inspect `{path}` (e.g. lines {first_omitted}..={last_omitted}, or in 0-RTT via `mcp_lg_read_context_spill`) if the omitted middle section is needed (always read omitted lines before patching across them).] ...\n"
+                "\n... [Gateway truncated {kind_label}: {total_bytes} bytes ({total_lines} lines) total; omitted middle {omitted_bytes} bytes ({omitted_lines} lines, lines {first_omitted}..={last_omitted}) to fit single-turn limit. Full lossless content saved locally at `{path}` — beginning and end are preserved intact; inspect `{path}` (e.g. lines {first_omitted}..={last_omitted}, or in 0-RTT via `{reader}`) if the omitted middle section is needed (always read omitted lines before patching across them).] ...\n"
             )
         } else {
             format!(
@@ -657,7 +692,7 @@ pub(super) fn truncate_head_tail_lines_from_source<S: TruncationSpillSink>(
         }
     } else if let Some(path) = &spilled_path {
         format!(
-            "\n... [Gateway truncated {kind_label}: {total_bytes} bytes total; omitted middle {omitted_bytes} bytes to fit single-turn limit. Full lossless content saved locally at `{path}` — beginning and end are preserved intact; inspect `{path}` (or query via `mcp_lg_read_context_spill`) if the omitted middle section is needed.] ...\n"
+            "\n... [Gateway truncated {kind_label}: {total_bytes} bytes total; omitted middle {omitted_bytes} bytes to fit single-turn limit. Full lossless content saved locally at `{path}` — beginning and end are preserved intact; inspect `{path}` (or query via `{reader}`) if the omitted middle section is needed.] ...\n"
         )
     } else {
         format!(

@@ -9,7 +9,10 @@ impl McpRoutingTable {
         arguments: &Value,
         active_tools: &[CanonicalToolSpec],
     ) -> VirtualizedCallDecision {
-        let mcp_name = if self.direct_by_mcp.contains_key(mcp_name)
+        // agy's registration owner already checked the exact session prefix.
+        // Never reinterpret an unrelated fixed-server label as a local tool.
+        let mcp_name = if self.target_mode == VirtualizationTargetMode::AgyAcp
+            || self.direct_by_mcp.contains_key(mcp_name)
             || self.hubs_by_mcp.contains_key(mcp_name)
         {
             mcp_name

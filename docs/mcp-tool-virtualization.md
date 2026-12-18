@@ -1,10 +1,16 @@
 # Adaptive MCP Tool Virtualization for `agy acp`
 
-This document specifies how Liftgate virtualizes large caller tool catalogs onto the loopback MCP server (`lg`) so Antigravity ACP (`agy acp`) never evicts high-value coding tools (`exec`, `exec_command`, `Bash`, `spawn_agent`) while cutting cold-start schema overhead by ~85%+.
+This document specifies how Liftgate virtualizes large caller tool catalogs onto the session’s loopback MCP server so Antigravity ACP (`agy acp`) never evicts high-value coding tools (`exec`, `exec_command`, `Bash`, `spawn_agent`) while cutting cold-start schema overhead by ~85%+.
+
+## Server names
+
+A single agy process can retain a name across ACP sessions. With agy 1.6.0, registering the same name and URL twice kept the name. Changing the URL under that name produced a suffixed name. Liftgate assigns a public name per endpoint without using its capability secret. The session prompt stays independent of that name. The current turn and ACP activity matching use the live registration. An eager tool can appear as `mcp_<server>_<tool>`. A lazy call uses the unprefixed local name as `ToolName`.
+
+The historical measurements and diagrams below use `lg` as an example server name. See [tool selection](harness-tools.md) for the current behavior.
 
 ## 1. Background & Empirical `agy acp` Constraints
 
-Liftgate bridges caller-declared tools (from Codex App, Codex CLI, Claude Code, OpenCode, Oh My Pi (`omp`), Pi (`pi`), DeepSeek Harness (`dsh`), and API clients) into `agy acp` over an authenticated loopback Streamable HTTP MCP server (`http://127.0.0.1:<port>/mcp/<token>`, server name `lg`), suspending and resuming in-flight `session/prompt` turns in-place (`mcp-cont`) with ~90%–96% KV-cache retention.
+Liftgate bridges caller-declared tools (from Codex App, Codex CLI, Claude Code, OpenCode, Oh My Pi (`omp`), Pi (`pi`), DeepSeek Harness (`dsh`), and API clients) into `agy acp` over an authenticated loopback Streamable HTTP MCP server (`http://127.0.0.1:<port>/mcp/<token>`), suspending and resuming in-flight `session/prompt` turns in-place (`mcp-cont`) with ~90%–96% KV-cache retention.
 
 Live production telemetry on 128-tool Codex App sessions (`exec` + `wait` + `exec_command` + `node_repl` + `codex_tui` + `multi_agent_v1` + 79 GitHub connector tools = `183.7 KB` of tool definitions) exposed three compounding bottlenecks when `lg` naively exposed up to 64 tools:
 

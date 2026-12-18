@@ -69,6 +69,10 @@ impl<'a, S> ObservedSpillSink<'a, S> {
 impl<S: liftgate_types::session_key::TruncationSpillSink>
     liftgate_types::session_key::TruncationSpillSink for ObservedSpillSink<'_, S>
 {
+    fn spill_reader(&self) -> liftgate_types::session_key::SpillReaderName {
+        self.inner.spill_reader()
+    }
+
     fn spill_truncated_content(&mut self, kind_label: &str, full_content: &str) -> Option<String> {
         self.inner.spill_truncated_content(kind_label, full_content)
     }

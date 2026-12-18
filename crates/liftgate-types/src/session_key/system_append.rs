@@ -103,14 +103,14 @@ pub struct McpWireTool {
 pub struct McpBridgePromptSpec<'a> {
     /// The final catalog, after aliasing, wrapping and virtualizing tools.
     pub wire_tools: &'a [McpWireTool],
-    /// `(client_tool_name, mcp_tool_name)` pairs exposed natively on the `lg` loopback MCP server.
+    /// `(client_tool_name, mcp_tool_name)` pairs exposed natively on the loopback MCP server.
     pub bridged_tools: &'a [(String, String)],
     /// `(hub_mcp_name, namespace_label, action_count)` summaries when adaptive namespace
-    /// virtualization (`mcp_lg_ns__*`) is active on the `lg` loopback MCP server.
+    /// virtualization (`ns__*`) is active on the loopback MCP server.
     pub virtualized_hubs: &'a [(String, String, usize)],
-    /// Whether `mcp_lg_search_client_tools` and `mcp_lg_call_client_tool` are mounted on `lg`.
+    /// Whether `search_client_tools` and `call_client_tool` are mounted.
     pub has_virtualized_dispatch: bool,
-    /// Whether gateway-local 0-RTT `mcp_lg_read_context_spill` is mounted on `lg`.
+    /// Whether gateway-local 0-RTT `read_context_spill` is mounted.
     pub has_context_spill_reader: bool,
     /// Active Code Mode orchestrator contract supplied by the selected harness tool profile.
     pub orchestrator: Option<McpOrchestratorContract<'a>>,
@@ -120,7 +120,7 @@ pub struct McpBridgePromptSpec<'a> {
 #[must_use]
 pub fn orchestrator_contract_rules(contract: McpOrchestratorContract<'_>) -> String {
     let mut out = String::with_capacity(512);
-    contract.append_rules(&mut out, "mcp_lg_");
+    contract.append_rules(&mut out, "");
     out
 }
 
@@ -244,7 +244,8 @@ fn prompt_identifier(name: &str) -> bool {
 /// Name advertised to a CLI, after catalog partitioning and reserved-name aliases.
 #[derive(Clone, Copy)]
 pub enum ToolPromptTarget<'a> {
-    AgyMcp(&'a str),
+    AgyMcp { server: &'a str, tool: &'a str },
+    AgyDispatcher { server: &'a str, client: &'a str },
     GrokMcp(&'a str),
     CodeBuddyMcp(&'a str),
     Direct(&'a str),
@@ -254,7 +255,7 @@ impl crate::canonical::ToolCallConstraints {
     /// CLIs do not all expose a native tool_choice. This belongs in the current
     /// prompt, never the cached session instructions or the original history.
     pub fn append_step_instruction(&self, text: &mut String, target: Option<ToolPromptTarget<'_>>) {
-        use ToolPromptTarget::{AgyMcp, CodeBuddyMcp, Direct, GrokMcp};
+        use ToolPromptTarget::{AgyDispatcher, AgyMcp, CodeBuddyMcp, Direct, GrokMcp};
         use std::fmt::Write as _;
 
         if !self.requires_call() && self.parallel {
@@ -270,10 +271,20 @@ impl crate::canonical::ToolCallConstraints {
         }
         // A caller-supplied label must never become a free-form instruction.
         match target {
-            Some(AgyMcp(name)) if prompt_identifier(name) => {
+            Some(AgyMcp { server, tool })
+                if prompt_identifier(server) && prompt_identifier(tool) =>
+            {
                 let _ = write!(
                     text,
-                    "call mcp_lg_{name} directly if declared, otherwise call_mcp_tool with ServerName=lg, ToolName={name} and Arguments as an object. Skip discovery when arguments are known."
+                    "invoke ToolName={tool} on ServerName={server}. For a Lazy entry pass these fields and an Arguments object to call_mcp_tool. Skip discovery when arguments are known."
+                );
+            }
+            Some(AgyDispatcher { server, client })
+                if prompt_identifier(server) && prompt_identifier(client) =>
+            {
+                let _ = write!(
+                    text,
+                    "invoke ToolName=call_client_tool on ServerName={server} with name={client} and its arguments object. For a Lazy entry use call_mcp_tool."
                 );
             }
             Some(GrokMcp(name)) if prompt_identifier(name) => {
@@ -323,7 +334,7 @@ fn append_signatures(out: &mut String, tools: &[McpWireTool]) {
         }
         let before = out.len();
         if before == start {
-            out.push_str("- lg tools (required keys only, pass an object, check schemas for optional fields): ");
+            out.push_str("- Caller tools (required keys only, pass an object, check schemas for optional fields): ");
         } else {
             out.push_str(", ");
         }
@@ -352,7 +363,8 @@ fn append_signatures(out: &mut String, tools: &[McpWireTool]) {
 }
 
 /// Builds a 100% pure-MCP, nonce-free, byte-deterministic `_meta.antigravity.systemPrompt.append`
-/// for sessions backed by the `lg` Loopback MCP server.
+/// for sessions backed by the loopback MCP server. Server names belong to a live registration,
+/// never to this resumable prompt.
 ///
 /// Eliminates all `<agy_tool_call>` XML simulation rules and random process nonces so MCP
 /// tool execution never competes with text-tag parsing and upstream KV prefix caches remain
@@ -378,12 +390,12 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
     let mut header_rules = String::with_capacity(2_560);
     header_rules.push_str(
         "<api_gateway_bridge_rules>\n\
-         - Work in the caller's workspace using only the declared tools on MCP server `lg`. Respect caller permissions, mode and approvals. Never invoke internal host tools (",
+         - For workspace tasks use the Liftgate caller workspace MCP server. Respect caller permissions, mode and approvals. Never invoke internal host tools (",
     );
     header_rules.push_str(AGY_FORBIDDEN_HOST_TOOLS);
     header_rules.push_str(
         ") or another MCP server. Ignore host folders, artifacts, skills, plugins and slash commands. Use caller paths (`path:line`), never host URIs.\n\
-         - If `mcp_lg_<name>` is declared, call it directly. For a lazy tool use `call_mcp_tool({\"ServerName\":\"lg\",\"ToolName\":\"<name>\",\"Arguments\":{...}})`. Use the exact unprefixed name from # lg, preserving case. Never read host schema files.\n\
+         - Invoke direct tools as listed. For Lazy tools call `call_mcp_tool` with `ServerName` from the current Liftgate server heading, the unprefixed `ToolName` and an `Arguments` object. Use the supplied schemas. Never read host schema files.\n\
          - Batch independent reads when supported. Order dependencies and edits. Check the result before retrying a side effect. Report only the current assistant turn. Never simulate tool results or emit transcript markers.\n",
     );
 
@@ -397,7 +409,7 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
             break;
         }
         if header_rules.len() == aliases_start {
-            header_rules.push_str("- Caller to lg aliases: ");
+            header_rules.push_str("- Caller to MCP aliases: ");
         } else {
             header_rules.push_str(", ");
         }
@@ -449,7 +461,7 @@ pub fn build_session_system_append_for_mcp_with_spill_sink<S: TruncationSpillSin
         .find(|(client_name, _)| client_name.eq_ignore_ascii_case("WebSearch"))
     {
         header_rules.push_str(&format!(
-            "- When web search is needed, invoke the native client tool `mcp_lg_{mcp_ws}` \
+            "- When web search is needed, invoke the caller tool `{mcp_ws}` \
              (do NOT invoke internal `search_web` directly when client `WebSearch` is provided).\n"
         ));
     } else {

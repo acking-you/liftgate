@@ -25,12 +25,12 @@ pub(crate) enum AgyBridgeRules {
 }
 
 /// One `agy acp` turn, as [`agy_trace`] describes it.
-pub(crate) struct AgyTurn {
+pub(crate) struct AgyTurn<'a> {
     /// Agent name and version `agy` reported at `initialize`.
     pub(crate) agent_name: Option<String>,
     pub(crate) agent_version: Option<String>,
-    /// `true` when the session mounts the loopback `lg` MCP server.
-    pub(crate) loopback_mcp: bool,
+    /// Public registration name only, never the capability URL.
+    pub(crate) mcp_server: Option<&'a str>,
     pub(crate) bridge_rules: AgyBridgeRules,
     /// `true` when the session came back through `session/resume` on this turn.
     pub(crate) resumed: bool,
@@ -41,22 +41,21 @@ pub(crate) struct AgyTurn {
 }
 
 /// `agy acp` keeps its own host prompt and tools and appends the session prompt after them.
-pub(crate) fn agy_trace(turn: AgyTurn) -> ProviderHostPromptTrace {
+pub(crate) fn agy_trace(turn: AgyTurn<'_>) -> ProviderHostPromptTrace {
     let forbidden = AGY_FORBIDDEN_HOST_TOOLS.replace('`', "");
     let mut host_components = vec![
         "Host prompt sections: <identity>, <artifacts>, <conversation_transcript>, <guidelines>, <communication_style>, <slash_commands>, <messaging>, <mcp_servers>, <subagents>, <skills>, <cli_overrides>, <user_information>".to_owned(),
         format!("Host built-in tools: {forbidden}, call_mcp_tool, search_web"),
     ];
-    if turn.loopback_mcp {
-        host_components.push(
-            "Loopback MCP server `lg` in `mcpServers` with its `initialize` instructions: eager `mcp_lg_*` tools, or `call_mcp_tool` with `ServerName: \"lg\"` where `agy` 1.5.28+ lists it under `Lazy:`"
-                .to_owned(),
-        );
+    if let Some(server) = turn.mcp_server {
+        host_components.push(format!(
+            "Loopback MCP server `{server}` in `mcpServers`. Direct tools use `mcp_{server}_*`. Lazy tools use `call_mcp_tool` with `ServerName={server}`."
+        ));
     }
     let mcp_rule = match turn.bridge_rules {
-        AgyBridgeRules::Mcp => Some(
-            "`call_mcp_tool` for any `ServerName` but `lg` and `mcp_*` tools outside `mcp_lg_*`",
-        ),
+        AgyBridgeRules::Mcp => {
+            Some("calls to MCP servers other than the current Liftgate caller workspace")
+        }
         AgyBridgeRules::Xml => Some("`call_mcp_tool` and every `mcp_*` tool"),
         AgyBridgeRules::Passthrough => None,
     };

@@ -19,7 +19,7 @@ pub(super) fn build_folded_orchestrator_tools_block(
             continue;
         };
         let sig = summarize_folded_tool_signature(spec);
-        let summary = summarize_folded_tool_hint(spec);
+        let summary = summarize_folded_tool_hint(spec, target_mode);
         let line = if summary.is_empty() {
             format!("- `tool.{}`({sig})\n", spec.name)
         } else {
@@ -218,10 +218,20 @@ fn summarize_schema_ts_type(prop: &Value, depth: usize) -> String {
     }
 }
 
-fn summarize_folded_tool_hint(spec: &CanonicalToolSpec) -> String {
+fn summarize_folded_tool_hint(
+    spec: &CanonicalToolSpec,
+    target: VirtualizationTargetMode,
+) -> String {
     match spec.name.as_str() {
         "read" => {
-            return "Read file/dir/URI (`\"file.rs:1-80\"` returns `[FILENAME#TAG]` hashline anchors for `mcp_lg_edit`; also resolves `skill://`, `help://`, `local://`)".to_owned();
+            let edit = if target == VirtualizationTargetMode::AgyAcp {
+                "edit"
+            } else {
+                "mcp_lg_edit"
+            };
+            return format!(
+                "Read file/dir/URI (`\"file.rs:1-80\"` returns `[FILENAME#TAG]` hashline anchors for `{edit}`; also resolves `skill://`, `help://`, `local://`)"
+            );
         }
         "bash" => {
             return "Run shell command (with optional `pty`/`async`/`ready`) or mounted tool-commands (`ast_edit`, `debug`, `lsp --help`)".to_owned();

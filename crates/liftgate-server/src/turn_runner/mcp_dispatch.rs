@@ -18,7 +18,9 @@ impl McpRejections {
         handle.sync_client_tools(tools);
         let mut exceeded_rejection_reason: Option<&'static str> = None;
         for incoming in incoming_calls {
-            let wire_mcp_name = incoming.mcp_name.clone();
+            let bare = handle.bare_tool_name(&incoming.mcp_name);
+            let route = client_tool_route(bare);
+            let wire_tool_name = format!("mcp_{}_{bare}", handle.server_config().name);
             let wire_arguments = incoming.arguments.to_string();
             let started_ms = unix_timestamp_ms();
             match handle.resolve_incoming_call(incoming, tools) {
@@ -29,7 +31,7 @@ impl McpRejections {
                 } => {
                     record_local_mcp_reply(
                         task,
-                        &wire_mcp_name,
+                        wire_tool_name,
                         wire_arguments,
                         &reply,
                         kind,
@@ -102,7 +104,7 @@ impl McpRejections {
                     task.record_local_tool_call(
                         local_tool_start(
                             ToolCallRoute::ZeroRttSpillRead,
-                            &wire_mcp_name,
+                            wire_tool_name,
                             wire_arguments,
                         ),
                         ToolCallOutcome::local(
@@ -135,7 +137,8 @@ impl McpRejections {
                         arguments,
                         is_custom,
                         reply_tx,
-                        wire_mcp_name,
+                        route,
+                        wire_tool_name,
                         wire_arguments,
                         patch_repaired,
                     });

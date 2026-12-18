@@ -26,7 +26,7 @@ pub use prompt_plan::{
 #[cfg(any(test, feature = "test-support"))]
 pub use spill::MemorySpillSink;
 pub use spill::{
-    NoopSpillSink, TruncationSpillSink, format_content_addressed_spill_filename,
+    NoopSpillSink, SpillReaderName, TruncationSpillSink, format_content_addressed_spill_filename,
     scrub_terminal_control_noise, truncate_head_tail_lines, truncate_head_tail_lines_with_spill,
 };
 pub use system_append::{
