@@ -586,6 +586,10 @@ pub struct McpArgs {
     /// The exact gateway chosen when the parent launched. No secrets in argv.
     #[arg(long, hide = true)]
     pub gateway: Option<String>,
+    /// Explicitly allow terminal tools for this bridge using a private operator key file.
+    /// Requires loopback or a paired HTTPS gateway. Disables inherited launch scope.
+    #[arg(long, conflicts_with = "launch")]
+    pub terminal_key_file: Option<std::path::PathBuf>,
     /// Scope the tools to this launch (defaults to `$LIFTGATE_LAUNCH_ID`).
     #[arg(long)]
     pub launch: Option<String>,

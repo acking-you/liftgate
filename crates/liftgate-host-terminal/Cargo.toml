@@ -1,0 +1,21 @@
+[package]
+name = "liftgate-host-terminal"
+description = "Operator-granted interactive local PTYs with bounded input, scrollback and lifetime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+constant_time_eq.workspace = true
+getrandom = { workspace = true }
+liftgate-headless-pty = { workspace = true }
+liftgate-state-file = { workspace = true }
+serde = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "sync", "time", "rt"] }
+tracing = { workspace = true }
+uuid = { workspace = true }

@@ -46,7 +46,7 @@ without the `/v1` prefix, and every client route also answers under
 | `GET /api/telemetry/providers/login/{session}`, `POST …/login/{session}/input`, `DELETE …/login/{session}` | where a sign-in stands (`no-store`): `{provider_id, driver, new_instance, state, message?, updated_at_unix_ms, method?, upstream_provider?, auth_url?, device_code?, prompt?, notices?, metrics}` with `state` `waiting` / `signing_in` / `testing` / `ready` / `disabled` (signed in, but the test failed) / `failed` / `cancelled`. `auth_url` is the link the CLI printed (`https://`, or `http://` on a loopback host), `device_code` its one-time code, `prompt` (`{seq, kind: auth_code\|text\|secret\|select, message, placeholder?, allow_empty, options?}`) what it asks, `notices` what it said with links (terms, how the sign-in goes) and `metrics` the phases so far. `POST …/input` (`{prompt_seq?, value}`) answers the open prompt, in memory only; `409` when the session is not running here, `429` when answers pile up, `413` for a value over 16 KiB (so is a start request's `api_key`). `DELETE` cancels it: the CLI and everything it started stop, a new instance is never created and the login directory its run made is removed (by that run as it stops; `DELETE` answers once it has, waiting up to 5 s); from `testing` on (reported before the instance is saved), `DELETE` answers the session as it stands. A `testing` session whose run ended with the gateway reads as `saved_unverified` once no test could still be running (10 minutes). Same origin and auth checks as the other provider mutations |
 | `GET /api/telemetry/providers/login-metrics` | how recent sign-ins went (`no-store`): totals by outcome, `success_rate_bps` (of the ones not cancelled), median and p95 duration, average time to the first link or prompt and to the test, breakdowns by driver, upstream provider, failure stage and failure kind, and the last 200 attempts with their phases. Never a credential; diagnostics are redacted. Same origin and auth checks |
 | `GET /api/telemetry/providers/pi-catalog[?provider_id=<id>]`, `POST /api/telemetry/providers/pi-logout`, and the same two under `omp-catalog` / `omp-logout` | the providers `pi auth login` (or `omp login`) signs in to (name, category, whether it takes an account sign-in, a device code or a key, its key variable), whether the host can run the CLI (`installed`; when it cannot, `setup`: the `pi` and Node.js versions found against the ones Pi needs, whether `omp` is installed, and the commands that install each), and for an instance (`provider_id`) the providers it is signed in to (`connected_providers`, from the models it lists); the logout (`{provider_id, upstream_provider}`) runs `pi auth logout <provider>` in the instance's agent directory, or signs every account of the provider out through `omp --mode rpc` (`404 logout_failed` when it stores no sign-in of that provider: a key from its environment or configuration is not one), and answers the providers still signed in. Same origin and auth checks |
-| `GET /api/telemetry/providers/cli-setup?driver=<driver>[&provider_id=<id>]` | whether the CLI `driver` runs is on the gateway host (`codex_app_server`, `grok_acp`, `codebuddy_acp`, `pi_rpc`, `omp_rpc`; anything else is `400 unknown_cli_driver`), found where the provider looks for it (`installed`, `path`; an instance's `configured_command` first), `found_off_path` when it is only in a directory installers use that is not on the gateway's `PATH` (npm's global directory as `npm prefix -g` gives it; a Pi there only when new enough), `host_path` when an instance's `configured_command` is missing (for Pi, also too old) but the provider would find the CLI without it (on `PATH`; for Pi and Oh My Pi also where their installers put it), when it is not there, the install commands its publisher documents (`plans`, else empty: `{method: npm\|bun\|brew\|script, command, blocked}`, `blocked` `null` when the host can run it, with what the host lacks for each, `{kind: missing, program}` or `{kind: node_too_old, found?, needed}`, the runnable ones first), `can_install` (a loopback listener reached by a loopback `Host`), the proxy an install goes through (`proxy`: `{source: liftgate\|environment\|direct\|unset, host?}`, `unset` when none is set and the installer's own settings apply, never a user or password), the current install of this CLI (`job`), and for Pi and Oh My Pi the `pi-catalog` `setup` (`pi_setup`). Same origin and auth checks; `no-store` |
+| `GET /api/telemetry/providers/cli-setup?driver=<driver>[&provider_id=<id>]` | whether the CLI `driver` runs is on the gateway host (`codex_app_server`, `grok_acp`, `codebuddy_acp`, `pi_rpc`, `omp_rpc`; anything else is `400 unknown_cli_driver`), found where the provider looks for it (`installed`, `path`; an instance's `configured_command` first), `found_off_path` when it is only in a directory installers use that is not on the gateway's `PATH` (npm's global directory as `npm prefix -g` gives it; a Pi there only when new enough), `host_path` when an instance's `configured_command` is missing (for Pi, also too old) but the provider would find the CLI without it (on `PATH`; for Pi and Oh My Pi also where their installers put it), when it is not there, the install commands its publisher documents (`plans`, else empty: `{method: npm\|bun\|brew\|script, command, blocked}`, `blocked` `null` when the host can run it, with what the host lacks for each, `{kind: missing, program}` or `{kind: node_too_old, found?, needed}`, the runnable ones first), `can_install` for managed installs (a loopback listener reached by a loopback `Host`), optional `terminal` (`posix`, `cmd`, `powershell`, `pwsh` or `null`) for prefilling a missing CLI command on an eligible dashboard. This hint grants no access. The terminal still requires its own grant. The response also includes the proxy a managed install goes through (`proxy`: `{source: liftgate\|environment\|direct\|unset, host?}`, `unset` when none is set and the installer's own settings apply, never a user or password), the current install of this CLI (`job`), and for Pi and Oh My Pi the `pi-catalog` `setup` (`pi_setup`). Same origin and auth checks; `no-store` |
 | `POST /api/telemetry/providers/cli-install`, `GET …/cli-install`, `DELETE …/cli-install` | `{"driver", "method", "provider_id"?}` runs that plan's command as shown, in `bash -o pipefail` (else `sh`) or PowerShell, with stdin closed, in a session and process group of its own (no terminal: an installer that asks for a password, such as `sudo`, fails rather than waits), for at most 15 minutes, with npm set to log each download (`npm_config_loglevel=http`) and without the gateway's key and shutdown token, the providers' key variables (`OPENAI_API_KEY`, …) or the variables instances read their keys from; in PowerShell the command's exit code decides, as npm's log on stderr does not fail it. Downloads go through the proxy of the instance (`provider_id`), else the default proxy (set in `HTTP(S)_PROXY`, `ALL_PROXY` and npm's proxy settings); an instance set to connect directly goes direct (those variables removed, npm's `proxy` and `https-proxy` set to `false`, `NO_PROXY=*`, and for a PowerShell script its web proxy cleared); else the proxy the gateway's environment names (set in all those variables); with none, the environment is left as it is and the installer's own settings apply. A PowerShell script install uses the proxy as its web proxy, with the user and password in the address (one written without a scheme, `host:port`, is an `http://` one): Windows PowerShell 5.1 and PowerShell 7.0–7.1 take only an `http://` proxy and PowerShell 7.2 and later also `socks4`, `socks4a` and `socks5`; for any other it exits 1 before downloading. The proxy's address, its user information, and its user and password on their own (of 3 characters or more) are replaced in its output; its host and port may show. Answers `202` with `job`: `{id, tool, method, command, state: running\|succeeded\|failed\|cancelled, stage: checking\|downloading\|verifying\|extracting\|testing\|installing, percent?, proxy, log (its last 40 lines), started_at_ms, finished_at_ms?, elapsed_ms (by the gateway's clock), installed_path?, on_path, failure?}` (`failure`: `{kind: spawn\|exited\|timed_out\|lost\|not_found, code?}`); once the command succeeds the gateway looks for the CLI again: `succeeded` with `on_path: false` when it is only in a directory off the gateway's `PATH`, `failure: {kind: not_found}` when it is nowhere. `409 install_running` while another install runs, `409 install_blocked` or `no_shell` when the host cannot run the plan, `400 unknown_cli_driver`, or `unknown_install_method` for a method the CLI has no plan for. Requires a loopback `Host`, an `Origin` equal to `http://<Host>` and `X-Liftgate-Client: dashboard` (else `403`), and gateway auth; `422 install_on_the_host` when the listener is not a loopback one. `GET` answers the current or last install (`{"job"}`, `no-store`); `DELETE …/cli-install?id=<job id>` (`id` is a UUID, unique across gateway restarts) (from any dashboard that may read it) asks that install to stop, with every process it started, and answers at once (`{"cancelled"}`, `false` when it is not the running one; `400 missing_install_id` without `id`); `GET` shows `cancelled` once they are gone. Same origin and auth checks |
 | `POST /api/telemetry/providers/active` | `{"provider_id"}`: the preferred instance, which the default graph hands models no instance serves and launchers take their default model from (rejects unknown or disabled providers; running sessions keep theirs) |
 | `POST /api/telemetry/providers/test` | `{"provider_id"}`: live probe that checks the sign-in too: an agy instance must start a session, Codex and Grok instances signed in through their CLI must be signed in according to `codex login status` / `grok whoami --format json`, and an API instance's endpoint must answer with its key. `200` with `latency_ms`, `models_discovered`, `endpoint` or `binary`, or `502` with a stable `kind` (`missing_credentials`, `authentication_failed`, `signed_out`, `session_failed`, `unreachable`, `binary_not_found`, …) and `error` |
@@ -123,7 +123,7 @@ models.
 Everything about routing is an operation of the routing API. `GET /api/guide`
 lists every operation with its MCP tool, `GET /api/guide/<topic>` explains one
 area in Markdown (`overview`, `routing`, `changesets`, `sessions`,
-`self-tuning`, `traces`, `instances`, `mcp`, `errors`), and
+`self-tuning`, `traces`, `instances`, `mcp`, `host`, `errors`), and
 `GET /api/openapi.json` describes every operation; `/llms.txt` points at them.
 Reads need the gateway key when it has one; writes also keep the dashboard's
 same-origin check. Send `X-Liftgate-Client: dashboard | cli | agent` so
@@ -149,6 +149,13 @@ commits name their author.
 | `GET`/`PUT /api/settings/default-model`, `GET`/`PUT /api/settings/proxy` | the model requests that name none get (`{"model", "force"}`; `404 model_not_found` when no ready instance serves it); the outbound proxy (`{"proxy": "http://…" \| null}`, credentials hidden in answers). Both take effect at once and are kept in `settings.json` |
 | `POST /mcp` | MCP (Streamable HTTP, JSON answers): the operations above as `liftgate_<operation>` tools (except changing the routing settings and the event streams), guide topics as `liftgate://guide/<topic>` resources, and the routing in effect as `liftgate://routes[/{id}]`, `liftgate://sessions/self/route` and `liftgate://sessions/{id}/route`; `lg mcp` bridges it to stdio |
 
+MCP batches accept up to [`channel_capacity`](resources.md) messages,
+including notifications. Larger batches return HTTP 413 before any call runs.
+The gateway sends replies in order as one JSON array, one result at a time.
+A batch of notifications alone returns HTTP 202. If the connection breaks,
+check the state before retrying any operation that changes it. The stdio
+bridge stops on an input line longer than 8 MiB, including the newline.
+
 ## Authentication
 
 Loopback requires no key by default. Other listener addresses require a
@@ -163,6 +170,57 @@ Secure, HttpOnly, SameSite=Strict cookie. Use the dashboard to trust a browser
 for 30 days, sign out or revoke a device. Paired terminals use revocable
 credentials and `POST /api/web/unpair`. Provider sign-in on that listener
 requires an authenticated browser. Local administrative endpoints remain private.
+
+### Host operations
+
+Host routes require the actual loopback listener and a loopback Host header,
+or a verified device on the HTTPS dashboard. The usual gateway key still
+applies where configured. A public HTTP API listener cannot serve these
+operations. A terminal additionally needs the short-lived
+`X-Liftgate-Terminal-Key` header on every request, including reads and
+closure. Issue it with `lg terminal grant` in a trusted TTY on the gateway host.
+Never put this key in a URL, a command argument or an MCP message.
+
+The guide, OpenAPI document and MCP guide use the verified HTTPS origin for
+paired connections. The terminal operations in OpenAPI require a grant in
+addition to the authentication method for that listener.
+
+| HTTP route | MCP tool | Request and result |
+| --- | --- | --- |
+| `GET /api/host/metrics` | `liftgate_host_metrics` | One host sample shared for `interval_ms` |
+| `POST /api/host/terminal` | `liftgate_terminal_open` | `{"cols":100,"rows":30}` returns `id` and `expires_at` in Unix seconds |
+| `GET /api/host/terminal/{terminal_id}` | `liftgate_terminal_read` | `after` is the last byte cursor, initially 0. `wait_ms` defaults to 0 and is capped at 15000 |
+| `POST /api/host/terminal/{terminal_id}/input` | `liftgate_terminal_input` | `{"data":"pwd\r"}` writes 1–8192 UTF-8 bytes. A carriage return sends Enter |
+| `POST /api/host/terminal/{terminal_id}/resize` | `liftgate_terminal_resize` | `cols` 2–500 and `rows` 2–300, the same dimensions as open |
+| `DELETE /api/host/terminal/{terminal_id}` | `liftgate_terminal_close` | End the shell and release its slot |
+
+`timestamp_ms` is wall time. `cpu_percent` is host utilization across
+`logical_cpus`. Subtract `memory_available_bytes` from `memory_total_bytes`
+for used memory. Swap has `swap_used_bytes` and `swap_total_bytes`.
+`disk_read_bps`, `disk_write_bps`, `network_rx_bps` and `network_tx_bps`
+are bytes per second over monotonic time. Rates can be null on first read,
+after a long gap or when counters are unavailable or reset. The sampler adds
+per-device changes. A newly visible disk or interface needs two readings before
+it contributes to the rate. An unplugged device contributes nothing. These numbers
+describe the host visible to the service, independent of the gateway's resource limits.
+
+A read returns `{data, next, dropped_bytes, end}` with up to 16 KiB of UTF-8
+and terminal control sequences. Use `next` as the next `after`, even when
+`dropped_bytes` reports a gap. Only one read per terminal may wait at a time.
+A non-null `end` reports exit (with an optional code) or closure.
+A full output buffer evicts the oldest text and keeps the shell running.
+The gateway rechecks access before acting on input and returning output,
+including a read that waited for new data.
+The final page is available for up to 15 seconds, subject to authorization
+and eviction when new sessions open. Close and revocation discard access.
+Treat output as untrusted data. Never repeat uncertain writes automatically.
+
+The same device must make all calls. A browser uses the dashboard's REST
+client. A paired CLI uses the MCP endpoint or `lg mcp --terminal-key-file PATH`
+with a private local file (mode 0600 on Unix). The bridge reads it once and
+does not inherit a launcher scope. Normal launches have no terminal authority.
+See [operator instructions](remote.md#host-monitor-and-terminal) and
+[the agent guide](../crates/liftgate-api-catalog/guide/host.md).
 
 ### Resource limits
 

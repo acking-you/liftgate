@@ -62,12 +62,25 @@ pub enum AccessError {
 
 /// Only the HTTPS middleware can attest the external authority and device.
 /// A paired terminal is authenticated but cannot perform browser-only actions.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct VerifiedAccess {
     browser: bool,
+    digest: [u8; 32],
+    devices: Arc<devices::Devices>,
 }
 
 impl VerifiedAccess {
+    /// Opaque, non-bearer binding for capabilities that must stay on this device.
+    #[must_use]
+    pub const fn binding(&self) -> [u8; 32] {
+        self.digest
+    }
+
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.devices.active(&self.digest)
+    }
+
     #[must_use]
     pub const fn is_browser(&self) -> bool {
         self.browser

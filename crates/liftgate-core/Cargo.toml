@@ -13,6 +13,8 @@ default = []
 [dependencies]
 liftgate-remotes.workspace = true
 liftgate-web-access.workspace = true
+liftgate-host-terminal.workspace = true
+liftgate-host-metrics.workspace = true
 liftgate-resource-budget.workspace = true
 liftgate-agy-home = { workspace = true }
 liftgate-headless-pty = { workspace = true }

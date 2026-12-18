@@ -489,7 +489,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
         )
         .route("/api/guide", get(handle_guide::<B>))
         .route("/api/guide/{topic}", get(handle_guide_topic))
-        .route("/api/openapi.json", get(handle_openapi))
+        .route("/api/openapi.json", get(handle_openapi::<B>))
         .route("/llms.txt", get(handle_llms_txt))
         .route("/api/routing", get(handle_routing_overview::<B>))
         .route("/api/routing/history", get(handle_routing_history::<B>))
@@ -674,6 +674,7 @@ pub fn build_router<B: AcpBackend>(state: AppState<B>) -> Router {
     let assistant_telemetry = state.telemetry.clone();
     let mcp_state = state.clone();
     let app = control_routes
+        .merge(host::router(&state.config))
         .merge(turn_routes)
         .layer(middleware::from_fn(cors_middleware))
         .layer(middleware::from_fn(no_store_for_private_dashboard_reads))
@@ -878,6 +879,7 @@ use message_items::*;
 mod wire;
 use wire::*;
 
+mod host;
 mod resources;
 mod telemetry_api;
 use telemetry_api::*;

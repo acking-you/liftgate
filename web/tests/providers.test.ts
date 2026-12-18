@@ -1,6 +1,26 @@
 import { expect, test } from "bun:test";
 import { removalPlan } from "../src/components/providers/model";
+import { installLine } from "../src/lib/host";
 import type { ProviderTelemetrySummary } from "../src/types/telemetry";
+
+test("terminal prefill requires a supported shell and cannot submit a line or type control keys", () => {
+  const command = "curl -fsSL https://example.test/install.sh | bash";
+  expect(installLine("posix", command)).toBe(command);
+  expect(installLine(undefined, command)).toBeUndefined();
+  expect(installLine(null, command)).toBeUndefined();
+  expect(installLine("posix", " ")).toBeUndefined();
+  expect(installLine("posix", "a".repeat(1025))).toBeUndefined();
+  for (const key of ["\r", "\n", "\t", "\x00", "\x03", "\x1b", "\x7f", "\u2028"]) {
+    expect(installLine("posix", command + key)).toBeUndefined();
+  }
+  const ps = "irm https://example.test/install.ps1 | iex";
+  for (const shell of ["pwsh", "powershell"] as const) {
+    expect(installLine(shell, ps)).toBe(shell + '.exe -NoProfile -Command "' + ps + '"');
+    expect(installLine(shell, ps + '" & echo extra')).toBeUndefined();
+  }
+  expect(installLine("cmd", ps)).toBeUndefined();
+  expect(installLine("cmd", "npm install -g tool")).toBe("npm install -g tool");
+});
 
 const profile = (id: string, driver: ProviderTelemetrySummary["driver"], extra: Partial<ProviderTelemetrySummary> = {}) =>
   ({

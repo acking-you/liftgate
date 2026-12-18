@@ -435,7 +435,7 @@ async fn proxy_endpoints_keep_passwords_to_themselves_and_guard_writes() {
 }
 
 #[tokio::test]
-async fn paired_domain_reads_quota_without_changing_keyless_or_browser_permissions()
+async fn paired_devices_can_monitor_the_host_but_need_separate_terminal_and_login_authorization()
 -> Result<(), Box<dyn std::error::Error>> {
     use liftgate_web_access::{Pairing, WebAccess};
 
@@ -480,6 +480,8 @@ async fn paired_domain_reads_quota_without_changing_keyless_or_browser_permissio
     );
     for (method, endpoint, expected) in [
         ("GET", quota, StatusCode::OK),
+        ("GET", "/api/host/metrics", StatusCode::OK),
+        ("POST", "/api/host/terminal", StatusCode::FORBIDDEN),
         (
             "POST",
             "/api/telemetry/providers/login",
@@ -492,5 +494,70 @@ async fn paired_domain_reads_quota_without_changing_keyless_or_browser_permissio
             .body(Body::empty())?;
         assert_eq!(remote.clone().oneshot(req).await?.status(), expected);
     }
+    let spec = request("/api/openapi.json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())?;
+    let response = remote.clone().oneshot(spec).await?;
+    let spec: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 2 * 1024 * 1024).await?)?;
+    assert_eq!(spec["servers"][0]["url"], "https://gateway.example");
+    assert_eq!(
+        spec["paths"]["/api/host/terminal"]["post"]["security"],
+        json!([{"bearer":[],"terminalGrant":[]},{"webDevice":[],"terminalGrant":[]}])
+    );
+
+    let rpc = |body: Vec<u8>| {
+        request("/mcp")
+            .method("POST")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+    };
+    let mut oversized = vec![json!({"jsonrpc": "2.0", "id": "host", "method": "tools/list"})];
+    oversized.resize(
+        GatewayLimits::default().channel_capacity().get() + 1,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+    let encoded = serde_json::to_vec(&oversized)?;
+    let rejected = remote.clone().oneshot(rpc(encoded.clone())?).await?;
+    assert_eq!(rejected.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let error = liftgate_mcp_gateway::bridge_error(&encoded, "HTTP 413").ok_or("missing reply")?;
+    let error: Value = serde_json::from_slice(&error)?;
+    assert_eq!(error.as_array().map(Vec::len), Some(1));
+    assert_eq!(error[0]["id"], "host");
+    assert_eq!(error[0]["error"]["code"], -32000);
+
+    let rpc = rpc(serde_json::to_vec(&json!([
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "liftgate_host_metrics"}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "liftgate_terminal_open",
+            "arguments": {"cols":80, "rows":24}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "liftgate_guide"}}
+    ]))?)?;
+    let response = remote.oneshot(rpc).await?;
+    assert!(
+        response
+            .headers()
+            .get("cache-control")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|v| v.split(',').any(|part| part.trim() == "no-store"))
+    );
+    let bytes = to_bytes(response.into_body(), 2 * 1024 * 1024).await?;
+    let result: Value = serde_json::from_slice(&bytes)?;
+    let tools = result[0]["result"]["tools"]
+        .as_array()
+        .ok_or("missing MCP tools")?;
+    assert!(tools.iter().any(|t| t["name"] == "liftgate_host_metrics"));
+    assert!(!tools.iter().any(|t| {
+        t["name"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("liftgate_terminal_"))
+    }));
+    assert_eq!(result[1]["result"]["isError"], false);
+    assert!(result[2]["error"].is_object());
+    let guide = &result[3]["result"]["structuredContent"];
+    assert_eq!(guide["base_url"], "https://gateway.example");
+    assert_eq!(guide["auth"]["required"], true);
+    assert!(!result.to_string().contains(&token));
     Ok(())
 }

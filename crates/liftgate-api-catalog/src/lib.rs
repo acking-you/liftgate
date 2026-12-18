@@ -9,7 +9,7 @@ mod registry;
 mod schema;
 
 pub use guide::{Topic, guide_index, llms_txt, topic, topics};
-pub use openapi::openapi;
+pub use openapi::{openapi, openapi_with_auth};
 pub use registry::{Body, Kind, Location, Method, Operation, Param, ParamType, Tag, operations};
 
 /// The prefix of every MCP tool: `liftgate_<operation id>`.

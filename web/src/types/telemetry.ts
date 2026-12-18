@@ -475,6 +475,8 @@ export interface CliSetupResponse {
   plans: CliInstallPlan[];
   /** Whether the gateway installs for this page (its own dashboard on a loopback address). */
   can_install: boolean;
+  /** Command dialect for a separately authorized host terminal. Absent on older gateways. */
+  terminal?: "posix" | "cmd" | "powershell" | "pwsh" | null;
   proxy: CliInstallProxy;
   job?: CliInstallJob | null;
   /** Pi and Oh My Pi: what the host lacks to run them. */

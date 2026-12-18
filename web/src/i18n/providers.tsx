@@ -133,7 +133,7 @@ const zh = {
   addInstance: {
     title: (driver: string) => `添加 ${driver} 实例`,
     signInTitle: (id: string) => `登录 ${id}`,
-    body: "全程在当前网页内完成授权与校验，不会弹出任何系统终端。每个新实例使用独立的隔离目录，登录成功后自动创建并检测可用模型；检测未通过会自动停用。",
+    body: "在网页中完成登录。新实例使用独立目录，登录后会自动检测可用模型，检测失败时会停用。",
     forkTip: "想让另一个 ID 使用同一个账号？对已有实例使用 Fork。",
     id: "实例 ID",
     create: "开始网页登录并创建",
@@ -172,22 +172,26 @@ const zh = {
     piConnectedBadge: "已连接",
     setupCard: {
       recheck: "重新检测",
-      piMissingTitle: "本机尚未安装 Pi CLI（`pi`）",
+      piMissingTitle: "网关主机尚未安装 Pi CLI（pi）",
       piOutdatedTitle: (ver: string, minVer: string) =>
-        `本机已安装的 Pi 版本过旧（当前 ${ver}，需要 ${minVer} 或更高）`,
-      ompMissingTitle: "本机尚未安装 Oh My Pi CLI（`omp`）",
+        `网关主机上的 Pi 版本过旧（当前 ${ver}，需要 ${minVer} 或更高）`,
+      ompMissingTitle: "网关主机尚未安装 Oh My Pi CLI（omp）",
       piNodeTooOld: (detected: string | null, required: string) =>
         detected
-          ? `检测到本机 Node.js 版本为 ${detected}，低于 Pi 所需的最低版本 ${required}。`
+          ? `网关主机的 Node.js 为 ${detected}，Pi 需要 ${required} 或更高版本。`
           : `未检测到 Node.js（Pi 需要 Node.js ${required} 或更高）。`,
-      recommendOmpInstalled: "推荐直接使用本机已安装的 Oh My Pi（`omp`）：原生有状态 RPC 协议，无需升级 Node.js，同样支持 Google AI Ultra 等全部订阅。",
+      recommendOmpInstalled: "网关已安装 Oh My Pi（`omp`）。可直接登录使用，支持 Google AI Ultra 等订阅，无需升级 Node.js。",
       recommendOmpInstall: "推荐安装或切换使用 Oh My Pi（`omp`）：无需升级 Node.js，支持独立二进制或 Bun 一键安装，同样首推 Google AI Ultra 登录：",
       switchToOmp: "一键切换为 Oh My Pi (OMP) 登录",
       upgradeNodeAndInstallPi: (required: string) => `或者先将 Node.js 升级至 ${required} 或更高后安装 Pi：`,
     },
     cliSetup: {
-      missingTitle: (name: string, program: string) => `本机尚未安装 ${name}（${program}）`,
+      missingTitle: (name: string, program: string) => `网关主机尚未安装 ${name}（${program}）`,
+      detected: (name: string) => `已检测到 ${name}，可以继续登录。`,
       intro: "这个实例要用它来运行。选一种方式安装，装好后回到这里重新检测即可。",
+      terminal: "填入终端",
+      terminalHint: "在主机终端核对命令，按 Enter 开始安装。返回后会自动检测。",
+      prerequisiteHint: "请先在网关主机上补齐下方所需工具。安装命令可填入终端并编辑。",
       configuredMissing: (cmd: string) =>
         `此实例配置的命令是 ${cmd}，网关找不到它。下面的安装会放到默认位置；装好后请在实例设置里清空自定义命令，或改成新路径。`,
       hostHasIt: (path: string) =>
@@ -196,10 +200,10 @@ const zh = {
         `已在 ${path} 找到它，但所在目录不在网关的 PATH 里。把这个目录加入 PATH 后重启 Liftgate，或在实例设置里把命令设为这个路径。`,
       methods: { npm: "npm", bun: "Bun", brew: "Homebrew", script: "官方安装脚本" },
       recommended: "推荐",
-      install: "安装",
+      install: "一键安装",
       blockedMissing: (program: string) => `需要先装好 ${program}`,
       blockedNode: (found: string | null, needed: string) =>
-        found ? `需要 Node.js ${needed} 或更高（本机是 ${found}）` : `需要 Node.js ${needed} 或更高（未检测到）`,
+        found ? `需要 Node.js ${needed} 或更高（网关主机为 ${found}）` : `需要 Node.js ${needed} 或更高（未检测到）`,
       runOnHostOnly: "在网关主机上执行以下任一命令：",
       remoteHint: "一键安装只在网关监听 127.0.0.1 或 localhost、并在网关本机打开控制台时可用。",
       proxy: {
@@ -701,7 +705,7 @@ const en: ProvidersMessages = {
   addInstance: {
     title: (driver) => `New ${driver} instance`,
     signInTitle: (id) => `Sign in to ${id}`,
-    body: "Complete authentication and verification directly in this web interface—no terminal window will open. Each new instance uses its own isolated directory, is created once sign-in succeeds, and is automatically tested.",
+    body: "Sign in here. Each new instance uses its own directory. Liftgate checks its models after sign-in and disables it if the check fails.",
     forkTip: "Want another ID on the same account? Fork an existing instance instead.",
     id: "Instance ID",
     create: "Sign in & create",
@@ -754,8 +758,12 @@ const en: ProvidersMessages = {
       upgradeNodeAndInstallPi: (required: string) => `Or upgrade Node.js to ${required} or later and install Pi:`,
     },
     cliSetup: {
-      missingTitle: (name, program) => `${name} (${program}) is not installed on this host`,
+      missingTitle: (name, program) => `${name} (${program}) is missing on the gateway host`,
+      detected: (name) => `${name} is available. You can continue signing in.`,
       intro: "This instance runs it. Pick a way to install it, then Re-check here.",
+      terminal: "Open in terminal",
+      terminalHint: "Review the command in the host terminal and press Enter to install. Returning checks the CLI again.",
+      prerequisiteHint: "Set up the required tools on the gateway first. You can edit each install command in the terminal.",
       configuredMissing: (cmd) =>
         `This instance is set to run ${cmd}, which the gateway can't find. An install below goes to its default place; afterwards clear the instance's custom command or point it at the new path.`,
       hostHasIt: (path) =>
@@ -764,7 +772,7 @@ const en: ProvidersMessages = {
         `Found at ${path}, but that directory is not on the gateway's PATH. Add it to PATH and restart Liftgate, or set the instance's command to this path.`,
       methods: { npm: "npm", bun: "Bun", brew: "Homebrew", script: "Official install script" },
       recommended: "Recommended",
-      install: "Install",
+      install: "One-click install",
       blockedMissing: (program) => `Needs ${program} first`,
       blockedNode: (found, needed) =>
         found ? `Needs Node.js ${needed} or later (this host has ${found})` : `Needs Node.js ${needed} or later (none found)`,

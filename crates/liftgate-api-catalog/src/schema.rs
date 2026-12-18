@@ -2,6 +2,29 @@
 
 use serde_json::{Value, json};
 
+pub(crate) fn terminal_size() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "cols": {"type": "integer", "minimum": 2, "maximum": 500},
+            "rows": {"type": "integer", "minimum": 2, "maximum": 300}
+        },
+        "required": ["cols", "rows"],
+        "additionalProperties": false
+    })
+}
+
+pub(crate) fn terminal_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "data": {"type": "string", "minLength": 1, "maxLength": 8192, "description": "1 to 8192 UTF-8 bytes, including control keys."}
+        },
+        "required": ["data"],
+        "additionalProperties": false
+    })
+}
+
 /// Every error class a transition can name.
 pub(crate) const ERROR_CLASSES: &[&str] = &[
     "quota_exhausted",

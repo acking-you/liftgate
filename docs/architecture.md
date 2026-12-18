@@ -326,6 +326,8 @@ See the [dashboard walkthrough](assistant-console.zh-CN.md).
 | `crates/liftgate-session-registry` | routing sessions (`ses_` ids, aliases, launch scope, per-graph routes) and `session-affinity.json` |
 | `crates/liftgate-resource-budget` | machine and cgroup capacity, persisted overrides, worker slots and bounded request admission |
 | `crates/liftgate-web-access` | HTTPS origin checks, machine identity, browser sessions and terminal pairing for the protected listener |
+| `crates/liftgate-host-metrics` | coalesced host CPU, memory, swap, disk and network counters, sampled only on demand |
+| `crates/liftgate-host-terminal` | short-lived operator grants, device-bound service account shells, bounded output and cleanup over the existing PTY adapter |
 | `crates/liftgate-remotes` | named remote profiles and endpoint-scoped device credentials |
 | `crates/liftgate-state-file` | lenient and strict JSON state reads, owner-only atomic writes and owner-only directories |
 | `crates/liftgate-api-catalog` | every HTTP operation declared once; the agent guide, OpenAPI document, `llms.txt` and MCP tools are generated from it |

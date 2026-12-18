@@ -58,6 +58,43 @@ fn apply(saved: &mut Overrides, command: &ResourceEdit) -> Result<(), BudgetErro
     Ok(())
 }
 
+/// A read-only observation follows the selected gateway. A local reading also
+/// works before the gateway has been started.
+pub async fn live(
+    paths: &StatePaths,
+    args: &ResourcesArgs,
+) -> Result<(String, liftgate_host_metrics::Sample), CliError> {
+    use liftgate_host_metrics::{HostMetrics, Sample};
+    use std::time::Duration;
+    if args.command.is_some() {
+        return Err(CliError::LiveResourceEdit);
+    }
+    let target =
+        resolve_effective_target_mode(None, args.remote.as_deref(), None, &paths.read_settings()?)?;
+    match target {
+        EffectiveTargetMode::Local { .. } => {
+            let interval = Duration::from_secs(1);
+            let monitor = HostMetrics::new(interval);
+            monitor.sample().await?;
+            tokio::time::sleep(interval).await;
+            Ok(("local".to_owned(), monitor.sample().await?))
+        }
+        EffectiveTargetMode::Remote { endpoint, api_key } => {
+            let client = GatewayClient::from_endpoint(endpoint, api_key);
+            let path = "/api/host/metrics";
+            let mut sample: Sample = client.fetch_report(path).await?;
+            if sample.cpu_percent.is_none() {
+                tokio::time::sleep(Duration::from_millis(
+                    sample.interval_ms.clamp(1000, 60_000),
+                ))
+                .await;
+                sample = client.fetch_report(path).await?;
+            }
+            Ok((client.base_url().to_owned(), sample))
+        }
+    }
+}
+
 /// Changes apply to the local host only. Never infer a remote administrative
 /// write from a selected harness profile.
 pub async fn execute(paths: &StatePaths, args: &ResourcesArgs) -> Result<Status, CliError> {

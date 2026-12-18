@@ -12,4 +12,5 @@ default = []
 
 [dependencies]
 liftgate-api-catalog = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }

@@ -133,6 +133,7 @@ pub async fn post_mcp(
     client: &GatewayClient,
     message: &[u8],
     launch: Option<&str>,
+    grant: Option<&str>,
 ) -> Result<(u16, Vec<u8>), CliError> {
     let mut headers = vec![
         ("Accept", "application/json, text/event-stream"),
@@ -140,6 +141,9 @@ pub async fn post_mcp(
     ];
     if let Some(launch) = launch {
         headers.push((HEADER_LAUNCH, launch));
+    }
+    if let Some(key) = grant {
+        headers.push((liftgate_host_terminal::HEADER, key));
     }
     client
         .request("POST", "/mcp", &headers, Some(message), MCP_TIMEOUT)

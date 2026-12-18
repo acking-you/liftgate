@@ -17,6 +17,8 @@ test-support = [
 [dependencies]
 liftgate-web-access.workspace = true
 liftgate-resource-budget.workspace = true
+liftgate-host-metrics.workspace = true
+liftgate-host-terminal.workspace = true
 liftgate-spill.workspace = true
 liftgate-provider-activity = { workspace = true }
 liftgate-codemode-js = { workspace = true }
@@ -59,7 +61,7 @@ liftgate-chat-completions.workspace = true
 liftgate-usage-ledger = { workspace = true }
 liftgate-quota-ledger = { workspace = true }
 liftgate-v4a.workspace = true
-axum = { workspace = true }
+axum = { workspace = true, features = ["query"] }
 bytes = { workspace = true }
 http-body-util = { workspace = true }
 serde = { workspace = true }

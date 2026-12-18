@@ -73,10 +73,14 @@ the process.
 | `memory_poll_ms` | 1000 | 1000 | 1000 | Time between memory samples in milliseconds |
 | `agy_heap_mib` | 96 | 160 | 0 | Go memory target per process in MiB, a soft limit |
 | `agy_cpus` | 1 | ≤ 2 | 0 | Go parallelism per process |
+| `host_sample_ms` | 2000 | 1000 | 1000 | Minimum interval between on-demand host samples, 1000–60000 ms |
+| `terminal_sessions` | 1 | 1 | 2–4 by CPU count | Concurrent interactive shells, 0–8. Zero disables them. A grant is always required |
+| `terminal_scrollback_kib` | 64 | 64 | 256 | Retained UTF-8 output per shell in KiB, 16–1024. New output replaces the oldest text without stopping the command |
+| `terminal_idle_secs` | 120 | 120 | 300 | Close a disconnected terminal after 30–3600 seconds without client activity. The grant can expire sooner |
 | `snapshot_interval_ms` | 500 | 250 | 0 | Coalesce completed sessions and cache metrics for 0–5000 ms. Zero disables batching |
 | `max_body_bytes` | 4 MiB | 16 MiB | 64 MiB | HTTP body limit, enter bytes |
 | `max_line_bytes` | 12 MiB | 32 MiB | 96 MiB | ACP line limit, enter more bytes than the body limit |
-| `channel_capacity` | 32 | 64 | 256 | Messages buffered per stream |
+| `channel_capacity` | 32 | 64 | 256 | Messages buffered per stream and maximum messages per MCP batch |
 | `max_idle_sessions` | 1 | N | 64 | Cached idle sessions |
 | `max_stored_responses` | 16 | 64 | 256 | In-memory responses for continuation |
 | `turn_timeout_secs` | 1800 | 1800 | 1800 | Turn deadline in seconds |

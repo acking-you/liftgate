@@ -412,6 +412,63 @@ pub async fn run_resources(
     paths: &StatePaths,
     args: liftgate_cli_args::ResourcesArgs,
 ) -> Result<(), CliError> {
+    if args.live {
+        let (host, sample) = liftgate_core::resources::live(paths, &args).await?;
+        if args.json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&sample).map_err(CliError::ResourceJson)?
+            );
+            return Ok(());
+        }
+        let usage =
+            |used, total| format!("{} / {}", ui::format_bytes(used), ui::format_bytes(total));
+        let rate = |value: Option<u64>| {
+            value.map_or_else(|| "—".to_owned(), |v| ui::format_transfer_rate(v as f64))
+        };
+        let cpu = sample
+            .cpu_percent
+            .map_or_else(|| "—".to_owned(), |v| format!("{v:.1}%"));
+        ui::kv_accent("Host", &host);
+        ui::kv(
+            "CPU",
+            &format!("{cpu} · {} logical CPUs", sample.logical_cpus),
+        );
+        ui::kv(
+            "RAM",
+            &usage(
+                sample
+                    .memory_total_bytes
+                    .saturating_sub(sample.memory_available_bytes),
+                sample.memory_total_bytes,
+            ),
+        );
+        ui::kv(
+            "Available",
+            &ui::format_bytes(sample.memory_available_bytes),
+        );
+        ui::kv(
+            "Swap",
+            &usage(sample.swap_used_bytes, sample.swap_total_bytes),
+        );
+        ui::kv(
+            "Disk",
+            &format!(
+                "read {} · write {}",
+                rate(sample.disk_read_bps),
+                rate(sample.disk_write_bps)
+            ),
+        );
+        ui::kv(
+            "Network",
+            &format!(
+                "in {} · out {}",
+                rate(sample.network_rx_bps),
+                rate(sample.network_tx_bps)
+            ),
+        );
+        return Ok(());
+    }
     let status = liftgate_core::resources::execute(paths, &args).await?;
     if args.json {
         println!(

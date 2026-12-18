@@ -10,6 +10,7 @@ const groups = {
   memory: ["low_memory", "runtime_threads", "max_workers", "lazy_workers", "process_per_session", "agy_heap_mib", "agy_cpus",
     "allocator_eager_commit", "allocator_purge_ms", "allocator_collect_interval", "allocator_park_ms",
     "min_start_mib", "critical_mib", "pressure_mib", "pressure_samples", "memory_poll_ms"],
+  host: ["host_sample_ms", "terminal_sessions", "terminal_scrollback_kib", "terminal_idle_secs"],
   storage: ["snapshot_interval_ms", "max_body_bytes", "max_line_bytes", "channel_capacity", "max_idle_sessions", "max_stored_responses"],
   probes: ["idle_session_secs", "park_idle_worker", "quota_warmup", "agy_quota_acp", "agy_usage", "version_probes",
     "catalog_timeout_secs", "catalog_backoff_secs", "worker_stop_secs"],
@@ -109,7 +110,7 @@ function Editor({ initial }: { initial: ResourceSettings }): React.JSX.Element {
       {draft && (
         <div className="mt-3 flex flex-col gap-3">
           <p className="lg-hint m-0">{t.hint}</p>
-          {(Object.keys(groups) as Group[]).map((group) => (
+          {(Object.keys(groups) as Group[]).filter((group) => groups[group].some((key) => key in current)).map((group) => (
             <details key={group} open={group === "turns"} className="border-t border-line pt-2">
               <summary className="cursor-pointer text-[13px] font-medium">{t.groups[group]}</summary>
               <div className="mt-2 grid grid-cols-[1fr_minmax(6rem,38%)] items-center gap-x-2 gap-y-2.5">

@@ -223,6 +223,10 @@ pub enum Commands {
     /// Show detected RAM, CPU and effective limits, or tune the local gateway on its next start.
     Resources(ResourcesArgs),
 
+    /// Grant or revoke access to an interactive shell on this machine.
+    #[command(subcommand)]
+    Terminal(TerminalCommand),
+
     /// Show plan allowances from the selected gateway. Use --refresh for a new reading.
     Quota(QuotaArgs),
 
@@ -744,6 +748,18 @@ pub struct LogsArgs {
 }
 
 #[derive(Clone, Copy, Debug, clap::Subcommand)]
+pub enum TerminalCommand {
+    /// Print a separate short-lived key on this TTY. Replaces the previous grant.
+    Grant {
+        /// Time to expiry in minutes (1 through 60).
+        #[arg(long, default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=60))]
+        minutes: u64,
+    },
+    /// Invalidate the current grant and close active terminals.
+    Revoke,
+}
+
+#[derive(Clone, Copy, Debug, clap::Subcommand)]
 pub enum WebCommand {
     /// Show this machine's Web sign-in key on the terminal.
     Key,
@@ -868,10 +884,13 @@ pub struct QuotaArgs {
 pub struct ResourcesArgs {
     #[command(subcommand)]
     pub command: Option<ResourceEdit>,
+    /// Take a live CPU, RAM, swap, disk and network reading on the selected host.
+    #[arg(long)]
+    pub live: bool,
     /// Inspect a running remote gateway. Edit resources on its host.
     #[arg(long)]
     pub remote: Option<String>,
-    /// Show the machine, defaults, overrides and effective values as JSON.
+    /// Show the resource report or the live sample as JSON.
     #[arg(long, global = true)]
     pub json: bool,
 }

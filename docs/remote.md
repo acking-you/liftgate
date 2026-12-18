@@ -181,6 +181,45 @@ limits under **Session pool → Pool settings → Resource limits**. When the se
 is idle, run `sudo systemctl restart liftgate` to apply staged changes.
 See [resource settings](resources.md) for units and defaults.
 
+### Host monitor and terminal
+
+Open **Host** on the dashboard served by the gateway. CPU, RAM, swap, disk
+throughput and network rates describe that machine. The panels share a sample
+with REST and MCP callers. The first observation has no rates. A new disk or
+network interface starts contributing after two readings. The page keeps
+up to 60 samples, pauses in the background and drops them when you leave.
+For a single reading, run `lg resources --live`. It follows the selected
+gateway. Use `--remote sg` to pick a saved gateway or `--remote local` for
+this computer. Add `--json` for the REST response shape. An uncached reading
+waits one interval for rates.
+
+To work directly on the gateway machine, run `lg terminal grant` in a trusted
+terminal there as the account running Liftgate, with the same state directory.
+Paste the temporary key into **Host → Terminal**. There is no SSH password or
+new listening port. A signed-in browser or a paired CLI alone cannot start a
+shell. A grant lasts 15 minutes by default. Use `--minutes 1` through
+`--minutes 60` to choose a lifetime. The key is displayed only on a TTY.
+A new grant replaces the previous one.
+
+**This gives the full permissions of the gateway account**, including its files
+and network access. Run Liftgate as a dedicated unprivileged user. A shell can
+start independent processes and modify files. Revocation cannot undo those
+actions. Linux and macOS use an interactive Bash without startup files (or sh
+if Bash is unavailable). Windows uses cmd.exe with AutoRun disabled.
+
+Use **Close terminal** before leaving. Closing a shell also stops ordinary
+background jobs in its private session. The browser requests closure on
+navigation. A lost connection expires after the [idle timeout](resources.md).
+Run `lg terminal revoke` on the host to stop all granted sessions. Active shells
+recheck the grant and the signed-in device every second, before handling input
+and before returning output, even after a long wait. A different device
+cannot join an existing remote terminal. The dashboard holds the grant in
+memory for this connection only. Never paste keys into commands or chat.
+
+For the same operations over REST or MCP see the [API reference](api.md#host-operations).
+Keep the ordinary HTTP listener private. Use the protected HTTPS listener for
+remote operators and keep request headers and terminal traffic out of proxy logs.
+
 ## 3. Legacy private API-key gateways
 
 The manual examples below are for a separate gateway on a trusted private

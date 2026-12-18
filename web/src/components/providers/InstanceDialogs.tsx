@@ -3,10 +3,12 @@ import { useEffect, useRef, useState } from "react";
 import { CircleAlert, GitFork, KeyRound, Link2, LogIn, Trash2 } from "lucide-react";
 import { ProviderLogo } from "@/components/Brand";
 import { CopyButton } from "@/components/CopyButton";
+import { HostTerminal } from "@/components/host/HostTerminal";
 import { Button, Field, Note } from "@/components/ui";
 import { Modal } from "@/components/ui/dialog";
 import { useGateway } from "@/hooks/gateway";
 import { ApiError, errorMessage } from "@/lib/api";
+import type { InstallLine } from "@/lib/host";
 import { useI18n } from "@/lib/i18n";
 import { PROVIDER_ID_PATTERN, driverLabel, signInCommand, usesVendorEndpoint } from "@/lib/provider";
 import { cn } from "@/lib/utils";
@@ -26,7 +28,11 @@ export type SignInDialogTarget =
   | { kind: "new"; driver: ProviderDriverKind }
   | { kind: "existing"; provider: ProviderTelemetrySummary; initialUpstream?: string };
 
-type Step = { kind: "form" } | { kind: "session"; session: string } | { kind: "host"; command: string };
+type Step =
+  | { kind: "form"; returnedFromTerminal?: boolean }
+  | { kind: "session"; session: string }
+  | { kind: "host"; command: string }
+  | { kind: "install"; command: InstallLine };
 
 function useDialogRequest(openKey: unknown) {
   const round = useRef(0);
@@ -409,13 +415,23 @@ export function WebSignInDialog({
     : target.kind === "new"
       ? t.addInstance.title(driverLabel(driver))
       : t.addInstance.signInTitle(target.provider.id);
+  const installing = step.kind === "install";
+  const backToInstance = () => {
+    // Remount the setup card to probe the CLI again. Keep the current account and form values.
+    setStep({ kind: "form", returnedFromTerminal: true });
+    setCatalogCheckSeq((n) => n + 1);
+  };
   return (
     <Modal
       open={target !== null}
-      onOpenChange={(open) => !open && close()}
+      onOpenChange={(open) => !open && (installing ? backToInstance() : close())}
       title={title}
-      className={driver === "pi_rpc" || driver === "omp_rpc" ? "max-w-[680px]" : "max-w-[540px]"}
+      className={installing ? "max-w-[920px]" : driver === "pi_rpc" || driver === "omp_rpc" ? "max-w-[680px]" : "max-w-[540px]"}
+      explicitClose={installing}
     >
+      {installing && client.host && (
+        <HostTerminal request={client.host} install={{ command: step.command, onBack: backToInstance }} />
+      )}
       {driver && step.kind === "session" && (
         <div className="mt-4 flex flex-col gap-4">
           <SignInProgress status={status} session={step.session} />
@@ -464,9 +480,14 @@ export function WebSignInDialog({
           {CLI_INSTALL_DRIVERS.includes(driver) && (
             <CliSetupCard
               driver={driver}
+              returnedFromTerminal={step.returnedFromTerminal}
               providerId={existingId ?? undefined}
               onInstalled={() => setCatalogCheckSeq((n) => n + 1)}
               onSwitchToOmp={driver === "pi_rpc" ? onSwitchToOmp : undefined}
+              onTerminal={busy ? undefined : (command) => {
+                setError(null);
+                setStep({ kind: "install", command });
+              }}
             />
           )}
 

@@ -3,6 +3,7 @@
 //! `codex login`, `grok login`, `pi auth login`) this way, so their prompts see a terminal while
 //! the person answers them on the page.
 
+use std::borrow::Cow;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::sync::{
@@ -37,6 +38,9 @@ pub enum HeadlessPtyError {
         source: io::Error,
     },
 
+    #[error("failed to resize the pseudo-terminal")]
+    Resize(#[source] io::Error),
+
     #[error("failed to write to the pseudo-terminal")]
     WriteInput(#[source] io::Error),
 }
@@ -47,6 +51,12 @@ pub struct HeadlessPtyConfig {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
+    /// Login tools need the caller's environment. A service shell must opt out and
+    /// explicitly supply its own environment.
+    pub inherit_env: bool,
+    /// The program is an interactive shell that creates process groups for jobs.
+    /// Reap jobs still in its private session even on normal shell exit.
+    pub job_control: bool,
     pub env_set: Vec<(String, String)>,
     pub env_remove: Vec<String>,
     pub cols: u16,
@@ -61,6 +71,8 @@ impl HeadlessPtyConfig {
             program,
             args,
             cwd,
+            inherit_env: true,
+            job_control: false,
             env_set: Vec::new(),
             env_remove: Vec::new(),
             cols: 160,
@@ -82,14 +94,27 @@ pub enum PtyEvent {
 /// How many inputs may wait to be typed (`8`): a prompt is answered once.
 const INPUT_QUEUE: usize = 8;
 
+/// Login parsers must see every prompt in order, or fail closed on overflow.
+pub struct QueuedOutput {
+    events: mpsc::Receiver<PtyEvent>,
+    unread: Arc<AtomicUsize>,
+}
+
+/// An interactive terminal supplies its own bounded scrollback on the reader thread.
+pub struct StreamedOutput(Option<oneshot::Receiver<()>>);
+
+enum Delivery {
+    Continue,
+    Closed,
+    Overflow,
+}
+
 /// A running child. Dropping it stops the child and everything it started (its process group,
 /// or its Job Object), without blocking.
-pub struct HeadlessPtySession {
+pub struct HeadlessPtySession<O = QueuedOutput> {
     /// What [`spawn_input_writer`] types; `None` once the session stopped.
     input: Mutex<Option<std::sync::mpsc::SyncSender<Vec<u8>>>>,
-    events_rx: mpsc::UnboundedReceiver<PtyEvent>,
-    /// Bytes of output sent and not yet taken by [`Self::next_event`].
-    unread: Arc<AtomicUsize>,
+    output: O,
     exit_rx: Option<oneshot::Receiver<io::Result<i32>>>,
     stopped: AtomicBool,
     killer: Arc<imp::ChildKiller>,
@@ -98,16 +123,76 @@ pub struct HeadlessPtySession {
 impl HeadlessPtySession {
     /// Starts `cfg` on a pseudo-terminal of its own.
     pub fn spawn(cfg: &HeadlessPtyConfig) -> Result<Self, HeadlessPtyError> {
-        imp::spawn_pty(cfg)
+        let limit = cfg.max_output_bytes.max(4096);
+        // A tiny read still owns a String and a channel entry. Leave the last
+        // slot for the sole producer to signal overflow even on a full queue.
+        let frames = limit.div_ceil(64).clamp(128, 4096);
+        let (tx, events) = mpsc::channel(frames + 1);
+        let unread = Arc::new(AtomicUsize::new(0));
+        let queue = QueuedOutput {
+            events,
+            unread: Arc::clone(&unread),
+        };
+        imp::spawn_pty(cfg, queue, move |text| {
+            let waiting = unread
+                .fetch_add(text.len(), Ordering::Relaxed)
+                .saturating_add(text.len());
+            if waiting > limit || tx.capacity() <= 1 {
+                let _ = tx.try_send(PtyEvent::OutputOverflow { limit });
+                return Delivery::Overflow;
+            }
+            if tx.try_send(PtyEvent::Output(text.into_owned())).is_err() {
+                return Delivery::Closed;
+            }
+            Delivery::Continue
+        })
     }
 
     /// The next output, or `None` once the terminal is closed. Cancel-safe.
     pub async fn next_event(&mut self) -> Option<PtyEvent> {
-        let event = self.events_rx.recv().await;
+        let event = self.output.events.recv().await;
         if let Some(PtyEvent::Output(text)) = &event {
-            self.unread.fetch_sub(text.len(), Ordering::SeqCst);
+            self.output.unread.fetch_sub(text.len(), Ordering::Relaxed);
         }
         event
+    }
+
+    /// Send decoded chunks directly to a bounded, synchronous sink. The sink runs
+    /// on the PTY reader thread and must never wait for the remote consumer.
+    pub fn spawn_streaming(
+        cfg: &HeadlessPtyConfig,
+        mut sink: impl FnMut(&str) + Send + 'static,
+    ) -> Result<HeadlessPtySession<StreamedOutput>, HeadlessPtyError> {
+        let (done, closed) = oneshot::channel();
+        imp::spawn_pty(cfg, StreamedOutput(Some(closed)), move |text| {
+            if done.is_closed() {
+                return Delivery::Closed;
+            }
+            sink(&text);
+            Delivery::Continue
+        })
+    }
+}
+
+impl HeadlessPtySession<StreamedOutput> {
+    /// Wait until the reader has delivered the last chunk. Cancel-safe.
+    pub async fn output_closed(&mut self) {
+        if let Some(closed) = &mut self.output.0 {
+            let _ = closed.await;
+            self.output.0 = None;
+        }
+    }
+}
+
+impl<O> HeadlessPtySession<O> {
+    /// Notify the foreground program that the visible terminal size has changed.
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<(), HeadlessPtyError> {
+        if cols == 0 || rows == 0 || cols > i16::MAX as u16 || rows > i16::MAX as u16 {
+            return Err(HeadlessPtyError::Resize(io::ErrorKind::InvalidInput.into()));
+        }
+        self.killer
+            .resize(cols, rows)
+            .map_err(HeadlessPtyError::Resize)
     }
 
     /// Types `bytes` (for example `"\x1b[B\r"`, Down then Enter), on the input thread: a child
@@ -149,7 +234,7 @@ impl HeadlessPtySession {
         }
     }
 
-    /// The child's exit, to wait on beside [`Self::next_event`]: a child can exit while its
+    /// The child's exit, to wait on beside the output reader. A child can exit while its
     /// terminal stays open (a process it left behind still holds it).
     pub fn take_exit(&mut self) -> ChildExit {
         ChildExit(self.exit_rx.take())
@@ -173,7 +258,7 @@ impl ChildExit {
     }
 }
 
-impl Drop for HeadlessPtySession {
+impl<O> Drop for HeadlessPtySession<O> {
     fn drop(&mut self) {
         self.terminate();
     }
@@ -202,15 +287,11 @@ where
     Ok(tx)
 }
 
-/// Reads the child's terminal on a thread of its own, never blocking on its reader, until it
-/// closes, or until the output waiting unread (`unread`, which the session lowers as it takes
-/// each chunk) passes `max_bytes`: then the reader is dropped first (so closing a ConPTY never
-/// waits on it) and `on_overflow` stops the child. The channel holds at most `max_bytes`.
+/// Drop the reader before stopping the child on overflow so closing a ConPTY
+/// never waits on the reader.
 fn spawn_output_reader<R>(
     mut reader: R,
-    events: mpsc::UnboundedSender<PtyEvent>,
-    unread: Arc<AtomicUsize>,
-    max_bytes: usize,
+    mut deliver: impl FnMut(Cow<'_, str>) -> Delivery + Send + 'static,
     on_overflow: impl FnOnce() + Send + 'static,
 ) -> io::Result<()>
 where
@@ -232,17 +313,14 @@ where
                 if text.is_empty() {
                     continue;
                 }
-                let waiting = unread
-                    .fetch_add(text.len(), Ordering::SeqCst)
-                    .saturating_add(text.len());
-                if waiting > max_bytes {
-                    drop(reader);
-                    on_overflow();
-                    let _ = events.send(PtyEvent::OutputOverflow { limit: max_bytes });
-                    return;
-                }
-                if events.send(PtyEvent::Output(text)).is_err() {
-                    break;
+                match deliver(text) {
+                    Delivery::Continue => {}
+                    Delivery::Closed => break,
+                    Delivery::Overflow => {
+                        drop(reader);
+                        on_overflow();
+                        return;
+                    }
                 }
             }
         })
@@ -251,7 +329,12 @@ where
 
 /// `chunk` appended to `pending` and decoded: invalid bytes become U+FFFD, and an incomplete
 /// character at the end stays in `pending` for the next chunk.
-fn decode_utf8(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
+fn decode_utf8<'a>(pending: &mut Vec<u8>, chunk: &'a [u8]) -> Cow<'a, str> {
+    if pending.is_empty()
+        && let Ok(text) = std::str::from_utf8(chunk)
+    {
+        return Cow::Borrowed(text);
+    }
     pending.extend_from_slice(chunk);
     let mut out = String::with_capacity(pending.len());
     let mut rest: &[u8] = pending;
@@ -281,9 +364,9 @@ fn decode_utf8(pending: &mut Vec<u8>, chunk: &[u8]) -> String {
             }
         }
     }
-    let keep = rest.to_vec();
-    *pending = keep;
-    out
+    let consumed = pending.len() - rest.len();
+    pending.drain(..consumed);
+    Cow::Owned(out)
 }
 
 /// `raw` terminal output as plain text: escape sequences (CSI, OSC) and other control characters

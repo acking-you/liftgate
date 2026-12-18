@@ -1,0 +1,21 @@
+[package]
+name = "liftgate-host-metrics"
+description = "On-demand, coalesced CPU, memory, disk and network sampling for the serving machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { workspace = true, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-kit = { workspace = true, features = ["std", "libc"] }
+sysinfo = { workspace = true, features = ["system", "network"] }
+
+[target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
+sysinfo = { workspace = true, features = ["system", "disk", "network"] }

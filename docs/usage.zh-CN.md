@@ -46,6 +46,10 @@ lg ui                            # Web 监控面板
 lg st                            # 网关健康、会话池、Token 统计
 lg m -i                          # 选择默认的 Antigravity 模型
 lg agy                           # agy 版本、登录、代理与空闲自动更新
+lg resources --live              # 查看当前主机 CPU、内存、磁盘和网络用量
+lg resources --live --remote sg --json
+lg terminal grant --minutes 10   # 在网关机器上授权操作终端，有效期十分钟
+lg terminal revoke               # 撤销授权并关闭相关终端
 lg remote add sg 192.0.2.7       # 首次通过 HTTPS 配对并选中
 lg cc --remote sg                # 仅本次启动选择 sg
 lg remote local                  # 切回本机，保留设备配对

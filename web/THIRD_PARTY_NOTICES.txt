@@ -11,6 +11,14 @@ Brand marks (src/lib/brands.ts):
 Brand names and marks belong to their owners and only identify each provider
 or client.
 
+Terminal (loaded on demand):
+
+- @xterm/xterm 6.0.0 and @xterm/addon-fit 0.11.0 (https://github.com/xtermjs/xterm.js).
+  MIT License, Copyright (c) 2017-2019, The xterm.js authors.
+  Copyright (c) 2014-2016, SourceLair Private Company (https://www.sourcelair.com).
+  Copyright (c) 2012-2013, Christopher Jeffrey (https://github.com/chjj/).
+  Copyright (c) 2019, The xterm.js authors (addon-fit).
+
 MIT License
 
 Permission is hereby granted, free of charge, to any person obtaining a copy

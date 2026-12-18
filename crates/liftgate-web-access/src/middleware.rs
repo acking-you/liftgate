@@ -311,8 +311,11 @@ impl Access {
         if let Some(key) = self.api_key.clone() {
             req.headers_mut().insert("x-api-key", key);
         }
-        req.extensions_mut()
-            .insert(VerifiedAccess { browser: !cli });
+        req.extensions_mut().insert(VerifiedAccess {
+            browser: !cli,
+            digest,
+            devices: Arc::clone(&self.devices),
+        });
         let mut response = next.run(req).await;
         response.headers_mut().remove(header::SET_COOKIE);
         if single(response.headers(), "content-type")

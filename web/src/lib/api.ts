@@ -1,5 +1,6 @@
 import { backfillReader, LiveUpdates, type UpdateWindow } from "@/lib/liveUpdates";
 import type { AssistantApi } from "@/types/assistant";
+import type { HostRequest } from "@/lib/host";
 import type {
   AutoUpdateChange,
   AutoUpdateTelemetrySummary,
@@ -152,6 +153,7 @@ export interface LauncherStorage {
 
 /** Everything the dashboard asks of a gateway; the dev-only demo backend implements it too. */
 export interface GatewayClient {
+  readonly host?: HostRequest;
   readonly assistant?: AssistantApi;
   /** True when the data is synthetic (dev demo mode). */
   readonly demo: boolean;
@@ -310,11 +312,19 @@ export class HttpGatewayClient implements GatewayClient {
   private readonly updates: LiveUpdates;
 
   readonly routing: RoutingApi;
+  readonly host?: HostRequest;
 
   constructor(baseUrl: string, apiKey: string) {
     this.base = baseUrl.trim().replace(/\/+$/, "");
     this.key = apiKey.trim();
     this.updates = new LiveUpdates(this.base);
+    // Only the UI served by this gateway may send an operator grant. Never send
+    // it to a manually selected third-party API origin or follow a redirect.
+    if (typeof window !== "undefined" && window.isSecureContext && (!this.base || this.base === window.location.origin)) {
+      this.host = (path, init) => this.request(`/api/host/${path}`, {
+        ...init, mode: "same-origin", redirect: "error", cache: "no-store",
+      });
+    }
     this.routing = new RoutingApi((path, init) => this.routingCall(path, init), this.routingStream);
   }
 
@@ -433,7 +443,7 @@ export class HttpGatewayClient implements GatewayClient {
 
   private async request<T>(
     path: string,
-    init?: { method?: string; body?: unknown; headers?: Record<string, string>; keepalive?: boolean; signal?: AbortSignal; cache?: RequestCache },
+    init?: { method?: string; body?: unknown; headers?: Record<string, string>; keepalive?: boolean; signal?: AbortSignal; cache?: RequestCache; mode?: RequestMode; redirect?: RequestRedirect },
   ): Promise<T> {
     const hasBody = init?.body !== undefined;
     const resp = await fetch(`${this.base}${path}`, {
@@ -443,6 +453,8 @@ export class HttpGatewayClient implements GatewayClient {
       keepalive: init?.keepalive,
       signal: init?.signal,
       cache: init?.cache,
+      mode: init?.mode,
+      redirect: init?.redirect,
     });
     if (!resp.ok) throw await failureOf(resp);
     return (await resp.json()) as T;

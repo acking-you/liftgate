@@ -7,6 +7,7 @@ import chat from "./chat";
 import common from "./common";
 import context from "./context";
 import infra from "./infra";
+import host from "./host";
 import live from "./live";
 import overview from "./overview";
 import providers from "./providers";
@@ -31,6 +32,7 @@ const zh = {
   context: context.zh,
   cache: cache.zh,
   infra: infra.zh,
+  host: host.zh,
   providers: providers.zh,
   proxies: proxies.zh,
   resources: resources.zh,
@@ -55,6 +57,7 @@ const en: Messages = {
   context: context.en,
   cache: cache.en,
   infra: infra.en,
+  host: host.en,
   providers: providers.en,
   proxies: proxies.en,
   resources: resources.en,

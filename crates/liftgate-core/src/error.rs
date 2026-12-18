@@ -319,10 +319,19 @@ pub enum CliError {
     WebAccess(#[from] liftgate_web_access::AccessError),
 
     #[error(transparent)]
+    TerminalAccess(#[from] liftgate_host_terminal::TerminalError),
+
+    #[error(transparent)]
     Resources(#[from] liftgate_resource_budget::BudgetError),
 
     #[error("edit resources on the gateway host, or in its signed-in dashboard")]
     RemoteResources,
+
+    #[error("use --live on its own, without a resource edit")]
+    LiveResourceEdit,
+
+    #[error(transparent)]
+    HostSample(#[from] liftgate_host_metrics::SampleError),
 
     #[error("cannot encode the resource report")]
     ResourceJson(#[source] serde_json::Error),

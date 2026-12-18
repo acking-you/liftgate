@@ -6,7 +6,12 @@
 use liftgate_api_catalog::{
     Body, Kind, Location, Method, Operation, ParamType, operations, topic, topics,
 };
+use serde::{
+    Deserializer as _,
+    de::{IgnoredAny, SeqAccess, Visitor},
+};
 use serde_json::{Map, Value, json};
+use std::num::NonZeroUsize;
 
 /// Protocol versions spoken, newest first.
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -128,9 +133,141 @@ pub fn parse_error() -> Value {
     error(Value::Null, PARSE_ERROR, "the body is not JSON")
 }
 
+#[derive(Debug)]
+pub enum DecodeError {
+    InvalidJson(serde_json::Error),
+    TooManyMessages,
+}
+
+pub enum Packet {
+    Single(Value),
+    Batch(Vec<Value>),
+}
+
+impl Packet {
+    #[must_use]
+    pub fn requests_tools(&self) -> bool {
+        let messages = match self {
+            Self::Single(message) => std::slice::from_ref(message),
+            Self::Batch(messages) => messages.as_slice(),
+        };
+        messages
+            .iter()
+            .any(|m| m.get("method").and_then(Value::as_str) == Some("tools/list"))
+    }
+}
+
+/// Validate the complete packet before running any command. A small byte budget
+/// alone can still accommodate thousands of tools/list or terminal calls.
+pub fn decode(input: &[u8], limit: NonZeroUsize) -> Result<Packet, DecodeError> {
+    if input.trim_ascii_start().starts_with(b"[") {
+        batch(input, limit.get()).map(Packet::Batch)
+    } else {
+        serde_json::from_slice(input)
+            .map(Packet::Single)
+            .map_err(DecodeError::InvalidJson)
+    }
+}
+
+fn batch<'de, T: serde::Deserialize<'de>>(
+    input: &'de [u8],
+    limit: usize,
+) -> Result<Vec<T>, DecodeError> {
+    struct Batch<'a, T> {
+        messages: &'a mut Vec<T>,
+        limit: usize,
+        exceeded: &'a mut bool,
+    }
+    impl<'de, T: serde::Deserialize<'de>> Visitor<'de> for Batch<'_, T> {
+        type Value = ();
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an array of JSON-RPC messages")
+        }
+        fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<(), S::Error> {
+            while self.messages.len() < self.limit {
+                let Some(message) = seq.next_element()? else {
+                    return Ok(());
+                };
+                self.messages.push(message);
+            }
+            if seq.next_element::<IgnoredAny>()?.is_some() {
+                *self.exceeded = true;
+                return Err(serde::de::Error::custom("too many MCP messages"));
+            }
+            Ok(())
+        }
+    }
+    let mut decoder = serde_json::Deserializer::from_slice(input);
+    let mut messages = Vec::new();
+    let mut exceeded = false;
+    let result = decoder.deserialize_seq(Batch {
+        messages: &mut messages,
+        limit,
+        exceeded: &mut exceeded,
+    });
+    if exceeded {
+        return Err(DecodeError::TooManyMessages);
+    }
+    result
+        .and_then(|()| decoder.end())
+        .map_err(DecodeError::InvalidJson)?;
+    Ok(messages)
+}
+
+/// Correlate transport failures with requests on stdio. Skip notifications and
+/// never deserialize tool arguments just to report a rejected HTTP batch.
+#[must_use]
+pub fn bridge_error(input: &[u8], text: &str) -> Option<Vec<u8>> {
+    #[derive(serde::Deserialize)]
+    struct Request<'a> {
+        #[serde(borrow)]
+        id: Option<&'a serde_json::value::RawValue>,
+        method: Option<IgnoredAny>,
+    }
+    let failure = |request: Request<'_>| {
+        request.method?;
+        let raw = request.id?.get();
+        if raw.starts_with(['[', '{']) {
+            return None;
+        }
+        Some(error(serde_json::from_str(raw).ok()?, -32000, text))
+    };
+    let reply = if input.trim_ascii_start().starts_with(b"[") {
+        // Bound error amplification independently of the remote gateway's settings.
+        match batch(input, 4096) {
+            Ok(requests) => {
+                let replies: Vec<_> = requests.into_iter().filter_map(failure).collect();
+                if replies.is_empty() {
+                    return None;
+                }
+                Value::Array(replies)
+            }
+            Err(_) => error(Value::Null, -32000, text),
+        }
+    } else {
+        failure(serde_json::from_slice(input).ok()?)?
+    };
+    serde_json::to_vec(&reply).ok()
+}
+
 /// Handles one JSON-RPC message.
 #[must_use]
 pub fn handle(message: &Value, version: &str) -> Outcome {
+    handle_visible(message, version, |op| {
+        !matches!(
+            op.tag,
+            liftgate_api_catalog::Tag::Host | liftgate_api_catalog::Tag::Terminal
+        )
+    })
+}
+
+/// Use the same caller policy for discovery and invocation, including direct calls by name.
+#[must_use]
+pub fn handle_visible(
+    message: &Value,
+    version: &str,
+    visible: impl Fn(&Operation) -> bool,
+) -> Outcome {
     let Some(obj) = message.as_object() else {
         return Outcome::Reply(error(
             Value::Null,
@@ -152,18 +289,18 @@ pub fn handle(message: &Value, version: &str) -> Outcome {
         // Notifications (`notifications/initialized`, `notifications/cancelled`, ...).
         return Outcome::Accepted;
     };
-    let params = obj.get("params").cloned().unwrap_or(Value::Null);
+    let params = obj.get("params").unwrap_or(&Value::Null);
     match method {
-        "initialize" => Outcome::Reply(reply(id, initialize(&params, version))),
+        "initialize" => Outcome::Reply(reply(id, initialize(params, version))),
         "ping" => Outcome::Reply(reply(id, json!({}))),
-        "tools/list" => Outcome::Reply(reply(id, json!({ "tools": tools() }))),
-        "tools/call" => call(id, &params),
+        "tools/list" => Outcome::Reply(reply(id, json!({ "tools": tools_matching(visible) }))),
+        "tools/call" => call(id, params, visible),
         "resources/list" => Outcome::Reply(reply(id, json!({ "resources": resources() }))),
         "resources/templates/list" => Outcome::Reply(reply(
             id,
             json!({ "resourceTemplates": resource_templates() }),
         )),
-        "resources/read" => read_resource(id, &params),
+        "resources/read" => read_resource(id, params),
         _ => Outcome::Reply(error(
             id,
             METHOD_NOT_FOUND,
@@ -221,7 +358,7 @@ pub fn tools_matching(visible: impl Fn(&Operation) -> bool) -> Vec<Value> {
                     "readOnlyHint": op.kind == Kind::Read,
                     "destructiveHint": op.destructive || matches!(op.kind, Kind::Commit | Kind::Immediate),
                     "idempotentHint": op.kind == Kind::Read,
-                    "openWorldHint": false,
+                    "openWorldHint": op.tag == liftgate_api_catalog::Tag::Terminal,
                 },
             })
         })
@@ -347,12 +484,12 @@ fn scalar(value: &Value, kind: ParamType) -> Option<String> {
     }
 }
 
-fn call(id: Value, params: &Value) -> Outcome {
+fn call(id: Value, params: &Value, visible: impl Fn(&Operation) -> bool) -> Outcome {
     let name = params
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(op) = liftgate_api_catalog::by_tool(name) else {
+    let Some(op) = liftgate_api_catalog::by_tool(name).filter(|op| visible(op)) else {
         return Outcome::Reply(error(id, INVALID_PARAMS, format!("unknown tool `{name}`")));
     };
     let mut args: Map<String, Value> = match params.get("arguments") {

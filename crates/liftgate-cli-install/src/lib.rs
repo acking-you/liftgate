@@ -162,7 +162,30 @@ pub struct Host {
     pub shell: Option<PathBuf>,
 }
 
+/// How to run the publisher's scripts in a freshly opened host terminal.
+/// Windows PTYs start cmd.exe, while the script plans use PowerShell syntax.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallTerminal {
+    Posix,
+    Cmd,
+    PowerShell,
+    Pwsh,
+}
+
 impl Host {
+    #[must_use]
+    pub fn install_terminal(&self) -> InstallTerminal {
+        if !cfg!(windows) {
+            return InstallTerminal::Posix;
+        }
+        match self.shell.as_deref().and_then(Path::file_stem) {
+            Some(name) if name.eq_ignore_ascii_case("pwsh") => InstallTerminal::Pwsh,
+            Some(_) => InstallTerminal::PowerShell,
+            None => InstallTerminal::Cmd,
+        }
+    }
+
     /// Looks on `PATH` and asks `node` for its version. Blocking.
     #[must_use]
     pub fn detect() -> Self {

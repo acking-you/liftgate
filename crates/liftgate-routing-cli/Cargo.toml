@@ -11,6 +11,8 @@ repository.workspace = true
 liftgate-api-catalog = { workspace = true }
 liftgate-cli-ui = { workspace = true }
 liftgate-core = { workspace = true }
+liftgate-host-terminal.workspace = true
+liftgate-mcp-gateway.workspace = true
 liftgate-route-graph = { workspace = true }
 liftgate-routing = { workspace = true }
 liftgate-server = { workspace = true }

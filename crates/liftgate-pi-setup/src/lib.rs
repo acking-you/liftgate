@@ -354,27 +354,35 @@ fn node_upgrade_command() -> &'static str {
         };
         on_this_system.is_some_and(|names| find_on_path(names).is_some())
     };
-    let home_nvm =
-        std::env::var_os("HOME").is_some_and(|home| Path::new(&home).join(".nvm").is_dir());
-    if set("NVM_DIR") || set("NVM_HOME") || home_nvm {
-        if cfg!(windows) {
-            "nvm install 22.19.0 && nvm use 22.19.0"
-        } else {
-            "nvm install 22 && nvm alias default 22"
-        }
-    } else if set("FNM_DIR") || has("fnm") {
+    // The operator PTY has no shell startup files. Load the manager and
+    // activate Node in this shell before the following npm command runs.
+    // Only static commands travel to the client. Paths stay in the shell.
+    let has_file = |var, file: &str| {
+        std::env::var_os(var).is_some_and(|dir| Path::new(&dir).join(file).is_file())
+    };
+    if cfg!(windows) && (set("NVM_HOME") || has("nvm")) {
+        "nvm install 22.19.0 && nvm use 22.19.0"
+    } else if cfg!(unix) && has_file("NVM_DIR", "nvm.sh") {
+        r#". "$NVM_DIR/nvm.sh" && nvm install 22 && nvm use 22 && nvm alias default 22"#
+    } else if cfg!(unix) && has_file("XDG_CONFIG_HOME", "nvm/nvm.sh") {
+        r#"export NVM_DIR="$XDG_CONFIG_HOME/nvm" && . "$NVM_DIR/nvm.sh" && nvm install 22 && nvm use 22 && nvm alias default 22"#
+    } else if cfg!(unix) && has_file("HOME", ".nvm/nvm.sh") {
+        r#"export NVM_DIR="$HOME/.nvm" && . "$NVM_DIR/nvm.sh" && nvm install 22 && nvm use 22 && nvm alias default 22"#
+    } else if cfg!(unix) && has("fnm") {
+        r#"eval "$(fnm env --shell bash)" && fnm install 22 && fnm default 22 && fnm use 22"#
+    } else if cfg!(windows) && (set("FNM_DIR") || has("fnm")) {
         "fnm install 22 && fnm default 22"
     } else if set("VOLTA_HOME") || has("volta") {
         "volta install node@22"
     } else if has("mise") {
         "mise use -g node@22"
     } else if cfg!(target_os = "macos") && has("brew") {
-        "brew install node@22"
+        r#"brew install node@22 && export PATH="$(brew --prefix node@22)/bin:$PATH""#
     } else if cfg!(windows) {
         "winget install OpenJS.NodeJS.LTS"
     } else if cfg!(target_os = "macos") {
-        "curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && nvm install 22"
+        r#"export NVM_DIR="${NVM_DIR:-$HOME/.nvm}" && mkdir -p "$NVM_DIR" && curl -fsSL https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.3/install.sh | bash && . "$NVM_DIR/nvm.sh" && nvm install 22 && nvm use 22"#
     } else {
-        "curl -fsSL https://fnm.vercel.app/install | bash && fnm install 22"
+        r#"export FNM_DIR="${FNM_DIR:-$HOME/.local/share/fnm}" && curl -fsSL https://fnm.vercel.app/install | bash -s -- --install-dir "$FNM_DIR" && export PATH="$FNM_DIR:$PATH" && eval "$(fnm env --shell bash)" && fnm install 22 && fnm default 22 && fnm use 22"#
     }
 }

@@ -11,14 +11,14 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::{Arc, Mutex, atomic::AtomicBool};
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::oneshot;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
     System::{
-        Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON},
+        Console::{COORD, ClosePseudoConsole, CreatePseudoConsole, HPCON, ResizePseudoConsole},
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
@@ -35,7 +35,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{HeadlessPtyConfig, HeadlessPtyError, HeadlessPtySession, PtyEvent};
+use super::{HeadlessPtyConfig, HeadlessPtyError, HeadlessPtySession};
 
 /// The pseudo console and the Job Object, until the child has exited.
 struct Handles {
@@ -49,6 +49,26 @@ pub(super) struct ChildKiller {
 }
 
 impl ChildKiller {
+    pub(super) fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        let handles = self
+            .handles
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let console = handles.as_ref().ok_or(io::ErrorKind::BrokenPipe)?.console;
+        let size = COORD {
+            X: i16::try_from(cols).map_err(|_| io::ErrorKind::InvalidInput)?,
+            Y: i16::try_from(rows).map_err(|_| io::ErrorKind::InvalidInput)?,
+        };
+        // SAFETY: the lock prevents the live console handle from closing during resize.
+        let hr = unsafe { ResizePseudoConsole(console, size) };
+        if hr < 0 {
+            return Err(io::Error::other(format!(
+                "ResizePseudoConsole HRESULT {hr:#x}"
+            )));
+        }
+        Ok(())
+    }
+
     /// Terminates the Job Object: the child and everything it started. Never closes the console,
     /// so it never waits on the output pipe.
     pub(super) fn kill_now(&self) {
@@ -151,9 +171,13 @@ fn command_line(cfg: &HeadlessPtyConfig) -> String {
 /// `env_remove`, plus `env_set`.
 fn environment_block(cfg: &HeadlessPtyConfig) -> Vec<u16> {
     let upper = |key: &OsStr| key.to_string_lossy().to_ascii_uppercase();
-    let mut vars: BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
-        .map(|(k, v)| (upper(&k), (k, v)))
-        .collect();
+    let mut vars: BTreeMap<String, (OsString, OsString)> = if cfg.inherit_env {
+        std::env::vars_os()
+            .map(|(k, v)| (upper(&k), (k, v)))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
     for key in &cfg.env_remove {
         vars.remove(&key.to_ascii_uppercase());
     }
@@ -163,7 +187,7 @@ fn environment_block(cfg: &HeadlessPtyConfig) -> Vec<u16> {
         ("GIT_PAGER", "cat"),
         ("NO_UPDATE_NOTIFIER", "1"),
     ];
-    for (k, v) in fixed {
+    for (k, v) in fixed.into_iter().filter(|_| cfg.inherit_env) {
         vars.insert(k.to_owned(), (k.into(), v.into()));
     }
     for (k, v) in &cfg.env_set {
@@ -214,7 +238,11 @@ fn job_for(process: HANDLE) -> isize {
     }
 }
 
-pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, HeadlessPtyError> {
+pub(super) fn spawn_pty<O>(
+    cfg: &HeadlessPtyConfig,
+    inbox: O,
+    deliver: impl FnMut(super::Cow<'_, str>) -> super::Delivery + Send + 'static,
+) -> Result<HeadlessPtySession<O>, HeadlessPtyError> {
     let mut console_in: HANDLE = std::ptr::null_mut();
     let mut input: HANDLE = std::ptr::null_mut();
     let mut output: HANDLE = std::ptr::null_mut();
@@ -238,8 +266,8 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
     }
 
     let size = COORD {
-        X: i16::try_from(cfg.cols.max(80)).unwrap_or(160),
-        Y: i16::try_from(cfg.rows.max(24)).unwrap_or(40),
+        X: i16::try_from(cfg.cols.max(1)).unwrap_or(160),
+        Y: i16::try_from(cfg.rows.max(1)).unwrap_or(40),
     };
     let mut console: HPCON = 0;
     // SAFETY: valid pipe handles and out-pointer.
@@ -343,17 +371,17 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
             source,
         });
     }
+    // SAFETY: CreateProcessW transferred both handles. The process handle must
+    // also be closed if the reader or waiter thread cannot start.
+    let process_handle = unsafe { OwnedHandle::from_raw_handle(process.hProcess) };
     // SAFETY: the thread handle is not used.
-    unsafe {
-        let _ = CloseHandle(process.hThread);
-    }
-    let job = job_for(process.hProcess);
+    unsafe { drop(OwnedHandle::from_raw_handle(process.hThread)) };
+    let job = job_for(process_handle.as_raw_handle());
     if job == 0 {
         let err = io::Error::last_os_error();
         // SAFETY: the process handle is open; the child is stopped before the console closes.
         unsafe {
-            let _ = TerminateProcess(process.hProcess, 1);
-            let _ = CloseHandle(process.hProcess);
+            let _ = TerminateProcess(process_handle.as_raw_handle(), 1);
         }
         close_console();
         return Err(HeadlessPtyError::AllocatePty(err));
@@ -362,41 +390,31 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
     let killer = Arc::new(ChildKiller {
         handles: Mutex::new(Some(Handles { console, job })),
     });
-    let (events_tx, events_rx) = mpsc::unbounded_channel::<PtyEvent>();
-    let unread = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (exit_tx, exit_rx) = oneshot::channel::<io::Result<i32>>();
     let overflow_killer = Arc::clone(&killer);
     let exit_killer = Arc::clone(&killer);
-    let process_handle = process.hProcess as isize;
-    let started = super::spawn_output_reader(
-        reader,
-        events_tx,
-        Arc::clone(&unread),
-        cfg.max_output_bytes.max(4096),
-        move || overflow_killer.kill_now(),
-    )
-    .and_then(|()| {
-        std::thread::Builder::new()
-            .name("pty-wait".to_owned())
-            .spawn(move || {
-                // SAFETY: the process handle stays open until this thread closes it.
-                let exited = unsafe {
-                    let handle = process_handle as HANDLE;
-                    let mut code: u32 = 1;
-                    let ok = WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0
-                        && GetExitCodeProcess(handle, &raw mut code) != 0;
-                    let _ = CloseHandle(handle);
-                    if ok {
-                        Ok(i32::try_from(code).unwrap_or(1))
-                    } else {
-                        Err(io::Error::last_os_error())
-                    }
-                };
-                exit_killer.close();
-                let _ = exit_tx.send(exited);
-            })
-            .map(drop)
-    });
+    let started = super::spawn_output_reader(reader, deliver, move || overflow_killer.kill_now())
+        .and_then(|()| {
+            std::thread::Builder::new()
+                .name("pty-wait".to_owned())
+                .spawn(move || {
+                    // SAFETY: this thread owns the handle throughout both calls.
+                    let exited = unsafe {
+                        let handle = process_handle.as_raw_handle();
+                        let mut code: u32 = 1;
+                        let ok = WaitForSingleObject(handle, INFINITE) == WAIT_OBJECT_0
+                            && GetExitCodeProcess(handle, &raw mut code) != 0;
+                        if ok {
+                            Ok(i32::try_from(code).unwrap_or(1))
+                        } else {
+                            Err(io::Error::last_os_error())
+                        }
+                    };
+                    exit_killer.close();
+                    let _ = exit_tx.send(exited);
+                })
+                .map(drop)
+        });
     let started = started.and_then(|()| super::spawn_input_writer(writer));
     let input = match started {
         Ok(input) => input,
@@ -412,8 +430,7 @@ pub(super) fn spawn_pty(cfg: &HeadlessPtyConfig) -> Result<HeadlessPtySession, H
 
     Ok(HeadlessPtySession {
         input: Mutex::new(Some(input)),
-        events_rx,
-        unread,
+        output: inbox,
         exit_rx: Some(exit_rx),
         stopped: AtomicBool::new(false),
         killer,
