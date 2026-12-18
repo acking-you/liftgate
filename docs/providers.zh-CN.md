@@ -28,6 +28,8 @@ lg provider show anthropic       # 能力、模型列表与 SDK 接入地址
 
 终端使用运行 Liftgate 的服务账号和终端环境。面板里的安装代理和进度提示仅用于本机的 **一键安装** 按钮。等命令执行完，点击 **返回并重新检测**，面板会关闭终端并重新检查 CLI，保留已填写的实例信息。终端不可用时仍可复制命令。
 
+在 Unix 上，Pi 的安装命令如果需要用 nvm 或 fnm 升级 Node，会先在终端内加载版本管理器，再执行 npm。网关进程保留原有的 `PATH`。如果重新检测仍然只找到旧版 Node，请把新版 Node 和 Pi 所在的目录加进服务的 `PATH`，再等网关空闲时重启。
+
 ## 添加第二个 Antigravity 登录
 
 ![Provider 页面的 Antigravity 实例，agy-2 正在处理请求（演示数据）。](assets/provider-instance-flow.png)

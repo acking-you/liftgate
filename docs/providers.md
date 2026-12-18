@@ -59,6 +59,11 @@ Wait for the command to finish, then select **Back and recheck**. Liftgate
 closes the shell, checks the CLI again and keeps your instance form open.
 You can also copy the command if the terminal is unavailable.
 
+On Unix, a Pi command that upgrades Node with nvm or fnm initializes the
+manager in the terminal before running npm. The running gateway keeps its own
+`PATH`. If rechecking still finds the old Node, update the service's `PATH`
+to include the new Node and Pi executables and restart it when idle.
+
 ## Add a second Antigravity login
 
 ![The Antigravity instances of the Providers page, agy-2 answering a request (demo data).](assets/provider-instance-flow.png)

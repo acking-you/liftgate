@@ -59,6 +59,15 @@ pub(super) fn spawn(size: Size, output: watch::Sender<Output>) -> Result<Shell, 
         "LC_CTYPE",
         "TZ",
         "TMPDIR",
+        // Paths used by the CLI setup commands in the clean service shell.
+        "NVM_DIR",
+        "XDG_CONFIG_HOME",
+        "FNM_DIR",
+        "VOLTA_HOME",
+        #[cfg(windows)]
+        "NVM_HOME",
+        #[cfg(windows)]
+        "NVM_SYMLINK",
         #[cfg(windows)]
         "SystemRoot",
         #[cfg(windows)]
