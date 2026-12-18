@@ -41,6 +41,7 @@ fn seed_ephemeral_codex_home_preserves_source_dir_and_never_copies_chatgpt_oauth
     // Ephemeral CODEX_HOME gets isolated API-key config/auth and never leaks ChatGPT OAuth.
     let merged = fs::read_to_string(ephemeral_home.join("config.toml")).unwrap();
     assert!(merged.contains("model_provider = \"agy\""));
+    assert!(merged.contains("web_search = \"live\""));
     assert!(merged.contains("model = \"gemini-4-carbon-high\""));
     assert!(merged.contains("cli_auth_credentials_store = \"file\""));
     assert!(merged.contains("forced_login_method = \"api\""));
@@ -105,7 +106,9 @@ enabled = true
         assert!(!prefs.contains(excluded));
     }
     let example = "Use this TOML example\n[features]\ncode_mode = false\n[model_providers.agy]\nname = \"Demo\"\n";
-    let source = format!("developer_instructions = \"\"\"\n{example}\"\"\"\n{original_config}");
+    let source = format!(
+        "web_search = 'disabled'\ndeveloper_instructions = \"\"\"\n{example}\"\"\"\n{original_config}"
+    );
     fs::write(fake_user_codex.join("config.toml"), &source).unwrap();
     let settings = liftgate_codex_home::DesktopConfig {
         gateway_base_url: "http://127.0.0.1:8787",
@@ -120,6 +123,7 @@ enabled = true
         .unwrap();
     let restored = fs::read_to_string(ephemeral_home.join("config.toml")).unwrap();
     assert!(restored.contains(example));
+    assert!(restored.contains("web_search = \"disabled\""));
     assert!(restored.contains("[plugins.\"computer-use@openai-bundled\"]\nenabled = true"));
     assert!(!restored.contains("test.app"));
     assert_eq!(

@@ -48,7 +48,7 @@ const ROUTE: &str = "http://127.0.0.1:9999/p/route:team";
 #[test]
 fn threads_share_history_while_endpoints_and_logins_stay_the_gateways() {
     let fx = Fixture::new();
-    let user = "model_provider = 'third-party'\nprofile = 'work'\n\
+    let user = "model_provider = 'third-party'\nprofile = 'work'\nweb_search = 'cached'\n\
         [model_providers.third-party]\nname = 'Personal'\nbase_url = 'https://example.invalid/v1'\n\
         [profiles.work]\nmodel_provider = 'openai'\nmodel_reasoning_effort = 'low'\n";
     fs::write(fx.native.join("config.toml"), user).unwrap();
@@ -62,6 +62,7 @@ fn threads_share_history_while_endpoints_and_logins_stay_the_gateways() {
     let home = fx.prepare(ROUTE, "fixture-key", Some("team"));
     let defaults = config(&home.home.join("config.toml"));
     assert_eq!(defaults["model_provider"].as_str(), Some("agy"));
+    assert_eq!(defaults["web_search"].as_str(), Some("cached"));
     assert_eq!(
         defaults["openai_base_url"].as_str(),
         Some("http://127.0.0.1:9999/p/route:team/v1")

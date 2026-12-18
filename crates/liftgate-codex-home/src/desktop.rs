@@ -122,7 +122,6 @@ impl DesktopConfig<'_> {
             Value::from(self.catalog_path.to_string_lossy().replace('\\', "/")),
         );
         config.insert("check_for_update_on_startup".into(), Value::Boolean(false));
-        config.insert("web_search".into(), Value::from("live"));
         // "never" can reject desktop MCP requests that require a decision.
         // Retain the user's approval policy regardless of the sandbox option.
         if !self.no_bypass {

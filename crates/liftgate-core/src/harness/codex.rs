@@ -236,7 +236,6 @@ pub(super) async fn build_codex_invocation(
         push_cfg(&mut full_args, format!("model={toml_primary}"));
     }
     push_cfg(&mut full_args, format!("model_catalog_json={toml_catalog}"));
-    push_cfg(&mut full_args, "web_search='live'".to_owned());
     if !has_explicit_codex_config_key(&args.passthrough_args, CODEX_STREAM_IDLE_TIMEOUT_KEY) {
         push_cfg(
             &mut full_args,

@@ -307,6 +307,22 @@ fn strip_provider_settings(config: &mut Table) {
 /// configuration does not set.
 fn gateway_config(mut config: Table, previous: Table, base_v1: &str) -> Table {
     strip_provider_settings(&mut config);
+    // Codex's implicit cached search is unavailable on many gateway routes.
+    // Keep Liftgate's live default in the generated home, below explicit
+    // settings, profile overrides and CLI flags in Codex's precedence order.
+    let has_search_feature = config
+        .get("features")
+        .and_then(Value::as_table)
+        .is_some_and(|flags| {
+            ["web_search", "web_search_cached", "web_search_request"]
+                .iter()
+                .any(|name| flags.contains_key(*name))
+        });
+    if !has_search_feature {
+        config
+            .entry("web_search")
+            .or_insert_with(|| Value::from("live"));
+    }
     for (name, recorded) in previous {
         if !CODEX_RECORDED_TABLES.contains(&name.as_str()) {
             continue;

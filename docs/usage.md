@@ -316,6 +316,8 @@ lg wb -P openai --restart                   # quit a running WorkBuddy, then sta
 
 - Choose None for an unkeyed loopback gateway. For a keyed gateway, choose Environment Variable and enter the name `AGY_GATEWAY_API_KEY`. The process starting the App needs that variable. Keep secrets out of URLs, command arguments and TOML. For paired HTTPS remotes, use the launcher below. The machine sign-in key cannot serve as an inference API key.
 - If the picker still shows built-in models, put the printed `model_catalog_json` line at the top level of the active Codex config, before any table. This static catalog affects the entire profile, including other providers. Rerun the command when models change and restart the App. Remove the line or restore its old value to undo the change. The command writes the catalog under Liftgate's state directory and leaves your Codex config untouched.
+- Codex [defaults to cached web search](https://developers.openai.com/codex/config-basic/#web-search) and can send this tool even on a plain text turn. For a route without cached search, such as Antigravity, set `web_search = "disabled"` at the top of `config.toml`. Choose `"live"` only if you want live searches. Other profiles using the same file can inherit this setting. The built-in browser and Computer Use are separate desktop tools.
+- In a managed home, `lg cxa` and `lg cx` keep your explicit search setting. Liftgate uses its existing live-search default when the source has no search preference. A gateway that cannot honor cached search rejects the request before starting inference.
 
 **Open Liftgate beside your signed-in App.** Start in a project directory with any of these commands.
 
