@@ -49,6 +49,7 @@ pub(super) fn spawn(size: Size, output: watch::Sender<Output>) -> Result<Shell, 
     config.cols = size.cols;
     config.rows = size.rows;
     config.inherit_env = false;
+    config.job_control = true;
     for name in [
         "HOME",
         "USER",
@@ -181,6 +182,12 @@ impl Worker {
         };
         self.commands.close();
         while self.commands.try_recv().is_ok() {}
+        if matches!(end, End::Closed) {
+            child.terminate();
+            // Let the OS waiter finish session cleanup before acknowledging
+            // DELETE or releasing this terminal's slot.
+            let _ = time::timeout(Duration::from_millis(500), exit.code()).await;
+        }
         drop(child);
         if matches!(end, End::Closed) {
             self.forget();

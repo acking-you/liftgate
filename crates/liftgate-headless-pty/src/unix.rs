@@ -1,21 +1,29 @@
 //! `openpty`: the child leads a session of its own with the terminal's far end as its
-//! controlling terminal, so it is stopped as one process group.
+//! controlling terminal. An interactive shell can manage several job groups.
 
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use tokio::sync::oneshot;
 
 use super::{HeadlessPtyConfig, HeadlessPtyError, HeadlessPtySession};
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+#[path = "jobs.rs"]
+mod jobs;
+
 /// Stops the child's process group.
 pub(super) struct ChildKiller {
     pgid: libc::pid_t,
     control: OwnedFd,
+    finished: AtomicBool,
 }
 
 impl ChildKiller {
@@ -24,7 +32,7 @@ impl ChildKiller {
     }
 
     pub(super) fn kill_now(&self) {
-        if self.pgid > 0 {
+        if self.pgid > 0 && !self.finished.load(Ordering::Acquire) {
             // An interactive shell gives the foreground job its own process group. It
             // still belongs to this private controlling terminal.
             // SAFETY: the master stays open while we read its foreground group.
@@ -152,9 +160,13 @@ pub(super) fn spawn_pty<O>(
     let killer = Arc::new(ChildKiller {
         control,
         pgid: libc::pid_t::try_from(child.id()).unwrap_or(0),
+        finished: AtomicBool::new(false),
     });
     let (exit_tx, exit_rx) = oneshot::channel::<io::Result<i32>>();
     let overflow_killer = Arc::clone(&killer);
+    let exit_killer = Arc::clone(&killer);
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+    let job_control = cfg.job_control;
     let started = super::spawn_output_reader(File::from(master), deliver, move || {
         overflow_killer.kill_now()
     })
@@ -162,6 +174,10 @@ pub(super) fn spawn_pty<O>(
         std::thread::Builder::new()
             .name("pty-wait".to_owned())
             .spawn(move || {
+                #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+                if job_control && jobs::wait_and_stop_jobs(exit_killer.pgid) {
+                    exit_killer.finished.store(true, Ordering::Release);
+                }
                 let exited = child.wait().map(|status| status.code().unwrap_or(1));
                 let _ = exit_tx.send(exited);
             })

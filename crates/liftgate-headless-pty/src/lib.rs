@@ -54,6 +54,9 @@ pub struct HeadlessPtyConfig {
     /// Login tools need the caller's environment. A service shell must opt out and
     /// explicitly supply its own environment.
     pub inherit_env: bool,
+    /// The program is an interactive shell that creates process groups for jobs.
+    /// Reap jobs still in its private session even on normal shell exit.
+    pub job_control: bool,
     pub env_set: Vec<(String, String)>,
     pub env_remove: Vec<String>,
     pub cols: u16,
@@ -69,6 +72,7 @@ impl HeadlessPtyConfig {
             args,
             cwd,
             inherit_env: true,
+            job_control: false,
             env_set: Vec::new(),
             env_remove: Vec::new(),
             cols: 160,

@@ -185,7 +185,8 @@ See [resource settings](resources.md) for units and defaults.
 
 Open **Host** on the dashboard served by the gateway. CPU, RAM, swap, disk
 throughput and network rates describe that machine. The panels share a sample
-with REST and MCP callers. The first observation has no rates. The page keeps
+with REST and MCP callers. The first observation has no rates. A new disk or
+network interface starts contributing after two readings. The page keeps
 up to 60 samples, pauses in the background and drops them when you leave.
 For a single reading, run `lg resources --live`. It follows the selected
 gateway. Use `--remote sg` to pick a saved gateway or `--remote local` for
@@ -206,7 +207,8 @@ start independent processes and modify files. Revocation cannot undo those
 actions. Linux and macOS use an interactive Bash without startup files (or sh
 if Bash is unavailable). Windows uses cmd.exe with AutoRun disabled.
 
-Use **Close terminal** before leaving. The browser also requests closure on
+Use **Close terminal** before leaving. Closing a shell also stops ordinary
+background jobs in its private session. The browser requests closure on
 navigation. A lost connection expires after the [idle timeout](resources.md).
 Run `lg terminal revoke` on the host to stop all granted sessions. Active shells
 recheck the grant and the signed-in device every second, before handling input
