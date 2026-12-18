@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [0.3.40] - 2026-12-18
+
+### Added
+
+- Open **Host** in the dashboard or run `lg resources --live` to see CPU, memory, swap, disk and network activity. Select a paired machine with `--remote NAME`. Concurrent viewers share samples and polling stops when nobody is watching.
+- Open an [interactive terminal](https://github.com/acking-you/liftgate/blob/v0.3.40/docs/remote.md#host-monitor-and-terminal) in the dashboard. Run `lg terminal grant` in a trusted terminal on the gateway machine first. The temporary grant gives the shell the **full permissions of the gateway service account**. A dashboard login alone cannot open a shell. Use `lg terminal revoke` to close access or set `terminal_sessions` to zero to disable it.
+- [REST and MCP](https://github.com/acking-you/liftgate/blob/v0.3.40/docs/api.md#host-operations) expose the same host metrics and five terminal operations. A dedicated `lg mcp` bridge can use a private `--terminal-key-file`. Ordinary agent launches receive no terminal grant.
+- When a provider needs Grok Build, Codex, CodeBuddy Code, Pi or Oh My Pi, **Open in terminal** fills in an editable installation command. Press Enter to run it. **Back and recheck** keeps the instance form and checks the installation again.
+
+### Changed
+
+- Terminal output uses a rolling buffer. A slow viewer sees how many bytes were skipped and the command keeps running. Authorization is checked again before processing input and returning output.
+- MCP batches return results in order without buffering the whole response. The [resource setting](https://github.com/acking-you/liftgate/blob/v0.3.40/docs/resources.md) `channel_capacity` limits messages per batch. Larger batches return HTTP 413 before executing any calls. The stdio bridge stops on input lines over 8 MiB.
+
+### Fixed
+
+- CLI and HTTP providers now honor each turn's tool choice, including required, named and disabled tools. The gateway resolves current tool aliases at dispatch and reuses prompt buffers across turns.
+
 ## [0.3.39] - 2026-12-18
 
 ### Fixed
