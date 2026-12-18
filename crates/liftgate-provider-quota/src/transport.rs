@@ -14,6 +14,7 @@ use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use liftgate_agy_home::AgyHome;
+use liftgate_executable_path::is_executable_file;
 use liftgate_provider_stateful::{
     job::{ProcessGroupGuard, configure_command_group},
     stdio_rpc::{StatefulRpcError, StdioRpcPeer},
@@ -62,24 +63,34 @@ pub(crate) async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<Path
     let lookup = tokio::task::spawn_blocking(move || {
         // Held until the search is over, even when its caller gave up.
         let _permit = permit;
-        if explicit {
+        let candidate = if explicit {
             if cfg!(windows) && name.extension().is_none() {
                 let exe = name.with_extension("exe");
-                if exe.is_file() {
-                    return Some(exe);
+                if is_executable_file(&exe) {
+                    return Ok(exe);
                 }
             }
-            return name.is_file().then_some(name);
+            name
+        } else {
+            search
+                .and_then(|search| find_on_path(&name, &search, cfg!(windows)))
+                .or_else(|| installed_at.into_iter().find(|file| file.is_file()))
+                .ok_or(io::ErrorKind::NotFound)?
+        };
+        // Keep the first matching file. Never switch accounts by silently
+        // falling through to another installation after a permission change.
+        if is_executable_file(&candidate) {
+            Ok(candidate)
+        } else if candidate.is_file() {
+            Err(io::ErrorKind::PermissionDenied)
+        } else {
+            Err(io::ErrorKind::NotFound)
         }
-        search
-            .and_then(|search| find_on_path(&name, &search, cfg!(windows)))
-            .or_else(|| installed_at.into_iter().find(|file| file.is_file()))
     });
     match timeout_at(deadline, lookup).await {
-        Ok(Ok(Some(found))) => Ok(found),
-        Ok(Ok(None)) => Err(QuotaError::Spawn {
+        Ok(Ok(result)) => result.map_err(|kind| QuotaError::Spawn {
             program: probe.program.display().to_string(),
-            source: io::Error::from(io::ErrorKind::NotFound),
+            source: io::Error::from(kind),
         }),
         Ok(Err(join)) => Err(QuotaError::Io(io::Error::other(join))),
         Err(_elapsed) => Err(timed_out()),

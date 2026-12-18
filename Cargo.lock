@@ -1716,6 +1716,7 @@ name = "liftgate-provider-quota"
 version = "0.3.40"
 dependencies = [
  "liftgate-agy-home",
+ "liftgate-executable-path",
  "liftgate-provider-stateful",
  "liftgate-resource-budget",
  "liftgate-types",
