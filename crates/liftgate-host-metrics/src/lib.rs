@@ -5,6 +5,7 @@
 mod mac_disk;
 
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -45,8 +46,51 @@ pub struct Sample {
     pub network_tx_bps: Option<u64>,
 }
 
-fn add((a, b): (u64, u64), (c, d): (u64, u64)) -> (u64, u64) {
-    (a.saturating_add(c), b.saturating_add(d))
+struct Device {
+    totals: [u64; 2],
+    seen: bool,
+}
+
+/// Subtract before summing. Hot-plug, removal and counter reset must not
+/// contribute any historical traffic or mask another device's activity.
+#[derive(Default)]
+struct Devices {
+    previous: HashMap<Box<[u8]>, Device>,
+    delta: [Option<u64>; 2],
+}
+
+impl Devices {
+    fn observe(&mut self, key: &[u8], totals: [u64; 2]) {
+        let current = Device { totals, seen: true };
+        let Some(device) = self.previous.get_mut(key) else {
+            self.previous.insert(key.into(), current);
+            return;
+        };
+        if device.seen {
+            return;
+        }
+        for ((sum, prior), total) in self.delta.iter_mut().zip(device.totals).zip(totals) {
+            if let Some(increase) = total.checked_sub(prior) {
+                *sum = Some(sum.unwrap_or(0).saturating_add(increase));
+            }
+        }
+        *device = current;
+    }
+
+    fn finish(&mut self, elapsed: Option<Duration>) -> [Option<u64>; 2] {
+        self.previous
+            .retain(|_, device| std::mem::take(&mut device.seen));
+        std::mem::take(&mut self.delta).map(|delta| {
+            let scaled = u128::from(delta?) * 1_000_000_000;
+            u64::try_from(scaled.checked_div(elapsed?.as_nanos())?).ok()
+        })
+    }
+}
+
+#[derive(Default)]
+struct Traffic {
+    disks: Devices,
+    networks: Devices,
 }
 
 struct Observation {
@@ -57,29 +101,13 @@ struct Observation {
     available: u64,
     swap: u64,
     swap_free: u64,
-    disk: Option<(u64, u64)>,
-    network: Option<(u64, u64)>,
-}
-
-fn rates(
-    current: Option<(u64, u64)>,
-    last: Option<(u64, u64)>,
-    elapsed: Duration,
-) -> (Option<u64>, Option<u64>) {
-    let Some(((a, b), (c, d))) = current.zip(last) else {
-        return (None, None);
-    };
-    let per_second = |delta: Option<u64>| {
-        let scaled = u128::from(delta?) * 1_000_000_000;
-        u64::try_from(scaled.checked_div(elapsed.as_nanos())?).ok()
-    };
-    (per_second(a.checked_sub(c)), per_second(b.checked_sub(d)))
 }
 
 #[derive(Default)]
 struct Cache {
     counters: platform::Counters,
-    last: Option<(Instant, Observation, Sample)>,
+    traffic: Traffic,
+    last: Option<(Instant, Sample)>,
 }
 
 #[derive(Clone)]
@@ -102,28 +130,26 @@ impl HostMetrics {
     pub async fn sample(&self) -> Result<Sample, SampleError> {
         let mut cache = Arc::clone(&self.cache).lock_owned().await;
         let interval = self.interval;
-        if let Some((when, _, value)) = &cache.last
+        if let Some((when, value)) = &cache.last
             && when.elapsed() < interval
         {
             return Ok(*value);
         }
         tokio::task::spawn_blocking(move || {
-            let current = cache.counters.read()?;
+            let Cache {
+                counters,
+                traffic,
+                last,
+            } = &mut *cache;
+            let current = counters.read(traffic)?;
             let now = Instant::now();
-            let elapsed = cache
-                .last
-                .as_ref()
-                .map_or(Duration::ZERO, |(at, _, _)| now.duration_since(*at));
             // A newly opened tab shouldn't show an average since yesterday's visit.
-            let previous = cache
-                .last
+            let elapsed = last
                 .as_ref()
-                .filter(|_| elapsed <= interval * 4)
-                .map(|(_, v, _)| v);
-            let (disk_read_bps, disk_write_bps) =
-                rates(current.disk, previous.and_then(|v| v.disk), elapsed);
-            let (network_rx_bps, network_tx_bps) =
-                rates(current.network, previous.and_then(|v| v.network), elapsed);
+                .map(|(at, _)| now.duration_since(*at))
+                .filter(|d| *d <= interval * 4);
+            let [disk_read_bps, disk_write_bps] = traffic.disks.finish(elapsed);
+            let [network_rx_bps, network_tx_bps] = traffic.networks.finish(elapsed);
             let value = Sample {
                 timestamp_ms: millis(
                     SystemTime::now()
@@ -133,7 +159,7 @@ impl HostMetrics {
                 interval_ms: millis(interval),
                 uptime_secs: current.uptime,
                 logical_cpus: current.cpus,
-                cpu_percent: previous
+                cpu_percent: elapsed
                     .and(current.cpu)
                     .filter(|v| v.is_finite())
                     .map(|v| v.clamp(0., 100.)),
@@ -146,7 +172,7 @@ impl HostMetrics {
                 network_rx_bps,
                 network_tx_bps,
             };
-            cache.last = Some((now, current, value));
+            *last = Some((now, value));
             Ok(value)
         })
         .await?

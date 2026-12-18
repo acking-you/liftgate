@@ -199,7 +199,9 @@ addition to the authentication method for that listener.
 for used memory. Swap has `swap_used_bytes` and `swap_total_bytes`.
 `disk_read_bps`, `disk_write_bps`, `network_rx_bps` and `network_tx_bps`
 are bytes per second over monotonic time. Rates can be null on first read,
-after a long gap or when counters are unavailable or reset. These numbers
+after a long gap or when counters are unavailable or reset. The sampler adds
+per-device changes. A newly visible disk or interface needs two readings before
+it contributes to the rate. An unplugged device contributes nothing. These numbers
 describe the host visible to the service, independent of the gateway's resource limits.
 
 A read returns `{data, next, dropped_bytes, end}` with up to 16 KiB of UTF-8

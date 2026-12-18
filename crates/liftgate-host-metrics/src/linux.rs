@@ -1,7 +1,7 @@
 //! Read aggregate counters directly. No task walk, external process, or background monitor.
 use std::{fs::File, io::Read as _, path::Path};
 
-use super::{Observation, SampleError, add};
+use super::{Observation, SampleError, Traffic};
 
 #[derive(Default)]
 pub(super) struct Counters {
@@ -10,7 +10,7 @@ pub(super) struct Counters {
 }
 
 impl Counters {
-    pub(super) fn read(&mut self) -> Result<Observation, SampleError> {
+    pub(super) fn read(&mut self, traffic: &mut Traffic) -> Result<Observation, SampleError> {
         let mem = self
             .read_proc("/proc/meminfo")
             .ok_or(SampleError::Unavailable)?;
@@ -50,12 +50,16 @@ impl Counters {
         let uptime = self
             .read_proc("/proc/uptime")
             .and_then(|v| v.split_once('.')?.0.parse().ok());
-        let disk = self
-            .read_proc("/proc/diskstats")
-            .and_then(|v| v.lines().filter_map(disk_bytes).reduce(add));
-        let network = self
-            .read_proc("/proc/net/dev")
-            .and_then(|v| v.lines().filter_map(network_bytes).reduce(add));
+        if let Some(stats) = self.read_proc("/proc/diskstats") {
+            for (disk, bytes) in stats.lines().filter_map(disk_bytes) {
+                traffic.disks.observe(disk.as_bytes(), bytes);
+            }
+        }
+        if let Some(stats) = self.read_proc("/proc/net/dev") {
+            for (interface, bytes) in stats.lines().filter_map(network_bytes) {
+                traffic.networks.observe(interface.as_bytes(), bytes);
+            }
+        }
         Ok(Observation {
             uptime,
             cpus,
@@ -64,8 +68,6 @@ impl Counters {
             available,
             swap,
             swap_free,
-            disk,
-            network,
         })
     }
 
@@ -93,7 +95,7 @@ fn cpu_ticks(line: &str) -> Option<(u64, u64)> {
     Some((total, idle))
 }
 
-fn disk_bytes(line: &str) -> Option<(u64, u64)> {
+fn disk_bytes(line: &str) -> Option<(&str, [u64; 2])> {
     let mut fields = line.split_ascii_whitespace();
     let device = fields.nth(2)?;
     // Partitions and stacked devices (dm, md, loop) would double count the same IO.
@@ -103,14 +105,18 @@ fn disk_bytes(line: &str) -> Option<(u64, u64)> {
     // Linux diskstats counts 512-byte sectors even on 4K devices.
     let read = fields.nth(2)?.parse::<u64>().ok()?.checked_mul(512)?;
     let write = fields.nth(3)?.parse::<u64>().ok()?.checked_mul(512)?;
-    Some((read, write))
+    Some((device, [read, write]))
 }
 
-fn network_bytes(line: &str) -> Option<(u64, u64)> {
+fn network_bytes(line: &str) -> Option<(&str, [u64; 2])> {
     let (name, counters) = line.rsplit_once(':')?;
-    if name.trim() == "lo" {
+    let name = name.trim();
+    if name == "lo" || name.is_empty() {
         return None;
     }
     let mut fields = counters.split_ascii_whitespace();
-    Some((fields.next()?.parse().ok()?, fields.nth(7)?.parse().ok()?))
+    Some((
+        name,
+        [fields.next()?.parse().ok()?, fields.nth(7)?.parse().ok()?],
+    ))
 }

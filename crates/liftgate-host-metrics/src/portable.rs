@@ -3,7 +3,7 @@
 use sysinfo::{DiskRefreshKind, Disks};
 use sysinfo::{Networks, System};
 
-use super::{Observation, SampleError, add};
+use super::{Observation, SampleError, Traffic};
 
 #[derive(Default)]
 pub(super) struct Counters {
@@ -14,7 +14,7 @@ pub(super) struct Counters {
 }
 
 impl Counters {
-    pub(super) fn read(&mut self) -> Result<Observation, SampleError> {
+    pub(super) fn read(&mut self, traffic: &mut Traffic) -> Result<Observation, SampleError> {
         if self.system.is_none() {
             self.system = System::new().ok();
             #[cfg(not(target_os = "macos"))]
@@ -30,30 +30,34 @@ impl Counters {
             return Err(SampleError::Unavailable);
         }
         #[cfg(target_os = "macos")]
-        let disk = super::mac_disk::totals();
+        super::mac_disk::observe(&mut traffic.disks);
         #[cfg(not(target_os = "macos"))]
-        let disk = self.disks.as_mut().and_then(|disks| {
+        if let Some(disks) = &mut self.disks {
             disks.refresh_specifics(true, DiskRefreshKind::nothing().with_io_usage());
-            disks
-                .iter()
-                .map(|d| {
-                    let io = d.usage();
-                    (io.total_read_bytes, io.total_written_bytes)
-                })
-                .reduce(add)
-        });
-        let network = self.networks.as_mut().and_then(|networks| {
+            for disk in disks.iter() {
+                let usage = disk.usage();
+                let id = disk.id().map(u64::to_ne_bytes);
+                let key = id.as_ref().map_or_else(
+                    || disk.mount_point().as_os_str().as_encoded_bytes(),
+                    <[u8; 8]>::as_slice,
+                );
+                traffic
+                    .disks
+                    .observe(key, [usage.total_read_bytes, usage.total_written_bytes]);
+            }
+        }
+        if let Some(networks) = &mut self.networks {
             networks.refresh(true);
-            networks
-                .iter()
-                .filter(|(name, _)| {
-                    let name = name.to_string_lossy();
-                    !matches!(name.as_ref(), "lo" | "lo0")
-                        && !name.starts_with("Loopback Pseudo-Interface")
-                })
-                .map(|(_, n)| (n.total_received(), n.total_transmitted()))
-                .reduce(add)
-        });
+            for (name, network) in networks.iter() {
+                let key = name.as_encoded_bytes();
+                if !matches!(key, b"lo" | b"lo0") && !key.starts_with(b"Loopback Pseudo-Interface")
+                {
+                    traffic
+                        .networks
+                        .observe(key, [network.total_received(), network.total_transmitted()]);
+                }
+            }
+        }
         Ok(Observation {
             uptime: System::uptime().ok(),
             cpus: system.cpus().len(),
@@ -62,8 +66,6 @@ impl Counters {
             available: system.available_memory(),
             swap: system.total_swap(),
             swap_free: system.free_swap(),
-            disk,
-            network,
         })
     }
 }
