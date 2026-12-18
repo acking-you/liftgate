@@ -419,17 +419,9 @@ async fn snapshot_burst_preserves_clears_and_drains_the_final_turn()
 -> Result<(), Box<dyn std::error::Error>> {
     use liftgate_resumable_sessions::ResumableSessionLedger;
     use liftgate_server::{scheduler::SnapshotWorker, telemetry::CacheTelemetryConfig};
-    use std::{fs, path::PathBuf, time::Duration};
+    use std::{fs, time::Duration};
 
-    struct TestDir(PathBuf);
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    let dir = TestDir(std::env::temp_dir().join(format!("lg-burst-{}", uuid::Uuid::new_v4())));
-    fs::create_dir(&dir.0)?;
+    let dir = TestDir::new()?;
     let sessions = dir.0.join("resumable-sessions.json");
     let cache = dir.0.join("cache-telemetry.json");
     let scripts = (0..4)

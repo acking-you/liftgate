@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
-use liftgate_types::session_key::{TruncationSpillSink, format_content_addressed_spill_filename};
+use liftgate_types::session_key::{
+    SpillReaderName, TruncationSpillSink, format_content_addressed_spill_filename,
+};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -107,6 +109,7 @@ pub struct SpillStore {
     max_files: usize,
     max_total_bytes: u64,
     observer: Option<OnSpill>,
+    reader_name: SpillReaderName,
 }
 
 impl SpillStore {
@@ -117,6 +120,7 @@ impl SpillStore {
             max_files: DEFAULT_MAX_SPILL_FILES,
             max_total_bytes: DEFAULT_MAX_SPILL_TOTAL_BYTES,
             observer: None,
+            reader_name: SpillReaderName::default(),
         }
     }
 
@@ -127,7 +131,15 @@ impl SpillStore {
             max_files: max_files.max(1),
             max_total_bytes: max_total_bytes.max(1024),
             observer: None,
+            reader_name: SpillReaderName::default(),
         }
+    }
+
+    /// Keep the initial truncation marker and subsequent page hints consistent.
+    #[must_use]
+    pub const fn with_reader_name(mut self, name: SpillReaderName) -> Self {
+        self.reader_name = name;
+        self
     }
 
     /// Reports each spill, including deduplicated writes and failed saves.
@@ -300,7 +312,8 @@ impl SpillStore {
         } else {
             file_name
         };
-        Self::read_slice_from(
+        Self::read_page(
+            self.reader_name.as_str(),
             io::BufReader::with_capacity(64 * 1024, file),
             display,
             start_line,
@@ -311,6 +324,26 @@ impl SpillStore {
     }
 
     pub fn read_slice_from(
+        reader: impl io::BufRead,
+        file_name: &str,
+        start_line: usize,
+        byte_offset: usize,
+        max_lines: usize,
+        query: Option<&str>,
+    ) -> Result<String, SpillReadError> {
+        Self::read_page(
+            SpillReaderName::default().as_str(),
+            reader,
+            file_name,
+            start_line,
+            byte_offset,
+            max_lines,
+            query,
+        )
+    }
+
+    fn read_page(
+        tool: &'static str,
         mut reader: impl io::BufRead,
         file_name: &str,
         start_line: usize,
@@ -409,6 +442,7 @@ impl SpillStore {
                     }
                     last_ln = line_no;
                     push_match_centered_overlong_row(
+                        tool,
                         &mut body,
                         line_no,
                         line,
@@ -479,7 +513,7 @@ impl SpillStore {
                     body.push_str(&prefix);
                     body.push_str(tail.get(..safe_cut).unwrap_or_default());
                     body.push_str(&format!(
-                        "\n[... line L{line_no} continues at byte_offset={next_off} of {line_total} bytes; call mcp_lg_read_context_spill with start_line={line_no}, byte_offset={next_off} to continue ...]\n"
+                        "\n[... line L{line_no} continues at byte_offset={next_off} of {line_total} bytes; call {tool} with start_line={line_no}, byte_offset={next_off} to continue ...]\n"
                     ));
                     overlong_line_continued = true;
                     break;
@@ -502,7 +536,7 @@ impl SpillStore {
                 let total_lines = line_no.saturating_add(rest_lines);
                 let next_ln = last_ln.saturating_add(1);
                 body.push_str(&format!(
-                    "[... slice capped at line {last_ln} to stay within lossless MCP window; call mcp_lg_read_context_spill with start_line={next_ln} to continue ...]\n"
+                    "[... slice capped at line {last_ln} to stay within lossless MCP window; call {tool} with start_line={next_ln} to continue ...]\n"
                 ));
                 return Ok(format!(
                     "[Context spill `{file_name}` · lines {first_ln}..={last_ln} of {total_lines}]\n{body}"
@@ -521,7 +555,7 @@ impl SpillStore {
                 body.push_str(&prefix);
                 body.push_str(line.get(..cut).unwrap_or_default());
                 body.push_str(&format!(
-                    "\n[... line L{line_no} continues at byte_offset={cut} of {line_total} bytes; call mcp_lg_read_context_spill with start_line={line_no}, byte_offset={cut} to continue ...]\n"
+                    "\n[... line L{line_no} continues at byte_offset={cut} of {line_total} bytes; call {tool} with start_line={line_no}, byte_offset={cut} to continue ...]\n"
                 ));
                 emitted = emitted.saturating_add(1);
                 overlong_line_continued = true;
@@ -552,7 +586,7 @@ impl SpillStore {
         if capped_by_bytes && !overlong_line_continued && last_ln < total_lines {
             let next_ln = last_ln.saturating_add(1);
             body.push_str(&format!(
-                "[... slice capped at line {last_ln} to stay within lossless MCP window; call mcp_lg_read_context_spill with start_line={next_ln} to continue ...]\n"
+                "[... slice capped at line {last_ln} to stay within lossless MCP window; call {tool} with start_line={next_ln} to continue ...]\n"
             ));
         }
         Ok(format!(
@@ -651,6 +685,7 @@ fn decode_line_lossless_or_lossy(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
 }
 
 fn push_match_centered_overlong_row(
+    tool: &str,
     body: &mut String,
     line_no: usize,
     line: &str,
@@ -674,7 +709,7 @@ fn push_match_centered_overlong_row(
     ));
     if win_end < line_total {
         body.push_str(&format!(
-            "[... match line L{line_no} continues at byte_offset={win_end} of {line_total} bytes; call mcp_lg_read_context_spill with start_line={line_no}, byte_offset={win_end} to continue ...]\n"
+            "[... match line L{line_no} continues at byte_offset={win_end} of {line_total} bytes; call {tool} with start_line={line_no}, byte_offset={win_end} to continue ...]\n"
         ));
     }
 }
@@ -801,6 +836,10 @@ fn count_remaining_lines<R: io::BufRead>(
 }
 
 impl TruncationSpillSink for SpillStore {
+    fn spill_reader(&self) -> SpillReaderName {
+        self.reader_name
+    }
+
     fn spill_truncated_content(&mut self, kind: &str, text: &str) -> Option<String> {
         self.save_or_warn(kind, text, None)
     }
@@ -832,7 +871,7 @@ impl SpillStore {
     }
 }
 
-/// Structured failure when reading a gateway-local spill slice via `mcp_lg_read_context_spill`.
+/// Structured failure when reading a gateway-local spill slice via `read_context_spill`.
 #[derive(Debug, Error)]
 pub enum SpillReadError {
     #[error(

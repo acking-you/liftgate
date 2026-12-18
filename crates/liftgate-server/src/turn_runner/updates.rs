@@ -220,6 +220,12 @@ pub(super) fn is_meaningful_acp_step_activity(
     }
 }
 
+/// Only notifications for the current loopback registration are answered by the MCP driver.
+pub(super) enum AcpToolSource<'a> {
+    Xml(&'a mut IncrementalToolParser),
+    Mcp(&'a McpSessionHandle),
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "helper borrows existing buffers from `run_turn_pipeline` to avoid reallocations"
@@ -230,7 +236,7 @@ pub(super) async fn forward_acp_update(
     task_guard: &ActiveTaskGuard,
     banner_filter: &mut AcpBannerFilter,
     filter_out: &mut String,
-    parser: Option<&mut IncrementalToolParser>,
+    tools: AcpToolSource<'_>,
     state: &mut TurnStreamState,
     events_tx: &mpsc::Sender<TurnEvent>,
     cancel: &CancellationToken,
@@ -284,10 +290,10 @@ pub(super) async fn forward_acp_update(
                 state.truncated_tool_abort = Some(open_name);
                 return true;
             }
-            forward_tool_activity(call, true, task_guard, state, events_tx, cancel).await
+            forward_tool_activity(call, true, tools, task_guard, state, events_tx, cancel).await
         }
         SessionUpdatePayload::ToolCallUpdate(call) => {
-            forward_tool_activity(call, false, task_guard, state, events_tx, cancel).await
+            forward_tool_activity(call, false, tools, task_guard, state, events_tx, cancel).await
         }
         SessionUpdatePayload::AgentMessageChunk { content } => {
             state.step_text_chars = state
@@ -299,7 +305,7 @@ pub(super) async fn forward_acp_update(
                 return true;
             }
             state.parsed_buf.clear();
-            if let Some(xml_parser) = parser {
+            if let AcpToolSource::Xml(xml_parser) = tools {
                 xml_parser.feed(filter_out, &mut state.parsed_buf);
             } else {
                 state
@@ -330,6 +336,7 @@ pub(super) async fn forward_acp_update(
 async fn forward_tool_activity(
     call: AcpToolCall,
     initial: bool,
+    tools: AcpToolSource<'_>,
     task_guard: &ActiveTaskGuard,
     state: &mut TurnStreamState,
     events_tx: &mpsc::Sender<TurnEvent>,
@@ -337,7 +344,7 @@ async fn forward_tool_activity(
 ) -> bool {
     let AcpToolCall {
         tool_call_id: id,
-        name,
+        mut name,
         status,
         kind,
         title,
@@ -347,18 +354,24 @@ async fn forward_tool_activity(
         content,
     } = call;
     let (input, args) = (raw_input.as_deref(), args.as_deref());
-    if let Some(mcp_bare) = extract_acp_lg_mcp_tool_name(&name, input, args) {
-        if initial {
-            if matches!(
-                mcp_bare.as_ref(),
-                READ_CONTEXT_SPILL_MCP_NAME | SEARCH_CLIENT_TOOLS_MCP_NAME
-            ) {
-                task_guard.mark_thinking_ttft();
-            } else {
-                task_guard.mark_calling_client_tool();
+    if let AcpToolSource::Mcp(handle) = tools {
+        match McpActivity::classify(handle, &name, input, args) {
+            McpActivity::Provider => {}
+            // A frame without the server may close an existing provider
+            // record by id, but must never create a duplicate MCP record.
+            McpActivity::PendingServer if !initial => name.clear(),
+            activity => {
+                if initial {
+                    match activity {
+                        McpActivity::Gateway => task_guard.mark_thinking_ttft(),
+                        McpActivity::Client => task_guard.mark_calling_client_tool(),
+                        _ => {}
+                    }
+                }
+                return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel)
+                    .await;
             }
         }
-        return emit_commentary_boundary_if_needed(task_guard, state, events_tx, cancel).await;
     }
     if initial && state.emitted_client_tool {
         tracing::info!(acp_tool = %name, acp_kind = %kind, "short-circuiting post-tool native ACP tool call because XML tool call was already captured");

@@ -521,47 +521,61 @@ struct LazyMcpCall<'a> {
     tool_name: Option<Cow<'a, str>>,
 }
 
-/// The bare `lg` tool an ACP tool notification calls: an eager `mcp_lg_<tool>` call, or a lazy
-/// [`ACP_LAZY_MCP_CALL_TOOL`] call (`agy` 1.5.28+) that neither `rawInput` nor `args` aims at
-/// another MCP server.
-///
-/// Both fields are read for the server before either is read for the tool, since `agy` can split
-/// them (`rawInput` naming only the tool, `args` the server). A lazy call whose tool is not known
-/// yet reads as [`ACP_LAZY_MCP_CALL_TOOL`].
-pub(super) fn extract_acp_lg_mcp_tool_name<'a>(
-    name: &'a str,
-    raw_input: Option<&'a RawValue>,
-    args: Option<&'a RawValue>,
-) -> Option<Cow<'a, str>> {
-    if let Some(bare) = name.strip_prefix(ACP_MCP_TOOL_PREFIX) {
-        return Some(Cow::Borrowed(bare));
-    }
-    if name != ACP_LAZY_MCP_CALL_TOOL {
-        return None;
-    }
-    let calls = [raw_input, args]
-        .map(|field| field.and_then(|raw| serde_json::from_str::<LazyMcpCall<'a>>(raw.get()).ok()));
-    let names_other_server = calls.iter().flatten().any(|call| {
-        call.server_name
-            .as_deref()
-            .is_some_and(|server| server != LOOPBACK_MCP_SERVER_NAME)
-    });
-    if names_other_server {
-        return None;
-    }
-    let tool = calls.into_iter().flatten().find_map(|call| call.tool_name);
-    Some(match tool {
-        None => Cow::Borrowed(ACP_LAZY_MCP_CALL_TOOL),
-        Some(Cow::Borrowed(tool)) => {
-            Cow::Borrowed(tool.strip_prefix(ACP_MCP_TOOL_PREFIX).unwrap_or(tool))
+/// Only an explicit match on the current endpoint can claim an ACP activity
+/// for the loopback driver. Sparse updates can still finish a provider call.
+#[derive(Clone, Copy)]
+pub(super) enum McpActivity {
+    Gateway,
+    Client,
+    PendingServer,
+    Provider,
+}
+
+impl McpActivity {
+    fn local(tool: &str) -> Self {
+        match tool {
+            READ_CONTEXT_SPILL_MCP_NAME | SEARCH_CLIENT_TOOLS_MCP_NAME => Self::Gateway,
+            _ => Self::Client,
         }
-        Some(Cow::Owned(mut tool)) => {
-            if tool.starts_with(ACP_MCP_TOOL_PREFIX) {
-                tool.drain(..ACP_MCP_TOOL_PREFIX.len());
+    }
+
+    pub(super) fn classify(
+        handle: &McpSessionHandle,
+        name: &str,
+        raw_input: Option<&RawValue>,
+        args: Option<&RawValue>,
+    ) -> Self {
+        if let Some(bare) = handle.strip_tool_prefix(name) {
+            return Self::local(bare);
+        }
+        if name != ACP_LAZY_MCP_CALL_TOOL {
+            return Self::Provider;
+        }
+
+        // agy can split ToolName and ServerName across rawInput and args.
+        // Inspect both fields even after a match. A conflicting server wins.
+        let mut matched = false;
+        let mut tool = None;
+        for raw in [raw_input, args].into_iter().flatten() {
+            let Ok(call) = serde_json::from_str::<LazyMcpCall<'_>>(raw.get()) else {
+                continue;
+            };
+            if let Some(server) = call.server_name {
+                if server != handle.server_config().name {
+                    return Self::Provider;
+                }
+                matched = true;
             }
-            Cow::Owned(tool)
+            if let Some(name) = call.tool_name {
+                tool.get_or_insert_with(|| Self::local(handle.bare_tool_name(&name)));
+            }
         }
-    })
+        if matched {
+            tool.unwrap_or(Self::Client)
+        } else {
+            Self::PendingServer
+        }
+    }
 }
 
 #[derive(Deserialize)]

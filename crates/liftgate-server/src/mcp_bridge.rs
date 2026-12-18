@@ -43,19 +43,21 @@ use tokio::{
 };
 use uuid::Uuid;
 
-/// Name of the loopback MCP server registered in `session/new.mcpServers` (`mcp_lg_<tool>`).
+/// Stable name for providers whose protocol expects a fixed MCP server.
 pub const LOOPBACK_MCP_SERVER_NAME: &str = "lg";
 
-/// Prefix injected by `agy acp` onto tools exposed by [`LOOPBACK_MCP_SERVER_NAME`].
+/// Prefix on legacy registrations using [`LOOPBACK_MCP_SERVER_NAME`].
 pub const ACP_MCP_TOOL_PREFIX: &str = "mcp_lg_";
 
 /// `agy acp`'s built-in tool (1.5.28+) that calls a tool of an MCP server it lists under `Lazy:`
 /// in `<mcp_servers>` (`ServerName`, unprefixed `ToolName`, `Arguments`).
 pub const ACP_LAZY_MCP_CALL_TOOL: &str = "call_mcp_tool";
 
-/// MCP `initialize.result.instructions` of [`LoopbackMcpServer`], which ACP hosts (`agy`, `grok`)
-/// put in the `<mcp_servers>` section of their system prompt.
+/// Existing `initialize.result.instructions` for fixed-name loopback registrations.
 pub const LOOPBACK_MCP_INSTRUCTIONS: &str = "Caller workspace tools on server `lg`. Use the declared tool directly. For lazy tools use `call_mcp_tool` with ServerName `lg`, the exact unprefixed ToolName and an Arguments object. Use `search_client_tools` for schemas when listed. Do not read host files.";
+
+/// Keep instructions relative to the actual heading displayed by the ACP host.
+pub(crate) const AGY_MCP_INSTRUCTIONS: &str = "Liftgate caller workspace. Use the current server heading as ServerName and each Lazy tool name as ToolName in call_mcp_tool. Pass Arguments as an object. Invoke directly declared tools as listed.";
 
 /// CodeBuddy loads each tool directly and does not provide agy's lazy dispatcher.
 pub(crate) const CODEBUDDY_MCP_INSTRUCTIONS: &str = "Use the registered mcp__lg__ tools directly for the caller's workspace. Use mcp__lg__search_client_tools when listed to discover grouped actions. Only native MCP calls run. Never write a tool invocation into a message.";
@@ -130,11 +132,18 @@ pub enum ResolvedMcpIncoming {
     },
 }
 
+enum McpPeer {
+    Agy,
+    Standard,
+    Grok,
+    CodeBuddy(watch::Sender<bool>),
+}
+
 struct RegisteredMcpSession {
     secret_hex: String,
     wire_tools: Arc<[McpWireTool]>,
     call_tx: mpsc::Sender<IncomingMcpToolCall>,
-    codebuddy_listed: Option<watch::Sender<bool>>,
+    peer: McpPeer,
 }
 
 type SessionRegistryMap = Mutex<HashMap<u64, Arc<RegisteredMcpSession>>>;
@@ -176,6 +185,38 @@ impl McpSessionHandle {
     #[must_use]
     pub const fn catalog(&self) -> &McpSessionCatalog {
         &self.catalog
+    }
+
+    /// Match the complete registration, including the delimiter. A similarly
+    /// named external MCP server must still produce provider-hosted events.
+    pub(crate) fn strip_tool_prefix<'a>(&self, tool: &'a str) -> Option<&'a str> {
+        let bare = tool
+            .strip_prefix("mcp_")?
+            .strip_prefix(&self.server_config.name)?
+            .strip_prefix('_')?;
+        // The delimiter is also legal inside another server's name.
+        self.catalog
+            .wire_tools
+            .iter()
+            .any(|decl| decl.name == bare)
+            .then_some(bare)
+    }
+
+    pub(crate) fn bare_tool_name<'a>(&self, tool: &'a str) -> &'a str {
+        if self.server_config.name == LOOPBACK_MCP_SERVER_NAME {
+            return tool.strip_prefix(ACP_MCP_TOOL_PREFIX).unwrap_or(tool);
+        }
+        // MCP tools/call normally contains the literal tools/list name. Some
+        // clients repeat their qualified display name, even for lazy tools.
+        match self.strip_tool_prefix(tool) {
+            Some(bare)
+                if !self.catalog.by_mcp_name.contains_key(tool)
+                    && !self.wire_aliases.contains_key(tool) =>
+            {
+                bare
+            }
+            _ => tool,
+        }
     }
 
     /// Use the final form from tools/list, including Grok's single-underscore aliases.
@@ -287,10 +328,7 @@ impl McpSessionHandle {
             };
             Arc::clone(&guard)
         };
-        let bare_mcp_name = incoming
-            .mcp_name
-            .strip_prefix(ACP_MCP_TOOL_PREFIX)
-            .unwrap_or(incoming.mcp_name.as_str());
+        let bare_mcp_name = self.bare_tool_name(&incoming.mcp_name);
         let resolved_mcp_name = self
             .wire_aliases
             .get(bare_mcp_name)
@@ -365,6 +403,7 @@ impl McpSessionHandle {
             guard.estimated_retained_bytes()
         };
         std::mem::size_of::<Self>()
+            .saturating_add(self.server_config.name.len())
             .saturating_add(self.server_config.url.as_deref().map_or(0, str::len))
             .saturating_add(pairs_bytes)
             .saturating_add(wire_tools_bytes)
@@ -396,6 +435,7 @@ struct McpHttpState {
 /// Ephemeral loopback-only (`127.0.0.1:0`) Streamable HTTP MCP server multiplexing active ACP sessions.
 pub struct LoopbackMcpServer {
     port: u16,
+    name_scope: u16,
     channel_capacity: NonZeroUsize,
     next_slot_id: AtomicU64,
     registry: Arc<SessionRegistryMap>,
@@ -444,6 +484,7 @@ impl LoopbackMcpServer {
             port,
             channel_capacity,
             next_slot_id: AtomicU64::new(1),
+            name_scope: Uuid::new_v4().as_fields().1,
             registry,
             shutdown_tx,
             server_task,
@@ -458,27 +499,21 @@ impl LoopbackMcpServer {
     /// Registers a new per-session MCP capability token (`<16-hex-slot><48-hex-secret>`) and returns
     /// an RAII [`McpSessionHandle`] whose `Drop` unregisters the endpoint.
     #[must_use]
-    pub fn register_session(&self, mut catalog: McpSessionCatalog) -> Arc<McpSessionHandle> {
-        self.register_session_internal(
-            catalog.wire_tools.clone(),
-            HashMap::new(),
-            &mut catalog,
-            None,
-        )
+    pub fn register_session(&self, catalog: McpSessionCatalog) -> Arc<McpSessionHandle> {
+        self.register_session_internal(catalog, McpPeer::Standard)
+    }
+
+    pub(crate) fn register_agy_session(&self, catalog: McpSessionCatalog) -> Arc<McpSessionHandle> {
+        self.register_session_internal(catalog, McpPeer::Agy)
     }
 
     /// CodeBuddy can answer session/new before fetching its first tool list.
     pub(crate) fn register_codebuddy_session(
         &self,
-        mut catalog: McpSessionCatalog,
+        catalog: McpSessionCatalog,
     ) -> (Arc<McpSessionHandle>, watch::Receiver<bool>) {
         let (listed, ready) = watch::channel(false);
-        let handle = self.register_session_internal(
-            catalog.wire_tools.clone(),
-            HashMap::new(),
-            &mut catalog,
-            Some(listed),
-        );
+        let handle = self.register_session_internal(catalog, McpPeer::CodeBuddy(listed));
         (handle, ready)
     }
 
@@ -487,23 +522,31 @@ impl LoopbackMcpServer {
     #[must_use]
     pub fn register_session_single_underscore_safe(
         &self,
-        mut catalog: McpSessionCatalog,
+        catalog: McpSessionCatalog,
     ) -> Arc<McpSessionHandle> {
-        let (safe_wire_tools, wire_aliases) =
-            build_single_underscore_wire_tools(&catalog.wire_tools);
-        self.register_session_internal(safe_wire_tools, wire_aliases, &mut catalog, None)
+        self.register_session_internal(catalog, McpPeer::Grok)
     }
 
     fn register_session_internal(
         &self,
-        wire_tools: Arc<[McpWireTool]>,
-        wire_aliases: HashMap<String, String>,
-        catalog: &mut McpSessionCatalog,
-        codebuddy_listed: Option<watch::Sender<bool>>,
+        mut catalog: McpSessionCatalog,
+        peer: McpPeer,
     ) -> Arc<McpSessionHandle> {
-        let routing = RwLock::new(Arc::clone(&catalog.routing_table));
-        catalog.routing_table = Arc::new(McpRoutingTable::default());
+        let (wire_tools, wire_aliases) = match peer {
+            McpPeer::Grok => build_single_underscore_wire_tools(&catalog.wire_tools),
+            _ => (Arc::clone(&catalog.wire_tools), HashMap::new()),
+        };
+        let routing = RwLock::new(std::mem::take(&mut catalog.routing_table));
         let slot_id = self.next_slot_id.fetch_add(1, Ordering::Relaxed);
+        // agy retains name-to-config bindings across session/new. Reusing a name
+        // for a different capability URL silently changes the registered name.
+        // The public scope and ordinal are independent of the endpoint secret.
+        let name = match &peer {
+            McpPeer::Agy => format!("lg{:04x}{slot_id:x}", self.name_scope),
+            McpPeer::Standard | McpPeer::Grok | McpPeer::CodeBuddy(_) => {
+                LOOPBACK_MCP_SERVER_NAME.to_owned()
+            }
+        };
         let raw_a = Uuid::new_v4().simple().to_string();
         let raw_b = Uuid::new_v4().simple().to_string();
         let combined = format!("{raw_a}{raw_b}");
@@ -516,7 +559,7 @@ impl LoopbackMcpServer {
             secret_hex,
             wire_tools,
             call_tx,
-            codebuddy_listed,
+            peer,
         });
         {
             match self.registry.lock() {
@@ -530,7 +573,7 @@ impl LoopbackMcpServer {
         }
 
         let server_config = McpServerConfig {
-            name: LOOPBACK_MCP_SERVER_NAME.to_owned(),
+            name,
             transport_type: Some("http".to_owned()),
             url: Some(url),
             headers: Some(Vec::new()),
@@ -541,7 +584,7 @@ impl LoopbackMcpServer {
         Arc::new(McpSessionHandle {
             slot_id,
             server_config,
-            catalog: catalog.clone(),
+            catalog,
             wire_aliases,
             routing,
             call_rx: tokio::sync::Mutex::new(call_rx),
@@ -859,10 +902,10 @@ async fn handle_mcp_post(
                     "name": "liftgate",
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": if session.codebuddy_listed.is_some() {
-                    CODEBUDDY_MCP_INSTRUCTIONS
-                } else {
-                    LOOPBACK_MCP_INSTRUCTIONS
+                "instructions": match &session.peer {
+                    McpPeer::Agy => AGY_MCP_INSTRUCTIONS,
+                    McpPeer::CodeBuddy(_) => CODEBUDDY_MCP_INSTRUCTIONS,
+                    McpPeer::Standard | McpPeer::Grok => LOOPBACK_MCP_INSTRUCTIONS,
                 }
             }),
         ),
@@ -870,7 +913,7 @@ async fn handle_mcp_post(
         "tools/list" => {
             let response =
                 json_rpc_result_response(&req_id, json!({"tools": &*session.wire_tools}));
-            if let Some(listed) = &session.codebuddy_listed {
+            if let McpPeer::CodeBuddy(listed) = &session.peer {
                 listed.send_replace(true);
             }
             response

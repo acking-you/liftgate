@@ -1,6 +1,63 @@
 use super::*;
 use liftgate_types::{error::ProtocolError, harness_prompt::DetectedHarness};
 
+/// Each new agy endpoint advertises a catalog and matching prompt from
+/// the *current* request. The last turn may have used tool_choice=none.
+pub(super) struct AgyMcpRegistration {
+    pub(super) handle: Arc<McpSessionHandle>,
+    pub(super) system_append: String,
+    pub(super) tools_spill: Option<String>,
+}
+
+impl AgyMcpRegistration {
+    pub(super) fn prepare(
+        server: &LoopbackMcpServer,
+        protocol: TaskProtocol,
+        req: &NormalizedTurnRequest,
+        web_cfg: WebToolBridgeConfig,
+        config: ResumableSessionConfig,
+        nonce: &str,
+        spill_store: &mut Option<SpillStore>,
+    ) -> Self {
+        let proto_hint = match protocol {
+            TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
+            TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
+        };
+        let catalog = liftgate_tool_virtualizer::partition_tools_with_config(
+            proto_hint,
+            &req.client_tools,
+            liftgate_tool_virtualizer::VirtualizerPlanConfig {
+                session: crate::mcp_bridge::McpSessionOptions {
+                    enable_context_spill_reader: config.enable_context_spill_reader
+                        && spill_store.is_some(),
+                },
+                target_mode: liftgate_tool_virtualizer::VirtualizationTargetMode::AgyAcp,
+                budget_override: None,
+                disable_virtualization: !config.tool_virtualization,
+                disable_code_mode_enhancements: !config.code_mode_enhancements,
+            },
+            spill_store,
+        );
+        let (system_append, tools_spill) = if config.passthrough {
+            (req.system_instructions.clone().unwrap_or_default(), None)
+        } else {
+            build_session_system_append_for_mcp_with_spill_sink(
+                req.system_instructions.as_deref(),
+                catalog.prompt_spec(),
+                web_cfg,
+                nonce,
+                spill_store,
+            )
+        };
+        let handle = server.register_agy_session(catalog);
+        Self {
+            handle,
+            system_append,
+            tools_spill,
+        }
+    }
+}
+
 /// The same full-history prompt, tool registration and lease setup serve both first
 /// checkout and recovery from a stalled worker.
 pub(super) struct ColdSessionPlan<'a> {
@@ -35,45 +92,33 @@ impl<'a> ColdSessionPlan<'a> {
         spill_store: &mut Option<SpillStore>,
     ) -> Result<Self, ProtocolError> {
         let nonce = gateway_process_tool_nonce();
-        let mut mcp_session_handle: Option<Arc<McpSessionHandle>> = None;
-        let (system_append, initial_tools_spill) = if let Some((mcp_srv, protocol)) = bridge {
-            let proto_hint = match protocol {
-                TaskProtocol::OpenaiResponses => ProtocolHint::OpenAiResponses,
-                TaskProtocol::AnthropicMessages => ProtocolHint::AnthropicMessages,
-            };
-            let catalog = liftgate_tool_virtualizer::partition_tools_with_config(
-                proto_hint,
-                &req.client_tools,
-                liftgate_tool_virtualizer::VirtualizerPlanConfig {
-                    session: crate::mcp_bridge::McpSessionOptions {
-                        enable_context_spill_reader: spill_store.is_some(),
-                    },
-                    target_mode:
-                        liftgate_tool_virtualizer::VirtualizationTargetMode::AcpLoopbackMcp,
-                    budget_override: None,
-                    disable_virtualization: !optimization.tool_virtualization,
-                    disable_code_mode_enhancements: !optimization.code_mode_enhancements,
-                },
-                spill_store,
-            );
-            let out = if matches!(
+        let resumable_config = ResumableSessionConfig {
+            mcp_enabled: bridge.is_some(),
+            relative_mcp_prompt: bridge.is_some(),
+            passthrough: matches!(
                 optimization.mode(),
                 liftgate_types::provider::OptimizationMode::Passthrough
-            ) {
-                (req.system_instructions.clone().unwrap_or_default(), None)
-            } else {
-                build_session_system_append_for_mcp_with_spill_sink(
-                    req.system_instructions.as_deref(),
-                    catalog.prompt_spec(),
-                    web_cfg,
-                    &nonce,
-                    spill_store,
-                )
-            };
-            let handle = mcp_srv.register_session(catalog);
-            handle.record_bridge_rules(&out.0);
-            mcp_session_handle = Some(handle);
-            out
+            ),
+            tool_virtualization: optimization.tool_virtualization,
+            code_mode_enhancements: optimization.code_mode_enhancements,
+            enable_context_spill_reader: spill_store.is_some(),
+        };
+        let mut mcp_session_handle: Option<Arc<McpSessionHandle>> = None;
+        let (system_append, initial_tools_spill) = if let Some((mcp_srv, protocol)) = bridge {
+            let registration = AgyMcpRegistration::prepare(
+                mcp_srv,
+                protocol,
+                req,
+                web_cfg,
+                resumable_config,
+                &nonce,
+                spill_store,
+            );
+            registration
+                .handle
+                .record_bridge_rules(&registration.system_append);
+            mcp_session_handle = Some(registration.handle);
+            (registration.system_append, registration.tools_spill)
         } else {
             build_session_system_append_with_spill_sink(
                 req.system_instructions.as_deref(),
@@ -102,16 +147,6 @@ impl<'a> ColdSessionPlan<'a> {
         observed_spill.finish();
         let prompt_system_bytes =
             captured_prompt_system_bytes(task_guard, &outbound, initial_tools_spill.as_deref());
-        let resumable_config = ResumableSessionConfig {
-            mcp_enabled: mcp_session_handle.is_some(),
-            passthrough: matches!(
-                optimization.mode(),
-                liftgate_types::provider::OptimizationMode::Passthrough
-            ),
-            tool_virtualization: optimization.tool_virtualization,
-            code_mode_enhancements: optimization.code_mode_enhancements,
-            enable_context_spill_reader: spill_store.is_some(),
-        };
         Ok(Self {
             req,
             messages,

@@ -96,7 +96,10 @@ pub(super) fn classify_injected_block(text: &str) -> InjectedBlockKind {
         InjectedBlockKind::WebTools
     } else if head.starts_with("<caller_tool_aliases>") {
         InjectedBlockKind::ToolAliases
-    } else if text == crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS {
+    } else if matches!(
+        text,
+        crate::mcp_bridge::LOOPBACK_MCP_INSTRUCTIONS | crate::mcp_bridge::AGY_MCP_INSTRUCTIONS
+    ) {
         InjectedBlockKind::McpServerInstructions
     } else {
         InjectedBlockKind::BridgeRules

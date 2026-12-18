@@ -1,22 +1,28 @@
 //! Validated budget constants for `agy acp` Eager MCP tool exposure.
 
-/// Wire target mode for tool virtualization (`mcp_lg_*` loopback MCP vs unprefixed native HTTP API).
+/// Transport and tool naming convention used in generated catalog hints.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VirtualizationTargetMode {
-    /// Loopback MCP server mounted on `agy acp` / ACP sessions (`mcp_lg_*` wire prefix).
+    /// Fixed-name loopback MCP server.
     #[default]
     AcpLoopbackMcp,
+    /// agy selects the session server separately from the local tool name.
+    AgyAcp,
     /// Native Platform HTTP API `tools` array (no `mcp_lg_` prefix; local 0-RTT SSE continuation).
     NativeApiTools,
 }
 
 impl VirtualizationTargetMode {
-    /// Tool name prefix injected by the upstream host when invoking virtualized tools.
+    pub(crate) const fn is_loopback(self) -> bool {
+        matches!(self, Self::AcpLoopbackMcp | Self::AgyAcp)
+    }
+
+    /// Prefix used in generated tool references. A lazy agy ToolName is always bare.
     #[must_use]
     pub const fn wire_prefix(self) -> &'static str {
         match self {
             Self::AcpLoopbackMcp => "mcp_lg_",
-            Self::NativeApiTools => "",
+            Self::AgyAcp | Self::NativeApiTools => "",
         }
     }
 }
@@ -160,7 +166,9 @@ impl VirtualizerBudget {
     /// Compile-time / runtime invariant check for budgets targeting `mode`.
     pub const fn assert_valid_for_mode(&self, mode: VirtualizationTargetMode) {
         match mode {
-            VirtualizationTargetMode::AcpLoopbackMcp => self.assert_valid(),
+            VirtualizationTargetMode::AcpLoopbackMcp | VirtualizationTargetMode::AgyAcp => {
+                self.assert_valid()
+            }
             VirtualizationTargetMode::NativeApiTools => {
                 assert!(
                     self.max_eager_tools >= 4 && self.max_eager_tools <= 256,

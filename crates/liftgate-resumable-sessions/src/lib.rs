@@ -80,6 +80,10 @@ pub enum ResumableStoreError {
 pub struct ResumableSessionConfig {
     #[serde(default)]
     pub mcp_enabled: bool,
+    /// Older optimized MCP appends permanently bound the server name to `lg`.
+    /// They cannot follow the new registration issued on session/resume.
+    #[serde(default)]
+    pub relative_mcp_prompt: bool,
     #[serde(default)]
     pub passthrough: bool,
     #[serde(default)]
@@ -103,6 +107,7 @@ impl ResumableSessionConfig {
     ) -> bool {
         let Self {
             mcp_enabled,
+            relative_mcp_prompt,
             passthrough: recorded_passthrough,
             tool_virtualization: recorded_virtualization,
             code_mode_enhancements: recorded_code_mode,
@@ -114,7 +119,8 @@ impl ResumableSessionConfig {
             return false;
         }
         if want_mcp && !passthrough {
-            recorded_virtualization == tool_virtualization
+            relative_mcp_prompt
+                && recorded_virtualization == tool_virtualization
                 && recorded_code_mode == code_mode_enhancements
         } else {
             true
