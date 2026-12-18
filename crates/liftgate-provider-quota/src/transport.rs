@@ -37,19 +37,22 @@ const METHOD_NOT_FOUND: i64 = -32601;
 /// a read waiting for one still ends at its deadline.
 static LOOKUPS: Semaphore = Semaphore::const_new(2);
 
-/// The program a probe runs: a path as given, or a bare name found on the `PATH` the child
-/// gets, the way a shell would (Windows `exe`/`cmd`/`bat` shims too), else where the probe says
-/// its installers put it. Searching never runs on an async worker. A name found nowhere fails as
-/// not installed.
+/// Check an explicit path before reclaiming a worker, or resolve a bare name
+/// on the child's PATH and then at known install locations. All filesystem
+/// checks share the same bounded blocking pool and deadline.
 pub(crate) async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<PathBuf, QuotaError> {
     let timed_out = || QuotaError::Timeout {
         after: probe.limits.timeout,
     };
-    if probe.program.components().count() != 1 {
-        return Ok(probe.program.clone());
-    }
-    let search = child_path(probe);
-    let name = probe.program.clone();
+    let explicit = probe.program.components().count() != 1;
+    let search = if explicit { None } else { child_path(probe) };
+    // Unix changes directory before exec. Windows resolves the application
+    // in the parent and may supply the .exe extension.
+    let name = if explicit && !cfg!(windows) {
+        probe.cwd.join(&probe.program)
+    } else {
+        probe.program.clone()
+    };
     let installed_at = probe.installed_at.clone();
     let permit = timeout_at(deadline, LOOKUPS.acquire())
         .await
@@ -59,6 +62,15 @@ pub(crate) async fn locate(probe: &QuotaProbe, deadline: Instant) -> Result<Path
     let lookup = tokio::task::spawn_blocking(move || {
         // Held until the search is over, even when its caller gave up.
         let _permit = permit;
+        if explicit {
+            if cfg!(windows) && name.extension().is_none() {
+                let exe = name.with_extension("exe");
+                if exe.is_file() {
+                    return Some(exe);
+                }
+            }
+            return name.is_file().then_some(name);
+        }
         search
             .and_then(|search| find_on_path(&name, &search, cfg!(windows)))
             .or_else(|| installed_at.into_iter().find(|file| file.is_file()))
@@ -135,8 +147,13 @@ async fn spawn(
     if let Some(home) = &probe.home {
         prepare_home(home, probe, deadline).await?;
     }
-    let program = locate(probe, deadline).await?;
-    let mut cmd = Command::new(&program);
+    // For an explicit path the OS checks the file at spawn. Only the
+    // preflight before an idle worker handoff needs a separate stat.
+    let mut cmd = if probe.program.components().count() == 1 {
+        Command::new(locate(probe, deadline).await?)
+    } else {
+        Command::new(&probe.program)
+    };
     cmd.args(&probe.args)
         .current_dir(&probe.cwd)
         .stdin(stdin)
