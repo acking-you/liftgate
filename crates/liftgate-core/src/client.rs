@@ -226,7 +226,7 @@ impl GatewayClient {
         if !(200..300).contains(&status) {
             return Err(CliError::gateway_http_status(url, status));
         }
-        let _: serde::de::IgnoredAny = serde_json::from_slice(&body)
+        liftgate_codex_models::validate_catalog(&body)
             .map_err(|source| CliError::GatewayBadJson { url, source })?;
         Ok(body)
     }

@@ -39,6 +39,7 @@ fn codebuddy_models_to_entries(
             auto_compact_token_limit: window.saturating_mul(85) / 100,
             max_output_tokens: known.max_output_tokens,
             supports_reasoning: model.supports_reasoning.unwrap_or(true),
+            native_efforts: None,
             supports_vision: model.supports_images.unwrap_or(true),
             harness_context_window_tokens: harness_window,
             harness_auto_compact_token_limit: harness_window.map(|w| w.saturating_mul(85) / 100),

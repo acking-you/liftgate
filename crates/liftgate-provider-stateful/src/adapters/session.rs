@@ -367,6 +367,28 @@ pub(super) fn serialize_tool_arguments(args_val: &Value, is_custom: bool) -> Str
     args_val.to_string()
 }
 
+/// Start the public App Server protocol. Catalog probes stop before
+/// account login, thread creation and tool registration.
+pub async fn initialize_codex(peer: &StdioRpcPeer) -> Result<(), StatefulRpcError> {
+    let _: Value = peer
+        .request(
+            "initialize",
+            &json!({
+                "clientInfo": {
+                    "name": "liftgate",
+                    "title": "Liftgate Multi-Provider Gateway",
+                    "version": env!("CARGO_PKG_VERSION"),
+                },
+                "capabilities": {
+                    "experimentalApi": true,
+                },
+            }),
+        )
+        .await?;
+    peer.notify("initialized", &json!({})).await?;
+    Ok(())
+}
+
 /// Initializes a newly-spawned `StdioRpcPeer` and opens a warm `codex app-server` thread or `grok-acp` session.
 pub async fn start_dialect_session(
     peer: &StdioRpcPeer,
@@ -417,22 +439,7 @@ pub async fn start_dialect_session_with_auth(
 ) -> Result<DialectSessionHandle, StatefulRpcError> {
     match input.dialect {
         StatefulDialect::CodexAppServer => {
-            let _: Value = peer
-                .request(
-                    "initialize",
-                    &json!({
-                        "clientInfo": {
-                            "name": "liftgate",
-                            "title": "Liftgate Multi-Provider Gateway",
-                            "version": env!("CARGO_PKG_VERSION"),
-                        },
-                        "capabilities": {
-                            "experimentalApi": true,
-                        },
-                    }),
-                )
-                .await?;
-            peer.notify("initialized", &json!({})).await?;
+            initialize_codex(peer).await?;
             if let SessionCredentials::CodexApiKey(key) = credentials
                 && !key.trim().is_empty()
             {
@@ -692,7 +699,8 @@ pub async fn start_dialect_session_with_auth(
             }
             let mut active_effort = None;
             if let (Some(config_id), Some(eff)) = (effort_config_id, input.effort) {
-                let eff_val = select_supported_acp_effort(eff.as_suffix(), &effort_options);
+                let eff_val =
+                    select_supported_acp_effort(eff.variant().as_suffix(), &effort_options);
                 if let Ok(cfg_res) = peer
                     .request::<_, Value>(
                         "session/set_config_option",
@@ -873,7 +881,8 @@ where
             if let (Some(config_id), Some(eff)) = (*effort_config_id, effort)
                 && *active_effort != Some(eff)
             {
-                let eff_val = select_supported_acp_effort(eff.as_suffix(), effort_options);
+                let eff_val =
+                    select_supported_acp_effort(eff.variant().as_suffix(), effort_options);
                 if peer
                     .request::<_, Value>(
                         "session/set_config_option",

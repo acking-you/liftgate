@@ -653,6 +653,24 @@ impl ProviderRuntimeRegistry {
                         binary: binary.clone(),
                     })?;
                 report.binary = Some(found.display().to_string());
+                // A key-backed instance must not borrow the desktop subscription's
+                // catalog. The normal turn signs it in with its own ephemeral key.
+                if profile.driver == ProviderDriverKind::CodexAppServer
+                    && profile.auth == ApiKeySource::None
+                    && api_key.is_none()
+                {
+                    let home = self.core.resolved_data_dir(&profile);
+                    let query =
+                        discover_codex_models(&profile, &found, proxy.as_ref(), home.as_deref());
+                    if let Ok(Ok(models)) =
+                        tokio::time::timeout(Duration::from_secs(6), query).await
+                        && !models.is_empty()
+                        && self.core.profile(&profile.id).as_ref() == Some(&profile)
+                    {
+                        report.models_discovered = Some(models.len());
+                        self.core.set_discovered_models(&profile.id, models);
+                    }
+                }
             }
             ProviderDriverKind::CodeBuddyAcp => {
                 self.probe_codebuddy(&profile, api_key.as_deref(), proxy.as_ref(), &mut report)
@@ -734,6 +752,9 @@ impl ProviderRuntimeRegistry {
             .filter(|p| {
                 p.enabled
                     && (p.driver.family() == ProviderFamily::StatelessHttp
+                        || (p.driver == ProviderDriverKind::CodexAppServer
+                            && p.auth == ApiKeySource::None
+                            && p.verified_ms.is_some())
                         || matches!(
                             p.driver,
                             ProviderDriverKind::PiRpc

@@ -65,6 +65,7 @@ async fn scoped_stream_stays_on_its_gateway_and_a_switch_replaces_credentials() 
         provider: Some("agy".to_owned()),
         model: "demo".to_owned(),
         model_alias: None,
+        cli_bin: None,
         tool_mode: "direct".to_owned(),
         no_bypass: true,
     };

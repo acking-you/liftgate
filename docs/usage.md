@@ -338,6 +338,21 @@ The launcher isolates `CODEX_HOME`, SQLite and Electron data, including on macOS
 
 **Choose a model once, then set Effort.** Codex App and CLI share the picker. Hydrogen offers Low through XHigh when the provider lists all four variants. Carbon with three variants ends at High. Old suffixed IDs still work in saved threads and as `-m` defaults. Shared catalogs qualify families with `@instance` to keep similarly named models on the intended provider. Direct API clients can still use the original IDs from `/v1/models`.
 
+For a verified Codex App Server subscription, Liftgate asks the official CLI for its visible models, effort levels and defaults through `model/list` at startup and on `lg provider test`. If the CLI is unavailable it keeps the last successful list in memory, falling back to built-in presets on a cold start. API key profiles use their own settings. An explicit `codex_efforts` entry takes priority.
+
+For providers with a native effort field, the picker follows the specific model and transport. The [Responses API](https://developers.openai.com/api/docs/guides/reasoning) and Codex App Server can offer different settings for the same model. If a compatible service has its own limits, add a `codex_efforts` map to its existing provider profile in `providers.json` on the gateway host. The OpenAI Responses and Codex App Server drivers accept this setting. Use the provider's exact model ID. The first value is the default. An empty list disables the control.
+
+```json
+{
+  "codex_efforts": {
+    "my-model": ["medium", "low", "high"],
+    "fixed-model": []
+  }
+}
+```
+
+Only list settings the service supports. The recognized levels are `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra` and `persistent`. A model marked `supports_reasoning: false` stays disabled. Reselect the gateway to refresh the catalog.
+
 For [Browser Use](https://learn.chatgpt.com/docs/browser), open the target chat in a desktop window. For [Computer Use](https://learn.chatgpt.com/docs/computer-use) on macOS, check Settings → Computer use → Any App, Accessibility and Screen Recording. The persistent launcher remembers the bundled browser and computer plugin switches. Explicit settings in your source profile take precedence. It does not save new site or app approvals in those switches. Tool results and screenshots can reach the gateway and its model provider. Use a trusted endpoint.
 
 The launcher preserves an explicit approval policy. `--no-bypass` also keeps the configured sandbox, which otherwise defaults to `danger-full-access` in the launcher. With `approval_policy = "never"`, Codex can reject cross-thread actions that need approval. See [threads and subagents](harness-tools.md#codex-app).

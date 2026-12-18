@@ -170,6 +170,7 @@ impl Selection {
         self,
         session_id: String,
         port: u16,
+        cli_bin: Option<PathBuf>,
         no_bypass: bool,
     ) -> Result<(Route, Vec<u8>), CliError> {
         let route = Route {
@@ -186,6 +187,7 @@ impl Selection {
             provider: self.target.route_spec,
             model: self.target.default_model,
             model_alias: self.model_alias,
+            cli_bin,
             tool_mode: self.mode,
             no_bypass,
         };

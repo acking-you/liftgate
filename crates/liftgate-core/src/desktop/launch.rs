@@ -84,6 +84,7 @@ pub async fn launch_codex_app(
     let cli = args
         .codex_bin
         .as_deref()
+        .or_else(|| previous.as_ref()?.cli_bin.as_deref())
         .map(|p| resolve_codex_command(Some(p)))
         .transpose()?
         .map(|c| c.program);
@@ -104,7 +105,7 @@ pub async fn launch_codex_app(
                 || (args.no_code_mode && route.tool_mode != "direct")
                 || (args.code_mode && route.tool_mode != "code_mode")
                 || (args.code_mode_only && route.tool_mode != "code_mode_only")
-                || cli.is_some()
+                || cli != route.cli_bin
                 || (args.codex_app_bin.is_some() && args.codex_app_bin != journal.explicit_bin)
             {
                 return Err(CliError::CodexAppConfig(
@@ -201,6 +202,7 @@ pub async fn launch_codex_app(
     let (route, catalog) = selected.new_route(
         guard.journal.session_id.clone(),
         pending.port,
+        cli,
         args.no_bypass || current.is_some_and(|r| r.no_bypass),
     )?;
     route.save(&guard.journal_path)?;
@@ -219,11 +221,12 @@ pub async fn launch_codex_app(
         path: user_data_dir.clone(),
         source,
     })?;
-    let env = codex_app_env(&route, &codex_home, &user_data_dir, cli.as_deref());
+    let cli = route.cli_bin.as_deref();
+    let env = codex_app_env(&route, &codex_home, &user_data_dir, cli);
     #[cfg(unix)]
     let env = {
         let mut env = env;
-        install_catalog_refresh(&mut env, &app_bin, cli.as_deref(), &guard)?;
+        install_catalog_refresh(&mut env, &app_bin, cli, &guard)?;
         env
     };
     let pids = spawn_desktop_application(

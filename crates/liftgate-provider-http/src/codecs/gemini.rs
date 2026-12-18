@@ -482,9 +482,13 @@ pub fn build_gemini_thinking_config(
         cfg.insert("includeThoughts".to_owned(), Value::Bool(true));
         if let Some(eff) = effort {
             let budget: u64 = match eff {
-                ReasoningEffort::Low => 2_048,
+                ReasoningEffort::Off | ReasoningEffort::Minimal | ReasoningEffort::Low => 2_048,
                 ReasoningEffort::Medium => 8_192,
-                ReasoningEffort::High | ReasoningEffort::XHigh => 24_576,
+                ReasoningEffort::High
+                | ReasoningEffort::XHigh
+                | ReasoningEffort::Max
+                | ReasoningEffort::Ultra
+                | ReasoningEffort::Persistent => 24_576,
             };
             cfg.insert("thinkingBudget".to_owned(), Value::Number(budget.into()));
         }
@@ -499,10 +503,14 @@ pub fn build_gemini_thinking_config(
     if let Some(eff) = effort {
         let is_legacy_3_pro = after_gemini.starts_with("3-pro");
         let level = match eff {
-            ReasoningEffort::Low => "LOW",
+            ReasoningEffort::Off | ReasoningEffort::Minimal | ReasoningEffort::Low => "LOW",
             ReasoningEffort::Medium if is_legacy_3_pro => "HIGH",
             ReasoningEffort::Medium => "MEDIUM",
-            ReasoningEffort::High | ReasoningEffort::XHigh => "HIGH",
+            ReasoningEffort::High
+            | ReasoningEffort::XHigh
+            | ReasoningEffort::Max
+            | ReasoningEffort::Ultra
+            | ReasoningEffort::Persistent => "HIGH",
         };
         cfg.insert("thinkingLevel".to_owned(), Value::String(level.to_owned()));
     }

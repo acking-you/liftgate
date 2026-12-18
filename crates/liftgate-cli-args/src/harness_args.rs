@@ -225,6 +225,10 @@ pub struct CodexArgs {
     #[arg(long, visible_alias = "desktop")]
     pub app: bool,
 
+    /// Open a saved Liftgate App thread by UUID (used with --app).
+    #[arg(long, requires = "app", conflicts_with_all = ["ephemeral", "gateway_info", "passthrough_args"])]
+    pub resume: Option<uuid::Uuid>,
+
     /// Print native gateway settings and save the picker catalog without launching Codex App.
     #[arg(long, requires = "app", conflicts_with_all = ["restart_app", "ephemeral", "history_profile", "wait", "passthrough_args", "no_bypass", "mcp"])]
     pub gateway_info: bool,
@@ -241,7 +245,7 @@ pub struct CodexArgs {
     #[arg(long, requires = "app", conflicts_with = "ephemeral")]
     pub history_profile: Option<uuid::Uuid>,
 
-    /// Wait in the foreground until Codex App closes instead of spawning a detached cleanup watcher (used with `--app`).
+    /// Wait for Codex App to close (used with `--app`).
     #[arg(short = 'w', long)]
     pub wait: bool,
 
@@ -275,6 +279,7 @@ impl CodexArgs {
             code_mode_only: false,
             no_code_mode: false,
             app: false,
+            resume: None,
             gateway_info: false,
             restart_app: false,
             ephemeral: false,
@@ -357,7 +362,7 @@ pub struct CodexAppArgs {
     #[arg(long, conflicts_with = "ephemeral")]
     pub history_profile: Option<uuid::Uuid>,
 
-    /// Wait in the foreground until Codex App closes instead of spawning a detached cleanup watcher.
+    /// Wait for Codex App to close.
     #[arg(short = 'w', long)]
     pub wait: bool,
 
@@ -380,7 +385,7 @@ impl From<CodexArgs> for CodexAppArgs {
             listen: args.listen,
             remote: args.remote,
             local: args.local,
-            resume: None,
+            resume: args.resume,
             api_key: args.api_key,
             provider: args.provider,
             opt: args.opt,

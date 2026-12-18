@@ -240,6 +240,15 @@ pub(super) async fn create_response<B: AcpBackend>(
                 return err.into_openai_response();
             }
         };
+    // Native gateway setup has no /l/codex launch prefix. A minimal turn
+    // can still identify the desktop UI through the official originator.
+    let interactive_codex_ui = is_interactive_codex_ui(&req_headers);
+    let codex = scope
+        .harness(normalized.detected_harness)
+        .map_or(interactive_codex_ui, |h| h == "codex");
+    if codex {
+        normalized.detected_harness = Some(liftgate_types::harness_prompt::DetectedHarness::Codex);
+    }
     let conv_anchor =
         compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
     let keys = TurnKeys::responses(&req_headers, &req, conv_anchor.as_deref());
@@ -279,6 +288,10 @@ pub(super) async fn create_response<B: AcpBackend>(
         )
     {
         normalized = renorm;
+        if codex {
+            normalized.detected_harness =
+                Some(liftgate_types::harness_prompt::DetectedHarness::Codex);
+        }
     }
     // A direct pick only supplies a model override for graph mappings.
     // Carry the translated family through ordinary picks and re-normalization.
@@ -315,7 +328,7 @@ pub(super) async fn create_response<B: AcpBackend>(
     if tool_constraints.is_some() {
         normalized.tool_constraints = tool_constraints;
     }
-    normalized.interactive_codex_ui = is_interactive_codex_ui(&req_headers);
+    normalized.interactive_codex_ui = interactive_codex_ui;
     if matches!(
         turn.resolved.optimization.mode(),
         liftgate_types::provider::OptimizationMode::Passthrough

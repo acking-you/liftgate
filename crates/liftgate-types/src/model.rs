@@ -90,6 +90,7 @@ pub fn resolve_model_id(
     available: &[AvailableModel],
     default_model: &ModelId,
 ) -> ModelId {
+    let effort_hint = effort_hint.map(ReasoningEffort::variant);
     let Some(raw_input) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
         return resolve_effort_family(default_model.as_str(), effort_hint, available)
             .unwrap_or_else(|| default_model.clone());
@@ -362,10 +363,17 @@ pub fn resolve_effort_family(
 ) -> Option<ModelId> {
     let base = strip_known_effort_suffix(base_or_full);
     let target_efforts: &[&str] = match effort {
-        Some(ReasoningEffort::XHigh) => &["xhigh", "high", "medium", "low"],
+        Some(
+            ReasoningEffort::XHigh
+            | ReasoningEffort::Max
+            | ReasoningEffort::Ultra
+            | ReasoningEffort::Persistent,
+        ) => &["xhigh", "high", "medium", "low"],
         Some(ReasoningEffort::High) => &["high", "medium", "low", "xhigh"],
         Some(ReasoningEffort::Medium) => &["medium", "high", "low", "xhigh"],
-        Some(ReasoningEffort::Low) => &["low", "medium", "high", "xhigh"],
+        Some(ReasoningEffort::Off | ReasoningEffort::Minimal | ReasoningEffort::Low) => {
+            &["low", "medium", "high", "xhigh"]
+        }
         None => &["high", "medium", "low", "xhigh"],
     };
 

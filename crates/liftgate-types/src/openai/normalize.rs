@@ -579,7 +579,7 @@ pub fn normalize_responses_request_with_options(
             .as_ref()
             .and_then(|r| r.summary.as_deref())
             .is_none_or(|s| s != "none");
-        (inc, effort)
+        (inc && effort != Some(ReasoningEffort::Off), effort)
     };
 
     let include_encrypted_reasoning = req
@@ -611,7 +611,7 @@ pub fn normalize_responses_request_with_options(
         retain_response_history: req.store.unwrap_or(true),
         reasoning_effort,
         include_thinking,
-        thinking_disabled: false,
+        thinking_disabled: reasoning_effort == Some(ReasoningEffort::Off),
         omit_thinking_text: false,
         include_encrypted_reasoning,
         stream: req.stream.unwrap_or(false),

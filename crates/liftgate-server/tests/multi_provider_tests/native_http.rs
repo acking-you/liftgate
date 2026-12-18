@@ -14,6 +14,8 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         call_num_srv.fetch_add(1, Ordering::SeqCst);
         // The caller's output cap covers the whole turn: the first call gets all of it.
         assert_eq!(req1["max_output_tokens"], 45);
+        assert_eq!(req1["model"], "gpt-6.2-astra");
+        assert_eq!(req1["reasoning"]["effort"], "max");
         let tool_names: Vec<String> = req1["tools"]
             .as_array()
             .unwrap()
@@ -44,6 +46,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         call_num_srv.fetch_add(1, Ordering::SeqCst);
         // ...and the call after the local search only what the first one left (45 - 20).
         assert_eq!(req2["max_output_tokens"], 25);
+        assert_eq!(req2["reasoning"]["effort"], "max");
         let serialized_in = req2["input"].to_string();
         assert!(serialized_in.contains("mcp__slack__action_7"));
         assert!(!serialized_in.contains("mcp_lg_"));
@@ -66,6 +69,7 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         let req3 = read_raw_http_body(&mut s3).await;
         call_num_srv.fetch_add(1, Ordering::SeqCst);
         assert_eq!(req3["max_output_tokens"], 20);
+        assert_eq!(req3["reasoning"], json!({"effort": "none"}));
         s3.write_all(
             format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{sse1}").as_bytes(),
         )
@@ -85,6 +89,8 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         let req5 = read_raw_http_body(&mut s5).await;
         call_num_srv.fetch_add(1, Ordering::SeqCst);
         assert_eq!(req5["max_output_tokens"], 20);
+        assert_eq!(req5["model"], "lab-high");
+        assert_eq!(req5["reasoning"]["effort"], "low");
         let filtered = concat!(
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Sorry\"}\n\n",
             "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"c_search\",\"name\":\"search_client_tools\",\"arguments\":\"{\\\"namespace\\\":\\\"slack\\\",\\\"query\\\":\\\"action_7\\\"}\"}}\n\n",
@@ -111,11 +117,53 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         ProviderProfileConfig::builtin(ProviderId::openai(), ProviderDriverKind::OpenAiResponses);
     oai.endpoint = Some(format!("http://{addr}/v1"));
     oai.auth = ApiKeySource::None;
+    // This compatible endpoint offers only two levels for a model whose
+    // literal id ends in "-high". Selecting Low must not rename the model.
+    let mut custom = oai.effective_models().remove(0);
+    custom.id = "lab-high".to_owned();
+    oai.custom_models.push(custom);
+    oai.codex_efforts.insert(
+        "lab-high".into(),
+        vec![
+            liftgate_types::canonical::ReasoningEffort::Medium,
+            liftgate_types::canonical::ReasoningEffort::Low,
+        ],
+    );
     reg_cfg.upsert(oai);
 
     let (router, telemetry) =
         build_test_router(ProviderRuntimeRegistry::in_memory(reg_cfg, None), None);
 
+    let menu = router
+        .clone()
+        .oneshot(
+            Request::get("/l/codex/demo/p/openai/v1/codex-models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(menu.status(), StatusCode::OK);
+    let menu: Value =
+        serde_json::from_slice(&to_bytes(menu.into_body(), 1 << 20).await.unwrap()).unwrap();
+    let models = menu["models"].as_array().unwrap();
+    let presets = |id: &str| {
+        let m = models.iter().find(|m| m["slug"] == id).unwrap();
+        (
+            m["default_reasoning_level"].as_str().unwrap(),
+            m["supported_reasoning_levels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["effort"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(presets("lab-high"), ("medium", vec!["low", "medium"]));
+    assert_eq!(
+        presets("gpt-6.2-astra"),
+        ("medium", vec!["low", "medium", "high", "xhigh", "max"])
+    );
     // Attach 80 tools so native 3-tier virtualization activates automatically!
     let mut tools = vec![json!({
         "type": "function",
@@ -137,11 +185,12 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/p/openai/v1/responses")
+                .uri("/l/codex/demo/p/openai/v1/responses")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "model": "gpt-5.4",
+                        "model": "gpt-6.2-astra",
+                        "reasoning": {"effort": "max"},
                         "stream": false,
                         "input": "Notify #eng on Slack",
                         "tools": tools,
@@ -188,11 +237,12 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/p/openai/v1/responses")
+                .uri("/l/codex/demo/p/openai/v1/responses")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
                         "model": "gpt-5.4",
+                        "reasoning": {"effort": "none"},
                         "stream": false,
                         "input": "Notify #eng on Slack",
                         "tools": tools,
@@ -217,10 +267,12 @@ async fn native_openai_provider_runs_0rtt_search_continuation_and_unwraps_namesp
             Request::builder()
                 .method("POST")
                 .uri("/p/openai/v1/responses")
+                .header("originator", "codex_desktop")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "model": "gpt-5.4",
+                        "model": "lab-high",
+                        "reasoning": {"effort": "low"},
                         "stream": false,
                         "input": "Notify #eng on Slack",
                         "tools": tools,
@@ -455,6 +507,13 @@ for raw in sys.stdin:
     if method == "initialize":
         sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"userAgent":"mock"}}}}) + "\n")
         sys.stdout.flush()
+    elif method == "model/list":
+        assert msg["params"]["modelProvider"] == "openai"
+        first = not msg["params"].get("cursor")
+        row = dict(id="gpt-6.2-astra" if first else "lab-next", defaultReasoningEffort="ultra",
+                   supportedReasoningEfforts=[dict(reasoningEffort=k) for k in ["low","ultra","persistent"]])
+        page = dict(data=[row,dict(id="private",hidden=True)],nextCursor="second" if first else None)
+        print(json.dumps(dict(jsonrpc="2.0",id=mid,result=page)),flush=True)
     elif method == "thread/start":
         dyn_tools = [t["name"] for t in (msg["params"].get("dynamicTools") or [])]
         with open(log_file, "a") as f:
@@ -464,6 +523,7 @@ for raw in sys.stdin:
     elif method == "turn/start":
         prompt_txt = msg["params"]["input"][0]["text"]
         with open(log_file, "a") as f:
+            f.write("EFFORT:" + str(msg["params"].get("effort")) + "\n")
             f.write("PROMPT:" + json.dumps(prompt_txt) + "\n")
         sys.stdout.write(json.dumps({{"jsonrpc":"2.0","id":mid,"result":{{"turn":{{"id":"t_mock"}}}}}}) + "\n")
         sys.stdout.flush()
@@ -491,11 +551,35 @@ for raw in sys.stdin:
     );
     codex_prov.command = Some(script_path);
     codex_prov.command_args = Vec::new();
+    let id = codex_prov.id.clone();
     reg_cfg.upsert(codex_prov);
-
-    let (router, telemetry) = build_test_router(
-        ProviderRuntimeRegistry::in_memory(reg_cfg, None),
-        Some(tmp_dir.join("captures")),
+    let registry = ProviderRuntimeRegistry::in_memory(reg_cfg, None);
+    let probe = registry
+        .probe_provider(&id, &DummyAcpBackend)
+        .await
+        .unwrap();
+    assert_eq!(probe.models_discovered, Some(2));
+    let (router, telemetry) = build_test_router(registry, Some(tmp_dir.join("captures")));
+    let (status, menu) = api(
+        &router,
+        "GET",
+        "/p/codex-app-server/v1/codex-models",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let models = menu["models"].as_array().unwrap();
+    assert!(models.iter().any(|m| m["slug"] == "lab-next"));
+    assert!(!models.iter().any(|m| m["slug"] == "private"));
+    let curated = models
+        .iter()
+        .find(|m| m["slug"] == "gpt-6.2-astra")
+        .unwrap();
+    assert_eq!(curated["default_reasoning_level"], "ultra");
+    assert_eq!(
+        curated["supported_reasoning_levels"][2]["effort"],
+        "persistent"
     );
 
     let r1 = router
@@ -503,13 +587,14 @@ for raw in sys.stdin:
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/p/codex-app-server/v1/responses")
+                .uri("/l/codex/demo/p/codex-app-server/v1/responses")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "model": "gpt-5.4",
+                        "model": "gpt-6.2-astra",
+                        "reasoning": {"effort": "medium"},
                         "stream": false,
-                        "input": [{"role":"user","content":[
+                        "input": [{"type":"configuration_update","reasoning":{"effort":"ultra"}},{"role":"user","content":[
                             {"type":"input_text","text":"Inspect README.md"},
                             {"type":"input_image","image_url":"data:image/png;base64,/9j/4AAQSkZJRgAB"}
                         ]}],
@@ -540,11 +625,12 @@ for raw in sys.stdin:
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/p/codex-app-server/v1/responses")
+                .uri("/l/codex/demo/p/codex-app-server/v1/responses")
                 .header("content-type", "application/json")
                 .body(Body::from(
                     json!({
-                        "model": "gpt-5.4",
+                        "model": "gpt-6.2-astra",
+                        "reasoning": {"effort": "low"},
                         "stream": false,
                         "previous_response_id": r1_id,
                         "input": [{
@@ -622,6 +708,7 @@ for raw in sys.stdin:
     );
 
     let logged = std::fs::read_to_string(&log_path).unwrap_or_default();
+    assert!(logged.contains("EFFORT:ultra") && logged.contains("EFFORT:low"));
     assert!(
         logged
             .lines()

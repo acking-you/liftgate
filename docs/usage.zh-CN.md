@@ -247,6 +247,21 @@ SSH 连接使用非交互式认证并验证主机密钥。可以在私有文件 
 
 **先选模型，再选 Effort。** Codex App 和 CLI 共用模型目录。比如 Hydrogen 提供全部四档时只显示一项，可选 Low 到 XHigh。Carbon 只有三档时最高显示 High。旧会话和 `-m` 仍能用带档位的旧 ID。共享目录会用 `@实例名` 区分不同来源，避免选错同名模型。其他 API 客户端仍可使用 `/v1/models` 返回的原始 ID。
 
+已验证的 Codex App Server 订阅实例会在网关启动及执行 `lg provider test` 时，通过官方 CLI 的 `model/list` 获取可见模型、可选档位和默认值。查询失败时保留本次运行中最后一次成功的结果，冷启动时回退到内置预设。API Key 实例使用自己的配置。手动配置的 `codex_efforts` 优先。
+
+使用原生推理字段的模型会按具体模型和接入方式提供档位。同一模型在 [Responses API](https://developers.openai.com/api/docs/guides/reasoning) 与 Codex App Server 中可选的档位可能不同。兼容服务如有自己的限制，可以在网关主机的 `providers.json` 中为对应的 OpenAI Responses 或 Codex App Server 实例添加 `codex_efforts`。键名是上游模型原始 ID，首项是默认值，空数组会关闭该模型的档位选择。
+
+```json
+{
+  "codex_efforts": {
+    "my-model": ["medium", "low", "high"],
+    "fixed-model": []
+  }
+}
+```
+
+只填写服务实际支持的档位。网关可识别 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`、`ultra` 和 `persistent`。已标记 `supports_reasoning: false` 的模型仍会关闭选择。修改后重新指定网关可刷新目录。
+
 使用[内置浏览器](https://learn.chatgpt.com/docs/browser)时，先在桌面窗口中打开目标聊天。要在 macOS 操作其他应用，请检查 Settings → Computer use → Any App 以及系统辅助功能、屏幕录制权限，详见 [Computer Use](https://learn.chatgpt.com/docs/computer-use)。持久配置会记住内置浏览器和电脑操作插件的启用开关，原配置中的显式设置优先。新授予的网站和应用权限不会写入这些开关。工具结果和截图会随请求发给网关及模型提供商，请使用可信端点。
 
 启动器保留显式审批策略。`--no-bypass` 还保留沙箱设置，否则默认使用 `danger-full-access`。如果配置了 `approval_policy = "never"`，需要审批的跨会话操作可能会被拒绝。详见[会话与子代理](harness-tools.zh-CN.md#codex-app)。

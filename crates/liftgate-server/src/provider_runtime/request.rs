@@ -1,4 +1,44 @@
 use super::*;
+use liftgate_codex_models::Effort;
+
+/// The same capability drives the menu and the outgoing request. Prefer
+/// explicit provider metadata over a generic model-name match.
+pub(crate) fn codex_effort(
+    profile: &ProviderProfileConfig,
+    model: &str,
+    entry: Option<&ProviderModelEntry>,
+) -> Effort {
+    if entry.is_some_and(|m| !m.supports_reasoning) {
+        return Effort::Fixed;
+    }
+    match profile.driver {
+        ProviderDriverKind::AgyAcp => Effort::Variants,
+        ProviderDriverKind::GrokAcp | ProviderDriverKind::GrokBot => Effort::Fixed,
+        ProviderDriverKind::AnthropicMessages => Effort::field(
+            liftgate_provider_http::codecs::anthropic_reasoning_levels(model),
+        ),
+        ProviderDriverKind::GoogleGemini => Effort::field(
+            liftgate_provider_http::codecs::gemini_reasoning_levels(model),
+        ),
+        ProviderDriverKind::OpenAiResponses | ProviderDriverKind::CodexAppServer => {
+            if let Some(custom) = profile
+                .codex_efforts
+                .get(model)
+                .or_else(|| entry?.native_efforts.as_ref())
+            {
+                return Effort::custom(custom.iter().copied().map(ReasoningEffort::as_suffix));
+            }
+            if profile.driver == ProviderDriverKind::CodexAppServer {
+                liftgate_codex_models::app_server(model)
+            } else {
+                liftgate_codex_models::responses(model)
+            }
+        }
+        ProviderDriverKind::CodeBuddyAcp
+        | ProviderDriverKind::PiRpc
+        | ProviderDriverKind::OmpRpc => Effort::field(&liftgate_codex_models::LEVELS),
+    }
+}
 
 pub(super) fn resolve_non_agy_model_and_effort(
     profile: &ProviderProfileConfig,
@@ -21,10 +61,25 @@ pub(super) fn resolve_non_agy_model_and_effort(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let models = live_catalog.unwrap_or_else(|| profile.effective_models());
+        // A field-based ID can itself end in "-high". Keep an exact hit
+        // verbatim, even when an old thread requests a different effort.
+        if matches!(
+            req.detected_harness,
+            Some(liftgate_types::harness_prompt::DetectedHarness::Codex)
+        ) && let Some(entry) = models.iter().find(|m| m.id.eq_ignore_ascii_case(raw_req))
+            && let Ok(id) = ModelId::try_new(&entry.id)
+        {
+            let effort = req.reasoning_effort.and_then(|requested| {
+                codex_effort(profile, &entry.id, Some(entry))
+                    .supported(requested.as_suffix())
+                    .and_then(ReasoningEffort::from_effort_str)
+            });
+            return (id, effort);
+        }
         let (clean_base, suffix_effort) = strip_model_effort_and_window_tags(raw_req);
         let effective_effort = req.reasoning_effort.or(suffix_effort);
-        let catalog: Vec<AvailableModel> = live_catalog
-            .unwrap_or_else(|| profile.effective_models())
+        let catalog: Vec<AvailableModel> = models
             .into_iter()
             .map(|m| AvailableModel {
                 model_id: m.id,

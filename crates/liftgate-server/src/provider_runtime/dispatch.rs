@@ -130,6 +130,80 @@ pub(super) fn apply_native_wire_kinds(
     }
 }
 
+/// Read the provider's own catalog through the official stdio protocol.
+/// No login, thread creation, tool or inference calls. Publish only a complete
+/// list so a failed refresh cannot replace a useful catalog with a partial one.
+pub(super) async fn discover_codex_models(
+    profile: &ProviderProfileConfig,
+    program: &Path,
+    proxy: Option<&ProxyUrl>,
+    data_dir: Option<&Path>,
+) -> Result<Vec<ProviderModelEntry>, StatefulRpcError> {
+    use liftgate_codex_models::ModelPage;
+    use liftgate_provider_stateful::adapters::initialize_codex;
+
+    let peer = StdioRpcPeer::spawn(&StdioSpawnConfig {
+        program: program.to_owned(),
+        args: if profile.command_args.is_empty() {
+            StatefulDialect::CodexAppServer.default_args_for_program(program, false)
+        } else {
+            profile.command_args.clone()
+        },
+        cwd: super::pi::session_cwd(),
+        env: stateful_child_env(profile, None, proxy, data_dir),
+        env_remove: inherited_key_envs(profile, None, data_dir),
+        max_line_bytes: 4 * 1024 * 1024,
+        framing: RpcFraming::JsonRpc,
+    })?;
+    initialize_codex(&peer).await?;
+    let mut entries = Vec::new();
+    let mut cursor = None::<String>;
+    for _ in 0..16 {
+        let page: ModelPage = peer.request("model/list", &serde_json::json!({
+            "limit": 100, "includeHidden": false, "modelProvider": "openai", "cursor": cursor,
+        })).await?;
+        // Bound older servers that ignore the requested page size.
+        if entries.len().saturating_add(page.data.len()) > 1_600 {
+            return Ok(Vec::new());
+        }
+        for item in page.data {
+            if item.hidden || ModelId::try_new(&item.id).is_err() {
+                continue;
+            }
+            let native_efforts = item.levels().map(|levels| {
+                levels
+                    .filter_map(ReasoningEffort::from_effort_str)
+                    .collect()
+            });
+            let (window, compact) = context_limits_for_driver(&item.id, profile.driver);
+            entries.push(ProviderModelEntry {
+                display_name: if item.display_name.trim().is_empty() {
+                    item.id.clone()
+                } else {
+                    item.display_name
+                },
+                id: item.id,
+                context_window_tokens: window,
+                auto_compact_token_limit: compact,
+                max_output_tokens: 32_768,
+                supports_reasoning: true,
+                native_efforts,
+                supports_vision: true,
+                harness_context_window_tokens: None,
+                harness_auto_compact_token_limit: None,
+            });
+        }
+        let Some(next) = page.next_cursor.filter(|s| !s.is_empty()) else {
+            return Ok(entries);
+        };
+        if cursor.as_ref() == Some(&next) {
+            break;
+        }
+        cursor = Some(next);
+    }
+    Ok(Vec::new())
+}
+
 pub(super) fn discovered_to_entries(
     driver: ProviderDriverKind,
     models: Vec<DiscoveredHttpModel>,
@@ -148,6 +222,7 @@ pub(super) fn discovered_to_entries(
                 auto_compact_token_limit: compact,
                 max_output_tokens: m.max_output_tokens.unwrap_or(32_768),
                 supports_reasoning: true,
+                native_efforts: None,
                 supports_vision: true,
                 harness_context_window_tokens: None,
                 harness_auto_compact_token_limit: None,

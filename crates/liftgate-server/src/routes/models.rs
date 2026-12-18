@@ -1,4 +1,4 @@
-use liftgate_codex_models::{Effort, LEVELS};
+use liftgate_codex_models::Effort;
 use liftgate_types::acp::AvailableModel;
 use liftgate_types::config::ModelId;
 use liftgate_types::provider::ProviderId;
@@ -129,34 +129,19 @@ impl CatalogEntry {
     }
 
     fn effort(&self, meta: &ProviderModelMeta) -> Effort {
-        let served = self.served();
-        if meta
-            .catalog
-            .iter()
-            .any(|m| m.id == served && !m.supports_reasoning)
+        // A graph alias can end in "-low" without being a provider variant.
+        if self.profile.driver == ProviderDriverKind::AgyAcp
+            && self.served_as.is_some()
+            && self.instance.is_none()
         {
             return Effort::Fixed;
         }
-        match self.profile.driver {
-            // A graph alias can end in "-low" without being a provider variant.
-            ProviderDriverKind::AgyAcp if self.served_as.is_none() || self.instance.is_some() => {
-                Effort::Variants
-            }
-            ProviderDriverKind::AnthropicMessages => Effort::Field(
-                liftgate_provider_http::codecs::anthropic_reasoning_levels(served),
-            ),
-            ProviderDriverKind::GoogleGemini => Effort::Field(
-                liftgate_provider_http::codecs::gemini_reasoning_levels(served),
-            ),
-            ProviderDriverKind::OpenAiResponses
-            | ProviderDriverKind::CodexAppServer
-            | ProviderDriverKind::CodeBuddyAcp
-            | ProviderDriverKind::PiRpc
-            | ProviderDriverKind::OmpRpc => Effort::Field(&LEVELS),
-            ProviderDriverKind::AgyAcp
-            | ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::GrokBot => Effort::Fixed,
-        }
+        let served = self.served();
+        crate::provider_runtime::codex_effort(
+            &self.profile,
+            served,
+            meta.catalog.iter().find(|m| m.id == served),
+        )
     }
 }
 
@@ -661,23 +646,26 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
                 auto_compact_token_limit: limits.harness_auto_compact_token_limit,
             };
             match metas.get(id) {
-                Some((meta, entry)) => CodexCatalogModel {
-                    limits,
-                    via: entry.via.clone(),
-                    listed: entry.listed,
-                    effort: entry.effort(meta),
-                    order: entry.order,
-                    // A graph may already have a bare model on an entirely
-                    // different provider. Qualify synthesized families only.
-                    instance: entry
-                        .instance
-                        .as_ref()
-                        .or_else(|| {
-                            (view.graph.is_some() && entry.effort(meta) == Effort::Variants)
-                                .then_some(&entry.profile.id)
-                        })
-                        .map(|i| i.as_str().to_owned()),
-                },
+                Some((meta, entry)) => {
+                    let effort = entry.effort(meta);
+                    CodexCatalogModel {
+                        limits,
+                        via: entry.via.clone(),
+                        listed: entry.listed,
+                        order: entry.order,
+                        // A graph may already have a bare model on an entirely
+                        // different provider. Qualify synthesized families only.
+                        instance: entry
+                            .instance
+                            .as_ref()
+                            .or_else(|| {
+                                (view.graph.is_some() && effort == Effort::Variants)
+                                    .then_some(&entry.profile.id)
+                            })
+                            .map(|i| i.as_str().to_owned()),
+                        effort,
+                    }
+                }
                 None => CodexCatalogModel::listed(limits, fallback_via.clone()),
             }
         });

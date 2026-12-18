@@ -246,13 +246,11 @@ pub(super) fn build_openai_responses_request(
         body.insert("tools".to_owned(), Value::Array(tools_json));
     }
     if let Some(eff) = input.effort {
-        body.insert(
-            "reasoning".to_owned(),
-            json!({
-                "effort": eff.as_suffix(),
-                "summary": "auto",
-            }),
-        );
+        let mut reasoning = json!({"effort": eff.as_suffix()});
+        if !input.thinking_disabled {
+            reasoning["summary"] = json!("auto");
+        }
+        body.insert("reasoning".to_owned(), reasoning);
     }
     if let Some(max_tok) = input.max_output_tokens {
         body.insert(

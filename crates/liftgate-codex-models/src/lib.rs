@@ -7,20 +7,14 @@ use serde::Deserialize;
 
 pub const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
 
-/// The wire representation is a provider capability. In particular a native
-/// field model is never rewritten merely because its name ends in "-high".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Effort {
-    Variants,
-    Field(&'static [&'static str]),
-    Fixed,
-}
+mod effort;
+pub use effort::{Effort, ModelPage, app_server, responses};
 
 pub struct Model<'a> {
     pub id: &'a str,
     pub name: &'a str,
     pub listed: bool,
-    pub effort: Effort,
+    pub effort: &'a Effort,
     /// Some for an instance-qualified entry or to disambiguate a bare
     /// family in a graph where another provider already serves the base.
     pub instance: Option<&'a str>,
@@ -47,7 +41,7 @@ pub fn variant(id: &str) -> Option<(&str, &'static str)> {
 }
 
 fn family(model: &Model<'_>) -> Option<(String, &'static str)> {
-    if model.effort != Effort::Variants {
+    if model.effort != &Effort::Variants {
         return None;
     }
     let bare = model
@@ -115,22 +109,22 @@ pub fn choices<'a>(models: &[Model<'a>], default: &str) -> Vec<Choice<'a>> {
     let mut entries = Vec::with_capacity(models.len() + families.len());
     for (idx, model) in models.iter().enumerate() {
         let name = model.name;
-        let mut single = |levels: &[&'static str]| {
+        let mut single = |levels: &[&'static str], requested: Option<&str>| {
             entries.push(Choice {
                 source: idx,
                 name,
                 slug: model.id.to_owned(),
                 listed: model.listed,
                 levels: levels.to_vec(),
-                default: preferred(levels, None),
+                default: preferred(levels, requested).or_else(|| levels.first().copied()),
                 alias_of: None,
             });
         };
         let Some((slug, level)) = family(model) else {
             match model.effort {
-                Effort::Field(levels) => single(levels),
+                Effort::Field { levels, default } => single(levels, *default),
                 Effort::Variants if families.contains_key(model.id) => {}
-                Effort::Variants | Effort::Fixed => single(&[]),
+                Effort::Variants | Effort::Fixed => single(&[], None),
             }
             continue;
         };
@@ -217,19 +211,37 @@ pub fn resolve<'a>(model: &str, effort: Option<&str>, available: &'a [String]) -
     }
 }
 
+#[derive(Deserialize)]
+struct Catalog {
+    models: Vec<Entry>,
+}
+#[derive(Deserialize)]
+struct Entry {
+    slug: String,
+    liftgate_family: Option<String>,
+}
+
+/// Check the model list before replacing a running app's catalog and route.
+/// Extra fields from older and newer versions remain opaque to the launcher.
+pub fn validate_catalog(catalog: &[u8]) -> Result<(), serde_json::Error> {
+    let catalog = serde_json::from_slice::<Catalog>(catalog)?;
+    if catalog.models.is_empty()
+        || catalog
+            .models
+            .iter()
+            .any(|entry| entry.slug.trim().is_empty())
+    {
+        return Err(serde::de::Error::custom(
+            "expected a nonempty Codex model list with model IDs",
+        ));
+    }
+    Ok(())
+}
+
 /// New launchers accept legacy -m IDs and legacy servers. The alias also
 /// carries the requested default effort through the family's catalog entry.
 #[must_use]
 pub fn primary(catalog: &[u8], requested: &str) -> Option<String> {
-    #[derive(Deserialize)]
-    struct Catalog {
-        models: Vec<Entry>,
-    }
-    #[derive(Deserialize)]
-    struct Entry {
-        slug: String,
-        liftgate_family: Option<String>,
-    }
     let catalog = serde_json::from_slice::<Catalog>(catalog).ok()?;
     let entry = catalog
         .models

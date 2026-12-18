@@ -39,7 +39,13 @@ pub fn normalize_harness_args(raw_args: impl IntoIterator<Item = OsString>) -> V
     let post_dd = dd_pos.and_then(|pos| rest.get(pos..));
 
     let is_desktop_mode = detect_desktop_mode(kind, pre_dd);
-    let value_flags = harness_value_flags(kind);
+    // The desktop alias takes a UUID for --resume. CLI mode keeps its
+    // existing optional resume shorthand, including the interactive picker.
+    let value_flags = harness_value_flags(if kind == HarnessSubcommand::Codex && is_desktop_mode {
+        HarnessSubcommand::CodexApp
+    } else {
+        kind
+    });
     let bool_flags = harness_bool_flags(kind, is_desktop_mode);
 
     // Caller explicitly separated Liftgate options from raw child arguments (`lg cx [-m ...] -- ...`).

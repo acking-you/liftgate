@@ -99,10 +99,18 @@ impl ClaudeModelTraits {
             ClaudeEfforts::All => ClaudeEffort::XHigh,
         };
         Some(match effort {
-            ReasoningEffort::Low => ClaudeEffort::Low,
+            ReasoningEffort::Off => return None,
+            ReasoningEffort::Minimal | ReasoningEffort::Low => ClaudeEffort::Low,
             ReasoningEffort::Medium => ClaudeEffort::Medium,
             ReasoningEffort::High => ClaudeEffort::High,
             ReasoningEffort::XHigh => highest,
+            ReasoningEffort::Max | ReasoningEffort::Ultra | ReasoningEffort::Persistent => {
+                if matches!(self.efforts, ClaudeEfforts::UpToHigh) {
+                    ClaudeEffort::High
+                } else {
+                    ClaudeEffort::Max
+                }
+            }
         })
     }
 }

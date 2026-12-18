@@ -16,9 +16,15 @@ use models::{
 pub fn anthropic_reasoning_levels(model: &str) -> &'static [&'static str] {
     use models::ClaudeEfforts;
     match claude_model_traits(model).efforts {
+        ClaudeEfforts::None
+            if claude_model_traits(model).thinking == ClaudeThinkingMode::Extended =>
+        {
+            &["low", "medium", "high", "xhigh"]
+        }
         ClaudeEfforts::None => &[],
         ClaudeEfforts::UpToHigh => &["low", "medium", "high"],
-        ClaudeEfforts::WithMax | ClaudeEfforts::All => &["low", "medium", "high", "xhigh"],
+        ClaudeEfforts::WithMax => &["low", "medium", "high", "max"],
+        ClaudeEfforts::All => &["low", "medium", "high", "xhigh", "max"],
     }
 }
 
@@ -401,10 +407,13 @@ fn thinking_config(
                 return Some(disabled_value);
             }
             let budget = match effort? {
-                ReasoningEffort::Low => 2_048u64,
+                ReasoningEffort::Off | ReasoningEffort::Minimal | ReasoningEffort::Low => 2_048u64,
                 ReasoningEffort::Medium => 8_192,
                 ReasoningEffort::High => 16_384,
-                ReasoningEffort::XHigh => 24_576,
+                ReasoningEffort::XHigh
+                | ReasoningEffort::Max
+                | ReasoningEffort::Ultra
+                | ReasoningEffort::Persistent => 24_576,
             };
             (max_tokens > budget + 1_024 && !extended_blocked)
                 .then(|| json!({ "type": "enabled", "budget_tokens": budget }))

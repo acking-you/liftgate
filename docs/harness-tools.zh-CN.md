@@ -20,7 +20,7 @@ Liftgate 根据每次启动实际声明的工具生成调用说明。工具的�
 | --- | --- | --- |
 | 查找和恢复会话 | [App Server](https://developers.openai.com/codex/app-server/) | `thread/list` 用 `searchTerm` 按标题过滤，`thread/search` 搜正文。`thread/read` 获取状态，按 `nextCursor` 翻阅 `thread/turns/list` 或 `thread/items/list`。`thread/resume` 加载历史，`thread/fork` 生成另一条线程。 |
 | 新建和继续 | App Server | `thread/start` 返回线程，`turn/start` 才开始推理。运行中要补充输入时，`turn/steer` 带当前 `expectedTurnId`。下一轮使用 `thread/queue/add`。 |
-| 跨会话交流 | 桌面端声明的 `codex_app` 工具 | 用 `list_threads` 查询历史时带 `mode: "history"`，保留 `hostId` 与 `threadId`。`create_thread` 可创建带首条提示的会话。`send_message_to_thread` 的回执只表明已提交。用 `wait_threads` 等待时，将上次的 `cursor` 作为 `afterCursor` 传入。超时或报错时先用 `read_thread` 核对回执里的 `turnId`，避免重复发送。 |
+| 跨会话交流 | 桌面端声明的 `codex_app` 工具 | 用 `list_threads` 查询历史时带 `mode: "history"`，保留 `hostId` 与 `threadId`。`create_thread` 可创建带首条提示的会话。`send_message_to_thread` 的回执只表明已提交。在进行中的回合用 `wait_threads` 等待时，将上次的 `cursor` 作为 `afterCursor` 传入。超时或报错时先用 `read_thread` 核对回执里的 `turnId`，避免重复发送。 |
 | 子代理交流 | [Codex 协作工具](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `spawn_agent` 启动子任务，`send_message` 向活动代理投递消息，`followup_task` 能唤醒空闲的非根代理。`wait_agent` 收取更新。用 `thread/list` 的 `parentThreadId` 或 `ancestorThreadId` 和来源 `subAgentThreadSpawn` 查询子线程，核对 `subAgentActivity` 及实际答复。 |
 | [内置浏览器](https://learn.chatgpt.com/docs/browser) | 桌面端 `cua_repl.js` 的 `iab` | 先在窗口里打开目标会话，按 URL 选已有标签或新建标签。输入后核对页面状态。后台会话即使有工具，也可能还没连接浏览器。 |
 | [Computer Use](https://learn.chatgpt.com/docs/computer-use) | 桌面端 `cua_repl.js` | 在 macOS 用 `cua.getApp` 选已授权应用。显示名称无法定位时，可用已知的应用标识。操作后核对窗口状态。 |

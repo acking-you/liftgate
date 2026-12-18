@@ -47,6 +47,8 @@ pub struct Route {
     /// the official model slug intentionally lacks the effort suffix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_bin: Option<PathBuf>,
     pub tool_mode: String,
     pub no_bypass: bool,
 }

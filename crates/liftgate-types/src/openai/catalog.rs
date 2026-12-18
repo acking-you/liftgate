@@ -267,7 +267,7 @@ pub fn build_codex_model_catalog_with_limits(
             id,
             name,
             listed: meta.listed,
-            effort: meta.effort,
+            effort: &meta.effort,
             instance: meta.instance.as_deref(),
         })
         .collect();
@@ -350,9 +350,14 @@ pub fn build_codex_model_catalog_with_limits(
 
 fn codex_reasoning_preset(effort: &'static str) -> CodexReasoningPreset {
     let description = match effort {
+        "none" => "Answer without a separate reasoning step",
+        "minimal" => "Minimal reasoning for straightforward tasks",
         "low" => "Fast low-latency reasoning",
         "medium" => "Balanced speed and reasoning depth",
-        "xhigh" => "Maximum extended reasoning budget",
+        "xhigh" => "Extra reasoning for complex problems",
+        "max" => "Maximum model reasoning effort",
+        "ultra" => "Extended reasoning for demanding tasks",
+        "persistent" => "Sustained work over longer tasks",
         _ => "Deep multi-step coding and analysis",
     };
     CodexReasoningPreset {
