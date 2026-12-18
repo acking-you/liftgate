@@ -17,8 +17,11 @@ use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader},
     net::{UnixListener, UnixStream},
     process::Command,
-    time::timeout,
+    sync::oneshot,
+    time::{Instant, sleep_until, timeout},
 };
+
+const REFRESH_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// An absent control socket means a custom launcher or an older App.
 pub async fn refresh(socket: &Path) -> bool {
@@ -26,7 +29,24 @@ pub async fn refresh(socket: &Path) -> bool {
         let mut channel = UnixStream::connect(socket).await?;
         channel.read_u8().await
     };
-    matches!(timeout(Duration::from_secs(4), query).await, Ok(Ok(1)))
+    matches!(timeout(REFRESH_TIMEOUT, query).await, Ok(Ok(1)))
+}
+
+struct Pending {
+    channel: UnixStream,
+    reply: oneshot::Receiver<bool>,
+    deadline: Instant,
+}
+
+// Each branch is cancellation safe when an ordinary App frame arrives.
+// Keep the original deadline even if the App never stops sending frames.
+async fn await_refresh(active: &mut Option<Pending>) -> Option<bool> {
+    let pending = active.as_mut()?;
+    tokio::select! {
+        _ = sleep_until(pending.deadline) => None,
+        _ = pending.channel.read_u8() => None,
+        reply = &mut pending.reply => reply.ok(),
+    }
 }
 
 /// Match only the reply for our random ID. All other RPCs, including
@@ -145,12 +165,19 @@ async fn forward(stream: UnixStream, control: UnixListener) -> io::Result<()> {
     let mut from_server = BufReader::new(read);
     // The two directions must drain concurrently: screenshots or long histories
     // can fill both pipes at once. Both futures run on this one task. The slot
-    // is never held across an await, and at most one control RPC is in flight.
-    let slot = Cell::new(None::<(UnixStream, String)>);
+    // is never held across an await. A private ID prefix lets us discard
+    // delayed replies without keeping an unbounded list of expired IDs.
+    let prefix = super::app_token()?;
+    let namespace = prefix.as_str();
+    let slot = Cell::new(None::<(String, oneshot::Sender<bool>)>);
     let pending = &slot;
+    let outstanding = Cell::new(0_u64);
+    let replies = &outstanding;
     let input = async move {
         let mut from_app = BufReader::new(tokio::io::stdin());
         let mut request = Vec::new();
+        let mut active = None;
+        let mut sequence = 0_u64;
         loop {
             tokio::select! {
                 read = read_frame(&mut from_app, &mut request) => {
@@ -158,17 +185,25 @@ async fn forward(stream: UnixStream, control: UnixListener) -> io::Result<()> {
                     to_server.write_all(&request).await?;
                     reset_frame(&mut request);
                 }
-                accepted = control.accept() => {
-                    let (channel, _) = accepted?;
-                    if let Some(active) = pending.take() {
-                        pending.set(Some(active));
-                        continue;
+                result = await_refresh(&mut active), if active.is_some() => {
+                    pending.take();
+                    if let Some(mut wait) = active.take()
+                        && let Some(ok) = result
+                    {
+                        let _ = wait.channel.write_u8(u8::from(ok)).await;
                     }
+                }
+                accepted = control.accept(), if active.is_none() => {
+                    let (channel, _) = accepted?;
                     // read_until is cancellation safe. A partial App frame is
                     // still buffered locally and cannot interleave with this RPC.
-                    let id = super::app_token()?;
+                    sequence += 1;
+                    let id = format!("{namespace}-{sequence}");
                     let rpc = format!("{{\"method\":\"modelProvider/default/set\",\"id\":\"{id}\",\"params\":{{\"providerId\":\"agy\"}}}}\n");
-                    pending.set(Some((channel, id)));
+                    let (sender, reply) = oneshot::channel();
+                    active = Some(Pending { channel, reply, deadline: Instant::now() + REFRESH_TIMEOUT });
+                    pending.set(Some((id, sender)));
+                    replies.set(replies.get() + 1);
                     to_server.write_all(rpc.as_bytes()).await?;
                 }
             }
@@ -178,15 +213,20 @@ async fn forward(stream: UnixStream, control: UnixListener) -> io::Result<()> {
         let mut to_app = tokio::io::stdout();
         let mut response = Vec::new();
         while read_frame(&mut from_server, &mut response).await? != 0 {
-            if let Some((mut channel, id)) = pending.take() {
-                if let Ok(reply) = serde_json::from_slice::<Reply>(&response)
-                    && reply.id == id
-                {
-                    let _ = channel.write_u8(u8::from(reply.error.is_none())).await;
-                    reset_frame(&mut response);
-                    continue;
+            if replies.get() != 0
+                && let Ok(reply) = serde_json::from_slice::<Reply>(&response)
+                && reply.id.starts_with(namespace)
+            {
+                replies.set(replies.get() - 1);
+                if let Some((id, sender)) = pending.take() {
+                    if reply.id == id {
+                        let _ = sender.send(reply.error.is_none());
+                    } else {
+                        pending.set(Some((id, sender)));
+                    }
                 }
-                pending.set(Some((channel, id)));
+                reset_frame(&mut response);
+                continue;
             }
             to_app.write_all(&response).await?;
             to_app.flush().await?;

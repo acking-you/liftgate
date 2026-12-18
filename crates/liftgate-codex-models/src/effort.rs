@@ -112,8 +112,8 @@ pub fn app_server(model: &str) -> Effort {
     }
 }
 
-/// https://developers.openai.com/api/docs/guides/reasoning
-/// These are API capabilities, independent of the desktop subscription.
+/// [Responses API reasoning settings](https://developers.openai.com/api/docs/guides/reasoning)
+/// are independent of the desktop subscription.
 #[must_use]
 pub fn responses(model: &str) -> Effort {
     match model {

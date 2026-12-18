@@ -36,6 +36,39 @@ pub(super) fn apply_desktop_env(cmd: &mut std::process::Command, env: &[(String,
     cmd.envs(env.iter().map(|(key, value)| (key, value)));
 }
 
+pub(super) fn spawn_direct(
+    kind: DesktopKind,
+    executable: &Path,
+    launch_args: &[String],
+    extra_env: &[(String, String)],
+) -> Result<tokio::process::Child, CliError> {
+    let mut cmd = std::process::Command::new(executable);
+    cmd.args(launch_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    apply_desktop_env(&mut cmd, extra_env);
+    configure_detached_command(&mut cmd);
+
+    #[cfg(windows)]
+    let _inherit_guard = crate::daemon::StdioInheritGuard::suspend_current();
+
+    // Dropping a std Child leaves a zombie on Unix while lg --wait is alive.
+    // Tokio reaps the child on SIGCHLD even after its handle is dropped.
+    let child = tokio::process::Command::from(cmd)
+        .spawn()
+        .map_err(|source| CliError::DesktopAppLaunchFailed {
+            app: kind.display_name(),
+            source: DesktopLaunchError::Spawn {
+                executable: executable.to_path_buf(),
+                source,
+            },
+        })?;
+    #[cfg(windows)]
+    drop(_inherit_guard);
+    Ok(child)
+}
+
 pub(super) async fn spawn_desktop_application(
     #[cfg_attr(
         not(windows),
@@ -57,31 +90,7 @@ pub(super) async fn spawn_desktop_application(
 
     let direct_pid = match app_bin {
         DesktopAppBinary::Direct { executable, .. } => {
-            let mut cmd = std::process::Command::new(executable);
-            cmd.args(launch_args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            apply_desktop_env(&mut cmd, extra_env);
-            configure_detached_command(&mut cmd);
-
-            #[cfg(windows)]
-            let _inherit_guard = crate::daemon::StdioInheritGuard::suspend_current();
-
-            // Dropping a std Child leaves a zombie on Unix while lg --wait is alive.
-            // Tokio reaps the child on SIGCHLD even after its handle is dropped.
-            let child = tokio::process::Command::from(cmd)
-                .spawn()
-                .map_err(|source| CliError::DesktopAppLaunchFailed {
-                    app: kind.display_name(),
-                    source: DesktopLaunchError::Spawn {
-                        executable: executable.clone(),
-                        source,
-                    },
-                })?;
-            #[cfg(windows)]
-            drop(_inherit_guard);
-            child.id()
+            spawn_direct(kind, executable, launch_args, extra_env)?.id()
         }
         #[cfg(windows)]
         DesktopAppBinary::WindowsMsix {

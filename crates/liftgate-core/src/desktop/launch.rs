@@ -76,11 +76,14 @@ pub async fn launch_codex_app(
         .transpose()?
         .flatten();
     let reuse = active.is_some() && !args.restart_app;
-    let app_bin = resolve_codex_app(
-        args.codex_app_bin
-            .as_deref()
-            .or_else(|| active.as_ref()?.explicit_bin.as_deref()),
-    )?;
+    // Persist the effective path across restarts, including re-entry from
+    // another project after an initial relative --codex-app-bin.
+    args.codex_app_bin = args
+        .codex_app_bin
+        .as_deref()
+        .map(canonicalize_clean)
+        .or_else(|| active.as_ref()?.explicit_bin.clone());
+    let app_bin = resolve_codex_app(args.codex_app_bin.as_deref())?;
     let cli = args
         .codex_bin
         .as_deref()
@@ -106,7 +109,7 @@ pub async fn launch_codex_app(
                 || (args.code_mode && route.tool_mode != "code_mode")
                 || (args.code_mode_only && route.tool_mode != "code_mode_only")
                 || cli != route.cli_bin
-                || (args.codex_app_bin.is_some() && args.codex_app_bin != journal.explicit_bin)
+                || args.codex_app_bin != journal.explicit_bin
             {
                 return Err(CliError::CodexAppConfig(
                     "use --restart-app to change App binaries, approval settings or tool mode",
@@ -154,15 +157,40 @@ pub async fn launch_codex_app(
             let env = codex_app_env(route, &codex_home, &user_data_dir, None);
             // Launch the exact same profile. Electron hands this invocation
             // to its owner, which receives the deep link and retains its PID.
-            spawn_desktop_application(
-                state_paths,
-                DesktopKind::CodexApp,
-                &app_bin,
-                journal.explicit_bin.as_deref(),
-                &launch_args,
-                &env,
-            )
-            .await?;
+            match &app_bin {
+                DesktopAppBinary::Direct { executable, .. } => {
+                    // Keep the profile reservation until the second process
+                    // has handed off. Otherwise a concurrent restart can stop
+                    // the owner and leave this process holding SingletonLock.
+                    let mut opener =
+                        spawn_direct(DesktopKind::CodexApp, executable, &launch_args, &env)?;
+                    match tokio::time::timeout(Duration::from_secs(8), opener.wait()).await {
+                        Ok(Ok(status)) if status.success() => {}
+                        Err(_) => {
+                            return Err(CliError::CodexAppConfig(
+                                "the running App did not accept the open request in time",
+                            ));
+                        }
+                        Ok(_) => {
+                            return Err(CliError::CodexAppConfig(
+                                "could not reopen the running App",
+                            ));
+                        }
+                    }
+                }
+                #[cfg(windows)]
+                DesktopAppBinary::WindowsMsix { .. } => {
+                    spawn_desktop_application(
+                        state_paths,
+                        DesktopKind::CodexApp,
+                        &app_bin,
+                        journal.explicit_bin.as_deref(),
+                        &launch_args,
+                        &env,
+                    )
+                    .await?;
+                }
+            }
             drop(reservation);
             return codex_outcome(&path, journal, route, &codex_home, true, args.wait).await;
         }
