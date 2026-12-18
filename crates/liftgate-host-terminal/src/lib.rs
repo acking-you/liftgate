@@ -185,9 +185,17 @@ impl Terminals {
         if !active() {
             return Err(TerminalError::Denied);
         }
-        let permit = Arc::clone(&self.slots)
-            .try_acquire_owned()
-            .map_err(|_| TerminalError::Busy)?;
+        let permit = match Arc::clone(&self.slots).try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                // A revoked session can still be reaping jobs. Only a currently
+                // authorized operator should learn whether the host is busy.
+                if proof.valid_until(Arc::clone(&self.root)).await.is_none() || !active() {
+                    return Err(TerminalError::Denied);
+                }
+                return Err(TerminalError::Busy);
+            }
+        };
         let root = Arc::clone(&self.root);
         let limit = self.limit;
         // A cancelled open still holds the reservation until spawn finishes and the PTY drops.

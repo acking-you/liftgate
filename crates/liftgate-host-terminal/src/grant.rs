@@ -149,6 +149,15 @@ async fn a_shell_requires_an_unexpired_operator_proof_bound_to_the_opening_devic
     ));
     let session = terminals.open(owner, size, || true).await?;
     assert!(matches!(
+        terminals.open(owner, size, || true).await,
+        Err(TerminalError::Busy)
+    ));
+    let invalid = Proof::new(format!("lgt_{}", "A".repeat(43)).as_bytes(), Some([1; 32]))?;
+    assert!(matches!(
+        terminals.open(invalid, size, || true).await,
+        Err(TerminalError::Denied)
+    ));
+    assert!(matches!(
         terminals.input(other, &session.id, String::from("x")).await,
         Err(TerminalError::Missing)
     ));
