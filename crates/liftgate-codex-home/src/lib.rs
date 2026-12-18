@@ -26,12 +26,30 @@ use serde::Serialize;
 use thiserror::Error;
 use toml::{Table, Value};
 
+mod desktop;
+pub use desktop::{DesktopConfig, remember_desktop_plugins, update_desktop_model};
+
 /// Set in the Codex child of `lg cx` to the user's own Codex home, which `CODEX_HOME` no longer
 /// names there.
 pub const SOURCE_HOME_ENV: &str = "LIFTGATE_CODEX_SOURCE_HOME";
 
 /// The environment variable the gateway key reaches Codex through.
 pub const GATEWAY_KEY_ENV: &str = "AGY_GATEWAY_API_KEY";
+
+/// Credentials and endpoints Codex would take from the caller's environment in place of the
+/// gateway home's login.
+pub const INHERITED_CODEX_CREDENTIALS: [&str; 10] = [
+    "AGY_API_KEY",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+    "OPENAI_IDENTITY_TOKEN_FILE",
+    "OPENAI_IDENTITY_TOKEN_SOURCE",
+    "OPENAI_FEDERATION_RULE_ID",
+    "OPENAI_BASE_URL",
+    "OPENAI_ORGANIZATION",
+    "OPENAI_PROJECT",
+];
 
 /// Where gateway homes live, under Liftgate's state root.
 const HOMES_DIR: &str = "codex-cli";
@@ -49,7 +67,7 @@ const ENDPOINT_AND_LOGIN_KEYS: [&str; 6] = [
 ];
 
 /// Provider fields that choose where requests go or which credential they carry.
-const PROVIDER_ENDPOINT_AND_LOGIN_FIELDS: [&str; 9] = [
+const PROVIDER_ENDPOINT_AND_LOGIN_FIELDS: [&str; 10] = [
     "base_url",
     "env_key",
     "experimental_bearer_token",
@@ -59,6 +77,7 @@ const PROVIDER_ENDPOINT_AND_LOGIN_FIELDS: [&str; 9] = [
     "http_headers",
     "env_http_headers",
     "auth",
+    "gateway_oauth",
 ];
 
 /// Tables Codex writes into its own `config.toml` while it runs: project trust and the notices
@@ -272,11 +291,8 @@ fn strip_gateway_owned(table: &mut Table) {
     table.retain(|key, _| !is_gateway_owned_key(&[key]));
 }
 
-/// The user's configuration with the gateway's provider, endpoint and login in place of theirs,
-/// keeping what Codex recorded in `previous`, the home's earlier copy, that the user's own
-/// configuration does not set.
-fn gateway_config(mut config: Table, previous: Table, base_v1: &str) -> Table {
-    strip_gateway_owned(&mut config);
+fn strip_provider_settings(config: &mut Table) {
+    strip_gateway_owned(config);
     if let Some(Value::Table(profiles)) = config.get_mut("profiles") {
         for (_, profile) in profiles.iter_mut() {
             if let Value::Table(profile) = profile {
@@ -284,6 +300,13 @@ fn gateway_config(mut config: Table, previous: Table, base_v1: &str) -> Table {
             }
         }
     }
+}
+
+/// The user's configuration with the gateway's provider, endpoint and login in place of theirs,
+/// keeping what Codex recorded in `previous`, the home's earlier copy, that the user's own
+/// configuration does not set.
+fn gateway_config(mut config: Table, previous: Table, base_v1: &str) -> Table {
+    strip_provider_settings(&mut config);
     for (name, recorded) in previous {
         if !CODEX_RECORDED_TABLES.contains(&name.as_str()) {
             continue;

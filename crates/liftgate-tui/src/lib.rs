@@ -100,6 +100,17 @@ fn bootstrap(
     bin_name: &str,
     configure_allocator: impl FnOnce(&mut tokio::runtime::Builder),
 ) -> Result<i32, CliError> {
+    #[cfg(unix)]
+    if let Some(Commands::InternalCodexAppStdio { args }) = &cli.command {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(CliError::RuntimeInit)?;
+        let status = runtime.block_on(desktop::run_codex_app_stdio(args));
+        // A pending OS stdin read cannot be cancelled on Unix.
+        runtime.shutdown_background();
+        return status;
+    }
     let state_paths = StatePaths::resolve(cli.state_dir.take())?;
     let mut builder = tokio::runtime::Builder::new_multi_thread();
     if !matches!(
@@ -157,7 +168,11 @@ async fn dispatch(
         .as_ref()
         .and_then(liftgate_core::harness::harness_remote)
     {
-        daemon::prepare_harness_remote(&state_paths, raw, render::prompt_machine_key).await?;
+        let desktop = matches!(&cli.command, Some(Commands::CodexApp(_)))
+            || matches!(&cli.command, Some(Commands::Codex(a)) if a.app);
+        if !desktop || desktop::codex_ssh_target(&state_paths, raw)?.is_none() {
+            daemon::prepare_harness_remote(&state_paths, raw, render::prompt_machine_key).await?;
+        }
     }
     match cli.command {
         None if bare_interactive_invocation => {
@@ -226,6 +241,8 @@ async fn dispatch(
         Some(Commands::Omp(args)) => render::run_omp_cli(&state_paths, args).await,
         Some(Commands::Pi(args)) => render::run_pi_cli(&state_paths, args).await,
         Some(Commands::Dsh(args)) => render::run_dsh_cli(&state_paths, args).await,
+        #[cfg(unix)]
+        Some(Commands::InternalCodexAppStdio { args }) => desktop::run_codex_app_stdio(&args).await,
         Some(Commands::InternalDesktopWatch(args)) => {
             desktop::run_desktop_watch(args).await?;
             Ok(0)

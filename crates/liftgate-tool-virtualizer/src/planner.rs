@@ -58,6 +58,7 @@ enum OwnedOrchestratorContract {
         mcp_name: String,
         has_apply_patch: bool,
         has_update_plan: bool,
+        has_thread_tools: bool,
     },
     ClaudeBashFirst {
         bash_mcp_name: String,
@@ -91,10 +92,12 @@ impl OwnedOrchestratorContract {
                 mcp_name,
                 has_apply_patch,
                 has_update_plan,
+                has_thread_tools,
             } => Self::CodexExec {
                 mcp_name: mcp_name.to_owned(),
                 has_apply_patch,
                 has_update_plan,
+                has_thread_tools,
             },
             McpOrchestratorContract::ClaudeBashFirst {
                 bash_mcp_name,
@@ -140,10 +143,12 @@ impl OwnedOrchestratorContract {
                 mcp_name,
                 has_apply_patch,
                 has_update_plan,
+                has_thread_tools,
             } => McpOrchestratorContract::CodexExec {
                 mcp_name,
                 has_apply_patch: *has_apply_patch,
                 has_update_plan: *has_update_plan,
+                has_thread_tools: *has_thread_tools,
             },
             Self::ClaudeBashFirst {
                 bash_mcp_name,

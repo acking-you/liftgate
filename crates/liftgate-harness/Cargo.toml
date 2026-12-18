@@ -11,6 +11,7 @@ repository.workspace = true
 default = []
 
 [dependencies]
+liftgate-codex-models.workspace = true
 liftgate-codex-home.workspace = true
 liftgate-proxy-env.workspace = true
 liftgate-executable-path.workspace = true

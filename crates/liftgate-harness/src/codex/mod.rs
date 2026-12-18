@@ -26,26 +26,6 @@ const MANAGED_CODEX_ROOT_KEYS: &[&str] = &[
     "model_auto_compact_token_limit",
 ];
 
-const ISOLATED_CODEX_APP_EXTRA_ROOT_KEYS: &[&str] = &[
-    "sqlite_home",
-    "cli_auth_credentials_store",
-    "forced_login_method",
-    "forced_chatgpt_workspace_id",
-    "check_for_update_on_startup",
-    "openai_base_url",
-    "chatgpt_base_url",
-    "profile",
-    "review_model",
-];
-
-const ISOLATED_DESKTOP_DISABLED_FEATURES: &[&str] = &[
-    "apps",
-    "remote_control",
-    "in_app_updates",
-    "remote_plugin",
-    "recommended_plugins",
-];
-
 /// Builds fallback Codex model catalog bytes when the gateway is not queried, with an optional
 /// `tool_mode` override (`None` defaults to `"code_mode"`).
 pub fn build_offline_codex_catalog_bytes_with_mode(
@@ -174,7 +154,6 @@ pub fn merge_codex_config_toml_with_mode(
         CodexTableRewriteOpts {
             enable_code_mode: !no_code_mode,
             enable_code_mode_only: code_mode_only,
-            isolate_desktop_features: false,
             manage_update_plan: true,
             preexisting_update_plan: root_defines_update_plan_or_inline_tools(&kept_root_lines),
         },
@@ -198,92 +177,26 @@ pub fn merge_codex_config_toml_with_mode(
     out
 }
 
-/// Synthesizes an isolated `config.toml` for **Codex App** (`lg cxa`) from a read-only copy of
-/// `~/.codex/config.toml`, forcing file-only API-key credentials (`cli_auth_credentials_store = "file"`,
-/// `forced_login_method = "api"`), disabling ChatGPT cloud `remote_control`, and embedding
-/// `requires_openai_auth = false` + `experimental_bearer_token` under `[model_providers.agy]` so
-/// the desktop `app-server` never falls back to the user's ChatGPT OAuth session or OS keyring.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "isolated desktop config synthesis accepts explicit session parameters directly"
-)]
-#[must_use]
+/// Render the private Codex App configuration with environment-based authentication.
+/// An invalid template is rejected without quoting its contents.
 pub fn merge_isolated_codex_app_config_toml(
     existing: &str,
     gateway_base_url: &str,
     primary_model: &str,
     catalog_path: &Path,
-    auth_token: &str,
     no_bypass: bool,
     no_code_mode: bool,
     code_mode_only: bool,
-) -> String {
-    let catalog_slash = catalog_path.to_string_lossy().replace('\\', "/");
-    let (root_part, tables_part) = split_toml_root_and_tables(existing);
-
-    let mut kept_root_lines: Vec<&str> = Vec::new();
-    for line in root_part.lines() {
-        if let Some(key) = parse_toml_assignment_key(line)
-            && (MANAGED_CODEX_ROOT_KEYS.contains(&key)
-                || ISOLATED_CODEX_APP_EXTRA_ROOT_KEYS.contains(&key))
-        {
-            continue;
-        }
-        kept_root_lines.push(line);
+) -> Result<String, liftgate_codex_home::CodexHomeError> {
+    liftgate_codex_home::DesktopConfig {
+        gateway_base_url,
+        primary_model,
+        catalog_path,
+        no_bypass,
+        no_code_mode,
+        code_mode_only,
     }
-    while kept_root_lines.last().is_some_and(|l| l.trim().is_empty()) {
-        kept_root_lines.pop();
-    }
-
-    let mut out = String::new();
-    if !kept_root_lines.is_empty() {
-        out.push_str(&kept_root_lines.join("\n"));
-        out.push('\n');
-    }
-
-    out.push_str(&format!("model = {primary_model:?}\n"));
-    out.push_str("model_provider = \"agy\"\n");
-    out.push_str(&format!("model_catalog_json = {catalog_slash:?}\n"));
-    // Older tasks may have the built-in `openai` identity. Codex restores that ID even
-    // when the default is `agy`; both must use this isolated home's gateway login.
-    let base_v1 = format!("{}/v1", gateway_base_url.trim_end_matches('/'));
-    out.push_str(&format!("openai_base_url = {base_v1:?}\n"));
-    out.push_str("cli_auth_credentials_store = \"file\"\n");
-    out.push_str("forced_login_method = \"api\"\n");
-    out.push_str("check_for_update_on_startup = false\n");
-    if !no_bypass {
-        out.push_str("approval_policy = \"never\"\n");
-        out.push_str("sandbox_mode = \"danger-full-access\"\n");
-    }
-    out.push_str("web_search = \"live\"\n");
-    if !no_code_mode {
-        out.push_str("suppress_unstable_features_warning = true\n");
-    }
-
-    let merged_tables = rewrite_codex_tables(
-        tables_part,
-        CodexTableRewriteOpts {
-            enable_code_mode: !no_code_mode,
-            enable_code_mode_only: code_mode_only,
-            isolate_desktop_features: true,
-            manage_update_plan: true,
-            preexisting_update_plan: root_defines_update_plan_or_inline_tools(&kept_root_lines),
-        },
-    );
-    let trimmed_tables = merged_tables.trim();
-    if !trimmed_tables.is_empty() {
-        out.push('\n');
-        out.push_str(trimmed_tables);
-        out.push('\n');
-    }
-
-    out.push_str("\n[model_providers.agy]\n");
-    out.push_str("name = \"Liftgate\"\n");
-    out.push_str(&format!("base_url = {base_v1:?}\n"));
-    out.push_str("wire_api = \"responses\"\n");
-    out.push_str("requires_openai_auth = false\n");
-    out.push_str(&format!("experimental_bearer_token = {auth_token:?}\n"));
-    out
+    .render(existing)
 }
 
 /// Strips Liftgate's `[model_providers.agy]` section, managed `[features]` `code_mode` key,
@@ -309,7 +222,6 @@ pub fn strip_codex_config_toml(existing: &str) -> String {
         CodexTableRewriteOpts {
             enable_code_mode: false,
             enable_code_mode_only: false,
-            isolate_desktop_features: false,
             manage_update_plan: false,
             preexisting_update_plan: false,
         },
@@ -354,10 +266,11 @@ pub fn write_or_update_codex_config(req: &CodexSyncRequest<'_>) -> Result<String
             });
         }
     };
+    let primary = liftgate_codex_models::primary(req.catalog_bytes, req.primary_model);
     let merged = merge_codex_config_toml(
         &existing,
         req.gateway_base_url,
-        req.primary_model,
+        primary.as_deref().unwrap_or(req.primary_model),
         req.catalog_path,
         req.require_env_key,
         req.no_bypass,
@@ -486,23 +399,8 @@ fn is_tools_section(sec_name: &str) -> bool {
 struct CodexTableRewriteOpts {
     enable_code_mode: bool,
     enable_code_mode_only: bool,
-    isolate_desktop_features: bool,
     manage_update_plan: bool,
     preexisting_update_plan: bool,
-}
-
-fn is_ephemeral_bundled_marketplace_table(sec_name: &str) -> bool {
-    const PREFIXES: &[&str] = &[
-        "marketplaces.openai-bundled",
-        "marketplaces.\"openai-bundled\"",
-        "marketplaces.'openai-bundled'",
-    ];
-    PREFIXES.iter().any(|prefix| {
-        sec_name == *prefix
-            || sec_name
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('.'))
-    })
 }
 
 fn rewrite_codex_tables(tables_part: &str, opts: CodexTableRewriteOpts) -> String {
@@ -523,13 +421,6 @@ fn rewrite_codex_tables(tables_part: &str, opts: CodexTableRewriteOpts) -> Strin
         if sec_name == "model_providers.agy" || sec_name.starts_with("model_providers.agy.") {
             continue;
         }
-        // `~/.codex/config.toml` records `[marketplaces.openai-bundled]` pointing into
-        // `~/.codex/.tmp/bundled-marketplaces/openai-bundled`; copying that path into an
-        // ephemeral `CODEX_HOME` makes Codex App reject its own ephemeral bundled marketplace
-        // (`marketplace 'openai-bundled' is already added from a different source`).
-        if opts.isolate_desktop_features && is_ephemeral_bundled_marketplace_table(&sec_name) {
-            continue;
-        }
         if sec_name == "features" {
             saw_features = true;
             let mut kept: Vec<&str> = body
@@ -537,8 +428,6 @@ fn rewrite_codex_tables(tables_part: &str, opts: CodexTableRewriteOpts) -> Strin
                 .filter(|l| {
                     let key = parse_toml_assignment_key(l);
                     !matches!(key, Some("code_mode" | "code_mode_only"))
-                        && !(opts.isolate_desktop_features
-                            && key.is_some_and(|k| ISOLATED_DESKTOP_DISABLED_FEATURES.contains(&k)))
                 })
                 .collect();
             while kept.last().is_some_and(|l| l.trim().is_empty()) {
@@ -549,14 +438,6 @@ fn rewrite_codex_tables(tables_part: &str, opts: CodexTableRewriteOpts) -> Strin
                 managed_feature_lines.push("code_mode = true".to_owned());
                 if opts.enable_code_mode_only {
                     managed_feature_lines.push("code_mode_only = true".to_owned());
-                }
-            } else if opts.isolate_desktop_features {
-                managed_feature_lines.push("code_mode = false".to_owned());
-                managed_feature_lines.push("code_mode_only = false".to_owned());
-            }
-            if opts.isolate_desktop_features {
-                for feat in ISOLATED_DESKTOP_DISABLED_FEATURES {
-                    managed_feature_lines.push(format!("{feat} = false"));
                 }
             }
 
@@ -649,20 +530,10 @@ fn rewrite_codex_tables(tables_part: &str, opts: CodexTableRewriteOpts) -> Strin
         rendered_sections.push(block.trim_end().to_owned());
     }
 
-    if !saw_features && (opts.enable_code_mode || opts.isolate_desktop_features) {
-        let mut block = String::from("[features]");
-        if opts.enable_code_mode {
-            block.push_str("\ncode_mode = true");
-            if opts.enable_code_mode_only {
-                block.push_str("\ncode_mode_only = true");
-            }
-        } else if opts.isolate_desktop_features {
-            block.push_str("\ncode_mode = false\ncode_mode_only = false");
-        }
-        if opts.isolate_desktop_features {
-            for feat in ISOLATED_DESKTOP_DISABLED_FEATURES {
-                block.push_str(&format!("\n{feat} = false"));
-            }
+    if !saw_features && opts.enable_code_mode {
+        let mut block = String::from("[features]\ncode_mode = true");
+        if opts.enable_code_mode_only {
+            block.push_str("\ncode_mode_only = true");
         }
         rendered_sections.push(block);
     }

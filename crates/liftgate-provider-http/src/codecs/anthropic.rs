@@ -11,6 +11,23 @@ use models::{
 // 2. Anthropic Platform (/v1/messages) with Prompt Cache Breakpoint Alignment
 // ============================================================================
 
+/// Distinct native effort values the Messages codec can actually send.
+#[must_use]
+pub fn anthropic_reasoning_levels(model: &str) -> &'static [&'static str] {
+    use models::ClaudeEfforts;
+    match claude_model_traits(model).efforts {
+        ClaudeEfforts::None
+            if claude_model_traits(model).thinking == ClaudeThinkingMode::Extended =>
+        {
+            &["low", "medium", "high", "xhigh"]
+        }
+        ClaudeEfforts::None => &[],
+        ClaudeEfforts::UpToHigh => &["low", "medium", "high"],
+        ClaudeEfforts::WithMax => &["low", "medium", "high", "max"],
+        ClaudeEfforts::All => &["low", "medium", "high", "xhigh", "max"],
+    }
+}
+
 /// Whether the Messages API accepts `any` and `tool` on this model.
 #[must_use]
 pub fn anthropic_supports_forced_tool_choice(model: &str) -> bool {
@@ -390,10 +407,13 @@ fn thinking_config(
                 return Some(disabled_value);
             }
             let budget = match effort? {
-                ReasoningEffort::Low => 2_048u64,
+                ReasoningEffort::Off | ReasoningEffort::Minimal | ReasoningEffort::Low => 2_048u64,
                 ReasoningEffort::Medium => 8_192,
                 ReasoningEffort::High => 16_384,
-                ReasoningEffort::XHigh => 24_576,
+                ReasoningEffort::XHigh
+                | ReasoningEffort::Max
+                | ReasoningEffort::Ultra
+                | ReasoningEffort::Persistent => 24_576,
             };
             (max_tokens > budget + 1_024 && !extended_blocked)
                 .then(|| json!({ "type": "enabled", "budget_tokens": budget }))

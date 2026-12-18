@@ -752,7 +752,7 @@ pub(super) async fn set_thinking_level(peer: &StdioRpcPeer, effort: ReasoningEff
     let _ = peer
         .pi_command(
             "set_thinking_level",
-            &json!({ "level": effort.as_suffix() }),
+            &json!({ "level": effort.variant().as_suffix() }),
         )
         .await;
 }

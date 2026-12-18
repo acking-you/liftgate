@@ -130,6 +130,7 @@ pub(super) fn models_to_entries(
                 32_768
             },
             supports_reasoning: model.reasoning,
+            native_efforts: None,
             supports_vision: model.supports_images(),
             harness_context_window_tokens: None,
             harness_auto_compact_token_limit: None,

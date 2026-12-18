@@ -95,6 +95,8 @@ pub enum ResponseOutputItem {
         namespace: Option<String>,
         name: String,
         arguments: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        encrypted_function_args: Option<Vec<String>>,
     },
     CustomToolCall {
         id: String,
@@ -118,6 +120,35 @@ pub enum ResponseOutputItem {
         call_id: String,
         action: LocalShellAction,
     },
+}
+
+impl ResponseOutputItem {
+    /// Codex treats an omitted list as an opaque message on these three native
+    /// calls. Liftgate emits plaintext arguments, including on streamed items.
+    #[must_use]
+    pub fn function_call(
+        id: String,
+        status: &str,
+        call_id: String,
+        namespace: Option<String>,
+        name: String,
+        arguments: String,
+    ) -> Self {
+        let plaintext_message = namespace.as_deref() == Some("collaboration")
+            && matches!(
+                name.as_str(),
+                "spawn_agent" | "send_message" | "followup_task"
+            );
+        Self::FunctionCall {
+            id,
+            status: status.to_owned(),
+            call_id,
+            namespace,
+            name,
+            arguments,
+            encrypted_function_args: plaintext_message.then(Vec::new),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

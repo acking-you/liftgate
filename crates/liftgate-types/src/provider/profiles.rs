@@ -40,6 +40,10 @@ pub struct ProviderProfileConfig {
     pub optimization: Option<OptimizationPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_models: Vec<ProviderModelEntry>,
+    /// Native field presets for custom models in the Codex picker. The
+    /// first entry is the default. An empty list disables the selector.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub codex_efforts: BTreeMap<String, Vec<crate::canonical::ReasoningEffort>>,
     /// When the instance first passed a sign-in or connection test (Unix ms). Automatic pools
     /// (the default route graph) take in a built-in instance only once it has: a key that merely
     /// sits in the environment, or a CLI nobody signed in to, is not a choice to use it.
@@ -95,6 +99,7 @@ impl ProviderProfileConfig {
             title_model,
             optimization: None,
             custom_models: Vec::new(),
+            codex_efforts: BTreeMap::new(),
             verified_ms: None,
             extra: BTreeMap::new(),
         }
@@ -238,6 +243,7 @@ impl ProviderProfileConfig {
                     auto_compact_token_limit: compact,
                     max_output_tokens: 65_536,
                     supports_reasoning: true,
+                    native_efforts: None,
                     supports_vision: true,
                     harness_context_window_tokens: None,
                     harness_auto_compact_token_limit: None,
@@ -256,6 +262,11 @@ impl ProviderProfileConfig {
         &self,
         discovered: Option<&[ProviderModelEntry]>,
     ) -> Vec<ProviderModelEntry> {
+        // A key-backed App Server cannot reuse a subscription catalog cached
+        // before the profile's authentication source changed.
+        if self.driver == ProviderDriverKind::CodexAppServer && self.auth != ApiKeySource::None {
+            return self.effective_models();
+        }
         let Some(live) = discovered.filter(|d| !d.is_empty()) else {
             return self.effective_models();
         };
@@ -285,6 +296,7 @@ impl ProviderProfileConfig {
                     auto_compact_token_limit: compact,
                     max_output_tokens: default_max_output_tokens(),
                     supports_reasoning: true,
+                    native_efforts: None,
                     supports_vision: true,
                     harness_context_window_tokens: None,
                     harness_auto_compact_token_limit: None,
@@ -300,6 +312,17 @@ impl ProviderProfileConfig {
         rest.sort_by(|a, b| a.id.cmp(&b.id));
         for entry in rest {
             push(entry.clone(), &mut out);
+        }
+        // Retain curated context limits and user names, but project live
+        // reasoning capabilities even for models known at compile time.
+        if self.driver == ProviderDriverKind::CodexAppServer {
+            for model in &mut out {
+                if model.native_efforts.is_none()
+                    && let Some(listed) = live.iter().find(|m| same(&m.id, &model.id))
+                {
+                    model.native_efforts.clone_from(&listed.native_efforts);
+                }
+            }
         }
         if let Some(pos) = out.iter().position(|m| same(&m.id, default_id))
             && pos > 0

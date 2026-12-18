@@ -146,6 +146,7 @@ async fn post_loopback_mcp_json(url: &str, payload: &Value) -> (u16, Option<Valu
 struct RecordedPrompt {
     session_id: String,
     text_joined: String,
+    images: Vec<(String, String)>,
 }
 
 struct MockAcpBackend {
@@ -338,6 +339,15 @@ impl AcpBackend for MockAcpBackend {
         self.recorded_prompts.lock().unwrap().push(RecordedPrompt {
             session_id: session_id.as_str().to_owned(),
             text_joined: joined,
+            images: prompt
+                .iter()
+                .filter_map(|block| match block {
+                    AcpPromptBlock::Image { mime_type, data } => {
+                        Some((mime_type.clone(), data.clone()))
+                    }
+                    AcpPromptBlock::Text { .. } => None,
+                })
+                .collect(),
         });
 
         let turn_cancel = Arc::new(tokio::sync::Notify::new());

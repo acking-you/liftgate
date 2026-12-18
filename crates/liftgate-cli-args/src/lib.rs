@@ -255,6 +255,14 @@ pub enum Commands {
     #[command(name = "__desktop-watch", hide = true)]
     InternalDesktopWatch(DesktopWatchArgs),
 
+    /// Stdio connection to the bundled Codex App Server.
+    #[cfg(unix)]
+    #[command(name = "__codex-app-stdio", hide = true)]
+    InternalCodexAppStdio {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
+
     /// Internal Windows MSIX in-container launcher that injects environment variables across the
     /// out-of-process `IDesktopAppXActivator` COM boundary.
     #[command(name = "__desktop-msix-launch", hide = true)]
@@ -282,6 +290,10 @@ pub struct DesktopWatchArgs {
     /// Launch that owns this journal. Omitted by older launchers.
     #[arg(long)]
     pub session_id: Option<String>,
+
+    /// Own the loopback transport for this Codex App session.
+    #[arg(long, requires = "session_id")]
+    pub codex_bridge: bool,
 }
 
 #[derive(Clone, Debug, Args)]

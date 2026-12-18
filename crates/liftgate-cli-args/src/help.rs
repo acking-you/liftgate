@@ -16,7 +16,11 @@ Quick Examples (both `lg` and `liftgate` work identically):
   lg cx --port 8787       Use a local gateway or a private pb-mapper port
   lg cx                   Launch Codex CLI in current dir (0 side effects on exit)
   lg cx resume            Browse & resume Codex sessions (`--last`, `--all`, `<ID>`)
-  lg cxa                  Launch Codex App GUI via Liftgate (0 pollution on exit)
+  lg cxa [DIR]            Open or focus the same Liftgate Codex App and history
+  lg cxa --local          Switch the running App to your local gateway
+  lg cxa --remote NAME    Use a remote or ssh://HOST without losing open threads
+  lg cxa --resume ID      Reopen a saved App thread
+  lg cxa --gateway-info   Show native Codex gateway settings and save the picker catalog
   lg cc                   Launch Claude Code in current dir (0 side effects on exit)
   lg cc -r                Browse & resume Claude sessions (`lg cc resume`, `lg cc -c`)
   lg cd                   Launch Claude Desktop GUI via Liftgate (auto-restores on exit)

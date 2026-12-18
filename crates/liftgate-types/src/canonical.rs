@@ -6,31 +6,58 @@ use crate::error::ValidationError;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
+    #[serde(rename = "none")]
+    Off,
+    Minimal,
     Low,
     Medium,
     High,
     XHigh,
+    Max,
+    Ultra,
+    Persistent,
 }
 
 impl ReasoningEffort {
     #[must_use]
     pub const fn as_suffix(self) -> &'static str {
         match self {
+            Self::Off => "none",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
             Self::XHigh => "xhigh",
+            Self::Max => "max",
+            Self::Ultra => "ultra",
+            Self::Persistent => "persistent",
         }
     }
 
     #[must_use]
     pub fn from_effort_str(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "minimal" | "low" => Some(Self::Low),
+            "none" => Some(Self::Off),
+            "minimal" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
             "medium" => Some(Self::Medium),
             "high" => Some(Self::High),
-            "xhigh" | "max" | "ultra" | "persistent" => Some(Self::XHigh),
+            "xhigh" => Some(Self::XHigh),
+            "max" => Some(Self::Max),
+            "ultra" => Some(Self::Ultra),
+            "persistent" => Some(Self::Persistent),
             _ => None,
+        }
+    }
+
+    /// Only suffix-based catalogs and four-level adapters fold native
+    /// values. Keep the original enum all the way to field-based drivers.
+    #[must_use]
+    pub const fn variant(self) -> Self {
+        match self {
+            Self::Off | Self::Minimal => Self::Low,
+            Self::Max | Self::Ultra | Self::Persistent => Self::XHigh,
+            effort => effort,
         }
     }
 
@@ -457,7 +484,7 @@ pub struct NormalizedTurnRequest {
     pub retain_response_history: bool,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub include_thinking: bool,
-    /// Caller explicitly sent `thinking: { "type": "disabled" }`.
+    /// Caller explicitly disabled thinking via Messages or Responses.
     ///
     /// Kept separate from `reasoning_effort` so effort-suffixed model catalogs can select their
     /// lowest-thinking tier (`-low`) without synthesizing `Some(ReasoningEffort::Low)` for native
@@ -491,7 +518,7 @@ impl NormalizedTurnRequest {
     #[must_use]
     pub const fn model_selection_effort(&self) -> Option<ReasoningEffort> {
         match self.reasoning_effort {
-            Some(eff) => Some(eff),
+            Some(eff) => Some(eff.variant()),
             None if self.thinking_disabled => Some(ReasoningEffort::Low),
             None => None,
         }

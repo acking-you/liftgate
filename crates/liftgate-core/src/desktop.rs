@@ -3,11 +3,11 @@
 //!
 //! # Architecture
 //!
-//! - **Codex App** (`Codex.app` / `OpenAI.Codex` MSIX / `codex-desktop`):
+//! - **Codex App** (`ChatGPT.app` / `Codex.app` / `OpenAI.Codex` MSIX / `codex-desktop`):
 //!   - Reuses an isolated physical `CODEX_HOME` under `~/.liftgate/desktop/sessions/`
 //!     containing `config.toml` (merged read-only from `~/.codex/config.toml` with
-//!     `cli_auth_credentials_store = "file"`, `forced_login_method = "api"`, and inline
-//!     `[model_providers.agy]` bearer routing), `agy-models.json`, and a dedicated API-key
+//!     `cli_auth_credentials_store = "file"`, `forced_login_method = "api"`, and
+//!     `[model_providers.agy]` environment-key routing), `agy-models.json`, and a dedicated API-key
 //!     `auth.json` (`0o600`), never copying ChatGPT OAuth tokens or mutating `~/.codex`.
 //!   - Launches with `--user-data-dir` scoped under `~/.liftgate/desktop/codex-app-isolated` (or a
 //!     disposable session directory with `--ephemeral`) so native `%APPDATA%\Codex`,
@@ -47,9 +47,7 @@ use crate::cli::{
     normalize_optional_api_key,
 };
 use crate::client::DiscoveredModel;
-use crate::config_sync::{
-    build_offline_codex_catalog_bytes_with_mode, merge_isolated_codex_app_config_toml,
-};
+use crate::config_sync::build_offline_codex_catalog_bytes_with_mode;
 use crate::daemon::{
     configure_detached_command, ensure_gateway_ready_for_provider_target, is_pid_alive,
 };
@@ -413,6 +411,9 @@ pub use launch::*;
 
 mod watch;
 pub use watch::*;
+
+mod codex_route;
+pub use codex_route::codex_ssh_target;
 
 mod codex_profile;
 pub use codex_profile::*;

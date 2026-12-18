@@ -162,8 +162,20 @@ pub fn resolve_codex_app(explicit: Option<&Path>) -> Result<DesktopAppBinary, Cl
 
     #[cfg(target_os = "macos")]
     {
-        for bundle in macos_bundle_candidates("Codex.app") {
-            if let Some(exe) = resolve_macos_app_bundle(&bundle, &["Codex"]) {
+        // The unified desktop build is named ChatGPT.app. Older ChatGPT-only
+        // releases cannot run Codex and must never receive a gateway credential.
+        for bundle in ["ChatGPT.app", "Codex.app"]
+            .into_iter()
+            .flat_map(macos_bundle_candidates)
+        {
+            if bundle.ends_with("ChatGPT.app")
+                && !bundle
+                    .join("Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+                    .is_file()
+            {
+                continue;
+            }
+            if let Some(exe) = resolve_macos_app_bundle(&bundle, &["Codex", "ChatGPT"]) {
                 return Ok(DesktopAppBinary::Direct {
                     display_label: format!("{} ({})", bundle.display(), exe.display()),
                     executable: exe,

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use liftgate_route_graph::{InstanceDirectory, RouteSource};
 use liftgate_routing::{Pick, RouteRequest, Routed, Target};
 use liftgate_types::harness_prompt::DetectedHarness;
+use liftgate_types::openai::{CreateResponseRequest, extract_openai_body_session_keys};
 use liftgate_types::provider::{ProviderRouteSource, ProviderRouteSpec, RouteTarget};
 
 use super::*;
@@ -142,6 +143,60 @@ pub struct TurnKeys {
 }
 
 impl TurnKeys {
+    /// A spawned worker has its own conversation. Its session ID, parent ID and
+    /// prompt cache key all point into the same tree, so adopting any of those
+    /// aliases would merge siblings and move the parent's route on failover.
+    #[must_use]
+    pub fn responses(
+        headers: &HeaderMap,
+        request: &CreateResponseRequest,
+        conv_anchor: Option<&str>,
+    ) -> Self {
+        let header = |key: &str| headers.get(key).and_then(|v| v.to_str().ok());
+        let client = request.client_metadata.as_ref();
+        if header("x-openai-subagent").or_else(|| client?.subagent.as_deref())
+            == Some("collab_spawn")
+        {
+            let mut keys = Vec::new();
+            for thread in [
+                header("thread-id"),
+                header("thread_id"),
+                client.and_then(|meta| meta.thread_id.as_deref()),
+                request
+                    .metadata
+                    .as_ref()
+                    .and_then(|m| m.get("thread_id")?.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                push_affinity_key(&mut keys, "sess:thread:", thread);
+                if !keys.is_empty() {
+                    break;
+                }
+            }
+            if keys.is_empty()
+                && let Some(meta) = codex_turn_metadata(headers)
+                && let Some(thread) = meta.get("thread_id").and_then(Value::as_str)
+            {
+                push_affinity_key(&mut keys, "sess:thread:", thread);
+            }
+            // A proxy might have dropped the worker ID. Even the conversation
+            // anchor can be shared by siblings forked with the same history.
+            return Self {
+                caller: !keys.is_empty(),
+                keys,
+                anchored: false,
+            };
+        }
+        Self::collect(
+            headers,
+            &extract_openai_body_session_keys(request),
+            request.previous_response_id.as_deref(),
+            conv_anchor,
+        )
+    }
+
     #[must_use]
     pub fn collect(
         headers: &HeaderMap,
@@ -234,6 +289,42 @@ impl<'a> GatewayDirectory<'a> {
             quota: None,
             catalogs: RefCell::new(HashMap::new()),
         }
+    }
+
+    /// Expand a Codex family before graph matching, using only the same
+    /// instance's real catalog. Otherwise a base also served by a field-based
+    /// provider could send a turn to a different provider. Keep ordinary
+    /// callers' exact, suffixed model IDs intact.
+    pub(crate) fn codex_model(
+        &self,
+        scope: &RequestScope,
+        req: &NormalizedTurnRequest,
+    ) -> Option<String> {
+        let raw = req.requested_model.as_deref()?;
+        let is_codex = scope.harness(req.detected_harness).as_deref() == Some("codex");
+        let (name, instance, qualified) = match raw.rsplit_once('@') {
+            Some((name, id)) => {
+                let id = ProviderId::try_new(id).ok()?;
+                if scope.instance().is_some_and(|p| *p != id) {
+                    return None;
+                }
+                (name, id, scope.instance().is_none())
+            }
+            None => (raw, scope.instance()?.clone(), false),
+        };
+        if self.registry.profile(&instance)?.driver != ProviderDriverKind::AgyAcp
+            || (!is_codex && liftgate_codex_models::variant(name).is_some())
+        {
+            return None;
+        }
+        let models = self.models(&instance);
+        let effort = req.model_selection_effort().map(ReasoningEffort::as_suffix);
+        let selected = liftgate_codex_models::resolve(name, effort, &models)?;
+        Some(if qualified {
+            format!("{selected}@{instance}")
+        } else {
+            selected.to_owned()
+        })
     }
 
     /// The instances as the running gateway sees them now: `live` catalogs, the turns in flight

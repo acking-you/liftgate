@@ -55,7 +55,7 @@ pub(super) async fn execute_stateless_http_turn(
         .provider_registry()
         .catalog_for(&resolved.profile.id);
     let (resolved_model, resolved_effort) =
-        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.clone(), &req);
+        resolve_non_agy_model_and_effort(&resolved.profile, live_catalog.as_deref(), &req);
     // The caller's output cap, held to the model's own limit where the catalog knows it.
     let max_output_tokens = req.max_output_tokens.map(|cap| {
         live_catalog

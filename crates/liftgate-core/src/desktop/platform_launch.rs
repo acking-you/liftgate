@@ -4,6 +4,73 @@ use super::*;
 // Process Spawning, Enumeration & Graceful Restart
 // ---------------------------------------------------------------------------
 
+/// An App launched from a Codex terminal must get its own login and desktop tool
+/// connection. In particular, never attach it to the launching thread's MCP pipe.
+pub(super) fn apply_desktop_env(cmd: &mut std::process::Command, env: &[(String, String)]) {
+    if env.iter().any(|(key, _)| key == "CODEX_HOME") {
+        for key in liftgate_codex_home::INHERITED_CODEX_CREDENTIALS
+            .into_iter()
+            .chain([
+                "LIFTGATE_API_KEY",
+                "LIFTGATE_APP_CLI",
+                "LIFTGATE_APP_HOST",
+                "LIFTGATE_APP_SYNC",
+                "LIFTGATE_APP_PIPE",
+                "CODEX_APP_TOOLS_PIPE_PATH",
+                "CODEX_APP_TOOLS_TOKEN",
+                "CODEX_APP_TOOLS_CALLER_HOST_ID",
+                "CODEX_MCP_PARENT_PID",
+                "CODEX_MCP_PARENT_BINDING",
+                "CODEX_MCP_PARENT_BINDING_ID",
+                "CODEX_THREAD_ID",
+                "CODEX_SESSION_ID",
+                "CODEX_TOOL_CALL_ID",
+                "CODEX_CLI_PATH",
+                "CODEX_APP_RUNTIME_CLI_PATH",
+                "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+            ])
+        {
+            cmd.env_remove(key);
+        }
+    }
+    cmd.envs(env.iter().map(|(key, value)| (key, value)));
+}
+
+pub(super) fn spawn_direct(
+    kind: DesktopKind,
+    executable: &Path,
+    launch_args: &[String],
+    extra_env: &[(String, String)],
+    kill_on_drop: bool,
+) -> Result<tokio::process::Child, CliError> {
+    let mut cmd = std::process::Command::new(executable);
+    cmd.args(launch_args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    apply_desktop_env(&mut cmd, extra_env);
+    configure_detached_command(&mut cmd);
+
+    #[cfg(windows)]
+    let _inherit_guard = crate::daemon::StdioInheritGuard::suspend_current();
+
+    // Dropping a std Child leaves a zombie on Unix while lg --wait is alive.
+    // Tokio reaps the child on SIGCHLD even after its handle is dropped.
+    let child = tokio::process::Command::from(cmd)
+        .kill_on_drop(kill_on_drop)
+        .spawn()
+        .map_err(|source| CliError::DesktopAppLaunchFailed {
+            app: kind.display_name(),
+            source: DesktopLaunchError::Spawn {
+                executable: executable.to_path_buf(),
+                source,
+            },
+        })?;
+    #[cfg(windows)]
+    drop(_inherit_guard);
+    Ok(child)
+}
+
 pub(super) async fn spawn_desktop_application(
     #[cfg_attr(
         not(windows),
@@ -25,33 +92,7 @@ pub(super) async fn spawn_desktop_application(
 
     let direct_pid = match app_bin {
         DesktopAppBinary::Direct { executable, .. } => {
-            let mut cmd = std::process::Command::new(executable);
-            cmd.args(launch_args)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            for (k, v) in extra_env {
-                cmd.env(k, v);
-            }
-            configure_detached_command(&mut cmd);
-
-            #[cfg(windows)]
-            let _inherit_guard = crate::daemon::StdioInheritGuard::suspend_current();
-
-            // Dropping a std Child leaves a zombie on Unix while lg --wait is alive.
-            // Tokio reaps the child on SIGCHLD even after its handle is dropped.
-            let child = tokio::process::Command::from(cmd)
-                .spawn()
-                .map_err(|source| CliError::DesktopAppLaunchFailed {
-                    app: kind.display_name(),
-                    source: DesktopLaunchError::Spawn {
-                        executable: executable.clone(),
-                        source,
-                    },
-                })?;
-            #[cfg(windows)]
-            drop(_inherit_guard);
-            child.id()
+            spawn_direct(kind, executable, launch_args, extra_env, false)?.id()
         }
         #[cfg(windows)]
         DesktopAppBinary::WindowsMsix {

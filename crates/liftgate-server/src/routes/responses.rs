@@ -198,7 +198,6 @@ pub(super) async fn create_response<B: AcpBackend>(
     tool_constraints: Option<Arc<liftgate_types::canonical::ToolCallConstraints>>,
     render_json: impl FnOnce(ResponseObject) -> Response,
 ) -> Response {
-    let body_session_keys = extract_openai_body_session_keys(&req);
     let registry = state.telemetry.provider_registry();
     let scope = match RequestScope::from_request(&req_uri_path, &req_headers) {
         Ok(scope) => scope,
@@ -241,24 +240,32 @@ pub(super) async fn create_response<B: AcpBackend>(
                 return err.into_openai_response();
             }
         };
+    // Native gateway setup has no /l/codex launch prefix. A minimal turn
+    // can still identify the desktop UI through the official originator.
+    let interactive_codex_ui = is_interactive_codex_ui(&req_headers);
+    let codex = scope
+        .harness(normalized.detected_harness)
+        .map_or(interactive_codex_ui, |h| h == "codex");
+    if codex {
+        normalized.detected_harness = Some(liftgate_types::harness_prompt::DetectedHarness::Codex);
+    }
     let conv_anchor =
         compute_conversation_anchor_key(normalized.detected_harness, &normalized.messages);
-    let keys = TurnKeys::collect(
-        &req_headers,
-        &body_session_keys,
-        req.previous_response_id.as_deref(),
-        conv_anchor.as_deref(),
-    );
-    let turn = state.with_directory(|registry, dir| {
-        registry.route_turn(
+    let keys = TurnKeys::responses(&req_headers, &req, conv_anchor.as_deref());
+    let (selected, turn) = state.with_directory(|registry, dir| {
+        let selected = dir.codex_model(&scope, &normalized);
+        let turn = registry.route_turn(
             &scope,
             keys,
             normalized.detected_harness,
-            normalized.requested_model.as_deref(),
+            selected
+                .as_deref()
+                .or(normalized.requested_model.as_deref()),
             starts_user_turn(&normalized),
             normalized.auxiliary_task.is_some(),
             dir,
-        )
+        );
+        (selected, turn)
     });
     let turn = match turn {
         Ok(turn) => turn,
@@ -281,6 +288,15 @@ pub(super) async fn create_response<B: AcpBackend>(
         )
     {
         normalized = renorm;
+        if codex {
+            normalized.detected_harness =
+                Some(liftgate_types::harness_prompt::DetectedHarness::Codex);
+        }
+    }
+    // A direct pick only supplies a model override for graph mappings.
+    // Carry the translated family through ordinary picks and re-normalization.
+    if let Some(model) = selected {
+        normalized.requested_model = Some(model);
     }
     // Kept only to save requests that fail before normalization; free it before the turn runs.
     drop(raw_body);
@@ -302,6 +318,7 @@ pub(super) async fn create_response<B: AcpBackend>(
         store,
         prompt_cache_key: _,
         user: _,
+        client_metadata: _,
         metadata,
     } = req;
     drop((model, input, reasoning, include));
@@ -311,7 +328,7 @@ pub(super) async fn create_response<B: AcpBackend>(
     if tool_constraints.is_some() {
         normalized.tool_constraints = tool_constraints;
     }
-    normalized.interactive_codex_ui = is_interactive_codex_ui(&req_headers);
+    normalized.interactive_codex_ui = interactive_codex_ui;
     if matches!(
         turn.resolved.optimization.mode(),
         liftgate_types::provider::OptimizationMode::Passthrough
@@ -321,8 +338,10 @@ pub(super) async fn create_response<B: AcpBackend>(
     let codex_rollover = CodexRollover::plan(
         &req_headers,
         &normalized,
-        body_session_keys
+        turn.routed
+            .keys
             .first()
+            .filter(|key| !key.starts_with("resp:"))
             .map(String::as_str)
             .or(conv_anchor.as_deref()),
         || {

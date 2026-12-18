@@ -34,14 +34,14 @@ pub(super) fn build_openai_client_tool_item(
         }
     } else {
         let (namespace, bare_name) = split_namespaced_tool_name(&name);
-        ResponseOutputItem::FunctionCall {
-            id: format!("fc_{}", generate_short_nonce()),
-            status: "completed".to_owned(),
+        ResponseOutputItem::function_call(
+            format!("fc_{}", generate_short_nonce()),
+            "completed",
             call_id,
             namespace,
-            name: bare_name,
+            bare_name,
             arguments,
-        }
+        )
     }
 }
 

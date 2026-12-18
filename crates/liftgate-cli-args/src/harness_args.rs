@@ -176,9 +176,13 @@ pub struct CodexArgs {
     #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
+    /// Use a saved gateway, IP, HTTPS URL, host:port or ssh://HOST (App).
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
+
+    /// Use the managed local gateway, including when a remote is selected.
+    #[arg(long, requires = "app", conflicts_with_all = ["listen", "remote"])]
+    pub local: bool,
 
     /// Optional gateway API key.
     #[arg(long)]
@@ -221,7 +225,15 @@ pub struct CodexArgs {
     #[arg(long, visible_alias = "desktop")]
     pub app: bool,
 
-    /// Gracefully restart Codex App if an instance is already running (used with `--app`).
+    /// Open a saved Liftgate App thread by UUID (used with --app).
+    #[arg(long, requires = "app", conflicts_with_all = ["ephemeral", "gateway_info", "passthrough_args"])]
+    pub resume: Option<uuid::Uuid>,
+
+    /// Print native gateway settings and save the picker catalog without launching Codex App.
+    #[arg(long, requires = "app", conflicts_with_all = ["restart_app", "ephemeral", "history_profile", "wait", "passthrough_args", "no_bypass", "mcp"])]
+    pub gateway_info: bool,
+
+    /// Restart only the selected Liftgate Codex App profile (used with `--app`).
     #[arg(long)]
     pub restart_app: bool,
 
@@ -233,7 +245,7 @@ pub struct CodexArgs {
     #[arg(long, requires = "app", conflicts_with = "ephemeral")]
     pub history_profile: Option<uuid::Uuid>,
 
-    /// Wait in the foreground until Codex App closes instead of spawning a detached cleanup watcher (used with `--app`).
+    /// Wait for Codex App to close (used with `--app`).
     #[arg(short = 'w', long)]
     pub wait: bool,
 
@@ -256,6 +268,7 @@ impl CodexArgs {
         Self {
             listen: None,
             remote: None,
+            local: false,
             api_key: None,
             provider: None,
             opt: None,
@@ -266,6 +279,8 @@ impl CodexArgs {
             code_mode_only: false,
             no_code_mode: false,
             app: false,
+            resume: None,
+            gateway_info: false,
             restart_app: false,
             ephemeral: false,
             history_profile: None,
@@ -287,9 +302,13 @@ pub struct CodexAppArgs {
     #[arg(long, visible_alias = "port", value_parser = crate::parse_listen)]
     pub listen: Option<SocketAddr>,
 
-    /// Use a remote by saved name, IP, HTTPS URL or legacy host:port for this launch.
+    /// Use a saved gateway, IP, HTTPS URL, host:port or ssh://HOST (App).
     #[arg(long, conflicts_with = "listen")]
     pub remote: Option<String>,
+
+    /// Use the managed local gateway, including when a remote is selected.
+    #[arg(long, conflicts_with_all = ["listen", "remote"])]
+    pub local: bool,
 
     /// Optional gateway API key.
     #[arg(long)]
@@ -307,7 +326,15 @@ pub struct CodexAppArgs {
     #[arg(short = 'm', long)]
     pub model: Option<String>,
 
-    /// Keep Codex App's standard approval/sandbox prompts instead of `approval_policy = "never"`.
+    /// Open a saved Liftgate thread in the App by UUID.
+    #[arg(long, conflicts_with_all = ["ephemeral", "gateway_info", "passthrough_args"])]
+    pub resume: Option<uuid::Uuid>,
+
+    /// Show the native Codex gateway settings and save a model catalog without opening the App.
+    #[arg(long, conflicts_with_all = ["restart_app", "ephemeral", "history_profile", "wait", "passthrough_args", "codex_bin", "no_bypass"])]
+    pub gateway_info: bool,
+
+    /// Keep the configured Codex App sandbox and approval settings.
     #[arg(long)]
     pub no_bypass: bool,
 
@@ -323,7 +350,7 @@ pub struct CodexAppArgs {
     #[arg(long, conflicts_with_all = ["code_mode", "code_mode_only"])]
     pub no_code_mode: bool,
 
-    /// Gracefully restart Codex App if an instance is already running.
+    /// Restart only the selected Liftgate Codex App profile, leaving other windows open.
     #[arg(long)]
     pub restart_app: bool,
 
@@ -335,7 +362,7 @@ pub struct CodexAppArgs {
     #[arg(long, conflicts_with = "ephemeral")]
     pub history_profile: Option<uuid::Uuid>,
 
-    /// Wait in the foreground until Codex App closes instead of spawning a detached cleanup watcher.
+    /// Wait for Codex App to close.
     #[arg(short = 'w', long)]
     pub wait: bool,
 
@@ -357,10 +384,13 @@ impl From<CodexArgs> for CodexAppArgs {
         Self {
             listen: args.listen,
             remote: args.remote,
+            local: args.local,
+            resume: args.resume,
             api_key: args.api_key,
             provider: args.provider,
             opt: args.opt,
             model: args.model,
+            gateway_info: args.gateway_info,
             no_bypass: args.no_bypass,
             code_mode: args.code_mode,
             code_mode_only: args.code_mode_only,
@@ -382,10 +412,13 @@ impl CodexAppArgs {
         Self {
             listen: None,
             remote: None,
+            local: false,
             api_key: None,
             provider: None,
             opt: None,
             model: None,
+            resume: None,
+            gateway_info: false,
             no_bypass: false,
             code_mode: false,
             code_mode_only: false,

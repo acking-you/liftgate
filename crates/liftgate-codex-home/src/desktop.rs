@@ -1,0 +1,187 @@
+//! Desktop sessions keep their own history and only persist selected plugin switches.
+use super::{CONFIG_FILE, CodexHomeError, gateway_config, read_config, write_config};
+use liftgate_home_links::is_redirected;
+use liftgate_state_file::remove_if_exists;
+use std::path::Path;
+use toml::{Table, Value};
+
+const DESKTOP_SWITCHES: &str = "liftgate-desktop-plugins.toml";
+const DESKTOP_PLUGINS: [&str; 4] = [
+    "browser@openai-bundled",
+    "computer-use@openai-bundled",
+    "unified-computer-use@openai-bundled",
+    "codex-app-tools@openai-bundled",
+];
+
+/// App Server tracks local installations with plugin switches in config.toml.
+/// Keep only the switches when the launcher's temporary config is discarded.
+/// In particular, do not retain grants, server environments or login settings.
+pub fn remember_desktop_plugins(home: &Path) -> Result<(), CodexHomeError> {
+    let config_path = home.join(CONFIG_FILE);
+    if is_redirected(&[&config_path]) {
+        return Err(CodexHomeError::RedirectedHome { path: config_path });
+    }
+    let Some(config) = read_config(&config_path)? else {
+        return Ok(());
+    };
+    let plugins = config.get("plugins").and_then(Value::as_table);
+    let flags: Table = DESKTOP_PLUGINS
+        .into_iter()
+        .filter_map(|name| {
+            let enabled = plugins?.get(name)?.get("enabled")?.as_bool()?;
+            Some((name.to_owned(), Value::Boolean(enabled)))
+        })
+        .collect();
+    let path = home.join(DESKTOP_SWITCHES);
+    if flags.is_empty() {
+        return Ok(remove_if_exists(&path)?);
+    }
+    write_config(&path, &flags)
+}
+
+/// Read the desktop template structurally so quoted, inline, dotted and profile-specific
+/// gateway settings cannot carry a native provider or its credentials into the isolated home.
+fn desktop_template(native: Option<&Path>, home: &Path) -> Result<Table, CodexHomeError> {
+    let mut config = native
+        .map(|dir| read_config(&dir.join(CONFIG_FILE)))
+        .transpose()?
+        .flatten()
+        .unwrap_or_default();
+    let prefs = home.join(DESKTOP_SWITCHES);
+    if !is_redirected(&[&prefs])
+        && let Some(flags) = read_config(&prefs)?
+    {
+        for name in DESKTOP_PLUGINS {
+            if let Some(enabled) = flags.get(name).and_then(Value::as_bool)
+                && let Some(plugins) = config
+                    .entry("plugins")
+                    .or_insert_with(|| Value::Table(Table::new()))
+                    .as_table_mut()
+            {
+                // Explicit user settings take precedence over the previous launch.
+                plugins.entry(name).or_insert_with(|| {
+                    Value::Table(Table::from_iter([(
+                        "enabled".to_owned(),
+                        Value::Boolean(enabled),
+                    )]))
+                });
+            }
+        }
+    }
+    Ok(config)
+}
+
+/// Settings specific to one Codex App launch. Credentials are supplied separately.
+pub struct DesktopConfig<'a> {
+    pub gateway_base_url: &'a str,
+    pub primary_model: &'a str,
+    pub catalog_path: &'a Path,
+    pub no_bypass: bool,
+    pub no_code_mode: bool,
+    pub code_mode_only: bool,
+}
+
+impl DesktopConfig<'_> {
+    /// Project the native settings into a private file. Editing a parsed table keeps
+    /// TOML examples in multi-line instructions and quoted keys intact.
+    pub fn write(&self, native: Option<&Path>, home: &Path) -> Result<(), CodexHomeError> {
+        let template = desktop_template(native, home)?;
+        write_config(&home.join(CONFIG_FILE), &self.merge(template))
+    }
+
+    /// Render a caller-provided template without reading either Codex home.
+    pub fn render(&self, existing: &str) -> Result<String, CodexHomeError> {
+        let path = Path::new(CONFIG_FILE);
+        let template = existing
+            .parse()
+            .map_err(|_| CodexHomeError::InvalidConfig {
+                path: path.to_owned(),
+            })?;
+        toml::to_string(&self.merge(template)).map_err(|source| CodexHomeError::RenderConfig {
+            path: path.to_owned(),
+            source,
+        })
+    }
+
+    fn merge(&self, template: Table) -> Table {
+        let base = format!("{}/v1", self.gateway_base_url.trim_end_matches('/'));
+        let mut config = gateway_config(template, Table::new(), &base);
+        for field in [
+            "sqlite_home",
+            "profile",
+            "review_model",
+            "model_context_window",
+            "model_auto_compact_token_limit",
+            "suppress_unstable_features_warning",
+        ] {
+            config.remove(field);
+        }
+        config.insert("model".into(), Value::from(self.primary_model));
+        config.insert(
+            "model_catalog_json".into(),
+            Value::from(self.catalog_path.to_string_lossy().replace('\\', "/")),
+        );
+        config.insert("check_for_update_on_startup".into(), Value::Boolean(false));
+        config.insert("web_search".into(), Value::from("live"));
+        // "never" can reject desktop MCP requests that require a decision.
+        // Retain the user's approval policy regardless of the sandbox option.
+        if !self.no_bypass {
+            config.insert("sandbox_mode".into(), Value::from("danger-full-access"));
+        }
+        if !self.no_code_mode {
+            config.insert(
+                "suppress_unstable_features_warning".into(),
+                Value::Boolean(true),
+            );
+        }
+        // The bundled marketplace is installed by the running App under its own home.
+        if let Some(Value::Table(markets)) = config.get_mut("marketplaces") {
+            markets.remove("openai-bundled");
+        }
+        if let Some(features) = child_table(&mut config, "features") {
+            features.insert("code_mode".into(), Value::Boolean(!self.no_code_mode));
+            features.insert(
+                "code_mode_only".into(),
+                Value::Boolean(!self.no_code_mode && self.code_mode_only),
+            );
+            for name in [
+                "apps",
+                "remote_control",
+                "in_app_updates",
+                "remote_plugin",
+                "recommended_plugins",
+            ] {
+                features.insert(name.into(), Value::Boolean(false));
+            }
+        }
+        if let Some(plan) =
+            child_table(&mut config, "tools").and_then(|t| child_table(t, "update_plan"))
+        {
+            plan.entry("enabled").or_insert(Value::Boolean(true));
+        }
+        config
+    }
+}
+
+fn child_table<'a>(table: &'a mut Table, key: &str) -> Option<&'a mut Table> {
+    table
+        .entry(key)
+        .or_insert_with(|| Value::Table(Table::new()))
+        .as_table_mut()
+}
+
+/// A running App may have added project settings since launch. Change only
+/// the default for new threads, leaving open threads and their tools intact.
+pub fn update_desktop_model(home: &Path, model: &str) -> Result<(), CodexHomeError> {
+    let path = home.join(CONFIG_FILE);
+    if is_redirected(&[&path]) {
+        return Err(CodexHomeError::RedirectedHome { path });
+    }
+    let mut config =
+        read_config(&path)?.ok_or_else(|| CodexHomeError::InvalidConfig { path: path.clone() })?;
+    if config.get("model").and_then(Value::as_str) != Some(model) {
+        config.insert("model".into(), Value::from(model));
+        write_config(&path, &config)?;
+    }
+    Ok(())
+}

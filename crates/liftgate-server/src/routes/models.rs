@@ -1,3 +1,4 @@
+use liftgate_codex_models::Effort;
 use liftgate_types::acp::AvailableModel;
 use liftgate_types::config::ModelId;
 use liftgate_types::provider::ProviderId;
@@ -127,20 +128,20 @@ impl CatalogEntry {
         self.served_as.as_deref().unwrap_or(&self.model.model_id)
     }
 
-    /// The provider takes the reasoning effort as a request field, not as model variants.
-    fn effort_field(&self) -> bool {
-        match self.profile.driver {
-            ProviderDriverKind::OpenAiResponses
-            | ProviderDriverKind::AnthropicMessages
-            | ProviderDriverKind::GoogleGemini
-            | ProviderDriverKind::CodexAppServer
-            | ProviderDriverKind::CodeBuddyAcp
-            | ProviderDriverKind::PiRpc
-            | ProviderDriverKind::OmpRpc => true,
-            ProviderDriverKind::AgyAcp
-            | ProviderDriverKind::GrokAcp
-            | ProviderDriverKind::GrokBot => false,
+    fn effort(&self, meta: &ProviderModelMeta) -> Effort {
+        // A graph alias can end in "-low" without being a provider variant.
+        if self.profile.driver == ProviderDriverKind::AgyAcp
+            && self.served_as.is_some()
+            && self.instance.is_none()
+        {
+            return Effort::Fixed;
         }
+        let served = self.served();
+        crate::provider_runtime::codex_effort(
+            &self.profile,
+            served,
+            meta.catalog.iter().find(|m| m.id == served),
+        )
     }
 }
 
@@ -603,8 +604,14 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
         Ok(view) => view,
         Err(err) => return err.into_openai_response(),
     };
-    let preferred_default =
-        query_param(&uri, "default_model").unwrap_or_else(|| view.default_model.as_str());
+    let requested = query_param(&uri, "default_model").and_then(|model| {
+        percent_encoding::percent_decode_str(model)
+            .decode_utf8()
+            .ok()
+    });
+    let preferred_default = requested
+        .as_deref()
+        .unwrap_or_else(|| view.default_model.as_str());
     let tool_mode = query_param(&uri, "tool_mode");
     // One metadata per instance; each model refers to its instance's.
     let mut by_profile: HashMap<&ProviderId, ProviderModelMeta> = HashMap::new();
@@ -639,14 +646,26 @@ pub(super) async fn handle_codex_model_catalog<B: AcpBackend>(
                 auto_compact_token_limit: limits.harness_auto_compact_token_limit,
             };
             match metas.get(id) {
-                Some((_, entry)) => CodexCatalogModel {
-                    limits,
-                    via: entry.via.clone(),
-                    listed: entry.listed,
-                    effort_field: entry.effort_field(),
-                    order: entry.order,
-                    instance: entry.instance.as_ref().map(|i| i.as_str().to_owned()),
-                },
+                Some((meta, entry)) => {
+                    let effort = entry.effort(meta);
+                    CodexCatalogModel {
+                        limits,
+                        via: entry.via.clone(),
+                        listed: entry.listed,
+                        order: entry.order,
+                        // A graph may already have a bare model on an entirely
+                        // different provider. Qualify synthesized families only.
+                        instance: entry
+                            .instance
+                            .as_ref()
+                            .or_else(|| {
+                                (view.graph.is_some() && effort == Effort::Variants)
+                                    .then_some(&entry.profile.id)
+                            })
+                            .map(|i| i.as_str().to_owned()),
+                        effort,
+                    }
+                }
                 None => CodexCatalogModel::listed(limits, fallback_via.clone()),
             }
         });

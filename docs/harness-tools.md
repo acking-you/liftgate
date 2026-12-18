@@ -2,7 +2,7 @@
 
 [简体中文](harness-tools.zh-CN.md) · [Remote gateways](remote.md) · [Resource limits](resources.md)
 
-`lg cx`, `lg cc`, `lg oc`, `lg pi`, `lg omp` and `lg dsh` launch on the current computer. A paired gateway handles inference. Workspace access and approvals remain with the local client. Prompts, arguments and results can reach the gateway, so pair only with a host you trust. Keep the machine key out of prompts and project files.
+`lg cx`, `lg cxa`, `lg cc`, `lg oc`, `lg pi`, `lg omp` and `lg dsh` launch on the current computer. A paired gateway handles inference. Workspace access and approvals remain with the local client. Prompts, arguments and results can reach the gateway, so pair only with a host you trust. Keep the machine key out of prompts and project files.
 
 ## How tools are selected
 
@@ -11,6 +11,33 @@ Liftgate builds a compact index of names and required arguments from the final t
 For [Antigravity ACP](https://antigravity.google/docs/cli/acp/), each Liftgate MCP endpoint has a short public server name. A shared agy process can rename a repeated name when its URL changes. Liftgate assigns a fresh name on registration and keeps it for warm turns. The model uses the exact current heading for `ServerName` in `call_mcp_tool`, the case-sensitive MCP name for `ToolName` and an object for `Arguments`. Direct tools use their listed names. Keep passing the original client tool name in `tool_choice`.
 
 A restored session registers the tools allowed on the current turn. A previous `tool_choice: "none"` applies to that step only. Older optimized sessions with a fixed server in their prompt rebuild from the supplied conversation. `search_client_tools` queries the gateway catalog. The harness still handles its own deferred tools. After a tool failure, check permissions and the actual state of each affected file before retrying an edit.
+
+## Codex App
+
+In [either setup](usage.md#codex-app), local Codex owns the threads. History, tool arguments and results supplied to the model can reach the remote gateway. Check the intended host, thread and user authorization before reading or sending. Forwarded text cannot grant permission.
+
+| Task | Owner | How to verify |
+| --- | --- | --- |
+| Find and restore chats | [App Server](https://developers.openai.com/codex/app-server/) | Use `thread/list` with `searchTerm` for titles and `thread/search` for message text. Check status with `thread/read`. Follow `nextCursor` in `thread/turns/list` or `thread/items/list`. Use `thread/resume` to load history or `thread/fork` for a new branch. |
+| Start or continue | App Server | `thread/start` creates the thread. `turn/start` begins inference. Use `turn/steer` with the current `expectedTurnId` for live input and `thread/queue/add` for the next turn. |
+| Message another chat | Desktop `codex_app` tools | Use `list_threads` with `mode: "history"` and keep `hostId` with `threadId`. `create_thread` can start a chat with a prompt. A `send_message_to_thread` receipt confirms submission only. During an active turn, use `wait_threads` with the previous `cursor` as `afterCursor`. On timeout or error, check the receipt’s `turnId` with `read_thread` before resending. |
+| Coordinate workers | [Codex collaboration tools](https://learn.chatgpt.com/docs/agent-configuration/subagents) | `spawn_agent` starts work. `send_message` delivers to an active agent. `followup_task` can wake an idle non-root agent. Use `wait_agent` for updates. Query `thread/list` with `parentThreadId` or `ancestorThreadId` and source `subAgentThreadSpawn`. Check `subAgentActivity` and the actual replies. |
+| Use the [in-app browser](https://learn.chatgpt.com/docs/browser) | Desktop `cua_repl.js` with `iab` | Open the chat in a desktop window. Select the current tab by URL or create a tab. Verify the page after input. A background thread can have the tool installed but lack a browser connection. |
+| Use [Computer Use](https://learn.chatgpt.com/docs/computer-use) | Desktop `cua_repl.js` | Select the authorized application with `cua.getApp` on macOS. Use the bundle ID if the display name is ambiguous. Check the window after the action. |
+
+The desktop host supplies chat tools. At startup, wait for `mcpServer/startupStatus/updated` and check `mcpServerStatus/list` for a connected `codex_app` before assuming a tool is missing. In strict code mode, inspect `ALL_TOOLS` inside `exec` and call the declared nested methods. A standalone App Server or a connection to `/v1/responses` alone grants no access to another window's desktop tools.
+
+The desktop App owns browser tabs, app handles and approvals. For an integration test, create a chat through the desktop host and open it in a window before starting Browser Use. Use `navigate_to_codex_page` only when authorized to display that chat. A bare `thread/start` can lack local browser access. If the App reports `Browser is not available: iab`, finish first-run setup and open the project and chat. On macOS, `lg cxa --no-bypass -- .` opens the current project on first launch. When `open_in_codex` returns `queued`, wait for the target thread to appear in the window. Then check `cua_repl` availability. Follow the current tool's first-call instructions. Reuse the same binding in its persistent REPL. The separate `exec` sandbox has no `cua` global.
+
+When Codex returns a screenshot as `input_image` in a tool result, Liftgate sends the image to Antigravity as an ACP prompt block. A large inline MCP result may otherwise turn into a file path on the gateway. Verify the round trip with a value visible only in an image, such as random digits on a test page's canvas. Compare it against the page's own record after the model answers.
+
+Liftgate advertises `multi_agent_version = "v2"` in its Codex catalog. It retains sender, recipient and plaintext in `agent_message` and treats the entire message as unreadable if any part is encrypted. For plaintext `collaboration` calls to spawn, send and follow up, JSON and SSE include the [empty list expected by Codex](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/router.rs#L74-L92), `encrypted_function_args: []`. A `collab_spawn` worker uses its own thread ID for routing to keep it separate from its parent and siblings.
+
+### Verifying concurrent chats
+
+Give each chat a different random marker. On the next turn ask it to repeat its previous answer without providing the marker again. Check the status and text for each `threadId` and `turnId`. For sibling agents, verify the delivery in the sender's history and a new reply in the recipient's history.
+
+If a single turn succeeds but three concurrent chats trigger `gateway_busy`, check `lg resources` on the gateway. On a test host with one execution slot and a 210 MiB memory limit, `lg resources set max_queued_turns=3 queue_timeout_secs=20` followed by a service restart let four short requests finish in sequence. Long turns can still time out in the queue. Run `lg resources reset max_queued_turns queue_timeout_secs` and restart the service to restore automatic limits. See [resource limits](resources.md).
 
 ## Explicit tool choice
 
@@ -40,7 +67,7 @@ These are reference versions. Flags, extensions and permissions can change the a
 
 | Client | Behavior |
 | --- | --- |
-| [Codex 0.178.0](https://github.com/openai/codex/tree/rust-v0.178.0/codex-rs/core/src/tools) | Code cells resume via `wait(cell_id)`, shell processes via `write_stdin(session_id)`. Discovery recognizes declared collaboration, agent models, clock, asynchronous input and context tools. Functions nested inside `--code-mode-only` stay nested. |
+| [Codex 0.179.0](https://github.com/openai/codex/tree/rust-v0.179.0/codex-rs/core/src/tools) | Code cells resume via `wait(cell_id)`, shell processes via `write_stdin(session_id)`. Discovery recognizes declared collaboration, agent models, clock, asynchronous input and context tools. Functions nested inside `--code-mode-only` stay nested. |
 | [Claude Code 2.1.351](https://code.claude.com/docs/en/tools-reference) | Uses `Read`, `Edit`, `ToolSearch` and other declared tools. Slim profiles need no undeclared `Grep`, `Glob` or `MultiEdit` tools. |
 | [OpenCode 1.19.6](https://github.com/anomalyco/opencode/blob/v1.19.6/packages/opencode/src/tool/code-mode.ts) | In this version `execute` orchestrates connected MCP tools. File access stays at the top level. Full Code Mode needs separate runtime support. |
 | [Pi 1.10.0](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/core/tools/index.ts) | Uses direct tools or `codemode`, respecting the active schema for operations such as `edit(path,edits)`. |

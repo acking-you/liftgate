@@ -101,19 +101,21 @@ fn codex_toml_merge_is_idempotent_keeps_root_before_tables_and_uninstalls_cleanl
             !merged_root.contains("[tools.update_plan]"),
             "root tools declaration must suppress [tools.update_plan] table:\n{merged_root}"
         );
+        let policy = "approval_policy = \"on-request\"\nsandbox_mode = \"read-only\"\n";
         let isolated_root = merge_isolated_codex_app_config_toml(
-            root_tools,
+            &format!("{policy}{root_tools}"),
             "http://127.0.0.1:8787",
             "gemini-4-carbon-high",
             catalog,
-            "local-agy",
+            true,
             false,
             false,
-            false,
-        );
-        assert!(
-            !isolated_root.contains("[tools.update_plan]"),
-            "isolated app config must suppress [tools.update_plan] table:\n{isolated_root}"
-        );
+        )
+        .unwrap();
+        assert!(policy.lines().all(|line| isolated_root.contains(line)));
+        assert_eq!(isolated_root.matches("[tools.update_plan]").count(), 1);
+        if root_tools.contains("enabled = false") {
+            assert!(isolated_root.contains("[tools.update_plan]\nenabled = false"));
+        }
     }
 }

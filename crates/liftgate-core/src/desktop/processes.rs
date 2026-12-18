@@ -239,7 +239,9 @@ pub(super) fn is_matching_desktop_exe_path(
     let file_name = lower.rsplit('/').next().unwrap_or("");
     match kind {
         DesktopKind::CodexApp => {
-            if lower.ends_with("/codex.app/contents/macos/codex") {
+            if lower.ends_with("/codex.app/contents/macos/codex")
+                || lower.ends_with("/chatgpt.app/contents/macos/chatgpt")
+            {
                 return true;
             }
             if lower.contains("/windowsapps/openai.codex_")
